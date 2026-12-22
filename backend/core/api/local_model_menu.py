@@ -6,7 +6,9 @@ sources: the host CLIs, the keys saved on this Mac, and Managed (the linked
 account's OpenRouter models on Skynet credits). A chat subagent can run on
 each of them: on a host CLI as a child CLI turn, on the others as a Skynet
 model call. Its catalogue reads all three sources again at each subagent
-call, so it always matches the menu (SKY-1373).
+call, so it always matches the menu (SKY-1373). A turn's start only reads
+the host CLI rows of the last listing: a listing can start each CLI and take
+many seconds, and the turn must not wait for it.
 """
 
 from __future__ import annotations
@@ -31,6 +33,8 @@ _OPENROUTER = "openrouter"
 _OPENROUTER_MODEL_ID = re.compile(r"openrouter/[^/\s]+/[^/\s]+")
 # ``isOpenRouterModelId`` in local-models.ts, which picks the Managed rows: a prefix match, as there.
 _MANAGED_MODEL_ID = re.compile(r"openrouter/[^/]+/[^/]")
+# The host CLI rows of the last fresh listing. The CLIs are this Mac's, the same for every local user.
+_last_cli_rows: list[dict[str, Any]] = []
 
 
 def _keyed(row: CatalogModel) -> CatalogModel:
@@ -144,16 +148,19 @@ def _host_cli_row(row: dict[str, Any]) -> CatalogModel:
     )
 
 
-async def local_menu_models(engine: Any, username: str) -> list[CatalogModel]:
+async def local_menu_models(engine: Any, username: str, *, fresh_cli: bool = True) -> list[CatalogModel]:
     """List the composer's Local menu models, in menu order: host CLIs, saved keys, then Managed.
 
     Args:
         engine: The local database engine.
         username: The signed-in local user, who owns the keys and the account link.
+        fresh_cli: Whether to list the host CLIs again; else use the rows of the last listing, or none.
 
     Returns:
         The menu's rows, each id once.
     """
-    cli = [_host_cli_row(row) for row in await registry.host_cli_models()]
+    if fresh_cli:
+        _last_cli_rows[:] = await registry.host_cli_models()
+    cli = [_host_cli_row(row) for row in _last_cli_rows]
     rest = await asyncio.to_thread(key_and_managed_models, engine, username)
     return _unique([*cli, *rest])

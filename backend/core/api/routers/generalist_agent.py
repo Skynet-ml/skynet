@@ -2237,7 +2237,9 @@ def _missing_keys(entries: list[Any]) -> dict[str, str]:
     }
 
 
-async def _subagent_catalog(model_config: ModelConfig, engine: Any, username: str) -> SubagentCatalog:
+async def _subagent_catalog(
+    model_config: ModelConfig, engine: Any, username: str, *, fresh_cli: bool = True
+) -> SubagentCatalog:
     """Build the subagent catalogue of a chat turn.
 
     On the server a subagent is metered with its turn, under the parent's
@@ -2252,6 +2254,7 @@ async def _subagent_catalog(model_config: ModelConfig, engine: Any, username: st
         model_config: The parent turn's model config.
         engine: The job store's engine, or ``None`` with no job store.
         username: The caller, who owns the keys.
+        fresh_cli: Whether to list the host CLIs again, or use the rows of the last listing.
 
     Returns:
         The catalogue.
@@ -2262,7 +2265,7 @@ async def _subagent_catalog(model_config: ModelConfig, engine: Any, username: st
         catalog = await asyncio.to_thread(get_catalog_cached)
         entries = [entry for entry in catalog.models if entry.available]
         return build_catalog(entries, model_config.name, parent_effort)
-    entries = await local_menu_models(engine, username)
+    entries = await local_menu_models(engine, username, fresh_cli=fresh_cli)
     missing = await asyncio.to_thread(_missing_keys, entries)
     cli_models = [entry.value for entry in entries if is_host_cli_model(entry.value)]
     # build_catalog always adds the parent; a CLI parent that the list misses (a failed or
@@ -2277,8 +2280,10 @@ async def _turn_subagent_catalog(
 ) -> SubagentCatalog | None:
     """Build a turn's subagent catalogue, or none when the turn gets no subagent tool.
 
-    In the Mac app the build can call a provider's ``/models`` and list the
-    host CLIs. A turn that cannot offer subagents skips it, and a failed
+    In the Mac app the build can call a provider's ``/models``. It does not
+    list the host CLIs again: a listing can take many seconds, and this
+    catalogue is only the tool's hint, as each subagent call reads the models
+    again. A turn that cannot offer subagents skips the build, and a failed
     build costs the turn only its subagent tool.
 
     Args:
@@ -2293,7 +2298,7 @@ async def _turn_subagent_catalog(
     if not offered:
         return None
     try:
-        return await _subagent_catalog(model_config, engine, username)
+        return await _subagent_catalog(model_config, engine, username, fresh_cli=False)
     except Exception:
         logger.warning("Could not build the subagent catalogue; this turn offers no subagent tool", exc_info=True)
         return None

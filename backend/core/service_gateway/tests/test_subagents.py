@@ -351,6 +351,8 @@ def _mac_menu(
         return list(cli or [])
 
     monkeypatch.setattr(local_model_menu.registry, "host_cli_models", host_cli_models)
+    # No host CLI rows from an earlier test's listing.
+    monkeypatch.setattr(local_model_menu, "_last_cli_rows", [])
     monkeypatch.setattr(local_model_menu, "byok_catalog_for_user", lambda vault, user: SimpleNamespace(models=keyed))
     monkeypatch.setattr(
         local_model_menu.hosted_link,
@@ -1958,13 +1960,14 @@ def test_a_turns_subagent_check_counts_the_spend_in_its_usage_sink(
     monkeypatch.setattr(router_module, "effective_reasoning_effort", lambda _name, _effort: "medium")
     monkeypatch.setattr(router_module, "_context_window", lambda _name: 200_000)
 
-    async def catalogue(config: ModelConfig, _engine: Any, _user: str) -> SubagentCatalog:
+    async def catalogue(config: ModelConfig, _engine: Any, _user: str, **_: Any) -> SubagentCatalog:
         """Build the turn's catalogue from the test rows.
 
         Args:
             config: The parent turn's model config.
             _engine: Ignored.
             _user: Ignored.
+            **_: Other build options, ignored.
 
         Returns:
             The catalogue.
@@ -2603,6 +2606,85 @@ async def test_a_mac_subagent_reads_the_model_picker_again_at_each_call(monkeypa
         ):
             await asyncio.to_thread(tool, task="z", model=model)
     assert len(turn.routed) == len(cli_runs) == 1
+
+
+async def test_a_turn_start_lists_no_host_cli_and_a_subagent_call_still_reads_the_picker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A turn's start uses the last host CLI rows and never lists the CLIs; each subagent call lists them again.
+
+    A listing can start each CLI and take many seconds, so a turn must not
+    wait for it. The turn-start catalogue is only the tool's hint (SKY-1373).
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    cli: list[dict[str, Any]] = [_CLI_ROWS[0]]
+    _mac_menu(monkeypatch, keyed=[_KEYED[0]], registry=_KEYED, linked=False, cli=cli)
+    listings: list[int] = []
+    listing = local_model_menu.registry.host_cli_models
+
+    async def counted_listing() -> list[dict[str, Any]]:
+        """Count a host CLI listing, then list the faked rows.
+
+        Returns:
+            The rows.
+        """
+        listings.append(1)
+        return await listing()
+
+    monkeypatch.setattr(local_model_menu.registry, "host_cli_models", counted_listing)
+    parent = ModelConfig(name="openrouter/a/parent", token_source=TOKEN_SOURCE_BYOK)
+    engine = cast(Any, object())
+    turn = _Turn()
+    cli_runs: list[str] = []
+
+    async def run_cli(program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any) -> str:
+        """Stand in for the child host CLI turn.
+
+        Args:
+            program: Ignored.
+            task: Ignored.
+            model: The host CLI model.
+            effort: Ignored.
+            child_emit: Ignored.
+
+        Returns:
+            The CLI's reply.
+        """
+        cli_runs.append(model)
+        return "cli ok"
+
+    async def refresh() -> SubagentRouting:
+        """Route on the picker's models as they are now, as the Mac app's turn does.
+
+        Returns:
+            The routing.
+        """
+        return SubagentRouting(await router_module._subagent_catalog(parent, engine, "u"), route=turn.route)
+
+    start = await router_module._turn_subagent_catalog(parent, engine, "u", True)
+    assert start is not None
+    assert (set(start.efforts), listings) == ({"openrouter/a/parent"}, [])
+
+    tool = subagent_tool(
+        routing=SubagentRouting(start, route=turn.route, refresh=refresh),
+        tools=[],
+        build_lm=turn.build_lm,
+        emit=turn.events.append,
+        outer_loop=asyncio.get_running_loop(),
+        binary="pi",
+        run_cli=run_cli,
+    )
+    assert await asyncio.to_thread(tool, task="x", model="claude-code/sonnet") == "cli ok"
+    assert (cli_runs, listings) == (["claude-code/sonnet"], [1])
+
+    # The next turn's hint shows the rows of that last listing, still with no listing of its own.
+    cli.append(_CLI_ROWS[1])
+    later = await router_module._turn_subagent_catalog(parent, engine, "u", True)
+    assert later is not None
+    assert (later.cli_models, listings) == ({"claude-code/sonnet"}, [1])
 
 
 async def test_a_cli_parent_missing_from_the_picker_still_runs_its_subagent_as_a_cli(
