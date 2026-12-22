@@ -2265,6 +2265,10 @@ async def _subagent_catalog(model_config: ModelConfig, engine: Any, username: st
     entries = await local_menu_models(engine, username)
     missing = await asyncio.to_thread(_missing_keys, entries)
     cli_models = [entry.value for entry in entries if is_host_cli_model(entry.value)]
+    # build_catalog always adds the parent; a CLI parent that the list misses (a failed or
+    # slow model list, a provider turned off) must still run as a CLI, never through a route.
+    if is_host_cli_model(model_config.name):
+        cli_models.append(model_config.name)
     return build_catalog(entries, model_config.name, parent_effort, missing, cli_models)
 
 
@@ -2344,11 +2348,14 @@ async def _subagent_config(
         The subagent's model config, at the standard speed tier.
 
     Raises:
-        SubagentPickError: When the route refuses the model, when the
-            catalogue refuses the effort, or, on the server, when it bills
-            under another source than the parent: a server turn meters all
-            its calls under one source.
+        SubagentPickError: When the model runs on a host CLI, when the
+            route refuses the model, when the catalogue refuses the effort,
+            or, on the server, when it bills under another source than the
+            parent: a server turn meters all its calls under one source.
     """
+    # A host CLI model runs as a child CLI turn; a route, hold and meter of it would bill a model call that never runs.
+    if is_host_cli_model(model):
+        raise SubagentPickError(f"Model {model!r} runs on a coding CLI, so Skynet cannot route a subagent to it.")
     if model == parent.name:
         # The parent's name is a routed id: a server default or a custom endpoint's
         # stripped name may not route again, and the parent already runs on it.

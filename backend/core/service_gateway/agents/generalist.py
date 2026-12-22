@@ -6340,6 +6340,8 @@ async def _drive_generalist_agent(
                     turn_settings=CliTurnSettings(effort=effort),
                     subagent_excluded=SUBAGENT_EXCLUDED_TOOLS,
                     subagent_prompt=program.signature.instructions,
+                    # A task that starts with "/" (a path, or "/review ...") is never the CLI's own command.
+                    typed_commands=False,
                 )
             except TurnInterruptedError as stop:
                 return stop.reply

@@ -2605,6 +2605,86 @@ async def test_a_mac_subagent_reads_the_model_picker_again_at_each_call(monkeypa
     assert len(turn.routed) == len(cli_runs) == 1
 
 
+async def test_a_cli_parent_missing_from_the_picker_still_runs_its_subagent_as_a_cli(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A CLI parent that the fresh list misses runs a default subagent on its CLI, with no route and no hold.
+
+    A failed or slow model list, or a provider turned off mid-turn, leaves the
+    parent out of the list. Before, the parent then took the routing path: it
+    held the wallet and built an LM on a CLI model name (SKY-1373).
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    _mac_menu(monkeypatch, keyed=[_KEYED[0]], registry=_KEYED, linked=False, cli=[])
+    parent = ModelConfig(name="claude-code/sonnet")
+    engine = cast(Any, object())
+    turn = _Turn()
+    cli_runs: list[tuple[str, str | None]] = []
+
+    def hold(config: Any) -> Any:
+        """Fail: a host CLI pick holds no wallet headroom.
+
+        Args:
+            config: Ignored.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("held the wallet")
+
+    async def refresh() -> SubagentRouting:
+        """Route on the picker's models as they are now, as the Mac app's turn does.
+
+        Returns:
+            The routing.
+        """
+        return SubagentRouting(await router_module._subagent_catalog(parent, engine, "u"), route=turn.route, hold=hold)
+
+    async def run_cli(program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any) -> str:
+        """Stand in for the child host CLI turn.
+
+        Args:
+            program: Ignored.
+            task: Ignored.
+            model: The host CLI model.
+            effort: The effort.
+            child_emit: Ignored.
+
+        Returns:
+            The CLI's reply.
+        """
+        cli_runs.append((model, effort))
+        return "cli ok"
+
+    start = await refresh()
+    tool = subagent_tool(
+        routing=SubagentRouting(start.catalog, route=start.route, hold=hold, refresh=refresh),
+        tools=[],
+        build_lm=turn.build_lm,
+        emit=turn.events.append,
+        outer_loop=asyncio.get_running_loop(),
+        binary="pi",
+        run_cli=run_cli,
+    )
+
+    assert await asyncio.to_thread(tool, task="x") == "cli ok"
+    assert (cli_runs, turn.routed, turn.usage_sink) == ([("claude-code/sonnet", None)], [], [])
+
+
+async def test_subagent_config_refuses_a_host_cli_model() -> None:
+    """The route refuses a host CLI model, so no CLI pick is routed, held or metered as a model call."""
+    route = _TurnConfig(ModelConfig(name="claude-code/sonnet"))
+    parent = ModelConfig(name="claude-code/sonnet")
+    catalog = build_catalog(_ENTRIES, parent.name, None)
+    for model in (parent.name, "codex-cli/gpt-5"):
+        with pytest.raises(SubagentPickError, match="runs on a coding CLI, so Skynet cannot route a subagent to it"):
+            await router_module._subagent_config(route, parent, parent, catalog, model, None)
+    assert route.calls == []
+
+
 async def test_a_cli_pick_runs_the_child_cli_turn_and_shows_its_rows_in_the_subagents_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2672,6 +2752,94 @@ async def test_a_cli_pick_runs_the_child_cli_turn_and_shows_its_rows_in_the_suba
     assert own["data"]["parent_id"] == row
     assert {"event": "message_patch", "data": {"parent_id": row, "chunk": "done"}} in turn.events
     assert all(e["event"] != "session" for e in turn.events)
+
+
+def _waiting_cli_tool(turn: _Turn) -> tuple[dspy.Tool, asyncio.Event, asyncio.Event]:
+    """Build a subagent tool whose child CLI turn waits until it is cancelled.
+
+    Args:
+        turn: The fake turn.
+
+    Returns:
+        The tool, an event set when the child runs, and an event set when the child is cancelled.
+    """
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def run_cli(program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any) -> str:
+        """Run until cancelled, as a long child CLI turn does.
+
+        Args:
+            program: Ignored.
+            task: Ignored.
+            model: Ignored.
+            effort: Ignored.
+            child_emit: Ignored.
+
+        Returns:
+            Never.
+
+        Raises:
+            CancelledError: When the subagent's run is cancelled.
+        """
+        started.set()
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return "never"
+
+    catalog = build_catalog(
+        [*_ENTRIES, _entry("codex-cli/gpt-5", ["low"])], "openrouter/a/parent", "medium", cli_models=["codex-cli/gpt-5"]
+    )
+    tool = subagent_tool(
+        routing=SubagentRouting(catalog, route=turn.route),
+        tools=[],
+        build_lm=turn.build_lm,
+        emit=turn.events.append,
+        outer_loop=asyncio.get_running_loop(),
+        binary="pi",
+        owner="u",
+        run_cli=run_cli,
+    )
+    return tool, started, cancelled
+
+
+async def test_a_row_stop_cancels_a_cli_subagent_and_reports_stopped() -> None:
+    """A Stop on a CLI subagent's row cancels its child CLI turn; the row and the report say stopped."""
+    turn = _Turn()
+    tool, started, cancelled = _waiting_cli_tool(turn)
+
+    running = asyncio.create_task(asyncio.to_thread(tool, task="wait", model="codex-cli/gpt-5"))
+    await asyncio.wait_for(started.wait(), 5)
+    assert get_subagent_stops().stop(turn.events[0]["data"]["id"], "u") == "stopped"
+
+    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    await asyncio.wait_for(cancelled.wait(), 5)
+    assert turn.events[-1]["data"]["status"] == "stopped"
+    assert turn.events[-1]["data"]["result"] == STOPPED_REPORT
+
+
+async def test_a_turn_stop_cancels_a_cli_subagent() -> None:
+    """A turn stop cancels a CLI subagent's child CLI turn and ends its row, as it does for a Pi subagent.
+
+    A turn stop is not a Stop of the row, so the row ends as an error that says the turn stopped.
+    """
+    turn = _Turn()
+    tool, started, cancelled = _waiting_cli_tool(turn)
+    turn_stop = threading.Event()
+    token = pi_bridge._TURN_STOP.set((turn_stop,))
+    try:
+        running = asyncio.create_task(asyncio.to_thread(tool, task="wait", model="codex-cli/gpt-5"))
+    finally:
+        pi_bridge._TURN_STOP.reset(token)
+    await asyncio.wait_for(started.wait(), 5)
+    turn_stop.set()
+
+    with pytest.raises(RuntimeError, match="The agent turn stopped before the subagent finished"):
+        await asyncio.wait_for(running, 5)
+    await asyncio.wait_for(cancelled.wait(), 5)
+    assert turn.events[-1]["data"]["status"] == "error"
 
 
 async def test_a_server_chat_keeps_its_fixed_catalogue_and_refuses_a_cli_pick() -> None:
