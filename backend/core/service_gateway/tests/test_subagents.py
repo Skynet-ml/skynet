@@ -351,8 +351,10 @@ def _mac_menu(
         return list(cli or [])
 
     monkeypatch.setattr(local_model_menu.registry, "host_cli_models", host_cli_models)
-    # No host CLI rows from an earlier test's listing.
+    # No host CLI rows from an earlier test's listing. An empty list, not ``None``: a turn start then
+    # starts no background listing.
     monkeypatch.setattr(local_model_menu, "_last_cli_rows", [])
+    monkeypatch.setattr(local_model_menu, "_cli_warmup", None)
     monkeypatch.setattr(local_model_menu, "byok_catalog_for_user", lambda vault, user: SimpleNamespace(models=keyed))
     monkeypatch.setattr(
         local_model_menu.hosted_link,

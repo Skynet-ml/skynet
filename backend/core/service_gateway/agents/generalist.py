@@ -6336,7 +6336,8 @@ async def _drive_generalist_agent(
                     emit=child_emit,
                     approve=partial(_ask_native_approval, registry, emit, approval_owner),
                     owner=approval_owner,
-                    ask_input=partial(_ask_user_input, get_user_input_registry(), emit, approval_owner),
+                    # A subagent cannot ask the user, as a Pi subagent cannot: the CLI gets no answers at once.
+                    ask_input=None,
                     turn_settings=CliTurnSettings(effort=effort),
                     subagent_excluded=SUBAGENT_EXCLUDED_TOOLS,
                     subagent_prompt=program.signature.instructions,

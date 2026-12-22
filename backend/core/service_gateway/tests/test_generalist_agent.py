@@ -35,7 +35,13 @@ from core.api.routers.artifact_library import LibrarySaveRequest, create_artifac
 from core.api.routers.artifacts import ArtifactCreateRequest, create_artifacts_router
 from core.api.routers.setup_draft import SETUP_DRAFT_WRITE_TOOLS
 from core.config import settings
-from core.local.chat_providers.base import TurnCompleted
+from core.local.chat_providers.base import (
+    InputQuestion,
+    ProviderEvent,
+    SessionConfig,
+    TurnCompleted,
+    UserInputRequested,
+)
 from core.local.picked_folders import is_picked
 from core.service_gateway.agents import cli_turn as cli_turn_module
 from core.service_gateway.agents import docs_tools, mcp_connector_tools, pi_bridge, pi_react
@@ -2985,6 +2991,59 @@ async def test_a_cli_subagents_task_that_starts_with_a_slash_is_never_a_cli_comm
     (session,) = factory.sessions
     assert session.prompts[0] != "/review the diff"
     assert "<task>\n/review the diff\n</task>" in session.prompts[0]
+
+
+async def test_a_cli_subagents_question_gets_no_answers_at_once_and_no_card(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A CLI subagent's question gets no answers at once, and the main chat shows no question card.
+
+    A Pi subagent cannot ask the user. Before, a CLI subagent's question
+    opened a card with no parent row and waited up to 900 s (SKY-1373).
+
+    Args:
+        monkeypatch: Installs the fake provider and replaces the MCP session and the parent's CLI turn.
+        tmp_path: The CLI turns' folder.
+    """
+    answers: list[tuple[str, dict[str, list[str]]]] = []
+    answered = asyncio.Event()
+
+    async def script(_config: SessionConfig, provider: Any) -> AsyncIterator[ProviderEvent]:
+        """Ask one question, wait for its answers, then end the turn.
+
+        Args:
+            _config: Unused.
+            provider: The fake session, which records the answers.
+
+        Yields:
+            The events.
+        """
+
+        async def respond_input(request_id: str, given: dict[str, list[str]]) -> None:
+            """Record the answers.
+
+            Args:
+                request_id: The request.
+                given: The answers.
+            """
+            answers.append((request_id, given))
+            answered.set()
+
+        provider.respond_input = respond_input
+        yield UserInputRequested(request_id="q", questions=(InputQuestion(id="q1", question="Which?"),))
+        await asyncio.wait_for(answered.wait(), 5)
+        yield TurnCompleted(resume_id="s", stop_reason="end_turn")
+
+    _install_fake_cli(monkeypatch, script)
+    events: list[dict[str, Any]] = []
+
+    await asyncio.wait_for(
+        _run_cli_subagent(monkeypatch, tmp_path, cli_turn_module.run_host_cli_turn, model="fake/m1", events=events),
+        10,
+    )
+
+    assert answers == [("q", {})]
+    assert not [event for event in events if event.get("event") == "user_input_request"]
 
 
 async def test_a_cli_subagent_that_the_user_cancels_reports_its_reply_so_far(

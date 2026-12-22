@@ -44,6 +44,17 @@ _KEYED = [
 ]
 
 
+@pytest.fixture(autouse=True)
+def _no_cached_cli_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start each test with no host CLI rows and no background listing, so no test leaks them.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    monkeypatch.setattr(local_model_menu, "_last_cli_rows", None)
+    monkeypatch.setattr(local_model_menu, "_cli_warmup", None)
+
+
 @pytest.fixture
 def engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Engine]:
     """Give each test an empty SQLite engine and a temp HOME, with nothing real to read.
@@ -285,3 +296,83 @@ async def test_the_local_menu_lists_the_host_clis_first_then_the_keys_then_manag
         ("anthropic/claude-k", None),
         ("openrouter/a/managed", None),
     ]
+
+
+_CLI_ROW = {"value": "codex-cli/gpt-5", "label": "GPT-5", "provider": "codex-cli", "reasoning_efforts": ["low"]}
+
+
+async def test_the_first_turn_start_lists_the_clis_once_in_the_background(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn start before any listing starts one background listing and does not wait for it.
+
+    Before, the turn-start hint had no host CLI rows until the first subagent call (SKY-1373).
+
+    Args:
+        engine: The test database.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    _menu_sources(monkeypatch, linked=False, hosted=_hosted_catalog)
+    release = asyncio.Event()
+    calls: list[int] = []
+
+    async def host_cli_models() -> list[dict[str, Any]]:
+        """List one CLI model after the test releases the listing.
+
+        Returns:
+            The rows.
+        """
+        calls.append(1)
+        await release.wait()
+        return [_CLI_ROW]
+
+    monkeypatch.setattr(local_model_menu.registry, "host_cli_models", host_cli_models)
+
+    first = await asyncio.wait_for(local_model_menu.local_menu_models(engine, "u", fresh_cli=False), 5)
+    second = await asyncio.wait_for(local_model_menu.local_menu_models(engine, "u", fresh_cli=False), 5)
+    await asyncio.sleep(0)
+
+    assert calls == [1]
+    assert not [row for row in [*first, *second] if row.value == "codex-cli/gpt-5"]
+
+    release.set()
+    warmup = local_model_menu._cli_warmup
+    assert warmup is not None
+    await warmup
+    after = await local_model_menu.local_menu_models(engine, "u", fresh_cli=False)
+
+    assert [row.value for row in after][:1] == ["codex-cli/gpt-5"]
+    assert calls == [1]
+
+
+async def test_a_failed_background_listing_keeps_the_cache_and_never_reaches_the_turn(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A background listing that fails logs a warning, leaves the cache empty, and the turn goes on.
+
+    Args:
+        engine: The test database.
+        monkeypatch: Pytest's monkeypatch fixture.
+        caplog: Pytest's log capture fixture.
+    """
+    _menu_sources(monkeypatch, linked=False, hosted=_hosted_catalog)
+
+    async def host_cli_models() -> list[dict[str, Any]]:
+        """Fail as a broken CLI would.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("the CLI broke")
+
+    monkeypatch.setattr(local_model_menu.registry, "host_cli_models", host_cli_models)
+
+    rows = await local_model_menu.local_menu_models(engine, "u", fresh_cli=False)
+    warmup = local_model_menu._cli_warmup
+    assert warmup is not None
+    await asyncio.wait([warmup])
+    await asyncio.sleep(0)
+
+    assert local_model_menu._last_cli_rows is None
+    assert not [row for row in rows if row.provider == "codex-cli"]
+    assert "Could not list the host CLIs" in caplog.text
