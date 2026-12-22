@@ -123,7 +123,7 @@ training = [
     # template to score ECHO-style observation grounding 1:1 with serving.
     # The FastAPI runtime never imports this. ``transformers`` renders the
     # chat template; ``httpx`` drives the Fireworks echo-logprob scorer.
-    "transformers>=5.10.1",
+    "transformers>=5.25.0",
     "httpx>=0.25",
 ]
 render = [
@@ -240,8 +240,8 @@ hf_sandbox = [
     # core.sandbox.providers.hf_sandbox. Harbor's hf_sandbox uses
     # huggingface_hub.Sandbox, which first ships in 1.22.0. The base install
     # already gets the hub through tokenizers, so this floor also lifts the
-    # base pin. The <2 cap is there because transformers and tokenizers need hub <2.
-    "huggingface-hub>=1.22,<2",
+    # base pin. transformers 5.25.0 (GHSA-p9cj-vqc4-6qf6 fix) needs hub 2.x.
+    "huggingface-hub>=1.22,<3",
 ]
 
 [tool.uv]
