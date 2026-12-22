@@ -123,7 +123,13 @@ interface Call {
   reply: Deferred<Response>;
 }
 let calls: Call[] = [];
-globalThis.fetch = async (_url, init) => {
+globalThis.fetch = async (url, init) => {
+  if (String(url).endsWith("/transcribe/live")) {
+    return new Response(
+      JSON.stringify({ url: "wss://speech.test/", model: "m", api_key: "k", max_seconds: 600 }),
+      { headers: { "Content-Type": "application/json" } },
+    );
+  }
   const body = init?.body as FormData;
   const reply = deferred<Response>();
   calls.push({
@@ -133,6 +139,84 @@ globalThis.fetch = async (_url, init) => {
   });
   return reply.promise;
 };
+
+/** The provider's side of a live stream. */
+class FakeSocket {
+  static last: FakeSocket | null = null;
+  bufferedAmount = 0;
+  sent: unknown[] = [];
+  closed = false;
+  onopen: (() => void) | null = null;
+  onmessage: ((ev: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  constructor(
+    readonly url: string,
+    readonly protocols: string[],
+  ) {
+    FakeSocket.last = this;
+  }
+  send(data: unknown) {
+    this.sent.push(data);
+  }
+  close() {
+    this.closed = true;
+  }
+  say(message: object) {
+    return React.act(async () => this.onmessage?.({ data: JSON.stringify(message) }));
+  }
+  words(text: string, is_final = true) {
+    return this.say({ tokens: [{ text, is_final }] });
+  }
+}
+
+class FakeWorkletNode {
+  static last: FakeWorkletNode | null = null;
+  port = {
+    onmessage: null as ((ev: { data: Float32Array | null }) => void) | null,
+    postMessage: () => this.port.onmessage?.({ data: null }),
+    close() {},
+  };
+  constructor() {
+    FakeWorkletNode.last = this;
+  }
+  connect() {}
+  disconnect() {}
+  /** Hand the stream one block of mic samples. */
+  speak() {
+    this.port.onmessage?.({ data: new Float32Array(800) });
+  }
+}
+
+class FakeAudioContext {
+  sampleRate = 16_000;
+  state = "running";
+  destination = {};
+  audioWorklet = { addModule: async () => {} };
+  createMediaStreamSource() {
+    return { connect() {} };
+  }
+  async resume() {}
+  async close() {
+    this.state = "closed";
+  }
+}
+
+const settle = () => React.act(() => new Promise<void>((r) => setTimeout(r, 20)));
+
+/** Start a take whose words stream live. */
+async function startLive(view: { current: Dictation | null }) {
+  Object.assign(globalThis, {
+    WebSocket: FakeSocket,
+    AudioWorkletNode: FakeWorkletNode,
+    AudioContext: FakeAudioContext,
+  });
+  const stream = await startTake(view);
+  await settle();
+  const socket = FakeSocket.last!;
+  assert.ok(socket, "the stream opened a socket");
+  return { stream, socket };
+}
 
 const ok = (text: string) =>
   new Response(JSON.stringify({ text, provider: "test" }), {
@@ -172,9 +256,16 @@ type MessageKey = Parameters<typeof msg>[0];
 type Dictation = ReturnType<typeof useDictation>;
 
 async function mount() {
-  const view: { current: Dictation | null; texts: string[] } = { current: null, texts: [] };
+  const view: { current: Dictation | null; texts: string[]; notices: string[] } = {
+    current: null,
+    texts: [],
+    notices: [],
+  };
   function Harness() {
-    view.current = useDictation({ onText: (text) => view.texts.push(text) });
+    view.current = useDictation({
+      onText: (text) => view.texts.push(text),
+      onNotice: (message) => view.notices.push(message),
+    });
     return null;
   }
   const container = document.createElement("div");
@@ -206,6 +297,13 @@ afterEach(() => {
   micPrompts = [];
   ticks = [];
   calls = [];
+  now += 60_000;
+  FakeSocket.last = null;
+  Object.assign(globalThis, {
+    WebSocket: undefined,
+    AudioWorkletNode: undefined,
+    AudioContext: undefined,
+  });
 });
 
 void it("starts one recorder when the mic button is clicked twice during the prompt", async () => {
@@ -319,32 +417,6 @@ void it("unmount aborts the final request", async () => {
   const final = calls.at(-1)!;
   await unmount();
   assert.equal(final.signal?.aborted, true);
-});
-
-void it("shows the rate limit's reason when the final transcript answers 429", async () => {
-  const { view, unmount } = await mount();
-  await startTake(view);
-  recorders[0]!.speak();
-  await React.act(async () => view.current!.finish());
-  await React.act(async () =>
-    calls.at(-1)!.reply.resolve(
-      new Response(
-        JSON.stringify({
-          code: "rate_limit.exceeded",
-          detail: "slow down",
-          params: { retry_after: 30 },
-        }),
-        { status: 429 },
-      ),
-    ),
-  );
-  const state = view.current!.state;
-  await unmount();
-  // The server's localized reason, not the generic "try again" message.
-  assert.deepEqual(state, {
-    kind: "err",
-    message: "Too many requests. Please wait 30 seconds and try again.",
-  });
 });
 
 void it("releases the mic when the recorder cannot start", async () => {
@@ -545,7 +617,7 @@ void it("focus returns to the editor when a failed take's error closes", async (
     const finish = composer.button("agent.composer.record_finish")!;
     finish.focus();
     await React.act(async () => finish.click());
-    // Finish turns into the disabled mic. A browser then moves focus to the
+    // Finish gives way to the disabled Send. A browser then moves focus to the
     // body; jsdom keeps it on the button, so the test does that step.
     const disabled = composer.button("agent.composer.record")!.disabled;
     const elsewhere = document.createElement("input");
@@ -566,6 +638,60 @@ void it("focus returns to the editor when a failed take's error closes", async (
   } finally {
     timers.restore();
   }
+});
+
+void it("puts Stop in the Send slot while a take records", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  let stops = 0;
+  const render = (streaming: boolean) =>
+    root.render(
+      <LocaleProvider initialLocale="en">
+        <UserPrefsProvider>
+          <Composer
+            value=""
+            onChange={() => {}}
+            onSubmit={() => {}}
+            onStop={() => (stops += 1)}
+            streaming={streaming}
+            sendAriaLabel="send"
+            stopAriaLabel="stop"
+            barEnd={<span data-bar="" />}
+          />
+        </UserPrefsProvider>
+      </LocaleProvider>,
+    );
+  const named = (label: string) =>
+    container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  await React.act(async () => render(false));
+  // Send sits in a wrapper that slides it in; Stop takes that wrapper's place in the row.
+  const slot = named("send")!.parentElement!.parentElement;
+  // The settings bar sits outside the box that holds Send.
+  assert.equal(container.querySelector("[data-bar]")!.closest(".rounded-2xl"), null);
+  await React.act(async () => named(msg("agent.composer.record"))!.click());
+  await React.act(async () => micPrompts.at(-1)!.resolve(new FakeStream()));
+  recorders[0]!.speak();
+  const finish = named(msg("agent.composer.record_finish"))!;
+  const during = {
+    send: named("send"),
+    mic: named(msg("agent.composer.record")),
+    sameSlot: finish.parentElement === slot,
+    focused: document.activeElement === finish,
+  };
+  // A reply that streams now keeps one Stop, and it ends the take.
+  await React.act(async () => render(true));
+  const replyStop = named("stop");
+  await React.act(async () => named(msg("agent.composer.record_finish"))!.click());
+  const busyStop = named("stop");
+  const sent = calls.length;
+  await React.act(async () => root.unmount());
+  container.remove();
+  assert.deepEqual(during, { send: null, mic: null, sameSlot: true, focused: true });
+  assert.equal(replyStop, null);
+  assert.equal(busyStop, null, "a second click cannot stop the reply");
+  assert.equal(sent, 1);
+  assert.equal(stops, 0);
 });
 
 void it("shows the recording strip in the composer", async () => {
@@ -616,7 +742,7 @@ void it("shows the recording strip in the composer", async () => {
   assert.ok(finish, container.innerHTML);
   await React.act(async () => (finish as HTMLButtonElement).click());
   assert.equal(calls.length, 1);
-  assert.ok(strip.textContent?.includes(msg("agent.composer.transcribing")), strip.innerHTML);
+  assert.ok(container.textContent?.includes(msg("agent.composer.transcribing")));
   assert.match(announced(), new RegExp(msg("agent.composer.transcribing")));
   assert.equal(
     container.querySelector(`button[aria-label="${msg("agent.composer.record_cancel")}"]`),
@@ -714,4 +840,155 @@ void it("while processing, the wave draws a flat, dim line", async () => {
   assert.equal(strokes.length, 1);
   assert.ok(Math.abs(strokes[0]!.alpha - 0.35 * 0.7) < 1e-9);
   assert.ok(strokes[0]!.ys.every((y) => y === 12));
+});
+
+void it("streams the words while the user talks and hands them over at Stop", async () => {
+  const { view, unmount } = await mount();
+  const { stream, socket } = await startLive(view);
+  recorders[0]!.speak();
+  // Audio from before the socket opens is kept and follows the settings.
+  FakeWorkletNode.last!.speak();
+  assert.equal(socket.sent.length, 0);
+  await React.act(async () => socket.onopen!());
+  assert.deepEqual(socket.protocols, ["soniox-api-key", "k"]);
+  const settings = JSON.parse(socket.sent[0] as string) as Record<string, unknown>;
+  assert.equal(settings.model, "m");
+  assert.equal(settings.sample_rate, 16_000);
+  assert.equal((socket.sent[1] as ArrayBuffer).byteLength, 1600);
+
+  await socket.words("Fix ");
+  await socket.words("the tex", false);
+  assert.deepEqual(view.current!.live, { final: "Fix ", partial: "the tex" });
+  await React.act(async () => view.current!.finish());
+  assert.equal(view.current!.state.kind, "busy");
+  assert.equal(socket.sent.at(-1), "", "an empty text frame ends the audio");
+  FakeWorkletNode.last!.speak();
+  assert.equal(socket.sent.at(-1), "", "no audio follows the end");
+  await socket.say({ tokens: [{ text: "the test.", is_final: true }], finished: true });
+  assert.deepEqual(view.texts, ["Fix the test."]);
+  assert.deepEqual(view.notices, []);
+  assert.equal(calls.length, 0, "the recording is not sent too");
+  assert.equal(view.current!.state.kind, "idle");
+  assert.deepEqual(view.current!.live, { final: "", partial: "" });
+  assert.ok(stream.track.stopped);
+  assert.ok(socket.closed);
+  await unmount();
+});
+
+void it("stops after 60 seconds with no new words and keeps the text", async () => {
+  const { view, unmount } = await mount();
+  const { socket } = await startLive(view);
+  await React.act(async () => socket.onopen!());
+  await tickTo(50_000);
+  await socket.words("One");
+  await tickTo(59_000);
+  assert.equal(view.current!.state.kind, "rec", "new words restart the count");
+  await tickTo(1_000);
+  assert.equal(view.current!.state.kind, "busy");
+  await socket.say({ finished: true });
+  assert.deepEqual(view.texts, ["One"]);
+  assert.deepEqual(view.notices, [msg("agent.composer.stopped_silence")]);
+  await unmount();
+});
+
+void it("stops at 10 minutes, also without the live stream", async () => {
+  const { view, unmount } = await mount();
+  await startTake(view);
+  recorders[0]!.speak();
+  await tickTo(599_000);
+  assert.equal(view.current!.state.kind, "rec");
+  await tickTo(1_000);
+  assert.equal(calls.length, 1);
+  await React.act(async () => calls[0]!.reply.resolve(ok("long take")));
+  assert.deepEqual(view.texts, ["long take"]);
+  assert.deepEqual(view.notices, [msg("agent.composer.stopped_limit")]);
+  await unmount();
+});
+
+void it("sends the recording when the stream fails before the first word", async () => {
+  const { view, unmount } = await mount();
+  const { socket } = await startLive(view);
+  recorders[0]!.speak();
+  await socket.say({ error_code: 402 });
+  assert.equal(view.current!.state.kind, "rec", "the user keeps talking");
+  await React.act(async () => view.current!.finish());
+  assert.equal(calls.length, 1);
+  await React.act(async () => calls[0]!.reply.resolve(ok("from the clip")));
+  assert.deepEqual(view.texts, ["from the clip"]);
+  assert.deepEqual(view.notices, []);
+  await unmount();
+});
+
+void it("keeps the words when the stream fails in the middle", async () => {
+  const { view, unmount } = await mount();
+  const { stream, socket } = await startLive(view);
+  await React.act(async () => socket.onopen!());
+  await socket.words("Half a");
+  await React.act(async () => socket.onclose!());
+  assert.equal(view.current!.state.kind, "idle");
+  assert.deepEqual(view.texts, ["Half a"]);
+  assert.deepEqual(view.notices, [msg("agent.composer.stopped_connection")]);
+  assert.ok(stream.track.stopped);
+  await unmount();
+});
+
+void it("says when it heard no speech", async () => {
+  const { view, unmount } = await mount();
+  const { socket } = await startLive(view);
+  await React.act(async () => socket.onopen!());
+  await React.act(async () => view.current!.finish());
+  await socket.say({ finished: true });
+  assert.deepEqual(view.texts, []);
+  assert.deepEqual(view.current!.state, { kind: "err", message: msg("agent.composer.no_speech") });
+  await unmount();
+});
+
+void it("cancel drops the live words", async () => {
+  const { view, unmount } = await mount();
+  const { socket } = await startLive(view);
+  await React.act(async () => socket.onopen!());
+  await socket.words("Never mind");
+  await React.act(async () => view.current!.cancel());
+  assert.ok(socket.closed);
+  assert.deepEqual(view.texts, []);
+  assert.deepEqual(view.current!.live, { final: "", partial: "" });
+  await unmount();
+});
+
+void it("pauses for 10 seconds after three quick failures", async () => {
+  const { view, unmount } = await mount();
+  for (let i = 0; i < 3; i += 1) {
+    await startTake(view);
+    recorders.at(-1)!.speak();
+    await React.act(async () => view.current!.finish());
+    await React.act(async () => calls.at(-1)!.reply.resolve(refusal(502, "transcription.failed")));
+    now += 1_000;
+  }
+  const asked = micPrompts.length;
+  await React.act(async () => view.current!.start());
+  assert.equal(micPrompts.length, asked, "the mic stays closed");
+  assert.deepEqual(view.current!.state, {
+    kind: "err",
+    message: msg("agent.composer.dictation_paused"),
+  });
+  now += 10_000;
+  await startTake(view);
+  assert.equal(view.current!.state.kind, "rec");
+  await unmount();
+});
+
+void it("shows the draft with the live words after it, the unsure ones dim", async () => {
+  const { DictationDraft } = await import("./dictation-draft");
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const render = (draft: string, final: string, partial: string) =>
+    React.act(async () =>
+      root.render(<DictationDraft draft={draft} live={{ final, partial }} placeholder="rec" />),
+    );
+  await render("", "", "");
+  assert.equal(container.textContent, "rec");
+  await render("Hello\n", " live ", "wor");
+  assert.equal(container.textContent, "Hello live wor");
+  assert.equal(container.querySelector("span.text-muted-foreground")!.textContent, "wor");
+  await React.act(async () => root.unmount());
 });

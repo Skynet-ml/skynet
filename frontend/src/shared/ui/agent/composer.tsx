@@ -52,6 +52,7 @@ import {
   type SlashCommand,
 } from "./slash-commands";
 import type { AgentMessage } from "./types";
+import { DictationDraft } from "./dictation-draft";
 import { DictationWave } from "./dictation-wave";
 import { matchMentions, matchSkills, mentionAt, type SkillMention } from "./file-mentions";
 import { RichMarkdownEditor, type RichEditorHandle } from "./rich-markdown/editor";
@@ -79,11 +80,11 @@ interface ComposerProps {
   streamingHue?: string;
   sendAriaLabel?: string;
   stopAriaLabel?: string;
-  /** Optional model selector chip rendered at the inline start of the control row. */
-  modelMenu?: React.ReactNode;
-  /** Optional controls rendered after the model selector, such as permission
-   *  controls. */
-  leadingControls?: React.ReactNode;
+  /** Start of the bar under the box: where the chat works. */
+  barStart?: React.ReactNode;
+  /** End of the bar under the box: context use, permissions and the model.
+   *  With neither slot the bar does not render. */
+  barEnd?: React.ReactNode;
   /** Keep controls below the draft by default; model-free playgrounds can opt
    *  into a single row. */
   layout?: "stacked" | "inline";
@@ -244,15 +245,14 @@ function tabIsEditing(view: EditorView): boolean {
 }
 
 /**
- * The shared chat composer, laid out Codex-style: one bordered box holding a
- * borderless rich Markdown editor with a control row docked under it. The + attach button
- * (any file type; the agent reads it at its workspace path) and the trust control sit at
- * the inline start; the model chip, the dictation mic and the circular
- * send/stop button sit at the inline end. While dictating, the textarea swaps
- * for a recording strip (pulsing dot, timer, live waveform, cancel) and the mic
- * becomes the finish control; while the take is transcribed the waveform
- * freezes under a sweep; the transcript is appended to the draft for review,
- * never auto-sent.
+ * The shared chat composer, laid out like the Claude app: one bordered box holds a
+ * borderless rich Markdown editor and only the input actions. The + attach button (any
+ * file type; the agent reads it at its workspace path) sits at the inline start, the
+ * dictation mic and the send/stop button at the inline end. The chat's settings sit in a
+ * bar under the box. While dictating, the textarea swaps for a recording strip (pulsing
+ * dot, timer, live waveform, cancel) and Send becomes the same Stop button that ends a
+ * reply; here it ends the take. While the take is transcribed the waveform freezes under a
+ * sweep; the transcript is appended to the draft for review, never auto-sent.
  */
 export function Composer({
   value,
@@ -265,8 +265,8 @@ export function Composer({
   streamingHue,
   sendAriaLabel = msg("auto.shared.ui.agent.composer.literal.1"),
   stopAriaLabel = msg("auto.shared.ui.agent.composer.literal.2"),
-  modelMenu,
-  leadingControls,
+  barStart,
+  barEnd,
   layout = "stacked",
   className,
   midTurn,
@@ -289,6 +289,7 @@ export function Composer({
   skills,
 }: ComposerProps) {
   const inline = layout === "inline";
+  const hasBar = Boolean(barStart || barEnd);
   const editorRef = React.useRef<RichEditorHandle | null>(null);
   const { locale } = useLocale();
 
@@ -301,20 +302,32 @@ export function Composer({
     onText: (text) => {
       const prev = valueRef.current;
       onChange(prev.trim() ? `${prev.replace(/\s+$/, "")} ${text}` : text);
-      // The editor remounts from the recording strip on this same commit —
+      // The editor remounts from the live text on this same commit —
       // focus it once it's back in the tree.
       requestAnimationFrame(() => editorRef.current?.focus());
     },
+    onNotice: (message) => toast.info(message),
   });
   const dictating = dictation.state.kind !== "idle";
+  const recording = dictation.state.kind === "rec";
+  // The mic unmounts when a take starts, so a keyboard start hands its focus to Stop.
+  const keyboardStart = React.useRef(false);
   // Without a mid-turn handler a streaming turn locks the input as before.
   const locked = Boolean(streaming && !midTurn);
   const hasDraft = value.trim().length > 0;
   const canSend = hasDraft || sendsEmpty;
+  // Like the Claude app, an empty box shows only the mic; a take keeps the slot while it runs.
+  const showSend = canSend || dictating;
   // An agent chat swaps Send for Stop while it answers and the box is empty,
   // so a touch screen, which has no Escape key, can still stop the answer.
   // Line comments alone do not count: a mid-turn send needs typed text.
-  const showStop = Boolean(streaming && onStop && (!midTurn || !hasDraft));
+  // While a take is transcribed the slot stays on Send: a second click on the
+  // take's Stop must not stop the reply.
+  const stop = recording
+    ? { label: msg("agent.composer.record_finish"), onClick: dictation.finish }
+    : streaming && onStop && (!midTurn || !hasDraft) && dictation.state.kind !== "busy"
+      ? { label: stopAriaLabel, onClick: onStop }
+      : null;
   // A command whose options the menu lists after a pick: the draft is then
   // the options' filter, not "/name value" typed out.
   const [picking, setPicking] = React.useState<string | null>(null);
@@ -734,7 +747,11 @@ export function Composer({
   return (
     <form
       onSubmit={handleSubmit}
-      className={cn("border-t border-border/40 px-3 py-3 shrink-0", className)}
+      className={cn(
+        "border-t border-border/40 px-3 pt-3 shrink-0",
+        hasBar ? "pb-1.5" : "pb-3",
+        className,
+      )}
     >
       {lengthNotice === value && (
         <p role="alert" className="px-2 py-1 text-xs text-destructive">
@@ -1128,7 +1145,7 @@ export function Composer({
               </RichMarkdownEditor>
               {skillHover.card}
             </div>
-          ) : (
+          ) : dictation.state.kind === "err" ? (
             <div
               className={cn(
                 "flex items-center gap-2 text-sm",
@@ -1137,60 +1154,26 @@ export function Composer({
                   : "h-[44px] px-4 sm:h-[42px] [@media(hover:none)_and_(pointer:coarse)]:h-[44px]",
               )}
             >
-              {(dictation.state.kind === "rec" || dictation.state.kind === "busy") && (
-                <>
-                  {dictation.state.kind === "rec" ? (
-                    <span className="relative flex size-2 shrink-0" aria-hidden>
-                      <span className="absolute inset-0 rounded-full bg-[var(--danger)] opacity-60 motion-safe:animate-ping" />
-                      <span className="relative size-2 rounded-full bg-[var(--danger)]" />
-                    </span>
-                  ) : (
-                    <Spinner className="size-3.5 shrink-0 text-muted-foreground" />
-                  )}
-                  <DictationWave
-                    stream={dictation.stream}
-                    processing={dictation.state.kind === "busy"}
-                    className={cn(
-                      "min-w-16 flex-1 transition-colors duration-300 motion-reduce:transition-none",
-                      dictation.state.kind === "busy" ? "text-muted-foreground" : "text-foreground",
-                    )}
-                  />
-                  {/* The timer changes each second, so screen readers skip it. */}
-                  <span
-                    aria-hidden
-                    className="shrink-0 text-xs font-medium tabular-nums text-muted-foreground"
-                    dir="ltr"
-                  >
-                    {formatRecSeconds(dictation.seconds)}
-                  </span>
-                  {dictation.state.kind === "rec" ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        dictation.cancel();
-                        refocus();
-                      }}
-                      aria-label={msg("agent.composer.record_cancel")}
-                      className="close-button shrink-0"
-                    >
-                      <X />
-                    </button>
-                  ) : (
-                    <span className="shrink-0 truncate text-xs text-muted-foreground">
-                      {msg("agent.composer.transcribing")}
-                    </span>
-                  )}
-                </>
-              )}
-              {dictation.state.kind === "err" && (
-                <span
-                  className="line-clamp-2 text-xs leading-snug text-destructive"
-                  title={dictation.state.message}
-                >
-                  {dictation.state.message}
-                </span>
-              )}
+              <span
+                className="line-clamp-2 text-xs leading-snug text-destructive"
+                title={dictation.state.message}
+              >
+                {dictation.state.message}
+              </span>
             </div>
+          ) : (
+            <DictationDraft
+              draft={value}
+              live={dictation.live}
+              placeholder={msg(
+                recording ? "agent.composer.recording" : "agent.composer.transcribing",
+              )}
+              className={
+                inline
+                  ? "max-h-[calc(max(1lh,round(down,25dvh,1lh))_+_16px)] min-h-[44px] min-w-0 flex-1 px-3 py-2 sm:min-h-9 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]"
+                  : "max-h-[calc(max(1lh,round(down,25dvh,1lh))_+_22px)] min-h-[44px] px-4 py-[11px] sm:min-h-[42px] [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]"
+              }
+            />
           )}
 
           <div
@@ -1227,82 +1210,129 @@ export function Composer({
                 </TooltipButton>
               </>
             )}
-            {leadingControls && (
-              <div className="flex min-w-0 items-center gap-1">{leadingControls}</div>
+            {(recording || dictation.state.kind === "busy") && (
+              <div
+                className={cn("flex min-w-0 items-center gap-2", inline ? "w-36" : "flex-1 px-2")}
+              >
+                {recording ? (
+                  <span className="relative flex size-2 shrink-0" aria-hidden>
+                    <span className="absolute inset-0 rounded-full bg-[var(--danger)] opacity-60 motion-safe:animate-ping" />
+                    <span className="relative size-2 rounded-full bg-[var(--danger)]" />
+                  </span>
+                ) : (
+                  <Spinner className="size-3.5 shrink-0 text-muted-foreground" />
+                )}
+                <DictationWave
+                  stream={dictation.stream}
+                  processing={!recording}
+                  className={cn(
+                    "min-w-8 flex-1 transition-colors duration-300 motion-reduce:transition-none",
+                    recording ? "text-foreground" : "text-muted-foreground",
+                  )}
+                />
+                {/* The timer changes each second, so screen readers skip it. */}
+                <span
+                  aria-hidden
+                  className="shrink-0 text-xs font-medium tabular-nums text-muted-foreground"
+                  dir="ltr"
+                >
+                  {formatRecSeconds(dictation.seconds)}
+                </span>
+                {recording && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      dictation.cancel();
+                      refocus();
+                    }}
+                    aria-label={msg("agent.composer.record_cancel")}
+                    className="close-button shrink-0"
+                  >
+                    <X />
+                  </button>
+                )}
+              </div>
             )}
             <div className="ms-auto flex min-w-0 items-center justify-end gap-1.5">
-              {modelMenu}
-              {showMic &&
-                (dictation.state.kind === "rec" ? (
-                  <TooltipButton tooltip={msg("agent.composer.record_finish")} side="top">
-                    <Button
-                      type="button"
-                      size="icon"
-                      onClick={dictation.finish}
-                      className="shrink-0 rounded-full"
-                      aria-label={msg("agent.composer.record_finish")}
-                    >
-                      <Check className="size-4" />
-                    </Button>
-                  </TooltipButton>
-                ) : (
-                  <TooltipButton tooltip={msg("agent.composer.record")} side="top">
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      onClick={() => void dictation.start()}
-                      disabled={
-                        disabled || locked || dictation.starting || dictation.state.kind === "busy"
-                      }
-                      className="shrink-0 rounded-lg text-muted-foreground hover:text-foreground"
-                      aria-label={msg("agent.composer.record")}
-                    >
-                      <Microphone className="size-4" />
-                    </Button>
-                  </TooltipButton>
-                ))}
-              {/* While an agent chat answers, a draft keeps Send: Send queues, Cmd+Enter steers, Escape stops. */}
-              {!showStop && (
-                <TooltipButton
-                  side="top"
-                  tooltip={
-                    !streaming && sendBlocked
-                      ? sendBlocked
-                      : streaming && midTurn
-                        ? msg("agent.composer.queue")
-                        : sendAriaLabel
-                  }
-                >
+              {showMic && !recording && (
+                <TooltipButton tooltip={msg("agent.composer.record")} side="top">
                   <Button
-                    type="submit"
-                    size={null}
-                    autoTooltip={false}
-                    // A blocked Send stays hoverable and focusable, so its tooltip can say why.
-                    className={cn(
-                      COMPOSER_ACTION,
-                      "bg-composer-send text-white hover:bg-composer-send-hover disabled:bg-transparent disabled:text-foreground/40 disabled:opacity-100 aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
-                    )}
-                    aria-disabled={(!streaming && !!sendBlocked) || undefined}
-                    disabled={disabled || dictating || !canSend}
-                    aria-label={streaming && midTurn ? msg("agent.composer.queue") : sendAriaLabel}
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    onClick={(e) => {
+                      keyboardStart.current = e.detail === 0;
+                      void dictation.start();
+                    }}
+                    disabled={
+                      disabled || locked || dictation.starting || dictation.state.kind === "busy"
+                    }
+                    className="shrink-0 rounded-lg text-muted-foreground hover:text-foreground"
+                    aria-label={msg("agent.composer.record")}
                   >
-                    <ArrowUp className="size-5" aria-hidden="true" />
+                    <Microphone className="size-4" />
                   </Button>
                 </TooltipButton>
               )}
-              {showStop && (
-                <TooltipButton tooltip={stopAriaLabel} side="top">
+              {/* While an agent chat answers, a draft keeps Send: Send queues, Cmd+Enter steers, Escape stops. */}
+              {/* Send appears only once there is something to send: it slides in and moves the mic left. */}
+              {!stop && (
+                <div
+                  inert={!showSend}
+                  className={cn(
+                    "flex shrink-0 justify-end transition-[width,margin,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+                    showSend ? "w-7 opacity-100" : "-ms-1.5 w-0 overflow-hidden opacity-0",
+                  )}
+                >
+                  <TooltipButton
+                    side="top"
+                    tooltip={
+                      !streaming && sendBlocked
+                        ? sendBlocked
+                        : streaming && midTurn
+                          ? msg("agent.composer.queue")
+                          : sendAriaLabel
+                    }
+                  >
+                    <Button
+                      type="submit"
+                      size={null}
+                      autoTooltip={false}
+                      // A blocked Send stays hoverable and focusable, so its tooltip can say why.
+                      className={cn(
+                        COMPOSER_ACTION,
+                        "transition-[box-shadow,transform] duration-200 motion-reduce:transition-none",
+                        !showSend && "scale-75",
+                        "bg-composer-send text-white hover:bg-composer-send-hover disabled:bg-transparent disabled:text-foreground/40 disabled:opacity-100 aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
+                      )}
+                      aria-disabled={(!streaming && !!sendBlocked) || undefined}
+                      disabled={disabled || dictating || !canSend}
+                      aria-label={
+                        streaming && midTurn ? msg("agent.composer.queue") : sendAriaLabel
+                      }
+                    >
+                      <ArrowUp className="size-5" aria-hidden="true" />
+                    </Button>
+                  </TooltipButton>
+                </div>
+              )}
+              {stop && (
+                <TooltipButton tooltip={stop.label} side="top">
                   <Button
                     type="button"
                     size={null}
                     variant="ghost"
-                    onClick={onStop}
+                    onClick={stop.onClick}
+                    ref={(el) => {
+                      if (!el || !recording || !keyboardStart.current) return;
+                      keyboardStart.current = false;
+                      el.focus();
+                    }}
                     className={cn(
                       COMPOSER_ACTION,
-                      "text-foreground animate-in fade-in-0 [--tw-animation-duration:120ms] hover:bg-black/10 hover:text-foreground active:bg-black/[0.145] dark:hover:bg-white/[0.075] dark:active:bg-white/[0.145]",
+                      "bg-composer-send text-white animate-in fade-in-0 [--tw-animation-duration:120ms] hover:bg-composer-send-hover hover:text-white active:bg-composer-send",
                     )}
-                    aria-label={stopAriaLabel}
+                    aria-label={stop.label}
                   >
                     <Square weight="fill" className="size-5" aria-hidden="true" />
                   </Button>
@@ -1312,6 +1342,12 @@ export function Composer({
           </div>
         </div>
       </ComposerLoader>
+      {hasBar && (
+        <div className="mt-1 flex min-w-0 items-center gap-1 px-1">
+          {barStart}
+          <div className="ms-auto flex min-w-0 items-center justify-end gap-1">{barEnd}</div>
+        </div>
+      )}
     </form>
   );
 }

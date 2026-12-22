@@ -1,0 +1,236 @@
+"""Tests: the Mac app chat's subagents list and meter the composer's Local menu models.
+
+The subagent catalogue reads the saved keys and the linked account's Managed
+models as the composer does; run setup keeps the run catalogue. Every source
+here is a fake: no key, account or network.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Callable, Iterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.engine import Engine
+
+from core.api import local_model_menu
+from core.api.errors import DomainError
+from core.api.model_catalog import CatalogModel
+from core.api.routers import _helpers as helpers_module
+from core.api.routers import models as models_module
+from core.api.tests.conftest import bypass_auth
+from core.config import settings
+from core.constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
+
+_HOSTED = [
+    CatalogModel(value="openrouter/a/managed", label="Managed", provider="openrouter", available=True),
+    CatalogModel(value="openrouter/b/off", label="Off", provider="openrouter", available=False),
+    CatalogModel(
+        value="openrouter/c/keyed", label="Keyed", provider="openrouter", byok_provider="openrouter", available=True
+    ),
+    CatalogModel(value="anthropic/claude-direct", label="Direct", provider="anthropic", available=True),
+    CatalogModel(value="claude-code/sonnet", label="Sonnet", provider="claude-code", available=True),
+]
+_KEYED = [
+    CatalogModel(value="openrouter/a/managed", label="Keyed", provider="openrouter", byok_provider="openrouter"),
+    CatalogModel(value="anthropic/claude-k", label="Claude", provider="anthropic", byok_provider="anthropic"),
+]
+
+
+@pytest.fixture
+def engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Engine]:
+    """Give each test an empty SQLite engine and a temp HOME, with nothing real to read.
+
+    Args:
+        tmp_path: Pytest's per-test folder.
+        monkeypatch: Pytest's monkeypatch fixture.
+
+    Yields:
+        The engine.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path))
+    db = create_engine(f"sqlite:///{tmp_path / 'local.db'}", connect_args={"check_same_thread": False})
+    yield db
+    db.dispose()
+
+
+def _menu_sources(monkeypatch: pytest.MonkeyPatch, *, linked: bool, hosted: Callable[[str], dict[str, Any]]) -> None:
+    """Fake the menu's sources: two saved keys, the account link and the hosted ``/models`` read.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        linked: Whether an account is linked.
+        hosted: Answers a hosted path, or raises as hosted does.
+    """
+    monkeypatch.setattr(local_model_menu, "byok_catalog_for_user", lambda vault, user: SimpleNamespace(models=_KEYED))
+    monkeypatch.setattr(local_model_menu.hosted_link, "link_status", lambda engine, user: object() if linked else None)
+    monkeypatch.setattr(local_model_menu.hosted_link, "hosted_get", lambda engine, user, path: hosted(path))
+
+
+def _hosted_catalog(path: str) -> dict[str, Any]:
+    """Answer the hosted ``/models`` read with the test catalogue.
+
+    Args:
+        path: The hosted path.
+
+    Returns:
+        The hosted catalogue, with one row that is not a model.
+    """
+    assert path == "/models"
+    return {"models": [*(row.model_dump() for row in _HOSTED), {"value": 3}]}
+
+
+def test_managed_lists_the_hosted_catalogue_as_the_composer_does(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Managed is the linked account's ``/models``: available OpenRouter rows with no key, as the composer keeps.
+
+    Before, Managed read the bundled LiteLLM registry, so it listed models the
+    account does not offer and missed the ones it does.
+
+    Args:
+        engine: The test database.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    _menu_sources(monkeypatch, linked=True, hosted=_hosted_catalog)
+
+    rows = local_model_menu.key_and_managed_models(engine, "u")
+
+    assert [row.value for row in rows] == [
+        "openrouter::openrouter/a/managed",
+        "anthropic/claude-k",
+        "openrouter/a/managed",
+    ]
+
+
+def test_a_hosted_failure_leaves_managed_empty(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """When hosted does not answer, Managed is empty and the saved keys still list.
+
+    Args:
+        engine: The test database.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+
+    def down(path: str) -> dict[str, Any]:
+        """Fail as an unreachable hosted does.
+
+        Args:
+            path: Ignored.
+
+        Raises:
+            DomainError: Always.
+        """
+        raise DomainError("hosted_link.unreachable", status=503)
+
+    _menu_sources(monkeypatch, linked=True, hosted=down)
+
+    rows = local_model_menu.key_and_managed_models(engine, "u")
+
+    assert [row.value for row in rows] == ["openrouter::openrouter/a/managed", "anthropic/claude-k"]
+
+
+def test_no_link_reads_no_hosted_catalogue(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no linked account there is no Managed group, and hosted is not called.
+
+    Args:
+        engine: The test database.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+
+    def no_call(path: str) -> dict[str, Any]:
+        """Fail: an unlinked Mac does not call hosted.
+
+        Args:
+            path: Ignored.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("called hosted")
+
+    _menu_sources(monkeypatch, linked=False, hosted=no_call)
+
+    rows = local_model_menu.key_and_managed_models(engine, "u")
+
+    assert [row.value for row in rows] == ["openrouter::openrouter/a/managed", "anthropic/claude-k"]
+
+
+def test_mac_run_setup_lists_only_the_run_catalogue(monkeypatch: pytest.MonkeyPatch) -> None:
+    """In the Mac app ``/models/for-agent`` still lists the run catalogue, with no CLI or keyed id.
+
+    The setup agent copies a listed ``name`` into a run's model config, and
+    no run path accepts a host CLI, keyed or custom-endpoint id.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(models_module, "get_catalog_cached", lambda: SimpleNamespace(models=_HOSTED[:1]))
+    app = FastAPI()
+    app.include_router(models_module.create_models_router())
+    bypass_auth(app)
+
+    rows = TestClient(app).get("/models/for-agent").json()["models"]
+
+    assert [row["name"] for row in rows] == ["openrouter/a/managed"]
+    assert "source" not in rows[0]
+
+
+class _LM:
+    """A metered LM stub with a billing source of its own, or none."""
+
+    def __init__(self, token_source: str | None) -> None:
+        """Hold the source.
+
+        Args:
+            token_source: The LM's own billing source, or ``None`` to bill as the turn.
+        """
+        self.token_source = token_source
+        self.history: list[dict[str, Any]] = []
+
+
+def test_a_turn_meters_each_subagent_under_its_own_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A managed chat with a saved-key subagent meters the key's LM as BYOK and the rest as managed.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    parent, keyed, managed = _LM(None), _LM(TOKEN_SOURCE_BYOK), _LM(TOKEN_SOURCE_MANAGED)
+    metered: list[tuple[str, list[Any]]] = []
+    monkeypatch.setattr(
+        helpers_module,
+        "meter_llm_run",
+        lambda engine, user, lms, *, description, token_source: metered.append((token_source, lms)),
+    )
+
+    async def events() -> AsyncIterator[dict[str, Any]]:
+        """Yield nothing: the turn ends at once.
+
+        Yields:
+            No events.
+        """
+        for event in ():
+            yield event
+
+    async def drain() -> None:
+        """Run the metered stream to its end."""
+        stream = helpers_module.stream_with_llm_metering(
+            events(),
+            job_store=SimpleNamespace(engine=object()),
+            username="u",
+            description="Agent chat",
+            usage_sink=[parent, keyed, managed],
+            token_source=TOKEN_SOURCE_MANAGED,
+        )
+        async for _event in stream:
+            pass
+
+    asyncio.run(drain())
+
+    assert metered == [(TOKEN_SOURCE_MANAGED, [parent, managed]), (TOKEN_SOURCE_BYOK, [keyed])]

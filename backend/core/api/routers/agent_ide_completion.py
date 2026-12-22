@@ -30,7 +30,6 @@ from ...billing.runtime import BudgetRuntime, UsagePendingError
 from ...config import settings
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..openrouter_byok import own_openrouter_key
-from ..rate_limit import RateLimiter, shared_redis_client
 from ..suggest_model import byok_suggest_model, hosted_suggest_model
 from .execution_budgets import budget_http_error
 
@@ -45,9 +44,6 @@ MAX_SUFFIX_CHARS = 2000
 MAX_PATH_CHARS = 400
 # One completion is a few lines. The cap also bounds the reserved output.
 MAX_OUTPUT_TOKENS = 256
-# The client waits about 400 ms after the last key, so a fast typist sends
-# about two calls a second at most. This cap stops a loop, not a person.
-RATE_LIMIT_PER_MINUTE = 60
 _TIMEOUT_SECONDS = 20.0
 _CARET = "<CARET>"
 
@@ -177,11 +173,7 @@ def create_agent_ide_completion_router(*, job_store: Any) -> APIRouter:
             HTTPException: 503 with no usable model or key, 402 or 409 when the
                 wallet cannot fund the call, 422 when the call cannot be priced,
                 424 while usage awaits settlement, 502 on a provider failure.
-            DomainError: 429 when the caller is over the rate limit.
         """
-        RateLimiter(shared_redis_client()).enforce(
-            f"agent-ide-complete:{user.username}", limit=RATE_LIMIT_PER_MINUTE, window_seconds=60
-        )
         engine = getattr(job_store, "engine", None)
         own_model = byok_suggest_model()
         # With no own-key model, the lookup still needs a model id; every key

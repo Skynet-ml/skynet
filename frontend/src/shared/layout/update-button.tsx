@@ -4,7 +4,7 @@ import * as React from "react";
 import { msg } from "@/shared/lib/messages";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
-import { DownloadSimple } from "@/shared/ui/icons";
+import { Clock, DownloadSimple } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   ContextMenu,
@@ -236,7 +236,10 @@ export function UpdateButton({ tooltipSide = "top" }: { tooltipSide?: "top" | "r
         <TooltipContent side={tooltipSide}>{msg("app.update.tooltip")}</TooltipContent>
       </Tooltip>
       <ContextMenuContent>
-        <ContextMenuItem onSelect={remindLater}>{msg("app.update.remind_later")}</ContextMenuItem>
+        <ContextMenuItem onSelect={remindLater}>
+          <Clock className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          {msg("app.update.remind_later")}
+        </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>
   );

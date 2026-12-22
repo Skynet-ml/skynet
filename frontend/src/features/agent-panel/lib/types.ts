@@ -108,6 +108,8 @@ export interface WizardState {
   next_screen?: string;
   /** The setup is a copy of an earlier run, so the agent waits for the user. */
   cloned_run?: boolean;
+  /** The wizard is a chat's Setup tab, not the /submit page; only there can the agent launch the setup. */
+  setup_tab?: boolean;
 }
 
 /** A note one wizard screen's agent left for the screens after it. */

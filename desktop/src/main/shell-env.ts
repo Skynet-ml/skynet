@@ -138,6 +138,9 @@ export async function loginShellPath(
   const shell = opts.shell || process.env.SHELL || "/bin/zsh";
   const home = opts.home || os.homedir();
   const exec = opts.exec ?? defaultExec;
+  // nvm refuses to load when npm_config_prefix is set, and `npm run dev` sets
+  // it. The shell then finds another, maybe too old, node.
+  const base = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toLowerCase().startsWith("npm_")));
   // Interactive first: zsh reads .zshrc only in interactive shells, and nvm's
   // installer puts its PATH lines there. A .zshrc that execs tmux or another
   // shell prints no env, so a plain login shell is the next try.
@@ -145,7 +148,7 @@ export async function loginShellPath(
     try {
       const { stdout } = await exec(shell, [flags, "env -0"], {
         timeout: opts.timeoutMs ?? LOGIN_SHELL_TIMEOUT_MS,
-        env: { ...process.env, HOME: home, SHELL: shell, TERM: "dumb" },
+        env: { ...base, HOME: home, SHELL: shell, TERM: "dumb" },
       });
       const parsed = parseEnvNul(stdout).PATH;
       if (parsed && parsed.trim()) return { path: parsed, fromShell: true };

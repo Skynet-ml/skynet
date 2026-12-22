@@ -17,6 +17,7 @@ import {
 } from "@/shared/ui/agent/subagent-model";
 
 import { isPlainObject } from "../lib/entry-format";
+import { nativeToolView, parseJsonText, resultText } from "../lib/native-tool-view";
 import { getCallLabel, getToolMeta, kindIcon } from "../lib/tool-meta";
 import { diffStat, elapsedParts } from "../lib/tool-row-stats";
 
@@ -25,7 +26,8 @@ const EXEC_COMMAND_TOOL = "exec_command";
 
 import { FileChangesList, fileChangesOf } from "./CliTurnParts";
 import { CommandBox, parseExecResult } from "./CommandBox";
-import { EntryRow } from "./EntryRow";
+import { EntryRow, FoldedRows } from "./EntryRow";
+import { McpHeader, NativeToolBody } from "./NativeToolBody";
 import { OutputBox } from "./OutputBox";
 
 // The feature barrel (and with it this row) sits in the app shell's static
@@ -134,6 +136,14 @@ export function ToolCallRow({
   // While the live box shows below the line, the open row adds nothing.
   const commandBody =
     customBody !== undefined || !commandBox ? undefined : liveOutput ? null : commandBox;
+  // A CLI's own tool (a read, an edit, a search, a to-do list) opens to its own card.
+  const view =
+    customBody === undefined && commandBody === undefined && !changesBody
+      ? nativeToolView(call.tool, payload.kind, args, result, call.reason)
+      : null;
+  const nativeView = view && view.type !== "mcp" ? view : null;
+  // A card shows its result itself; only a failure or a subagent's report shows apart.
+  const showResult = hasResult && (!nativeView || isError || nativeView.type === "subagent");
   const hasBody =
     customBody !== undefined ||
     Boolean(nested) ||
@@ -200,7 +210,12 @@ export function ToolCallRow({
             (customBody ?? commandBody)
           ) : (
             <>
-              {hasArgs && (
+              {view?.type === "mcp" && <McpHeader server={view.server} tool={view.tool} />}
+              {nativeView && (
+                // A stopped subagent ends as a done call flagged stopped, as the Subagents tab reads it.
+                <NativeToolBody view={nativeView} status={payload.stopped === true ? "stopped" : call.status} />
+              )}
+              {hasArgs && !nativeView && !changesBody && (
                 <Section label={msg("auto.features.agent.panel.components.toolcallrow.literal.3")}>
                   <dl className="space-y-1.5">
                     {argEntries.map(([k, v]) => (
@@ -209,7 +224,7 @@ export function ToolCallRow({
                   </dl>
                 </Section>
               )}
-              {hasResult && (
+              {showResult && (
                 <Section
                   label={
                     isError
@@ -316,6 +331,25 @@ function ResultBody({ result, isError }: { result: unknown; isError: boolean }) 
     if (!trimmed) {
       return <EmptyPlaceholder />;
     }
+    // An MCP tool's JSON text reads as a key/value table, not as raw JSON;
+    // the copy button still gives the raw text.
+    const parsed = parseJsonText(trimmed);
+    if (parsed) {
+      return (
+        <div className="group/output relative">
+          <div className="pe-7">
+            <ResultBody result={parsed} isError={isError} />
+          </div>
+          <CopyButton
+            text={trimmed}
+            ariaLabel={msg("auto.features.agent.panel.components.toolcallrow.literal.10")}
+            copiedAriaLabel={msg("auto.features.agent.panel.components.toolcallrow.literal.9")}
+            stopPropagation
+            className="absolute end-0 top-0 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/output:opacity-100 motion-reduce:transition-none"
+          />
+        </div>
+      );
+    }
     if (!isError && looksLikeMarkdown(trimmed)) {
       return (
         <div className="max-h-52 overflow-y-auto rounded-md border border-border/40 bg-background/70 px-2.5 py-2 text-[0.75rem] leading-relaxed text-foreground/90">
@@ -344,9 +378,7 @@ function ResultBody({ result, isError }: { result: unknown; isError: boolean }) 
     }
     return (
       <dl className="space-y-1.5">
-        {entries.map(([k, v]) => (
-          <EntryRow key={k} argKey={k} value={v} />
-        ))}
+        <FoldedRows entries={entries} />
       </dl>
     );
   }
@@ -355,17 +387,13 @@ function ResultBody({ result, isError }: { result: unknown; isError: boolean }) 
     if (result.length === 0) {
       return <EmptyPlaceholder />;
     }
+    // MCP content parts ({type: "text", text}) read as their text.
+    if (result.every((part) => isPlainObject(part) && part.type === "text" && typeof part.text === "string")) {
+      return <ResultBody result={resultText(result)} isError={isError} />;
+    }
     return (
       <dl className="space-y-1.5">
-        {result.slice(0, 20).map((item, idx) => (
-          <EntryRow key={idx} argKey={`${idx + 1}`} value={item} />
-        ))}
-        {result.length > 20 && (
-          <div className="text-[0.625rem] italic text-muted-foreground/60">
-            {msg("auto.features.agent.panel.components.toolcallrow.3")}
-            {result.length - 20}…
-          </div>
-        )}
+        <FoldedRows entries={result.map((item, idx) => [`${idx + 1}`, item] as [string, unknown])} />
       </dl>
     );
   }

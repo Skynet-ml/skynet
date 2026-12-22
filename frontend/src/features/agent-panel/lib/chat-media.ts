@@ -16,7 +16,7 @@ export const MAX_MEDIA_BYTES: Record<MediaKind, number> = {
 };
 
 /** The most files one message can carry; the server checks the same number. */
-export const MAX_MEDIA_PER_MESSAGE = 10;
+export const MAX_MEDIA_PER_MESSAGE = 20;
 
 export interface StoredMedia {
   id: string;

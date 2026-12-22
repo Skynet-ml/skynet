@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, screen, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, screen, session, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
 import { appScheme, appUrlFromArgv, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, parseConnectorsCallback, parseLinkCallback, hostedDocsUrl, useAppScheme } from "./app-url";
 import { createFolderIn, isAppPageSender, openPickedFile, rememberPickedFolder } from "./folders";
 import { setupUsercontent } from "./usercontent";
@@ -25,8 +25,9 @@ import {
   usePostgresNames,
   type CopyChoice,
 } from "./postgres";
+import { setupMicrophone } from "./microphone";
 import { ensureSandboxImage, ImageMissingError, sandboxImageDir } from "./sandbox-image";
-import { ensurePrivateDir, loadOrCreateSecrets, writeStackSecrets } from "./secrets";
+import { ensurePrivateDir, loadDevSecrets, loadOrCreateSecrets, writeStackSecrets } from "./secrets";
 import { finishSteps, loadStepTimes, newTimeline, saveStepTimes, startStep, type Timeline } from "./step-timing";
 import { queuesRecheck, rerunStep } from "../shared/timeline";
 import { clearPids, psStartOf, recordPid, sweepOrphans } from "./stack-pids";
@@ -419,6 +420,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
     REMOTE_DB_URL: databaseUrl(secrets.pgPassword, socketDir),
     BACKEND_AUTH_SECRET: secrets.backendAuthSecret,
     AUTH_SECRET: secrets.authSecret,
+    ...(sourceMode ? loadDevSecrets(dataDir) : {}),
   });
   const piBin = installPiLauncher(resourcesDir, path.join(dataDir, "bin"), nodeBinary());
   log(piBin ? `bundled pi ${piBin}` : "no bundled pi; the API looks up pi on PATH");
@@ -1100,6 +1102,13 @@ if (!app.requestSingleInstanceLock()) {
       preload: path.join(__dirname, "..", "preload", "usercontent.js"),
       dev: !app.isPackaged,
     });
+    if (process.platform === "darwin") {
+      const access = {
+        status: () => systemPreferences.getMediaAccessStatus("microphone"),
+        ask: () => systemPreferences.askForMediaAccess("microphone"),
+      };
+      setupMicrophone(session.defaultSession, access, log);
+    }
     createWindow();
     applyTheme();
     nativeTheme.on("updated", applyTheme);

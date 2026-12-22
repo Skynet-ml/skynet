@@ -104,7 +104,7 @@ async function mount(bridge: Bridge | undefined) {
   document.body.append(container);
   const root = createRoot(container);
   await React.act(async () => root.render(<Controlled sent={sent} />));
-  const chip = () => container.querySelector<HTMLButtonElement>('button[aria-label="Environment for this chat"]')!;
+  const chip = () => container.querySelector<HTMLButtonElement>('button[aria-label="Project for this chat"]')!;
   await React.act(async () => chip().click());
   const item = (label: string) =>
     [...document.body.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label);
@@ -146,8 +146,8 @@ void test("a folder pick binds the chat to the local folder", async () => {
   try {
     await React.act(async () => view.item("Open folder…")!.click());
     assert.deepEqual(view.sent, [{ provider: "local", repository: null, path: "/Users/me/projects/ranker" }]);
-    // The chip shows only its icon; the name is in its tooltip.
-    assert.equal(view.chip().textContent, "");
+    // Like the Claude app, the chip names the project.
+    assert.equal(view.chip().textContent, "ranker");
   } finally {
     await view.unmount();
   }
@@ -158,7 +158,23 @@ void test("a cancelled folder dialog changes nothing", async () => {
   try {
     await React.act(async () => view.item("Open folder…")!.click());
     assert.deepEqual(view.sent, []);
-    assert.equal(view.chip().textContent, "");
+    assert.equal(view.chip().textContent, "No project");
+  } finally {
+    await view.unmount();
+  }
+});
+
+void test("the menu starts with No project, checked while the chat has none", async () => {
+  const view = await mount({ pickFolder: async () => "/Users/me/projects/ranker" });
+  try {
+    const first = document.body.querySelector<HTMLButtonElement>(".bui-menu button");
+    assert.equal(first?.textContent, "No project");
+    assert.equal(first?.getAttribute("aria-current"), "true");
+    await React.act(async () => view.item("Open folder…")!.click());
+    await React.act(async () => view.chip().click());
+    await React.act(async () => view.item("No project")!.click());
+    assert.deepEqual(view.sent.at(-1), null);
+    assert.equal(view.chip().textContent, "No project");
   } finally {
     await view.unmount();
   }

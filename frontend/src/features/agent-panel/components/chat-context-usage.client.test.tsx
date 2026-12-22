@@ -114,10 +114,7 @@ void test("the ring shows the report's percent, and a click opens the popover wi
     "the popover has an accessible name",
   );
   assert.equal(popover.querySelector("[data-testid=context-percent]")?.textContent, "42%");
-  assert.equal(
-    popover.querySelector("[data-testid=context-total]")?.textContent,
-    "84.4K / 200K tokens",
-  );
+  assert.equal(popover.querySelector("[data-testid=context-input]")?.textContent, "Input84.4K");
   const rows = [...popover.querySelectorAll("[data-testid=context-row]")].map((r) =>
     r.getAttribute("data-row"),
   );

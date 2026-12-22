@@ -1,4 +1,6 @@
-/** Answered ask_user questions: each question, then its answer with a check. */
+/** Answered ask_user questions: each question with its options, the picked ones marked. */
+
+import type * as React from "react";
 
 import { Check, PencilSimple } from "@/shared/ui/icons";
 import { cn } from "@/shared/lib/utils";
@@ -7,12 +9,73 @@ import { Button } from "@/shared/ui/primitives/button";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { ForkButton } from "./fork-button";
 import { MessageTime } from "./message-actions";
+import type { AnsweredItem } from "./types";
+
+/** A picked answer: a check, then the text. */
+function PickedLine({ children }: { children: React.ReactNode }) {
+  return (
+    <span className="flex items-start gap-2.5 text-sm font-medium leading-snug text-foreground">
+      <Check aria-hidden className="size-5 shrink-0 text-primary" />
+      <span dir="auto" className="min-w-0 text-pretty">
+        {children}
+      </span>
+    </span>
+  );
+}
+
+/**
+ * One answered question's options as compact rows. The picked rows carry the
+ * picker's pressed look; the other rows are muted and hidden from screen
+ * readers, so those read only the answer.
+ */
+function AnsweredOptions({ item }: { item: AnsweredItem }) {
+  return (
+    <ul className="flex flex-col gap-1">
+      {item.options.map((option) => {
+        const picked = item.picks.includes(option.label);
+        return (
+          <li
+            key={option.label}
+            aria-hidden={picked ? undefined : true}
+            data-picked={picked ? "" : undefined}
+            className={cn(
+              "flex items-start gap-2 rounded-md border px-2.5 py-1.5",
+              picked ? "on-primary" : "border-border/50 text-muted-foreground",
+            )}
+          >
+            <span
+              className={cn(
+                "mt-px flex size-4 shrink-0 items-center justify-center rounded-sm",
+                picked ? "border on-primary" : "border border-border/70",
+              )}
+            >
+              {picked && <Check aria-hidden className="size-3" />}
+            </span>
+            <span className="flex min-w-0 flex-col">
+              <span
+                dir="auto"
+                className={cn("text-sm leading-snug", picked && "font-medium text-foreground")}
+              >
+                {option.label}
+              </span>
+              {option.description && (
+                <span dir="auto" className="text-xs leading-snug text-muted-foreground">
+                  {option.description}
+                </span>
+              )}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 /**
  * Show the confirmed answers in place of the user's bubble in the transcript.
  *
  * Args:
- *   answers: Each answered question with its answer; unanswered ones are left out.
+ *   answers: Each answered question with its options and picks; unanswered ones are left out.
  *   note: Text the user typed after the answers; may be empty.
  *   text: The message as sent, for the copy button.
  *   declined: The user declined the questions; the card says so in their language.
@@ -31,7 +94,7 @@ export function AnsweredQuestion({
   onFork,
   createdAt,
 }: {
-  answers: Array<{ question: string; answer: string }>;
+  answers: AnsweredItem[];
   note?: string;
   text: string;
   declined?: boolean;
@@ -54,16 +117,20 @@ export function AnsweredQuestion({
         )}
         {answers.length > 0 && (
           <dl className="flex flex-col gap-3">
-            {answers.map(({ question, answer }, index) => (
+            {answers.map((item, index) => (
               <div key={index}>
                 <dt dir="auto" className="text-xs leading-snug text-balance text-muted-foreground">
-                  {question}
+                  {item.question}
                 </dt>
-                <dd className="mt-2 flex items-start gap-2.5 text-sm font-medium leading-snug text-foreground">
-                  <Check aria-hidden className="size-5 shrink-0 text-primary" />
-                  <span dir="auto" className="min-w-0 text-pretty">
-                    {answer}
-                  </span>
+                <dd className="mt-2 flex flex-col gap-1.5">
+                  {item.options.length > 0 ? (
+                    <>
+                      <AnsweredOptions item={item} />
+                      {item.other && <PickedLine>{item.other}</PickedLine>}
+                    </>
+                  ) : (
+                    <PickedLine>{item.answer}</PickedLine>
+                  )}
                 </dd>
               </div>
             ))}

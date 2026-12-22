@@ -2247,3 +2247,99 @@ async def test_real_pi_runs_a_turn_with_the_users_pi_config(tmp_path: Path) -> N
     assert [r["path"] for r in _ScriptedModel.requests] == ["/v1/chat/completions"]
     assert _ScriptedModel.requests[0]["body"]["model"] == "scripted"
     assert _ScriptedModel.requests[0]["auth"] == "Bearer sk-from-auth-json"
+
+
+def test_pi_starts_with_a_supported_node(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Node-script ``pi`` runs under the newest supported ``node``, not the first one on PATH."""
+    script = tmp_path / "pi"
+    script.write_text("#!/usr/bin/env node\n")
+    versions = {"/old/node": (20, 15, 1), "/new/node": (24, 21, 0), "/mid/node": (22, 23, 4)}
+    monkeypatch.setattr(pi, "search_path", lambda: "/old:/new:/mid")
+    monkeypatch.setattr(pi, "_NODE_FOLDERS", ())
+    monkeypatch.setattr(pi.os, "access", lambda path, mode: path in versions or path == str(script))
+    monkeypatch.setattr(pi, "_node_version", versions.get)
+    monkeypatch.setattr(pi, "_found_node", {})
+    assert pi._pi_command(str(script)) == ["/new/node", str(script)]
+    native = tmp_path / "pi-native"
+    native.write_bytes(b"\xcf\xfa\xed\xfe")
+    assert pi._pi_command(str(native)) == [str(native)]
+
+
+@pytest.mark.parametrize(
+    ("first_line", "runs_node"),
+    [
+        (b"#!/usr/bin/env node\n", True),
+        (b"#!/usr/bin/env -S node\n", True),
+        (b"#!/usr/bin/env -S node --no-warnings\n", False),
+        (b"#!/opt/node/bin/node\n", True),
+        (b"#!/opt/node/bin/node --flag\n", False),
+        (b"#!/home/node/.venv/bin/python\n", False),
+        (b"#!/usr/bin/env python3\n", False),
+        (b"\xcf\xfa\xed\xfe", False),
+    ],
+)
+def test_pi_runs_node_reads_the_shebang_program(first_line: bytes, runs_node: bool) -> None:
+    """Only a shebang whose program is ``node`` counts, not a path that contains the word."""
+    assert pi._runs_node(first_line) is runs_node
+
+
+def test_pi_node_does_not_cache_a_missing_node(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ``node`` that the user installs after a failed start counts on the next start."""
+    installed: dict[str, tuple[int, ...]] = {}
+    monkeypatch.setattr(pi, "search_path", lambda: "/new")
+    monkeypatch.setattr(pi, "_NODE_FOLDERS", ())
+    monkeypatch.setattr(pi.os, "access", lambda path, mode: path in installed)
+    monkeypatch.setattr(pi, "_node_version", installed.get)
+    monkeypatch.setattr(pi, "_found_node", {})
+    assert pi._pi_node() is None
+    installed["/new/node"] = (24, 21, 0)
+    assert pi._pi_node() == "/new/node"
+
+
+def test_pi_node_finds_again_when_the_cached_node_is_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cached ``node`` that the user uninstalls gives way to another supported ``node``."""
+    installed: dict[str, tuple[int, ...]] = {"/a/node": (22, 20, 0)}
+    monkeypatch.setattr(pi, "search_path", lambda: os.pathsep.join(["/a", "/b"]))
+    monkeypatch.setattr(pi, "_NODE_FOLDERS", ())
+    monkeypatch.setattr(pi.os, "access", lambda path, mode: path in installed)
+    monkeypatch.setattr(pi, "_node_version", installed.get)
+    monkeypatch.setattr(pi, "_found_node", {})
+    assert pi._pi_node() == "/a/node"
+    del installed["/a/node"]
+    installed["/b/node"] = (24, 1, 0)
+    assert pi._pi_node() == "/b/node"
+
+
+def test_pi_node_skips_a_volta_shim(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A Volta shim's version follows the project's pin, so the probe does not pick it."""
+    shim = tmp_path / "volta-shim"
+    shim.write_text("")
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "node").symlink_to(shim)
+    versions = {str(tmp_path / "bin" / "node"): (24, 0, 0)}
+    monkeypatch.setattr(pi, "search_path", lambda: str(tmp_path / "bin"))
+    monkeypatch.setattr(pi, "_NODE_FOLDERS", ())
+    monkeypatch.setattr(pi.os, "access", lambda path, mode: True)
+    monkeypatch.setattr(pi, "_node_version", versions.get)
+    monkeypatch.setattr(pi, "_found_node", {})
+    assert pi._pi_node() is None
+
+
+def test_pi_node_skips_a_shims_folder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """An asdf, nodenv or mise shim reads the project's pin, so a real ``node`` wins even when older.
+
+    Args:
+        monkeypatch: Replaces the PATH, the version probe and the cache.
+        tmp_path: Holds the fake ``shims`` and ``bin`` folders.
+    """
+    for folder in ("shims", "bin"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "node").write_text("")
+    real = str(tmp_path / "bin" / "node")
+    versions = {str(tmp_path / "shims" / "node"): (24, 0, 0), real: (22, 20, 0)}
+    monkeypatch.setattr(pi, "search_path", lambda: os.pathsep.join([str(tmp_path / "shims"), str(tmp_path / "bin")]))
+    monkeypatch.setattr(pi, "_NODE_FOLDERS", ())
+    monkeypatch.setattr(pi.os, "access", lambda path, mode: True)
+    monkeypatch.setattr(pi, "_node_version", versions.get)
+    monkeypatch.setattr(pi, "_found_node", {})
+    assert pi._pi_node() == real

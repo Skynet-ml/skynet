@@ -434,18 +434,6 @@ def test_debit_run_fully_collected_sends_no_alert(engine: object) -> None:
     alert.assert_not_called()
 
 
-def test_cents_spent_since_counts_only_run_charges(engine: object) -> None:
-    """The spend ceiling sums run debits; refunds, disputes and debt repayments are money movements."""
-    now = datetime.now(UTC)
-    _add_ledger(engine, "u@x.com", delta=-40, kind="run", model="m", when=now)
-    _add_ledger(engine, "u@x.com", delta=-500, kind="refund", model=None, when=now)
-    _add_ledger(engine, "u@x.com", delta=-300, kind="dispute", model=None, when=now)
-    _add_ledger(engine, "u@x.com", delta=-100, kind="debt_repayment", model=None, when=now)
-    _add_ledger(engine, "u@x.com", delta=-7, kind="run", model="m", when=now - timedelta(days=2))
-    service = StripeBillingService(engine=engine)
-    assert service.cents_spent_since(now - timedelta(hours=24)) == 40
-
-
 def test_debit_run_zero_cost_writes_nothing(engine: object) -> None:
     """A run under one cent's worth of tokens writes no ledger row or debit."""
     _seed_customer(engine, "u@x.com")

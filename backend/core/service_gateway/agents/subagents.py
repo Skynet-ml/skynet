@@ -304,17 +304,21 @@ class SubagentCatalog:
     Attributes:
         efforts: Each allowed model id, with the efforts it accepts. An empty
             tuple means the model has no effort control.
-        parent_model: The model the parent turn runs on.
+        parent_model: The model a pick with no model runs on: the parent
+            turn's model, or a listed model when the parent cannot run a
+            subagent (a host CLI).
         parent_effort: The effort the parent turn runs at, or ``None``.
         missing_keys: Models the chat does not list because no key is
             saved for their provider, each with that provider. A pick of one
             gets a refusal that names the missing key.
+        default_is_parent: Whether ``parent_model`` is the parent turn's own model.
     """
 
     efforts: Mapping[str, tuple[str, ...]]
     parent_model: str
     parent_effort: str | None
     missing_keys: Mapping[str, str] = field(default_factory=dict)
+    default_is_parent: bool = True
 
 
 @dataclass(frozen=True)
@@ -324,8 +328,8 @@ class SubagentRouting:
     Attributes:
         catalog: The allowed models and efforts.
         route: Resolves a checked pick to the model config the subagent runs
-            on, with the same routing, credentials and billing source as the
-            parent turn. It raises :class:`SubagentPickError` for a pick that
+            on, with the same routing and credentials as the parent turn; on
+            the server also with its billing source. It raises :class:`SubagentPickError` for a pick that
             the parent's route cannot serve.
         hold: Holds the wallet headroom of one routed subagent while it
             runs. It raises :class:`SubagentPickError` when the wallet cannot
@@ -471,6 +475,35 @@ def build_catalog(
     )
 
 
+def build_cli_parent_catalog(
+    entries: Iterable[CatalogModel], missing_keys: Mapping[str, str] | None = None
+) -> SubagentCatalog | None:
+    """Build the subagent catalogue of a chat turn that runs on a host CLI.
+
+    A subagent cannot run on the host CLI, so the parent is not in the
+    catalogue, and a pick with no model runs on the first listed model.
+
+    Args:
+        entries: The chat's catalogue rows, in menu order.
+        missing_keys: Unlisted models that need a key the user did not save,
+            each with its provider.
+
+    Returns:
+        The catalogue, or ``None`` when it lists no model, so the turn offers
+        no subagent tool.
+    """
+    efforts = {entry.value: model_efforts(entry) for entry in entries}
+    if not efforts:
+        return None
+    return SubagentCatalog(
+        efforts=efforts,
+        parent_model=next(iter(efforts)),
+        parent_effort=None,
+        missing_keys={model: provider for model, provider in (missing_keys or {}).items() if model not in efforts},
+        default_is_parent=False,
+    )
+
+
 def tool_parameters(catalog: SubagentCatalog) -> dict[str, dict[str, Any]]:
     """Return the ``subagent`` tool's argument schema for a catalogue.
 
@@ -496,7 +529,11 @@ def tool_parameters(catalog: SubagentCatalog) -> dict[str, dict[str, Any]]:
         "model": {
             "anyOf": [{"type": "string", "enum": sorted(catalog.efforts)}, {"type": "null"}],
             "default": None,
-            "description": f"The model to run. Leave it out to use your own model, {catalog.parent_model}.",
+            "description": (
+                f"The model to run. Leave it out to use your own model, {catalog.parent_model}."
+                if catalog.default_is_parent
+                else f"The model to run. Leave it out to use {catalog.parent_model}."
+            ),
         },
         "effort": {
             "anyOf": [*effort_types, {"type": "null"}],
@@ -504,6 +541,8 @@ def tool_parameters(catalog: SubagentCatalog) -> dict[str, dict[str, Any]]:
             "description": (
                 "The reasoning effort. Leave it out for your own effort with your own model, "
                 "or for the model's default with another model."
+                if catalog.default_is_parent
+                else "The reasoning effort. Leave it out for the model's default."
             ),
         },
     }
@@ -921,8 +960,9 @@ def subagent_tool(
             "Hand a self-contained task to a subagent and get its report. The subagent has your tools, "
             "except this one"
             + (f" and these: {', '.join(sorted(exclude))}" if exclude else "")
-            + ". It sees only the task. Pick a model and an effort from the lists, or leave them out to use your own. "
-            "When you have several independent tasks for subagents, put all their calls in the same reply: "
+            + ". It sees only the task. Pick a model and an effort from the lists, or leave them out to use "
+            + ("your own. " if routing.catalog.default_is_parent else "the defaults. ")
+            + "When you have several independent tasks for subagents, put all their calls in the same reply: "
             "they run at the same time."
         ),
         args=tool_parameters(routing.catalog),
@@ -939,6 +979,7 @@ __all__ = [
     "SubagentRouting",
     "SubagentStops",
     "build_catalog",
+    "build_cli_parent_catalog",
     "get_subagent_stops",
     "model_efforts",
     "resolve_pick",

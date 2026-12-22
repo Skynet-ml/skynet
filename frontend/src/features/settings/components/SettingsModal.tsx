@@ -238,7 +238,7 @@ function HelpRow({
   onLeave: () => void;
 }) {
   const external = target === "_blank";
-  const Trail = external ? ArrowUpRight : CaretRight;
+  const Trail = external ? ArrowSquareOut : CaretRight;
   return (
     <SettingsRow icon={icon} label={label}>
       <Button variant="plain" size="icon-sm" aria-label={label} asChild>

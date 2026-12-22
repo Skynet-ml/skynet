@@ -27,6 +27,7 @@ from ...constants import (
     OPTIMIZATION_TYPE_BLACKBOX,
     PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE,
     PAYLOAD_OVERVIEW_SEED,
+    TOKEN_SOURCE_BYOK,
     TOKEN_SOURCE_MANAGED,
     WORKER_RESTART_CAUSE,
 )
@@ -165,17 +166,38 @@ async def stream_with_llm_metering(
     finally:
         engine = getattr(job_store, "engine", None)
         if engine is not None and usage_sink:
-            try:
-                await asyncio.to_thread(
-                    meter_llm_run,
-                    engine,
-                    username,
-                    list(usage_sink),
-                    description=description,
-                    token_source=token_source,
-                )
-            except Exception:
-                logger.exception("LLM turn metering failed for %s", username)
+            for billing, lms in _lms_by_source(usage_sink, token_source).items():
+                try:
+                    await asyncio.to_thread(
+                        meter_llm_run,
+                        engine,
+                        username,
+                        lms,
+                        description=description,
+                        token_source=billing,
+                    )
+                except Exception:
+                    logger.exception("LLM turn metering failed for %s", username)
+
+
+def _lms_by_source(usage_sink: list, token_source: str) -> dict[str, list]:
+    """Group a turn's LMs by the billing source each one is metered under.
+
+    A Mac app subagent can run on another source than its parent turn, so its
+    LM carries its own ``token_source``; every other LM bills as the turn does.
+
+    Args:
+        usage_sink: The turn's LM objects.
+        token_source: The turn's billing source.
+
+    Returns:
+        The LMs of each source, the turn's source first.
+    """
+    groups: dict[str, list] = {token_source: []}
+    for lm in usage_sink:
+        own = getattr(lm, "token_source", None)
+        groups.setdefault(own if own in (TOKEN_SOURCE_MANAGED, TOKEN_SOURCE_BYOK) else token_source, []).append(lm)
+    return {source: lms for source, lms in groups.items() if lms}
 
 
 def _turn_stats(
@@ -207,7 +229,11 @@ def _turn_stats(
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "reply_output_tokens": sum(pair[1] for pair in reply_breakdown.values()) if reply_breakdown else None,
-        "cents": estimate_run_cents(usage_sink, token_source) if breakdown else None,
+        "cents": (
+            sum(estimate_run_cents(lms, billing) for billing, lms in _lms_by_source(usage_sink, token_source).items())
+            if breakdown
+            else None
+        ),
         "duration_ms": round((now - started) * 1000),
         "ttft_ms": round((first_token_at - started) * 1000) if first_token_at is not None else None,
     }

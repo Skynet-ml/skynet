@@ -54,7 +54,7 @@ MAX_MEDIA_BYTES: dict[str, int] = {
     "video": 50 * 1024 * 1024,
     "document": MAX_ATTACHMENT_BYTES,
 }
-MAX_MEDIA_PER_MESSAGE = 10
+MAX_MEDIA_PER_MESSAGE = 20
 # The image bytes one turn sends to the model. Gemini refuses a request over
 # 20 MB of inline data and Anthropic one over 32 MB; images past this budget
 # go to the model as reference-only files.
