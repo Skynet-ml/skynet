@@ -10,7 +10,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from .. import artificial_analysis, model_catalog
+from .. import artificial_analysis, local_model_menu, model_catalog
 from .. import auth as auth_mod
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..routers import generalist_agent
@@ -29,6 +29,14 @@ TEST_USER = AuthenticatedUser(username="alice", role="admin", groups=("skynet-ad
 def _offline_zero_retention(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep ``/models`` from fetching OpenRouter's live ZDR endpoint list during tests."""
     monkeypatch.setattr(model_catalog, "zero_retention_models", lambda: frozenset({"openai/gpt-4o"}))
+
+
+@pytest.fixture(autouse=True)
+def _no_host_cli_listing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give each test an empty host CLI cache and no background listing."""
+    # A turn start with no cache lists this Mac's real CLIs in the background (SKY-1373).
+    monkeypatch.setattr(local_model_menu, "_last_cli_rows", [])
+    monkeypatch.setattr(local_model_menu, "_cli_warmup", None)
 
 
 def _offline_page(url: str) -> tuple[int, str, str]:

@@ -6,6 +6,10 @@ inside the tool call. The nested turn gets the parent's tools without
 ``subagent``, so a subagent never spawns another one. The ``subagent``
 calls of one model reply run at the same time (SKY-1348).
 
+In the Mac app a subagent can also run on a host CLI model, as a child CLI
+turn with the same tools. The Mac app reads its model picker again at each
+call, so the subagent models are always the picker's models (SKY-1373).
+
 One catalogue check serves every chat. :func:`build_catalog` turns the
 chat's model catalogue into the allowed models and efforts,
 :func:`tool_parameters` turns that into the tool schema, and
@@ -28,6 +32,7 @@ from collections.abc import Callable, Coroutine, Generator, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, Literal, cast
 from urllib.parse import quote
 
@@ -69,11 +74,16 @@ _SUBAGENT_FOLDER_STEP = "Say in your report which folder the task needs, so your
 _SUBAGENT_MCP_PATH = "/subagent/"
 # The parent gets this report from a subagent that the user stopped, and its turn goes on.
 STOPPED_REPORT = "The user stopped this subagent before it finished."
+# Runs a subagent as a child host CLI turn: its program, task, model, effort and transcript emitter, to the reply.
+CliRunner = Callable[[AgentProgram, str, str, str | None, Callable[[dict[str, Any]], None]], Coroutine[Any, Any, str]]
 # The nested turn's events that go to the subagent's transcript. Its message_reset
 # is left out: the transcript keeps the subagent's text before each tool, and a reset
 # would take back the parent's text; a paragraph break stands for it. Its pending-call
 # events are the main row's.
 _TRANSCRIPT_EVENTS = frozenset({"message_patch", "reasoning_patch"})
+# The events of a child CLI turn that show inside the subagent's row; the tagged ones name the row.
+_TAGGED_ROW_EVENTS = frozenset({"tool_start", "tool_end"})
+_CLI_ROW_EVENTS = _TAGGED_ROW_EVENTS | {"tool_output", "approval_expired", "provider_notice"}
 
 
 class SubagentStops:
@@ -305,20 +315,19 @@ class SubagentCatalog:
         efforts: Each allowed model id, with the efforts it accepts. An empty
             tuple means the model has no effort control.
         parent_model: The model a pick with no model runs on: the parent
-            turn's model, or a listed model when the parent cannot run a
-            subagent (a host CLI).
+            turn's own model.
         parent_effort: The effort the parent turn runs at, or ``None``.
         missing_keys: Models the chat does not list because no key is
             saved for their provider, each with that provider. A pick of one
             gets a refusal that names the missing key.
-        default_is_parent: Whether ``parent_model`` is the parent turn's own model.
+        cli_models: The allowed models that run on a host CLI, as a child CLI turn.
     """
 
     efforts: Mapping[str, tuple[str, ...]]
     parent_model: str
     parent_effort: str | None
     missing_keys: Mapping[str, str] = field(default_factory=dict)
-    default_is_parent: bool = True
+    cli_models: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -336,11 +345,16 @@ class SubagentRouting:
             cover one more subagent. It yields a check that the subagent runs
             before each model call, or ``None`` for no check. The default
             holds nothing and yields ``None``.
+        refresh: Builds the routing again from the chat's current model list,
+            at each subagent call, or ``None`` to keep this routing for the
+            whole turn. The Mac app sets it, so a subagent pick always
+            matches the composer's model picker (SKY-1373).
     """
 
     catalog: SubagentCatalog
     route: Callable[[str, str | None], Coroutine[Any, Any, Any]]
     hold: Callable[[Any], contextlib.AbstractContextManager[Any]] = lambda _config: contextlib.nullcontext()
+    refresh: Callable[[], Coroutine[Any, Any, SubagentRouting]] | None = None
 
 
 class SubagentHeadroom:
@@ -449,6 +463,7 @@ def build_catalog(
     parent_model: str,
     parent_effort: str | None,
     missing_keys: Mapping[str, str] | None = None,
+    cli_models: Iterable[str] = (),
 ) -> SubagentCatalog:
     """Build a chat's subagent catalogue from its model catalogue.
 
@@ -458,6 +473,7 @@ def build_catalog(
         parent_effort: The effort the parent turn runs at, or ``None``.
         missing_keys: Unlisted models that need a key the user did not save,
             each with its provider.
+        cli_models: The listed models that run on a host CLI.
 
     Returns:
         The catalogue. The parent's own model is always in it, also when the
@@ -472,53 +488,53 @@ def build_catalog(
         parent_model=parent_model,
         parent_effort=parent_effort,
         missing_keys={model: provider for model, provider in (missing_keys or {}).items() if model not in efforts},
+        cli_models=frozenset(cli_models),
     )
 
 
-def build_cli_parent_catalog(
-    entries: Iterable[CatalogModel], missing_keys: Mapping[str, str] | None = None
-) -> SubagentCatalog | None:
-    """Build the subagent catalogue of a chat turn that runs on a host CLI.
-
-    A subagent cannot run on the host CLI, so the parent is not in the
-    catalogue, and a pick with no model runs on the first listed model.
-
-    Args:
-        entries: The chat's catalogue rows, in menu order.
-        missing_keys: Unlisted models that need a key the user did not save,
-            each with its provider.
-
-    Returns:
-        The catalogue, or ``None`` when it lists no model, so the turn offers
-        no subagent tool.
-    """
-    efforts = {entry.value: model_efforts(entry) for entry in entries}
-    if not efforts:
-        return None
-    return SubagentCatalog(
-        efforts=efforts,
-        parent_model=next(iter(efforts)),
-        parent_effort=None,
-        missing_keys={model: provider for model, provider in (missing_keys or {}).items() if model not in efforts},
-        default_is_parent=False,
-    )
-
-
-def tool_parameters(catalog: SubagentCatalog) -> dict[str, dict[str, Any]]:
-    """Return the ``subagent`` tool's argument schema for a catalogue.
+def _listed_models(catalog: SubagentCatalog) -> str:
+    """Write the catalogue's models, each with the efforts it accepts.
 
     Args:
         catalog: The chat's subagent catalogue.
 
     Returns:
-        The JSON schema of each argument: ``task``, and the optional
-        ``model`` and ``effort`` limited to the catalogue's values. With no
-        effort ladder in the catalogue, ``effort`` accepts only null.
+        One line of text, for the model to read.
     """
-    offered = {level for allowed in catalog.efforts.values() for level in allowed}
-    levels = [level for level in REASONING_EFFORTS if level in offered]
-    # An empty ``enum`` is valid JSON Schema, but a provider may reject it and fail the whole turn.
-    effort_types: list[dict[str, Any]] = [{"type": "string", "enum": levels}] if levels else []
+    return "; ".join(
+        f"{model} (efforts: {', '.join(allowed)})" if allowed else f"{model} (no effort control)"
+        for model, allowed in catalog.efforts.items()
+    )
+
+
+def tool_parameters(catalog: SubagentCatalog, fixed: bool = True) -> dict[str, dict[str, Any]]:
+    """Return the ``subagent`` tool's argument schema for a catalogue.
+
+    Args:
+        catalog: The chat's subagent catalogue.
+        fixed: Whether the catalogue stays the same for the whole turn. A
+            catalogue that can change at each call gets free-text ``model``
+            and ``effort``, with the turn-start models only as a hint.
+
+    Returns:
+        The JSON schema of each argument: ``task``, and the optional
+        ``model`` and ``effort``. A fixed catalogue limits them to its
+        values; with no effort ladder in it, ``effort`` accepts only null.
+    """
+    if not fixed:
+        model_types: list[dict[str, Any]] = [{"type": "string"}]
+        effort_types: list[dict[str, Any]] = [{"type": "string"}]
+        hint = (
+            f" The models when this turn started: {_listed_models(catalog)}. "
+            "The list follows the model picker and can change; a refused pick lists the current models."
+        )
+    else:
+        offered = {level for allowed in catalog.efforts.values() for level in allowed}
+        levels = [level for level in REASONING_EFFORTS if level in offered]
+        model_types = [{"type": "string", "enum": sorted(catalog.efforts)}]
+        # An empty ``enum`` is valid JSON Schema, but a provider may reject it and fail the whole turn.
+        effort_types = [{"type": "string", "enum": levels}] if levels else []
+        hint = ""
     return {
         "task": {
             "type": "string",
@@ -527,13 +543,9 @@ def tool_parameters(catalog: SubagentCatalog) -> dict[str, dict[str, Any]]:
         # ``anyOf`` with null: native tool calls fill an optional argument with
         # null, and :func:`resolve_pick` gives the clear refusal, not the schema check.
         "model": {
-            "anyOf": [{"type": "string", "enum": sorted(catalog.efforts)}, {"type": "null"}],
+            "anyOf": [*model_types, {"type": "null"}],
             "default": None,
-            "description": (
-                f"The model to run. Leave it out to use your own model, {catalog.parent_model}."
-                if catalog.default_is_parent
-                else f"The model to run. Leave it out to use {catalog.parent_model}."
-            ),
+            "description": f"The model to run. Leave it out to use your own model, {catalog.parent_model}." + hint,
         },
         "effort": {
             "anyOf": [*effort_types, {"type": "null"}],
@@ -541,8 +553,6 @@ def tool_parameters(catalog: SubagentCatalog) -> dict[str, dict[str, Any]]:
             "description": (
                 "The reasoning effort. Leave it out for your own effort with your own model, "
                 "or for the model's default with another model."
-                if catalog.default_is_parent
-                else "The reasoning effort. Leave it out for the model's default."
             ),
         },
     }
@@ -764,6 +774,7 @@ def subagent_tool(
     exclude: frozenset[str] = frozenset(),
     environment: list[str] | None = None,
     owner: str | None = None,
+    run_cli: CliRunner | None = None,
 ) -> dspy.Tool:
     """Build the ``subagent`` tool of one chat turn.
 
@@ -782,11 +793,64 @@ def subagent_tool(
             so the parent can fill it after this tool is built.
         owner: The username of the turn's owner, who can stop each subagent;
             ``None`` registers no stop.
+        run_cli: Runs a subagent on a host CLI model as a child CLI turn: it
+            gets the subagent's program, task, model, effort and transcript
+            emitter, and returns the CLI's reply. ``None`` refuses a host CLI pick.
 
     Returns:
         The tool.
     """
     skip = {SUBAGENT_TOOL, SUBMIT_TOOL, *exclude}
+
+    def child_program(call_id: str) -> AgentProgram:
+        """Build a subagent's program: the parent's tools under the subagent's call, and its brief.
+
+        Args:
+            call_id: The subagent call's id.
+
+        Returns:
+            The program.
+        """
+        child_tools = [_child_tool(tool, call_id) for tool in tools if getattr(tool, "name", None) not in skip]
+        signature = _SubagentSig.with_instructions(subagent_instructions(environment))
+        return AgentProgram(signature, tools=child_tools, max_iters=SUBAGENT_MAX_ITERS)
+
+    def transcript_of(call_id: str, native_rows: bool) -> Callable[[dict[str, Any]], None]:
+        """Build the emitter of a nested turn, which shows its events as the subagent's.
+
+        Args:
+            call_id: The subagent call's id.
+            native_rows: Whether the nested turn is a host CLI turn, whose own tool rows and
+                approval events show inside the subagent's row.
+
+        Returns:
+            The emitter.
+        """
+        text_since_reset = [False]
+
+        def transcript(event: dict[str, Any]) -> None:
+            """Send the nested turn's text and thinking as the subagent's, never as the parent's.
+
+            Args:
+                event: The nested turn's stream event.
+            """
+            name = event.get("event")
+            data = event.get("data") or {}
+            if name in _TRANSCRIPT_EVENTS:
+                text_since_reset[0] = text_since_reset[0] or name == "message_patch"
+                # A CLI's own subagent text already names its own row.
+                emit(
+                    {**event, "data": {"parent_id": call_id, **data} if native_rows else {**data, "parent_id": call_id}}
+                )
+            elif name == "message_reset" and text_since_reset[0]:
+                # The kept text and the next text are two messages; a break keeps them apart in both views.
+                text_since_reset[0] = False
+                emit({"event": "message_patch", "data": {"chunk": "\n\n", "parent_id": call_id}})
+            elif native_rows and name in _CLI_ROW_EVENTS:
+                # The child CLI's session, usage, plan and todo events belong to no row of the parent.
+                emit({**event, "data": {"parent_id": call_id, **data}} if name in _TAGGED_ROW_EVENTS else event)
+
+        return transcript
 
     async def run_nested(task: str, config: Any, call_id: str, before_call: Callable[[], None] | None) -> str:
         """Run the subagent as a nested Pi turn.
@@ -804,31 +868,36 @@ def subagent_tool(
         lm = build_lm(config)
         if before_call is not None:
             _check_before_each_call(lm, before_call)
-        child_tools = [_child_tool(tool, call_id) for tool in tools if getattr(tool, "name", None) not in skip]
-        signature = _SubagentSig.with_instructions(subagent_instructions(environment))
-        program = AgentProgram(signature, tools=child_tools, max_iters=SUBAGENT_MAX_ITERS)
-
-        text_since_reset = [False]
-
-        def transcript(event: dict[str, Any]) -> None:
-            """Send the nested turn's text and thinking as the subagent's, never as the parent's.
-
-            Args:
-                event: The nested turn's stream event.
-            """
-            name = event.get("event")
-            if name in _TRANSCRIPT_EVENTS:
-                text_since_reset[0] = text_since_reset[0] or name == "message_patch"
-                emit({**event, "data": {**(event.get("data") or {}), "parent_id": call_id}})
-            elif name == "message_reset" and text_since_reset[0]:
-                # The kept text and the next text are two messages; a break keeps them apart in both views.
-                text_since_reset[0] = False
-                emit({"event": "message_patch", "data": {"chunk": "\n\n", "parent_id": call_id}})
-
         outputs = await run_react_program_on_pi(
-            program, {"task": task}, lm, input_field="task", binary=binary, emit=transcript
+            child_program(call_id),
+            {"task": task},
+            lm,
+            input_field="task",
+            binary=binary,
+            emit=transcript_of(call_id, native_rows=False),
         )
         return str(outputs.get("report") or "") if isinstance(outputs, dict) else outputs
+
+    async def run_on_cli(
+        runner: CliRunner,
+        task: str,
+        model: str,
+        effort: str | None,
+        call_id: str,
+    ) -> str:
+        """Run the subagent as a child host CLI turn.
+
+        Args:
+            runner: Runs the child CLI turn.
+            task: The task.
+            model: The host CLI model.
+            effort: The effort, or ``None`` for the CLI's default.
+            call_id: The subagent call's id.
+
+        Returns:
+            The CLI's reply, which is the subagent's report.
+        """
+        return await runner(child_program(call_id), task, model, effort, transcript_of(call_id, native_rows=True))
 
     def subagent(task: str, model: str | None = None, effort: str | None = None) -> str:
         """Run one subagent and return its report.
@@ -850,27 +919,43 @@ def subagent_tool(
         """
         if not task.strip():
             raise SubagentPickError("Give the subagent its task.")
-        picked, picked_effort = resolve_pick(routing.catalog, model, effort)
+        current = routing
+        if routing.refresh is not None:
+            # The picker's models can change during a turn, so each call reads them again.
+            current = _wait_unless_stopped(
+                asyncio.run_coroutine_threadsafe(routing.refresh(), outer_loop),
+                "The agent turn stopped before the subagent started",
+            )
+        try:
+            picked, picked_effort = resolve_pick(current.catalog, model, effort)
+        except SubagentPickError as error:
+            if routing.refresh is None:
+                raise
+            raise SubagentPickError(f"{error} The models now: {_listed_models(current.catalog)}.") from error
+        if picked in current.catalog.cli_models:
+            if run_cli is None:
+                raise SubagentPickError(f"Model {picked!r} runs on a coding CLI, which this chat cannot start.")
+            # A host CLI bills the user's own CLI account, so it holds no wallet headroom.
+            return run_one(task, picked, picked_effort, partial(run_on_cli, run_cli, task, picked, picked_effort))
         # Route and hold the headroom before the row: a refused pick or an empty wallet
         # is a result for the model, not a failed call on screen.
         config = _wait_unless_stopped(
-            asyncio.run_coroutine_threadsafe(routing.route(picked, picked_effort), outer_loop),
+            asyncio.run_coroutine_threadsafe(current.route(picked, picked_effort), outer_loop),
             "The agent turn stopped before the subagent started",
         )
-        with routing.hold(config) as before_call:
-            return run_one(task, picked, picked_effort, config, before_call)
+        with current.hold(config) as before_call:
+            return run_one(task, picked, picked_effort, lambda call_id: run_nested(task, config, call_id, before_call))
 
     def run_one(
-        task: str, picked: str, picked_effort: str | None, config: Any, before_call: Callable[[], None] | None
+        task: str, picked: str, picked_effort: str | None, start: Callable[[str], Coroutine[Any, Any, str]]
     ) -> str:
-        """Run one routed subagent, with its row, its stop and its report.
+        """Run one checked subagent, with its row, its stop and its report.
 
         Args:
             task: The task.
             picked: The checked model.
             picked_effort: The checked effort, or ``None``.
-            config: The subagent's routed model config.
-            before_call: Runs before each model call of the subagent, or ``None``.
+            start: Builds the subagent's run from its call id.
 
         Returns:
             The subagent's report, or :data:`STOPPED_REPORT` when the user
@@ -901,7 +986,7 @@ def subagent_tool(
             # The nested turn copies this context, so its tool threads and approval waits see the
             # subagent's own stop through turn_stopped(), as they see a turn stop, and end with it.
             with joined_turn_stop(stop):
-                future = asyncio.run_coroutine_threadsafe(run_nested(task, config, call_id, before_call), outer_loop)
+                future = asyncio.run_coroutine_threadsafe(start(call_id), outer_loop)
         except BaseException:
             get_subagent_stops().discard(call_id)
             raise
@@ -961,11 +1046,11 @@ def subagent_tool(
             "except this one"
             + (f" and these: {', '.join(sorted(exclude))}" if exclude else "")
             + ". It sees only the task. Pick a model and an effort from the lists, or leave them out to use "
-            + ("your own. " if routing.catalog.default_is_parent else "the defaults. ")
+            + "your own. "
             + "When you have several independent tasks for subagents, put all their calls in the same reply: "
             "they run at the same time."
         ),
-        args=tool_parameters(routing.catalog),
+        args=tool_parameters(routing.catalog, fixed=routing.refresh is None),
     )
 
 
@@ -979,7 +1064,6 @@ __all__ = [
     "SubagentRouting",
     "SubagentStops",
     "build_catalog",
-    "build_cli_parent_catalog",
     "get_subagent_stops",
     "model_efforts",
     "resolve_pick",

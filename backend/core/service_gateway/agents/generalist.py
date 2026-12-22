@@ -6285,6 +6285,68 @@ async def _drive_generalist_agent(
                     approval_owner=approval_owner,
                 )
             )
+        cli_place: list[tuple[Path, Path | None]] = []
+
+        async def cli_folder() -> tuple[Path, Path | None]:
+            """Pick, once per turn, the folder a host CLI runs in and the chat's session file.
+
+            Returns:
+                The folder (a temporary one for a chat that is not stored), and the session file or ``None``.
+            """
+            if not cli_place:
+                cwd, state_file = await asyncio.to_thread(_cli_folder, wizard_state, feedback_target)
+                # Parallel CLI subagents wait here together; the first one done picks the folder.
+                if not cli_place:
+                    if cwd is None:
+                        cwd = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="skynet-cli-")))
+                    cli_place.append((cwd, state_file))
+            return cli_place[0]
+
+        async def run_cli_subagent(
+            program: AgentProgram,
+            task: str,
+            model: str,
+            effort: str | None,
+            child_emit: Callable[[dict[str, Any]], None],
+        ) -> str:
+            """Run a subagent as a child host CLI turn, in the parent's folder, with the parent's approvals.
+
+            Args:
+                program: The subagent's program; its tools are served to the CLI.
+                task: The task, the child turn's user message.
+                model: The host CLI model.
+                effort: The effort, or ``None`` for the CLI's default.
+                child_emit: The subagent's transcript emitter.
+
+            Returns:
+                The CLI's reply, or the reply so far when the user cancels an approval.
+            """
+            cwd, _ = await cli_folder()
+            try:
+                return await run_host_cli_turn(
+                    program,
+                    model=model,
+                    cwd=cwd,
+                    mode=ChatMode(trust_mode),
+                    system_prompt=program.signature.instructions,
+                    history=[],
+                    fields={"task": task},
+                    # No session file: a subagent's CLI session never resumes, and never takes the chat's lock.
+                    state_file=None,
+                    emit=child_emit,
+                    approve=partial(_ask_native_approval, registry, emit, approval_owner),
+                    owner=approval_owner,
+                    # A subagent cannot ask the user, as a Pi subagent cannot: the CLI gets no answers at once.
+                    ask_input=None,
+                    turn_settings=CliTurnSettings(effort=effort),
+                    subagent_excluded=SUBAGENT_EXCLUDED_TOOLS,
+                    subagent_prompt=program.signature.instructions,
+                    # A task that starts with "/" (a path, or "/review ...") is never the CLI's own command.
+                    typed_commands=False,
+                )
+            except TurnInterruptedError as stop:
+                return stop.reply
+
         if subagents is not None and subagent_lm is not None and screen is None:
             dspy_tools.append(
                 subagent_tool(
@@ -6297,6 +6359,7 @@ async def _drive_generalist_agent(
                     exclude=SUBAGENT_EXCLUDED_TOOLS,
                     environment=subagent_notes,
                     owner=approval_owner,
+                    run_cli=run_cli_subagent if settings.local_mode else None,
                 )
             )
         dspy_tools.append(plan_tool(emit))
@@ -6381,9 +6444,7 @@ async def _drive_generalist_agent(
             inputs[_IMAGES_FIELD] = [dspy.Image(url=uri) for uri in images]
         try:
             if cli_model:
-                cwd, state_file = await asyncio.to_thread(_cli_folder, wizard_state, feedback_target)
-                if cwd is None:
-                    cwd = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="skynet-cli-")))
+                cwd, state_file = await cli_folder()
                 reply_text = await run_host_cli_turn(
                     react,
                     model=cli_model,
