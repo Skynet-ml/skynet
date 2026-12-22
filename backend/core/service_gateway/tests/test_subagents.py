@@ -321,22 +321,40 @@ def _catalog_of(config: ModelConfig, engine: Any, username: str) -> SubagentCata
     Returns:
         The catalogue.
     """
-    catalog = router_module._subagent_catalog(config, engine, username)
-    assert catalog is not None
-    return catalog
+    return asyncio.run(router_module._subagent_catalog(config, engine, username))
 
 
 def _mac_menu(
-    monkeypatch: pytest.MonkeyPatch, *, keyed: list[CatalogModel], registry: list[CatalogModel], linked: bool
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    keyed: list[CatalogModel],
+    registry: list[CatalogModel],
+    linked: bool,
+    cli: list[dict[str, Any]] | None = None,
 ) -> None:
-    """Fake the Mac app menu's sources: the saved keys' models, the registry and the account link.
+    """Fake the Mac app menu's sources: the host CLIs, the saved keys' models, the registry and the account link.
 
     Args:
         monkeypatch: Pytest's monkeypatch fixture.
         keyed: The rows the saved keys serve.
         registry: The BYOK registry rows, which the linked account's hosted ``/models`` also lists.
         linked: Whether a Skynet account is linked.
+        cli: The signed-in host CLIs' model rows; ``None`` for none.
     """
+
+    async def host_cli_models() -> list[dict[str, Any]]:
+        """List the faked host CLI models.
+
+        Returns:
+            The rows.
+        """
+        return list(cli or [])
+
+    monkeypatch.setattr(local_model_menu.registry, "host_cli_models", host_cli_models)
+    # No host CLI rows from an earlier test's listing. An empty list, not ``None``: a turn start then
+    # starts no background listing.
+    monkeypatch.setattr(local_model_menu, "_last_cli_rows", [])
+    monkeypatch.setattr(local_model_menu, "_cli_warmup", None)
     monkeypatch.setattr(local_model_menu, "byok_catalog_for_user", lambda vault, user: SimpleNamespace(models=keyed))
     monkeypatch.setattr(
         local_model_menu.hosted_link,
@@ -429,47 +447,65 @@ def test_mac_subagents_with_no_link_and_no_key_offer_only_the_parent(monkeypatch
         resolve_pick(catalog, "openrouter/b/wide", None)
 
 
-def test_a_cli_turns_subagent_catalogue_leaves_out_the_cli_and_defaults_to_the_first_model(
+# The signed-in host CLIs' models, as ``registry.host_cli_models`` lists them.
+_CLI_ROWS = [
+    {"value": "claude-code/sonnet", "label": "Sonnet", "provider": "claude-code", "reasoning_efforts": ["low", "high"]},
+    {
+        "value": "codex-cli/gpt-5",
+        "label": "GPT-5",
+        "provider": "codex-cli",
+        "reasoning_efforts": ["low", "high"],
+        "capabilities": ["images"],
+    },
+]
+
+
+def test_a_cli_turns_subagent_catalogue_lists_the_menus_models_in_order_its_own_cli_included(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A host CLI chat lists only the menu's Skynet models; a pick with no model runs on the first one.
+    """A host CLI chat's subagents get the picker's models one-to-one: the host CLIs first, its own included.
 
-    Before, the CLI parent was in the catalogue and was the default, which
-    ``_subagent_config`` always refuses.
+    Before, the catalogue left every host CLI out, so the picker offered models a subagent could not use.
 
     Args:
         monkeypatch: Pytest's monkeypatch fixture.
     """
     monkeypatch.setattr(settings, "local_mode", True)
-    _mac_menu(monkeypatch, keyed=[], registry=_ENTRIES, linked=True)
+    _mac_menu(monkeypatch, keyed=[], registry=_ENTRIES, linked=True, cli=_CLI_ROWS)
     parent = ModelConfig(name="claude-code/sonnet", extra={"reasoning_effort": "high"})
 
     catalog = _catalog_of(parent, cast(Any, object()), "u")
 
-    assert set(catalog.efforts) == {entry.value for entry in _ENTRIES}
-    assert resolve_pick(catalog, None, None) == ("openrouter/a/parent", None)
-    params = tool_parameters(catalog)
-    assert "your own" not in params["model"]["description"]
-    assert "your own" not in params["effort"]["description"]
+    assert list(catalog.efforts) == [
+        "claude-code/sonnet",
+        "codex-cli/gpt-5",
+        *(entry.value for entry in _ENTRIES),
+    ]
+    assert catalog.cli_models == {"claude-code/sonnet", "codex-cli/gpt-5"}
+    # A CLI that lists capabilities without "effort" takes no effort level, as in the picker.
+    assert catalog.efforts["codex-cli/gpt-5"] == ()
+    assert resolve_pick(catalog, None, None) == ("claude-code/sonnet", "high")
+    assert "your own model, claude-code/sonnet" in tool_parameters(catalog)["model"]["description"]
 
 
-def test_a_cli_turn_with_no_key_and_no_link_offers_no_subagent_tool(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A host CLI chat with no saved key and no linked account has no model for a subagent, so no tool.
+def test_a_cli_turn_with_no_key_and_no_link_offers_its_own_cli(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A host CLI chat with no saved key and no linked account still offers the picker's CLI models.
 
     Args:
         monkeypatch: Pytest's monkeypatch fixture.
     """
     monkeypatch.setattr(settings, "local_mode", True)
-    _mac_menu(monkeypatch, keyed=[], registry=_ENTRIES, linked=False)
+    _mac_menu(monkeypatch, keyed=[], registry=_ENTRIES, linked=False, cli=_CLI_ROWS[:1])
 
-    catalog = router_module._turn_subagent_catalog(
-        ModelConfig(name="claude-code/sonnet"), cast(Any, object()), "u", True
+    catalog = asyncio.run(
+        router_module._turn_subagent_catalog(ModelConfig(name="claude-code/sonnet"), cast(Any, object()), "u", True)
     )
 
-    assert catalog is None
+    assert catalog is not None
+    assert (set(catalog.efforts), catalog.cli_models) == ({"claude-code/sonnet"}, {"claude-code/sonnet"})
 
 
-def test_a_turn_with_no_subagent_tool_builds_no_catalogue(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_turn_with_no_subagent_tool_builds_no_catalogue(monkeypatch: pytest.MonkeyPatch) -> None:
     """A setup-screen or coding-CLI turn gets no subagent tool, so it reads no catalogue and no provider listing.
 
     Args:
@@ -489,10 +525,10 @@ def test_a_turn_with_no_subagent_tool_builds_no_catalogue(monkeypatch: pytest.Mo
 
     monkeypatch.setattr(router_module, "_subagent_catalog", no_build)
 
-    assert router_module._turn_subagent_catalog(ModelConfig(name="openrouter/a/parent"), None, "u", False) is None
+    assert await router_module._turn_subagent_catalog(ModelConfig(name="openrouter/a/parent"), None, "u", False) is None
 
 
-def test_a_failed_catalogue_offers_no_subagent_tool(
+async def test_a_failed_catalogue_offers_no_subagent_tool(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A provider listing that fails costs the turn its subagent tool, not the whole turn.
@@ -516,7 +552,7 @@ def test_a_failed_catalogue_offers_no_subagent_tool(
     monkeypatch.setattr(router_module, "_subagent_catalog", broken)
 
     with caplog.at_level("WARNING"):
-        catalog = router_module._turn_subagent_catalog(ModelConfig(name="openrouter/a/parent"), None, "u", True)
+        catalog = await router_module._turn_subagent_catalog(ModelConfig(name="openrouter/a/parent"), None, "u", True)
 
     assert catalog is None
     assert "subagent" in caplog.text
@@ -1885,6 +1921,8 @@ def test_a_turns_subagent_check_counts_the_spend_in_its_usage_sink(
         Yields:
             One ``done`` event.
         """
+        # A server turn keeps its turn-start catalogue (SKY-1373).
+        picks.append(f"refresh: {kwargs['subagents'].refresh}")
         config = await kwargs["subagents"].route(_PARENT.name, None)
         with contextlib.ExitStack() as running:
             try:
@@ -1923,11 +1961,22 @@ def test_a_turns_subagent_check_counts_the_spend_in_its_usage_sink(
     monkeypatch.setattr(router_module, "route_agent_model", lambda _picked: _PARENT)
     monkeypatch.setattr(router_module, "effective_reasoning_effort", lambda _name, _effort: "medium")
     monkeypatch.setattr(router_module, "_context_window", lambda _name: 200_000)
-    monkeypatch.setattr(
-        router_module,
-        "_subagent_catalog",
-        lambda config, _engine, _user: build_catalog(_ENTRIES, config.name, "medium"),
-    )
+
+    async def catalogue(config: ModelConfig, _engine: Any, _user: str, **_: Any) -> SubagentCatalog:
+        """Build the turn's catalogue from the test rows.
+
+        Args:
+            config: The parent turn's model config.
+            _engine: Ignored.
+            _user: Ignored.
+            **_: Other build options, ignored.
+
+        Returns:
+            The catalogue.
+        """
+        return build_catalog(_ENTRIES, config.name, "medium")
+
+    monkeypatch.setattr(router_module, "_subagent_catalog", catalogue)
     monkeypatch.setattr(router_module, "run_generalist_agent", turn)
     engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}", connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
@@ -1944,6 +1993,7 @@ def test_a_turns_subagent_check_counts_the_spend_in_its_usage_sink(
     engine.dispose()
 
     assert res.status_code == 200, res.text
+    assert picks.pop(0) == "refresh: None", picks
     assert len(picks) == 4, res.text
     assert picks[0].startswith("sibling: The balance is too low"), picks
     # Each running sibling holds the minimum, so the headroom of spend - 1 cents fits this many.
@@ -1951,15 +2001,6 @@ def test_a_turns_subagent_check_counts_the_spend_in_its_usage_sink(
     assert picks[1] == "passed"
     assert "balance is too low" in picks[2], picks
     assert picks[3] == "call: " + BALANCE_RAN_OUT, picks
-
-
-async def test_subagent_config_refuses_a_host_cli_model() -> None:
-    """A host CLI model runs outside the Pi bridge and its metering, so it is refused before any route."""
-    route = _TurnConfig(ModelConfig(name="x"))
-    catalog = build_catalog(_ENTRIES, _PARENT.name, "medium")
-    with pytest.raises(SubagentPickError, match="runs on a coding CLI"):
-        await router_module._subagent_config(route, _PARENT, _PARENT, catalog, "codex-cli/gpt-5", None)
-    assert route.calls == []
 
 
 async def test_subagent_config_turns_a_route_refusal_into_a_pick_error() -> None:
@@ -2491,3 +2532,419 @@ def test_chat_prompt_lets_one_reply_hold_several_subagent_calls() -> None:
     finally:
         loop.close()
     assert "put all their calls in the same reply: they run at the same time" in (tool.desc or "")
+
+
+async def test_a_mac_subagent_reads_the_model_picker_again_at_each_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A model the picker adds during a turn is accepted at the next call; a removed one is refused (SKY-1373).
+
+    Before, the catalogue was read once at turn start, so the subagent tool
+    and the picker could offer different models.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(subagents, "run_react_program_on_pi", _report_ok)
+    keyed = [_KEYED[0]]
+    cli: list[dict[str, Any]] = []
+    _mac_menu(monkeypatch, keyed=keyed, registry=_KEYED, linked=False, cli=cli)
+    parent = ModelConfig(
+        name="openrouter/a/parent", token_source=TOKEN_SOURCE_BYOK, extra={"reasoning_effort": "medium"}
+    )
+    engine = cast(Any, object())
+    turn = _Turn()
+    cli_runs: list[tuple[str, str | None]] = []
+
+    async def refresh() -> SubagentRouting:
+        """Route on the picker's models as they are now, as the Mac app's turn does.
+
+        Returns:
+            The routing.
+        """
+        return SubagentRouting(await router_module._subagent_catalog(parent, engine, "u"), route=turn.route)
+
+    async def run_cli(program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any) -> str:
+        """Stand in for the child host CLI turn.
+
+        Args:
+            program: Ignored.
+            task: Ignored.
+            model: The host CLI model.
+            effort: The effort.
+            child_emit: Ignored.
+
+        Returns:
+            The CLI's reply.
+        """
+        cli_runs.append((model, effort))
+        return "cli ok"
+
+    start = await refresh()
+    tool = subagent_tool(
+        routing=SubagentRouting(start.catalog, route=start.route, refresh=refresh),
+        tools=[],
+        build_lm=turn.build_lm,
+        emit=turn.events.append,
+        outer_loop=asyncio.get_running_loop(),
+        binary="pi",
+        run_cli=run_cli,
+    )
+
+    model_arg = (tool.args or {})["model"]
+    assert model_arg["anyOf"] == [{"type": "string"}, {"type": "null"}]
+    assert "when this turn started: openrouter/a/parent (efforts: low, medium, high)." in model_arg["description"]
+
+    keyed.append(_KEYED[1])
+    cli.append(_CLI_ROWS[0])
+    assert await asyncio.to_thread(tool, task="x", model="openrouter/b/wide") == "ok"
+    assert await asyncio.to_thread(tool, task="y", model="claude-code/sonnet", effort="high") == "cli ok"
+    assert (turn.routed, cli_runs) == ([("openrouter/b/wide", None)], [("claude-code/sonnet", "high")])
+
+    keyed.remove(_KEYED[1])
+    cli.clear()
+    for model in ("openrouter/b/wide", "claude-code/sonnet"):
+        with pytest.raises(
+            SubagentPickError, match=r"The models now: openrouter/a/parent \(efforts: low, medium, high\)\.$"
+        ):
+            await asyncio.to_thread(tool, task="z", model=model)
+    assert len(turn.routed) == len(cli_runs) == 1
+
+
+async def test_a_turn_start_lists_no_host_cli_and_a_subagent_call_still_reads_the_picker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A turn's start uses the last host CLI rows and never lists the CLIs; each subagent call lists them again.
+
+    A listing can start each CLI and take many seconds, so a turn must not
+    wait for it. The turn-start catalogue is only the tool's hint (SKY-1373).
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    cli: list[dict[str, Any]] = [_CLI_ROWS[0]]
+    _mac_menu(monkeypatch, keyed=[_KEYED[0]], registry=_KEYED, linked=False, cli=cli)
+    listings: list[int] = []
+    listing = local_model_menu.registry.host_cli_models
+
+    async def counted_listing() -> list[dict[str, Any]]:
+        """Count a host CLI listing, then list the faked rows.
+
+        Returns:
+            The rows.
+        """
+        listings.append(1)
+        return await listing()
+
+    monkeypatch.setattr(local_model_menu.registry, "host_cli_models", counted_listing)
+    parent = ModelConfig(name="openrouter/a/parent", token_source=TOKEN_SOURCE_BYOK)
+    engine = cast(Any, object())
+    turn = _Turn()
+    cli_runs: list[str] = []
+
+    async def run_cli(program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any) -> str:
+        """Stand in for the child host CLI turn.
+
+        Args:
+            program: Ignored.
+            task: Ignored.
+            model: The host CLI model.
+            effort: Ignored.
+            child_emit: Ignored.
+
+        Returns:
+            The CLI's reply.
+        """
+        cli_runs.append(model)
+        return "cli ok"
+
+    async def refresh() -> SubagentRouting:
+        """Route on the picker's models as they are now, as the Mac app's turn does.
+
+        Returns:
+            The routing.
+        """
+        return SubagentRouting(await router_module._subagent_catalog(parent, engine, "u"), route=turn.route)
+
+    start = await router_module._turn_subagent_catalog(parent, engine, "u", True)
+    assert start is not None
+    assert (set(start.efforts), listings) == ({"openrouter/a/parent"}, [])
+
+    tool = subagent_tool(
+        routing=SubagentRouting(start, route=turn.route, refresh=refresh),
+        tools=[],
+        build_lm=turn.build_lm,
+        emit=turn.events.append,
+        outer_loop=asyncio.get_running_loop(),
+        binary="pi",
+        run_cli=run_cli,
+    )
+    assert await asyncio.to_thread(tool, task="x", model="claude-code/sonnet") == "cli ok"
+    assert (cli_runs, listings) == (["claude-code/sonnet"], [1])
+
+    # The next turn's hint shows the rows of that last listing, still with no listing of its own.
+    cli.append(_CLI_ROWS[1])
+    later = await router_module._turn_subagent_catalog(parent, engine, "u", True)
+    assert later is not None
+    assert (later.cli_models, listings) == ({"claude-code/sonnet"}, [1])
+
+
+async def test_a_cli_parent_missing_from_the_picker_still_runs_its_subagent_as_a_cli(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A CLI parent that the fresh list misses runs a default subagent on its CLI, with no route and no hold.
+
+    A failed or slow model list, or a provider turned off mid-turn, leaves the
+    parent out of the list. Before, the parent then took the routing path: it
+    held the wallet and built an LM on a CLI model name (SKY-1373).
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    _mac_menu(monkeypatch, keyed=[_KEYED[0]], registry=_KEYED, linked=False, cli=[])
+    parent = ModelConfig(name="claude-code/sonnet")
+    engine = cast(Any, object())
+    turn = _Turn()
+    cli_runs: list[tuple[str, str | None]] = []
+
+    def hold(config: Any) -> Any:
+        """Fail: a host CLI pick holds no wallet headroom.
+
+        Args:
+            config: Ignored.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("held the wallet")
+
+    async def refresh() -> SubagentRouting:
+        """Route on the picker's models as they are now, as the Mac app's turn does.
+
+        Returns:
+            The routing.
+        """
+        return SubagentRouting(await router_module._subagent_catalog(parent, engine, "u"), route=turn.route, hold=hold)
+
+    async def run_cli(program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any) -> str:
+        """Stand in for the child host CLI turn.
+
+        Args:
+            program: Ignored.
+            task: Ignored.
+            model: The host CLI model.
+            effort: The effort.
+            child_emit: Ignored.
+
+        Returns:
+            The CLI's reply.
+        """
+        cli_runs.append((model, effort))
+        return "cli ok"
+
+    start = await refresh()
+    tool = subagent_tool(
+        routing=SubagentRouting(start.catalog, route=start.route, hold=hold, refresh=refresh),
+        tools=[],
+        build_lm=turn.build_lm,
+        emit=turn.events.append,
+        outer_loop=asyncio.get_running_loop(),
+        binary="pi",
+        run_cli=run_cli,
+    )
+
+    assert await asyncio.to_thread(tool, task="x") == "cli ok"
+    assert (cli_runs, turn.routed, turn.usage_sink) == ([("claude-code/sonnet", None)], [], [])
+
+
+async def test_subagent_config_refuses_a_host_cli_model() -> None:
+    """The route refuses a host CLI model, so no CLI pick is routed, held or metered as a model call."""
+    route = _TurnConfig(ModelConfig(name="claude-code/sonnet"))
+    parent = ModelConfig(name="claude-code/sonnet")
+    catalog = build_catalog(_ENTRIES, parent.name, None)
+    for model in (parent.name, "codex-cli/gpt-5"):
+        with pytest.raises(SubagentPickError, match="runs on a coding CLI, so Skynet cannot route a subagent to it"):
+            await router_module._subagent_config(route, parent, parent, catalog, model, None)
+    assert route.calls == []
+
+
+async def test_a_cli_pick_runs_the_child_cli_turn_and_shows_its_rows_in_the_subagents_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A host CLI pick runs ``run_cli`` with no route and no hold; its tool rows name the subagent's row.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    turn = _Turn()
+    seen: dict[str, Any] = {}
+
+    def hold(config: Any) -> Any:
+        """Fail: a host CLI pick holds no wallet headroom.
+
+        Args:
+            config: Ignored.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("held the wallet")
+
+    async def run_cli(program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any) -> str:
+        """Stream like a child CLI turn: a session event, its own tool row, and the reply.
+
+        Args:
+            program: The subagent's program.
+            task: The task.
+            model: The host CLI model.
+            effort: The effort.
+            child_emit: The subagent's transcript emitter.
+
+        Returns:
+            The CLI's reply.
+        """
+        seen.update(tools=set(program.tools), task=task, model=model, effort=effort)
+        child_emit({"event": "session", "data": {"id": "s"}})
+        child_emit({"event": "tool_start", "data": {"id": "own", "tool": "Bash", "arguments": {}}})
+        child_emit({"event": "message_patch", "data": {"chunk": "done"}})
+        return "cli report"
+
+    entries = [*_ENTRIES, _entry("codex-cli/gpt-5", ["low", "high"])]
+    catalog = build_catalog(entries, "openrouter/a/parent", "medium", cli_models=["codex-cli/gpt-5"])
+    tool = subagent_tool(
+        routing=SubagentRouting(catalog, route=turn.route, hold=hold),
+        tools=_parent_tools(turn.events.append),
+        build_lm=turn.build_lm,
+        emit=turn.events.append,
+        outer_loop=asyncio.get_running_loop(),
+        binary="pi",
+        exclude=frozenset({"share_plan"}),
+        run_cli=run_cli,
+    )
+
+    assert await asyncio.to_thread(tool, task="look", model="codex-cli/gpt-5", effort="low") == "cli report"
+
+    assert (seen["task"], seen["model"], seen["effort"]) == ("look", "codex-cli/gpt-5", "low")
+    assert "lookup" in seen["tools"]
+    assert not seen["tools"] & {SUBAGENT_TOOL, "share_plan"}
+    assert (turn.routed, turn.usage_sink) == ([], [])
+    row = next(
+        e["data"]["id"] for e in turn.events if e["event"] == "tool_start" and e["data"]["tool"] == SUBAGENT_TOOL
+    )
+    own = next(e for e in turn.events if e["event"] == "tool_start" and e["data"]["tool"] == "Bash")
+    assert own["data"]["parent_id"] == row
+    assert {"event": "message_patch", "data": {"parent_id": row, "chunk": "done"}} in turn.events
+    assert all(e["event"] != "session" for e in turn.events)
+
+
+def _waiting_cli_tool(turn: _Turn) -> tuple[dspy.Tool, asyncio.Event, asyncio.Event]:
+    """Build a subagent tool whose child CLI turn waits until it is cancelled.
+
+    Args:
+        turn: The fake turn.
+
+    Returns:
+        The tool, an event set when the child runs, and an event set when the child is cancelled.
+    """
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def run_cli(program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any) -> str:
+        """Run until cancelled, as a long child CLI turn does.
+
+        Args:
+            program: Ignored.
+            task: Ignored.
+            model: Ignored.
+            effort: Ignored.
+            child_emit: Ignored.
+
+        Returns:
+            Never.
+
+        Raises:
+            CancelledError: When the subagent's run is cancelled.
+        """
+        started.set()
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return "never"
+
+    catalog = build_catalog(
+        [*_ENTRIES, _entry("codex-cli/gpt-5", ["low"])], "openrouter/a/parent", "medium", cli_models=["codex-cli/gpt-5"]
+    )
+    tool = subagent_tool(
+        routing=SubagentRouting(catalog, route=turn.route),
+        tools=[],
+        build_lm=turn.build_lm,
+        emit=turn.events.append,
+        outer_loop=asyncio.get_running_loop(),
+        binary="pi",
+        owner="u",
+        run_cli=run_cli,
+    )
+    return tool, started, cancelled
+
+
+async def test_a_row_stop_cancels_a_cli_subagent_and_reports_stopped() -> None:
+    """A Stop on a CLI subagent's row cancels its child CLI turn; the row and the report say stopped."""
+    turn = _Turn()
+    tool, started, cancelled = _waiting_cli_tool(turn)
+
+    running = asyncio.create_task(asyncio.to_thread(tool, task="wait", model="codex-cli/gpt-5"))
+    await asyncio.wait_for(started.wait(), 5)
+    assert get_subagent_stops().stop(turn.events[0]["data"]["id"], "u") == "stopped"
+
+    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    await asyncio.wait_for(cancelled.wait(), 5)
+    assert turn.events[-1]["data"]["status"] == "stopped"
+    assert turn.events[-1]["data"]["result"] == STOPPED_REPORT
+
+
+async def test_a_turn_stop_cancels_a_cli_subagent() -> None:
+    """A turn stop cancels a CLI subagent's child CLI turn and ends its row, as it does for a Pi subagent.
+
+    A turn stop is not a Stop of the row, so the row ends as an error that says the turn stopped.
+    """
+    turn = _Turn()
+    tool, started, cancelled = _waiting_cli_tool(turn)
+    turn_stop = threading.Event()
+    token = pi_bridge._TURN_STOP.set((turn_stop,))
+    try:
+        running = asyncio.create_task(asyncio.to_thread(tool, task="wait", model="codex-cli/gpt-5"))
+    finally:
+        pi_bridge._TURN_STOP.reset(token)
+    await asyncio.wait_for(started.wait(), 5)
+    turn_stop.set()
+
+    with pytest.raises(RuntimeError, match="The agent turn stopped before the subagent finished"):
+        await asyncio.wait_for(running, 5)
+    await asyncio.wait_for(cancelled.wait(), 5)
+    assert turn.events[-1]["data"]["status"] == "error"
+
+
+async def test_a_server_chat_keeps_its_fixed_catalogue_and_refuses_a_cli_pick() -> None:
+    """A server chat's subagent tool keeps the turn-start model enum and cannot start a host CLI.
+
+    The server has no host CLI, so ``run_cli`` is ``None`` and the routing has no refresh.
+    """
+    turn = _Turn()
+    entries = [*_ENTRIES, _entry("codex-cli/gpt-5", ["low"])]
+    catalog = build_catalog(entries, "openrouter/a/parent", "medium", cli_models=["codex-cli/gpt-5"])
+    tool = subagent_tool(
+        routing=SubagentRouting(catalog, route=turn.route),
+        tools=[],
+        build_lm=turn.build_lm,
+        emit=turn.events.append,
+        outer_loop=asyncio.get_running_loop(),
+        binary="pi",
+    )
+
+    assert tool.args == tool_parameters(catalog)
+    assert tool.args["model"]["anyOf"][0]["enum"] == sorted(catalog.efforts)
+    with pytest.raises(SubagentPickError, match="runs on a coding CLI, which this chat cannot start"):
+        await asyncio.to_thread(tool, task="x", model="codex-cli/gpt-5")
+    assert (turn.events, turn.routed) == ([], [])
