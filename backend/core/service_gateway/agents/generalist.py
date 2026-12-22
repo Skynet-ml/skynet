@@ -158,7 +158,7 @@ from .skills import (
     skills_prompt,
 )
 from .steering import STEER_APPLIED_EVENT, SteerInbox, get_steer_store
-from .subagents import SubagentRouting, subagent_instructions, subagent_tool, tag_parent
+from .subagents import SUBAGENT_TOOL, SubagentRouting, subagent_instructions, subagent_tool, tag_parent
 from .tool_output import ToolOutputStream, tool_stream
 from .workspace_tools import (
     DRAFT_BASE_FIELD,
@@ -6285,7 +6285,7 @@ async def _drive_generalist_agent(
                     approval_owner=approval_owner,
                 )
             )
-        if subagents is not None and subagent_lm is not None and screen is None and not cli_model:
+        if subagents is not None and subagent_lm is not None and screen is None:
             dspy_tools.append(
                 subagent_tool(
                     routing=subagents,
@@ -6400,7 +6400,8 @@ async def _drive_generalist_agent(
                     # A provider without the ``steer`` capability leaves the steer for the next turn.
                     steer_inbox=inbox,
                     turn_settings=cli_settings,
-                    subagent_excluded=SUBAGENT_EXCLUDED_TOOLS,
+                    # The CLI's own subagents do not start Skynet subagents: one level of subagents, as on Pi.
+                    subagent_excluded=SUBAGENT_EXCLUDED_TOOLS | {SUBAGENT_TOOL},
                     subagent_prompt=subagent_instructions(subagent_notes),
                 )
             else:
@@ -6755,7 +6756,8 @@ async def run_generalist_agent(
     url = mcp_url or settings.generalist_agent_mcp_url
     registry = approval_registry or get_approval_registry()
     model_name = model_config.name if model_config else agent_model_id(settings.generalist_agent_model)
-    # A host CLI turn makes no Skynet model call: the user's CLI runs it, so it builds no LM and meters nothing.
+    # A host CLI turn makes no Skynet model call of its own: the user's CLI runs it, so it builds no LM.
+    # Only its subagents' LMs reach the usage sink.
     cli_model = model_name if is_host_cli_model(model_name) else None
     try:
         lm = None if cli_model else build_turn_lm(model_config)
@@ -6787,6 +6789,8 @@ async def run_generalist_agent(
         """
         child = build_turn_lm(config)
         child.side_call = True
+        # A Mac app subagent may bill another way than its parent, so the turn meters it under its own source.
+        child.token_source = config.token_source
         if usage_sink is not None:
             usage_sink.append(child)
         return child

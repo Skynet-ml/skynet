@@ -101,6 +101,7 @@ from core.service_gateway.agents.pi_bridge import PiEventTranslator
 from core.service_gateway.agents.pi_react import ReactOnPi
 from core.service_gateway.agents.secret_import import checked_save_hosts
 from core.service_gateway.agents.secret_manage import checked_secret_hosts
+from core.service_gateway.agents.subagents import SUBAGENT_TOOL, SubagentRouting, build_catalog
 from core.service_gateway.agents.tool_output import FLUSH_SECONDS, TOOL_OUTPUT_EVENT, ToolOutputStream, tool_stream
 from core.service_gateway.agents.workspace_tools import FOLDER_SHELL_TOOLS
 from core.service_gateway.artifacts import runtime as artifact_runtime
@@ -2751,6 +2752,81 @@ async def test_a_cli_turn_the_user_cancelled_ends_with_no_error(
     )
 
     assert reply == ""
+
+
+async def test_a_cli_turn_offers_the_subagent_tool_and_the_clis_own_subagents_do_not_nest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A Mac app chat on a host CLI can start a Skynet subagent; the CLI's own subagents cannot.
+
+    Before, a CLI turn got no ``subagent`` tool, so a chat on Claude Code or
+    Codex could not hand a task to a Skynet-credit or saved-key model.
+
+    Args:
+        monkeypatch: Replaces the MCP session and the CLI turn.
+        tmp_path: The CLI turn's folder.
+    """
+    seen: dict[str, Any] = {}
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield the fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession(["list_models_for_agent"])
+
+    async def cli_turn(react: Any, **kwargs: Any) -> str:
+        """Record the served tools and the tools a CLI subagent may not call.
+
+        Args:
+            react: The turn's program.
+            **kwargs: The turn's options.
+
+        Returns:
+            The CLI's reply.
+        """
+        seen["tools"] = set(react.tools)
+        seen["excluded"] = kwargs["subagent_excluded"]
+        return "Done."
+
+    async def route(model: str | None, effort: str | None) -> Any:
+        """Refuse every pick: the test starts no subagent.
+
+        Args:
+            model: Ignored.
+            effort: Ignored.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("routed a pick")
+
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name)))
+    monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, None))
+    monkeypatch.setattr(generalist_module, "run_host_cli_turn", cli_turn)
+    catalog = build_catalog([], "claude-code/sonnet", None)
+
+    await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=WizardState(),
+        chat_history=[],
+        user_message="send a subagent",
+        trust_mode="supervised",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        lm=None,
+        reply_language="English",
+        cli_model="claude-code/sonnet",
+        subagents=SubagentRouting(catalog, route=route),
+        subagent_lm=lambda config: None,
+    )
+
+    assert SUBAGENT_TOOL in seen["tools"]
+    assert SUBAGENT_TOOL in seen["excluded"]
 
 
 @pytest.mark.parametrize(("message", "takes_notices"), [("/compact", False), ("run the tests", True)])
