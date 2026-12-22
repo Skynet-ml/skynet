@@ -106,7 +106,6 @@ from ...service_gateway.agents.subagents import (
     SubagentPickError,
     SubagentRouting,
     build_catalog,
-    build_cli_parent_catalog,
     resolve_pick,
 )
 from ...service_gateway.agents.subagents import get_subagent_stops as get_pi_subagent_stops
@@ -118,7 +117,7 @@ from ..agent_engine import engine_agent_model
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..chat_access import may_continue
 from ..errors import DomainError
-from ..local_model_menu import key_and_managed_models
+from ..local_model_menu import local_menu_models
 from ..model_catalog import ReasoningEffort, catalog_snapshot, get_byok_catalog_cached, get_catalog_cached
 from ..model_fast_mode import with_fast_mode
 from ..model_router import effective_reasoning_effort, metering_token_source, route_agent_model, route_local_byok_model
@@ -2223,17 +2222,31 @@ def _card_end(data: dict[str, Any]) -> dict[str, Any]:
     return fields
 
 
-def _subagent_catalog(model_config: ModelConfig, engine: Any, username: str) -> SubagentCatalog | None:
+def _missing_keys(entries: list[Any]) -> dict[str, str]:
+    """List the BYOK registry models whose provider has no saved key, each with its provider.
+
+    Args:
+        entries: The Mac app's subagent catalogue rows.
+
+    Returns:
+        The missing models.
+    """
+    providers = {entry.provider for entry in entries}
+    return {
+        entry.value: entry.provider for entry in get_byok_catalog_cached().models if entry.provider not in providers
+    }
+
+
+async def _subagent_catalog(model_config: ModelConfig, engine: Any, username: str) -> SubagentCatalog:
     """Build the subagent catalogue of a chat turn.
 
     On the server a subagent is metered with its turn, under the parent's
     billing source, so the catalogue lists only the hosted models. In the
     Mac app each subagent LM is metered under its own source, so the
-    catalogue is the composer's Local menu that a Skynet model call can run:
-    the saved keys' models and, with a linked account, Managed. A BYOK
-    registry model whose provider has no saved key is left out, and a pick
-    of it names the missing key. A host CLI parent is left out, because a
-    subagent cannot run on it.
+    catalogue is the composer's Local menu, one-to-one: the host CLIs, the
+    saved keys' models and, with a linked account, Managed (SKY-1373). A
+    BYOK registry model whose provider has no saved key is left out, and a
+    pick of it names the missing key.
 
     Args:
         model_config: The parent turn's model config.
@@ -2241,32 +2254,28 @@ def _subagent_catalog(model_config: ModelConfig, engine: Any, username: str) -> 
         username: The caller, who owns the keys.
 
     Returns:
-        The catalogue, or ``None`` for a host CLI turn with no model to offer.
+        The catalogue.
     """
     effort = model_config.extra.get("reasoning_effort")
     parent_effort = effort if isinstance(effort, str) else None
-    missing: dict[str, str] | None = None
     if not settings.local_mode or engine is None:
-        entries = [entry for entry in get_catalog_cached().models if entry.available]
-    else:
-        entries = key_and_managed_models(engine, username)
-        providers = {entry.provider for entry in entries}
-        missing = {
-            entry.value: entry.provider for entry in get_byok_catalog_cached().models if entry.provider not in providers
-        }
-    if is_host_cli_model(model_config.name):
-        return build_cli_parent_catalog(entries, missing)
-    return build_catalog(entries, model_config.name, parent_effort, missing)
+        catalog = await asyncio.to_thread(get_catalog_cached)
+        entries = [entry for entry in catalog.models if entry.available]
+        return build_catalog(entries, model_config.name, parent_effort)
+    entries = await local_menu_models(engine, username)
+    missing = await asyncio.to_thread(_missing_keys, entries)
+    cli_models = [entry.value for entry in entries if is_host_cli_model(entry.value)]
+    return build_catalog(entries, model_config.name, parent_effort, missing, cli_models)
 
 
-def _turn_subagent_catalog(
+async def _turn_subagent_catalog(
     model_config: ModelConfig, engine: Any, username: str, offered: bool
 ) -> SubagentCatalog | None:
     """Build a turn's subagent catalogue, or none when the turn gets no subagent tool.
 
-    In the Mac app the build can call a provider's ``/models``. A turn that
-    cannot offer subagents skips it, and a failed build costs the turn only
-    its subagent tool.
+    In the Mac app the build can call a provider's ``/models`` and list the
+    host CLIs. A turn that cannot offer subagents skips it, and a failed
+    build costs the turn only its subagent tool.
 
     Args:
         model_config: The parent turn's model config.
@@ -2280,7 +2289,7 @@ def _turn_subagent_catalog(
     if not offered:
         return None
     try:
-        return _subagent_catalog(model_config, engine, username)
+        return await _subagent_catalog(model_config, engine, username)
     except Exception:
         logger.warning("Could not build the subagent catalogue; this turn offers no subagent tool", exc_info=True)
         return None
@@ -2335,17 +2344,11 @@ async def _subagent_config(
         The subagent's model config, at the standard speed tier.
 
     Raises:
-        SubagentPickError: When the model runs on a host CLI, when the
-            route refuses it, when the catalogue refuses the effort, or, on
-            the server, when it bills under another source than the parent:
-            a server turn meters all its calls under one source.
+        SubagentPickError: When the route refuses the model, when the
+            catalogue refuses the effort, or, on the server, when it bills
+            under another source than the parent: a server turn meters all
+            its calls under one source.
     """
-    if is_host_cli_model(model):
-        # A host CLI runs outside the Pi bridge and its metering.
-        raise SubagentPickError(
-            f"Model {model!r} runs on a coding CLI. A subagent cannot use it. "
-            "Pick a model from the subagent tool's model list."
-        )
     if model == parent.name:
         # The parent's name is a routed id: a server default or a custom endpoint's
         # stripped name may not route again, and the parent already runs on it.
@@ -3434,13 +3437,12 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 current_user.username, req.model, req.reasoning_effort, req.fast_mode, req.ultrafast_mode
             )
             window, max_output = await asyncio.to_thread(_turn_limits, engine, current_user.username, model_config)
-            subagent_catalog = await asyncio.to_thread(
-                _turn_subagent_catalog,
+            subagent_catalog = await _turn_subagent_catalog(
                 model_config,
                 engine,
                 current_user.username,
                 # The same gate as run_generalist_agent's subagent tool. A host CLI turn gets the
-                # tool too: its subagents run on Skynet model calls, metered with the turn.
+                # tool too: its subagents run on the picker's models, host CLIs included.
                 wizard_state.get("wizard_screen") is None,
             )
             usage_sink: list = []
@@ -3467,21 +3469,52 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
 
             # Each running subagent holds the minimum turn balance, as the turn itself needs it to start.
             headroom = SubagentHeadroom(subagent_balance, max(1, settings.interactive_min_balance_cents))
-            subagents = (
-                None
-                if subagent_catalog is None
-                else SubagentRouting(
-                    catalog=subagent_catalog,
+
+            def subagent_routing(catalog: SubagentCatalog) -> SubagentRouting:
+                """Route the subagents of this turn on one catalogue.
+
+                Args:
+                    catalog: The subagent catalogue.
+
+                Returns:
+                    The routing.
+                """
+                return SubagentRouting(
+                    catalog=catalog,
                     route=partial(
                         _subagent_config,
                         partial(_turn_model_config, current_user.username),
                         model_config,
                         standard_config,
-                        subagent_catalog,
+                        catalog,
                     ),
                     hold=partial(_subagent_hold, headroom),
                 )
-            )
+
+            async def refreshed_subagents() -> SubagentRouting:
+                """Route a subagent on the model picker's models as they are now.
+
+                Returns:
+                    The routing on the current catalogue.
+
+                Raises:
+                    SubagentPickError: When the models cannot be read.
+                """
+                try:
+                    catalog = await _subagent_catalog(model_config, engine, current_user.username)
+                except Exception as error:
+                    logger.warning("Could not read the model picker's models for a subagent", exc_info=True)
+                    raise SubagentPickError(
+                        "Could not read the model picker's models. Try again, or do the task yourself."
+                    ) from error
+                return subagent_routing(catalog)
+
+            subagents = None
+            if subagent_catalog is not None:
+                subagents = subagent_routing(subagent_catalog)
+                if settings.local_mode and engine is not None:
+                    # The Mac app's picker can change during a turn: each subagent call reads it again.
+                    subagents = dataclasses.replace(subagents, refresh=refreshed_subagents)
             if req.media_ids and engine is None:
                 raise HTTPException(status_code=503, detail="Chat media storage is not available.")
             media = (

@@ -3,13 +3,15 @@
 The composer's Local menu (``localMenuModels`` in
 ``frontend/src/features/local-runtime/lib/local-models.ts``) shows three
 sources: the host CLIs, the keys saved on this Mac, and Managed (the linked
-account's OpenRouter models on Skynet credits). A subagent runs on a Skynet
-model call, so its catalogue reads the saved keys and Managed here, at turn
-start; a host CLI cannot run a subagent.
+account's OpenRouter models on Skynet credits). A chat subagent can run on
+each of them: on a host CLI as a child CLI turn, on the others as a Skynet
+model call. Its catalogue reads all three sources again at each subagent
+call, so it always matches the menu (SKY-1373).
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import Iterable
@@ -17,6 +19,7 @@ from typing import Any
 
 from ..billing import ProviderKeyVault
 from ..local import hosted_link
+from ..local.chat_providers import registry
 from .errors import DomainError
 from .model_catalog import CatalogModel
 from .routers.billing import byok_catalog_for_user
@@ -116,3 +119,41 @@ def key_and_managed_models(engine: Any, username: str) -> list[CatalogModel]:
     keyed = [_keyed(row) for row in byok_catalog_for_user(ProviderKeyVault(engine=engine), username).models]
     managed = _managed_models(engine, username) if hosted_link.link_status(engine, username) is not None else []
     return _unique([*keyed, *managed])
+
+
+def _host_cli_row(row: dict[str, Any]) -> CatalogModel:
+    """Turn one host CLI model row into a catalogue row, as ``hostCliCatalog`` in the frontend does.
+
+    Args:
+        row: One row of :func:`registry.host_cli_models`.
+
+    Returns:
+        The catalogue row. A CLI that lists its capabilities without ``effort`` takes no effort level.
+    """
+    capabilities = row.get("capabilities")
+    efforts = list(row.get("reasoning_efforts") or [])
+    if isinstance(capabilities, list) and "effort" not in capabilities:
+        efforts = []
+    return CatalogModel(
+        value=row["value"],
+        label=row.get("label") or row["value"],
+        provider=row.get("provider") or "",
+        supports_thinking=bool(efforts),
+        reasoning_efforts=efforts,
+        available=True,
+    )
+
+
+async def local_menu_models(engine: Any, username: str) -> list[CatalogModel]:
+    """List the composer's Local menu models, in menu order: host CLIs, saved keys, then Managed.
+
+    Args:
+        engine: The local database engine.
+        username: The signed-in local user, who owns the keys and the account link.
+
+    Returns:
+        The menu's rows, each id once.
+    """
+    cli = [_host_cli_row(row) for row in await registry.host_cli_models()]
+    rest = await asyncio.to_thread(key_and_managed_models, engine, username)
+    return _unique([*cli, *rest])

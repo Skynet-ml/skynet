@@ -1,7 +1,8 @@
 """Tests: the Mac app chat's subagents list and meter the composer's Local menu models.
 
-The subagent catalogue reads the saved keys and the linked account's Managed
-models as the composer does; run setup keeps the run catalogue. Every source
+The subagent catalogue reads the host CLIs, the saved keys and the linked
+account's Managed models as the composer does; run setup keeps the run
+catalogue. Every source
 here is a fake: no key, account or network.
 """
 
@@ -234,3 +235,53 @@ def test_a_turn_meters_each_subagent_under_its_own_source(monkeypatch: pytest.Mo
     asyncio.run(drain())
 
     assert metered == [(TOKEN_SOURCE_MANAGED, [parent, managed]), (TOKEN_SOURCE_BYOK, [keyed])]
+
+
+async def test_the_local_menu_lists_the_host_clis_first_then_the_keys_then_managed(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The subagent catalogue reads the picker's three sources in the picker's order (SKY-1373).
+
+    Before, it read only the keys and Managed, so a host CLI model in the
+    picker was not a subagent model. A CLI that lists capabilities without
+    ``effort`` takes no effort level, as ``hostCliCatalog`` in the frontend.
+
+    Args:
+        engine: The test database.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    _menu_sources(monkeypatch, linked=True, hosted=_hosted_catalog)
+
+    async def host_cli_models() -> list[dict[str, Any]]:
+        """List two signed-in CLI models, one with no effort control.
+
+        Returns:
+            The rows.
+        """
+        return [
+            {
+                "value": "claude-code/sonnet",
+                "label": "Sonnet",
+                "provider": "claude-code",
+                "reasoning_efforts": ["high"],
+            },
+            {
+                "value": "codex-cli/gpt-5",
+                "label": "GPT-5",
+                "provider": "codex-cli",
+                "reasoning_efforts": ["low"],
+                "capabilities": ["images"],
+            },
+        ]
+
+    monkeypatch.setattr(local_model_menu.registry, "host_cli_models", host_cli_models)
+
+    rows = await local_model_menu.local_menu_models(engine, "u")
+
+    assert [(row.value, row.reasoning_efforts) for row in rows] == [
+        ("claude-code/sonnet", ["high"]),
+        ("codex-cli/gpt-5", []),
+        ("openrouter::openrouter/a/managed", None),
+        ("anthropic/claude-k", None),
+        ("openrouter/a/managed", None),
+    ]
