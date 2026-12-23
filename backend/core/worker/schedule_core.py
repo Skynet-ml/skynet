@@ -16,6 +16,9 @@ Repeat times come from :mod:`core.worker.continuous_schedule`. The lease works s
 Lock order: first the row that owns the leased rows (the chat, or the plan; several
 in id order), then the leased row. The lease writes themselves lock only that row.
 
+It also holds the limits of every schedule. The hourly ones count rows of
+``schedule_runs`` under the lock of the account row, which comes last in the lock order.
+
 This module does not know what a schedule runs. Each kind passes the conditions
 under which its own run may start, and applies the result to its own row.
 """
@@ -26,11 +29,12 @@ from datetime import datetime, timedelta
 from typing import Any, TypeVar, cast
 from uuid import uuid4
 
-from sqlalchemy import ColumnElement, select, update
+from sqlalchemy import ColumnElement, delete, func, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
-from ..storage.models import LeaseMixin
+from ..service_gateway.agents.background_calls import as_utc
+from ..storage.models import LeaseMixin, ScheduleRunModel, UserModel
 
 _Row = TypeVar("_Row", bound=LeaseMixin)
 
@@ -38,7 +42,102 @@ ACTIVE = "active"
 PAUSED = "paused"
 ENDED = "ended"
 
-MAX_FAILURES = 3
+TRIGGER_SCHEDULE = "schedule"
+TRIGGER_LOOP = "loop"
+TRIGGER_MANUAL = "manual"
+TRIGGER_RERUN = "rerun"
+
+# Repeats of a schedule that no open chat drives are at least this far apart.
+MIN_GAP = timedelta(hours=1)
+RUNS_PER_HOUR = 100
+RUN_NOW_PER_SCHEDULE = 30
+RUN_NOW_PER_ACCOUNT = 100
+_HOUR = timedelta(hours=1)
+_HISTORY_LIFE = timedelta(days=30)
+
+
+def lock_account(session: Session, username: str) -> None:
+    """Make the counts of two workers see each other: they may share no other row.
+
+    Args:
+        session: The open session, which locks no owner or schedule row after this.
+        username: The account.
+    """
+    session.execute(select(UserModel.email).where(UserModel.email == username).with_for_update(key_share=True))
+
+
+def next_room(session: Session, username: str, now: datetime) -> datetime | None:
+    """Tell when the account may start its next scheduled run.
+
+    Args:
+        session: The open session.
+        username: The account.
+        now: The current time.
+
+    Returns:
+        ``None`` when it may start one now, or the time at which the hourly limit has room again.
+    """
+    starts = session.scalars(
+        select(ScheduleRunModel.created_at)
+        .where(
+            ScheduleRunModel.username == username,
+            ScheduleRunModel.trigger == TRIGGER_SCHEDULE,
+            ScheduleRunModel.created_at > now - _HOUR,
+        )
+        .order_by(ScheduleRunModel.created_at.desc())
+        .limit(RUNS_PER_HOUR)
+    ).all()
+    return as_utc(starts[-1]) + _HOUR if len(starts) >= RUNS_PER_HOUR else None
+
+
+def may_run_now(session: Session, username: str, schedule_id: str, now: datetime) -> bool:
+    """Tell whether the user may start one more run by hand in this hour.
+
+    Args:
+        session: The open session, with the account locked.
+        username: The account.
+        schedule_id: The schedule.
+        now: The current time.
+
+    Returns:
+        False at the limit of the schedule or of the account.
+    """
+    in_account = select(func.count()).where(
+        ScheduleRunModel.username == username,
+        ScheduleRunModel.trigger.in_((TRIGGER_MANUAL, TRIGGER_RERUN)),
+        ScheduleRunModel.created_at > now - _HOUR,
+    )
+    of_schedule = in_account.where(ScheduleRunModel.schedule_id == schedule_id)
+    return (session.scalar(in_account) or 0) < RUN_NOW_PER_ACCOUNT and (
+        session.scalar(of_schedule) or 0
+    ) < RUN_NOW_PER_SCHEDULE
+
+
+def record_run(
+    session: Session, username: str, schedule_id: str, trigger: str, now: datetime, token: str | None = None
+) -> ScheduleRunModel:
+    """Write down one start under the account lock, and forget the account's old ones.
+
+    Args:
+        session: The open session, which locks no owner or schedule row after this.
+        username: The account.
+        schedule_id: The schedule.
+        trigger: What started the run.
+        now: The current time.
+        token: The run's lease, when it has one already.
+
+    Returns:
+        The new row.
+    """
+    lock_account(session, username)
+    session.execute(
+        delete(ScheduleRunModel)
+        .where(ScheduleRunModel.username == username, ScheduleRunModel.created_at < now - _HISTORY_LIFE)
+        .execution_options(synchronize_session=False)
+    )
+    row = ScheduleRunModel(username=username, schedule_id=schedule_id, trigger=trigger, token=token, created_at=now)
+    session.add(row)
+    return row
 
 
 def write_if(session: Session, model: type[Any], row_id: str, *conditions: ColumnElement[bool], **values: Any) -> bool:

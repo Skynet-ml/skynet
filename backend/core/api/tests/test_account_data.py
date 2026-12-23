@@ -73,6 +73,7 @@ from ...storage.models import (
     PushSubscriptionModel,
     RunCallModel,
     RunCandidateModel,
+    ScheduleRunModel,
     SetupDraftModel,
     SlackConnectionModel,
     StoragePackModel,
@@ -428,9 +429,13 @@ def test_delete_removes_a_schedule_whose_chat_belongs_to_another_user(harness: S
                     trust_mode="auto",
                     status="paused",
                     anchor_at=now,
-                    daily_limit_cents=500,
                     created_at=now,
                     updated_at=now,
+                )
+            )
+            session.add(
+                ScheduleRunModel(
+                    username=username, schedule_id=f"schedule-{username}", trigger="schedule", created_at=now
                 )
             )
         session.commit()
@@ -439,6 +444,7 @@ def test_delete_removes_a_schedule_whose_chat_belongs_to_another_user(harness: S
 
     with Session(harness.engine) as session:
         assert session.scalars(select(ChatScheduleModel.username)).all() == [_OTHER]
+        assert session.scalars(select(ScheduleRunModel.username)).all() == [_OTHER]
 
 
 def _seed_feedback_report(engine: Engine, username: str) -> None:

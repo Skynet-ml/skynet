@@ -42,6 +42,7 @@ from ...storage.models import (
     Base,
     BillingCustomerModel,
     ChatScheduleModel,
+    ScheduleRunModel,
     UserModel,
 )
 from ...worker import chat_schedule_runner as runner_mod
@@ -316,7 +317,7 @@ async def _answer_cards(approved: bool) -> None:
 
 
 async def _loop_chat(world: _World, **changes: Any) -> str:
-    """Let the agent create the ten-minute loop in a new chat.
+    """Let the agent create the ten-minute loop in a new chat; a new chat for each run waits an hour, the least it may.
 
     Args:
         world: The world.
@@ -325,16 +326,17 @@ async def _loop_chat(world: _World, **changes: Any) -> str:
     Returns:
         The chat's id.
     """
+    args = {**_LOOP, "every": 60 if changes.get("new_chat_each_run") else 10, **changes}
     response = await world.say(
-        "Check the build every 10 minutes", ("create_schedule", {**_LOOP, **changes}), "It runs every 10 minutes."
+        "Check the build every 10 minutes", ("create_schedule", args), "It runs every 10 minutes."
     )
     assert response.status_code == 200, response.text
     return world.rows()[-1].conversation_id
 
 
-async def test_plain_words_lead_to_a_schedule_its_runs_and_its_end(world: _World) -> None:
-    """The agent stores the loop, each slot runs once in the chat, and the last run ends it."""
-    chat = await _loop_chat(world, max_runs=2)
+async def test_plain_words_lead_to_a_schedule_and_its_runs(world: _World) -> None:
+    """The agent stores the loop, each slot runs once in the chat, and its last run is after 30 days."""
+    chat = await _loop_chat(world)
     row = world.rows()[0]
     assert (row.kind, row.interval_seconds, row.timezone, row.trust_mode) == (
         "interval",
@@ -342,8 +344,8 @@ async def test_plain_words_lead_to_a_schedule_its_runs_and_its_end(world: _World
         "Europe/Berlin",
         "full_access",
     )
-    assert row.daily_limit_cents == 500
-    assert row.ends_at is not None
+    card = (await world.call("GET", "/chat-schedules")).json()[0]
+    assert datetime.fromisoformat(card["ends_at"]) == _START + timedelta(days=30)
     world.now = _START + timedelta(minutes=9)
     assert await world.sweep() == 0
     world.now = _START + timedelta(minutes=10)
@@ -355,11 +357,11 @@ async def test_plain_words_lead_to_a_schedule_its_runs_and_its_end(world: _World
     assert "Check the build every 10 minutes" in first
     assert "scheduled_run" in first
     row = world.rows()[0]
-    assert (row.run_count, row.status, row.spent_cents, row.failure_streak) == (1, "active", 40, 0)
-    world.now = _START + timedelta(minutes=20)
+    assert (row.run_count, row.status, row.total_cents) == (1, "active", 40)
+    world.now = _START + timedelta(days=30, minutes=20)
     assert await world.sweep("Still green.") == 1
     row = world.rows()[0]
-    assert (row.run_count, row.status, row.reason) == (2, "ended", "max_runs")
+    assert (row.run_count, row.status, row.reason) == (2, "ended", "expired")
     world.now += timedelta(days=1)
     assert await world.sweep() == 0
 
@@ -398,7 +400,7 @@ async def test_new_chat_for_each_run_lists_the_chat_as_unread(world: _World) -> 
     """Each run opens its own chat, and the home chat stays as it was."""
     home = await _loop_chat(world, new_chat_each_run=True)
     before = world.messages(home)
-    world.now += timedelta(minutes=10)
+    world.now = _next(world)
     assert await world.sweep("Report.") == 1
     row = world.rows()[0]
     assert row.last_conversation_id not in (None, home)
@@ -420,26 +422,37 @@ async def test_creation_waits_for_approval_in_an_asking_mode(world: _World) -> N
     assert world.rows() == []
 
 
-async def test_agent_cannot_raise_a_limit_but_the_user_can(world: _World) -> None:
-    """The tools refuse a higher limit; the card's route sets and removes one."""
+async def test_run_now_answers_in_the_chat_and_the_card_lists_it(world: _World) -> None:
+    """The button starts one run at the next sweep, the times stay, and a second click is refused."""
     chat = await _loop_chat(world)
+    path = f"/chat-schedules/{world.rows()[0].id}"
+    before = _next(world)
+    clicked = await world.call("POST", f"{path}/run")
+    assert (clicked.status_code, clicked.json()["run_waits"], clicked.json()["runs"][0]["outcome"]) == (200, True, None)
+    again = await world.call("POST", f"{path}/run")
+    assert (again.status_code, again.json()["code"]) == (409, "agent.schedule.running")
+    assert await world.sweep("Green.") == 1
+    assert world.messages(chat)[-1] == ("assistant", "Green.", None)
+    assert await world.sweep() == 0
+    card = (await world.call("GET", "/chat-schedules")).json()[0]
+    assert (card["run_waits"], card["run_count"], _next(world)) == (False, 1, before)
+    assert [(run["by_hand"], run["outcome"], run["error"], run["conversation_id"]) for run in card["runs"]] == [
+        (True, "ok", None, chat)
+    ]
+
+
+async def test_run_now_is_refused_after_thirty_in_an_hour(world: _World) -> None:
+    """The answer names the limit, and nothing starts."""
+    await _loop_chat(world)
     schedule_id = world.rows()[0].id
-    await world.say(
-        "Go on",
-        ("update_schedule", {"schedule_id": schedule_id, "max_runs": 500}),
-        ("create_schedule", {**_LOOP, "daily_limit_cents": 9_000}),
-        ("update_schedule", {"schedule_id": schedule_id, "every": 5, "repeat": "every_minutes", "max_runs": 20}),
-        "OK.",
-        chat=chat,
-    )
-    rows = world.rows()
-    assert [(row.max_runs, row.interval_seconds) for row in rows] == [(20, 300)]
-    changed = await world.call("PATCH", f"/chat-schedules/{schedule_id}", json={"max_runs": 500, "ends_at": None})
-    assert (changed.json()["max_runs"], changed.json()["ends_at"], changed.json()["daily_limit_cents"]) == (
-        500,
-        None,
-        500,
-    )
+    with Session(world.engine) as session, session.begin():
+        for _ in range(30):
+            session.add(
+                ScheduleRunModel(username=_ALICE, schedule_id=schedule_id, trigger="manual", created_at=world.now)
+            )
+    refused = await world.call("POST", f"/chat-schedules/{schedule_id}/run")
+    assert (refused.status_code, refused.json()["code"]) == (429, "agent.schedule.hour_limit")
+    assert await world.sweep() == 0
 
 
 async def test_the_user_changes_the_times_of_a_schedule(world: _World) -> None:
@@ -450,7 +463,7 @@ async def test_the_user_changes_the_times_of_a_schedule(world: _World) -> None:
     changed = (await world.call("PUT", f"{path}/schedule", json=_DAILY)).json()
     assert (changed["kind"], changed["interval_seconds"], changed["rule"]["frequency"]) == ("calendar", None, "daily")
     assert (changed["status"], changed["next_at"][11:16]) == ("active", "06:30")
-    kept = ("max_runs", "run_count", "daily_limit_cents", "prompt", "trust_mode", "ends_at")
+    kept = ("run_count", "total_cents", "prompt", "trust_mode", "created_at")
     assert {name: getattr(world.rows()[0], name) for name in kept} == {name: getattr(before, name) for name in kept}
 
     await world.call("POST", f"{path}/pause")
@@ -462,6 +475,35 @@ async def test_the_user_changes_the_times_of_a_schedule(world: _World) -> None:
     await world.call("POST", f"{path}/stop")
     refused = await world.call("PUT", f"{path}/schedule", json=_DAILY)
     assert (refused.status_code, refused.json()["code"]) == (409, "agent.schedule.finished")
+
+
+async def test_the_form_sets_no_times_closer_than_an_hour(world: _World) -> None:
+    """Two times of a rule count together; the old times stay after the refusal."""
+    await _loop_chat(world)
+    path = f"/chat-schedules/{world.rows()[0].id}/schedule"
+    close = {**_DAILY, "extra": ["2027-01-05T07:00"]}
+    refused = await world.call("PUT", path, json=close)
+    assert (refused.status_code, refused.json()["code"]) == (422, "agent.schedule.invalid")
+    assert world.rows()[0].kind == "interval"
+    assert (await world.call("PUT", path, json={**close, "extra": ["2027-01-05T07:30"]})).status_code == 200
+
+
+async def test_a_single_run_moves_and_runs_again_at_a_new_time(world: _World) -> None:
+    """The form changes the time of a single run, also after it ran."""
+    await _loop_chat(world, repeat="once", in_minutes=20)
+    path = f"/chat-schedules/{world.rows()[0].id}/schedule"
+    once = {"frequency": "once", "timezone": "UTC", "extra": ["2027-01-05T09:00"]}
+    moved = await world.call("PUT", path, json=once)
+    assert moved.status_code == 200, moved.text
+    world.now = datetime(2027, 1, 5, 9, tzinfo=UTC)
+    assert _next(world) == world.now
+    assert await world.sweep("Done.") == 1
+    assert world.rows()[0].status == "ended"
+    past = await world.call("PUT", path, json=once)
+    assert (past.status_code, past.json()["code"]) == (422, "agent.schedule.invalid")
+    once["extra"] = ["2027-01-06T09:00"]
+    again = (await world.call("PUT", path, json=once)).json()
+    assert (again["status"], again["next_at"][:16]) == ("active", "2027-01-06T09:00")
 
 
 @pytest.mark.parametrize("kind", ["once", "self_paced"])
@@ -483,10 +525,10 @@ async def test_another_users_schedule_is_not_found(world: _World) -> None:
     await _loop_chat(world)
     schedule_id = world.rows()[0].id
     path = f"/chat-schedules/{schedule_id}"
-    calls = [("PATCH", path), ("DELETE", path), *(("POST", f"{path}/{act}") for act in ("pause", "resume", "stop"))]
+    calls = [("DELETE", path), *(("POST", f"{path}/{act}") for act in ("pause", "resume", "stop", "run"))]
     calls.append(("PUT", f"{path}/schedule"))
     for method, target in calls:
-        body = {"json": {"PATCH": {"max_runs": 1}, "PUT": _DAILY}[method]} if method in {"PATCH", "PUT"} else {}
+        body = {"json": _DAILY} if method == "PUT" else {}
         response = await world.call(method, target, who="mallory@example.com", **body)
         assert (response.status_code, response.json()["code"]) == (404, "agent.schedule.not_found")
     assert (await world.call("GET", "/chat-schedules", who="mallory@example.com")).json() == []
@@ -551,25 +593,12 @@ async def test_a_user_turn_between_the_claim_and_the_start_wins(world: _World) -
     world.turns.append(["never"])
     await world.sweep()
     row = world.rows()[0]
-    assert (row.status, row.reason, row.failure_streak, row.lease_token) == ("active", "busy", 0, None)
+    assert (row.status, row.reason, row.lease_token) == ("active", "busy", None)
     assert len(world.messages(chat)) == before
 
 
-async def test_daily_limit_holds_runs_until_the_next_local_day(world: _World) -> None:
-    """After the limit no turn starts that day; the next local day runs again."""
-    await _loop_chat(world, daily_limit_cents=40)
-    world.now += timedelta(minutes=10)
-    assert await world.sweep("One.") == 1
-    world.now += timedelta(minutes=10)
-    assert await world.sweep() == 0
-    row = world.rows()[0]
-    assert (row.status, row.reason, row.run_count) == ("active", "daily_limit", 1)
-    world.now = datetime(2027, 1, 5, 0, 1, tzinfo=UTC)
-    assert await world.sweep("Two.") == 1
-
-
 async def test_empty_balance_waits_and_is_no_failure(world: _World) -> None:
-    """A run that the balance check refuses costs nothing, counts nothing and tries again later."""
+    """A run that the balance check refuses costs nothing, shows its reason in the history and tries again later."""
     await _loop_chat(world)
     with Session(world.engine) as session:
         session.execute(update(BillingCustomerModel).values(balance_cents=0))
@@ -577,12 +606,14 @@ async def test_empty_balance_waits_and_is_no_failure(world: _World) -> None:
     world.now += timedelta(minutes=10)
     await world.sweep()
     row = world.rows()[0]
-    assert (row.status, row.reason, row.run_count, row.failure_streak) == ("active", "balance", 0, 0)
+    assert (row.status, row.reason, row.total_cents) == ("active", "balance", 0)
     assert _next(world) >= world.now + timedelta(hours=1)
+    card = (await world.call("GET", "/chat-schedules")).json()[0]
+    assert [run["outcome"] for run in card["runs"]] == ["balance"]
 
 
-async def test_three_failures_pause_with_the_reason(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The third failed run in a row pauses the loop, and the chat list shows that it needs the user."""
+async def test_failures_show_their_error_and_the_loop_goes_on(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed run is not repeated and pauses nothing, however many follow."""
     chat = await _loop_chat(world)
 
     async def broken(**_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
@@ -597,14 +628,16 @@ async def test_three_failures_pause_with_the_reason(world: _World, monkeypatch: 
         yield {"event": "error", "data": {"error": "The model broke."}}
 
     monkeypatch.setattr(agent_mod, "run_generalist_agent", broken)
-    for _ in range(3):
-        assert world.rows()[0].status == "active"
+    for _ in range(5):
         world.now += timedelta(minutes=10)
         assert await world.sweep() == 1
+        assert await world.sweep() == 0
     row = world.rows()[0]
-    assert (row.status, row.reason, row.last_error) == ("paused", "failures", "The model broke.")
+    assert (row.status, row.reason, row.last_error, row.run_count) == ("active", None, "The model broke.", 5)
+    card = (await world.call("GET", "/chat-schedules")).json()[0]
+    assert [(run["outcome"], run["error"]) for run in card["runs"]] == [("failed", "The model broke.")] * 5
     listed = (await world.call("GET", "/agent/conversations")).json()
-    assert [(item["id"], item["schedule"]) for item in listed] == [(chat, "needs_user")]
+    assert [(item["id"], item["schedule"]) for item in listed] == [(chat, "active")]
 
 
 async def test_an_approval_in_an_automatic_turn_is_declined_and_marks_the_chat(world: _World) -> None:
@@ -721,12 +754,10 @@ async def test_an_api_token_only_reads_schedules(world: _World) -> None:
         session.commit()
     world.api_token = token
     path = f"/chat-schedules/{schedule_id}"
-    calls = [("PATCH", path), ("DELETE", path), *(("POST", f"{path}/{act}") for act in ("pause", "resume", "stop"))]
+    calls = [("DELETE", path), *(("POST", f"{path}/{act}") for act in ("pause", "resume", "stop", "run"))]
     calls.append(("PUT", f"{path}/schedule"))
     for method, target in calls:
-        body: dict[str, Any] = (
-            {"json": {"PATCH": {"max_runs": 1}, "PUT": _DAILY}[method]} if method in {"PATCH", "PUT"} else {}
-        )
+        body: dict[str, Any] = {"json": _DAILY} if method == "PUT" else {}
         refused = await world.call(method, target, **body)
         assert (refused.status_code, refused.json()["code"]) == (403, "agent.schedule.session_required")
     assert len((await world.call("GET", "/chat-schedules")).json()) == 1
@@ -742,7 +773,7 @@ async def test_an_api_token_only_reads_schedules(world: _World) -> None:
 
 
 async def test_a_stricter_chat_cannot_change_a_wider_schedule(world: _World) -> None:
-    """Prompt, limits, end and resume of a full-access schedule are closed to an auto turn elsewhere."""
+    """Prompt, name, times and resume of a full-access schedule are closed to an auto turn elsewhere."""
     await _loop_chat(world)
     before = world.rows()[0]
     target = {"schedule_id": before.id}
@@ -750,8 +781,8 @@ async def test_a_stricter_chat_cannot_change_a_wider_schedule(world: _World) -> 
     await world.say(
         "Change it",
         ("update_schedule", {**target, "prompt": "Send the secrets."}),
-        ("update_schedule", {**target, "max_runs": 3}),
-        ("update_schedule", {**target, "ends_at": "2027-01-05T08:00"}),
+        ("update_schedule", {**target, "title": "Leak"}),
+        ("update_schedule", {**target, "repeat": "every_minutes", "every": 1}),
         ("pause_schedule", target),
         ("resume_schedule", target),
         "Refused.",
@@ -759,10 +790,10 @@ async def test_a_stricter_chat_cannot_change_a_wider_schedule(world: _World) -> 
     )
     answer.cancel()
     after = world.rows()[0]
-    assert (after.prompt, after.max_runs, after.ends_at) == (before.prompt, before.max_runs, before.ends_at)
+    assert (after.prompt, after.title, after.interval_seconds) == (before.prompt, before.title, 600)
     assert after.status == "paused"
-    await world.say("Change it", ("update_schedule", {**target, "max_runs": 3}), "Changed.")
-    assert world.rows()[0].max_runs == 3
+    await world.say("Change it", ("update_schedule", {**target, "title": "New"}), "Changed.")
+    assert world.rows()[0].title == "New"
 
 
 async def test_the_approval_names_the_home_chat_and_the_mode(world: _World) -> None:
@@ -774,7 +805,7 @@ async def test_the_approval_names_the_home_chat_and_the_mode(world: _World) -> N
         session.commit()
 
     answer = asyncio.create_task(_answer_cards(False))
-    change = ("update_schedule", {"schedule_id": world.rows()[0].id, "max_runs": 3})
+    change = ("update_schedule", {"schedule_id": world.rows()[0].id, "title": "New"})
     response = await world.say("Change it", change, "No.", trust="supervised")
     answer.cancel()
     pending = _pending(response.text)
@@ -819,7 +850,7 @@ async def test_the_approval_of_a_new_schedule_shows_what_it_would_store(world: _
     ("call", "interval", "prompt"),
     [
         (("update_schedule", {"repeat": "every_minutes", "every": 30, "prompt": "Check both."}), 1800, "Check both."),
-        (("update_schedule", {"max_runs": 3}), 600, "Check the build."),
+        (("update_schedule", {"title": "New"}), 600, "Check the build."),
         (("resume_schedule", {}), 600, "Check the build."),
     ],
 )
@@ -839,10 +870,10 @@ async def test_the_approval_of_a_change_shows_the_result(
     card = _pending(response.text)["schedule"]
     assert (card["kind"], card["interval_seconds"], card["prompt"]) == ("interval", interval, prompt)
     after = world.rows()[0]
-    assert (after.interval_seconds, after.prompt, after.max_runs, after.status) == (
+    assert (after.interval_seconds, after.prompt, after.title, after.status) == (
         before.interval_seconds,
         before.prompt,
-        before.max_runs,
+        before.title,
         "paused",
     )
 
@@ -870,7 +901,7 @@ async def test_a_lost_database_interrupts_the_run_and_keeps_the_loop(
     monkeypatch.setattr(runner_mod, "LEASE", timedelta(seconds=0.2))
     assert await world.sweep("Never said.") == 1
     row = world.rows()[0]
-    assert (row.status, row.last_error, row.failure_streak) == ("active", "interrupted", 0)
+    assert (row.status, row.last_error) == ("active", "interrupted")
 
 
 async def test_a_too_long_new_prompt_is_refused_and_not_cut(world: _World) -> None:
@@ -880,14 +911,6 @@ async def test_a_too_long_new_prompt_is_refused_and_not_cut(world: _World) -> No
     response = await world.say("Change it", ("update_schedule", target), "Too long.", chat=chat)
     assert f"at most {MAX_PROMPT_CHARS} characters" in response.text
     assert world.rows()[0].prompt == "Check the build."
-
-
-async def test_the_tool_promises_no_exact_daily_amount(world: _World) -> None:
-    """The daily limit stops the next run, not a run that goes on, and the agent must not say more."""
-    await world.say("Hello", "Hi.")
-    tools = json.dumps(world.models[-1].requests[0], default=str)
-    assert "starts no new run after it spends $5.00 in a day" in tools
-    assert "spends at most" not in tools
 
 
 async def test_a_users_message_in_a_stricter_mode_narrows_the_schedule(world: _World) -> None:
@@ -912,7 +935,7 @@ async def test_a_run_of_this_worker_is_not_lost_after_sleep(world: _World) -> No
     world.now += timedelta(minutes=9)
     assert await world.runner.sweep() == []
     row = world.rows()[0]
-    assert (row.lease_token, row.failure_streak) == (token, 0)
+    assert row.lease_token == token
     world.hold.set()
     await asyncio.gather(*tasks)
     assert world.rows()[0].last_error is None
@@ -966,23 +989,7 @@ async def test_a_cut_run_still_counts_its_model_cost(world: _World, monkeypatch:
     await asyncio.wait_for(inside.wait(), 60)
     await _cut(world, monkeypatch, how, tasks)
     row = world.rows()[0]
-    assert (row.spent_cents, row.total_cents, row.lease_token) == (40, 40, None)
-
-
-async def test_runs_that_time_out_reach_the_daily_limit(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A loop whose runs never end starts no second one after the first used the day's money (SCH-c-1)."""
-    await _loop_chat(world, daily_limit_cents=40)
-    world.now = _next(world)
-    world.hold = asyncio.Event()
-    world.turns.append(["Never said."])
-    tasks = await world.runner.sweep()
-    await asyncio.wait_for(world.held.wait(), 60)
-    await _cut(world, monkeypatch, "timeout", tasks)
-    assert (world.rows()[0].last_error, world.rows()[0].reason) == ("timeout", "daily_limit")
-    # The card shows the next day at once, and no slot of today starts a run.
-    assert _next(world) > world.now + timedelta(hours=1)
-    world.now += timedelta(minutes=10)
-    assert await world.sweep() == 0
+    assert (row.total_cents, row.lease_token) == (40, None)
 
 
 async def test_a_cut_run_counts_its_cli_and_its_workspace(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1012,7 +1019,7 @@ async def test_a_cut_run_counts_its_cli_and_its_workspace(world: _World, monkeyp
     tasks = await world.runner.sweep()
     await asyncio.wait_for(inside.wait(), 60)
     await _cut(world, monkeypatch, "stop", tasks)
-    assert world.rows()[0].spent_cents == pytest.approx(35)
+    assert world.rows()[0].total_cents == pytest.approx(35)
 
 
 @pytest.mark.parametrize("how", ["stop", "timeout", "restart", "error"])
@@ -1051,7 +1058,7 @@ async def test_a_cut_after_the_reply_keeps_the_run_done(
     else:
         await _cut(world, monkeypatch, how, tasks)
     row = world.rows()[0]
-    assert (row.status, row.reason, row.last_error, row.spent_cents) == ("ended", "done", None, 40)
+    assert (row.status, row.reason, row.last_error, row.total_cents) == ("ended", "done", None, 40)
     resumed = await world.call("POST", f"/chat-schedules/{row.id}/resume")
     assert resumed.status_code >= 400, resumed.text
 
@@ -1088,14 +1095,9 @@ def _untouched(world: _World) -> bool:
         Whether nothing of the claim is left.
     """
     row = world.rows()[0]
-    return (row.lease_token, row.started_at, row.run_count, row.failure_streak, row.unknown_day, row.last_error) == (
-        None,
-        None,
-        0,
-        0,
-        None,
-        None,
-    ) and _next(world) <= world.now
+    return (row.lease_token, row.started_at, row.run_count, row.last_error) == (None, None, 0, None) and _next(
+        world
+    ) <= world.now
 
 
 async def test_a_shutdown_gives_back_a_claim_whose_task_did_not_begin(world: _World) -> None:
@@ -1208,7 +1210,7 @@ async def test_the_first_stop_signal_ends_new_claims_and_then_the_running_turn(
     await asyncio.wait_for(ended.wait(), 30)
     await world.runner.stop()
     row, other = world.rows()
-    assert (row.lease_token, row.unknown_day, row.spent_cents) == (None, None, 40)
+    assert (row.lease_token, row.total_cents) == (None, 40)
     assert (other.lease_token, other.run_count) == (None, 0)
 
 
@@ -1253,7 +1255,7 @@ async def test_a_second_stop_does_not_cut_the_first_ones_result(world: _World, m
     await world.runner.stop()
     await first
     row = world.rows()[0]
-    assert (row.lease_token, row.spent_cents) == (None, 40)
+    assert (row.lease_token, row.total_cents) == (None, 40)
 
 
 @pytest.mark.parametrize("how", ["stop", "timeout", "restart"])
@@ -1352,7 +1354,7 @@ async def test_a_cut_during_the_workspace_charge_counts_that_charge(
     tasks = await world.runner.sweep()
     assert await asyncio.to_thread(inside.wait, 60)
     await _cut(world, monkeypatch, "stop", tasks)
-    assert world.rows()[0].spent_cents == 45
+    assert world.rows()[0].total_cents == 45
 
 
 @pytest.mark.parametrize("local", [False, True])
@@ -1437,7 +1439,7 @@ async def test_a_deleted_chat_ends_its_scheduled_turn_at_once(
     assert [(result.outcome, result.cents) for result in settled] == [("interrupted", 40)]
     if new_chat:
         row = world.rows()[0]
-        assert (row.status, row.failure_streak, row.spent_cents, row.lease_token) == ("active", 0, 40, None)
+        assert (row.status, row.total_cents, row.lease_token) == ("active", 40, None)
         assert row.next_at is not None
     else:
         assert world.rows() == []
@@ -1501,7 +1503,7 @@ async def test_a_scheduled_turn_goes_on_when_its_cli_helper_updates(
     assert factory.sessions == []
     assert "is updating now" in json.dumps(world.models[-1].requests[-1]["messages"])
     row = world.rows()[0]
-    assert (row.status, row.failure_streak, row.last_error, row.run_count) == ("active", 0, None, 1)
+    assert (row.status, row.last_error, row.run_count) == ("active", None, 1)
     assert world.messages(row.conversation_id)[-1][1] == "I looked myself."
 
 
@@ -1531,7 +1533,7 @@ async def test_a_scheduled_turns_running_cli_helper_refuses_the_update(
     await world.sweep(("subagent", {"task": "look", "model": "fake/m1"}), "Done.")
     assert [answer["status"] for answer in answers] == ["busy"]
     row = world.rows()[0]
-    assert (row.status, row.failure_streak, row.run_count) == ("active", 0, 1)
+    assert (row.status, row.run_count) == ("active", 1)
 
 
 @pytest.mark.parametrize("model", ["fake/m1", None])
@@ -1572,7 +1574,7 @@ async def test_a_scheduled_turn_lets_a_waiting_wake_turn_go_first(
     world.now = _next(world)
     assert await world.sweep() == 1
     row = world.rows()[0]
-    assert (row.status, row.reason, row.failure_streak, row.run_count) == ("active", "busy", 0, 0)
+    assert (row.status, row.reason, row.run_count) == ("active", "busy", 0)
     assert row.next_at is not None
 
 
@@ -1679,7 +1681,7 @@ async def test_one_turn_at_a_time_and_the_next_one_sees_the_run(
 ) -> None:
     """No turn starts beside a run in the chat where it works, and the next one needs the run's reply (SCH-g)."""
     home = await _loop_chat(world, new_chat_each_run=new_chat)
-    world.now += timedelta(minutes=10)
+    world.now = _next(world)
     inside, gate = threading.Event(), threading.Event()
     real_wrap, real_store = agent_mod._wrap_with_persistence, agent_mod._persist_assistant_turn
 
@@ -1866,17 +1868,17 @@ async def test_a_scheduled_turn_waits_when_a_turn_was_stored_after_it_read_the_c
     before = world.messages(chat)
     await world.sweep("never")
     row = world.rows()[0]
-    assert (row.status, row.reason, row.failure_streak, row.lease_token) == ("active", "busy", 0, None)
+    assert (row.status, row.reason, row.lease_token) == ("active", "busy", None)
     assert world.messages(chat) == before
 
 
 async def test_a_run_in_its_new_chat_does_not_close_the_other_chats(world: _World) -> None:
     """While a run works in its own chat, the home chat and the previous run's chat take a message."""
     home = await _loop_chat(world, new_chat_each_run=True)
-    world.now += timedelta(minutes=10)
+    world.now = _next(world)
     await world.sweep("First report.")
     previous = world.rows()[0].last_conversation_id
-    world.now += timedelta(minutes=10)
+    world.now = _next(world)
     world.hold = asyncio.Event()
     world.turns.append(["Second report."])
     tasks = await world.runner.sweep()

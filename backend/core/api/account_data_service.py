@@ -113,6 +113,7 @@ from ..storage.models import (
     OptimizationShareGrantModel,
     OptimizationShareLinkModel,
     PushSubscriptionModel,
+    ScheduleRunModel,
     SetupBillingPreferenceModel,
     SetupDraftModel,
     SlackConnectionModel,
@@ -892,6 +893,7 @@ def delete_account(
             ChatScheduleModel.username == username, ChatScheduleModel.conversation_id.in_(list(chat_owners))
         )
     )
+    _run_delete(delete(ScheduleRunModel).where(ScheduleRunModel.username == username))
     _run_delete(delete(ChatShareLinkModel).where(ChatShareLinkModel.created_by == username))
     _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.grantee_username == username))
     _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.created_by == username))

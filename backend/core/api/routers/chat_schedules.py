@@ -1,9 +1,9 @@
 """The user's own controls of loops and scheduled chats. [INTERNAL]
 
 The agent creates schedules with its chat tools. These routes list them and let
-the user change the repeat times, a limit or an end, pause, resume, stop and delete. Only here can
-a limit rise: the agent's tools can only lower one. No route carries the
-``agent`` tag, so the MCP mount never offers them to an agent.
+the user change the times, run one now, pause, resume, stop and delete. Only here can
+a run start by hand, or a single run that is over get a new time. No route carries
+the ``agent`` tag, so the MCP mount never offers them to an agent.
 """
 
 from __future__ import annotations
@@ -13,36 +13,42 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request
-from pydantic import AwareDatetime, BaseModel, Field
 from sqlalchemy.orm import Session
 
+from ...service_gateway.agents.background_calls import as_utc
 from ...service_gateway.agents.schedule_tools import schedule_view
 from ...storage.models import ChatScheduleModel
 from ...worker.chat_schedules import (
     ENDED,
+    KIND_ONCE,
     KIND_SELF_PACED,
     ScheduleRefusedError,
     change_timing,
     list_schedules,
     owned_schedule,
     pause_schedule,
+    recent_runs,
     resume_schedule,
-    set_limits,
+    run_again,
+    run_now,
     stop_schedule,
 )
-from ...worker.continuous_schedule import ScheduleRule, drop_past_slots
+from ...worker.continuous_schedule import ScheduleRule, drop_past_slots, next_runs, runs_too_close
+from ...worker.schedule_core import MIN_GAP, TRIGGER_MANUAL
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
-_STATUS = {"not_found": 404, "too_many": 409, "finished": 409, "shared": 409, "invalid": 422}
-
-
-# A field left out stays as it is; ``null`` removes the limit.
-class ScheduleLimitsRequest(BaseModel):
-    max_runs: int | None = Field(default=None, ge=1, le=10_000)
-    ends_at: AwareDatetime | None = None
-    daily_limit_cents: int | None = Field(default=None, ge=1, le=1_000_000)
+_STATUS = {
+    "not_found": 404,
+    "too_many": 409,
+    "finished": 409,
+    "shared": 409,
+    "running": 409,
+    "hour_limit": 429,
+    "invalid": 422,
+}
+_SHOWN_RUNS = 10
 
 
 def _require_session(request: Request, user: AuthenticatedUserDep) -> AuthenticatedUser:
@@ -66,24 +72,60 @@ def _require_session(request: Request, user: AuthenticatedUserDep) -> Authentica
 SessionUserDep = Annotated[AuthenticatedUser, Depends(_require_session)]
 
 
-def _set_rule(row: ChatScheduleModel, rule: ScheduleRule, now: datetime) -> None:
-    """Give a repeating schedule new times.
-
-    A single run and a loop that paces itself have no rule to replace.
+def _item(session: Session, row: ChatScheduleModel, now: datetime) -> dict[str, Any]:
+    """Describe a schedule with its last runs.
 
     Args:
+        session: The open session.
+        row: The schedule.
+        now: The current time.
+
+    Returns:
+        A JSON-ready dict.
+    """
+    runs = [
+        {
+            "at": as_utc(run.created_at).isoformat(),
+            "by_hand": run.trigger == TRIGGER_MANUAL,
+            "outcome": run.outcome,
+            "error": run.error,
+            "conversation_id": run.conversation_id,
+        }
+        for run in recent_runs(session, row.id, _SHOWN_RUNS)
+    ]
+    return {**schedule_view(row, now), "runs": runs}
+
+
+def _set_rule(session: Session, row: ChatScheduleModel, rule: ScheduleRule, now: datetime) -> None:
+    """Give a schedule new times; a single run that is over runs again.
+
+    Args:
+        session: The open session.
         row: The schedule.
         rule: The new rule.
         now: The current time.
 
     Raises:
-        ScheduleRefusedError: When the schedule ended, has no repeat rule, or would never run again.
+        ScheduleRefusedError: When the schedule ended, sets its own times, runs too often, or would never run again.
     """
+    rule = drop_past_slots(rule, now)
+    if row.kind == KIND_ONCE and rule.frequency == "once":
+        run_at = next(iter(next_runs(rule, now)), None)
+        if run_at is None:
+            raise ScheduleRefusedError("invalid", "The run needs a time after now.")
+        row.timezone = rule.timezone
+        if row.status == ENDED:
+            run_again(session, row, run_at, now)
+        else:
+            change_timing(row, now, run_at=run_at)
+        return
     if row.status == ENDED:
         raise ScheduleRefusedError("finished", "The schedule ended.")
     if row.kind == KIND_SELF_PACED:
         raise ScheduleRefusedError("invalid", "This loop sets its own times.")
-    change_timing(row, now, rule=drop_past_slots(rule, now))
+    if runs_too_close(rule, now, MIN_GAP):
+        raise ScheduleRefusedError("invalid", "Two runs must be at least 1 hour apart.")
+    change_timing(row, now, rule=rule)
 
 
 def create_chat_schedules_router(*, job_store: Any) -> APIRouter:
@@ -118,7 +160,7 @@ def create_chat_schedules_router(*, job_store: Any) -> APIRouter:
             with Session(job_store.engine) as session:
                 row = owned_schedule(session, user.username, schedule_id)
                 act(session, row, now)
-                view = schedule_view(row, now)
+                view = _item(session, row, now)
                 session.commit()
                 return view
         except ScheduleRefusedError as error:
@@ -139,26 +181,11 @@ def create_chat_schedules_router(*, job_store: Any) -> APIRouter:
         """
         now = datetime.now(UTC)
         with Session(job_store.engine) as session:
-            return [schedule_view(row, now) for row in list_schedules(session, user.username, conversation_id)]
-
-    @router.patch("/chat-schedules/{schedule_id}", summary="Change a schedule's end and limits")
-    def change_limits(schedule_id: str, req: ScheduleLimitsRequest, user: SessionUserDep) -> dict[str, Any]:
-        """Set, raise or remove the end and the limits.
-
-        Args:
-            schedule_id: The schedule.
-            req: The new values.
-            user: The caller.
-
-        Returns:
-            The schedule.
-        """
-        changes = {key: getattr(req, key) for key in req.model_fields_set}
-        return _change(user, schedule_id, lambda _session, row, now: set_limits(row, changes, now))
+            return [_item(session, row, now) for row in list_schedules(session, user.username, conversation_id)]
 
     @router.put("/chat-schedules/{schedule_id}/schedule", summary="Change when a schedule runs")
     def change_schedule(schedule_id: str, req: ScheduleRule, user: SessionUserDep) -> dict[str, Any]:
-        """Replace the repeat rule; the next run is the first time after now.
+        """Replace the times; the next run is the first one after now.
 
         Args:
             schedule_id: The schedule.
@@ -168,7 +195,20 @@ def create_chat_schedules_router(*, job_store: Any) -> APIRouter:
         Returns:
             The schedule.
         """
-        return _change(user, schedule_id, lambda _session, row, now: _set_rule(row, req, now))
+        return _change(user, schedule_id, lambda session, row, now: _set_rule(session, row, req, now))
+
+    @router.post("/chat-schedules/{schedule_id}/run", summary="Run a schedule now")
+    def run(schedule_id: str, user: SessionUserDep) -> dict[str, Any]:
+        """Start one run by hand; the schedule's state and times stay.
+
+        Args:
+            schedule_id: The schedule.
+            user: The caller.
+
+        Returns:
+            The schedule.
+        """
+        return _change(user, schedule_id, run_now)
 
     @router.post("/chat-schedules/{schedule_id}/pause", summary="Pause a schedule")
     def pause(schedule_id: str, user: SessionUserDep) -> dict[str, Any]:
@@ -181,7 +221,7 @@ def create_chat_schedules_router(*, job_store: Any) -> APIRouter:
         Returns:
             The schedule.
         """
-        return _change(user, schedule_id, lambda _session, row, now: pause_schedule(row, now))
+        return _change(user, schedule_id, pause_schedule)
 
     @router.post("/chat-schedules/{schedule_id}/resume", summary="Resume a schedule")
     def resume(schedule_id: str, user: SessionUserDep) -> dict[str, Any]:
@@ -207,7 +247,7 @@ def create_chat_schedules_router(*, job_store: Any) -> APIRouter:
         Returns:
             The schedule.
         """
-        return _change(user, schedule_id, lambda _session, row, now: stop_schedule(row, now))
+        return _change(user, schedule_id, stop_schedule)
 
     @router.delete("/chat-schedules/{schedule_id}", status_code=204, summary="Delete a schedule")
     def delete(schedule_id: str, user: SessionUserDep) -> None:

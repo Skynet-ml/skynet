@@ -63,7 +63,6 @@ from .repo_staging import is_repo_payload
 from .schedule_core import (
     ACTIVE,
     ENDED,
-    MAX_FAILURES,
     PAUSED,
     free_lease,
     start_lease,
@@ -94,7 +93,7 @@ SYSTEM_PAUSES = frozenset({PAUSE_ALLOWANCE, PAUSE_FUNDS})
 # A waiting plan whose first run did not succeed; kept so the owner sees why it never started.
 PLAN_ENDED = ENDED
 # This many failed checks in a row pause the plan.
-FAILURE_STREAK = MAX_FAILURES
+FAILURE_STREAK = 3
 # A check that lost its worker this many times before it started a run is closed as failed.
 MAX_CHECK_ATTEMPTS = 3
 # A candidate must beat the incumbent by this much on a 0..1 score, so scoring noise cannot win.

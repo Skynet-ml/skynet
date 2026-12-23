@@ -2808,10 +2808,12 @@ def test_a_slow_worker_cannot_take_over_a_start_it_did_not_see(env: _Env) -> Non
     second, third = now + length, now + 2 * length
     with Session(env.store.engine) as session, session.begin():
         lease = take_lease(session, ContinuousCycleModel, claimed, seen, length, second)
+        assert lease is not None
         assert start_lease(session, ContinuousCycleModel, claimed, lease, length, second)
         assert take_lease(session, ContinuousCycleModel, claimed, seen, length, third) is None
         # A worker that read the newer lease decides on it, and its own start is open again.
         newest = take_lease(session, ContinuousCycleModel, claimed, lease, length, third)
+        assert newest is not None
         assert start_lease(session, ContinuousCycleModel, claimed, newest, length, third)
 
 
@@ -2999,6 +3001,7 @@ def test_a_worker_and_the_owner_lock_the_plan_before_its_check(
         answers: The status codes the owner may get.
     """
     _, plan, cycle = _started(env)
+    assert cycle.optimization_id is not None
     now = datetime.now(UTC)
     if work == "review":
         _finish(env, cycle.optimization_id, result=_result(0.5, 0.9))

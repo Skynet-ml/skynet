@@ -2500,6 +2500,33 @@ class ContinuousCycleModel(LeaseMixin, Base):
     __table_args__ = (UniqueConstraint("plan_id", "slot", name="uq_continuous_cycles_plan_slot"),)
 
 
+class ScheduleRunModel(Base):
+    """One start of a schedule: what the hourly limits count, and the run history of a chat schedule.
+
+    ``schedule_id`` is a chat schedule or a continuous plan. ``trigger`` is
+    ``schedule``, ``loop``, ``manual`` for Run now, or ``rerun`` when the user gave
+    a finished single run a new time. ``token`` is the lease of the run, and empty
+    while a manual run waits. A plan keeps its results in its own checks, so its
+    rows have no ``outcome``. A row outlives its schedule: a new schedule must not
+    reset the count.
+    """
+
+    __tablename__ = "schedule_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(String(255), nullable=False)
+    schedule_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    trigger: Mapped[str] = mapped_column(String(16), nullable=False)
+    token: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    outcome: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    conversation_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    cents: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (Index("ix_schedule_runs_username_created_at", "username", "created_at"),)
+
+
 class McpServerConnectionModel(Base):
     """One user's OAuth sign-in to a remote MCP server, named as a connector.
 
@@ -2804,9 +2831,8 @@ class ChatScheduleModel(LeaseMixin, Base):
     never started costs nothing and is free again, and a crash never runs a
     started slot twice. ``reason`` says why the row is paused or ended, or what an active
     row waits for. ``trust_mode`` is the chat's permission mode at creation; a
-    later user turn may only narrow it. ``spent_cents`` counts ``spent_day``,
-    a date in ``timezone``. ``unknown_day`` is the date on which the run with the
-    lease ``unknown_token`` was lost, while nobody knows what that run cost.
+    later user turn may only narrow it. ``run_now_at`` is set while a run that the
+    user started by hand waits for its turn; the schedule's own times stay.
     """
 
     __tablename__ = "chat_schedules"
@@ -2833,18 +2859,11 @@ class ChatScheduleModel(LeaseMixin, Base):
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_conversation_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     run_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    max_runs: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    daily_limit_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    spent_day: Mapped[str | None] = mapped_column(String(10), nullable=True)
-    spent_cents: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    run_now_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     total_cents: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
-    failure_streak: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     needs_user: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     stop_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    unknown_day: Mapped[str | None] = mapped_column(String(10), nullable=True)
-    unknown_token: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )

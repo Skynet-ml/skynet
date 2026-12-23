@@ -455,7 +455,6 @@ def test_a_deploy_cuts_a_long_turn_at_the_end_of_the_grace(deploy: Callable[...,
     took = server.stop()
     row = server.row("first")
     assert (row.last_error, row.total_cents, row.lease_token) == ("interrupted", 5, None)
-    assert row.unknown_day is None
     assert server.row("second").run_count == 0
     assert 2.0 <= took < 20
 
