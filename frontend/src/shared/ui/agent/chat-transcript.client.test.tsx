@@ -213,6 +213,7 @@ void describe("ChatTranscript tagged models", () => {
     });
     assert.equal(out.split("data-model-tag").length - 1, 2);
     assert.ok(out.includes("Opus 5.5 · Claude Code") && out.includes("GPT-6 · Codex"));
+    assert.ok(out.includes('title="GPT-6 · Codex (codex-cli/gpt)"'), "the hover text holds the exact id");
     assert.equal(out.includes('aria-label="Remove'), false);
   });
 

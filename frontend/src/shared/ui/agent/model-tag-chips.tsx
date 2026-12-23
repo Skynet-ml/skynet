@@ -26,7 +26,7 @@ export function ModelTagChips({
           className="inline-flex h-6 min-w-0 max-w-full items-center gap-1.5 rounded-md border border-border bg-card px-2 text-xs"
         >
           <ProviderLogo slug={modelLogoSlug(tag.value)} size={12} />
-          <span title={tag.label} className="truncate font-medium text-foreground/80" dir="ltr">
+          <span title={`${tag.label} (${tag.value})`} className="truncate font-medium text-foreground/80" dir="ltr">
             {tag.label}
           </span>
           {onRemove && (
