@@ -144,11 +144,11 @@ export function TerminalFrame({ className, style, ...props }: React.ComponentPro
       style={{
         background: palette.bg,
         color: palette.text,
-        fontFamily: codeFont,
+        fontFamily: codeFont ? `${codeFont}, var(--font-mono)` : undefined,
         fontSize,
         ...style,
       }}
-      className={cn("overflow-hidden rounded-xl border border-border", className)}
+      className={cn("overflow-hidden rounded-xl border border-border font-mono", className)}
     />
   );
 }
