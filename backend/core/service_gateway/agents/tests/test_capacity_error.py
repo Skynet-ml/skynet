@@ -7,6 +7,7 @@ from typing import Any
 import litellm
 import pytest
 
+from core.exceptions import ServiceError
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.generalist import WizardState, _turn_error_payload
 from core.service_gateway.agents.pi_bridge import PiBridgeError
@@ -143,3 +144,41 @@ async def test_turn_stream_sends_capacity_code(monkeypatch: pytest.MonkeyPatch) 
     assert len(errors) == 1
     assert errors[0]["code"] == "capacity"
     assert not any(ev["event"] == "done" for ev in events)
+
+
+@pytest.mark.parametrize(
+    ("error", "data"),
+    [
+        (
+            ServiceError("Codex is updating now.", code="agent.cli.updating", params={"cli": "Codex"}),
+            {"error": "Codex is updating now.", "code": "agent.cli.updating", "params": {"cli": "Codex"}},
+        ),
+        (
+            ServiceError("No rollback.", code="agent.cli.rollback_unavailable", details={"path": "/private"}),
+            {"error": "No rollback.", "code": "agent.cli.rollback_unavailable", "params": {}},
+        ),
+        (ServiceError("Codex is not installed.", details={"path": "/private"}), {"error": "Codex is not installed."}),
+    ],
+)
+async def test_turn_stream_sends_the_code_of_a_service_error(
+    error: ServiceError, data: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chat gets the code and its params for a translation, and never the internal details."""
+
+    async def fake_drive(**_kwargs: Any) -> str:
+        """Refuse the turn.
+
+        Raises:
+            ServiceError: Always.
+        """
+        raise error
+
+    monkeypatch.setattr(generalist_module, "_drive_generalist_agent", fake_drive)
+    monkeypatch.setattr(generalist_module, "_build_generalist_lm", object)
+    events = [
+        ev
+        async for ev in generalist_module.run_generalist_agent(
+            wizard_state=WizardState(), chat_history=[], user_message="go", locale="en"
+        )
+    ]
+    assert [ev["data"] for ev in events if ev["event"] == "error"] == [data]

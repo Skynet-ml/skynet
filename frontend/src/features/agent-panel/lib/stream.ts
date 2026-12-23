@@ -160,7 +160,8 @@ export interface GeneralistAgentHandlers {
   onCompactionError?: (ev: { cents: number | null }) => void;
   /** The turn's final `stats`, sent after `done` when later model calls changed its cost. */
   onTurnStats?: (stats: unknown) => void;
-  onError: (message: string, code?: string) => void;
+  /** `params` fill the catalog text of `code`; only a refusal inside the stream has them. */
+  onError: (message: string, code?: string, params?: Record<string, unknown>) => void;
   /** The request surely did not reach the backend and goes again; null once it connects or gives up. */
   onReconnect?: (progress: ReconnectProgress | null) => void;
   signal?: AbortSignal;

@@ -66,6 +66,7 @@ from starlette.types import Receive, Scope, Send
 
 from ...config import settings
 from ...exceptions import ServiceError
+from ...local import cli_busy
 from ...local.chat_providers import registry
 from ...local.chat_providers.base import (
     ROLLBACK_CAPABILITIES,
@@ -1596,7 +1597,9 @@ async def prewarm_host_cli(model: str, mode: ChatMode, turn: CliTurnSettings) ->
         return False
     factory, local_model = resolved
     prewarm = getattr(factory, "prewarm", None)
-    if prewarm is None or not await asyncio.to_thread(factory.available):
+    if prewarm is None or cli_busy.is_updating(factory.provider_id):
+        return False
+    if not await asyncio.to_thread(factory.available):
         return False
     env: dict[str, str] = {}
     # Read before the token: a sign-out between the two reads then keeps no spare with the old token.
@@ -1664,7 +1667,8 @@ async def run_host_cli_turn(
         The CLI's reply.
 
     Raises:
-        ServiceError: When the CLI is missing, cannot take back the turns, fails, or ends the turn with an error.
+        ServiceError: When the CLI is missing, updates now, cannot take back the turns, fails, or
+            ends the turn with an error.
         TurnInterruptedError: When the user's Cancel on an approval ends the turn,
             the chat is deleted before the CLI starts, or a wake finds its kept CLI gone.
     """
@@ -1672,9 +1676,18 @@ async def run_host_cli_turn(
     if resolved is None:
         raise ServiceError(f"No CLI on this Mac runs the model {model}.")
     factory, local_model = resolved
-    if not await asyncio.to_thread(factory.available):
-        raise ServiceError(f"{factory.label} is not installed on this Mac.")
     async with contextlib.AsyncExitStack() as held:
+        try:
+            held.enter_context(cli_busy.turn(factory.provider_id))
+        except cli_busy.CliUpdatingError as exc:
+            raise ServiceError(
+                f"{factory.label} is updating now. Send the message again when the update ends.",
+                code="agent.cli.updating",
+                params={"cli": factory.label},
+            ) from exc
+        # After the update check: a CLI can be missing for a moment while its updater replaces it.
+        if not await asyncio.to_thread(factory.available):
+            raise ServiceError(f"{factory.label} is not installed on this Mac.")
         await held.enter_async_context(chat_lock(state_file))
         if state_file is not None:
             running = str(state_file)
