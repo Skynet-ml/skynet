@@ -13,6 +13,8 @@ void it("CliAccountsSection client tests pass", () => {
     {
       cwd: frontend,
       encoding: "utf8",
+      // A jsdom child can hang on a failed assert; a timeout makes it fail instead.
+      timeout: 120_000,
       env: {
         ...process.env,
         NODE_TEST_CONTEXT: undefined,
