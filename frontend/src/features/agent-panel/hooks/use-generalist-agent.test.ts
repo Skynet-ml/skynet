@@ -1590,3 +1590,27 @@ test("the outcome of a script reaches its row before a reload", async () => {
     await unmount();
   }
 });
+
+test("a lost connection ends a script and its calls as stopped, and another call as failed", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("go"));
+    const h = calls[0]!.handlers;
+    await act(() => h.onToolStart!({ id: "direct", tool: "read_file", arguments: {} } as never));
+    await act(() => h.onToolStart!({ id: "code", tool: "run_code", arguments: {}, kind: "code" } as never));
+    await act(() =>
+      h.onToolStart!({ id: "nested", tool: "send_mail", arguments: {}, parentId: "code" } as never),
+    );
+    await act(() => h.onError!("socket closed"));
+    assert.deepEqual(
+      agent().messages.at(-1)!.toolCalls!.map((c) => [c.id, c.status, c.payload?.stopped === true]),
+      [
+        ["direct", "error", false],
+        ["code", "done", true],
+        ["nested", "done", true],
+      ],
+    );
+  } finally {
+    await unmount();
+  }
+});

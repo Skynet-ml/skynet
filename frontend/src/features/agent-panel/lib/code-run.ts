@@ -8,6 +8,9 @@ const RECENT_CALLS = 6;
 /** How many changes of a script stay below its line, also after it ends. */
 const STANDING_CALLS = 20;
 
+/** The backend gives a row to at least this many calls of a script (SHOWN_CALLS in code_mode.py). */
+export const SHOWN_CALLS = 100;
+
 /** Whether a call is a script of code mode; its own calls name it as their parent. */
 export function isCodeRun(call: Pick<AgentToolCall, "payload">): boolean {
   return call.payload?.kind === "code";

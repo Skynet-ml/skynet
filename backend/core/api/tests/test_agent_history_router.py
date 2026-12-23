@@ -271,7 +271,7 @@ def test_opening_a_chat_restores_the_changes_of_a_lost_script() -> None:
         messages = client.get("/agent/conversations/c-1").json()["messages"]
         assert [m["role"] for m in messages] == ["user", "assistant"]
         script, *rows = messages[1]["tool_calls"]
-        assert script["payload"]["outcome"] == {"state": "stopped", "calls": 150, "more": {"changes": 50}}
+        assert script["payload"]["outcome"] == {"state": "stopped", "more": {"changes": 50}}
         assert len(rows) == 100
     with store._session_factory() as session:
         stored = session.query(AgentMessageModel).filter_by(role="assistant").one()

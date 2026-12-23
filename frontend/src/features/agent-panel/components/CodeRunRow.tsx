@@ -9,7 +9,7 @@ import { StepRow } from "@/shared/ui/agent/activity-steps";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 import { cn } from "@/shared/lib/utils";
 
-import { codeOf, codeRunOutcome, isCodeRun, openCalls } from "../lib/code-run";
+import { SHOWN_CALLS, codeOf, codeRunOutcome, isCodeRun, openCalls } from "../lib/code-run";
 import { getCallLabel, getToolMeta } from "../lib/tool-meta";
 import { ResultBody, ToolCallRow, formatElapsed, useElapsedMs } from "./ToolCallRow";
 import { Section } from "./ToolProse";
@@ -100,9 +100,9 @@ export function CodeRunRow({ call, calls, renderCall, stands, isCard }: CodeRunR
   const folded = calls.filter((c) => !open.includes(c));
   const code = codeOf(call.payload?.arguments);
   const outcome = running ? null : codeRunOutcome(call);
-  // A script that was cut off gave no count, and it can have made more calls than its rows show.
-  const uncounted = outcome?.calls === null && call.payload?.result === undefined;
-  const total = uncounted ? 0 : Math.max(outcome?.calls ?? 0, calls.length);
+  // Only an exact count shows. A script can make calls that have no row, so once it ended only its
+  // own report knows the count, and while it runs the rows are all its calls only up to the limit.
+  const total = outcome ? (outcome.calls ?? 0) : calls.length < SHOWN_CALLS ? calls.length : 0;
   const more = [
     outcome?.more.changes && formatMsg("agent.code_run.more_changes", { count: outcome.more.changes }),
     outcome?.more.reads && formatMsg("agent.code_run.more_reads", { count: outcome.more.reads }),

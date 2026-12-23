@@ -101,7 +101,8 @@ test("a turn that a stop cut off before its reply keeps its calls in the history
 });
 
 type Calls = NonNullable<AgentMessage["toolCalls"]>;
-const MAY_HAVE_MORE = /before this script ended.*more calls than the ones listed before it/;
+const MAY_HAVE_MORE =
+  /^"This script was cut off before it ended\. .*more calls than the ones listed before it/;
 
 /** A script that still runs, with `n` finished calls inside it. */
 const openScript = (n: number, tool: string) =>
@@ -126,15 +127,15 @@ for (const [n, tool] of [
   test(`the model learns that a stopped script can have more calls than its ${n} ${tool} rows`, () => {
     const live = sentCalls(stopToolCalls(openScript(n, tool), 5));
     assert.equal(live.length, n + 1);
-    // Last, because the backend clears the oldest results first in a long chat.
+    // After its calls, because the backend clears the oldest results first in a long chat.
     assert.equal(live[n]?.tool, "run_code");
     assert.match(live[n]?.result ?? "", MAY_HAVE_MORE);
-    // The saved turn marks the script as stopped too, and counts its calls when it made changes.
+    // The saved turn marks the script as stopped too, with no count.
     const saved = openScript(n, tool);
     saved[0] = {
       ...saved[0]!,
       status: "done",
-      payload: { kind: "code", stopped: true, outcome: { state: "stopped", calls: n } },
+      payload: { kind: "code", stopped: true, outcome: { state: "stopped" } },
     };
     assert.deepEqual(sentCalls(saved), live);
     // A lost connection ends the row as failed, and a turn that ends first gives an empty result.
@@ -145,6 +146,69 @@ for (const [n, tool] of [
     assert.deepEqual(sentCalls(lost), live);
   });
 }
+
+/** A subagent whose script the user cut off with a Stop on the subagent; the main agent goes on. */
+const stoppedSubagent = (scriptPayload: Record<string, unknown>) =>
+  [
+    {
+      id: "a",
+      tool: "subagent",
+      status: "done",
+      payload: { kind: "subagent", stopped: true, result: "Stopped" },
+    },
+    {
+      id: "s",
+      tool: "run_code",
+      status: "done",
+      payload: { kind: "code", parentId: "a", ...scriptPayload },
+    },
+    { id: "k", tool: "send_mail", status: "done", payload: { parentId: "s", result: "sent" } },
+    { id: "later", tool: "read_file", status: "done", payload: { result: "text" } },
+  ] as Calls;
+
+test("a script of a stopped subagent stands before the calls that the main agent made later", () => {
+  // The row as `close()` ends it, and as the turn's end leaves it when that event is lost.
+  for (const payload of [
+    { stopped: true, result: "", outcome: { state: "stopped", calls: 1 } },
+    { stopped: true },
+    {},
+  ]) {
+    const sent = sentCalls(stoppedSubagent(payload));
+    assert.deepEqual(
+      sent.map((c) => c.tool),
+      ["subagent", "send_mail", "run_code", "read_file"],
+    );
+    const text = sent[2]?.result ?? "";
+    assert.match(text, /^"This script of a subagent was cut off before it ended\./);
+    assert.doesNotMatch(text, /turn|connection/i);
+  }
+});
+
+test("a cut-off script stands after the calls of a subagent that ran inside it", () => {
+  const calls = [
+    { id: "s", tool: "run_code", status: "done", payload: { kind: "code", stopped: true } },
+    {
+      id: "a",
+      tool: "subagent",
+      status: "done",
+      payload: { kind: "subagent", parentId: "s", stopped: true },
+    },
+    {
+      id: "s2",
+      tool: "run_code",
+      status: "done",
+      payload: { kind: "code", parentId: "a", stopped: true },
+    },
+    { id: "k", tool: "send_mail", status: "done", payload: { parentId: "s2", result: "sent" } },
+  ] as Calls;
+  const sent = sentCalls(calls);
+  assert.deepEqual(
+    sent.map((c) => c.tool),
+    ["subagent", "send_mail", "run_code", "run_code"],
+  );
+  assert.match(sent[2]?.result ?? "", /script of a subagent/);
+  assert.match(sent[3]?.result ?? "", MAY_HAVE_MORE);
+});
 
 test("a script that ended by an error or its time limit sends only its own report", () => {
   for (const state of ["error", "time"]) {
@@ -167,7 +231,7 @@ test("a stopped script before a compaction leaves the history, and one after it 
   assert.match(sent.turns[1]?.tool_calls?.at(-1)?.result ?? "", MAY_HAVE_MORE);
 });
 
-test("a stopped turn with code mode off sends the same calls as before", () => {
+test("a stopped turn with code mode off keeps its calls in their order", () => {
   const calls = [
     { id: "a", tool: "send_mail", status: "done", payload: { result: "sent" } },
     { id: "b", tool: "send_mail", status: "running", payload: {} },
@@ -177,7 +241,7 @@ test("a stopped turn with code mode off sends the same calls as before", () => {
     {
       tool: "send_mail",
       status: "error",
-      result: '"The turn stopped before this call ended. It may have taken effect: check first."',
+      result: '"This call was cut off before it ended. It may have taken effect: check first."',
     },
   ]);
 });

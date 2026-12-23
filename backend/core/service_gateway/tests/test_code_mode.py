@@ -28,6 +28,7 @@ from sqlalchemy.pool import StaticPool
 
 from ...api.routers._helpers import sse_from_events
 from ...api.routers.generalist_agent import _wrap_with_persistence
+from ...models import ModelConfig
 from ...storage.code_state import CodeState, fold_calls, restore_lost_calls
 from ...storage.models import AgentCodeCallModel, AgentConversationModel, AgentMessageModel, Base
 from ..agents import code_mode as code_mode_module
@@ -55,6 +56,7 @@ from ..agents.generalist import (
 )
 from ..agents.pi_react import run_react_turn_on_pi
 from ..agents.read_only_tools import READ_ONLY_TOOLS
+from ..agents.subagents import SubagentRouting, build_catalog, get_subagent_stops, subagent_tool
 from .test_generalist_agent import _FakeSession, _make_fake_tool
 from .test_pi_react import _handlers, _ScriptedLM
 
@@ -1741,6 +1743,82 @@ async def test_real_pi_stop_ends_the_script_and_its_calls() -> None:
     assert len(log.steps) == ran <= seen + 3
     ends = [event["data"] for event in events if event["event"] == "tool_end"]
     assert ends[-1]["status"] == "stopped"
+
+
+@_needs_pi
+async def test_real_pi_a_stopped_subagent_stores_the_exact_count_of_its_script() -> None:
+    """The user stops one subagent while its script runs, and the turn goes on.
+
+    The script itself still ends its row, so its count holds each call, also those that have no row.
+    """
+    engine = _chat_db()
+    events: list[dict[str, Any]] = []
+    log = _Log(seconds=0)
+    code = f"""
+        for (let i = 0; i < 150; i++) await {_READ}({{ path: "r" + i }});
+        await {_WRITE}({{ path: "w" }});
+        await new Promise((done) => setTimeout(done, 60_000));
+    """
+    lm = _ScriptedLM([(RUN_CODE_TOOL, {"description": "t", "code": code})])
+
+    async def route(model: str, _effort: str | None) -> ModelConfig:
+        """Route each pick to its own model.
+
+        Args:
+            model: The model.
+            _effort: Not used.
+
+        Returns:
+            The model's configuration.
+        """
+        return ModelConfig(name=model)
+
+    subagent = subagent_tool(
+        routing=SubagentRouting(catalog=build_catalog([], "openai/scripted", None), route=route),
+        tools=_gated(log, ApprovalRegistry(), observe_calls(events.append), asks=False),
+        build_lm=lambda _config: cast(Any, lm),
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        binary=str(_REAL_PI),
+        code_mode=lambda emit: CodeMode(emit, _NO_SCRIPT_TOOLS, journal=CodeState(engine, "a", "alice")),
+        owner="alice",
+    )
+    running = asyncio.create_task(asyncio.to_thread(subagent, task="x"))
+    for _ in range(2_000):
+        if "-w" in log.steps:
+            break
+        await asyncio.sleep(0.01)
+    assert get_subagent_stops().stop(events[0]["data"]["id"], "alice") == "stopped"
+    await running
+    for _ in range(500):
+        if any(e["event"] == "tool_end" and e["data"].get("tool") == RUN_CODE_TOOL for e in events):
+            break
+        await asyncio.sleep(0.01)
+
+    async def turn() -> AsyncGenerator[dict[str, Any]]:
+        """Replay the events, then go on with a call and a reply of the main agent.
+
+        Yields:
+            Each event.
+        """
+        for event in events:
+            yield event
+        yield {"event": "tool_start", "data": {"id": "later", "tool": _READ, "reason": "", "arguments": {}}}
+        yield {"event": "tool_end", "data": {"id": "later", "tool": _READ, "status": "ok", "result": "text"}}
+        yield {"event": "done", "data": {"assistant_message": "done", "model": "m"}}
+
+    stored = _wrap_with_persistence(turn(), job_store=SimpleNamespace(engine=engine), conversation_id="a", title="t")
+    assert [event async for event in stored]
+    with Session(engine) as session:
+        [message] = session.scalars(select(AgentMessageModel)).all()
+    rows = message.tool_calls or []
+    [script] = [row for row in rows if row["tool"] == RUN_CODE_TOOL]
+    assert script["payload"]["parentId"] == events[0]["data"]["id"]
+    assert (script["payload"]["stopped"], script["payload"]["result"]) == (True, "")
+    assert (script["payload"]["outcome"]["state"], script["payload"]["outcome"]["calls"]) == ("stopped", 151)
+    # The browser puts the script's text after its own calls, and this later call after the text.
+    assert rows[-1]["id"] == "later"
+    assert sum(row["payload"].get("parentId") == script["id"] for row in rows) < 151
 
 
 @_needs_pi

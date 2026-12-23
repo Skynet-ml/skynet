@@ -181,12 +181,13 @@ def test_the_journal_holds_no_text_that_postgresql_refuses(engine: Engine) -> No
 
 
 @pytest.mark.parametrize(
-    ("shown", "reads", "more"), [(100, 0, {"changes": 50}), (100, 3, {"changes": 50}), (150, 2, None)]
+    ("shown", "reads", "more"),
+    [(100, 0, {"changes": 50}), (100, 3, {"changes": 50}), (150, 2, None), (150, 100, None)],
 )
-def test_a_cut_script_counts_its_hidden_changes(
+def test_a_cut_script_stores_its_hidden_changes_and_no_count(
     engine: Engine, shown: int, reads: int, more: dict[str, int] | None
 ) -> None:
-    """A stop leaves no outcome, so the stored turn counts the changes that have no row, for the user and the model.
+    """A stop leaves no outcome. The journal knows each change, but nothing knows the reads that have no row.
 
     Args:
         engine: The database.
@@ -217,5 +218,6 @@ def test_a_cut_script_counts_its_hidden_changes(
         payload = fold_calls(session, "a", rows)[0]["payload"]
     outcome = payload["outcome"]
     assert len(outcome["record"]) == 150
-    assert (outcome.get("more"), outcome["calls"]) == (more, 150 + reads)
+    assert outcome.get("more") == more
+    assert "calls" not in outcome
     assert ("150 calls" in payload.get("result", "")) is (more is not None)

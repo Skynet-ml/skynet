@@ -306,12 +306,15 @@ def _record(calls: list[AgentCodeCallModel]) -> list[list[Any]]:
     return [[call.tool, call.arguments, "unsure" if call.status == STARTED else call.status] for call in calls]
 
 
-def _lost_text(cause: str, record: list[list[Any]]) -> str:
+def _lost_text(record: list[list[Any]], *, of_subagent: bool = False) -> str:
     """Tell the model what a script changed that gave no output.
 
+    The words do not say what cut the script off, because no caller knows it:
+    a stop, a lost connection or the end of the app.
+
     Args:
-        cause: What stopped.
         record: The script's changes, as :func:`_record` makes them.
+        of_subagent: Whether the script is known to belong to a subagent.
 
     Returns:
         The text, with the last changes.
@@ -320,7 +323,8 @@ def _lost_text(cause: str, record: list[list[Any]]) -> str:
         f"{tool} {arguments}: {_STATE_TEXT.get(state, state)}" for tool, arguments, state in record[-REPORTED_CALLS:]
     ]
     return (
-        f"{cause} while this script ran. Check these changes before you repeat one. "
+        f"This script{' of a subagent' if of_subagent else ''} was cut off before it ended. "
+        "Check these changes before you repeat one. "
         f"The script made {len(record)} calls that can change something. The last ones:\n" + "\n".join(lines)
     )
 
@@ -330,6 +334,10 @@ def fold_calls(session: Session, conversation_id: str, tool_calls: list[dict[str
 
     A script whose changes all have a row needs no record. The others get
     ``outcome.record`` with every change, also those that have a row.
+
+    Only the script itself knows how many calls it made, because a read
+    without a row leaves no trace. So a script that gave no outcome gets no
+    ``outcome.calls``, here and in :func:`_lost_rows`.
 
     Args:
         session: The session that stores the turn.
@@ -349,16 +357,20 @@ def fold_calls(session: Session, conversation_id: str, tool_calls: list[dict[str
         calls = runs.pop(str(row.get("id")), None)
         payload = row.get("payload") or {}
         outcome = payload.get("outcome") or {}
-        # A script that the turn's end cut off has no count, so it always gets the record.
+        # A script that the turn's end cut off gave no outcome, so it always gets the record.
         if calls and (not outcome or (outcome.get("more") or {}).get("changes")):
             if not outcome:
                 # The record holds only changes, so its tool names tell the change rows from the read rows.
                 changes = {call.tool for call in calls}
-                own = [r for r in tool_calls if (r.get("payload") or {}).get("parentId") == row.get("id")]
-                hidden = max(0, len(calls) - sum(r.get("tool") in changes for r in own))
-                outcome = {"calls": len(own) + hidden, **({"more": {"changes": hidden}} if hidden else {})}
+                shown = sum(
+                    r.get("tool") in changes and (r.get("payload") or {}).get("parentId") == row.get("id")
+                    for r in tool_calls
+                )
+                hidden = max(0, len(calls) - shown)
+                outcome = {"more": {"changes": hidden}} if hidden else {}
                 if hidden and payload.get("result") is None:
-                    payload = {**payload, "result": _lost_text("The turn stopped", _record(calls))}
+                    text = _lost_text(_record(calls), of_subagent=bool(payload.get("parentId")))
+                    payload = {**payload, "result": text}
             outcome = {"state": "stopped", **outcome, "record": _record(calls)}
             row = {**row, "payload": {**payload, "outcome": outcome}}
         rows.append(row)
@@ -382,7 +394,7 @@ def _lost_rows(run: str, calls: list[AgentCodeCallModel]) -> list[dict[str, Any]
         int((c.created_at if c.created_at.tzinfo else c.created_at.replace(tzinfo=UTC)).timestamp() * 1000)
         for c in shown
     ]
-    outcome: dict[str, Any] = {"state": "stopped", "calls": len(calls)}
+    outcome: dict[str, Any] = {"state": "stopped"}
     if len(calls) > len(shown):
         outcome |= {"more": {"changes": len(calls) - len(shown)}, "record": record}
     rows = [
@@ -397,7 +409,7 @@ def _lost_rows(run: str, calls: list[AgentCodeCallModel]) -> list[dict[str, Any]
                 "arguments": {"description": calls[0].title},
                 "kind": CODE_ROW_KIND,
                 "stopped": True,
-                "result": _lost_text("The app stopped", record),
+                "result": _lost_text(record),
                 "outcome": outcome,
             },
         }

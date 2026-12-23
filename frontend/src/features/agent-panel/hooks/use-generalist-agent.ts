@@ -1425,7 +1425,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                   // Nothing rendered yet — drop the empty assistant placeholder.
                   return prev.slice(0, -1);
                 }
-                // Mark any in-flight tool pills as errored so they stop
+                // Mark any in-flight tool pills as errored (a script and its calls as
+                // stopped, as the saved row has them) so they stop
                 // spinning forever when the SSE socket dies mid-tool (e.g.
                 // backend restart, network drop). Without this the chip
                 // sits at "פועל כעת" indefinitely with no recovery path.
@@ -1434,9 +1435,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 const next = prev.slice();
                 next[next.length - 1] = {
                   ...last,
-                  toolCalls: last.toolCalls?.map((t) =>
-                    t.status === "running" ? { ...t, status: "error", endedAt: Date.now() } : t,
-                  ),
+                  toolCalls: stopToolCalls(last.toolCalls ?? [], Date.now()),
                 };
                 return next;
               });
