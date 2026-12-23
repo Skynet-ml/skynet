@@ -18,8 +18,8 @@ registerHooks({
     if (specifier === "@/shared/lib/sse") {
       return { shortCircuit: true, url: new URL("../../../shared/lib/sse.ts", import.meta.url).href };
     }
-    if (specifier === "./stream-events") {
-      return { shortCircuit: true, url: new URL("./stream-events.ts", import.meta.url).href };
+    if (specifier === "./stream-events" || specifier === "./pending-tool-calls") {
+      return { shortCircuit: true, url: new URL(`${specifier}.ts`, import.meta.url).href };
     }
     return nextResolve(specifier, context);
   },
@@ -324,4 +324,17 @@ test("a connection that drops after the send while it was online does not resend
   }
   assert.equal(calls, 1);
   assert.equal(errors.length, 1);
+});
+
+test("a stream that breaks off is a lost connection, and an error event is not", async () => {
+  const codes: unknown[] = [];
+  const handlers = { onError: (_message: string, code?: string) => codes.push(code) } as never;
+  const broken = new ReadableStream({ start: (controller) => controller.error(new Error("socket closed")) });
+  const failed = 'event: error\ndata: {"error": "limit reached"}\n\n';
+  for (const body of [broken, failed]) {
+    await withFetch(async () => new Response(body), () => streamGeneralistAgent({} as never, handlers));
+  }
+  assert.equal(codes[0], "connection_lost");
+  assert.equal(codes.length, 2);
+  assert.notEqual(codes[1], "connection_lost");
 });

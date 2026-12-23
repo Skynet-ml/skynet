@@ -5151,6 +5151,7 @@
   "agent.background.reason.chat_closed": "чат закрылся",
   "agent.background.reason.chat_rewound": "чат вернулся назад",
   "agent.background.reason.cli_closed": "CLI закрылся",
+  "agent.background.reason.connection_lost": "соединение прервалось",
   "agent.background.reason.ends_with_reply": "этот CLI завершает работу вместе с ответом",
   "agent.background.reason.folder_changed": "папка изменилась",
   "agent.background.reason.next_message": "следующее сообщение перезапустило CLI",

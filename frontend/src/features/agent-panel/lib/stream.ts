@@ -18,6 +18,7 @@ import type { ContextReport } from "@/shared/ui/agent/context-usage";
 import type { RawWorkspace } from "./chat-workspace";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { readServerSentEvents } from "@/shared/lib/sse";
+import { CONNECTION_LOST } from "./pending-tool-calls";
 import { dispatchGeneralistEvent, type SubagentPatch } from "./stream-events";
 import { announceWalletChange, apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
@@ -350,6 +351,7 @@ async function streamAgentRoute(
     if ((err as Error)?.name !== "AbortError") {
       handlers.onError(
         err instanceof Error ? err.message : msg("auto.features.agent.panel.lib.stream.literal.3"),
+        CONNECTION_LOST,
       );
     }
   } finally {

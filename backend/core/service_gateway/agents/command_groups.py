@@ -9,6 +9,9 @@ The backend keeps one empty file per running command, named by the session's
 id, in a folder that it holds locked. A backend that crashed holds no lock, so
 the next start ends the commands that the crash left (:func:`sweep_crashed`)
 and never touches the commands of a backend that still runs.
+
+A second file names the chat's calls whose work the process runs. The sweep
+keeps it: it proves that the app ended under that work (:func:`crashed_calls`).
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ import subprocess
 import threading
 import time
 import uuid
+from collections.abc import Iterable
 from pathlib import Path
 
 from ...config import settings
@@ -31,6 +35,9 @@ logger = logging.getLogger(__name__)
 
 _FOLDER = "command-groups"
 _LOCK_FILE = "lock"
+_CALLS_SUFFIX = ".calls"
+# In the folder of every backend's records. It has no lock file, so no sweep takes it for a backend's.
+_CRASHED_FOLDER = "crashed-calls"
 # ``ps`` gives a start time in whole seconds.
 _START_SLACK_SECONDS = 2.0
 # How long the start sweep waits for a killed command to leave the process list.
@@ -214,6 +221,36 @@ def remember(session_id: int) -> None:
         logger.warning("Could not record a started command", exc_info=True)
 
 
+def remember_calls(session_id: int, calls: Iterable[str]) -> None:
+    """Record whose work a recorded process runs, in place of what was recorded for it before.
+
+    Args:
+        session_id: The process's session.
+        calls: The ids of the chat's calls.
+    """
+    try:
+        path = _record_file(session_id)
+        if path is not None:
+            # Not in the record itself: the time of that file must stay the time of the process's start.
+            path.with_suffix(_CALLS_SUFFIX).write_text("\n".join(calls), encoding="utf-8")
+    except OSError:
+        logger.warning("Could not record the calls of a command", exc_info=True)
+
+
+def crashed_calls() -> set[str]:
+    """Read which calls had work in a process that was up when its backend ended without a word.
+
+    Returns:
+        The call ids, from every crash that a start of the app found.
+    """
+    root = _root()
+    if root is None:
+        return set()
+    return {
+        call for file in (root / _CRASHED_FOLDER).glob("*") for call in file.read_text(encoding="utf-8").splitlines()
+    }
+
+
 def forget(session_id: int) -> None:
     """Remove the record of a command that ended with every process it started.
 
@@ -224,6 +261,7 @@ def forget(session_id: int) -> None:
         path = _record_file(session_id)
         if path is not None:
             path.unlink(missing_ok=True)
+            path.with_suffix(_CALLS_SUFFIX).unlink(missing_ok=True)
 
 
 def sweep_crashed() -> None:
@@ -240,6 +278,10 @@ def sweep_crashed() -> None:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             records = [record for record in folder.iterdir() if record.name.isdecimal()]
             for record in records:
+                calls = record.with_suffix(_CALLS_SUFFIX)
+                if calls.exists():
+                    (root / _CRASHED_FOLDER).mkdir(exist_ok=True)
+                    calls.rename(root / _CRASHED_FOLDER / f"{folder.name}-{record.name}")
                 if _end_left(int(record.name), record.stat().st_mtime):
                     record.unlink()
             # A record that stays lets the next start try again.

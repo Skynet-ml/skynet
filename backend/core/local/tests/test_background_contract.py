@@ -23,7 +23,7 @@ from sqlalchemy import create_engine
 from core.api.auth import AuthenticatedUser, get_authenticated_user
 from core.api.routers import agent_history, generalist_agent
 from core.api.routers import local_cli_usage as local_cli_usage_router
-from core.api.tests.turn_ends import quiet_background
+from core.api.tests.turn_ends import crash_app, quiet_background
 from core.config import settings
 from core.local import cli_login_folders, cli_update
 from core.local.chat_providers import acp_registry, kept_clis, registry
@@ -46,10 +46,10 @@ from core.local.tests import test_chat_provider_opencode_v2 as opencode_fakes
 from core.local.tests import test_chat_provider_pi as pi_fakes
 from core.local.tests import test_cli_login_folders as login_fakes
 from core.sandbox.environment import ExecResult
-from core.service_gateway.agents import cli_turn
+from core.service_gateway.agents import cli_turn, command_groups
 from core.service_gateway.agents.agent_program import SUBMIT_TOOL
 from core.service_gateway.agents.chat_stop import TurnCause, TurnEnd
-from core.service_gateway.agents.local_command_runner import LOST_APP_CLOSED, STOPPED_BY_USER
+from core.service_gateway.agents.local_command_runner import LOST_APP_CLOSED, LOST_CONNECTION, STOPPED_BY_USER
 
 fake_cli = claude_fakes.fake_cli
 fake_codex = codex_fakes.fake_codex
@@ -517,15 +517,19 @@ async def test_a_stop_after_the_reply_ends_the_row(chat: _Chat) -> None:
     assert chat.states()[call] == (True, "cancelled", None)
 
 
-@pytest.mark.parametrize("how", ["death", "restart"])
+@pytest.mark.parametrize("how", ["death", "crash", "no record"])
 @pytest.mark.parametrize("provider_id", KEPT)
-async def test_open_work_is_lost_with_its_cli(chat: _Chat, how: str) -> None:
+async def test_open_work_is_lost_with_its_cli(chat: _Chat, monkeypatch: pytest.MonkeyPatch, how: str) -> None:
     """A CLI that dies, or an app that starts again, leaves no row that seems to run.
 
     Args:
         chat: The chat.
+        monkeypatch: Gives the app a folder for its crash record.
         how: What ends the CLI.
     """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(chat.tmp_path / "state"))
+    monkeypatch.setattr(command_groups, "_own_folder", None)
     await chat.turn()
     [call] = chat.cli.calls
     if how == "death":
@@ -536,7 +540,9 @@ async def test_open_work_is_lost_with_its_cli(chat: _Chat, how: str) -> None:
         # A new process of the app holds no kept CLI, and nobody told the chat.
         kept_clis.kill_all()
         chat.ends.clear()
-    assert chat.states()[call] == (True, "lost", kept_clis.LOST_CLI_CLOSED)
+        if how == "crash":
+            crash_app(*chat.started)
+    assert chat.states()[call] == (True, "lost", LOST_APP_CLOSED if how == "crash" else kept_clis.LOST_CLI_CLOSED)
 
 
 @pytest.mark.parametrize("provider_id", KEPT)
@@ -556,8 +562,8 @@ async def test_a_kept_cli_that_the_app_quit_ends_is_lost_with_the_app(chat: _Cha
 @pytest.mark.parametrize(
     ("cause", "reasons"),
     [
-        ("closed", {LOST_APP_CLOSED}),
-        ("lost", {kept_clis.LOST_TURN_ENDED, kept_clis.LOST_CLI_CLOSED}),
+        ("app_closed", {LOST_APP_CLOSED}),
+        ("connection_lost", {LOST_CONNECTION}),
         ("stopped", {STOPPED_BY_USER, kept_clis.LOST_CLI_CLOSED}),
     ],
 )
@@ -590,15 +596,16 @@ async def test_work_of_a_cut_turn_says_what_cut_it(chat: _Chat, cause: TurnCause
     ("status", "cause", "known", "expected"),
     [
         ("done", "stopped", False, ("done", "lost", kept_clis.LOST_CLI_CLOSED)),
-        ("done", "lost", False, ("done", "lost", kept_clis.LOST_CLI_CLOSED)),
-        ("done", "closed", False, ("done", "lost", LOST_APP_CLOSED)),
+        ("done", "failed", False, ("done", "lost", kept_clis.LOST_CLI_CLOSED)),
+        ("done", "connection_lost", False, ("done", "lost", LOST_CONNECTION)),
+        ("done", "app_closed", False, ("done", "lost", LOST_APP_CLOSED)),
         # Its end waits for the reply, or its CLI stays.
-        ("done", "closed", True, ("done", None, None)),
+        ("done", "app_closed", True, ("done", None, None)),
         ("running", "stopped", False, ("done", "cancelled", STOPPED_BY_USER)),
-        ("running", "lost", False, ("done", "lost", kept_clis.LOST_TURN_ENDED)),
-        ("running", "closed", False, ("done", "lost", LOST_APP_CLOSED)),
+        ("running", "connection_lost", False, ("done", "lost", LOST_CONNECTION)),
+        ("running", "app_closed", False, ("done", "lost", LOST_APP_CLOSED)),
         ("running", "failed", False, ("error", None, None)),
-        ("error", "closed", False, ("error", None, None)),
+        ("error", "app_closed", False, ("error", None, None)),
     ],
 )
 def test_a_cut_call_keeps_a_known_end(
@@ -617,6 +624,31 @@ def test_a_cut_call_keeps_a_known_end(
     generalist_agent._end_cut_call(call, cause, 1, {"c"} if known else ())
     stored = call["payload"]
     assert (call["status"], stored.get("backgroundEnd"), stored.get("backgroundReason")) == expected
+
+
+@pytest.mark.parametrize(
+    ("cause", "reported", "expected"),
+    [
+        ("app_closed", kept_clis.LOST_CLI_CLOSED, LOST_APP_CLOSED),
+        ("connection_lost", kept_clis.LOST_CLI_CLOSED, LOST_CONNECTION),
+        ("connection_lost", kept_clis.LOST_SIGNED_OUT, kept_clis.LOST_SIGNED_OUT),
+        ("stopped", kept_clis.LOST_CLI_CLOSED, kept_clis.LOST_CLI_CLOSED),
+        (None, kept_clis.LOST_CLI_CLOSED, kept_clis.LOST_CLI_CLOSED),
+    ],
+)
+def test_an_end_that_the_cli_reports_in_a_cut_turn_names_the_cut(
+    cause: TurnCause | None, reported: str, expected: str
+) -> None:
+    """A CLI that closes with its turn knows only that it closed. The turn knows why.
+
+    Args:
+        cause: What cut the turn, or None while it runs.
+        reported: The reason that the CLI gives.
+        expected: The reason that the row stores.
+    """
+    ends = generalist_agent._TurnEnds(create_engine("sqlite://"), "c-1", TurnEnd(cause=cause))
+    ends.record([BackgroundEnded("c", "lost", reported)])
+    assert [end["data"]["backgroundReason"] for end in ends.held()] == [expected]
 
 
 @pytest.mark.parametrize(

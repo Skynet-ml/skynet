@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 from ...service_gateway.agents.subagents import SUBAGENT_TOOL
 from ...storage.models import AgentConversationModel
 from ..routers.agent_history import conversation_detail
+from .turn_ends import fork_chat
 
 _BACKEND = Path(__file__).parents[3]
 # The Mac app waits 15 s. A shell needs at most 2 s of grace, so a much lower limit must hold.
@@ -82,7 +83,8 @@ engine = create_engine("sqlite:///" + sys.argv[3])
 Base.metadata.create_all(engine)
 agent.queue_conversation_embed = lambda *args, **kwargs: None
 with Session(engine) as session:
-    for row, chat in enumerate("cw", 1):
+    # A second process on the same database is another API task.
+    for row, chat in enumerate("" if session.get(AgentConversationModel, "c") else "cw", 1):
         session.add(AgentConversationModel(id=chat, username="u", title="hi"))
         session.add(AgentMessageModel(id=row, conversation_id=chat, role="user", content="ask"))
     session.commit()
@@ -95,7 +97,11 @@ def persist(*args, **kwargs):
         raise RuntimeError("no database")
     if write == "slow":
         time.sleep(0.5)
-    return store_reply(*args, **kwargs)
+    try:
+        return store_reply(*args, **kwargs)
+    finally:
+        with open(sys.argv[3] + ".ended", "a") as ended:
+            ended.write("x")
 
 agent._persist_assistant_turn = persist
 
@@ -148,6 +154,16 @@ async def keep():
     )
     return {"pid": proc.pid}
 
+# The store steps of a send and of an edit, in the order and under the lock of the chat route.
+def send(edit: bool = False):
+    with Session(engine) as session:
+        session.get(AgentConversationModel, "c", with_for_update={"key_share": True})
+        if edit:
+            agent._discard_from_user_turn(None, "c", "ask", 0, session=session)
+        agent._persist_user_turn(None, "c", "new", session=session)
+        session.commit()
+    return {}
+
 job_store = _make_mock_job_store()
 # The hosted app reads a stop of another API task from its database.
 job_store.engine = engine
@@ -159,6 +175,7 @@ with (
     app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username="u", role="user", groups=())
     app.add_api_route("/test-turn", stream)
     app.add_api_route("/test-keep", keep)
+    app.add_api_route("/test-send", send)
     uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]), log_level="warning", timeout_graceful_shutdown=5)
 """
 
@@ -417,31 +434,19 @@ def _shown_calls(database: Path, chat: str) -> dict[str, tuple[Any, ...]]:
     with Session(engine) as session:
         conversation = session.get_one(AgentConversationModel, chat)
         conversation.activity = conversation.activity_at = None
-        calls = conversation_detail(session, conversation).messages[-1].tool_calls or []
+        messages = conversation_detail(session, conversation).messages
+        calls = [message for message in messages if message.role == "assistant"][-1].tool_calls or []
         session.rollback()
     engine.dispose()
     keys = ("stopped", "backgroundEnd", "backgroundReason")
     return {call["tool"]: (call["status"], *((call["payload"] or {}).get(key) for key in keys)) for call in calls}
 
 
+# By cause and tool: the status, whether the user stopped it, and its background end and reason. The web app's
+# test of the live rows reads the same file, so the live view and a reload cannot differ.
 _SHOWN = {
-    "stopped": {
-        SUBAGENT_TOOL: ("done", True, None, None),
-        "shell": ("done", None, "cancelled", "user"),
-        "lookup": ("error", None, None, None),
-    },
-    "failed": dict.fromkeys((SUBAGENT_TOOL, "shell", "lookup"), ("error", None, None, None)),
-    # The client left, and the app closed later or in the same moment. The row does not blame the app.
-    "lost": {
-        SUBAGENT_TOOL: ("error", None, "lost", "turn_ended"),
-        "shell": ("done", None, "lost", "turn_ended"),
-        "lookup": ("error", None, None, None),
-    },
-    "closed": {
-        SUBAGENT_TOOL: ("error", None, "lost", "app_closed"),
-        "shell": ("done", None, "lost", "app_closed"),
-        "lookup": ("error", None, None, None),
-    },
+    cause: {tool: tuple(end) for tool, end in rows.items()}
+    for cause, rows in json.loads(Path(__file__).with_name("turn_end_rows.json").read_text()).items()
 }
 
 
@@ -449,13 +454,13 @@ _SHOWN = {
 @pytest.mark.parametrize(
     ("mode", "acts", "cause"),
     [
-        ("local", ["quit"], "closed"),
-        ("hosted", ["quit"], "closed"),
-        ("local", ["leave", 0, "quit"], "lost or closed"),
-        ("local", ["leave", 0.005, "quit"], "lost or closed"),
-        ("hosted", ["leave", 0.005, "quit"], "lost or closed"),
-        ("local", ["leave", 0.5, "quit"], "lost"),
-        ("local", ["leave", 3, "quit"], "lost"),
+        ("local", ["quit"], "app_closed"),
+        ("hosted", ["quit"], "app_closed"),
+        ("local", ["leave", 0, "quit"], "app_closed"),
+        ("local", ["leave", 0.005, "quit"], "app_closed"),
+        ("hosted", ["leave", 0.005, "quit"], "app_closed"),
+        ("local", ["leave", 0.2, "quit"], "app_closed"),
+        ("local", ["leave", 3, "quit"], "connection_lost"),
         ("local", ["stop", 0.1, "quit"], "stopped"),
         ("hosted", ["stop", 0.1, "quit"], "stopped"),
         ("local", ["stop", 0, "leave", 3, "quit"], "stopped"),
@@ -469,11 +474,13 @@ def test_the_first_cause_of_a_turns_end_decides_every_open_row(
 ) -> None:
     """A second cause during the clean-up changes nothing, also when the save is slow or fails.
 
+    Only a stop signal makes a lost connection exact, and only while the turn still ends.
+
     Args:
         tmp_path: The test's folder.
         mode: The backend's mode.
         acts: What happens to both turns, with the seconds between.
-        cause: The cause that the rows must show. Two causes in the same moment can come in either order.
+        cause: The cause that the rows must show.
         write: How the database takes the reply.
     """
     database = tmp_path / "chat.db"
@@ -506,9 +513,64 @@ def test_the_first_cause_of_a_turns_end_decides_every_open_row(
         for client in clients:
             client.close()
     # A reply that was not saved leaves only the helpers, on the user's row.
-    allowed = [
-        {tool: end for tool, end in _SHOWN[each].items() if write != "fails" or tool == SUBAGENT_TOOL}
-        for each in cause.split(" or ")
-    ]
-    for chat in "cw":
-        assert _shown_calls(database, chat) in allowed
+    expected = {tool: end for tool, end in _SHOWN[cause].items() if write != "fails" or tool == SUBAGENT_TOOL}
+    assert [_shown_calls(database, chat) for chat in "cw"] == [expected, expected]
+    if write != "fails":
+        engine = create_engine(f"sqlite:///{database}")
+        forks = [fork_chat(engine, chat) for chat in "cw"]
+        engine.dispose()
+        assert [_shown_calls(database, fork) for fork in forks] == [expected, expected]
+
+
+@pytest.mark.parametrize("edit", [False, True], ids=["send", "edit"])
+@pytest.mark.parametrize("task", ["same", "other"])
+@pytest.mark.parametrize("cause", ["stopped", "failed", "app_closed", "connection_lost"])
+def test_a_message_after_a_turns_end_keeps_the_order_and_the_rows(
+    tmp_path: Path, cause: str, task: str, edit: bool
+) -> None:
+    """The old reply stands before a new message with its true rows, and an edit keeps it out.
+
+    The turn needs 0.6 s to end, so a new message that goes to another API task is stored first.
+
+    Args:
+        tmp_path: The test's folder.
+        cause: Why the turn ends.
+        task: Whether the API task that streams the turn gets the stop and the message, or another one.
+        edit: Whether the message replaces the turn's own message.
+    """
+    if cause == "app_closed" and task == "same":
+        pytest.skip("A task that quits takes no message.")
+    database = tmp_path / "chat.db"
+    ended = Path(f"{database}.ended")
+    args = ("hosted", str(database), "reply", "works", "fails" if cause == "failed" else "none")
+    with _running(tmp_path, _TURN_SERVER, *args) as first, contextlib.ExitStack() as stack:
+        server = first if task == "same" else stack.enter_context(_running(tmp_path, _TURN_SERVER, *args))
+        client = urllib.request.urlopen(first.base + "/test-turn", timeout=90)
+        assert any((b"limit reached" if cause == "failed" else b"lookup") in line for line in client)
+        if cause == "stopped":
+            url = f"{server.base}/optimizations/generalist-agent/stop"
+            body = json.dumps({"steer_key": "key-c"}).encode()
+            request = urllib.request.Request(url, body, {"content-type": "application/json"})
+            with urllib.request.urlopen(request, timeout=90) as reply:
+                assert reply.status == 204
+        elif cause == "app_closed":
+            first.process.send_signal(signal.SIGTERM)
+        if cause != "app_closed":
+            client.close()
+        server.call(f"/test-send?edit={edit}")
+        deadline = time.monotonic() + 60
+        while not ended.exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        client.close()
+    engine = create_engine(f"sqlite:///{database}")
+    with Session(engine) as session:
+        messages = conversation_detail(session, session.get_one(AgentConversationModel, "c")).messages
+        shown = [(message.role, message.content) for message in messages]
+        session.rollback()
+    engine.dispose()
+    if edit:
+        assert shown == [("user", "new")]
+        return
+    assert shown == [("user", "ask"), ("assistant", "The reply"), ("user", "new")]
+    assert _shown_calls(database, "c") == _SHOWN[cause]

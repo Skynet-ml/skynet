@@ -55,10 +55,12 @@ from ...api.model_catalog import REASONING_EFFORTS, CatalogModel
 from ...storage.models import AgentApprovalModel
 from .agent_program import SUBMIT_TOOL, AgentProgram, history_from_turns
 from .host_shell import USE_FOLDER_TOOL
+from .local_command_runner import LOST_APP_CLOSED, LOST_CONNECTION
 from .pi_bridge import joined_turn_stop, own_turn_stop, turn_stopped
 from .pi_react import run_react_program_on_pi
 from .subagent_runs import (
     AGENT_STOPPED_REPORT,
+    LOST_CONNECTION_REPORT,
     LOST_REPORT,
     SUBAGENT_TASKS_TOOL,
     TOOL_REQUEST,
@@ -593,16 +595,16 @@ def stored_notices(calls: Iterable[Any]) -> tuple[SubagentNotice, ...]:
     return tuple(notices)
 
 
-def lost_calls(calls: Iterable[Any], reason: str | None = None) -> list[dict[str, Any]]:
+def lost_calls(calls: Iterable[Any], reason: str = LOST_APP_CLOSED) -> list[dict[str, Any]]:
     """Give the calls of a turn that Skynet did not finish their true end.
 
     Args:
-        calls: The turn's subagent calls, as they were when the turn was cut off.
-        reason: Why the turn was cut off; ``None`` when nothing recorded it, as after a crash.
+        calls: The turn's subagent calls, as they were when Skynet stopped watching them.
+        reason: Why their results are lost. A running call in the database is the record of a crash.
 
     Returns:
         The calls. One that still worked is an error that says its result is lost, with the background state
-        and the known reason that the panel shows.
+        and reason that the panel shows.
     """
     return [
         {
@@ -611,9 +613,9 @@ def lost_calls(calls: Iterable[Any], reason: str | None = None) -> list[dict[str
             "endedAt": call.get("startedAt"),
             "payload": {
                 **(call.get("payload") or {}),
-                "result": LOST_REPORT,
+                "result": LOST_CONNECTION_REPORT if reason == LOST_CONNECTION else LOST_REPORT,
                 "backgroundEnd": "lost",
-                **({"backgroundReason": reason} if reason else {}),
+                "backgroundReason": reason,
             },
         }
         if call.get("status") == "running"

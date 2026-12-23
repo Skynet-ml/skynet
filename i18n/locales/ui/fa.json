@@ -5151,6 +5151,7 @@
   "agent.background.reason.chat_closed": "گفتگو بسته شد",
   "agent.background.reason.chat_rewound": "گفتگو به عقب برگشت",
   "agent.background.reason.cli_closed": "CLI بسته شد",
+  "agent.background.reason.connection_lost": "اتصال قطع شد",
   "agent.background.reason.ends_with_reply": "این CLI کارش را با پاسخش پایان می‌دهد",
   "agent.background.reason.folder_changed": "پوشه تغییر کرد",
   "agent.background.reason.next_message": "پیام بعدی شما CLI را دوباره راه انداخت",

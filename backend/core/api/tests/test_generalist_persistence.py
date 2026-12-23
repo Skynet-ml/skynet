@@ -32,7 +32,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from sqlalchemy import create_engine, delete
+from sqlalchemy import create_engine, delete, select
 from sqlalchemy import event as sa_event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
@@ -553,7 +553,8 @@ async def test_a_stopped_turn_stores_which_subagent_never_started(wrapper_engine
 
 
 @pytest.mark.parametrize(
-    ("cause", "status"), [("stopped", "done"), ("failed", "error"), ("lost", "error"), ("closed", "error")]
+    ("cause", "status"),
+    [("stopped", "done"), ("failed", "error"), ("app_closed", "error"), ("connection_lost", "error")],
 )
 async def test_a_cut_off_turn_keeps_the_subagent_that_still_worked(
     wrapper_engine: Engine, cause: TurnCause, status: str
@@ -572,6 +573,8 @@ async def test_a_cut_off_turn_keeps_the_subagent_that_still_worked(
     await wrapped.aclose()
     calls = _assistant_rows(wrapper_engine)[0].tool_calls or []
     assert [(call["status"], call["payload"]["uncollected"]) for call in calls] == [(status, True)]
+    lost = cause if cause in ("app_closed", "connection_lost") else None
+    assert calls[0]["payload"].get("backgroundReason") == lost
     assert _user_meta(wrapper_engine, user_id)["helpers"] is None
 
 
@@ -617,6 +620,72 @@ async def test_the_stop_route_stops_only_the_callers_turn(
     await wrapped.aclose()
     (helper,) = _assistant_rows(wrapper_engine)[0].tool_calls or []
     assert (helper["status"], helper["payload"].get("stopped")) == (status, True if status == "done" else None)
+
+
+def _rows(engine: Engine) -> list[str]:
+    """Read the chat's texts in the order that the user sees.
+
+    Args:
+        engine: The database.
+
+    Returns:
+        The texts.
+    """
+    with Session(engine) as session:
+        return list(
+            session.scalars(
+                select(AgentMessageModel.content)
+                .where(AgentMessageModel.conversation_id == _CONV_ID)
+                .order_by(AgentMessageModel.created_at, AgentMessageModel.id)
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("steer", "cut", "left"),
+    [
+        (False, None, ["one", "late reply", "two", "reply two"]),
+        (True, None, ["one", "two", "late reply", "reply two"]),
+        (False, "edit", ["one", "late reply"]),
+        (False, "regenerate", ["one", "late reply"]),
+        (False, "edit first", []),
+    ],
+)
+def test_a_late_reply_stands_before_the_next_message(
+    wrapper_engine: Engine, steer: bool, cut: str | None, left: list[str]
+) -> None:
+    """A reply stored after the next message takes its true place, and a later edit cuts by that order.
+
+    Args:
+        wrapper_engine: The database.
+        steer: Whether the second message is a steer, which belongs to the running turn.
+        cut: What the user does then.
+        left: The texts that stay.
+    """
+    store = _StubStore(wrapper_engine)
+    one = agent_mod._persist_user_turn(store, _CONV_ID, "one")
+    two = agent_mod._persist_user_turn(store, _CONV_ID, "two", steer=steer)
+    assert agent_mod._persist_assistant_turn(store, _CONV_ID, "late reply", [], None, user_message_id=one)
+    assert agent_mod._persist_assistant_turn(store, _CONV_ID, "reply two", [], None, user_message_id=two)
+    if cut == "regenerate":
+        agent_mod._discard_latest_turn(store, _CONV_ID)
+    elif cut:
+        agent_mod._discard_from_user_turn(store, _CONV_ID, "one" if cut == "edit first" else "two", 0)
+    assert _rows(wrapper_engine) == left
+
+
+def test_a_reply_to_a_deleted_message_is_not_stored(wrapper_engine: Engine) -> None:
+    """An edit deleted the message, so its old reply does not come back under the new one."""
+    store = _StubStore(wrapper_engine)
+    one = agent_mod._persist_user_turn(store, _CONV_ID, "one")
+    with Session(wrapper_engine) as session:
+        # SQLite gives the id of a deleted last row to the next row. PostgreSQL does not.
+        session.add(AgentMessageModel(conversation_id="other", role="user", content="x", created_at=datetime.now(UTC)))
+        session.commit()
+    agent_mod._discard_from_user_turn(store, _CONV_ID, "one", 0)
+    agent_mod._persist_user_turn(store, _CONV_ID, "edited")
+    assert agent_mod._persist_assistant_turn(store, _CONV_ID, "late", [], None, user_message_id=one) is None
+    assert _rows(wrapper_engine) == ["edited"]
 
 
 def test_a_message_takes_at_most_eight_model_tags(persistence_client: tuple[TestClient, Engine]) -> None:

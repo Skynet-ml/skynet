@@ -997,7 +997,11 @@ from core.config import settings
 settings.local_mode, settings.local_state_dir = True, sys.argv[1]
 from pathlib import Path
 from core.service_gateway.agents.host_shell import HostCommandRunner
+from core.service_gateway.agents.tool_output import ToolOutputStream, tool_stream
 runner = HostCommandRunner(Path(sys.argv[2]))
+tool_stream.set(ToolOutputStream("ended", lambda _event: None))
+runner.exec_command("true", yield_time_ms=5000)
+tool_stream.set(ToolOutputStream("open", lambda _event: None))
 runner.exec_command("echo $$ > leader; sleep 300", yield_time_ms=10)
 runner.exec_command("sleep 300 >/dev/null 2>&1 & echo $! > child", yield_time_ms=10)
 print("ready", flush=True)
@@ -1007,7 +1011,10 @@ time.sleep(300)
 
 @pytest.mark.parametrize("shell", SHELLS)
 def test_the_next_start_ends_the_commands_of_a_crashed_app_only(tmp_path: Path, shell: str) -> None:
-    """A sweep leaves a live backend's commands alone, and ends them after that backend was killed (B-1)."""
+    """A sweep leaves a live backend's commands alone, and ends them after that backend was killed (B-1).
+
+    The record then proves that the app closed under the work that was open, and says nothing of ended work.
+    """
     work = tmp_path / "work"
     work.mkdir()
     backend = subprocess.Popen(
@@ -1023,12 +1030,15 @@ def test_the_next_start_ends_the_commands_of_a_crashed_app_only(tmp_path: Path, 
         pids = [started_pid(work / "leader"), started_pid(work / "child")]
         command_groups.sweep_crashed()
         assert all(lives(pid) for pid in pids)
+        assert command_groups.crashed_calls() == set()
         backend.kill()
         backend.wait()
         assert all(lives(pid) for pid in pids), "the crash leaves the commands"
         command_groups.sweep_crashed()
         wait(lambda: not any(lives(pid) for pid in pids))
-        assert list((tmp_path / "state" / "command-groups").iterdir()) == []
+        assert [path.name for path in (tmp_path / "state" / "command-groups").iterdir()] == ["crashed-calls"]
+        command_groups.sweep_crashed()
+        assert command_groups.crashed_calls() == {"open"}
     finally:
         backend.kill()
 

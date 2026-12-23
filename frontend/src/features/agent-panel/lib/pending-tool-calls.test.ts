@@ -1,17 +1,18 @@
 /** Contract: a pending tool row shows at once and the started call takes it over. */
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import type { AgentToolCall } from "../../../shared/ui/agent/types.ts";
 import {
   dropPendingToolCalls,
+  endToolCalls,
   isPendingToolCall,
   pendingToolCall,
   placeToolCall,
   shiftPastDropped,
   settleToolCalls,
-  stopToolCalls,
 } from "./pending-tool-calls.ts";
 
 function started(id: string, tool: string, now: number): AgentToolCall {
@@ -62,7 +63,7 @@ test("a stopped turn leaves no row running", () => {
   const done: AgentToolCall = { ...started("c0", "fetch", 1), status: "done", endedAt: 2 };
   const calls = [done, started("c1", "search", 3), pendingToolCall("fetch", 0, 4)];
   assert.deepEqual(
-    stopToolCalls(calls, 9).map((row) => [row.id, row.status, row.endedAt]),
+    endToolCalls(calls, "stopped", 9).map((row) => [row.id, row.status, row.endedAt]),
     [
       ["c0", "done", 2],
       ["c1", "error", 9],
@@ -70,7 +71,7 @@ test("a stopped turn leaves no row running", () => {
   );
 });
 
-test("a stopped turn ends the background work that its CLI runs only during the reply", () => {
+test("a cut turn ends the background work that its CLI runs only during the reply", () => {
   const left = (id: string, extra: Record<string, unknown>): AgentToolCall => ({
     ...started(id, "bash", 1),
     status: "done",
@@ -78,17 +79,21 @@ test("a stopped turn ends the background work that its CLI runs only during the 
     payload: { background: true, ...extra },
   });
   const over = { stoppable: false, backgroundEnd: "completed" };
-  assert.deepEqual(
-    stopToolCalls([left("kept", {}), left("bound", { stoppable: false }), left("over", over)], 9).map((row) => [
-      row.payload?.backgroundEnd,
-      row.payload?.backgroundReason,
-    ]),
-    [
-      [undefined, undefined],
-      ["lost", "cli_closed"],
-      ["completed", undefined],
-    ],
-  );
+  const calls = [left("kept", {}), left("bound", { stoppable: false }), left("over", over)];
+  for (const [cause, reason] of [
+    ["stopped", "cli_closed"],
+    ["failed", "cli_closed"],
+    ["connection_lost", "connection_lost"],
+  ] as const) {
+    assert.deepEqual(
+      endToolCalls(calls, cause, 9).map((row) => [row.payload?.backgroundEnd, row.payload?.backgroundReason]),
+      [
+        [undefined, undefined],
+        ["lost", reason],
+        ["completed", undefined],
+      ],
+    );
+  }
 });
 
 test("a stopped turn says that the user stopped its subagents and commands", () => {
@@ -97,7 +102,7 @@ test("a stopped turn says that the user stopped its subagents and commands", () 
   const own = started("c", "exec_command", 1);
   const end = { background: true, backgroundEnd: "cancelled", backgroundEndedAt: 9, backgroundReason: "user" };
   assert.deepEqual(
-    stopToolCalls([agent, command, own], 9).map((row) => [row.status, row.endedAt, row.payload]),
+    endToolCalls([agent, command, own], "stopped", 9).map((row) => [row.status, row.endedAt, row.payload]),
     [
       ["done", 9, { kind: "subagent", model: "m", stopped: true }],
       ["done", 9, { kind: "command", ...end }],
@@ -105,6 +110,26 @@ test("a stopped turn says that the user stopped its subagents and commands", () 
     ],
   );
 });
+
+// The backend's test of a reload reads the same file.
+const saved = JSON.parse(
+  readFileSync(new URL("../../../../../backend/core/api/tests/turn_end_rows.json", import.meta.url), "utf8"),
+) as Record<string, Record<string, unknown[]>>;
+
+for (const cause of ["stopped", "failed", "connection_lost"] as const) {
+  test(`a turn that ended as ${cause} shows its rows live as a reload does`, () => {
+    const calls = [
+      { ...started("a", "subagent", 1), payload: { kind: "subagent" } },
+      { ...started("b", "shell", 2), payload: { kind: "command" } },
+      started("c", "lookup", 3),
+    ];
+    const shown = endToolCalls(calls, cause, 9).map((row) => {
+      const { stopped, backgroundEnd, backgroundReason } = row.payload ?? {};
+      return [row.tool, [row.status, stopped ?? null, backgroundEnd ?? null, backgroundReason ?? null]];
+    });
+    assert.deepEqual(Object.fromEntries(shown), saved[cause]);
+  });
+}
 
 test("a finished turn ends a row that lost its end event, and keeps the others", () => {
   const failed: AgentToolCall = { ...started("c0", "fetch", 1), status: "error", endedAt: 2 };

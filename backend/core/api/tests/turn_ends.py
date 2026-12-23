@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import gc
 import logging
+import os
 import sys
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from pathlib import Path
@@ -17,13 +18,20 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
 
 from ...constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ...local.chat_providers import registry
 from ...local.chat_providers.base import ProviderEvent, SessionConfig, TextDelta, TurnCompleted
 from ...models import ModelConfig
-from ...service_gateway.agents import generalist, pi_bridge
+from ...service_gateway.agents import command_groups, generalist, pi_bridge
 from ...service_gateway.agents.cli_turn import run_host_cli_turn
+from ...storage.models import AgentConversationModel
+from ..auth import AuthenticatedUser, get_authenticated_user
+from ..routers.agent_history import create_agent_history_router
 
 TURN_KINDS = ("managed", "byok", "cli")
 TURN_ERROR = "the fake model failed"
@@ -44,6 +52,42 @@ else:
     print(json.dumps({"type": "settled"}), flush=True)
 time.sleep(60)
 """
+
+
+def crash_app(*pids: int) -> None:
+    """Leave the crash record as a backend that dies now does, and start the app again.
+
+    Args:
+        pids: Processes that the backend started and that the test kept out of the record.
+    """
+    for pid in pids:
+        command_groups.remember(pid)
+    assert command_groups._own_folder is not None
+    # The kernel drops a dead process's lock.
+    os.close(command_groups._own_folder[1])
+    command_groups._own_folder = None
+    command_groups.sweep_crashed()
+
+
+def fork_chat(engine: Engine, chat: str, user_turns: int = 1) -> str:
+    """Fork a chat through the real route, as its owner.
+
+    Args:
+        engine: The chat database.
+        chat: The chat.
+        user_turns: How many of its user turns the fork keeps.
+
+    Returns:
+        The fork's id.
+    """
+    with Session(engine) as session:
+        owner = session.get_one(AgentConversationModel, chat).username
+    app = FastAPI()
+    app.include_router(create_agent_history_router(job_store=SimpleNamespace(engine=engine)))
+    app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username=owner, role="user", groups=())
+    reply = TestClient(app).post(f"/agent/conversations/{chat}/fork", json={"user_turns": user_turns})
+    assert reply.status_code == 200, reply.text
+    return reply.json()["id"]
 
 
 @contextlib.asynccontextmanager
