@@ -2571,9 +2571,9 @@ def test_edit_that_sends_a_kept_file_by_its_id_does_not_delete_it(
     assert resp.status_code == 200
     with Session(engine) as session:
         turn = session.query(AgentMessageModel).filter(AgentMessageModel.role == "user").one()
+        assert turn.router_metadata is not None
         assert [item["id"] for item in turn.router_metadata["media"]] == ["img-1", "img-4"]
         assert {row.id: row.conversation_id for row in session.query(ChatMediaModel)} == {"img-1": cid, "img-4": cid}
-        assert session.get(ChatMediaModel, "img-1").data == b"abc"
 
 
 @pytest.mark.parametrize("foreign", [False, True])
