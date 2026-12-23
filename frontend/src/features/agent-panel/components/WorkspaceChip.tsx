@@ -13,6 +13,7 @@ import {
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import {
   Check,
+  Cloud,
   Desktop,
   FolderOpen,
   GitBranch,
@@ -23,6 +24,7 @@ import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { listGithubBranches } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
 
 import type { ConversationSummary } from "../lib/conversation-api";
@@ -32,7 +34,7 @@ import {
   workspaceShortName,
   type ChatWorkspace,
 } from "../lib/chat-workspace";
-import { NO_WORKSPACE_ICON, WORKSPACE_ICONS } from "../lib/workspace-icons";
+import { WORKSPACE_ICONS } from "../lib/workspace-icons";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 
 const RECENT_LIMIT = 5;
@@ -84,6 +86,9 @@ const CHIP_CLASS =
  * Its layout follows the Codex and Claude desktop pickers: one menu, the current choice checked.
  * A local chat works in a folder on this computer or in a GitHub repository; a web chat works
  * only in a GitHub repository. A repository's branch is picked in the branch chip's own menu.
+ *
+ * With no project the chip names the place where the chat runs, as the Claude app does: this
+ * computer, or the cloud for a web chat and for every chat in the web app.
  *
  * `allowFolder` is true only for a local chat; folders also need the desktop bridge, so a
  * browser tab shows only repositories.
@@ -146,7 +151,12 @@ export function WorkspaceChip({
   const localRecent = recent.filter((w) => w.provider === "local");
   const repoRecent = recent.filter((w) => w.provider !== "local");
   const currentKey = value ? workspaceKey(value) : null;
-  const ChipIcon = value ? WORKSPACE_ICONS[value.provider] : NO_WORKSPACE_ICON;
+  const onComputer = allowFolder && isLocalMode();
+  const PlaceIcon = onComputer ? Desktop : Cloud;
+  const placeName = onComputer
+    ? msg("agent.workspace.this_computer")
+    : msg("sidebar.chats.env_cloud");
+  const ChipIcon = value ? WORKSPACE_ICONS[value.provider] : PlaceIcon;
 
   const sectionLabel = (text: string) => (
     <div className="px-3 pb-1 pt-2 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
@@ -193,7 +203,7 @@ export function WorkspaceChip({
               >
                 <ChipIcon className="size-3.5 shrink-0" aria-hidden="true" />
                 <span className="min-w-0 max-w-40 truncate" dir="auto">
-                  {value ? workspaceShortName(value) : msg("agent.workspace.none")}
+                  {value ? workspaceShortName(value) : placeName}
                 </span>
               </button>
             </PopoverPrimitive.Trigger>
@@ -207,7 +217,7 @@ export function WorkspaceChip({
               className={cn(COMPACT_POPOVER_PANEL_CLASS, "min-w-56 max-w-[min(18rem,90vw)]")}
             >
               <SlidingHighlight />
-              {/* As in the Claude app, "no project" is the first choice, checked when it is the current one. */}
+              {/* The place with no project is the first choice, checked when it is the current one. */}
               <button
                 type="button"
                 aria-current={!value || undefined}
@@ -217,14 +227,14 @@ export function WorkspaceChip({
                 }}
                 className={COMPACT_POPOVER_ITEM_CLASS}
               >
-                <NO_WORKSPACE_ICON className={COMPACT_POPOVER_ICON_CLASS} />
-                <span className="min-w-0 flex-1 truncate">{msg("agent.workspace.no_environment")}</span>
+                <PlaceIcon className={COMPACT_POPOVER_ICON_CLASS} />
+                <span className="min-w-0 flex-1 truncate">{placeName}</span>
                 {!value && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
               </button>
               <div role="separator" className="mx-3.5 my-1 border-t border-border/40" />
               {folders && (
                 <>
-                  {sectionLabel(msg("agent.workspace.this_computer"))}
+                  {sectionLabel(msg("agent.workspace.folders"))}
                   {localRecent.map(recentItem)}
                   <button
                     type="button"
@@ -252,10 +262,11 @@ export function WorkspaceChip({
             </PopoverPrimitive.Content>
           </PopoverPrimitive.Portal>
         </PopoverPrimitive.Root>
-        {allowFolder && (
+        {/* With no project the chip itself names the place. */}
+        {value && onComputer && (
           <span className="inline-flex h-9 shrink-0 items-center gap-1.5 px-2 text-xs text-muted-foreground md:h-auto">
             <Desktop className="size-3.5 shrink-0" aria-hidden="true" />
-            {msg("submit.v2.run_place.local")}
+            {placeName}
           </span>
         )}
         {value && repository && currentBranch && (

@@ -23,6 +23,7 @@ export {
   forkSharedChat,
   getConversation,
   getSharedChat,
+  isHostedConversation,
   listConversations,
   listSharedChats,
   savePaneTabs,

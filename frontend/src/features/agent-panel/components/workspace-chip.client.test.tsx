@@ -80,7 +80,13 @@ type Bridge = { pickFolder?: () => Promise<string | null> };
 const win = dom.window as unknown as { __APP_ENV__?: unknown; skynetDesktop?: Bridge };
 
 /** The chip with its workspace kept in state, as the composer keeps it. */
-function Controlled({ sent }: { sent: Array<ChatWorkspace | null> }) {
+function Controlled({
+  sent,
+  allowFolder,
+}: {
+  sent: Array<ChatWorkspace | null>;
+  allowFolder: boolean;
+}) {
   const [value, setValue] = React.useState<ChatWorkspace | null>(null);
   return (
     <WorkspaceChip
@@ -89,21 +95,31 @@ function Controlled({ sent }: { sent: Array<ChatWorkspace | null> }) {
         sent.push(next);
         setValue(next);
       }}
-      allowFolder
+      allowFolder={allowFolder}
       chats={[]}
     />
   );
 }
 
-/** Mount the chip as the local app, with this bridge (none is a plain browser), and open its menu. */
-async function mount(bridge: Bridge | undefined) {
-  win.__APP_ENV__ = { localMode: true };
+/**
+ * Mount the chip and open its menu.
+ *
+ * Args:
+ *   bridge: The desktop bridge; none is a plain browser.
+ *   localMode: Whether the page is the local app; false is the web app.
+ *   allowFolder: False for a chat on the web account.
+ */
+async function mount(
+  bridge: Bridge | undefined,
+  { localMode = true, allowFolder = true }: { localMode?: boolean; allowFolder?: boolean } = {},
+) {
+  win.__APP_ENV__ = localMode ? { localMode } : {};
   win.skynetDesktop = bridge;
   const sent: Array<ChatWorkspace | null> = [];
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  await React.act(async () => root.render(<Controlled sent={sent} />));
+  await React.act(async () => root.render(<Controlled sent={sent} allowFolder={allowFolder} />));
   const chip = () => container.querySelector<HTMLButtonElement>('button[aria-label="Project for this chat"]')!;
   await React.act(async () => chip().click());
   const item = (label: string) =>
@@ -111,6 +127,7 @@ async function mount(bridge: Bridge | undefined) {
   return {
     sent,
     chip,
+    bar: () => container.textContent!,
     item,
     unmount: async () => {
       await React.act(async () => root.unmount());
@@ -158,24 +175,58 @@ void test("a cancelled folder dialog changes nothing", async () => {
   try {
     await React.act(async () => view.item("Open folder…")!.click());
     assert.deepEqual(view.sent, []);
-    assert.equal(view.chip().textContent, "No project");
+    assert.equal(view.chip().textContent, "This computer");
   } finally {
     await view.unmount();
   }
 });
 
-void test("the menu starts with No project, checked while the chat has none", async () => {
+void test("the menu starts with This computer, checked while the chat has none", async () => {
   const view = await mount({ pickFolder: async () => "/Users/me/projects/ranker" });
   try {
     const first = document.body.querySelector<HTMLButtonElement>(".bui-menu button");
-    assert.equal(first?.textContent, "No project");
+    assert.equal(first?.textContent, "This computer");
     assert.equal(first?.getAttribute("aria-current"), "true");
     await React.act(async () => view.item("Open folder…")!.click());
     await React.act(async () => view.chip().click());
-    await React.act(async () => view.item("No project")!.click());
+    await React.act(async () => view.item("This computer")!.click());
     assert.deepEqual(view.sent.at(-1), null);
-    assert.equal(view.chip().textContent, "No project");
+    assert.equal(view.chip().textContent, "This computer");
   } finally {
     await view.unmount();
   }
 });
+
+void test("on this computer, the menu says This computer once, and a folder chat still shows its place", async () => {
+  const view = await mount({ pickFolder: async () => "/Users/me/projects/ranker" });
+  const count = (text: string) => text.split("This computer").length - 1;
+  try {
+    const menu = document.body.querySelector(".bui-menu")!;
+    assert.equal(count(menu.textContent!), 1);
+    assert.ok(menu.textContent!.includes("Folders"));
+    // The bar does not name the place twice.
+    assert.equal(count(view.bar()), 1);
+    await React.act(async () => view.item("Open folder…")!.click());
+    assert.equal(view.bar(), "rankerThis computer");
+  } finally {
+    await view.unmount();
+  }
+});
+
+for (const [name, options] of [
+  ["a web chat in the local app", { allowFolder: false }],
+  ["a chat in the web app", { localMode: false }],
+] as const) {
+  void test(`${name} says Cloud and never This computer`, async () => {
+    const view = await mount(undefined, options);
+    try {
+      assert.equal(view.bar(), "Cloud");
+      const first = document.body.querySelector<HTMLButtonElement>(".bui-menu button");
+      assert.equal(first?.textContent, "Cloud");
+      assert.equal(first?.getAttribute("aria-current"), "true");
+      assert.ok(!document.body.textContent!.includes("This computer"));
+    } finally {
+      await view.unmount();
+    }
+  });
+}

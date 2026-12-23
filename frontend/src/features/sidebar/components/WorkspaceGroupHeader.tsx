@@ -409,7 +409,6 @@ export function GroupFilterMenu({
  *   onNew: Called to start a new chat in this project.
  *   filter: The group's own filter.
  *   onFilterChange: Called with the filter the user picks.
- *   noneLabel: The name of the group with no project.
  *   menu: The items of the heading's right-click menu.
  */
 export function WorkspaceGroupHeader({
@@ -419,7 +418,6 @@ export function WorkspaceGroupHeader({
   onNew,
   filter = "all",
   onFilterChange,
-  noneLabel,
   menu,
 }: {
   workspace: ChatWorkspace | null;
@@ -428,13 +426,12 @@ export function WorkspaceGroupHeader({
   onNew?: () => void;
   filter?: GroupFilter;
   onFilterChange?: (filter: GroupFilter) => void;
-  noneLabel?: string;
   menu?: React.ReactNode;
 }) {
   const showActions = Boolean(onFilterChange || onNew);
   return (
     <SidebarGroupHeader
-      label={workspace ? workspaceShortName(workspace) : (noneLabel ?? msg("agent.workspace.none"))}
+      label={workspace ? workspaceShortName(workspace) : msg("agent.workspace.none")}
       icon={workspace ? WORKSPACE_ICONS[workspace.provider] : NO_WORKSPACE_ICON}
       title={workspace ? workspaceFullName(workspace) : undefined}
       open={open}
