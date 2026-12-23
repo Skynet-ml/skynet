@@ -4986,7 +4986,7 @@
   "agent.tool.list_mods.done": "קרא מודים",
   "agent.tool.list_mods.failed": "לא ניתן לטעון את המודים",
   "agent.tool.write_mod.title": "שמירת מוד מראה",
-  "agent.tool.write_mod.description": "העוזר שומר מוד מראה בחשבון שלכם. אם המוד פעיל, הוא גם משנה את צבעי האפליקציה.",
+  "agent.tool.write_mod.description": "העוזר שומר מוד מראה בחשבון שלך. אם המוד פעיל, הוא גם משנה את צבעי האפליקציה.",
   "agent.tool.write_mod.confirm": "שמירת מוד",
   "agent.tool.write_mod.running": "שומר מוד",
   "agent.tool.write_mod.done": "נשמר מוד: {name}",
