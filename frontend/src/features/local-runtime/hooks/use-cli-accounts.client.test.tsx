@@ -195,3 +195,20 @@ void test("the model list follows the Codex account and drops a late answer for 
   assert.doesNotMatch(shown, /default-model/);
   await act(async () => root.unmount());
 });
+
+void test("a change to the accounts loads the Codex models again", async () => {
+  modelCalls = [];
+  models = async () => json({ models: [] });
+  function Probe() {
+    useLocalAgentMenuModels(null, false, false, "");
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(<Probe />));
+  await flush();
+  const before = modelCalls.length;
+  await act(async () => window.dispatchEvent(new Event("skynet:cli-accounts-changed")));
+  await flush();
+  assert.equal(modelCalls.length, before + 1);
+  await act(async () => root.unmount());
+});

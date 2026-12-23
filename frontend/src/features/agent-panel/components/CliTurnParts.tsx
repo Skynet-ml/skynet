@@ -1,7 +1,12 @@
 "use client";
 
 import * as React from "react";
-import { cliAccountName, cliAccountSignedIn, HOST_CLI_PROVIDERS } from "@/features/local-runtime";
+import {
+  ACCOUNTS_CHANGED_EVENT,
+  cliAccountName,
+  cliAccountSignedIn,
+  HOST_CLI_PROVIDERS,
+} from "@/features/local-runtime";
 import { formatReset } from "@/features/local-usage";
 import { CheckCircle, Info, Play, Target, Warning, WarningCircle } from "@/shared/ui/icons";
 import { formatMsg, msg } from "@/shared/lib/messages";
@@ -182,6 +187,12 @@ function AccountLimitRow({
   const open = Boolean(onContinueWith) && !waits;
   const ids = others.map((row) => row.id).join(" ");
   const { provider } = limit;
+  const [changes, setChanges] = React.useState(0);
+  React.useEffect(() => {
+    const bump = () => setChanges((n) => n + 1);
+    window.addEventListener(ACCOUNTS_CHANGED_EVENT, bump);
+    return () => window.removeEventListener(ACCOUNTS_CHANGED_EVENT, bump);
+  }, []);
   React.useEffect(() => {
     if (!open || !ids) return;
     let active = true;
@@ -193,7 +204,7 @@ function AccountLimitRow({
     return () => {
       active = false;
     };
-  }, [open, ids, provider]);
+  }, [open, ids, provider, changes]);
   // Empty when the chat moved on while a click asked the account again.
   const continueRef = React.useRef<typeof onContinueWith>(undefined);
   React.useEffect(() => {

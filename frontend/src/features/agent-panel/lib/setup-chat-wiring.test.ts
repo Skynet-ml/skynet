@@ -1656,3 +1656,9 @@ test("a ui button is off while the chat shows the agent working, also while a se
   assert.equal(decl, "activeBusy || shownStreaming");
   assert.match(source(panel), /const shownStreaming = streaming \|\| turnFollows;/);
 });
+
+void test("the panel gives the limit card its accounts and shows a list that failed", () => {
+  const text = source(panel);
+  assert.match(text, /<CliTurnParts\n(?:(?!\/>)[\s\S])*?\baccounts=\{cliAccountRows\}/);
+  assert.match(text, /cliProvider && \(cliAccount \|\| cliAccountsFailed\)/);
+});

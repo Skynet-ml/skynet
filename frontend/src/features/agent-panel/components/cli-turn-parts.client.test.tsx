@@ -841,3 +841,17 @@ void test("a CLI question with no header or text is worded in the viewer's langu
   assert.match(text, /Choose an answer/);
   await view.unmount();
 });
+
+void test("the limit card asks again after a change to the accounts", async () => {
+  signedIn.a1 = false;
+  const view = await mount(
+    <parts.CliTurnParts message={limited} accounts={rows.slice(0, 2)} onContinueWith={() => {}} />,
+  );
+  await flush();
+  assert.equal(view.container.querySelectorAll("button").length, 1);
+  signedIn.a1 = true;
+  await React.act(async () => window.dispatchEvent(new Event("skynet:cli-accounts-changed")));
+  await flush();
+  assert.equal(view.container.querySelectorAll("button").length, 2);
+  await view.unmount();
+});

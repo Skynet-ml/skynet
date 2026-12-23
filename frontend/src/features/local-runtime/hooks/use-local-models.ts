@@ -27,6 +27,7 @@ import {
   type MenuSide,
 } from "../lib/local-models";
 import { PROVIDERS_CHANGED_EVENT } from "../lib/add-provider";
+import { ACCOUNTS_CHANGED_EVENT } from "../lib/cli-accounts";
 
 // The last host CLI list the local backend gave; the request path reads it
 // so that it resolves a pick against the rows the menu shows.
@@ -175,8 +176,11 @@ export function useLocalAgentMenuModels(
   React.useEffect(() => {
     if (!local) return;
     const bump = () => setProviderChanges((n) => n + 1);
-    window.addEventListener(PROVIDERS_CHANGED_EVENT, bump);
-    return () => window.removeEventListener(PROVIDERS_CHANGED_EVENT, bump);
+    const events = [PROVIDERS_CHANGED_EVENT, ACCOUNTS_CHANGED_EVENT];
+    for (const name of events) window.addEventListener(name, bump);
+    return () => {
+      for (const name of events) window.removeEventListener(name, bump);
+    };
   }, [local]);
   const [customModels, setCustomModels] = React.useState<CatalogModel[] | null>(() => customRows);
   React.useEffect(() => {

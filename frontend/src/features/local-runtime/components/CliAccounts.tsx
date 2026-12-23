@@ -44,7 +44,7 @@ import {
 } from "../hooks/use-cli-accounts";
 import { useHostCliProviders } from "../hooks/use-host-cli-providers";
 import type { HostCliProvider } from "../lib/add-provider";
-import { FIRST_ACCOUNT, accountErrorKey, type CliAccount } from "../lib/cli-accounts";
+import { ACCOUNTS_CHANGED_EVENT, FIRST_ACCOUNT, accountErrorKey, type CliAccount } from "../lib/cli-accounts";
 import { HostLoginTerminal } from "./HostLoginTerminal";
 
 const NAME_MAX_LENGTH = 64;
@@ -314,6 +314,8 @@ function AccountRow({
             onReady={() => {
               askAgain();
               backToView();
+              // The chat behind Settings offers accounts and Codex models by their sign-in state.
+              window.dispatchEvent(new Event(ACCOUNTS_CHANGED_EVENT));
             }}
           />
           <Button variant="ghost" size="xs" className="w-fit" onClick={backToView}>
@@ -402,8 +404,9 @@ function CliAccountGroup({ provider, accounts }: { provider: HostCliProvider; ac
 
 /** Settings → Providers on the Mac app: several subscriptions of the same CLI. */
 export function CliAccountsSection() {
-  const { data, error, reload } = useCliAccounts();
-  const { providers } = useHostCliProviders();
+  const { data, error: accountsFailed, reload: reloadAccounts } = useCliAccounts();
+  const { providers, error: providersFailed, reload: reloadProviders } = useHostCliProviders();
+  const error = accountsFailed || providersFailed;
   const groups = (providers ?? []).flatMap((provider) => {
     const accounts = data?.accounts[provider.id];
     return accounts && (provider.installed || accounts.length > 1) ? [{ provider, accounts }] : [];
@@ -420,7 +423,14 @@ export function CliAccountsSection() {
       {error && (
         <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
           {msg("cli_accounts.load_failed")}
-          <Button variant="ghost" size="xs" onClick={reload}>
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => {
+              reloadAccounts();
+              reloadProviders();
+            }}
+          >
             {msg("local_providers.retry")}
           </Button>
         </div>

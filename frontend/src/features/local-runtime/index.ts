@@ -42,4 +42,4 @@ export {
   useChatCliAccount,
   useChatCliAccounts,
 } from "./hooks/use-cli-accounts";
-export { pickedCliAccount } from "./lib/cli-accounts";
+export { ACCOUNTS_CHANGED_EVENT, pickedCliAccount } from "./lib/cli-accounts";

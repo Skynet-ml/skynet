@@ -87,6 +87,8 @@ interface Sent {
 let gate: Promise<void> | undefined;
 /** Why a sign-in does not start; `no_sign_in` means that the account needs none. */
 let loginRefusal = "start_failed";
+/** Whether the provider list answers with an error. */
+let providersFail = false;
 
 /** Mount the section on a fake backend; `refuse` is the reason the next change gets. */
 async function mount(rows: CliAccount[], signedIn: Record<string, boolean | null> = {}, refuse?: string) {
@@ -98,6 +100,7 @@ async function mount(rows: CliAccount[], signedIn: Record<string, boolean | null
     const method = init?.method ?? "GET";
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
     if (path === "/local/host-cli/providers") {
+      if (providersFail) return json({}, 500);
       return json({ providers: [cli("claude-code", "Claude"), cli("codex-cli", "Codex", false)] });
     }
     if (path.endsWith("/status")) {
@@ -366,5 +369,39 @@ void test("a finished sign-in offers no second one while the new state loads", a
     gate = undefined;
     loginRefusal = "start_failed";
     await m.unmount();
+  }
+});
+
+void test("a provider list that does not load shows an error with a retry", async () => {
+  providersFail = true;
+  const view = await mount([first, work], { first: true });
+  const alert = view.host.querySelector("[role=alert]");
+  assert.ok(alert);
+  providersFail = false;
+  await act(async () => alert.querySelector("button")!.click());
+  await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 30)));
+  assert.ok(!view.host.querySelector("[role=alert]"));
+  assert.ok(view.row("work"));
+  await view.unmount();
+});
+
+void test("a finished sign-in tells the rest of the app", async () => {
+  const signedIn: Record<string, boolean> = { first: true, work: false };
+  const view = await mount([first, work], signedIn);
+  const button = (name: RegExp) =>
+    [...view.row("work")!.querySelectorAll("button")].find((b) => name.test(b.textContent ?? ""))!;
+  let changes = 0;
+  const count = () => changes++;
+  window.addEventListener("skynet:cli-accounts-changed", count);
+  loginRefusal = "no_sign_in";
+  try {
+    await act(async () => button(/^Sign in$/).click());
+    signedIn.work = true;
+    await act(async () => button(/Press Enter/).click());
+    assert.equal(changes, 1);
+  } finally {
+    loginRefusal = "start_failed";
+    window.removeEventListener("skynet:cli-accounts-changed", count);
+    await view.unmount();
   }
 });
