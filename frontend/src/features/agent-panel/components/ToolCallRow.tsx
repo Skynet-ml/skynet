@@ -268,7 +268,7 @@ export function ToolCallRow({
       ? commandBody !== null
       : showMcpHeader || showArgs || card !== null || showResult || showRunningHint);
 
-  const row = (
+  return (
     <StepRow
       icon={icon ?? kindIcon(payload.kind, call.tool) ?? meta.icon}
       label={derivedTitle}
@@ -298,6 +298,22 @@ export function ToolCallRow({
           )}
           {background && <span className="shrink-0 opacity-70">{msg("agent.subagent.background")}</span>}
         </>
+      }
+      // The row starts closed, so the live text shows below its line, as the Codex running cell does.
+      below={
+        liveOutput
+          ? (line) => (
+              <div className="pb-2 pe-1 ps-5.5 pt-0.5">
+                {commandProps ? (
+                  <LiveCommand {...commandProps} inRow={commandShown} {...line} />
+                ) : (
+                  <Section label={msg("agent.tool.live_output")}>
+                    <OutputBox text={liveOutput} testId="tool-live-output" />
+                  </Section>
+                )}
+              </div>
+            )
+          : undefined
       }
     >
       {hasBody && (
@@ -352,22 +368,25 @@ export function ToolCallRow({
       )}
     </StepRow>
   );
-  if (!liveOutput) return row;
-  // The row starts closed, so the live text shows below its line, as the Codex running cell does.
-  return (
-    <>
-      {row}
-      <div className="pb-2 pe-1 ps-5.5 pt-0.5">
-        {commandProps ? (
-          <CommandBox {...commandProps} />
-        ) : (
-          <Section label={msg("agent.tool.live_output")}>
-            <OutputBox text={liveOutput} testId="tool-live-output" />
-          </Section>
-        )}
-      </div>
-    </>
-  );
+}
+
+/**
+ * A running command's box. It names the command only when the line above does not show it whole.
+ * The line's first measured width decides, so a resize does not move the output while it streams.
+ */
+function LiveCommand({
+  inRow,
+  cut,
+  wrapped,
+  ...box
+}: Omit<React.ComponentProps<typeof CommandBox>, "commandShown"> & {
+  inRow: boolean;
+  cut: boolean | null;
+  wrapped: boolean;
+}) {
+  const [firstCut, setFirstCut] = React.useState(cut);
+  if (firstCut === null && cut !== null) setFirstCut(cut);
+  return <CommandBox {...box} commandShown={inRow && (wrapped || !firstCut)} />;
 }
 
 /** A subagent row's model chip: the call's own model, or else its turn's. */
