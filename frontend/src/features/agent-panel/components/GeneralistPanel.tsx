@@ -105,6 +105,7 @@ import {
   menuPickState,
   modelMentions,
   RETIRED_AUTO_MODEL,
+  skillsAccount,
   useChatCliAccount,
   useChatCliAccounts,
   useLocalAgentMenuModels,
@@ -1005,10 +1006,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         : workspaceOverride?.id === agentConversationId
           ? workspaceOverride.workspace
           : null;
-  const localSkills = useLocalSkills(
-    shownWorkspace?.provider === "local" ? shownWorkspace.path : null,
-  );
-  const shownSkills = React.useMemo(() => localSkills ?? [], [localSkills]);
   const changeWorkspace = (workspace: ChatWorkspace | null) => {
     if (agentConversationId === null) {
       setDraftWorkspace(workspace);
@@ -1617,6 +1614,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     picks: cliPicks,
   });
   const cliAccountRows = cliAccount?.rows;
+  const localSkills = useLocalSkills(
+    shownWorkspace?.provider === "local" ? shownWorkspace.path : null,
+    skillsAccount(chatAccounts.data, localMenu.side === "local" ? (cliModel ?? agent.model) : null, cliPicks),
+  );
+  const shownSkills = React.useMemo(() => localSkills ?? [], [localSkills]);
   // T3 shows a subagent's Stop only where a stop can reach it. The server marks each such
   // subagent when it registers the stop, so a CLI or chat that cannot stop it shows no Stop.
   // A turn's own subagent stops only in the last turn; one that works on after its launch, at any time.

@@ -58,6 +58,7 @@ dom.window.__APP_ENV__ = { apiUrl: "http://api.test", appVersion: "0", localMode
 const { createRoot } = await import("react-dom/client");
 const { useChatCliAccount, useChatCliAccounts } = await import("./use-cli-accounts");
 const { useLocalAgentMenuModels } = await import("./use-local-models");
+const { useLocalSkills } = await import("./use-local-skills");
 const { act } = React;
 
 after(() => dom.window.close());
@@ -77,6 +78,11 @@ globalThis.fetch = async (input) => {
     const account = url.searchParams.get("codex_account") ?? "";
     modelCalls.push(account);
     return models(account);
+  }
+  if (url.pathname === "/local/skills") {
+    const account = url.searchParams.get("claude_account");
+    if (account === "broken") return json({}, 500);
+    return json({ skills: [{ name: `${account}-skill`, description: url.searchParams.get("folder") }] });
   }
   return json({ detail: "not here" }, 404);
 };
@@ -210,5 +216,32 @@ void test("a change to the accounts loads the Codex models again", async () => {
   await act(async () => window.dispatchEvent(new Event("skynet:cli-accounts-changed")));
   await flush();
   assert.equal(modelCalls.length, before + 1);
+  await act(async () => root.unmount());
+});
+
+void test("the skills menu never shows another account's skills", async () => {
+  let shown: ReturnType<typeof useLocalSkills>;
+  let setAccount: (id: string | null) => void = () => {};
+  function Probe() {
+    const [account, set] = React.useState<string | null>("first");
+    const skills = useLocalSkills("/repo", account);
+    React.useEffect(() => {
+      setAccount = set;
+      shown = skills;
+    });
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(<Probe />));
+  await flush();
+  assert.deepEqual(shown, [{ name: "first-skill", description: "/repo" }]);
+  await act(async () => setAccount("work"));
+  await flush();
+  assert.deepEqual(shown, [{ name: "work-skill", description: "/repo" }]);
+  for (const account of ["broken", null]) {
+    await act(async () => setAccount(account));
+    await flush();
+    assert.equal(shown, undefined);
+  }
   await act(async () => root.unmount());
 });

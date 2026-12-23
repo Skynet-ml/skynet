@@ -3147,16 +3147,19 @@ def _missing_keys(entries: list[Any]) -> dict[str, str]:
     }
 
 
-def _codex_account(chat_folder: Path | None) -> str | None:
-    """Return the Codex account that a chat recorded.
+def _codex_account(chat_folder: Path | None, picked: str | None = None) -> str | None:
+    """Return the Codex account of a chat, in the order that the turn itself uses.
 
     Args:
-        chat_folder: The chat's folder, or ``None``.
+        chat_folder: The chat's folder, or ``None`` for a chat that is not stored.
+        picked: The Codex account that the user picked for this message, or ``None``.
 
     Returns:
         The account's id, or ``None`` when the chat has none or its file cannot be read. The turn of a
         Codex subagent then gives the error.
     """
+    if picked:
+        return picked
     try:
         return cli_accounts.recorded(CODEX_PROVIDER_ID, chat_folder)
     except cli_accounts.AccountError:
@@ -3164,7 +3167,13 @@ def _codex_account(chat_folder: Path | None) -> str | None:
 
 
 async def _subagent_catalog(
-    model_config: ModelConfig, engine: Any, username: str, *, fresh_cli: bool = True, chat_folder: Path | None = None
+    model_config: ModelConfig,
+    engine: Any,
+    username: str,
+    *,
+    fresh_cli: bool = True,
+    chat_folder: Path | None = None,
+    codex_pick: str | None = None,
 ) -> SubagentCatalog:
     """Build the subagent catalogue of a chat turn.
 
@@ -3182,6 +3191,7 @@ async def _subagent_catalog(
         username: The caller, who owns the keys.
         fresh_cli: Whether to list the host CLIs again, or use the rows of the last listing.
         chat_folder: The chat's folder, whose Codex account a fresh list follows.
+        codex_pick: The Codex account that the user picked for this message, or ``None``.
 
     Returns:
         The catalogue.
@@ -3192,7 +3202,7 @@ async def _subagent_catalog(
         catalog = await asyncio.to_thread(get_catalog_cached)
         entries = [entry for entry in catalog.models if entry.available]
         return build_catalog(entries, model_config.name, parent_effort)
-    account = await asyncio.to_thread(_codex_account, chat_folder)
+    account = await asyncio.to_thread(_codex_account, chat_folder, codex_pick)
     entries = await local_menu_models(engine, username, fresh_cli=fresh_cli, codex_account=account)
     missing = await asyncio.to_thread(_missing_keys, entries)
     cli_models = [entry.value for entry in entries if is_host_cli_model(entry.value)]
@@ -3204,14 +3214,23 @@ async def _subagent_catalog(
 
 
 async def _turn_subagent_catalog(
-    model_config: ModelConfig, engine: Any, username: str, offered: bool
+    model_config: ModelConfig,
+    engine: Any,
+    username: str,
+    offered: bool,
+    *,
+    tagged: Sequence[str] = (),
+    chat_folder: Path | None = None,
+    codex_pick: str | None = None,
 ) -> SubagentCatalog | None:
     """Build a turn's subagent catalogue, or none when the turn gets no subagent tool.
 
     In the Mac app the build can call a provider's ``/models``. It does not
     list the host CLIs again: a listing can take many seconds, and this
     catalogue is only the tool's hint, as each subagent call reads the models
-    again. A turn that cannot offer subagents skips the build, and a failed
+    again. Only a tagged Codex model that the last listing misses starts a new
+    one: that listing can be of another account, and the turn's note would say
+    that the model cannot run. A turn that cannot offer subagents skips the build, and a failed
     build costs the turn only its subagent tool.
 
     Args:
@@ -3219,6 +3238,9 @@ async def _turn_subagent_catalog(
         engine: The job store's engine, or ``None`` with no job store.
         username: The caller, who owns the keys.
         offered: Whether the turn can offer the subagent tool.
+        tagged: The models that the user tagged in the message.
+        chat_folder: The chat's folder, or ``None`` for a chat that is not stored.
+        codex_pick: The Codex account that the user picked for this message, or ``None``.
 
     Returns:
         The catalogue, or ``None`` when the turn offers no subagent tool.
@@ -3226,7 +3248,12 @@ async def _turn_subagent_catalog(
     if not offered:
         return None
     try:
-        return await _subagent_catalog(model_config, engine, username, fresh_cli=False)
+        catalog = await _subagent_catalog(model_config, engine, username, fresh_cli=False)
+        if any(model.startswith(f"{CODEX_PROVIDER_ID}/") and model not in catalog.efforts for model in tagged):
+            catalog = await _subagent_catalog(
+                model_config, engine, username, chat_folder=chat_folder, codex_pick=codex_pick
+            )
+        return catalog
     except Exception:
         logger.warning("Could not build the subagent catalogue; this turn offers no subagent tool", exc_info=True)
         return None
@@ -4542,6 +4569,8 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 current_user.username, req.model, req.reasoning_effort, req.fast_mode, req.ultrafast_mode
             )
             window, max_output = await asyncio.to_thread(_turn_limits, engine, current_user.username, model_config)
+            # The account of a message belongs to the CLI of its model.
+            codex_pick = req.cli_account if (req.model or "").startswith(f"{CODEX_PROVIDER_ID}/") else None
             subagent_catalog = await _turn_subagent_catalog(
                 model_config,
                 engine,
@@ -4549,6 +4578,11 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 # The same gate as run_generalist_agent's subagent tool. A host CLI turn gets the
                 # tool too: its subagents run on the picker's models, host CLIs included.
                 wizard_state.get("wizard_screen") is None,
+                tagged=[tag.value for tag in req.model_tags],
+                chat_folder=local_workspace(req.conversation_id)
+                if settings.local_mode and req.conversation_id
+                else None,
+                codex_pick=codex_pick,
             )
             # An editor's turn in a shared chat keeps the editor's own instructions out of the owner's chat.
             custom_instructions = (
@@ -4612,10 +4646,15 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     SubagentPickError: When the models cannot be read.
                 """
                 try:
-                    folder = (
-                        local_workspace(req.conversation_id) if settings.local_mode and req.conversation_id else None
+                    # The subagent's own rule: the record of the stored chat, which a new chat has only since
+                    # this turn began, else the pick.
+                    catalog = await _subagent_catalog(
+                        model_config,
+                        engine,
+                        current_user.username,
+                        chat_folder=local_workspace(feedback_target.conversation_id) if feedback_target else None,
+                        codex_pick=None if feedback_target else codex_pick,
                     )
-                    catalog = await _subagent_catalog(model_config, engine, current_user.username, chat_folder=folder)
                 except Exception as error:
                     logger.warning("Could not read the model picker's models for a subagent", exc_info=True)
                     raise SubagentPickError(

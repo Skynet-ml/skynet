@@ -119,6 +119,22 @@ export function chatAccount(data: CliAccounts | null, provider: string | null, p
 }
 
 /**
+ * The Claude Code account whose skills the next message on `model` loads. Any other model loads the
+ * first account's. Null when no account is known, so the message loads none.
+ */
+export function skillsAccount(
+  data: CliAccounts | null,
+  model: string | null | undefined,
+  picks: Readonly<Record<string, string>>,
+): string | null {
+  const provider = hostCliProvider(model);
+  if (provider !== "claude-code") return FIRST_ACCOUNT;
+  if (!data) return null;
+  const account = chatAccount(data, provider, picks[provider]);
+  return account ? (account.current?.id ?? null) : FIRST_ACCOUNT;
+}
+
+/**
  * The accounts whose models and sign-in the model list shows, as the list's query. A CLI that
  * is not named uses its default account. Claude Code has the same models for each account, so
  * it is named only when there is a choice, and most chats then share one list.

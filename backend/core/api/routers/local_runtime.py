@@ -10,6 +10,7 @@ contract is the same with or without local mode.
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -20,6 +21,7 @@ from ...connectors.github import REPO_NAME
 from ...connectors.github_repo import RepoFetchError
 from ...local import git_access, host_login
 from ...local.chat_providers import registry
+from ...local.cli_accounts import FIRST, AccountError, find, folder_env
 from ...local.cli_probe import docker_status
 from ...local.picked_folders import is_picked
 from ...service_gateway.agents.skills import discover_skills
@@ -95,22 +97,34 @@ def create_local_runtime_router() -> APIRouter:
         }
 
     @router.get("/local/skills", include_in_schema=False, dependencies=[Depends(require_local_mode)])
-    async def local_skills(user: AuthenticatedUserDep, folder: str | None = None) -> dict[str, Any]:
+    async def local_skills(
+        user: AuthenticatedUserDep, folder: str | None = None, claude_account: str = FIRST
+    ) -> dict[str, Any]:
         """List the installed skills for the composer's @ menu.
 
         Args:
             user: The signed-in local user.
             folder: The chat's folder, whose project skills join the list.
+            claude_account: The Claude Code account whose skills the next message loads. Only a message on
+                Claude Code can load the skills of an added account.
 
         Returns:
-            ``{skills: [{name, description}, ...]}`` in Claude Code's order.
+            ``{skills: [{name, description}, ...]}`` in Claude Code's order; empty when the account cannot be
+            used, as the turn then loads none.
 
         Raises:
             DomainError: 403 ``local.folder_not_picked`` when the user did not pick the folder in the app.
         """
         if folder and not await asyncio.to_thread(is_picked, folder, settings.local_state_dir):
             raise DomainError("local.folder_not_picked", status=403)
-        skills = await asyncio.to_thread(discover_skills, folder or None)
+        try:
+            if claude_account != FIRST:
+                # The id comes from the request, so only a listed account becomes a folder.
+                await asyncio.to_thread(find, "claude-code", claude_account)
+            env = folder_env("claude-code", claude_account)
+        except AccountError:
+            return {"skills": []}
+        skills = await asyncio.to_thread(discover_skills, folder or None, environ={**os.environ, **env})
         return {"skills": [{"name": skill.name, "description": skill.description} for skill in skills]}
 
     @router.get("/local/host-cli/models", include_in_schema=False, dependencies=[Depends(require_local_mode)])

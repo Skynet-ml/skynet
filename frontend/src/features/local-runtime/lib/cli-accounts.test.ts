@@ -15,7 +15,7 @@ registerHooks({
 });
 
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-const { accountErrorKey, carriedAccounts, chatAccount, listAccountsOf, noteSignIn, pickedCliAccount } = await import("./cli-accounts.ts");
+const { accountErrorKey, carriedAccounts, chatAccount, listAccountsOf, noteSignIn, pickedCliAccount, skillsAccount } = await import("./cli-accounts.ts");
 
 const account = (id: string, extra = {}) => ({ id, name: id, default: false, paused: false, ...extra });
 const data = (chat: Record<string, string> = {}): CliAccounts => ({
@@ -95,6 +95,26 @@ test("the model list follows the pick, then the chat, then the default", () => {
   // With one account there is nothing to tell apart, so the chats share one list.
   both.accounts["claude-code"] = both.accounts["claude-code"]!.slice(0, 1);
   assert.equal(listAccountsOf(both, {}), "codex_account=work");
+});
+
+test("the skills menu asks for the account of the next message", () => {
+  const model = "claude-code/opus";
+  const work = data();
+  work.accounts["claude-code"]!.forEach((row) => (row.default = row.id === "work"));
+  assert.equal(skillsAccount(work, model, {}), "work");
+  assert.equal(skillsAccount(data(), model, { "claude-code": "work" }), "work");
+  assert.equal(skillsAccount(data({ "claude-code": "work" }), model, {}), "work");
+  assert.equal(skillsAccount(data({ "claude-code": "work" }), model, { "claude-code": "first" }), "first");
+  // The turn on another model loads the first account's skills.
+  assert.equal(skillsAccount(work, "codex-cli/gpt", { "claude-code": "work" }), "first");
+  assert.equal(skillsAccount(work, null, {}), "first");
+  // Not known, so another account's skills must not show.
+  assert.equal(skillsAccount(null, model, {}), null);
+  assert.equal(skillsAccount(data({ "claude-code": "gone" }), model, {}), null);
+  assert.equal(skillsAccount({ ...data(), chat_unreadable: ["claude-code"] }, model, {}), null);
+  const one = data();
+  one.accounts["claude-code"] = one.accounts["claude-code"]!.slice(0, 1);
+  assert.equal(skillsAccount(one, model, {}), "first");
 });
 
 test("a chat that moves keeps its accounts and marks the ones that are not known", () => {

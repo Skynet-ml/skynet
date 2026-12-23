@@ -44,9 +44,10 @@ from ...service_gateway.agents import cli_turn
 from ...service_gateway.agents.cli_turn import CLI_SESSION_FILE
 from ...service_gateway.tests.test_cli_turn import _never, _program
 from ...storage.models import AgentConversationModel, AgentMessageModel
+from ..model_catalog import CatalogModel
 from ..routers import generalist_agent as agent_mod
 from ..routers.agent_history import create_agent_history_router
-from .test_claude_code_turn_route import _PICK, _Store, _WakingChat, client  # noqa: F401
+from .test_claude_code_turn_route import _CODEX_PICK, _PICK, _Store, _WakingChat, client  # noqa: F401
 
 _CLAUDE = "claude-code"
 _KNOWN = [{"role": "user", "content": "one"}, {"role": "assistant", "content": "first"}]
@@ -492,3 +493,77 @@ async def test_open_background_work_of_the_left_account_stores_a_true_end(
     await _until(lambda: ends() != [None])
     assert ends() == [("lost", "settings_changed" if action == "switch" else "signed_out")]
     assert await _gone(old.proc.pid)
+
+
+@pytest.mark.parametrize("chat", ["new", "saved", "not_stored"])
+def test_a_subagent_call_lists_the_models_of_the_chats_codex_account(
+    switching: _SwitchingChat,
+    client: TestClient,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    chat: str,
+) -> None:
+    """The first turn of a new chat has a record too, and a chat that is not stored has its pick.
+
+    Args:
+        switching: Gives the local state.
+        client: The test client.
+        monkeypatch: Replaces the model list and the agent.
+        chat: The kind of chat that asks.
+    """
+    work = cli_accounts.add("codex-cli", "Work").id
+    asked: list[tuple[bool, str | None]] = []
+
+    async def menu(
+        *_args: Any, fresh_cli: bool = True, codex_account: str | None = None, **_kwargs: Any
+    ) -> list[CatalogModel]:
+        """Record the account.
+
+        Args:
+            *_args: Unused.
+            fresh_cli: Whether the CLIs list again.
+            codex_account: The account asked for.
+            **_kwargs: Unused.
+
+        Returns:
+            The account's own model, or no model for the default account.
+        """
+        asked.append((fresh_cli, codex_account))
+        own = CatalogModel(value="codex-cli/work-only", label="Work", provider="codex-cli", available=True)
+        return [own] if fresh_cli and codex_account == work else []
+
+    async def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record the account as the CLI turn does, then ask for the subagent models.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's end.
+        """
+        # The tagged model is ready at the turn's start, so the note does not refuse it.
+        assert "codex-cli/work-only" in kwargs["subagents"].catalog.efforts
+        if target := kwargs["feedback_target"]:
+            cli_accounts.remember("codex-cli", work, agent_mod.local_workspace(target.conversation_id))
+        asked.clear()
+        await kwargs["subagents"].refresh()
+        listed.append(list(asked))
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": _CODEX_PICK}}
+
+    listed: list[list[tuple[bool, str | None]]] = []
+    monkeypatch.setattr(agent_mod, "local_menu_models", menu)
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    body: dict[str, Any] = {
+        "user_message": "x",
+        "chat_history": [],
+        "wizard_state": {},
+        "model": _CODEX_PICK,
+        "cli_account": work,
+        "persist": chat != "not_stored",
+        "model_tags": [{"value": "codex-cli/work-only", "label": "Work"}],
+    }
+    reply = client.post("/optimizations/generalist-agent", json=body)
+    if chat == "saved":
+        meta = json.loads(reply.text.split("data: ", 1)[1].split("\n", 1)[0])
+        saved = {**body, "conversation_id": meta["conversation_id"], "cli_account": None}
+        client.post("/optimizations/generalist-agent", json=saved)
+    assert listed == [[(True, work)]] * (2 if chat == "saved" else 1)
