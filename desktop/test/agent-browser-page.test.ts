@@ -12,6 +12,7 @@ const { JSDOM } = createRequire(path.resolve(__dirname, "../../frontend/package.
 interface Page {
   snapshot(options: { depth: number; filter: string; maxChars: number }): { text: string };
   find(query: string): string[];
+  text(maxChars: number): { text: string };
   fill(id: string, value: unknown): { error?: string; secret?: boolean };
 }
 
@@ -75,6 +76,39 @@ describe("secret fields", () => {
     }
     expect(editor('title="Message"', "plain")).toMatch(/textbox "Message" \[ref_\d+\] value="plain"/);
     expect(editor('id="password"', "")).not.toContain("filled");
+  });
+
+  describe("a secret field inside another element", () => {
+    const FIELD = '<div contenteditable id="password">s3cret</div>';
+    const inside = (html: string) => {
+      const opened = open(html);
+      // jsdom has no contentEditable and no innerText.
+      Object.defineProperty(opened.window.HTMLElement.prototype, "isContentEditable", { get: () => true });
+      Object.defineProperty(opened.window.HTMLElement.prototype, "innerText", { get(this: HTMLElement) { return this.textContent; } });
+      return opened;
+    };
+    const PATHS = {
+      "the name of a parent": `<button>Save ${FIELD}</button>`,
+      "the text of a label": `<label for="f">Save ${FIELD}</label><input id="f">`,
+      "the text of a textarea in a label": '<label>Save <textarea name="passphrase">s3cret</textarea></label>',
+      "the text that aria-labelledby names": `<div id="n">Save ${FIELD}</div><button aria-labelledby="n">x</button>`,
+      "a field that names itself": '<div contenteditable id="password" aria-labelledby="password">s3cret</div>',
+      "the children of a field with a role": '<div contenteditable role="group" id="password"><p>s3cret</p><button>s3cret</button></div>',
+      "the value of an outer editor": `<div contenteditable title="Message">Save ${FIELD}</div>`,
+    };
+    for (const [name, html] of Object.entries(PATHS)) {
+      it(`does not show through ${name}`, () => {
+        const { tree } = inside(html);
+        expect(tree()).toContain("value hidden");
+        expect(tree()).not.toContain("s3cret");
+      });
+    }
+
+    it("does not show in the page text, which keeps the other text", () => {
+      const { page } = inside(`<main><p>Be<b>fore</b></p>${FIELD}<p style="display: none">gone</p><p>After</p>one<br>two</main>`);
+      expect(page.text(1000).text.trim().split(/\n+/)).toEqual(["Before", "(value hidden)", "After", "one", "two"]);
+      expect(inside("<main><p>One</p> two</main>").page.text(1000).text).toBe("One two");
+    });
   });
 
   it("says nothing about an empty field and still shows normal values", () => {
