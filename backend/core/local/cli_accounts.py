@@ -843,6 +843,18 @@ async def remove(provider_id: str, account_id: str) -> list[CliAccount]:
             _removing.discard(key)
 
 
+async def _stop_kept(provider_id: str, env: dict[str, str]) -> None:
+    """Stop the CLIs that still run for one account after their reply.
+
+    Args:
+        provider_id: The provider.
+        env: The account's folder variable, which names the account.
+    """
+    # Only Claude Code keeps a process after a reply.
+    if provider_id == "claude-code":
+        await stop_kept_clis(account_folder(env))
+
+
 async def sign_out(provider_id: str, account_id: str) -> None:
     """Sign an added account out with the vendor's own command, and stop the CLIs that hold its login.
 
@@ -863,8 +875,7 @@ async def sign_out(provider_id: str, account_id: str) -> None:
         if await asyncio.to_thread(signed_in, provider_id, account_id) is not False:
             raise AccountError("logout_failed", account.name)
     finally:
-        if provider_id == "claude-code":
-            await stop_kept_clis(account_folder(env))
+        await _stop_kept(provider_id, env)
 
 
 def account_env(provider_id: str, requested: str | None = None, chat_folder: Path | None = None) -> dict[str, str]:
