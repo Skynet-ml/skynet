@@ -61,6 +61,7 @@ function sentDraft(message: AgentMessage): {
   });
   return {
     text: split.text,
+    // `joinPastes` puts the text first, so these places are the same in `draft`.
     tags: typedTags(message.content, message.modelTags),
     draft: joinPastes({ ...split, files }),
     comments,

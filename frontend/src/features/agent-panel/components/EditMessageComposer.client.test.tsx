@@ -96,6 +96,7 @@ const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { UserPrefsProvider } = await import("@/features/settings/hooks/use-user-prefs");
 const { EditMessageComposer } = await import("./EditMessageComposer");
 const { useDraftTags } = await import("../hooks/use-draft-tags");
+const { forkSlice } = await import("../lib/fork");
 
 after(() => dom.window.close());
 
@@ -164,6 +165,7 @@ async function mountChat(
   let mainDraft = "";
   let mainTags: readonly ModelTag[] = [];
   let refuse = false;
+  let fork = () => {};
   const messages = [
     { role: "user", content: "", ...message },
     { role: "user", content: "later" },
@@ -176,6 +178,12 @@ async function mountChat(
       mainDraft = draft;
       mainTags = modelTags;
     }, [draft, modelTags]);
+    // As `useFork` fills the chat's composer from the first message.
+    fork = () => {
+      const slice = forkSlice(messages, 0)!;
+      setDraft(slice.draft);
+      setModelTags(slice.draft, slice.modelTags);
+    };
     return (
       <>
         <ChatTranscript
@@ -260,14 +268,15 @@ async function mountChat(
     refuse: (value: boolean) => (refuse = value),
     mainDraft: () => mainDraft,
     mainTags: () => mainTags,
+    fork: () => React.act(async () => fork()),
     text: () => serializeMarkdown(editor().pmView.state.doc),
     button: (label: string) =>
       [...form()!.querySelectorAll("button")].find(
         (b) => b.textContent === label || b.getAttribute("aria-label") === label,
       ),
-    /** The text of the model chips in the edit. */
-    chips: () =>
-      [...form()!.querySelectorAll("[data-skill-at^='model-']:not([data-model-icon])")]
+    /** The text of the model chips in the edit, or in another part of the chat. */
+    chips: (within: Element = form()!) =>
+      [...within.querySelectorAll("[data-skill-at^='model-']:not([data-model-icon])")]
         .map((e) => e.textContent)
         .join(""),
     options: () => [...form()!.querySelectorAll('[role="option"]')],
@@ -538,6 +547,90 @@ void test("text before a tag that Send trims moves its place", async () => {
   await chat.press("Enter");
   assert.deepEqual(savedTags(chat.saved[0]!), [["codex-cli/gpt", "high", GPT_HIGH]]);
   await chat.unmount();
+});
+
+// A draft with a card loses the space before its typed text, so a tag's place must move with it.
+const comment = { path: "a.ts", line: 3, text: "why?" };
+const withCards: Record<string, (text: string) => string> = {
+  "a file card": (text) =>
+    joinPastes({ text, files: [attachedFile("a.txt", "path: x/a.txt\nor @GPT")], pastes: [] }),
+  "a paste card": (text) => joinPastes({ text, files: [], pastes: [`or ${GPT_HIGH}`] }),
+  "a line comment": (text) => joinLineComments(text, [comment]),
+  "a card and a line comment": (text) =>
+    joinLineComments(joinPastes({ text, files: [], pastes: ["words"] }), [comment]),
+};
+for (const [kind, build] of Object.entries(withCards)) {
+  const spaced = (space: string) => ({
+    content: build(`${space}ask ${GPT_HIGH} now`),
+    modelTags: [{ ...gptHigh, at: [[space.length + 4, space.length + 13]] }] as ModelTag[],
+  });
+  const right = [["codex-cli/gpt", "high", GPT_HIGH]];
+  void test(`space typed before a tag keeps its place in an edit with ${kind}`, async () => {
+    const chat = await mountChat(spaced(""));
+    try {
+      await chat.caret("ask");
+      await chat.keys("  ");
+      assert.match(chat.chips(), /GPT.*High/s);
+      await chat.press("Enter");
+      assert.match(chat.saved[0]!.content, /^ask @GPT/);
+      assert.deepEqual(savedTags(chat.saved[0]!), right);
+    } finally {
+      await chat.unmount();
+    }
+  });
+  for (const space of ["  ", "\n\n "]) {
+    const title = `${JSON.stringify(space)} first and ${kind}`;
+    void test(`a message with ${title} keeps its tag in an edit, also after Up and Down`, async () => {
+      const chat = await mountChat(spaced(space));
+      try {
+        assert.match(chat.chips(), /GPT.*High/s);
+        await chat.caret();
+        await chat.keys(" ok");
+        await chat.press("ArrowUp");
+        assert.equal(chat.text(), "later");
+        await chat.press("ArrowUp");
+        assert.match(chat.chips(), /GPT.*High/s, "the recalled message has its tag");
+        await chat.press("ArrowDown");
+        await chat.press("ArrowDown");
+        assert.match(chat.chips(), /GPT.*High/s, "the edit's own draft has its tag");
+        await chat.press("Enter");
+        assert.match(chat.saved[0]!.content, /^ask @GPT.High now ok/);
+        assert.deepEqual(savedTags(chat.saved[0]!), right);
+      } finally {
+        await chat.unmount();
+      }
+    });
+    void test(`a fork of a message with ${title} shows its tag`, async () => {
+      const chat = await mountChat(spaced(space));
+      try {
+        await chat.fork();
+        assert.match(chat.chips(chat.container.querySelector("[data-main]")!), /GPT.*High/s);
+        assert.deepEqual(
+          chat.mainTags().flatMap((t) => t.at!.map(([a, b]) => chat.mainDraft().slice(a, b))),
+          [GPT_HIGH],
+        );
+      } finally {
+        await chat.unmount();
+      }
+    });
+  }
+}
+
+void test("a command in an edit brings back a message with space first, a line comment and its tag", async () => {
+  const chat = await mountChat({
+    content: joinLineComments(`  ask ${GPT_HIGH} now`, [comment]),
+    modelTags: [{ ...gptHigh, at: [[6, 15]] }],
+  });
+  try {
+    await chat.type("/settings");
+    await chat.press("Enter");
+    assert.deepEqual(chat.ran, ["settings:"]);
+    assert.match(chat.chips(), /GPT.*High/s);
+    await chat.press("Enter");
+    assert.deepEqual(savedTags(chat.saved[0]!), [["codex-cli/gpt", "high", GPT_HIGH]]);
+  } finally {
+    await chat.unmount();
+  }
 });
 
 void test("Up in an edit brings an earlier message back with its tags, and Down the edit's own", async () => {

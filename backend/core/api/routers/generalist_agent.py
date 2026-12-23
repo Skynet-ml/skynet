@@ -254,7 +254,10 @@ class ModelTag(BaseModel):
     at: list[tuple[NonNegativeInt, NonNegativeInt]] | None = Field(
         default=None,
         max_length=1000,
-        description="The start and end of each place of the tag in the message, in UTF-16 units. Only the chat view reads it.",
+        description=(
+            "The start and end of each place of the tag in the message, in UTF-16 units. Only the chat view reads "
+            "it. The server does not compare it with the message: the view ignores a place that does not hold the tag."
+        ),
     )
 
 

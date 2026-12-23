@@ -1608,6 +1608,25 @@ test("a turn sends its tagged models with their effort, and an edit and a retry 
   }
 });
 
+test("a send and an edit that trim the message move its tags with the text", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const tag = { value: "codex-cli/gpt", label: "GPT-6 · Codex" };
+  const spaced = [{ ...tag, at: [[6, 12]] as const }];
+  const sent = [{ ...tag, at: [[4, 10]] }];
+  try {
+    await act(() => agent().send("  ask @GPT-6 ", undefined, { modelTags: spaced }));
+    assert.deepEqual(calls[0]!.req.model_tags, sent);
+    await act(() => {
+      calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "ask" });
+      calls[0]!.handlers.onDone!(done);
+    });
+    await act(() => agent().editAndResend(0, " \nask @GPT-6 again", spaced));
+    assert.deepEqual(calls[1]!.req.model_tags, sent);
+  } finally {
+    await unmount();
+  }
+});
+
 test("an edit that records no tag sends none, whatever its text says", async () => {
   const { agent, calls, act, unmount } = await mount();
   try {
@@ -1626,7 +1645,7 @@ test("an edit that records no tag sends none, whatever its text says", async () 
 test("an edit with its own tags, files and settings sends those in place of the old ones", async () => {
   const { agent, calls, act, unmount } = await mount();
   const old = [{ value: "codex-cli/gpt", label: "GPT-6 · Codex" }];
-  const next = [{ value: "claude-cli/opus", label: "Opus · Claude" }];
+  const next = [{ value: "claude-cli/opus", label: "Opus · Claude", at: [[4, 9]] as [number, number][] }];
   const shot = { id: "m-1", name: "a.png", kind: "image" as const, url: "" };
   const other = { ...shot, id: "m-2", name: "b.png" };
   try {
@@ -1636,7 +1655,7 @@ test("an edit with its own tags, files and settings sends those in place of the 
       calls[0]!.handlers.onDone!(done);
     });
     await act(() =>
-      agent().editAndResend(0, "second", next, {
+      agent().editAndResend(0, "ask @Opus", next, {
         media: [other],
         override: { job_name: "from the edit" },
       }),

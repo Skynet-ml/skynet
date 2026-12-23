@@ -2,7 +2,7 @@ import { toast } from "react-toastify";
 
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { joinLineComments, type LineComment } from "@/shared/ui/agent/line-comments";
-import { MAX_MODEL_TAGS, shiftTags } from "@/shared/ui/agent/model-tags";
+import { MAX_MODEL_TAGS, moveTags } from "@/shared/ui/agent/model-tags";
 import { splitPastes, withFilePaths, type AttachedFile } from "@/shared/ui/agent/pasted-text";
 import type { AgentMessage, ModelTag } from "@/shared/ui/agent/types";
 
@@ -66,17 +66,17 @@ export function composeTurn({
   }
   // Each file card names its stored file's path, where the agent reads it (SKY-781).
   const paths = chatMedia.filePaths(splitPastes(trimmed).files);
-  // The typed text comes first in the message, without the space before it.
-  const trimmedStart = draft.trimStart().length - draft.length;
+  const messageOf = (text: string) =>
+    joinLineComments(withFilePaths(text.trim(), paths), lineComments);
   return {
-    message: joinLineComments(withFilePaths(trimmed, paths), lineComments),
+    message: messageOf(draft),
     files,
     media,
     options:
       media.length || modelTags.length
         ? {
             ...(media.length ? { media } : {}),
-            ...(modelTags.length ? { modelTags: shiftTags(modelTags, trimmedStart) } : {}),
+            ...(modelTags.length ? { modelTags: moveTags(draft, modelTags, messageOf) } : {}),
           }
         : undefined,
   };
