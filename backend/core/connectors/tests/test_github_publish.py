@@ -226,7 +226,7 @@ def test_push_refuses_a_version_that_does_not_apply(tmp_path: Path) -> None:
     pinned = _repository(origin)
     stale = "diff --git a/src/app.py b/src/app.py\n--- a/src/app.py\n+++ b/src/app.py\n@@ -1 +1 @@\n-x = 9\n+x = 2\n"
 
-    with pytest.raises(RepoPublishError, match="no longer applies"):
+    with pytest.raises(RepoPublishError, match="does not apply"):
         push_version("acme/app", pinned, stale, "skynet/optimize-1", "Apply it", None, remote=f"file://{origin}")
 
     assert "skynet/optimize-1" not in _git(origin, "branch", "--list")

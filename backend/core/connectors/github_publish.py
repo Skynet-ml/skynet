@@ -94,7 +94,7 @@ def hardening_line(summary: HardeningSummary) -> str:
     return f"Metric survived {summary.attacks} {attacks}, {summary.exploits_fixed} {exploits} fixed"
 
 
-def _base_branch(token: str, repository: str, branch: str | None) -> str:
+def target_branch(token: str, repository: str, branch: str | None) -> str:
     """Return the branch the pull request targets.
 
     Args:
@@ -191,7 +191,7 @@ def push_version(
             check=False,
         )
         if applied.returncode != 0:
-            raise RepoPublishError("The best version no longer applies to the commit the run started from.")
+            raise RepoPublishError("The change does not apply to the commit it started from.")
         _git([*COMMIT_AUTHOR, *_NO_LFS, "commit", "--quiet", "--no-verify", "-m", message], workdir, environment)
         head = _git(["rev-parse", "HEAD"], workdir, environment).strip()
         ref = f"refs/heads/{branch}"
@@ -509,7 +509,7 @@ def open_pull_request(
     if hardening is not None:
         body = f"{body}\n\n{hardening_line(hardening)}" if body else hardening_line(hardening)
     try:
-        fields = {"title": title, "head": head, "base": _base_branch(token, repository, base_branch), "body": body}
+        fields = {"title": title, "head": head, "base": target_branch(token, repository, base_branch), "body": body}
         response = request("POST", url, provider=PROVIDER, headers=_headers(token), json={**fields, "draft": True})
     except DomainError as error:
         # Private repositories on free plans refuse drafts with a 422.

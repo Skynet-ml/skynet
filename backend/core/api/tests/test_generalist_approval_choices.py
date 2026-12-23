@@ -14,7 +14,7 @@ import time
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import dspy
 import httpx
@@ -46,11 +46,14 @@ from ...service_gateway.agents.auto_review import (
     review_request,
     send_protected_review,
 )
+from ...service_gateway.agents.chat_repo import PULL_REQUEST_TOOL
+from ...service_gateway.agents.chat_repo_publish import ChangeRefusedError, PreparedChange, approved_change
 from ...service_gateway.agents.generalist import (
     _ALWAYS_CONFIRM_TOOLS,
     _NO_CHAT_RULE_TOOLS,
     CHAT_RULES_MAX_TOOLS,
     ApprovalRegistry,
+    TrustMode,
     WizardState,
     _TurnAuthoringFlag,
     _wrap_tool_with_approval,
@@ -269,6 +272,18 @@ async def test_a_chat_rule_skips_the_prompt_for_its_tool_only() -> None:
     assert await call == "ran"
 
 
+_CHANGE = PreparedChange(
+    repository="acme/shop",
+    commit="c" * 40,
+    base="dev",
+    branch="skynet/chat-1",
+    patch="patch",
+    title="Fix",
+    body="",
+    detail="acme/shop",
+)
+
+
 @pytest.mark.parametrize("tool", sorted(_ALWAYS_CONFIRM_TOOLS - {"request_secret"}) + list(_SPEND_TOOLS))
 async def test_a_forged_rule_never_skips_a_protected_or_spend_prompt(tool: str, tmp_path: Path) -> None:
     """A name put into the turn's rules without the filter still asks.
@@ -281,6 +296,7 @@ async def test_a_forged_rule_never_skips_a_protected_or_spend_prompt(tool: str, 
     registry = ApprovalRegistry()
     flag = _TurnAuthoringFlag()
     flag.chat_allowed = {tool}
+    flag.prepare_pull_request = lambda _arguments: _CHANGE
     # use_folder refuses a missing folder before its card, so it gets a real one. Pytest resolves tmp_path.
     kwargs = {"path": str(tmp_path), "reason": "r"} if tool == "use_folder" else {}
     for mode in ("supervised", "auto"):
@@ -1190,3 +1206,77 @@ def test_a_turn_without_an_openrouter_key_or_a_database_gets_no_review(monkeypat
     assert agent_mod._auto_review_sender(_MANAGED_TURN, "alice", object()) is None
     monkeypatch.setattr(settings, "openrouter_api_key", SecretStr("synthetic-platform-key"))
     assert agent_mod._auto_review_sender(_MANAGED_TURN, "alice", None) is None
+
+
+@pytest.mark.parametrize("mode", ["supervised", "auto_accept_edits", "auto", "full_access"])
+async def test_a_pull_request_sends_the_change_of_its_card_in_every_mode(mode: TrustMode) -> None:
+    """Every mode asks, the card shows the files, and the tool gets exactly the change that the card showed.
+
+    Args:
+        mode: The chat mode.
+    """
+    events: list[dict[str, Any]] = []
+    sent: list[PreparedChange | None] = []
+    registry = ApprovalRegistry()
+    flag = _TurnAuthoringFlag()
+    flag.prepare_pull_request = lambda _arguments: _CHANGE
+
+    async def send(title: str) -> str:
+        """Record the approved change.
+
+        Args:
+            title: The call's title.
+
+        Returns:
+            ``"sent"``.
+        """
+        sent.append(approved_change.get())
+        return "sent"
+
+    tool = _wrap_tool_with_approval(
+        dspy.Tool(func=send, name=PULL_REQUEST_TOOL, desc="test tool"),
+        trust_mode=mode,
+        registry=registry,
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        authoring_flag=flag,
+        approval_owner="alice",
+    )
+    for count, approved in enumerate((False, True), start=1):
+        call = asyncio.create_task(cast(Any, tool.func)._async_body(title="Fix"))
+        pending = await _pending(events, count)
+        assert pending["detail"] == "acme/shop"
+        assert sent == []
+        registry.resolve(approval_key(pending["id"], "alice"), approved)
+        assert await call == ("sent" if approved else "User declined")
+    assert sent == [_CHANGE]
+    assert approved_change.get() is None
+
+
+@pytest.mark.parametrize("prepared", [True, False])
+async def test_a_refused_change_opens_no_card(prepared: bool) -> None:
+    """A change that cannot go out, or a turn with no repository workspace, ends the call with an error.
+
+    Args:
+        prepared: Whether the turn has a repository workspace.
+    """
+
+    def refuse(_arguments: dict[str, Any]) -> PreparedChange:
+        """Refuse the change.
+
+        Raises:
+            ChangeRefusedError: Always.
+        """
+        raise ChangeRefusedError("a link")
+
+    events: list[dict[str, Any]] = []
+    calls: list[dict[str, Any]] = []
+    flag = _TurnAuthoringFlag()
+    flag.prepare_pull_request = refuse if prepared else None
+    tool = _wrap(PULL_REQUEST_TOOL, events, ApprovalRegistry(), flag, trust_mode="auto", calls=calls)
+    result = await cast(Any, tool.func)._async_body(title="Fix")
+    assert result["error"]
+    assert ("a link" in result["error"]) is prepared
+    assert calls == []
+    assert not [e for e in events if e["event"] == "pending_approval"]
+    assert [e["data"]["status"] for e in events if e["event"] == "tool_end"] == ["error"]

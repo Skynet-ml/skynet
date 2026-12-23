@@ -1,4 +1,4 @@
-"""Tests for the setup chat's repository checkout choice in the generalist agent (SKY-945)."""
+"""Tests for the repository workspace of the setup chat (SKY-945) and the plain web chat (SKY-1403)."""
 
 from __future__ import annotations
 
@@ -9,9 +9,13 @@ from typing import Any, cast
 import dspy
 import pytest
 
+from core.api.errors import DomainError
+from core.config import settings
+from core.connectors.github_repo import RepoFetchError
+from core.service_gateway.agents import chat_repo, pi_react, repo_browser, workspace_tools
 from core.service_gateway.agents import generalist as generalist_module
-from core.service_gateway.agents import pi_react, repo_browser, workspace_tools
-from core.service_gateway.agents.attachment_sandbox import REPO_CHECKOUT_PROMPT
+from core.service_gateway.agents.attachment_sandbox import REPO_CHECKOUT_PROMPT, ChatCheckout
+from core.service_gateway.agents.chat_repo import CHAT_REPO_PROMPT, PULL_REQUEST_PROMPT, PULL_REQUEST_TOOL
 from core.service_gateway.agents.feedback import FeedbackTarget
 from core.service_gateway.agents.generalist import ApprovalRegistry, WizardState, _repo_checkout
 
@@ -65,15 +69,18 @@ class _Runner:
     def __init__(self) -> None:
         """Start with no checkout calls."""
         self.repos: list[tuple[str | None, Any]] = []
+        self.copies: list[ChatCheckout | None] = []
 
-    def set_repo(self, key: str | None, fetch: Any) -> None:
+    def set_repo(self, key: str | None, fetch: Any, checkout: ChatCheckout | None = None) -> None:
         """Record the chosen checkout.
 
         Args:
             key: The checkout's key, or None for no checkout.
             fetch: The archive download.
+            checkout: The copy that the agent edits.
         """
         self.repos.append((key, fetch))
+        self.copies.append(checkout)
 
     def exec_command(self, *_args: Any) -> str:
         """Answer every command.
@@ -92,12 +99,13 @@ class _Runner:
         return "ok"
 
 
-async def _drive(monkeypatch: pytest.MonkeyPatch, state: dict[str, Any]) -> _ScriptedLM:
-    """Run one setup turn that only replies.
+async def _drive(monkeypatch: pytest.MonkeyPatch, state: dict[str, Any], *, stored: bool = True) -> _ScriptedLM:
+    """Run one turn that only replies.
 
     Args:
         monkeypatch: Pytest's monkeypatch fixture.
         state: The wizard state.
+        stored: False for a turn with no stored chat of its own, as a guest's.
 
     Returns:
         The LM, with its recorded requests.
@@ -126,7 +134,7 @@ async def _drive(monkeypatch: pytest.MonkeyPatch, state: dict[str, Any]) -> _Scr
         emit=lambda _event: None,
         lm=lm,
         reply_language="English",
-        feedback_target=FeedbackTarget(cast(Any, None), "alice", "chat-1", None),
+        feedback_target=FeedbackTarget(cast(Any, None), "alice", "chat-1", None) if stored else None,
         github_token=lambda: "gh-token",
     )
     assert reply == "I looked. Which test counts?"
@@ -247,3 +255,162 @@ async def test_no_repository_and_no_runner_makes_no_runner(monkeypatch: pytest.M
     lm = await _drive(monkeypatch, _METRIC)
 
     assert REPO_CHECKOUT_PROMPT not in _system(lm)
+    assert "exec_command" not in _tools(lm)
+
+
+def _tools(lm: _ScriptedLM) -> list[str]:
+    """Return the names of the first request's tools.
+
+    Args:
+        lm: The LM that ran the turn.
+
+    Returns:
+        The tool names.
+    """
+    return [t["function"]["name"] for t in lm.requests[0]["tools"]]
+
+
+_PLAIN = {"repo_provider": "github", "repository": "acme/shop", "repo_branch": "dev"}
+
+
+@pytest.fixture
+def plain_runner(monkeypatch: pytest.MonkeyPatch) -> _Runner:
+    """Give the plain chat a recording runner.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+
+    Returns:
+        The runner.
+    """
+    runner = _Runner()
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(chat_repo, "chat_runner", lambda *_args: runner)
+    monkeypatch.setattr(chat_repo, "held_chat_runner", lambda _cid: runner)
+    return runner
+
+
+@pytest.mark.asyncio
+async def test_a_plain_web_chat_can_edit_its_repository(monkeypatch: pytest.MonkeyPatch, plain_runner: _Runner) -> None:
+    """Check that the turn gets the shell, the copy at the branch's commit, the pull request tool and true notes."""
+    lm = await _drive(monkeypatch, _PLAIN)
+    assert plain_runner.copies == [ChatCheckout("acme/shop", "dev", "a" * 40)]
+    assert {"exec_command", "write_stdin", PULL_REQUEST_TOOL} <= set(_tools(lm))
+    system = _system(lm)
+    assert CHAT_REPO_PROMPT in system
+    assert PULL_REQUEST_PROMPT in system
+    assert generalist_module._CHAT_REPO_CHANGES_SENTENCE in system
+    assert generalist_module._NO_CHANGES_SENTENCE not in system
+    assert REPO_CHECKOUT_PROMPT not in system
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state", "stored"),
+    [
+        ({}, True),
+        ({"repo_provider": "gitlab", "repository": "acme/shop"}, True),
+        (_PLAIN, False),
+        ({**_METRIC, "repository": "acme/shop"}, True),
+    ],
+    ids=["no repository", "gitlab", "guest", "setup chat"],
+)
+async def test_other_web_chats_get_no_repository_copy_to_edit(
+    monkeypatch: pytest.MonkeyPatch, plain_runner: _Runner, state: dict[str, Any], stored: bool
+) -> None:
+    """Check that a chat with no GitHub repository, a guest and the setup chat get no pull request tool."""
+    setup_runner = _Runner()
+    monkeypatch.setattr(generalist_module, "chat_runner", lambda *_args: setup_runner)
+    lm = await _drive(monkeypatch, state, stored=stored)
+    assert not any(plain_runner.copies + setup_runner.copies)
+    assert PULL_REQUEST_TOOL not in _tools(lm)
+    assert CHAT_REPO_PROMPT not in _system(lm)
+    assert ("exec_command" in _tools(lm)) is ("wizard_screen" in state)
+
+
+@pytest.mark.asyncio
+async def test_the_mac_app_makes_no_repository_sandbox(monkeypatch: pytest.MonkeyPatch, plain_runner: _Runner) -> None:
+    """Check that a Mac app chat on a GitHub repository keeps its behavior."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    lm = await _drive(monkeypatch, _PLAIN)
+    assert plain_runner.repos == []
+    assert PULL_REQUEST_TOOL not in _tools(lm)
+
+
+def test_a_subagent_gets_no_pull_request_tool_or_note() -> None:
+    """Check that only the chat's own turn can ask for the pull request."""
+    assert PULL_REQUEST_TOOL in generalist_module.SUBAGENT_EXCLUDED_TOOLS
+    assert PULL_REQUEST_TOOL not in CHAT_REPO_PROMPT
+
+
+def _host(monkeypatch: pytest.MonkeyPatch, answers: dict[str | None, str | None]) -> None:
+    """Answer each branch lookup.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        answers: The commit, an error code or None for an outage, by branch.
+    """
+
+    def resolve(_provider: str, _token: str | None, _repository: str, ref: str | None) -> str:
+        """Give the branch's answer.
+
+        Returns:
+            The commit.
+
+        Raises:
+            RepoFetchError: For an error code or an outage.
+        """
+        answer = answers[ref]
+        if answer is None:
+            raise RepoFetchError("down")
+        if answer.startswith("connectors."):
+            raise RepoFetchError("no") from DomainError(answer, status=404)
+        return answer
+
+    monkeypatch.setattr(chat_repo.repo_hosts, "resolve_commit", resolve)
+
+
+@pytest.mark.parametrize(
+    ("answers", "copy", "reason"),
+    [
+        ({"dev": None}, ChatCheckout("acme/shop", "dev", ""), "GitHub did not answer"),
+        (
+            {"dev": "connectors.not_found", None: "c" * 40},
+            ChatCheckout("acme/shop", "dev", ""),
+            "has no branch dev now",
+        ),
+        ({"dev": "connectors.not_found", None: "connectors.not_found"}, None, "cannot read acme/shop now"),
+        ({"dev": "connectors.rejected", None: "connectors.rejected"}, None, "cannot read acme/shop now"),
+        ({"dev": "connectors.not_found", None: None}, ChatCheckout("acme/shop", "dev", ""), "GitHub did not answer"),
+    ],
+    ids=["outage", "branch gone", "no access", "revoked", "outage at the second look"],
+)
+def test_only_a_definite_refusal_drops_the_copy(
+    monkeypatch: pytest.MonkeyPatch,
+    plain_runner: _Runner,
+    answers: dict[str | None, str | None],
+    copy: ChatCheckout | None,
+    reason: str,
+) -> None:
+    """Check that an outage or a deleted branch keeps the edits, and a lost access removes the copy."""
+    _host(monkeypatch, answers)
+    chat_repo.choose_chat_repo(lambda: "gh-token", None, "alice", "chat-1", ("acme/shop", "dev"))
+    assert plain_runner.copies == [copy]
+    [(_key, fetch)] = plain_runner.repos
+    with pytest.raises(repo_browser.RepoCheckoutError, match=reason):
+        fetch()
+
+
+def test_a_vault_failure_keeps_the_copy(plain_runner: _Runner) -> None:
+    """Check that a failed token read counts as an outage, not as a lost access."""
+
+    def token() -> str:
+        """Fail like a closed vault.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("vault")
+
+    chat_repo.choose_chat_repo(token, None, "alice", "chat-1", ("acme/shop", "dev"))
+    assert plain_runner.copies == [ChatCheckout("acme/shop", "dev", "")]
