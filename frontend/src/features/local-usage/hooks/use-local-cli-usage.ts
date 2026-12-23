@@ -272,6 +272,23 @@ let folderRead: Promise<void> | null = null;
 const readAgain = new Set<CliProvider>();
 let recheck: ReturnType<typeof setTimeout> | null = null;
 
+/**
+ * Note in the window's session whether a sign-in of `cli` is open, and return the note from before.
+ * The backend's sign-in goes on over a page reload, which empties this store.
+ */
+function noteOpenSignIn(cli: CliProvider, { step, folder }: Partial<CliSetup>): boolean {
+  const key = `skynet.cliSignInOpen.${cli}`;
+  try {
+    const wasOpen = window.sessionStorage.getItem(key) !== null;
+    if (step === "signing_in" || folder === "signing_in") window.sessionStorage.setItem(key, "1");
+    else if (folder && folder !== "error") window.sessionStorage.removeItem(key);
+    return wasOpen;
+  } catch {
+    // A blocked storage only loses the note over a reload.
+    return false;
+  }
+}
+
 function setSetup(cli: CliProvider, change: Partial<CliSetup>) {
   if (change.step !== undefined) {
     stepChanges[cli] += 1;
@@ -281,8 +298,10 @@ function setSetup(cli: CliProvider, change: Partial<CliSetup>) {
   const before = setups[cli].folder;
   setups = { ...setups, [cli]: { ...setups[cli], ...change } };
   setupListeners.forEach((listener) => listener());
-  // Every way to sign in here ends in this folder change. The first read is no change: it only learns the state.
-  if (change.folder === "signed_in" && before !== null && before !== "signed_in") {
+  const wasOpen = noteOpenSignIn(cli, change);
+  // Every way to sign in here ends in this folder change. The first read after a page load only
+  // learns the state, except when a sign-in was open before the load.
+  if (change.folder === "signed_in" && before !== "signed_in" && (before !== null || wasOpen)) {
     window.dispatchEvent(new Event(ACCOUNTS_CHANGED_EVENT));
   }
 }
