@@ -22,7 +22,7 @@ import { PastedTextCard } from "./pasted-text-card";
 import { TileRow, type MediaAttachment } from "./media-attachments";
 import { FileTile } from "./file-tiles";
 import { SentAttachments } from "./sent-attachments";
-import { ModelTagChips } from "./model-tag-chips";
+import { typedTags } from "./tagged-content";
 import type { ModelTag } from "./types";
 import { joinPastes, shouldAttachPaste, splitPastes, type SplitMessage } from "./pasted-text";
 import { joinLineComments, splitLineComments, type LineComment } from "./line-comments";
@@ -109,16 +109,15 @@ export function UserBubble({
   // Memoized so the sent file tiles do not parse their text again on every render.
   const parts = React.useMemo(() => {
     const { rest, comments } = splitLineComments(content);
-    return { comments, ...splitSent(rest) };
-  }, [content]);
+    return { comments, ...splitSent(rest), tags: typedTags(content, modelTags) };
+  }, [content, modelTags]);
   if (automatic !== null) return <AutomaticBubble body={automatic} createdAt={createdAt} />;
-  const { comments, text, pastes, files } = parts;
+  const { comments, text, pastes, files, tags } = parts;
 
   return (
     <div className="flex justify-end group/user">
       <div className="flex max-w-[80%] flex-col items-end gap-1.5">
         <SentAttachments media={media} files={files} />
-        {Boolean(modelTags?.length) && <ModelTagChips tags={modelTags!} />}
         {pastes.length > 0 && (
           <div className="flex flex-wrap gap-2">
             {pastes.map((paste, i) => (
@@ -140,7 +139,7 @@ export function UserBubble({
           >
             <CollapsibleMessage>
               <React.Suspense fallback={<span className="whitespace-pre-wrap">{text}</span>}>
-                <MessageMarkdown content={text} tone="user-message" />
+                <MessageMarkdown content={text} tone="user-message" modelTags={tags} />
               </React.Suspense>
             </CollapsibleMessage>
             <svg
@@ -231,7 +230,9 @@ function AutomaticBubble({ body, createdAt }: { body: string; createdAt?: number
 
 interface UserBubbleEditorProps {
   value: string;
-  onChange: (v: string) => void;
+  /** The models that `value` tags, with their places in it. */
+  tags?: readonly ModelTag[];
+  onChange: (v: string, tags: readonly ModelTag[]) => void;
   onSubmit: () => void;
   onCancel: () => void;
   disabled?: boolean;
@@ -239,6 +240,7 @@ interface UserBubbleEditorProps {
 
 export function UserBubbleEditor({
   value,
+  tags,
   onChange,
   onSubmit,
   onCancel,
@@ -247,7 +249,10 @@ export function UserBubbleEditor({
   // Line comments stay on the message while the user edits its text.
   const { rest, comments } = splitLineComments(value);
   const draft = splitPastes(rest);
-  const change = (next: SplitMessage) => onChange(joinLineComments(joinPastes(next), comments));
+  const draftTags = React.useMemo(() => typedTags(value, tags), [value, tags]);
+  // The typed text comes first in the message, so its places are the same in both.
+  const change = (next: SplitMessage, nextTags = draftTags) =>
+    onChange(joinLineComments(joinPastes(next), comments), nextTags);
 
   return (
     <div className="flex justify-end">
@@ -286,7 +291,8 @@ export function UserBubbleEditor({
         )}
         <RichMarkdownEditor
           value={draft.text}
-          onChange={(text) => change({ ...draft, text })}
+          tags={draftTags}
+          onChange={(text, next) => change({ ...draft, text }, next)}
           onKeyDown={(e, view) => {
             // The composer's send key sends; plain Enter in a list or code edits the text.
             const command = e.ctrlKey || e.metaKey;

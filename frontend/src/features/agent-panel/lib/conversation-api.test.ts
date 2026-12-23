@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 
-// toSummary needs only sourceKey; the other `@/` imports are stubbed so the module loads.
+// The stubs replace the `@/` modules that need a browser or the API; the rest load as they are.
 const stubs: Record<string, string> = {
   "@/shared/ui/agent/message-time": "export const parseMessageTime = () => undefined;",
   "@/shared/ui/agent/turn-stats": "export const parseTurnStats = () => undefined;",
@@ -20,6 +20,9 @@ registerHooks({
   resolve(specifier, context, nextResolve) {
     if (stubs[specifier]) {
       return { shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(stubs[specifier])}` };
+    }
+    if (specifier.startsWith("@/")) {
+      return nextResolve(new URL(`../../../${specifier.slice(2)}.ts`, import.meta.url).href, context);
     }
     if (specifier.startsWith("./") && !specifier.endsWith(".ts")) {
       return nextResolve(`${specifier}.ts`, context);
@@ -247,4 +250,27 @@ test("a shared chat hides the turn that the app started when background work end
 test("toSummary counts background work only when some runs", () => {
   assert.equal(toSummary({ ...ROW, background_running: 2 }).backgroundRunning, 2);
   assert.equal("backgroundRunning" in toSummary({ ...ROW, background_running: 0 }), false);
+});
+
+test("an old stored tag loads with its place when that is certain, and else not at all", async () => {
+  const realFetch = globalThis.fetch;
+  const tag = { value: "codex-cli/gpt", label: "GPT-6 · Codex" };
+  const turn = (content: string) => ({
+    role: "user",
+    content,
+    created_at: ROW.created_at,
+    model_tags: [tag],
+  });
+  const messages = [turn("ask @GPT-6 now"), turn("ask GPT-6 now")];
+  globalThis.fetch = async () =>
+    Response.json({ role: "viewer", owner: "a", conversation: { ...ROW, messages } });
+  try {
+    const shared = await getSharedChat("t");
+    assert.deepEqual(
+      shared?.conversation.messages.map((m) => m.modelTags),
+      [[{ ...tag, at: [[4, 10]] }], undefined],
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

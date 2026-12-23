@@ -660,7 +660,8 @@ def helpers_note(
     """Write the note about the models the user tagged and the subagents that can continue.
 
     Args:
-        tags: The tagged models of this message, each with its ``value`` and ``label``.
+        tags: The tagged models of this message, each with its ``value`` and ``label``, and the
+            ``effort`` when the user chose one.
         earlier: The chat's ended subagent tasks, oldest first.
         catalog: The models the chat's subagents may use, or ``None`` when the turn has no subagent tool.
 
@@ -669,14 +670,32 @@ def helpers_note(
     """
     lines: list[str] = []
     if tags:
-        ready = [tag for tag in tags if catalog is not None and tag["value"] in catalog.efforts]
+        ready = [
+            tag
+            for tag in tags
+            if catalog is not None
+            and tag["value"] in catalog.efforts
+            and (not tag.get("effort") or tag["effort"] in catalog.efforts[tag["value"]])
+        ]
         if ready:
             lines += [
                 "The user tagged these models in this message. You stay in charge of the chat and of the final answer.",
-                *(f"- {_one_line(tag['label'], 80)}: model {quoted(tag['value'])}" for tag in ready),
+                *(
+                    f"- {_one_line(tag['label'], 80)}: model {quoted(tag['value'])}"
+                    + (f", effort {quoted(tag['effort'])}" if tag.get("effort") else "")
+                    for tag in ready
+                ),
                 f"Give each tagged model its part with the `{SUBAGENT_TOOL}` tool, and set `model` to its exact id. "
                 "If the tool is not in your list, find it with your tool search. Your CLI's own subagents "
                 "cannot run these models.",
+                *(
+                    [
+                        "Where a line names an effort, the user chose it: set `effort` to exactly that. "
+                        "Two lines of one model with different efforts are two subagents, each with its own call."
+                    ]
+                    if any(tag.get("effort") for tag in ready)
+                    else []
+                ),
                 "Decide each part from the message. If the message gives one job to all, give each model that job. "
                 "A subagent sees only its task, so write all the context into it.",
                 "Send independent tasks in one reply, and they run at the same time. When you can make only one call "
@@ -691,7 +710,16 @@ def helpers_note(
             lines += [
                 "These tagged models cannot run in this chat now. Tell the user, and do not use another model "
                 "in their place:",
-                *(f"- {_one_line(tag['label'], 80)}: model {_one_line(tag['value'], 200)}" for tag in missing),
+                *(
+                    f"- {_one_line(tag['label'], 80)}: model {_one_line(tag['value'], 200)}"
+                    + (
+                        f", effort {_one_line(tag['effort'], 40)} (the model accepts: "
+                        f"{', '.join(catalog.efforts[tag['value']]) or 'no effort'})"
+                        if tag.get("effort") and catalog is not None and tag["value"] in catalog.efforts
+                        else ""
+                    )
+                    for tag in missing
+                ),
             ]
     if catalog is not None and earlier:
         latest = {task.helper: task for task in earlier}
@@ -1268,6 +1296,37 @@ def _helper_end(run: SubagentRun) -> str:
     return (f"\n\n({note})" if note else "") + f"\n\n(helper id: {run.helper})"
 
 
+def _tagged_effort(
+    tags: Sequence[Mapping[str, str]], model: str, effort: str | None, own: str | None = None
+) -> str | None:
+    """Hold a subagent call to the effort that the user tagged its model with.
+
+    Args:
+        tags: The tagged models of this message.
+        model: The model that the call runs on.
+        effort: The call's effort, or ``None``.
+        own: The effort of the subagent's earlier task, for a follow-up.
+
+    Returns:
+        The effort to ask for.
+
+    Raises:
+        SubagentPickError: When the call names another effort than the tags, or must choose between them.
+    """
+    asked = effort or own
+    chosen = [tag.get("effort") for tag in tags if tag["value"] == model]
+    levels = list(dict.fromkeys(level for level in chosen if level))
+    # A tag without an effort leaves the level to the main agent.
+    if not levels or None in chosen or asked in levels:
+        return asked
+    if not effort and len(levels) == 1:
+        return levels[0]
+    raise SubagentPickError(
+        f"The user tagged model {model!r} with effort {', '.join(map(repr, levels))}. "
+        f"Set effort to {'one of these' if len(levels) > 1 else 'exactly that'}."
+    )
+
+
 def subagent_tool(
     *,
     routing: SubagentRouting,
@@ -1283,6 +1342,7 @@ def subagent_tool(
     runs: SubagentRuns | None = None,
     plan: PlanLimits | None = None,
     code_mode: Callable[[Callable[[dict[str, Any]], None]], CodeMode] | None = None,
+    tags: Sequence[Mapping[str, str]] = (),
 ) -> dspy.Tool:
     """Build the ``subagent`` tool of one chat turn.
 
@@ -1309,6 +1369,7 @@ def subagent_tool(
         plan: The limits of a chat in plan mode; ``None`` for a chat that may make changes.
         code_mode: Builds the ``run_code`` tool of one subagent, with its own variables, from
             the emitter of its rows. ``None`` when the chat has code mode off.
+        tags: The models the user tagged in this message. A call for one runs at its tagged effort.
 
     Returns:
         The tool.
@@ -1573,10 +1634,8 @@ def subagent_tool(
                 The report for the parent.
             """
             try:
-                picked, picked_effort = model, effort
-                if helper:
-                    picked, own_effort = continued(helper, model)
-                    picked_effort = effort or own_effort
+                picked, own_effort = continued(helper, model) if helper else (model, None)
+                picked_effort = _tagged_effort(tags, picked or routing.catalog.parent_model, effort, own_effort)
                 return start_one(task, picked, picked_effort, helper or None, title or "", started)
             except BaseException as error:
                 if not started.done():

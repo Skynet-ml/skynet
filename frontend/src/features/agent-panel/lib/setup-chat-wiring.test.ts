@@ -49,6 +49,7 @@ const { SteerQueue } = await import("../../../shared/ui/agent/steer-queue.ts");
 
 const hook = "src/features/agent-panel/hooks/use-generalist-agent.ts";
 const panel = "src/features/agent-panel/components/GeneralistPanel.tsx";
+const composeTurnFile = "src/features/agent-panel/hooks/compose-turn.ts";
 const wizard = "src/features/submit/hooks/use-unified-wizard.tsx";
 const conversationApi = "src/features/agent-panel/lib/conversation-api.ts";
 
@@ -1002,13 +1003,18 @@ test("Send reads the ready media and the wait reason for the draft's own file ca
   const submit = expression(panel, "handleSubmit", {
     draft: "see report.pdf",
     lineComments: [],
-    splitPastes: () => ({ files: [{ name: "report.pdf", id: "c-1" }] }),
+    composeTurn: expression(composeTurnFile, "composeTurn", {
+      splitPastes: () => ({ files: [{ name: "report.pdf", id: "c-1" }] }),
+      toast: { info: (text: string) => calls.push(`toast ${text}`) },
+      msg: (key: string) => key,
+    }),
+    datasetDraft: {},
+    modelTags: [],
+    compacting: false,
     chatMedia: {
       ready: (files: { id: string }[]) => (calls.push(`ready ${cards(files)}`), null),
       blocked: (files: { id: string }[]) => (calls.push(`blocked ${cards(files)}`), "wait"),
     },
-    toast: { info: (text: string) => calls.push(`toast ${text}`) },
-    msg: (key: string) => key,
   });
   submit();
   assert.deepEqual(calls, ["ready c-1", "blocked c-1", "toast wait"]);
@@ -1056,27 +1062,48 @@ function datasetSubmit(options: {
   staging?: boolean;
   compacting?: boolean;
   media?: { kind: string }[];
-  modelTags?: { value: string; label: string }[];
+  draft?: string;
+  answers?: string;
+  modelTags?: { value: string; label: string; at?: [number, number][] }[];
   noCard?: boolean;
   sendFails?: boolean;
 }) {
   const calls: unknown[][] = [];
+  const toast = { info: (text: string) => calls.push(["toast", text]) };
+  const moveTags = (
+    text: string,
+    tags: { at?: [number, number][] }[],
+    change: (text: string) => string,
+  ) => {
+    const by = change(text).lastIndexOf(text.trim()) - text.indexOf(text.trim());
+    return tags.map((tag) =>
+      tag.at ? { ...tag, at: tag.at.map(([a, b]) => [a + by, b + by]) } : tag,
+    );
+  };
   const submit = expression(panel, "handleSubmit", {
-    draft: "use it <card>",
+    draft: options.draft ?? "use it <card>",
     modelTags: options.modelTags ?? [],
-    setModelTags: (tags: unknown[]) => tags.length && calls.push(["setModelTags", tags]),
+    moveTags,
     lineComments: [],
-    splitPastes: () => ({ files: [] }),
     chatMedia: {
       ready: () => options.media ?? [],
       filePaths: () => [],
       blocked: () => null,
       clear: () => calls.push(["clear media"]),
     },
-    withFilePaths: (text: string) => text,
-    toast: { info: (text: string) => calls.push(["toast", text]) },
+    composeTurn: expression(composeTurnFile, "composeTurn", {
+      splitPastes: () => ({ files: [] }),
+      withFilePaths: (text: string) => text,
+      joinLineComments: (text: string) => text,
+      toast,
+      MAX_MODEL_TAGS: 8,
+      moveTags,
+      formatMsg: (key: string, params: { count?: number; tag?: string }) =>
+        `${key}:${params.count ?? params.tag}`,
+      msg: (key: string) => key,
+    }),
+    toast,
     msg: (key: string) => key,
-    joinLineComments: (text: string) => text,
     compacting: options.compacting ?? false,
     datasetDraft: {
       staging: () => options.staging ?? false,
@@ -1086,10 +1113,11 @@ function datasetSubmit(options: {
     agent: { send: (...args: unknown[]) => (calls.push(["send", ...args]), !options.sendFails) },
     setDraft: (text: string) => calls.push(["setDraft", text]),
     clearLineComments: () => {},
-    asked: null,
+    asked: options.answers ? { questions: [] } : null,
     askAnswers: [],
     streaming: false,
-    withAnswersSoFar: (_questions: unknown, _answers: unknown, typed: string) => typed,
+    withAnswersSoFar: (_questions: unknown, _answers: unknown, typed: string) =>
+      `${options.answers}\n\n${typed}`,
   });
   submit();
   return calls;
@@ -1148,6 +1176,23 @@ test("Send passes the tagged models, and a /compact or a refused Send keeps them
     "toast",
     "agent.model_tags.wait_compact",
   ]);
+});
+
+test("Send moves each tag with its text: the space before it goes, picked answers come first", () => {
+  const tag = { value: "codex-cli/gpt", label: "GPT-6" };
+  const sent = (answers?: string) =>
+    datasetSubmit({
+      noCard: true,
+      answers,
+      draft: "  ask @GPT-6 ",
+      modelTags: [{ ...tag, at: [[6, 12]] }],
+    }).find(([name]) => name === "send");
+  for (const answers of [undefined, "Asked: @GPT-6"]) {
+    const [, message, , options] = sent(answers) as [string, string, unknown, { modelTags: { at: [number, number][] }[] }];
+    const [start, end] = options.modelTags[0]!.at[0]!;
+    assert.equal(message.slice(start, end), "@GPT-6");
+    assert.equal(start, message.lastIndexOf("@GPT-6"));
+  }
 });
 
 test("a mid-turn Send with the dataset card goes through handleSubmit, not the queue (SKY-780)", () => {
@@ -1689,26 +1734,12 @@ test("a tagged model holds a message during a reply, but not the answer to a CLI
   assert.equal(waits({ draftFiles: ["a.csv"], pendingInput: { requestId: "r" } }), true);
 });
 
-test("a message takes eight tagged models, each one time, and says why it takes no ninth", () => {
-  const limit = Number(source(panel).match(/const MAX_MODEL_TAGS = (\d+);/)?.[1]);
-  let modelTags: { value: string; label: string }[] = [];
-  const notes: string[] = [];
-  const tag = (value: string) =>
-    expression(panel, "tagModel", {
-      MAX_MODEL_TAGS: limit,
-      modelTags,
-      setModelTags: (next: typeof modelTags) => (modelTags = next),
-      toast: { info: (text: string) => notes.push(text) },
-      formatMsg: (key: string, params: { count: number }) => `${key}:${params.count}`,
-    })({ value, label: value, group: "g" });
-  for (let i = 1; i <= 8; i += 1) tag(`m${i}`);
-  tag("m1");
-  assert.equal(modelTags.length, 8);
-  assert.deepEqual(modelTags[0], { value: "m1", label: "m1" });
-  assert.deepEqual(notes, []);
-  tag("m9");
-  assert.equal(modelTags.length, 8);
-  assert.deepEqual(notes, ["agent.model_tags.limit:8"]);
+test("Send refuses a message with nine tagged models and keeps the draft", () => {
+  const modelTags = Array.from({ length: 9 }, (_, i) => ({ value: `m${i}`, label: `m${i}` }));
+  assert.deepEqual(datasetSubmit({ noCard: true, modelTags }), [
+    ["toast", "agent.model_tags.limit:8"],
+  ]);
+  assert.equal(datasetSubmit({ noCard: true, modelTags: modelTags.slice(1) })[1]?.[0], "send");
 });
 
 test("the @ list has models in a normal chat and none in the setup chat", () => {

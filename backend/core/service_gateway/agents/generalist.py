@@ -6286,7 +6286,7 @@ async def _drive_generalist_agent(
             how; its subagents on other models follow the value.
         code_journal: Keeps each change that a script makes until the turn is stored.
         model_tags: The models the user tagged in this message, each with its
-            ``value`` and ``label``.
+            ``value`` and ``label``, and its ``effort`` when the user chose one.
         custom_instructions: What the user wrote for every chat; a wizard
             screen's turn ignores it.
 
@@ -6825,6 +6825,7 @@ async def _drive_generalist_agent(
                     runs=runs,
                     plan=PlanLimits(can_plan, plan_reads) if planning else None,
                     code_mode=script_tool if code_mode else None,
+                    tags=model_tags or (),
                 ),
             ]
         # The Mac app's built-in browser; it is there only while the desktop app serves it.
@@ -7080,7 +7081,10 @@ async def _drive_generalist_agent(
             _require_answer(None, reply_text, next_step="Send your message again or pick a different model.")
         elif model_tags and not reply_text.strip() and not runs.all():
             # The CLI can run such a command with no model turn, and then nobody read the tags.
-            names = ", ".join(tag.get("label") or tag["value"] for tag in model_tags)
+            names = ", ".join(
+                (tag.get("label") or tag["value"]) + (f" ({tag['effort']})" if tag.get("effort") else "")
+                for tag in model_tags
+            )
             reply_text = (
                 f"The command gave no reply, and no tagged model started: {names}. "
                 "To use a tagged model, send the request without the command."
@@ -7401,7 +7405,7 @@ async def run_generalist_agent(
             leads the chat. A setup screen ignores it.
         code_journal: Keeps each change that a script makes until the turn is stored.
         model_tags: The models the user tagged in this message, each with its
-            ``value`` and ``label``.
+            ``value`` and ``label``, and its ``effort`` when the user chose one.
         custom_instructions: What the user wrote for every chat, or ``""``.
 
     Yields:

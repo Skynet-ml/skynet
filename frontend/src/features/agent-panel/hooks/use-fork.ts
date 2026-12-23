@@ -26,10 +26,10 @@ interface UseForkArgs {
   /** The composer text now; a fork fills the composer only when it is empty. */
   draft: string;
   setDraft: React.Dispatch<React.SetStateAction<string>>;
+  /** Sets the models that the composer text tags. */
+  setModelTags: (draft: string, tags: readonly ModelTag[]) => void;
   /** Puts the forked message's media into the composer when it has none. */
   restoreMedia: (media: readonly MediaAttachment[]) => void;
-  /** Puts the forked message's tagged models into the composer. */
-  restoreModelTags: (tags: readonly ModelTag[]) => void;
 }
 
 /** Fork the chat on view at a message index; `forking` is true while the calls run. */
@@ -39,8 +39,8 @@ export function useFork({
   liveChatRef,
   draft,
   setDraft,
+  setModelTags,
   restoreMedia,
-  restoreModelTags,
 }: UseForkArgs) {
   const forkingRef = React.useRef(false);
   // A fork ends after its calls, so it reads the text typed in the meantime.
@@ -53,10 +53,10 @@ export function useFork({
     (slice: Omit<ForkSlice, "history">) => {
       if (draftRef.current.trim()) return;
       setDraft(slice.draft);
+      setModelTags(slice.draft, slice.modelTags);
       restoreMedia(slice.media);
-      restoreModelTags(slice.modelTags);
     },
-    [setDraft, restoreMedia, restoreModelTags],
+    [setDraft, setModelTags, restoreMedia],
   );
   const [forking, setForking] = React.useState(false);
   const handleFork = React.useCallback(

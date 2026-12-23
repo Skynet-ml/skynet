@@ -62,7 +62,7 @@ export function modelLogoSlug(id: string): string {
 }
 
 // Brand names for the picker's lab headers. Not translated: they are names.
-const LAB_NAMES: Record<string, string> = {
+export const LAB_NAMES: Record<string, string> = {
   openai: "OpenAI",
   anthropic: "Anthropic",
   google: "Google",

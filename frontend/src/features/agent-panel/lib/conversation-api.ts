@@ -10,6 +10,7 @@ import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 import { parseMessageTime } from "@/shared/ui/agent/message-time";
 import { parseTurnStats } from "@/shared/ui/agent/turn-stats";
 import type { NarrationPart } from "@/shared/lib/narration";
+import { storedTags } from "@/shared/ui/agent/tagged-content";
 import { parseThinkingRows } from "@/shared/lib/thinking-segments";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { msg } from "@/shared/lib/messages";
@@ -125,7 +126,8 @@ function toMessage(raw: RawMessage): AgentMessage {
   const role: AgentMessage["role"] = raw.role === "assistant" ? "assistant" : "user";
   const compaction = parseCompaction(raw.compaction);
   const media = role === "user" ? parseStoredMedia(raw.media) : undefined;
-  const modelTags = role === "user" ? parseStoredModelTags(raw.model_tags) : undefined;
+  const modelTags =
+    role === "user" ? storedTags(raw.content, parseStoredModelTags(raw.model_tags)) : [];
   const notices = storedNotices(raw.notices, msg("agent.cli.compacted"));
   const todos = storedTodos(raw.todos);
   const narration = Array.isArray(raw.narration)
@@ -151,7 +153,7 @@ function toMessage(raw: RawMessage): AgentMessage {
     createdAt: parseMessageTime(raw.created_at),
     ...(compaction ? { compaction } : {}),
     ...(media ? { media } : {}),
-    ...(modelTags ? { modelTags } : {}),
+    ...(modelTags.length ? { modelTags } : {}),
     ...(typeof raw.id === "number" ? { id: raw.id } : {}),
     ...(typeof raw.side_cents === "number" && raw.side_cents > 0 ? { sideCents: raw.side_cents } : {}),
   };

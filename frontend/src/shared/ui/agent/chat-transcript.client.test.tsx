@@ -242,17 +242,14 @@ void describe("ChatTranscript tagged models", () => {
       />,
     );
 
-  void it("shows each tagged model on the sent message, with no remove button", () => {
+  // The message text loads later; message-markdown.client.test.tsx checks the tag inside it.
+  void it("shows no chip for a tagged model beside the message", () => {
     const out = html({
-      modelTags: [
-        { value: "claude-code/opus", label: "Opus 5.5 · Claude Code" },
-        { value: "codex-cli/gpt", label: "GPT-6 · Codex" },
-      ],
+      content: "Review it with @GPT-6",
+      modelTags: [{ value: "codex-cli/gpt", label: "GPT-6 · Codex" }],
     });
-    assert.equal(out.split("data-model-tag").length - 1, 2);
-    assert.ok(out.includes("Opus 5.5 · Claude Code") && out.includes("GPT-6 · Codex"));
-    assert.ok(out.includes('title="GPT-6 · Codex (codex-cli/gpt)"'), "the hover text holds the exact id");
-    assert.equal(out.includes('aria-label="Remove'), false);
+    assert.equal(out.includes("data-model-tag"), false);
+    assert.equal(out.includes("GPT-6 · Codex"), false);
   });
 
   void it("shows no tag for text that only looks like one", () => {

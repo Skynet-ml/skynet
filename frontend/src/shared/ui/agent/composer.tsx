@@ -4,6 +4,7 @@ import * as React from "react";
 import { toast } from "react-toastify";
 import {
   ArrowUp,
+  CaretLeft,
   CaretRight,
   Check,
   Microphone,
@@ -14,6 +15,7 @@ import {
 import { Spinner } from "@/shared/ui/spinner";
 import { readDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
 import { msg } from "@/shared/lib/messages";
+import { effortLabel } from "@/shared/lib/model-efforts";
 
 import { useLocale } from "@/shared/providers";
 import { Button } from "@/shared/ui/primitives/button";
@@ -21,6 +23,7 @@ import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { cn } from "@/shared/lib/utils";
 import { FileTypeIcon } from "@/shared/ui/file-tree";
+import { TextSelection, type Transaction } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 
 import { ComposerLoader } from "./composer-loader";
@@ -41,6 +44,7 @@ import { PendingMessages } from "./pending-messages";
 import { suggestKeyAction } from "./next-prompt";
 import { appendToDraft, midTurnKeyAction, type MidTurnQueue } from "./steer-queue";
 import { SuggestionGhost } from "./suggestion-ghost";
+import { standingTags } from "./tagged-content";
 import {
   completeSlash,
   optionsMenu,
@@ -51,7 +55,7 @@ import {
   stepSlashMenu,
   type SlashCommand,
 } from "./slash-commands";
-import type { AgentMessage } from "./types";
+import type { AgentMessage, ModelTag } from "./types";
 import { DictationDraft } from "./dictation-draft";
 import { DictationWave } from "./dictation-wave";
 import {
@@ -62,13 +66,20 @@ import {
   type ModelMention,
   type SkillMention,
 } from "./file-mentions";
+import { modelTagCards, modelTokenText, moveTags } from "./model-tags";
 import { RichMarkdownEditor, type RichEditorHandle } from "./rich-markdown/editor";
+import { tagMarkOf } from "./rich-markdown/markdown";
+import { docModelTokens, insertTag, type DocModelToken } from "./rich-markdown/tag-records";
 import { useSkillHover } from "./skill-hover-card";
 import { enterIsEditing } from "./rich-markdown/rules";
 import { useDictation } from "./use-dictation";
 import { useNextPrompt, type SuggestFetcher } from "./use-next-prompt";
 
 const NO_SKILLS: readonly SkillMention[] = [];
+const NO_MODELS: readonly ModelMention[] = [];
+const NO_TAGS: readonly ModelTag[] = [];
+/** The part of a draft that the editor shows; the rest are cards. */
+const typedPart = (draft: string) => splitPastes(draft).text;
 
 // Plus, mic, Send and Stop copy the Claude app's Code-tab composer buttons 1:1 (SKY-1344): a 28px
 // rounded square with a 20px icon, no press scale, and only the focus ring animates (60ms).
@@ -80,7 +91,10 @@ interface ComposerProps {
   /** The chat this draft belongs to. A change drops a send that waits for a take's words. */
   chatKey?: string | number;
   value: string;
-  onChange: (v: string) => void;
+  /** The new draft with the models that it tags. Without tags, the whole draft is plain text. */
+  onChange: (v: string, tags?: readonly ModelTag[]) => void;
+  /** The models that `value` tags, with their places in it: the ones from the last `onChange`. */
+  modelTags?: readonly ModelTag[];
   onSubmit: () => void;
   onStop?: () => void;
   placeholder?: string;
@@ -151,6 +165,10 @@ interface ComposerProps {
   slash?: {
     commands: readonly SlashCommand[];
     run: (command: SlashCommand, arg: string, fromMenu: boolean) => void;
+    /** The text a command leaves in the draft; empty without it. */
+    rest?: string;
+    /** The models that `rest` tags. */
+    restTags?: readonly ModelTag[];
   };
   /** Items that go with the next message, such as line comments, shown above the draft. */
   chips?: React.ReactNode;
@@ -162,9 +180,60 @@ interface ComposerProps {
   mentions?: readonly string[];
   /** Installed skills that "@" lists above the files, as in Codex; a pick puts "$name " in the draft. */
   skills?: readonly SkillMention[];
-  /** Models that "@" lists first; a pick puts the plain name in the draft and calls `onPickModel`. */
+  /** Models that "@" lists first; a pick puts "@name " in the draft, or "@name effort " for a model
+   *  with effort levels. A full name that the user types is a tag too. `onChange` gives the tags.
+   *  Keep one array while the list is the same. */
   models?: readonly ModelMention[];
-  onPickModel?: (model: ModelMention) => void;
+  /** Set while this composer edits a sent message in the transcript: it takes focus, shows
+   *  Cancel, and Escape cancels. Its menus open down, as the message can sit at the top. */
+  onCancel?: () => void;
+}
+
+/** A menu that opens under an edited message can start below the fold. */
+function revealMenu(menu: HTMLElement | null) {
+  menu?.scrollIntoView?.({ block: "nearest" });
+}
+
+/** The "@" menu's second step: the effort of one model tag. The positions are in the document. */
+interface EffortStep {
+  model: ModelMention;
+  /** The "@query" that the tag replaces, or the tag whose effort changes. */
+  from: number;
+  to: number;
+  text: string;
+  /** Set for a tag that is in the draft already: its level, or null when it names none. */
+  edit?: { effort: string | null };
+}
+
+/** Put a tag in the draft with the cursor after it, and with one space when the tag is new. */
+function pickTag(
+  tr: Transaction,
+  tag: ModelTag,
+  text: string,
+  from: number,
+  to: number,
+  isNew: boolean,
+): Transaction {
+  insertTag(tr, tag, text, from, to);
+  const end = from + text.length;
+  if (isNew) tr.insertText(" ", end);
+  return tr.setSelection(TextSelection.create(tr.doc, isNew ? end + 1 : end)).scrollIntoView();
+}
+
+/** Whether the cursor and the text still are where the step opened. */
+function holdsStep(step: EffortStep, cursor: CursorBlock): boolean {
+  const caret = cursor.base + cursor.offset;
+  return (
+    cursor.text.slice(step.from - cursor.base, step.to - cursor.base) === step.text &&
+    caret <= step.to &&
+    caret >= (step.edit ? step.from : step.to)
+  );
+}
+
+/** The step's rows. A model with an unknown default first gets a row that names no level: then the
+ *  chat's agent chooses it, so the row says "Auto". */
+function effortRows({ efforts = [], defaultEffort }: ModelMention): Array<string | null> {
+  return defaultEffort && efforts.includes(defaultEffort) ? [...efforts] : [null, ...efforts];
 }
 
 /** One "@" menu row: a model, a skill or a repository file. */
@@ -241,13 +310,18 @@ interface CursorBlock {
   text: string;
   offset: number;
   base: number;
+  /** The cursor is between two characters of a tagged model. */
+  inTag: boolean;
 }
 
 /** Read the cursor's block from the editor, for the "@" file menu. */
 function cursorBlock(view: EditorView): CursorBlock {
   const { $head } = view.state.selection;
   const parent = $head.parent;
+  const { nodeBefore, nodeAfter } = $head;
+  const before = tagMarkOf(nodeBefore?.marks ?? []);
   return {
+    inTag: Boolean(before && $head.textOffset && before === tagMarkOf(nodeAfter?.marks ?? [])),
     text: parent.textBetween(0, parent.content.size, "\n", "\n"),
     offset: $head.parentOffset,
     base: $head.start(),
@@ -319,17 +393,34 @@ export function Composer({
   mentions,
   skills,
   models,
-  onPickModel,
+  onCancel,
+  modelTags = NO_TAGS,
 }: ComposerProps) {
   const inline = layout === "inline";
+  const menuSide = onCancel ? "origin-top top-full mt-2" : "origin-bottom bottom-full mb-2";
   const hasBar = Boolean(barStart || barEnd);
   const editorRef = React.useRef<RichEditorHandle | null>(null);
   const { locale } = useLocale();
 
   const valueRef = React.useRef(value);
+  const modelTagsRef = React.useRef(modelTags);
   React.useEffect(() => {
     valueRef.current = value;
-  }, [value]);
+    modelTagsRef.current = modelTags;
+  }, [value, modelTags]);
+  /** Every change of the draft by a program that keeps its text; `standingTags` has the rule. */
+  const putDraft = (next: string, tags = modelTagsRef.current) =>
+    onChange(next, standingTags(next, tags));
+  /**
+   * The newest draft in parts, for a change that comes after a wait. The split trims the space
+   * before the typed text, so the tags have their places in that text.
+   */
+  const latestDraft = (base = valueRef.current) => {
+    return {
+      parts: splitPastes(base),
+      tags: moveTags(base, modelTagsRef.current, typedPart),
+    };
+  };
   // Send during a take: it waits for the take's words, then sends the draft with them.
   const sendAfterTake = React.useRef(false);
   // The draft with the take's words, so the send waits until the host shows it.
@@ -345,10 +436,14 @@ export function Composer({
     onText: (text, incomplete) => {
       // The user checks cut-off words before they go out.
       if (incomplete) dropTakeSend();
-      const prev = valueRef.current;
-      const next = prev.trim() ? `${prev.replace(/\s+$/, "")} ${text}` : text;
+      const { parts, tags } = latestDraft();
+      const prev = parts.text;
+      const next = joinPastes({
+        ...parts,
+        text: prev.trim() ? `${prev.replace(/\s+$/, "")} ${text}` : text,
+      });
       if (sendAfterTake.current) takeDraft.current = next;
-      onChange(next);
+      putDraft(next, tags);
       // The editor remounts from the live text on this same commit —
       // focus it once it's back in the tree.
       requestAnimationFrame(() => editorRef.current?.focus());
@@ -398,14 +493,29 @@ export function Composer({
   );
   // Every agent chat passes its transcript for suggestions, so the same
   // messages feed the Up/Down recall of what the user sent.
-  const history = React.useMemo(() => sentHistory(suggest?.messages), [suggest?.messages]);
+  // Each entry has the tags that the draft shows for it, so an edit of the tags is seen as one.
+  const history = React.useMemo(
+    () =>
+      sentHistory(suggest?.messages).map(({ text, tags }) => ({
+        text,
+        tags: standingTags(text, tags),
+      })),
+    [suggest?.messages],
+  );
   const historyNav = React.useRef(HISTORY_IDLE);
   // Long pastes live in `value` as tagged blocks; the textarea only edits
   // what was typed, and each block shows as a card above it.
   const draft = splitPastes(value);
+  // The editor shows the typed text only. The split trims the space before it when the draft has a
+  // card, so a tag's places can differ from those in the draft.
+  const draftTags = React.useMemo(
+    () => moveTags(value, modelTags, typedPart),
+    [value, modelTags],
+  );
   const setPastes = (pastes: string[], text = draft.text) =>
-    onChange(joinPastes({ ...draft, text, pastes }));
-  const setFiles = (files: AttachedFile[]) => onChange(joinPastes({ ...draft, files }));
+    putDraft(joinPastes({ ...draft, text, pastes }), draftTags);
+  const setFiles = (files: AttachedFile[]) =>
+    putDraft(joinPastes({ ...draft, files }), draftTags);
 
   const [slashIndex, setSlashIndex] = React.useState(0);
   // Escape hides the menu for this exact draft; typing shows it again.
@@ -421,11 +531,17 @@ export function Composer({
       ? slashTokenLength(draft.text, slash.commands)
       : 0;
   // The editor compares the fields, so a new object each render is fine.
-  const skillHover = useSkillHover(picking || !skills ? NO_SKILLS : skills);
+  const ready = React.useMemo(
+    () => models?.filter((model) => !model.signedOut) ?? NO_MODELS,
+    [models],
+  );
+  const hoverCards = [...(skills ?? NO_SKILLS), ...modelTagCards(draftTags)];
+  const skillHover = useSkillHover(picking ? NO_SKILLS : hoverCards);
   const paint = {
     slashLength: tokenLength,
     mentions: Boolean(mentions?.length) && !picking,
     skills: !picking && skills ? skills.map((s) => s.name) : [],
+    models: picking ? NO_MODELS : ready,
   };
   const pickingCommand = picking
     ? slash?.commands.find((c) => c.name === picking && !c.hidden && c.options?.length)
@@ -446,27 +562,36 @@ export function Composer({
         ? slashMenu(draft.text, slash.commands)
         : null;
   // The cursor decides which "@query" the file menu filters by.
-  const [cursor, setCursor] = React.useState<CursorBlock>({ text: "", offset: 0, base: 1 });
+  const [cursor, setCursor] = React.useState<CursorBlock>({
+    text: "",
+    offset: 0,
+    base: 1,
+    inTag: false,
+  });
   const [mentionIndex, setMentionIndex] = React.useState(0);
   // Escape hides the file menu for the "@" at this position until the cursor leaves that "@query".
   const [mentionDismissed, setMentionDismissed] = React.useState<number | null>(null);
   const mentionListId = React.useId();
   const mentionTyped = mentionAt(cursor.text, cursor.offset);
+  const [effortStep, setEffortStep] = React.useState<EffortStep | null>(null);
+  const [effortIndex, setEffortIndex] = React.useState(0);
+  const effortListId = React.useId();
+  const canPick = !menu && focused && !disabled && !locked && !dictating;
+  const step = effortStep && canPick && holdsStep(effortStep, cursor) ? effortStep : null;
+  const stepRows = step ? effortRows(step.model) : [];
+  const stepRow = Math.min(effortIndex, Math.max(0, stepRows.length - 1));
   const mention =
     (mentions?.length || skills?.length || models?.length) &&
-    !menu &&
-    focused &&
-    !disabled &&
-    !locked &&
-    !dictating &&
+    canPick &&
+    !step &&
+    !cursor.inTag &&
     mentionTyped &&
     mentionDismissed !== cursor.base + mentionTyped.start
       ? mentionTyped
       : null;
-  const ready = models?.filter((model) => !model.signedOut);
   const mentionItems: MentionItem[] = mention
     ? [
-        ...(ready ? matchModels(ready, mention.query) : []).map(
+        ...matchModels(ready, mention.query).map(
           (model): MentionItem => ({ kind: "model", model }),
         ),
         ...(skills ? matchSkills(skills, mention.query) : []).map(
@@ -517,13 +642,16 @@ export function Composer({
     </>
   );
   const mentionRow = Math.min(mentionIndex, Math.max(0, mentionItems.length - 1));
-  const listId = mention ? mentionListId : slashListId;
+  const popup = Boolean(menu || mention || step);
+  const listId = step ? effortListId : mention ? mentionListId : slashListId;
   const slashRow = menu ? Math.min(slashIndex, menu.items.length - 1) : 0;
   const slashActiveId = menu?.items.length
     ? `${slashListId}-${slashRow}`
-    : mentionItems.length
-      ? `${mentionListId}-${mentionRow}`
-      : undefined;
+    : step
+      ? `${effortListId}-${stepRow}`
+      : mentionItems.length
+        ? `${mentionListId}-${mentionRow}`
+        : undefined;
   // Arrow keys can move the highlight past the menu's scroll edge.
   React.useEffect(() => {
     if (slashActiveId) document.getElementById(slashActiveId)?.scrollIntoView({ block: "nearest" });
@@ -567,9 +695,9 @@ export function Composer({
     for (const name of read.tooLarge)
       toast.error(msg("agent.composer.attach_too_large", { name, max_mb: MAX_ATTACHMENT_MB }));
     if (!read.attached.length) return;
-    const latest = splitPastes(base);
     const added = read.attached.map((file) => attachedFile(file.name, file.text));
-    onChange(joinPastes({ ...latest, files: [...latest.files, ...added] }));
+    const { parts, tags } = latestDraft(base);
+    putDraft(joinPastes({ ...parts, files: [...parts.files, ...added] }), tags);
     onOriginalFiles?.(read.attached.map((a, i) => ({ file: a.file, card: added[i]!.id })));
   };
 
@@ -614,7 +742,7 @@ export function Composer({
     const call = parseSlashCommand(text, slash.commands);
     if (!call) return false;
     // Clear first: a command may set the draft itself (a /fork at the first message restores it).
-    onChange("");
+    onChange(slash.rest ?? "", slash.restTags);
     if (call.command.hidden)
       // The isolates keep "/name" whole between right-to-left words.
       toast.error(msg("agent.slash.unavailable", { command: `\u2066/${call.command.name}\u2069` }));
@@ -641,23 +769,68 @@ export function Composer({
     refocus();
   };
 
+  const openStep = (next: EffortStep) => {
+    const rows = effortRows(next.model);
+    const level = next.edit?.effort ?? next.model.defaultEffort ?? null;
+    setEffortIndex(Math.max(0, rows.indexOf(level)));
+    setEffortStep(next);
+  };
+
+  /** Open the effort step of a tag in the draft; false when its model has no levels. */
+  const editTag = (token: DocModelToken | undefined): boolean => {
+    const view = editorRef.current?.view;
+    const model = ready.find((m) => m.value === token?.tag.value);
+    if (!view || !token || !model?.efforts?.length || disabled || locked) return false;
+    const { from, to, tag } = token;
+    const { head } = view.state.selection;
+    if (head < from || head > to)
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, to)));
+    setCursor(cursorBlock(view));
+    const text = view.state.doc.textBetween(from, to);
+    openStep({ model, from, to, text, edit: { effort: tag.effort ?? null } });
+    return true;
+  };
+
+  const pickEffort = (index: number) => {
+    const view = editorRef.current?.view;
+    if (!step || !view) return;
+    const token = modelTokenText(step.model, ready, stepRows[index]);
+    // A new tag gets one space after it, and a space that is there merges in.
+    const spaced = !step.edit && cursor.text[step.to - cursor.base] === " ";
+    const { value: model, label } = step.model;
+    const effort = stepRows[index];
+    const tag = effort ? { value: model, label, effort } : { value: model, label };
+    view.dispatch(
+      pickTag(view.state.tr, tag, token, step.from, step.to + (spaced ? 1 : 0), !step.edit),
+    );
+    setEffortStep(null);
+    view.focus();
+  };
+
   const pickMention = (index: number) => {
     const item = mentionItems[index];
     const view = editorRef.current?.view;
     if (!mention || !item || !view) return;
     // As insertMention: the token replaces "@query", and one space after the cursor merges in.
     // A skill goes in as "$name", the token the server and Codex read as a picked skill.
-    // A model goes in as its plain name: the tag is the chip, never the text.
-    const token =
-      item.kind === "model"
-        ? `${item.model.name} `
-        : item.kind === "skill"
-          ? `$${item.skill.name} `
-          : `@${item.path} `;
+    // A model goes in as "@name", and one with effort levels first asks for the level.
+    if (item.kind === "model" && item.model.efforts?.length) {
+      const from = cursor.base + mention.start;
+      const to = cursor.base + cursor.offset;
+      const text = cursor.text.slice(mention.start, cursor.offset);
+      openStep({ model: item.model, from, to, text });
+      return;
+    }
     const from = cursor.base + mention.start;
     const to = cursor.base + cursor.offset + (cursor.text[cursor.offset] === " " ? 1 : 0);
-    view.dispatch(view.state.tr.insertText(token, from, to).scrollIntoView());
-    if (item.kind === "model") onPickModel?.(item.model);
+    if (item.kind === "model") {
+      const { value: model, label } = item.model;
+      const token = modelTokenText(item.model, ready);
+      view.dispatch(pickTag(view.state.tr, { value: model, label }, token, from, to, true));
+    } else {
+      const token = item.kind === "skill" ? `$${item.skill.name} ` : `@${item.path} `;
+      view.dispatch(view.state.tr.insertText(token, from, to).scrollIntoView());
+    }
     setMentionIndex(0);
     view.focus();
   };
@@ -733,7 +906,8 @@ export function Composer({
   const editPending = async (id: string) => {
     const text = await midTurn?.edit(id);
     if (text == null) return;
-    onChange(appendToDraft(valueRef.current, text));
+    const { parts, tags } = latestDraft();
+    putDraft(joinPastes({ ...parts, text: appendToDraft(parts.text, text) }), tags);
     refocus();
   };
 
@@ -767,11 +941,49 @@ export function Composer({
       )
     )
       return;
-    if (mention) {
-      const step = stepSlashMenu(mentionRow, mentionItems.length, e.key);
-      if (step !== undefined) {
+    const bareKey = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
+    if (step) {
+      const next = stepSlashMenu(stepRow, stepRows.length, e.key);
+      if (next !== undefined) {
         e.preventDefault();
-        setMentionIndex(step);
+        setEffortIndex(next);
+        return;
+      }
+      // Without a tag yet, both keys go back to the models: the "@query" is still there.
+      if (e.key === "Escape" || (e.key === "Backspace" && bareKey && !step.edit)) {
+        e.preventDefault();
+        e.stopPropagation();
+        setEffortStep(null);
+        return;
+      }
+      if ((e.key === "Tab" || e.key === "Enter") && !e.shiftKey) {
+        e.preventDefault();
+        pickEffort(stepRow);
+        return;
+      }
+    }
+    if (ready.length && view.state.selection.empty) {
+      const { head } = view.state.selection;
+      const token = docModelTokens(view.state.doc).find((t) => head > t.from && head <= t.to);
+      if (token && e.key === "ArrowDown" && e.altKey && editTag(token)) {
+        e.preventDefault();
+        return;
+      }
+      // A part of an effort word names no level, so Backspace removes the word.
+      if (token && e.key === "Backspace" && bareKey && head === token.to && token.nameEnd < head) {
+        e.preventDefault();
+        const { value: model, label } = token.tag;
+        const name = view.state.doc.textBetween(token.from, token.nameEnd);
+        const tag = { value: model, label };
+        view.dispatch(pickTag(view.state.tr, tag, name, token.from, token.to, false));
+        return;
+      }
+    }
+    if (mention) {
+      const next = stepSlashMenu(mentionRow, mentionItems.length, e.key);
+      if (next !== undefined) {
+        e.preventDefault();
+        setMentionIndex(next);
         return;
       }
       if (e.key === "Escape") {
@@ -830,13 +1042,18 @@ export function Composer({
       dismissSuggestion();
       return;
     }
+    if (onCancel && e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      onCancel();
+      return;
+    }
     // In a list, a heading or code, Enter and Tab edit the draft instead of sending it.
-    const plainKey = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
-    if (plainKey && e.key === "Enter" && enterIsEditing(view.state)) return;
-    if (plainKey && e.key === "Tab" && tabIsEditing(view)) return;
+    if (bareKey && e.key === "Enter" && enterIsEditing(view.state)) return;
+    if (bareKey && e.key === "Tab" && tabIsEditing(view)) return;
     const { sendKey, followUp } = readDevicePrefs();
     // With Cmd/Ctrl+Enter as the send key, plain Enter is the editor's new line.
-    if (plainKey && e.key === "Enter" && sendKey === "mod-enter") return;
+    if (bareKey && e.key === "Enter" && sendKey === "mod-enter") return;
     if (midTurn && !disabled) {
       const action = midTurnKeyAction(e, {
         streaming: Boolean(streaming),
@@ -865,11 +1082,12 @@ export function Composer({
     const inCode = Boolean(view.state.selection.$from.parent.type.spec.code);
     const direction = menuOpen || inCode ? null : historyKeyDirection(e, historyField(view));
     if (direction) {
-      const step = stepHistory(history, historyNav.current, value, direction);
+      const now = { text: value, tags: modelTags };
+      const step = stepHistory(history, historyNav.current, now, direction);
       if (step) {
         e.preventDefault();
         historyNav.current = step.nav;
-        onChange(step.value);
+        putDraft(step.entry.text, step.entry.tags);
         refocus();
       }
       return;
@@ -975,11 +1193,13 @@ export function Composer({
           {menu && (
             // The highlight block sits beside the listbox, so the listbox owns only its rows.
             <div
+              ref={onCancel ? revealMenu : undefined}
               data-state="open"
               // A click on the header, padding or scrollbar must not blur the textarea and close the menu.
               onMouseDown={(e) => e.preventDefault()}
               className={cn(
-                "bui-menu origin-bottom absolute inset-x-0 bottom-full z-20 mb-2",
+                "bui-menu absolute inset-x-0 z-20",
+                menuSide,
                 "isolate max-h-72 overflow-y-auto overscroll-contain border border-border/70 bg-popover p-1 shadow-[var(--shadow-float)]",
               )}
             >
@@ -1073,13 +1293,82 @@ export function Composer({
               </div>
             </div>
           )}
-          {mention && (
-            // The highlight block sits beside the listbox, so the listbox owns only its rows.
+          {step && (
             <div
+              ref={onCancel ? revealMenu : undefined}
               data-state="open"
               onMouseDown={(e) => e.preventDefault()}
               className={cn(
-                "bui-menu origin-bottom absolute inset-x-0 bottom-full z-20 mb-2",
+                "bui-menu absolute inset-x-0 z-20",
+                menuSide,
+                "isolate max-h-72 overflow-y-auto overscroll-contain border border-border/70 bg-popover p-1 shadow-[var(--shadow-float)]",
+              )}
+            >
+              <SlidingHighlight />
+              <div className="flex min-w-0 items-center gap-2 px-2.5 pb-1 pt-1 text-xs text-muted-foreground">
+                {!step.edit && (
+                  <button
+                    type="button"
+                    // Focus stays in the editor, where Escape does the same.
+                    tabIndex={-1}
+                    aria-label={msg("app.nav.back")}
+                    onClick={() => setEffortStep(null)}
+                    className="-ms-1 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-muted hover:text-foreground any-pointer-coarse:size-11"
+                  >
+                    <CaretLeft aria-hidden className="size-3.5 rtl:-scale-x-100" />
+                  </button>
+                )}
+                <span aria-hidden className="flex size-4 shrink-0 items-center justify-center">
+                  {step.model.icon}
+                </span>
+                <bdi dir="ltr" className="min-w-0 truncate text-foreground">
+                  {step.model.name}
+                </bdi>
+                <span className="shrink-0">{msg("agent.model_menu.effort_label")}</span>
+              </div>
+              <div
+                id={effortListId}
+                role="listbox"
+                aria-label={`${step.model.name}: ${msg("agent.model_menu.effort_label")}`}
+                className="flex flex-col"
+              >
+                {stepRows.map((level, i) => {
+                  const current = step.edit?.effort === level;
+                  return (
+                    <SlashRow
+                      key={level ?? ""}
+                      id={`${effortListId}-${i}`}
+                      active={i === stepRow}
+                      checked={step.edit ? current : undefined}
+                      onPick={() => pickEffort(i)}
+                      onHover={() => setEffortIndex(i)}
+                    >
+                      <span className="flex min-w-0 flex-1 items-baseline gap-2">
+                        <span className={cn("truncate text-foreground", current && "font-medium")}>
+                          {level ? effortLabel(level) : msg("agent.model_menu.auto")}
+                        </span>
+                        {level && level === step.model.defaultEffort && (
+                          <span className="shrink-0 text-xs text-muted-foreground">
+                            {msg("agent.model_menu.effort_default")}
+                          </span>
+                        )}
+                      </span>
+                      {current && <Check aria-hidden className="size-3.5 shrink-0 text-primary" />}
+                    </SlashRow>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+          {mention && (
+            // The highlight block sits beside the listbox, so the listbox owns only its rows.
+            <div
+              ref={onCancel ? revealMenu : undefined}
+              data-state="open"
+              onMouseDown={(e) => e.preventDefault()}
+              className={cn(
+                "bui-menu absolute inset-x-0 z-20",
+                menuSide,
                 "isolate max-h-72 overflow-y-auto overscroll-contain border border-border/70 bg-popover p-1 shadow-[var(--shadow-float)]",
               )}
             >
@@ -1119,6 +1408,12 @@ export function Composer({
                               </bdi>
                             )}
                           </span>
+                          {Boolean(item.model.efforts?.length) && (
+                            <CaretRight
+                              aria-hidden
+                              className="size-3 shrink-0 text-muted-foreground rtl:-scale-x-100"
+                            />
+                          )}
                         </SlashRow>
                       </React.Fragment>
                     );
@@ -1241,7 +1536,7 @@ export function Composer({
             </div>
           )}
           {!dictating ? (
-            // `contents` keeps the layout; the box only catches hovers on skill tokens.
+            // `contents` keeps the layout; the box only catches the pointer on skill and model tokens.
             <div
               data-agent-composer=""
               className="contents"
@@ -1249,20 +1544,34 @@ export function Composer({
               onPointerOut={skillHover.onPointerOut}
               onPointerDown={skillHover.onPointerDown}
               onKeyDown={skillHover.onKeyDown}
+              onClick={(e) => {
+                const at = (e.target as Element).closest<HTMLElement>("[data-skill-at^='model-']");
+                const view = editorRef.current?.view;
+                if (!at || !view || !view.state.selection.empty) return;
+                const token = docModelTokens(view.state.doc)[
+                  Number(at.dataset.skillAt!.slice("model-".length))
+                ];
+                // A second click on the tag closes its menu.
+                if (step?.edit && step.from === token?.from) setEffortStep(null);
+                else editTag(token);
+              }}
             >
               <RichMarkdownEditor
                 handleRef={editorRef}
+                autoFocus={Boolean(onCancel)}
                 value={draft.text}
-                onChange={(text) => {
+                tags={draftTags}
+                onChange={(text, tags) => {
                   setSlashIndex(0);
                   setSlashDismissed(null);
                   setMentionIndex(0);
-                  onChange(joinPastes({ ...draft, text }));
+                  onChange(joinPastes({ ...draft, text }), tags);
                 }}
                 onSelectionChange={(view) => {
                   const next = cursorBlock(view);
                   const typed = mentionAt(next.text, next.offset);
                   setCursor(next);
+                  setEffortStep((open) => (open && holdsStep(open, next) ? open : null));
                   setMentionDismissed((at) => (typed && at === next.base + typed.start ? at : null));
                 }}
                 onPaste={inline || !attachments ? undefined : handlePaste}
@@ -1270,6 +1579,7 @@ export function Composer({
                 onFocus={() => setFocused(true)}
                 onBlur={() => {
                   setFocused(false);
+                  setEffortStep(null);
                   // In a picker the draft is only the options' filter, so it
                   // must not stay behind as a message to send.
                   if (picking) {
@@ -1282,10 +1592,10 @@ export function Composer({
                 paint={paint}
                 attributes={{
                   "aria-describedby": suggestion ? suggestionHintId : undefined,
-                  role: menu || mention ? "combobox" : undefined,
-                  "aria-autocomplete": menu || mention ? "list" : undefined,
-                  "aria-controls": menu || mention ? listId : undefined,
-                  "aria-expanded": menu || mention ? "true" : undefined,
+                  role: popup ? "combobox" : undefined,
+                  "aria-autocomplete": popup ? "list" : undefined,
+                  "aria-controls": popup ? listId : undefined,
+                  "aria-expanded": popup ? "true" : undefined,
                   "aria-activedescendant": slashActiveId,
                 }}
                 wrapperClassName={inline ? "min-w-0 flex-1" : undefined}
@@ -1395,6 +1705,11 @@ export function Composer({
               </div>
             )}
             <div className="ms-auto flex min-w-0 items-center justify-end gap-1.5">
+              {onCancel && !dictating && (
+                <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
+                  {msg("shared.agent.cancel")}
+                </Button>
+              )}
               {showMic && !recording && (
                 <TooltipButton tooltip={msg("agent.composer.record")} side="top">
                   <Button

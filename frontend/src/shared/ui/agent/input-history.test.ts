@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { HISTORY_IDLE, historyKeyDirection, sentHistory, stepHistory } from "./input-history.ts";
+import { HISTORY_IDLE, historyKeyDirection, sentHistory, stepHistory, type HistoryNav } from "./input-history.ts";
 import type { AgentMessage } from "./types.ts";
 
 const key = (k: string, mods: Partial<{ shiftKey: boolean; altKey: boolean; ctrlKey: boolean; metaKey: boolean }> = {}) => ({
@@ -17,6 +17,13 @@ const key = (k: string, mods: Partial<{ shiftKey: boolean; altKey: boolean; ctrl
 
 const caret = (value: string, at: number, end = at) => ({ value, selectionStart: at, selectionEnd: end });
 
+const entry = (text: string) => ({ text, tags: [] });
+/** `stepHistory` on texts without tags. */
+function stepText(texts: string[], nav: HistoryNav, value: string, direction: "older" | "newer") {
+  const step = stepHistory(texts.map(entry), nav, entry(value), direction);
+  return step && { nav: step.nav, value: step.entry.text };
+}
+
 test("sentHistory keeps visible user messages, oldest first, without repeats in a row", () => {
   const messages: AgentMessage[] = [
     { role: "user", content: "kickoff", hidden: true },
@@ -27,8 +34,17 @@ test("sentHistory keeps visible user messages, oldest first, without repeats in 
     { role: "user", content: "second" },
     { role: "user", content: "first" },
   ];
-  assert.deepEqual(sentHistory(messages), ["first", "second", "first"]);
+  assert.deepEqual(sentHistory(messages).map(({ text }) => text), ["first", "second", "first"]);
   assert.deepEqual(sentHistory(undefined), []);
+});
+
+test("sentHistory keeps two messages in a row with one text and different tags", () => {
+  const tags = [{ value: "m", label: "M", at: [[0, 2]] as const }];
+  const sent = (modelTags?: typeof tags): AgentMessage => ({ role: "user", content: "@M", modelTags });
+  assert.deepEqual(sentHistory([sent(tags), sent(tags), sent()]), [
+    { text: "@M", tags },
+    { text: "@M", tags: [] },
+  ]);
 });
 
 test("historyKeyDirection: Up only on the first line, Down only on the last line", () => {
@@ -55,66 +71,92 @@ test("stepHistory walks back newest first and forward to the saved draft", () =>
   let value = "my draft";
   const seen: string[] = [];
   for (let i = 0; i < 3; i++) {
-    const step = stepHistory(entries, nav, value, "older");
+    const step = stepText(entries, nav, value, "older");
     assert.ok(step);
     ({ nav, value } = step);
     seen.push(value);
   }
   assert.deepEqual(seen, ["c", "b", "a"]);
-  assert.equal(stepHistory(entries, nav, value, "older"), null, "stops at the oldest entry");
+  assert.equal(stepText(entries, nav, value, "older"), null, "stops at the oldest entry");
 
   const forward: string[] = [];
   for (let i = 0; i < 3; i++) {
-    const step = stepHistory(entries, nav, value, "newer");
+    const step = stepText(entries, nav, value, "newer");
     assert.ok(step);
     ({ nav, value } = step);
     forward.push(value);
   }
   assert.deepEqual(forward, ["b", "c", "my draft"]);
   assert.deepEqual(nav, HISTORY_IDLE);
-  assert.equal(stepHistory(entries, nav, value, "newer"), null, "nothing newer than the draft");
+  assert.equal(stepText(entries, nav, value, "newer"), null, "nothing newer than the draft");
 });
 
 test("stepHistory does nothing with no history", () => {
-  assert.equal(stepHistory([], HISTORY_IDLE, "", "older"), null);
-  assert.equal(stepHistory([], HISTORY_IDLE, "", "newer"), null);
+  assert.equal(stepText([], HISTORY_IDLE, "", "older"), null);
+  assert.equal(stepText([], HISTORY_IDLE, "", "newer"), null);
 });
 
 test("an edited entry becomes the new draft", () => {
   const entries = ["a", "b"];
-  const first = stepHistory(entries, HISTORY_IDLE, "", "older");
+  const first = stepText(entries, HISTORY_IDLE, "", "older");
   assert.ok(first);
   assert.equal(first.value, "b");
   // The user edits the recalled "b", then browses again.
-  const older = stepHistory(entries, first.nav, "b edited", "older");
+  const older = stepText(entries, first.nav, "b edited", "older");
   assert.ok(older);
   assert.equal(older.value, "b", "browsing restarts from the newest entry");
-  const back = stepHistory(entries, older.nav, older.value, "newer");
+  const back = stepText(entries, older.nav, older.value, "newer");
   assert.ok(back);
   assert.equal(back.value, "b edited", "the edit is kept as the draft");
 });
 
+const RECALLED = { value: "m", label: "M", effort: "high", at: [[4, 6]] as const };
+for (const [name, before, after] of [
+  ["a new tag", [], [RECALLED]],
+  ["a removed tag", [RECALLED], []],
+  ["another effort", [RECALLED], [{ ...RECALLED, effort: "low" }]],
+  ["another model", [RECALLED], [{ ...RECALLED, value: "n" }]],
+  ["another of two equal names", [RECALLED], [{ ...RECALLED, at: [[7, 9]] as const }]],
+] as const)
+  test(`a recalled entry with ${name} becomes the new draft`, () => {
+    const text = "ask @M @M";
+    const entries = [entry("a"), { text, tags: before }];
+    const recalled = stepHistory(entries, HISTORY_IDLE, entry(""), "older")!;
+    const edited = { text, tags: after };
+    const older = stepHistory(entries, recalled.nav, edited, "older")!;
+    assert.deepEqual(older.entry, entries[1], "browsing restarts from the newest entry");
+    assert.deepEqual(stepHistory(entries, older.nav, older.entry, "newer")!.entry, edited);
+  });
+
+test("a recalled entry with the same tags browses on", () => {
+  const { at, effort, label, value } = RECALLED;
+  const entries = [entry("a"), { text: "ask @M", tags: [RECALLED] }];
+  const recalled = stepHistory(entries, HISTORY_IDLE, entry(""), "older")!;
+  const now = { text: "ask @M", tags: [{ at, effort, label, value }] };
+  assert.equal(stepHistory(entries, recalled.nav, now, "older")!.entry.text, "a");
+});
+
 test("a sent message resets browsing", () => {
   const entries = ["a", "b"];
-  const first = stepHistory(entries, HISTORY_IDLE, "", "older");
+  const first = stepText(entries, HISTORY_IDLE, "", "older");
   assert.ok(first);
   // The recalled "b" was sent again (a repeat in a row adds no entry) and the composer is empty.
-  const after = stepHistory(entries, first.nav, "", "older");
+  const after = stepText(entries, first.nav, "", "older");
   assert.ok(after);
   assert.equal(after.value, "b");
-  assert.equal(stepHistory(entries, first.nav, "", "newer"), null);
+  assert.equal(stepText(entries, first.nav, "", "newer"), null);
 });
 
 test("a message that arrives while browsing keeps the draft", () => {
-  const first = stepHistory(["a", "b", "c"], HISTORY_IDLE, "my draft", "older");
+  const first = stepText(["a", "b", "c"], HISTORY_IDLE, "my draft", "older");
   assert.ok(first);
   assert.equal(first.value, "c");
   // A queued follow-up auto-sends, so the transcript grows while "c" is shown.
   const grown = ["a", "b", "c", "d"];
-  const newer = stepHistory(grown, first.nav, first.value, "newer");
+  const newer = stepText(grown, first.nav, first.value, "newer");
   assert.ok(newer);
   assert.equal(newer.value, "d");
-  const back = stepHistory(grown, newer.nav, newer.value, "newer");
+  const back = stepText(grown, newer.nav, newer.value, "newer");
   assert.ok(back);
   assert.equal(back.value, "my draft");
 });

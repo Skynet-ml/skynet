@@ -91,7 +91,7 @@ type Agent = ReturnType<typeof useGeneralistAgent>;
 type SavedMessages = import("./use-generalist-agent.ts").SavedMessages;
 
 /** Render the hook; ``titles`` records each ``onConversationTitle`` call. */
-async function mount() {
+async function mount(wizardState: Record<string, unknown> = {}) {
   const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
   Object.assign(globalThis, {
     window: dom.window,
@@ -106,7 +106,7 @@ async function mount() {
   const agent: { current: Agent | null } = { current: null };
   function Probe() {
     agent.current = useGeneralistAgent({
-      wizardState: {} as never,
+      wizardState: wizardState as never,
       trustMode: "supervised",
       onConversationTitle: (...args) => titles.push(args),
       onConversationTitleMissed: (...args) => missed.push(args),
@@ -2107,24 +2107,177 @@ for (const outcome of ["ended", "unknown"]) {
     }
   });
 }
-test("a turn sends its tagged models, and an edit and a retry send them again", async () => {
+
+test("a turn sends its tagged models with their effort, and an edit and a retry send them again", async () => {
   const { agent, calls, act, unmount } = await mount();
-  const modelTags = [{ value: "codex-cli/gpt", label: "GPT-6 · Codex" }];
+  const gpt = { value: "codex-cli/gpt", label: "GPT-6 · Codex" };
+  const modelTags = [{ ...gpt, effort: "high", at: [[4, 15]] as const }];
+  const finish = (n: number) =>
+    act(() => {
+      calls[n]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "ask" });
+      calls[n]!.handlers.onDone!(done);
+    });
   try {
-    await act(() => agent().send("ask GPT-6", undefined, { modelTags }));
+    await act(() => agent().send("ask @GPT-6\u00a0High", undefined, { modelTags }));
     assert.deepEqual(calls[0]!.req.model_tags, modelTags);
     assert.deepEqual(agent().messages[0]?.modelTags, modelTags);
+    await finish(0);
+    await act(() => agent().editAndResend(0, "ask @GPT-6\u00a0High again", modelTags));
+    assert.deepEqual(calls[1]!.req.model_tags, modelTags);
+    await act(() => agent().retry());
+    assert.deepEqual(calls[2]!.req.model_tags, modelTags);
+    await finish(2);
+    const low = [{ ...gpt, effort: "low", at: [[4, 14]] as const }];
+    await act(() => agent().editAndResend(0, "ask @GPT-6\u00a0Low again", low));
+    assert.deepEqual(calls[3]!.req.model_tags, low);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a send and an edit that trim the message move its tags with the text", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const tag = { value: "codex-cli/gpt", label: "GPT-6 · Codex" };
+  const spaced = [{ ...tag, at: [[6, 12]] as const }];
+  const sent = [{ ...tag, at: [[4, 10]] }];
+  try {
+    await act(() => agent().send("  ask @GPT-6 ", undefined, { modelTags: spaced }));
+    assert.deepEqual(calls[0]!.req.model_tags, sent);
     await act(() => {
       calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "ask" });
       calls[0]!.handlers.onDone!(done);
     });
-    await act(() => agent().editAndResend(0, "ask GPT-6 again"));
-    assert.deepEqual(calls[1]!.req.model_tags, modelTags);
-    await act(() => agent().retry());
-    assert.deepEqual(calls[2]!.req.model_tags, modelTags);
+    await act(() => agent().editAndResend(0, " \nask @GPT-6 again", spaced));
+    assert.deepEqual(calls[1]!.req.model_tags, sent);
   } finally {
     await unmount();
   }
+});
+
+test("an edit that records no tag sends none, whatever its text says", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("Start the plan with @GPT-6"));
+    await act(() => {
+      calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "ask" });
+      calls[0]!.handlers.onDone!(done);
+    });
+    await act(() => agent().editAndResend(0, "Start the plan with @GPT-6 now"));
+    assert.equal("model_tags" in calls[1]!.req, false);
+  } finally {
+    await unmount();
+  }
+});
+
+test("an edit with its own tags, files and settings sends those in place of the old ones", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const old = [{ value: "codex-cli/gpt", label: "GPT-6 · Codex" }];
+  const next = [{ value: "claude-cli/opus", label: "Opus · Claude", at: [[4, 9]] as [number, number][] }];
+  const shot = { id: "m-1", name: "a.png", kind: "image" as const, url: "" };
+  const other = { ...shot, id: "m-2", name: "b.png" };
+  try {
+    await act(() => agent().send("first", undefined, { modelTags: old, media: [shot] }));
+    await act(() => {
+      calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "first" });
+      calls[0]!.handlers.onDone!(done);
+    });
+    await act(() =>
+      agent().editAndResend(0, "ask @Opus", next, {
+        media: [other],
+        override: { job_name: "from the edit" },
+      }),
+    );
+    assert.deepEqual(calls[1]!.req.model_tags, next);
+    assert.deepEqual(calls[1]!.req.media_ids, ["m-2"]);
+    assert.equal(calls[1]!.req.wizard_state?.job_name, "from the edit");
+    await act(() => calls[1]!.handlers.onDone!(done));
+    // The user removed the tag and the text, and kept a file.
+    await act(() => agent().editAndResend(0, "", undefined, { media: [other] }));
+    assert.equal(calls.length, 3);
+    assert.equal("model_tags" in calls[2]!.req, false);
+    assert.deepEqual(calls[2]!.req.media_ids, ["m-2"]);
+    await act(() => calls[2]!.handlers.onDone!(done));
+    // The user removed the last file, so the old message's file does not come back.
+    await act(() => agent().editAndResend(0, "no file", undefined, { media: undefined }));
+    assert.equal(calls[3]!.req.media_ids, undefined);
+  } finally {
+    await unmount();
+  }
+});
+
+test("an edit that uploads a dataset drops the wizard's library dataset, and later turns keep the upload", async () => {
+  const library = {
+    source_dataset_id: "lib-1",
+    input_fields: ["old"],
+    expected_field: "old",
+    columns_configured: true,
+  };
+  const { agent, calls, act, unmount } = await mount(library);
+  const wizard = (n: number) => calls[n]!.req.wizard_state as Record<string, unknown>;
+  try {
+    await act(() => agent().send("first"));
+    await act(() => calls[0]!.handlers.onDone!(done));
+    assert.equal(wizard(0).source_dataset_id, "lib-1");
+    // The override that the dataset card gives for an upload.
+    await act(() =>
+      agent().editAndResend(0, "use it", undefined, {
+        override: {
+          staged_dataset_id: "up-1",
+          source_dataset_id: undefined,
+          dataset_ready: true,
+          dataset_columns: ["q", "a"],
+          input_fields: undefined,
+          expected_field: undefined,
+          columns_configured: undefined,
+        },
+      }),
+    );
+    assert.equal(wizard(1).staged_dataset_id, "up-1");
+    for (const field of Object.keys(library)) {
+      assert.equal(wizard(1)[field], undefined, `the edit still sends the old ${field}`);
+    }
+    await act(() => calls[1]!.handlers.onDone!(done));
+    await act(() => agent().send("next"));
+    assert.equal(wizard(2).staged_dataset_id, "up-1");
+    assert.deepEqual(wizard(2).dataset_columns, ["q", "a"]);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a first edit in a chat loaded from history leaves the state that a first send leaves", async () => {
+  const up = (id: string) => ({ staged_dataset_id: id, source_dataset_id: undefined, dataset_ready: true });
+  const media = [{ id: "m1", name: "shot.png", kind: "image" as const, url: "/i" }];
+  // Each path sends d1 in chat A, d2 in chat B, then a follow-up and a retry of it in A.
+  const run = async (first: (agent: Agent) => void) => {
+    const wizard: Record<string, unknown> = {};
+    const { agent, calls, act, unmount } = await mount(wizard);
+    try {
+      await act(() => agent().openConversation("A", said("one", "reply")));
+      await act(() => first(agent()));
+      wizard.staged_dataset_id = "d1";
+      await act(() => agent().openConversation("B", []));
+      await act(() => void agent().send("other", up("d2")));
+      wizard.staged_dataset_id = "d2";
+      await act(() => void agent().activateConversation("A"));
+      await act(() => calls[0]!.handlers.onDone!(done));
+      await act(() => void agent().send("again"));
+      await act(() => calls[2]!.handlers.onDone!(done));
+      await act(() => agent().retry());
+      assert.equal(calls.length, 4);
+      const ids = calls.map((c) => (c.req.wizard_state as Record<string, unknown>).staged_dataset_id);
+      // The history before the first turn differs by design, and each turn has its own steer key.
+      const later = calls.slice(2).map(({ req }) => ({ ...req, chat_history: null, steer_key: null }));
+      return { ids, later };
+    } finally {
+      await unmount();
+    }
+  };
+  const tags = [{ value: "codex-cli/gpt", label: "GPT-6 · Codex", at: [[4, 10]] as const }];
+  const sent = await run((agent) => void agent.send("ask @GPT-6", up("d1"), { media, modelTags: tags }));
+  const edited = await run((agent) => void agent.editAndResend(0, "ask @GPT-6", tags, { media, override: up("d1") }));
+  assert.deepEqual(sent.ids, ["d1", "d2", "d1", "d1"]);
+  assert.deepEqual(edited, sent);
 });
 
 test("a turn with no tagged models sends none, whatever its text says", async () => {
