@@ -4928,7 +4928,7 @@
   "local_providers.wizard.title": "공급자 추가",
   "connectors.mcp.status.sync": "동기화하려면 다시 연결",
   "connectors.mcp.link_prompt": "원격 서버를 추가하려면 로그인하세요. 이 Mac과 웹에서 같은 서버를 사용합니다.",
-  "agent.subagents.back": "하위 에이전트로 돌아가기",
+  "agent.subagents.back": "백그라운드 작업으로 돌아가기",
   "agent.subagents.open": "열기",
   "agent.subagents.open_named": "하위 에이전트 열기: {title}",
   "agent.subagents.stop": "중지",
@@ -5028,7 +5028,7 @@
   "sidebar.chats.open_in_finder": "Finder에서 열기",
   "sidebar.chats.open_in_github": "GitHub에서 열기",
   "sidebar.chats.open_in_gitlab": "GitLab에서 열기",
-  "agent.tool.todo_write.title": "Updated to-do list",
+  "agent.tool.todo_write.title": "할 일 목록 업데이트됨",
   "agent.cli.plan_stale": "이 목록은 마지막 메시지 이전의 것입니다.",
   "agent.cli.todos_more": "{count, plural, other {남은 단계 #개}}",
   "agent.terminal.name": "터미널 {n}"

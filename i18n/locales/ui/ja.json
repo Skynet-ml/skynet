@@ -4928,7 +4928,7 @@
   "local_providers.wizard.title": "プロバイダーを追加",
   "connectors.mcp.status.sync": "同期するには再接続",
   "connectors.mcp.link_prompt": "リモートサーバーを追加するにはサインインしてください。この Mac と Web で同じサーバーが使われます。",
-  "agent.subagents.back": "サブエージェント一覧に戻る",
+  "agent.subagents.back": "バックグラウンドタスク一覧に戻る",
   "agent.subagents.open": "開く",
   "agent.subagents.open_named": "サブエージェントを開く: {title}",
   "agent.subagents.stop": "停止",
@@ -5028,7 +5028,7 @@
   "sidebar.chats.open_in_finder": "Finderで開く",
   "sidebar.chats.open_in_github": "GitHubで開く",
   "sidebar.chats.open_in_gitlab": "GitLabで開く",
-  "agent.tool.todo_write.title": "Updated to-do list",
+  "agent.tool.todo_write.title": "ToDo リストを更新しました",
   "agent.cli.plan_stale": "このリストは最後のメッセージより前のものです。",
   "agent.cli.todos_more": "{count, plural, other {残り # 件のステップ}}",
   "agent.terminal.name": "ターミナル {n}"

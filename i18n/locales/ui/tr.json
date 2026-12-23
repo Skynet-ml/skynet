@@ -4928,7 +4928,7 @@
   "local_providers.wizard.title": "Sağlayıcı ekle",
   "connectors.mcp.status.sync": "Eşitlemek için yeniden bağlayın",
   "connectors.mcp.link_prompt": "Uzak sunucu eklemek için giriş yapın. Bu Mac'te ve web'de aynı sunucular görünür.",
-  "agent.subagents.back": "Alt ajanlara dön",
+  "agent.subagents.back": "Arka plan görevlerine dön",
   "agent.subagents.open": "Aç",
   "agent.subagents.open_named": "Alt ajanı aç: {title}",
   "agent.subagents.stop": "Durdur",
@@ -5028,7 +5028,7 @@
   "sidebar.chats.open_in_finder": "Finder'da aç",
   "sidebar.chats.open_in_github": "GitHub'da aç",
   "sidebar.chats.open_in_gitlab": "GitLab'de aç",
-  "agent.tool.todo_write.title": "Updated to-do list",
+  "agent.tool.todo_write.title": "Yapılacaklar listesi güncellendi",
   "agent.cli.plan_stale": "Bu liste son mesajınızdan öncesine ait.",
   "agent.cli.todos_more": "{count, plural, one {# adım daha} other {# adım daha}}",
   "agent.terminal.name": "Terminal {n}"

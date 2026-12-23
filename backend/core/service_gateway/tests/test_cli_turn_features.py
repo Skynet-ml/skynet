@@ -1431,6 +1431,44 @@ async def test_each_turn_stores_and_reports_its_session_turn_index(
     assert (stored["session"], stored["turns"]) == (reports[2]["session"], 2)
 
 
+@pytest.mark.parametrize(("wake", "joined"), [(False, True), (True, False)], ids=["joined-user-turn", "wake-turn"])
+async def test_a_turn_the_cli_began_leaves_no_count_so_an_edit_and_a_fork_replay_the_history(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, wake: bool, joined: bool
+) -> None:
+    """The CLI's own turn holds one prompt for each background task that ended, so no count is right.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: Holds the chat's folder and its fork's folder.
+        wake: Whether the turn only streams the CLI's own turn.
+        joined: Whether the CLI's own turn ran inside a user turn.
+    """
+    chat = tmp_path / "chat"
+    chat.mkdir()
+    end = TurnCompleted(resume_id="s-1", joined=joined)
+    factory = _install(monkeypatch, _events(TextDelta("ok"), end), frozenset({"fork", "rollback"}))
+    state_file = chat / "cli-session.json"
+    state = {"provider": "fake", "cwd": str(chat), "resume_id": "s-1", "session": "k", "turns": 2}
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+    events: list[dict[str, Any]] = []
+    await _turn(chat, events, history=_HISTORY, settings=cli_turn.CliTurnSettings(wake=wake))
+    assert factory.sessions[0].configs[0].resume_id == "s-1"
+    assert "cli_session" not in [event["event"] for event in events]
+    assert json.loads(state_file.read_text()) == {"provider": "fake", "cwd": str(chat), "resume_id": "s-1"}
+
+    fork = tmp_path / "fork"
+    fork.mkdir()
+    (fork / "cli-session.json").write_text(json.dumps(state | {"cwd": str(fork)}), encoding="utf-8")
+    marker = {"resume_id": "s-1", "session": "k", "keep_turns": 1, "source": str(state_file)}
+    (fork / cli_turn.CLI_FORK_FILE).write_text(json.dumps(marker), encoding="utf-8")
+    await _turn(fork, [], history=_HISTORY)
+    await _turn(chat, [], history=_HISTORY, settings=cli_turn.CliTurnSettings(rewind=True, keep=("k", 1)))
+    for later in factory.sessions[1:]:
+        config = later.configs[0]
+        assert (config.resume_id, config.fork, config.rollback_turns) == (None, False, 0)
+        assert "earlier question" in later.prompts[0]
+
+
 @pytest.mark.parametrize(
     "keep", [None, ("other", 1), ("k", 3)], ids=["no-kept-index", "other-session", "more-than-the-session"]
 )
@@ -1602,7 +1640,9 @@ async def test_a_wake_turn_whose_cli_is_gone_starts_no_new_session(
     with pytest.raises(cli_turn.TurnInterruptedError):
         await _turn(tmp_path, [], history=_HISTORY, settings=cli_turn.CliTurnSettings(wake=True))
     assert len(factory.sessions) == 1
-    assert json.loads((tmp_path / "cli-session.json").read_text())["resume_id"] == "s-1"
+    stored = json.loads((tmp_path / "cli-session.json").read_text())
+    # The CLI may have written its own turn before it ended, so the old count is gone.
+    assert stored == {"provider": "fake", "cwd": str(tmp_path), "resume_id": "s-1"}
 
 
 async def test_a_failed_resume_sends_no_context_usage_and_the_retry_sends_one(

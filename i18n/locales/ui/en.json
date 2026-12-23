@@ -4928,7 +4928,7 @@
   "agent.model_menu.ultrafast_price": "Ultrafast: {range}× price",
   "connectors.mcp.status.sync": "Connect again to sync",
   "connectors.mcp.link_prompt": "Sign in to add remote servers. They are the same on this Mac and on the web.",
-  "agent.subagents.back": "Back to subagents",
+  "agent.subagents.back": "Back to background tasks",
   "agent.subagents.open": "Open",
   "agent.subagents.open_named": "Open subagent: {title}",
   "agent.subagents.stop": "Stop",

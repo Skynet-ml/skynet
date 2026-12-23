@@ -4928,7 +4928,7 @@
   "local_providers.wizard.title": "添加提供商",
   "connectors.mcp.status.sync": "重新连接以同步",
   "connectors.mcp.link_prompt": "登录后才能添加远程服务器。此 Mac 和网页版使用相同的服务器。",
-  "agent.subagents.back": "返回子代理列表",
+  "agent.subagents.back": "返回后台任务列表",
   "agent.subagents.open": "打开",
   "agent.subagents.open_named": "打开子代理：{title}",
   "agent.subagents.stop": "停止",
@@ -5028,7 +5028,7 @@
   "sidebar.chats.open_in_finder": "在 Finder 中打开",
   "sidebar.chats.open_in_github": "在 GitHub 中打开",
   "sidebar.chats.open_in_gitlab": "在 GitLab 中打开",
-  "agent.tool.todo_write.title": "Updated to-do list",
+  "agent.tool.todo_write.title": "已更新待办事项",
   "agent.cli.plan_stale": "此列表来自你上一条消息之前。",
   "agent.cli.todos_more": "{count, plural, other {还剩 # 个步骤}}",
   "agent.terminal.name": "终端 {n}"

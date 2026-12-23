@@ -4928,7 +4928,7 @@
   "agent.model_menu.ultrafast_price": "Ultrafast: פי {range} מהמחיר",
   "connectors.mcp.status.sync": "חברו שוב לסנכרון",
   "connectors.mcp.link_prompt": "התחברו כדי להוסיף שרתים מרוחקים. אותם שרתים מופיעים ב-Mac הזה ובאתר.",
-  "agent.subagents.back": "חזרה לסוכני המשנה",
+  "agent.subagents.back": "חזרה למשימות הרקע",
   "agent.subagents.open": "פתיחה",
   "agent.subagents.open_named": "פתיחת סוכן המשנה: {title}",
   "agent.subagents.stop": "עצירה",

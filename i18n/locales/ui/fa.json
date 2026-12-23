@@ -4928,7 +4928,7 @@
   "local_providers.wizard.title": "افزودن ارائه‌دهنده",
   "connectors.mcp.status.sync": "برای همگام‌سازی دوباره وصل کن",
   "connectors.mcp.link_prompt": "برای افزودن سرورهای راه‌دور وارد شو. همین سرورها روی این Mac و در وب هستند.",
-  "agent.subagents.back": "بازگشت به زیرعامل‌ها",
+  "agent.subagents.back": "بازگشت به کارهای پس‌زمینه",
   "agent.subagents.open": "باز کردن",
   "agent.subagents.open_named": "باز کردن زیرعامل: {title}",
   "agent.subagents.stop": "توقف",
@@ -5028,7 +5028,7 @@
   "sidebar.chats.open_in_finder": "باز کردن در Finder",
   "sidebar.chats.open_in_github": "باز کردن در GitHub",
   "sidebar.chats.open_in_gitlab": "باز کردن در GitLab",
-  "agent.tool.todo_write.title": "Updated to-do list",
+  "agent.tool.todo_write.title": "فهرست کارها به‌روزرسانی شد",
   "agent.cli.plan_stale": "این فهرست مربوط به قبل از آخرین پیام شماست.",
   "agent.cli.todos_more": "{count, plural, one {# مرحلهٔ دیگر مانده} other {# مرحلهٔ دیگر مانده}}",
   "agent.terminal.name": "ترمینال {n}"

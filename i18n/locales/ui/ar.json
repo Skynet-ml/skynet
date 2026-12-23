@@ -4928,7 +4928,7 @@
   "local_providers.wizard.title": "إضافة مزوّد",
   "connectors.mcp.status.sync": "اربط مجددًا للمزامنة",
   "connectors.mcp.link_prompt": "سجّل الدخول لإضافة خوادم بعيدة. تظهر الخوادم نفسها على جهاز Mac هذا وعلى الويب.",
-  "agent.subagents.back": "العودة إلى الوكلاء الفرعيين",
+  "agent.subagents.back": "العودة إلى مهام الخلفية",
   "agent.subagents.open": "فتح",
   "agent.subagents.open_named": "فتح الوكيل الفرعي: {title}",
   "agent.subagents.stop": "إيقاف",
@@ -5028,7 +5028,7 @@
   "sidebar.chats.open_in_finder": "فتح في Finder",
   "sidebar.chats.open_in_github": "فتح في GitHub",
   "sidebar.chats.open_in_gitlab": "فتح في GitLab",
-  "agent.tool.todo_write.title": "Updated to-do list",
+  "agent.tool.todo_write.title": "تم تحديث قائمة المهام",
   "agent.cli.plan_stale": "هذه القائمة من قبل رسالتك الأخيرة.",
   "agent.cli.todos_more": "{count, plural, one {خطوة واحدة متبقية} other {# خطوات متبقية}}",
   "agent.terminal.name": "الطرفية {n}"

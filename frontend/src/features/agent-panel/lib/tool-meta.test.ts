@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 
@@ -38,6 +38,25 @@ const catalogs = ["en", "he"].map(
       ),
     ) as Record<string, string>,
 );
+
+test("the to-do row and the Back button of the background tasks are translated in every base catalog", () => {
+  const folder = new URL("../../../../../i18n/locales/ui/", import.meta.url);
+  const read = (file: string): Record<string, string> =>
+    JSON.parse(readFileSync(new URL(file, folder), "utf8"));
+  const english = read("en.json");
+  assert.equal(english["agent.subagents.back"], "Back to background tasks");
+  const base = readdirSync(folder).filter(
+    (file) => file.endsWith(".json") && file !== "en.json" && "agent.subagents.back" in read(file),
+  );
+  assert.equal(base.length, 16);
+  for (const file of base) {
+    const catalog = read(file);
+    for (const key of ["agent.tool.todo_write.title", "agent.subagents.back"]) {
+      assert.ok(catalog[key], `${file} ${key}`);
+      assert.notEqual(catalog[key], english[key], `${file} ${key}`);
+    }
+  }
+});
 
 test("the screen moves' approval cards name the move, not the generic tool action", () => {
   const cases = [

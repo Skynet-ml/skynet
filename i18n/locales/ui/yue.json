@@ -4928,7 +4928,7 @@
   "local_providers.wizard.title": "加入供應商",
   "connectors.mcp.status.sync": "重新連接嚟同步",
   "connectors.mcp.link_prompt": "登入之後先可以加遠端伺服器。呢部 Mac 同網頁版會用同一批伺服器。",
-  "agent.subagents.back": "返去子代理列表",
+  "agent.subagents.back": "返去背景任務列表",
   "agent.subagents.open": "打開",
   "agent.subagents.open_named": "打開子代理：{title}",
   "agent.subagents.stop": "停止",

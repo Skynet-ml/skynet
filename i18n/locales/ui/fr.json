@@ -4928,7 +4928,7 @@
   "local_providers.wizard.title": "Ajouter un fournisseur",
   "connectors.mcp.status.sync": "Reconnecter pour synchroniser",
   "connectors.mcp.link_prompt": "Connectez-vous pour ajouter des serveurs distants. Ce sont les mêmes sur ce Mac et sur le web.",
-  "agent.subagents.back": "Retour aux sous-agents",
+  "agent.subagents.back": "Retour aux tâches en arrière-plan",
   "agent.subagents.open": "Ouvrir",
   "agent.subagents.open_named": "Ouvrir le sous-agent : {title}",
   "agent.subagents.stop": "Arrêter",
@@ -5028,7 +5028,7 @@
   "sidebar.chats.open_in_finder": "Ouvrir dans le Finder",
   "sidebar.chats.open_in_github": "Ouvrir dans GitHub",
   "sidebar.chats.open_in_gitlab": "Ouvrir dans GitLab",
-  "agent.tool.todo_write.title": "Updated to-do list",
+  "agent.tool.todo_write.title": "Liste de tâches mise à jour",
   "agent.cli.plan_stale": "Cette liste date d’avant votre dernier message.",
   "agent.cli.todos_more": "{count, plural, one {Encore # étape} other {Encore # étapes}}",
   "agent.terminal.name": "Terminal {n}"

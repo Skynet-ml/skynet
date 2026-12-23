@@ -1364,6 +1364,8 @@ async def test_resume_with_unfinished_agents_answers_the_prompt(
     await session.close()
     assert [event.text for event in events if isinstance(event, TextDelta)] == text
     assert [event.stop_reason for event in events if isinstance(event, TurnCompleted)] == [stop_reason]
+    assert isinstance(events[-1], TurnCompleted)
+    assert events[-1].joined is (stop_reason == "end_turn")
 
 
 async def test_task_output_tail(fake_cli: Path, tmp_path: Path) -> None:
@@ -2247,7 +2249,7 @@ async def test_a_kept_cli_that_wrote_a_turn_after_the_context_answer_ends_it_bef
     texts = [event.text for event in events if isinstance(event, TextDelta)]
     assert texts == ["stale", "\n\n", "turn 2"]
     assert [event for event in events if isinstance(event, TurnCompleted)] == [
-        TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
+        TurnCompleted(resume_id="sess-1", stop_reason="end_turn", joined=True)
     ]
     assert len(_log(fake_cli, "argv")) == 1
 
@@ -2511,9 +2513,35 @@ async def test_a_user_turn_that_meets_the_clis_own_turn_loses_no_reply(
     assert [event for event in first + events if isinstance(event, BackgroundEnded)] == [
         BackgroundEnded(call_id="toolu_bg", outcome="completed")
     ]
-    assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
+    assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn", joined=True)
     assert len(_log(fake_cli, "argv")) == (2 if changed else 1)
     assert claude.open_background_calls() == set()
+
+
+async def test_a_user_turn_that_cannot_take_the_woken_cli_still_reports_the_clis_own_turn(
+    fake_cli: Path, tmp_path: Path, no_live: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The CLI wrote its own turn to the session, so a new CLI that resumes it has that prompt too.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+        monkeypatch: Makes the kept CLI too slow to take.
+    """
+    _save_session(tmp_path)
+    woke = asyncio.Event()
+    env = {"FAKE_SCENARIO": "multi", "FAKE_TASK": "wake"}
+    session = claude.PROVIDER.create()
+    await _collect(session, _kept_config(tmp_path, env=env, on_wake=woke.set))
+    await session.close()
+    await asyncio.wait_for(woke.wait(), 5)
+    monkeypatch.setattr(claude, "_LIVE_REUSE_SECONDS", 0)
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _kept_config(tmp_path, env=env, resume_id="sess-1", on_wake=woke.set))
+    await session.close()
+    assert len(_log(fake_cli, "argv")) == 2
+    assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn", joined=True)
 
 
 async def test_a_task_that_ends_in_a_kept_cli_reaches_the_next_turn(

@@ -4928,7 +4928,7 @@
   "local_providers.wizard.title": "Додати провайдера",
   "connectors.mcp.status.sync": "Підключіть знову для синхронізації",
   "connectors.mcp.link_prompt": "Увійдіть, щоб додати віддалені сервери. Вони однакові на цьому Mac і у веб-версії.",
-  "agent.subagents.back": "Назад до субагентів",
+  "agent.subagents.back": "Назад до фонових завдань",
   "agent.subagents.open": "Відкрити",
   "agent.subagents.open_named": "Відкрити субагента: {title}",
   "agent.subagents.stop": "Зупинити",
@@ -5028,7 +5028,7 @@
   "sidebar.chats.open_in_finder": "Відкрити у Finder",
   "sidebar.chats.open_in_github": "Відкрити в GitHub",
   "sidebar.chats.open_in_gitlab": "Відкрити в GitLab",
-  "agent.tool.todo_write.title": "Updated to-do list",
+  "agent.tool.todo_write.title": "Список завдань оновлено",
   "agent.cli.plan_stale": "Цей список складено до вашого останнього повідомлення.",
   "agent.cli.todos_more": "{count, plural, one {Залишився # крок} few {Залишилося # кроки} many {Залишилося # кроків} other {Залишилося # кроку}}",
   "agent.terminal.name": "Термінал {n}"

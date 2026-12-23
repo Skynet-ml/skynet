@@ -4928,7 +4928,7 @@
   "local_providers.wizard.title": "प्रोवाइडर जोड़ें",
   "connectors.mcp.status.sync": "सिंक करने के लिए फिर से कनेक्ट करें",
   "connectors.mcp.link_prompt": "रिमोट सर्वर जोड़ने के लिए साइन इन करें। ये इस Mac और वेब पर एक जैसे रहते हैं।",
-  "agent.subagents.back": "सबएजेंट पर वापस जाएँ",
+  "agent.subagents.back": "बैकग्राउंड कार्यों पर वापस जाएँ",
   "agent.subagents.open": "खोलें",
   "agent.subagents.open_named": "सबएजेंट खोलें: {title}",
   "agent.subagents.stop": "रोकें",
@@ -5028,7 +5028,7 @@
   "sidebar.chats.open_in_finder": "Finder में खोलें",
   "sidebar.chats.open_in_github": "GitHub में खोलें",
   "sidebar.chats.open_in_gitlab": "GitLab में खोलें",
-  "agent.tool.todo_write.title": "Updated to-do list",
+  "agent.tool.todo_write.title": "कार्य सूची अपडेट की गई",
   "agent.cli.plan_stale": "यह सूची आपके पिछले संदेश से पहले की है।",
   "agent.cli.todos_more": "{count, plural, one {# चरण और बाकी} other {# चरण और बाकी}}",
   "agent.terminal.name": "टर्मिनल {n}"
