@@ -24,6 +24,8 @@ from core.api.desktop_auth import desktop_sync_route_allowed
         "/billing/wallet",
         "/billing/embedded-checkout",
         "/artifact-jobs/runs",
+        "/chat-schedules",
+        "/chat-schedules/{schedule_id}/pause",
     ],
 )
 def test_account_data_routes_accept_desktop_sync_scope(path: str) -> None:

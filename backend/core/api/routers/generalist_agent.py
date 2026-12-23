@@ -35,7 +35,7 @@ from typing import Annotated, Any, Literal, NamedTuple, cast
 from uuid import uuid4
 
 import anyio
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, ValidationError, model_validator
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
@@ -105,7 +105,7 @@ from ...service_gateway.agents.generalist import (
 )
 from ...service_gateway.agents.local_command_runner import STOPPED_BY_USER
 from ...service_gateway.agents.next_prompt import suggest_next_prompt
-from ...service_gateway.agents.schedule_tools import ScheduleTarget
+from ...service_gateway.agents.schedule_tools import SCHEDULE_CALL_PREFIX, ScheduleTarget
 from ...service_gateway.agents.steering import (
     STEER_APPLIED_EVENT,
     STEER_KEY_MAX_CHARS,
@@ -4076,7 +4076,7 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
         )
 
         # The setup screens' chat is not saved, a guest never spends the owner's money, and a host CLI
-        # has its own schedules.
+        # has its own schedules. A schedule would outlive an API token and run with wider rights than it.
         schedule_target = (
             ScheduleTarget(
                 engine=engine,
@@ -4093,6 +4093,7 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
             and conversation_id
             and not guest
             and not cli_turn
+            and not is_api_token((authorization or "").removeprefix("Bearer ").strip())
             and wizard_state.get("wizard_screen") is None
             else None
         )
@@ -4602,7 +4603,9 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
         response_model=ConfirmApprovalResponse,
         summary="Resolve a pending generalist-agent approval",
     )
-    def confirm_approval(req: ConfirmApprovalRequest, current_user: AuthenticatedUserDep) -> ConfirmApprovalResponse:
+    def confirm_approval(
+        req: ConfirmApprovalRequest, current_user: AuthenticatedUserDep, request: Request
+    ) -> ConfirmApprovalResponse:
         """Resolve an outstanding approval from the client.
 
         Args:
@@ -4610,16 +4613,23 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
             current_user: The authenticated caller. Pending approvals are keyed
                 to the stream's owner, so a confirm from any other account
                 addresses a different key and cannot resolve this one.
+            request: Carries how the caller signed in.
 
         Returns:
             A :class:`ConfirmApprovalResponse` with ``resolved=True`` on success.
 
         Raises:
-            DomainError: 404 when the call id is unknown locally and no durable
+            DomainError: 403 when an API token approves a schedule; 404 when the call id is unknown locally and no durable
                 store is bound (store-less deployments) — the client surfaces
                 it as a UI warning. With a store, an unmatched confirm is
                 persisted for the replica that owns the stream to pick up.
         """
+        if (
+            req.approved
+            and req.call_id.startswith(SCHEDULE_CALL_PREFIX)
+            and getattr(request.state, "auth_channel", None) == "api_token"
+        ):
+            raise DomainError("agent.schedule.session_required", status=403)
         # The extras go first, so the waiting tool finds them as soon as the decision lands.
         post_approval_choice(current_user.username, req.call_id, req.scope, req.note if not req.approved else None)
         resolved = get_approval_registry().resolve_or_persist(

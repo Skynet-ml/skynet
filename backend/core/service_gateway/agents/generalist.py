@@ -141,9 +141,11 @@ from .schedule_tools import (
     DELETE_SCHEDULE_TOOL,
     PAUSE_SCHEDULE_TOOL,
     RESUME_SCHEDULE_TOOL,
+    SCHEDULE_CALL_PREFIX,
     SCHEDULE_TOOLS,
     UPDATE_SCHEDULE_TOOL,
     ScheduleTarget,
+    schedule_approval,
     schedule_tools,
     scheduled_run_note,
 )
@@ -1273,6 +1275,7 @@ class _ApprovalGatedTool:
         authoring_flag: _TurnAuthoringFlag | None = None,
         needs_approval: Callable[[str, TrustMode], bool] | None = None,
         approval_owner: str | None = None,
+        describe_schedule: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
     ) -> None:
         """Capture the underlying tool and the side-channel plumbing.
 
@@ -1306,7 +1309,10 @@ class _ApprovalGatedTool:
                 :func:`_needs_approval`.
             approval_owner: Username of the stream's caller. When set, pending
                 approvals are keyed to it so only that account can confirm.
+            describe_schedule: Tells the approval card which chat and permission
+                mode a schedule tool's call is about.
         """
+        self._describe_schedule = describe_schedule
         self._original = original
         self._tool_name = tool_name
         self._trust_mode = trust_mode
@@ -1368,6 +1374,9 @@ class _ApprovalGatedTool:
                 when the underlying tool raises.
         """
         call_id = uuid.uuid4().hex[:12]
+        if self._describe_schedule is not None:
+            # The confirm route reads the id: an API token may not approve a schedule.
+            call_id = f"{SCHEDULE_CALL_PREFIX}{call_id}"
         # Native tool calling fills every nullable optional with ``null``. The
         # routes read that as "not supplied", but the step-order check and the
         # snapshot fill go by which keys are present.
@@ -1525,6 +1534,7 @@ class _ApprovalGatedTool:
                 )
                 return USER_AWAY
             if gated:
+                schedule = await self._describe_schedule(kwargs) if self._describe_schedule else None
                 fut = self._registry.register(pending_key)
                 pending: dict[str, Any] = {
                     "id": call_id,
@@ -1535,6 +1545,8 @@ class _ApprovalGatedTool:
                 }
                 if denied:
                     pending["auto_review"] = {"denied": True}
+                if schedule is not None:
+                    pending["schedule"] = schedule
                 self._emit({"event": "pending_approval", "data": pending})
                 try:
                     # Bounded wait racing the local future against the durable
@@ -1859,6 +1871,7 @@ def _wrap_tool_with_approval(
     authoring_flag: _TurnAuthoringFlag | None = None,
     needs_approval: Callable[[str, TrustMode], bool] | None = None,
     approval_owner: str | None = None,
+    describe_schedule: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
 ) -> dspy.Tool:
     """Replace ``tool.func`` with an approval-aware wrapper.
 
@@ -1880,6 +1893,7 @@ def _wrap_tool_with_approval(
         needs_approval: Optional gating policy override; defaults to the
             wizard-tool classifier when omitted.
         approval_owner: Username pending approvals are bound to, if known.
+        describe_schedule: Adds a schedule's home chat and mode to the approval card.
 
     Returns:
         The same ``tool`` instance with its ``func`` replaced.
@@ -1896,6 +1910,7 @@ def _wrap_tool_with_approval(
         authoring_flag=authoring_flag,
         needs_approval=needs_approval,
         approval_owner=approval_owner,
+        describe_schedule=describe_schedule,
     )
     return tool
 
@@ -6421,6 +6436,7 @@ async def _drive_generalist_agent(
                     wizard_state=wizard_state,
                     authoring_flag=authoring_flag,
                     approval_owner=approval_owner,
+                    describe_schedule=partial(schedule_approval, schedule),
                 )
                 for tool in schedule_tools(schedule)
             ]

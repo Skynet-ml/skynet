@@ -12,7 +12,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import AwareDatetime, BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -31,7 +31,7 @@ from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
-_STATUS = {"not_found": 404, "too_many": 409, "finished": 409, "invalid": 422}
+_STATUS = {"not_found": 404, "too_many": 409, "finished": 409, "shared": 409, "invalid": 422}
 
 
 # A field left out stays as it is; ``null`` removes the limit.
@@ -39,6 +39,27 @@ class ScheduleLimitsRequest(BaseModel):
     max_runs: int | None = Field(default=None, ge=1, le=10_000)
     ends_at: AwareDatetime | None = None
     daily_limit_cents: int | None = Field(default=None, ge=1, le=1_000_000)
+
+
+def _require_session(request: Request, user: AuthenticatedUserDep) -> AuthenticatedUser:
+    """Refuse a personal access token: a schedule would outlive it and run with the account's full rights.
+
+    Args:
+        request: The request, after authentication.
+        user: The caller.
+
+    Returns:
+        The caller, signed in on the web or in the Mac app.
+
+    Raises:
+        DomainError: 403 for an API token.
+    """
+    if getattr(request.state, "auth_channel", None) == "api_token":
+        raise DomainError("agent.schedule.session_required", status=403)
+    return user
+
+
+SessionUserDep = Annotated[AuthenticatedUser, Depends(_require_session)]
 
 
 def create_chat_schedules_router(*, job_store: Any) -> APIRouter:
@@ -97,7 +118,7 @@ def create_chat_schedules_router(*, job_store: Any) -> APIRouter:
             return [schedule_view(row, now) for row in list_schedules(session, user.username, conversation_id)]
 
     @router.patch("/chat-schedules/{schedule_id}", summary="Change a schedule's end and limits")
-    def change_limits(schedule_id: str, req: ScheduleLimitsRequest, user: AuthenticatedUserDep) -> dict[str, Any]:
+    def change_limits(schedule_id: str, req: ScheduleLimitsRequest, user: SessionUserDep) -> dict[str, Any]:
         """Set, raise or remove the end and the limits.
 
         Args:
@@ -112,7 +133,7 @@ def create_chat_schedules_router(*, job_store: Any) -> APIRouter:
         return _change(user, schedule_id, lambda _session, row, now: set_limits(row, changes, now))
 
     @router.post("/chat-schedules/{schedule_id}/pause", summary="Pause a schedule")
-    def pause(schedule_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
+    def pause(schedule_id: str, user: SessionUserDep) -> dict[str, Any]:
         """Start no run until the user resumes the schedule.
 
         Args:
@@ -125,7 +146,7 @@ def create_chat_schedules_router(*, job_store: Any) -> APIRouter:
         return _change(user, schedule_id, lambda _session, row, now: pause_schedule(row, now))
 
     @router.post("/chat-schedules/{schedule_id}/resume", summary="Resume a schedule")
-    def resume(schedule_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
+    def resume(schedule_id: str, user: SessionUserDep) -> dict[str, Any]:
         """Run the schedule again from its next time.
 
         Args:
@@ -138,7 +159,7 @@ def create_chat_schedules_router(*, job_store: Any) -> APIRouter:
         return _change(user, schedule_id, resume_schedule)
 
     @router.post("/chat-schedules/{schedule_id}/stop", summary="Stop the running turn and end the schedule")
-    def stop(schedule_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
+    def stop(schedule_id: str, user: SessionUserDep) -> dict[str, Any]:
         """End the schedule and stop its running turn.
 
         Args:
@@ -151,7 +172,7 @@ def create_chat_schedules_router(*, job_store: Any) -> APIRouter:
         return _change(user, schedule_id, lambda _session, row, now: stop_schedule(row, now))
 
     @router.delete("/chat-schedules/{schedule_id}", status_code=204, summary="Delete a schedule")
-    def delete(schedule_id: str, user: AuthenticatedUserDep) -> None:
+    def delete(schedule_id: str, user: SessionUserDep) -> None:
         """Delete the schedule; a running turn loses its lease and stops.
 
         Args:

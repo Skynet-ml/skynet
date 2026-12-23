@@ -42,6 +42,7 @@ from ...storage.models import (
     ChatShareLinkModel,
     ConversationEmbeddingModel,
 )
+from ...worker.chat_schedules import pause_shared_schedules
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..chat_access import (
     get_active_link,
@@ -327,6 +328,8 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                         created_at=datetime.now(UTC),
                     )
                 )
+            if req.role == ShareRole.editor:
+                pause_shared_schedules(session, conversation_id, datetime.now(UTC))
             session.commit()
             return _sharing_state(session, conversation_id, owner)
 
@@ -366,6 +369,8 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             if grant is None:
                 raise DomainError("chat.share.member_not_found", status=404, username=grantee)
             grant.role = req.role
+            if req.role == ShareRole.editor:
+                pause_shared_schedules(session, conversation_id, datetime.now(UTC))
             session.commit()
             return _sharing_state(session, conversation_id, owner)
 
@@ -475,6 +480,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                 .values(username=new_owner)
             )
             session.delete(grant)
+            pause_shared_schedules(session, conversation_id, datetime.now(UTC))
             if owner is not None:
                 session.add(
                     ChatShareGrantModel(

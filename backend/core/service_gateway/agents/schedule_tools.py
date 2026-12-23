@@ -21,7 +21,7 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
 from ...config import settings
-from ...storage.models import ChatScheduleModel
+from ...storage.models import AgentConversationModel, ChatScheduleModel
 from ...worker.chat_schedules import (
     ACTIVE,
     DEFAULT_CALENDAR_LIFE,
@@ -52,6 +52,7 @@ from ...worker.chat_schedules import (
     set_next_run,
     spent_today,
     stop_schedule,
+    wider_mode,
 )
 from ...worker.continuous_schedule import ScheduleRule
 from .background_calls import as_utc
@@ -63,6 +64,7 @@ PAUSE_SCHEDULE_TOOL = "pause_schedule"
 RESUME_SCHEDULE_TOOL = "resume_schedule"
 DELETE_SCHEDULE_TOOL = "delete_schedule"
 SET_NEXT_RUN_TOOL = "set_next_run"
+SCHEDULE_CALL_PREFIX = "schedule-"
 SCHEDULE_TOOLS = frozenset(
     {
         CREATE_SCHEDULE_TOOL,
@@ -150,6 +152,7 @@ def schedule_view(row: ChatScheduleModel, now: datetime) -> dict[str, Any]:
         "total_cents": round(row.total_cents, 2),
         "last_error": row.last_error,
         "needs_user": row.needs_user,
+        "trust_mode": row.trust_mode,
         "created_at": _iso(row.created_at),
     }
 
@@ -253,6 +256,64 @@ def _answer(target: ScheduleTarget, row: ChatScheduleModel, now: datetime) -> di
         "next_run_local": local.strftime("%Y-%m-%d %H:%M %Z") if local else None,
         **({"runs_only_while_app_open": True} if settings.local_mode else {}),
     }
+
+
+def _changeable(session: Session, target: ScheduleTarget, schedule_id: str) -> ChatScheduleModel:
+    """Load a schedule that this turn may change or start again.
+
+    Args:
+        session: The open session.
+        target: The chat.
+        schedule_id: The schedule.
+
+    Returns:
+        The locked row.
+
+    Raises:
+        ScheduleRefusedError: When it is not the user's own, or runs with a wider permission mode than this turn.
+    """
+    row = owned_schedule(session, target.username, schedule_id)
+    if wider_mode(row.trust_mode, target.trust_mode):
+        raise ScheduleRefusedError(
+            "invalid",
+            f"This schedule runs with the wider permission mode {row.trust_mode}, and this chat uses "
+            f"{target.trust_mode}. The user can change it from its own chat or on its card.",
+        )
+    return row
+
+
+async def schedule_approval(target: ScheduleTarget, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Describe what the user approves: which schedule, its home chat and its permission mode.
+
+    Args:
+        target: The chat.
+        arguments: The tool call's arguments.
+
+    Returns:
+        The fields of the approval card.
+    """
+
+    def work(session: Session, _now: datetime) -> dict[str, Any]:
+        """Read the schedule, or this chat for a new one.
+
+        Args:
+            session: The open session.
+            _now: The current time.
+
+        Returns:
+            The fields.
+        """
+        schedule_id = arguments.get("schedule_id")
+        row = owned_schedule(session, target.username, str(schedule_id)) if schedule_id else None
+        chat = session.get(AgentConversationModel, row.conversation_id if row else target.conversation_id)
+        return {
+            "title": row.title if row else None,
+            "chat_title": chat.title if chat else None,
+            "this_chat": row is None or row.conversation_id == target.conversation_id,
+            "trust_mode": row.trust_mode if row else target.trust_mode,
+        }
+
+    return await _change(target, work)
 
 
 def _list_tool(target: ScheduleTarget) -> dspy.Tool:
@@ -497,7 +558,7 @@ def schedule_tools(target: ScheduleTarget) -> list[dspy.Tool]:
             Returns:
                 The result.
             """
-            row = owned_schedule(session, target.username, schedule_id)
+            row = _changeable(session, target, schedule_id)
             limits: dict[str, Any] = {}
             asked: dict[str, Any] = {
                 "max_runs": max_runs or None,
@@ -575,8 +636,9 @@ def schedule_tools(target: ScheduleTarget) -> list[dspy.Tool]:
             now: The current time.
 
         Raises:
-            ScheduleRefusedError: When the schedule ended.
+            ScheduleRefusedError: When the schedule ended or has a wider permission mode.
         """
+        _changeable(session, target, row.id)
         if row.status not in (PAUSED, ACTIVE):
             raise ScheduleRefusedError("finished", "This schedule ended. The user can start it again on its card.")
         resume_schedule(session, row, now)

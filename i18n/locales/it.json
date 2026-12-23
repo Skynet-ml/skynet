@@ -210,6 +210,8 @@
     "agent.schedule.invalid": "Queste impostazioni di pianificazione non sono valide. Controlla orari e limiti.",
     "agent.schedule.too_many": "Hai raggiunto il numero massimo di pianificazioni attive. Prima mettine in pausa o eliminane una.",
     "agent.schedule.finished": "Questa pianificazione è già terminata.",
+    "agent.schedule.shared": "Un'altra persona può modificare questa chat, quindi qui le pianificazioni non possono essere eseguite. Rimuovi prima il suo permesso di modifica.",
+    "agent.schedule.session_required": "Accedi per modificare una pianificazione. Un token API non può farlo.",
     "agent.steer_pending_full": "È stato raggiunto il limite dei messaggi in attesa. Aggiungi questo messaggio alla coda.",
     "agent.status.tool_end": "Strumento terminato.",
     "agent.status.tool_start": "L'agente sta invocando lo strumento…",

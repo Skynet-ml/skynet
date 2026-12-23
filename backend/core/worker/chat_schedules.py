@@ -25,7 +25,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
 from ..service_gateway.agents.background_calls import as_utc
-from ..storage.models import AgentConversationModel, ChatScheduleModel
+from ..storage.models import AgentConversationModel, ChatScheduleModel, ChatShareGrantModel, UserModel
 from .continuous_schedule import ScheduleRule, next_runs
 
 KIND_INTERVAL = "interval"
@@ -75,7 +75,7 @@ class ScheduleRefusedError(ValueError):
         """Keep the code beside the message.
 
         Args:
-            code: ``not_found``, ``invalid``, ``too_many`` or ``finished``.
+            code: ``not_found``, ``invalid``, ``too_many``, ``finished`` or ``shared``.
             message: What the agent reads.
         """
         super().__init__(message)
@@ -275,6 +275,74 @@ def _end_if_used_up(row: ChatScheduleModel, now: datetime) -> bool:
     return row.status == ENDED
 
 
+def _has_editor(session: Session, conversation_id: str) -> bool:
+    """Tell whether another person may write in the chat.
+
+    Args:
+        session: The open session.
+        conversation_id: The chat.
+
+    Returns:
+        True while an editor grant exists.
+    """
+    grant = select(ChatShareGrantModel.grantee_username).where(
+        ChatShareGrantModel.conversation_id == conversation_id, ChatShareGrantModel.role == "editor"
+    )
+    return session.scalar(grant.limit(1)) is not None
+
+
+def _check_not_shared(session: Session, conversation_id: str) -> None:
+    """Refuse an active schedule on a chat in which another person may write.
+
+    Args:
+        session: The open session.
+        conversation_id: The home chat.
+
+    Raises:
+        ScheduleRefusedError: While the chat has an editor.
+    """
+    if _has_editor(session, conversation_id):
+        raise ScheduleRefusedError(
+            "shared", "Another person can write in this chat, so nothing runs in it while the user is away."
+        )
+
+
+def pause_shared_schedules(session: Session, conversation_id: str, now: datetime) -> None:
+    """Pause every schedule of a chat that gets an editor or a new owner.
+
+    An unattended turn reads the whole chat with its owner's rights. The owner
+    resumes the schedules after they looked at the chat; a removed editor or a
+    chat that comes back does not start them again.
+
+    Args:
+        session: The open session; the caller commits.
+        conversation_id: The chat.
+        now: The current time.
+    """
+    rows = session.scalars(
+        select(ChatScheduleModel)
+        .where(ChatScheduleModel.conversation_id == conversation_id, ChatScheduleModel.status == ACTIVE)
+        .with_for_update()
+    )
+    for row in rows:
+        _pause(row, "shared")
+        row.updated_at = now
+
+
+def wider_mode(mode: str, than: str) -> bool:
+    """Compare two permission modes; an unknown one counts as the widest.
+
+    Args:
+        mode: The mode to judge.
+        than: The mode to compare with.
+
+    Returns:
+        Whether ``mode`` allows more than ``than``.
+    """
+    order = {name: place for place, name in enumerate(_TRUST_ORDER)}
+    return order.get(mode, len(order)) > order.get(than, -1)
+
+
 def _check_active_count(session: Session, username: str, conversation_id: str) -> None:
     """Refuse one more active schedule over the limits.
 
@@ -357,7 +425,8 @@ def create_schedule(
         The new row.
 
     Raises:
-        ScheduleRefusedError: When the chat is not the user's own, a limit is reached or a value is not valid.
+        ScheduleRefusedError: When the chat is not the user's own or has an editor, a limit is reached or a value
+            is not valid.
     """
     # The row lock makes two creations of one chat count each other.
     chat = session.scalars(
@@ -365,6 +434,7 @@ def create_schedule(
     ).first()
     if chat is None or chat.username != username:
         raise ScheduleRefusedError("not_found", "This chat is not saved in the user's account.")
+    _check_not_shared(session, conversation_id)
     _check_active_count(session, username, conversation_id)
     title, prompt = " ".join(new.title.split())[:MAX_TITLE_CHARS], new.prompt.strip()
     if not title or not prompt or len(prompt) > MAX_PROMPT_CHARS:
@@ -528,12 +598,14 @@ def resume_schedule(session: Session, row: ChatScheduleModel, now: datetime) -> 
         now: The current time.
 
     Raises:
-        ScheduleRefusedError: When its end or its number of runs is reached, or too many schedules are active.
+        ScheduleRefusedError: When the chat has an editor, its end or its number of runs is reached, or too many
+            schedules are active.
     """
     if row.status == ACTIVE:
         return
     if row.stop_requested:
         raise ScheduleRefusedError("invalid", "The run still stops. Try again in a moment.")
+    _check_not_shared(session, row.conversation_id)
     _check_active_count(session, row.username, row.conversation_id)
     if row.kind == KIND_ONCE:
         # The single run is lost or was cut; it starts again soon, once.
@@ -845,8 +917,12 @@ def _start_row(
         The run, or ``None``.
     """
     chat = session.get(AgentConversationModel, row.conversation_id)
-    if chat is None or chat.username != row.username:
+    account = session.scalar(select(UserModel.email).where(UserModel.email == row.username))
+    if chat is None or chat.username != row.username or account is None:
         _pause(row, "no_access")
+        return None
+    if _has_editor(session, row.conversation_id):
+        _pause(row, "shared")
         return None
     if chat.archived_at is not None:
         _pause(row, "archived")

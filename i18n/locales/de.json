@@ -210,6 +210,8 @@
     "agent.schedule.invalid": "Diese Zeitplan-Einstellungen funktionieren nicht. Prüfe Zeiten und Limits.",
     "agent.schedule.too_many": "Du hast die maximale Anzahl aktiver Zeitpläne. Pausiere oder lösche zuerst einen.",
     "agent.schedule.finished": "Dieser Zeitplan ist bereits beendet.",
+    "agent.schedule.shared": "Eine andere Person kann diesen Chat bearbeiten, daher können hier keine Zeitpläne laufen. Entferne zuerst deren Bearbeitungsrecht.",
+    "agent.schedule.session_required": "Melde dich an, um einen Zeitplan zu ändern. Mit einem API-Token geht das nicht.",
     "agent.steer_pending_full": "Das Limit ausstehender Nachrichten ist erreicht. Stelle diese Nachricht stattdessen in die Warteschlange.",
     "agent.status.tool_end": "Werkzeug abgeschlossen.",
     "agent.status.tool_start": "Agent ruft Werkzeug auf…",

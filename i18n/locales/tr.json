@@ -210,6 +210,8 @@
     "agent.schedule.invalid": "Bu zamanlama ayarları geçerli değil. Saatleri ve sınırları kontrol edin.",
     "agent.schedule.too_many": "En fazla etkin zamanlama sayısına ulaştınız. Önce birini duraklatın veya silin.",
     "agent.schedule.finished": "Bu zamanlama zaten sona erdi.",
+    "agent.schedule.shared": "Başka biri bu sohbeti düzenleyebiliyor, bu yüzden zamanlamalar burada çalışamaz. Önce düzenleme iznini kaldırın.",
+    "agent.schedule.session_required": "Bir zamanlamayı değiştirmek için oturum açın. API belirteci bunu yapamaz.",
     "agent.steer_pending_full": "Bekleyen mesaj sınırına ulaşıldı. Bu mesajı kuyruğa ekleyin.",
     "agent.status.tool_end": "Araç tamamlandı.",
     "agent.status.tool_start": "Aracı, aracı çağırıyor…",

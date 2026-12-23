@@ -105,6 +105,8 @@
     "agent.schedule.invalid": "These schedule settings don't work. Check the times and limits.",
     "agent.schedule.too_many": "You have the maximum number of active schedules. Pause or delete one first.",
     "agent.schedule.finished": "This schedule already ended.",
+    "agent.schedule.shared": "Another person can edit this chat, so schedules cannot run in it. Remove their edit access first.",
+    "agent.schedule.session_required": "Sign in to change a schedule. An API token cannot do this.",
     "agent.steer_pending_full": "The pending message limit is full. Queue this message instead.",
     "agent.status.tool_end": "Tool finished.",
     "agent.status.tool_start": "Agent invoking tool…",

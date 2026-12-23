@@ -51,6 +51,8 @@ class I18nKey(StrEnum):
     AGENT_SCHEDULE_INVALID = 'agent.schedule.invalid'
     AGENT_SCHEDULE_NOT_FOUND = 'agent.schedule.not_found'
     AGENT_SCHEDULE_RUNNING = 'agent.schedule.running'
+    AGENT_SCHEDULE_SESSION_REQUIRED = 'agent.schedule.session_required'
+    AGENT_SCHEDULE_SHARED = 'agent.schedule.shared'
     AGENT_SCHEDULE_TOO_MANY = 'agent.schedule.too_many'
     AGENT_STATUS_TOOL_END = 'agent.status.tool_end'
     AGENT_STATUS_TOOL_START = 'agent.status.tool_start'

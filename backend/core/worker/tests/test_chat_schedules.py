@@ -12,6 +12,7 @@ import threading
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -20,11 +21,11 @@ from uuid import uuid4
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, delete, inspect, text, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from ...storage.models import AgentConversationModel, Base, ChatScheduleModel, UserModel
+from ...storage.models import AgentConversationModel, Base, ChatScheduleModel, ChatShareGrantModel, UserModel
 from ..chat_schedules import (
     LEASE,
     MAX_ACTIVE_PER_CHAT,
@@ -38,10 +39,12 @@ from ..chat_schedules import (
     keep_run,
     note_user_turn,
     pause_schedule,
+    pause_shared_schedules,
     resume_schedule,
     set_limits,
     set_next_run,
     settle_run,
+    wider_mode,
 )
 from ..continuous_schedule import ScheduleRule
 
@@ -59,9 +62,8 @@ def _seed(engine: Engine) -> Engine:
     Returns:
         The same engine.
     """
-    Base.metadata.create_all(
-        engine, tables=[Base.metadata.tables[name] for name in ("users", "agent_conversations", "chat_schedules")]
-    )
+    names = ("users", "agent_conversations", "chat_share_grants", "chat_schedules")
+    Base.metadata.create_all(engine, tables=[Base.metadata.tables[name] for name in names])
     with Session(engine) as session:
         session.add(UserModel(email=_USER, name=_USER, password_hash="x"))
         session.flush()
@@ -352,6 +354,73 @@ def test_a_user_turn_only_narrows_the_permission_mode(engine: Engine) -> None:
         assert _row(engine, schedule_id).trust_mode == kept
 
 
+def _grant(engine: Engine, role: str) -> None:
+    """Give another person access to the chat, past the sharing routes.
+
+    Args:
+        engine: The database.
+        role: ``viewer`` or ``editor``.
+    """
+    with Session(engine) as session:
+        session.add(
+            ChatShareGrantModel(conversation_id="chat", grantee_username="b@example.com", role=role, created_by=_USER)
+        )
+        session.commit()
+
+
+@pytest.mark.parametrize("target", ["chat", "new_chat"])
+def test_no_run_starts_in_a_chat_with_an_editor(engine: Engine, target: str) -> None:
+    """The claim itself looks for an editor, for both targets; a viewer changes nothing."""
+    schedule_id = _add(engine, target=target)
+    _grant(engine, "viewer")
+    run = _claim(engine, schedule_id, _START + timedelta(minutes=10))
+    assert run is not None
+    assert _settle(engine, run, _START + timedelta(minutes=11))
+    with Session(engine) as session:
+        session.execute(update(ChatShareGrantModel).values(role="editor"))
+        session.commit()
+    assert _claim(engine, schedule_id, _START + timedelta(minutes=20)) is None
+    row = _row(engine, schedule_id)
+    assert (row.status, row.reason, row.run_count) == ("paused", "shared", 1)
+
+
+def test_a_chat_with_an_editor_takes_no_new_or_resumed_schedule(engine: Engine) -> None:
+    """Create and resume refuse while another person may write."""
+    schedule_id = _add(engine)
+    _grant(engine, "editor")
+    with Session(engine) as session:
+        pause_shared_schedules(session, "chat", _START)
+        session.commit()
+    assert _row(engine, schedule_id).reason == "shared"
+    with pytest.raises(ScheduleRefusedError) as created:
+        _add(engine)
+    with Session(engine) as session, pytest.raises(ScheduleRefusedError) as resumed:
+        resume_schedule(session, session.get_one(ChatScheduleModel, schedule_id), _START)
+    assert (created.value.code, resumed.value.code) == ("shared", "shared")
+
+
+def test_no_run_starts_for_a_deleted_user(engine: Engine) -> None:
+    """A schedule whose account is gone pauses at its next claim."""
+    schedule_id = _add(engine)
+    with Session(engine) as session:
+        if engine.dialect.name == "postgresql":
+            session.execute(text("SET LOCAL session_replication_role = replica"))
+        session.execute(delete(UserModel))
+        session.commit()
+    assert _claim(engine, schedule_id, _START + timedelta(minutes=10)) is None
+    assert _row(engine, schedule_id).reason == "no_access"
+
+
+def test_an_unknown_permission_mode_counts_as_the_widest() -> None:
+    """The order runs from supervised to full access."""
+    modes = ("supervised", "auto_accept_edits", "auto", "full_access")
+    assert all(wider_mode(wide, strict) for strict, wide in pairwise(modes))
+    assert not any(wider_mode(strict, wide) for strict, wide in pairwise(modes))
+    assert wider_mode("other", "full_access")
+    assert wider_mode("supervised", "other")
+    assert not wider_mode("auto", "auto")
+
+
 def test_caps_pause_and_resume(engine: Engine) -> None:
     """A chat has a cap; a paused schedule does not run; resume starts at the next slot."""
     ids = [_add(engine) for _ in range(MAX_ACTIVE_PER_CHAT)]
@@ -404,7 +473,7 @@ def test_the_migration_builds_the_table_of_the_model(engine: Engine) -> None:
     if engine.dialect.name != "postgresql":
         pytest.skip("The migrations are written for PostgreSQL")
     migration = _migration()
-    table = ChatScheduleModel.__table__
+    table = Base.metadata.tables["chat_schedules"]
     with engine.begin() as connection:
         connection.execute(text("DROP TABLE chat_schedules"))
         with Operations.context(MigrationContext.configure(connection)):

@@ -210,6 +210,8 @@
     "agent.schedule.invalid": "Estas configurações de agendamento não funcionam. Verifique os horários e os limites.",
     "agent.schedule.too_many": "Você atingiu o número máximo de agendamentos ativos. Pause ou exclua um primeiro.",
     "agent.schedule.finished": "Este agendamento já terminou.",
+    "agent.schedule.shared": "Outra pessoa pode editar este chat, por isso os agendamentos não podem ser executados nele. Remova primeiro a permissão de edição dela.",
+    "agent.schedule.session_required": "Entre na sua conta para alterar um agendamento. Um token de API não pode fazer isso.",
     "agent.steer_pending_full": "O limite de mensagens pendentes foi atingido. Adicione esta mensagem à fila.",
     "agent.status.tool_end": "Ferramenta concluída.",
     "agent.status.tool_start": "O agente está a invocar a ferramenta…",

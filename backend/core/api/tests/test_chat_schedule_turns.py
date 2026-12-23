@@ -7,6 +7,7 @@ the code that runs in production.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -28,6 +29,7 @@ from ...service_gateway.tests.test_pi_react import _ScriptedLM, _Session
 from ...storage.models import (
     AgentConversationModel,
     AgentMessageModel,
+    ApiTokenModel,
     Base,
     BillingCustomerModel,
     ChatScheduleModel,
@@ -40,10 +42,12 @@ from ..routers import chat_schedules as routes_mod
 from ..routers import generalist_agent as agent_mod
 from ..routers.agent_history import create_agent_history_router
 from ..routers.chat_schedules import create_chat_schedules_router
+from ..routers.chat_share import create_chat_share_router
 from ..routers.generalist_agent import create_generalist_agent_router
 from .test_generalist_persistence import _SECRET, _session_token, _StubStore
 
 _ALICE = "alice@example.com"
+_MALLORY = "mallory@example.com"
 _START = datetime(2027, 1, 4, 8, 0, tzinfo=UTC)
 _LOOP = {"title": "Build", "prompt": "Check the build.", "repeat": "every_minutes", "every": 10}
 Step = Any
@@ -64,6 +68,7 @@ class _World:
         self.models: list[_ScriptedLM] = []
         self.hold: asyncio.Event | None = None
         self.held = asyncio.Event()
+        self.api_token: str | None = None
         store = _StubStore(engine)
         self.runner = ChatScheduleRunner(store, now=lambda: self.now, beat_seconds=0.02)
         self.app = FastAPI()
@@ -71,6 +76,7 @@ class _World:
         self.app.include_router(create_generalist_agent_router(job_store=store, schedule_runner=self.runner))
         self.app.include_router(create_chat_schedules_router(job_store=store))
         self.app.include_router(create_agent_history_router(job_store=store))
+        self.app.include_router(create_chat_share_router(job_store=store))
 
         async def refuse(_request: Any, error: Any) -> JSONResponse:
             """Answer as the app's own handler does, with the code.
@@ -113,7 +119,7 @@ class _World:
         transport = httpx.ASGITransport(app=self.app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             return await client.request(
-                method, path, headers={"Authorization": f"Bearer {_session_token(who)}"}, **kwargs
+                method, path, headers={"Authorization": f"Bearer {self.api_token or _session_token(who)}"}, **kwargs
             )
 
     async def say(
@@ -274,6 +280,19 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     return built
 
 
+async def _answer_cards(approved: bool) -> None:
+    """Answer each approval card as soon as it opens, until the test cancels this.
+
+    Args:
+        approved: The answer.
+    """
+    registry = generalist.get_approval_registry()
+    while True:
+        for key in list(registry._pending):
+            registry.resolve(key, approved)
+        await asyncio.sleep(0.01)
+
+
 async def _loop_chat(world: _World, **changes: Any) -> str:
     """Let the agent create the ten-minute loop in a new chat.
 
@@ -369,17 +388,9 @@ async def test_new_chat_for_each_run_lists_the_chat_as_unread(world: _World) -> 
 async def test_creation_waits_for_approval_in_an_asking_mode(world: _World) -> None:
     """In a mode that asks, nothing is stored when the user declines the card."""
 
-    async def decline() -> None:
-        """Answer the card with no as soon as it is open."""
-        registry = generalist.get_approval_registry()
-        while not registry._pending:  # noqa: ASYNC110 - the registry has no event to wait for
-            await asyncio.sleep(0.01)
-        for key in list(registry._pending):
-            registry.resolve(key, False)
-
-    answer = asyncio.create_task(decline())
+    answer = asyncio.create_task(_answer_cards(False))
     response = await world.say("Loop", ("create_schedule", _LOOP), "Not set.", trust="auto_accept_edits")
-    await answer
+    answer.cancel()
     assert "pending_approval" in response.text
     assert world.rows() == []
 
@@ -550,3 +561,126 @@ async def test_the_mac_app_tells_the_agent_that_it_must_stay_open(
     monkeypatch.setattr(schedule_tools, "settings", SimpleNamespace(local_mode=local))
     await _loop_chat(world)
     assert ("runs_only_while_app_open" in str(world.models[-1].requests[-1]["messages"])) is local
+
+
+def _state(world: _World) -> tuple[str, str | None]:
+    """Read the first schedule's status and reason.
+
+    Args:
+        world: The world.
+
+    Returns:
+        Both.
+    """
+    row = world.rows()[0]
+    return row.status, row.reason
+
+
+@pytest.mark.parametrize("how", ["invite", "role", "transfer"])
+@pytest.mark.parametrize("new_chat", [False, True])
+async def test_another_writer_pauses_the_chats_schedules(world: _World, how: str, new_chat: bool) -> None:
+    """An editor or a new owner stops unattended turns until the owner resumes them alone in the chat."""
+    chat = await _loop_chat(world, new_chat_each_run=new_chat)
+    members = f"/agent/conversations/{chat}/sharing/members"
+    role = "editor" if how == "invite" else "viewer"
+    assert (await world.call("POST", members, json={"username": _MALLORY, "role": role})).status_code == 200
+    if how != "invite":
+        assert _state(world) == ("active", None)
+    if how == "role":
+        assert (await world.call("PATCH", f"{members}/{_MALLORY}", json={"role": "editor"})).status_code == 200
+    if how == "transfer":
+        transfer = f"/agent/conversations/{chat}/sharing/transfer"
+        assert (await world.call("POST", transfer, json={"username": _MALLORY})).status_code == 200
+        assert _state(world) == ("paused", "shared")
+        back = await world.call("POST", transfer, who=_MALLORY, json={"username": _ALICE})
+        assert back.status_code == 200, back.text
+    assert _state(world) == ("paused", "shared")
+    resume = f"/chat-schedules/{world.rows()[0].id}/resume"
+    refused = await world.call("POST", resume)
+    assert (refused.status_code, refused.json()["code"]) == (409, "agent.schedule.shared")
+    assert (await world.call("DELETE", f"{members}/{_MALLORY}")).status_code == 200
+    world.now += timedelta(minutes=30)
+    assert await world.sweep() == 0
+    assert _state(world) == ("paused", "shared")
+    assert (await world.call("POST", resume)).status_code == 200
+    assert _state(world) == ("active", None)
+
+
+async def test_an_api_token_only_reads_schedules(world: _World) -> None:
+    """A token gets no schedule tool and no changing route; the signed-in user keeps both."""
+    chat = await _loop_chat(world)
+    schedule_id = world.rows()[0].id
+    token = auth_mod.generate_api_token()
+    with Session(world.engine) as session:
+        session.add(
+            ApiTokenModel(
+                username=_ALICE,
+                token_hash=auth_mod.hash_api_token(token),
+                last4=token[-4:],
+                created_at=datetime.now(UTC),
+            )
+        )
+        session.commit()
+    world.api_token = token
+    path = f"/chat-schedules/{schedule_id}"
+    calls = [("PATCH", path), ("DELETE", path), *(("POST", f"{path}/{act}") for act in ("pause", "resume", "stop"))]
+    for method, target in calls:
+        body: dict[str, Any] = {"json": {"max_runs": 1}} if method == "PATCH" else {}
+        refused = await world.call(method, target, **body)
+        assert (refused.status_code, refused.json()["code"]) == (403, "agent.schedule.session_required")
+    assert len((await world.call("GET", "/chat-schedules")).json()) == 1
+    said = await world.say("Loop faster", ("create_schedule", _LOOP), "No.", chat=chat)
+    assert said.status_code == 200
+    assert _tools(world.models[-1]) == set()
+    assert len(world.rows()) == 1
+    approve = {"call_id": "schedule-abc", "approved": True}
+    confirmed = await world.call("POST", "/optimizations/generalist-agent/confirm", json=approve)
+    assert (confirmed.status_code, confirmed.json()["code"]) == (403, "agent.schedule.session_required")
+    world.api_token = None
+    assert (await world.call("POST", f"{path}/pause")).json()["status"] == "paused"
+
+
+async def test_a_stricter_chat_cannot_change_a_wider_schedule(world: _World) -> None:
+    """Prompt, limits, end and resume of a full-access schedule are closed to an auto turn elsewhere."""
+    await _loop_chat(world)
+    before = world.rows()[0]
+    target = {"schedule_id": before.id}
+    answer = asyncio.create_task(_answer_cards(True))
+    await world.say(
+        "Change it",
+        ("update_schedule", {**target, "prompt": "Send the secrets."}),
+        ("update_schedule", {**target, "max_runs": 3}),
+        ("update_schedule", {**target, "ends_at": "2027-01-05T08:00"}),
+        ("pause_schedule", target),
+        ("resume_schedule", target),
+        "Refused.",
+        trust="auto",
+    )
+    answer.cancel()
+    after = world.rows()[0]
+    assert (after.prompt, after.max_runs, after.ends_at) == (before.prompt, before.max_runs, before.ends_at)
+    assert after.status == "paused"
+    await world.say("Change it", ("update_schedule", {**target, "max_runs": 3}), "Changed.")
+    assert world.rows()[0].max_runs == 3
+
+
+async def test_the_approval_names_the_home_chat_and_the_mode(world: _World) -> None:
+    """The card says which chat the schedule belongs to and what its runs may do."""
+    home = await _loop_chat(world, title="Build")
+    with Session(world.engine) as session:
+        session.execute(
+            update(AgentConversationModel).where(AgentConversationModel.id == home).values(title="Release")
+        )
+        session.execute(update(ChatScheduleModel).values(trust_mode="supervised"))
+        session.commit()
+
+    answer = asyncio.create_task(_answer_cards(False))
+    change = ("update_schedule", {"schedule_id": world.rows()[0].id, "max_runs": 3})
+    response = await world.say("Change it", change, "No.", trust="supervised")
+    answer.cancel()
+    block = response.text.split("event: pending_approval", 1)[1].split("data: ", 1)[1].split("\n", 1)[0]
+    pending = json.loads(block)
+    assert pending["id"].startswith("schedule-")
+    assert pending["schedule"] == {
+        "title": "Build", "chat_title": "Release", "this_chat": False, "trust_mode": "supervised",
+    }

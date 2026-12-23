@@ -210,6 +210,8 @@
     "agent.schedule.invalid": "Estos ajustes de programación no son válidos. Revisa las horas y los límites.",
     "agent.schedule.too_many": "Tienes el máximo de programaciones activas. Pausa o elimina una primero.",
     "agent.schedule.finished": "Esta programación ya terminó.",
+    "agent.schedule.shared": "Otra persona puede editar este chat, así que no se pueden ejecutar programaciones en él. Quítale primero el permiso de edición.",
+    "agent.schedule.session_required": "Inicia sesión para cambiar una programación. Un token de API no puede hacerlo.",
     "agent.steer_pending_full": "Se alcanzó el límite de mensajes pendientes. Añade este mensaje a la cola.",
     "agent.status.tool_end": "Herramienta finalizada.",
     "agent.status.tool_start": "El agente está invocando la herramienta…",
