@@ -134,13 +134,27 @@ def is_picked(path: str | Path, state_dir: str) -> bool:
     Returns:
         True when the resolved path is a picked folder or inside one.
     """
+    return picked_root(path, state_dir) is not None
+
+
+def picked_root(path: str | Path, state_dir: str) -> Path | None:
+    """Find the picked folder that allows a read of a folder.
+
+    Args:
+        path: The folder's absolute path.
+        state_dir: The desktop app's local state folder; empty refuses every path.
+
+    Returns:
+        The outermost picked folder that is or holds the resolved path, or ``None``.
+    """
     if not state_dir or not Path(path).is_absolute():
-        return False
+        return None
     try:
         resolved = Path(path).resolve()
     except (OSError, ValueError, RuntimeError):
-        return False
-    return any(resolved.is_relative_to(root) for root in _picked_roots(state_dir))
+        return None
+    roots = [root for root in _picked_roots(state_dir) if resolved.is_relative_to(root)]
+    return min(roots, key=lambda root: len(root.parts), default=None)
 
 
 def record_picked(path: str | Path, state_dir: str) -> Path:

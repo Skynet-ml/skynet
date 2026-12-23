@@ -134,6 +134,8 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "settings.chat.size",
       "settings.chat.steps",
       "settings.chat.thinking",
+      "settings.chat.file_links",
+      "settings.chat.inline_code",
       "settings.chat.instructions",
     ],
     macRowKeys: ["settings.chat.links", "settings.chat.browser_home"],

@@ -95,6 +95,21 @@ def is_os_name(name: str) -> bool:
     return name.startswith("._") or name.lower() in OS_NAMES
 
 
+def is_private_name(name: str) -> bool:
+    """Check whether a file or folder name is one that no page or agent may read.
+
+    Unlike a ``.gitignore`` rule, this holds from the picked folder down,
+    whatever folder below it a caller names.
+
+    Args:
+        name: One path part.
+
+    Returns:
+        True for ``.git`` in any case, a ``.env*`` name or an operating system file.
+    """
+    return is_env_name(name) or is_os_name(name) or name.lower() == ".git"
+
+
 def is_executable(mode: int) -> bool:
     """Check whether a file mode has any execute bit.
 
@@ -291,7 +306,7 @@ def _name_kept(name: str) -> bool:
         False for a ``.env*`` name, an operating system file or ``.git``.
     """
     # A worktree's or submodule's ``.git`` is a file, and it stays out too.
-    return not (is_env_name(name) or is_os_name(name) or name == ".git")
+    return not is_private_name(name)
 
 
 def _kind_kept(path: Path, rel: str, is_dir: bool, is_file: bool, rules: list[tuple[str, list[_Rule]]]) -> bool:
@@ -540,6 +555,7 @@ __all__ = [
     "is_env_name",
     "is_executable",
     "is_os_name",
+    "is_private_name",
     "open_no_follow",
     "parse_gitignore",
     "source_id",

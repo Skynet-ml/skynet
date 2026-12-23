@@ -4,6 +4,8 @@
  * opened, not changed in place.
  */
 
+import type { FileSource } from "@/shared/lib/file-source";
+
 /** One file or folder of the repository tree, as the GitHub listing returns it. */
 export interface RepoEntry {
   path: string;
@@ -19,6 +21,8 @@ export interface RepoSource {
   folder: string;
   tree: Promise<RepoIndex>;
   read(path: string): Promise<{ text: string } | { issue: RepoReadIssue }>;
+  /** Where the files' bytes are, for downloads, file copies and images. */
+  origin?: FileSource;
 }
 
 /** Each folder's children ("" is the repository root), and every file path. */

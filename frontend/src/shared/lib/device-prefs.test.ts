@@ -64,6 +64,8 @@ test("one invalid field gets its default and the others stay", () => {
     notifySound: "loud",
     browserHome: "javascript:alert(1)",
     linkTarget: "tab",
+    fileLinkTarget: "window",
+    selectInlineCode: "yes",
   };
   assert.deepEqual(Object.keys(bad).sort(), Object.keys(DEFAULT_DEVICE_PREFS).sort());
   assert.deepEqual(parseDevicePrefs(JSON.stringify(bad)), DEFAULT_DEVICE_PREFS);
