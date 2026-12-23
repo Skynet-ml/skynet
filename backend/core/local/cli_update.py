@@ -485,6 +485,19 @@ def _acp_agents() -> dict[str, acp_registry.RegistryProviderFactory]:
     }
 
 
+def _newest_installed(versions: set[str]) -> str | None:
+    """Return the newest of an agent's installed versions.
+
+    Args:
+        versions: The versions.
+
+    Returns:
+        The newest one, or ``None`` when no version can be read.
+    """
+    readable = {version: parsed for version in versions if (parsed := _parse(version))}
+    return max(readable, key=lambda version: _order(readable[version]), default=None)
+
+
 def _check_acp(factory: acp_registry.RegistryProviderFactory) -> dict[str, Any]:
     """Compare one installed ACP agent with the registry index.
 
@@ -492,7 +505,7 @@ def _check_acp(factory: acp_registry.RegistryProviderFactory) -> dict[str, Any]:
         factory: The agent.
 
     Returns:
-        One entry of :func:`read_updates`. ``current`` is known only when it is the newest version.
+        One entry of :func:`read_updates`. ``current`` is known also when the index is old.
     """
     agent = factory.agent()
     latest = agent["version"] if agent and factory.index_is_fresh() else None
@@ -500,7 +513,7 @@ def _check_acp(factory: acp_registry.RegistryProviderFactory) -> dict[str, Any]:
     status = "unknown" if latest is None else "current" if installed else "available"
     return {
         "id": factory.provider_id,
-        "current": latest if installed else None,
+        "current": agent["version"] if agent and installed else _newest_installed(factory.installed_versions()),
         "latest": latest,
         "status": status,
         "automatic": True,

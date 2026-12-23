@@ -36,7 +36,7 @@ import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 
@@ -681,8 +681,8 @@ class Catalog:
             return segments is not None and root.joinpath(*segments).is_file()
         return self._installed_package(agent, distribution["kind"], distribution["package"]) is not None
 
-    def installed_any_version(self, agent: dict[str, Any]) -> bool:
-        """Tell whether Skynet ever installed the agent, so a version bump does not hide it.
+    def installed_versions(self, agent: dict[str, Any]) -> set[str]:
+        """List the versions of the agent that Skynet installed.
 
         A failed package install leaves its folder without a command, so that does not count.
 
@@ -690,13 +690,25 @@ class Catalog:
             agent: The agent.
 
         Returns:
-            Whether any version's install has files.
+            Each version whose install has files.
         """
+        versions = set()
         for root in (self.tools_dir / agent["id"]).glob("[!.]*/[!.]*"):
             files = root / "bin" if root.name in ("npm", "python") else root
             if files.is_dir() and any(files.iterdir()):
-                return True
-        return False
+                versions.add(unquote(root.parent.name))
+        return versions
+
+    def installed_any_version(self, agent: dict[str, Any]) -> bool:
+        """Tell whether Skynet ever installed the agent, so a version bump does not hide it.
+
+        Args:
+            agent: The agent.
+
+        Returns:
+            Whether any version's install has files.
+        """
+        return bool(self.installed_versions(agent))
 
     def runner_available(self, agent: dict[str, Any]) -> bool:
         """Tell whether the agent can run here (T3 ``inspect`` short of ``missing_runner``).
@@ -1404,6 +1416,15 @@ class RegistryProviderFactory:
         """
         agent = self._catalog.agent(self._agent_id)
         return agent is not None and self._catalog.installed_any_version(agent)
+
+    def installed_versions(self) -> set[str]:
+        """Return the versions of this agent that Skynet installed.
+
+        Returns:
+            See :meth:`Catalog.installed_versions`; empty when the index no longer has the agent.
+        """
+        agent = self._catalog.agent(self._agent_id)
+        return self._catalog.installed_versions(agent) if agent else set()
 
     def agent(self) -> dict[str, Any] | None:
         """Return the agent's registry entry.
