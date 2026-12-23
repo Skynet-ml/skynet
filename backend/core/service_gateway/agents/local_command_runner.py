@@ -946,10 +946,25 @@ class LocalCommandRunner(SessionTable):
         process = session.process
         if process is not None:
             end_session(process.pid, leader_reaped=process.returncode is not None)
-            # A process that left the session can hold the output open for ever, but the command is over.
-            timer = threading.Timer(_END_GRACE_SECONDS, lambda: session.finish(process.wait()))
+            timer = threading.Timer(_END_GRACE_SECONDS, self._after_kill, args=(session, process))
             timer.daemon = True
             timer.start()
+
+    def _after_kill(self, session: CommandSession, process: subprocess.Popen[bytes]) -> None:
+        """End a stopped command's row once every process of it is gone, or else try the kill again.
+
+        Args:
+            session: The stopped session.
+            process: The session's shell.
+        """
+        exit_code = process.wait()
+        if session.done:
+            return
+        if session_lives(process.pid):
+            self._end(session)
+            return
+        # A process that left the session can hold the output open for ever, but the command is over.
+        session.finish(exit_code)
 
 
 def _decoder() -> codecs.IncrementalDecoder:

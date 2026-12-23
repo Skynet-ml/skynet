@@ -33,16 +33,18 @@ _FOLDER = "command-groups"
 _LOCK_FILE = "lock"
 # ``ps`` gives a start time in whole seconds.
 _START_SLACK_SECONDS = 2.0
+# How long the start sweep waits for a killed command to leave the process list.
+_GONE_WAIT_SECONDS = 2.0
 
 _own_folder: tuple[Path, int] | None = None
 _own_lock = threading.Lock()
 
 
-def _process_table() -> list[tuple[int, int, float]]:
+def _process_table() -> list[tuple[int, int, float]] | None:
     """List every process.
 
     Returns:
-        ``(pid, process group, start time)`` of each process; empty when ``ps`` fails.
+        ``(pid, process group, start time)`` of each process, or None when ``ps`` fails.
     """
     try:
         listed = subprocess.run(
@@ -52,31 +54,36 @@ def _process_table() -> list[tuple[int, int, float]]:
             timeout=10,
             check=False,
             env={"LC_ALL": "C", **({"TZ": os.environ["TZ"]} if "TZ" in os.environ else {})},
-        ).stdout
+        )
     except (OSError, subprocess.SubprocessError):
-        return []
+        return None
+    if listed.returncode != 0:
+        return None
     rows = []
-    for line in listed.splitlines():
+    for line in listed.stdout.splitlines():
         pid, group, started = line.split(None, 2)
         try:
             at = time.mktime(time.strptime(started.strip(), "%a %b %d %H:%M:%S %Y"))
         except ValueError:
             continue
         rows.append((int(pid), int(group), at))
-    return rows
+    return rows or None
 
 
-def _members(session_id: int) -> list[tuple[int, int, float]]:
+def _members(session_id: int) -> list[tuple[int, int, float]] | None:
     """List the live processes of one process session.
 
     Args:
         session_id: The session, which is its leader's pid.
 
     Returns:
-        The rows of :func:`_process_table` that are in the session.
+        The rows of :func:`_process_table` that are in the session, or None when ``ps`` fails.
     """
+    table = _process_table()
+    if table is None:
+        return None
     members = []
-    for row in _process_table():
+    for row in table:
         with contextlib.suppress(OSError):
             if os.getsid(row[0]) == session_id:
                 members.append(row)
@@ -90,14 +97,14 @@ def session_lives(session_id: int) -> bool:
         session_id: The session, which is its leader's pid.
 
     Returns:
-        True while a process of the session runs.
+        False only when no process of the session runs; True also when ``ps`` cannot tell.
     """
     # The kernel reuses no pid while its session or group has a process, so a new leader means that all ended.
-    return not _pid_exists(session_id) and bool(_members(session_id))
+    return not _pid_exists(session_id) and _members(session_id) != []
 
 
 def end_session(session_id: int, *, leader_reaped: bool) -> None:
-    """Kill every process of a command's session.
+    """Kill every process of a command's session; :func:`session_lives` then tells whether all are gone.
 
     Args:
         session_id: The session, which is its leader's pid.
@@ -105,7 +112,7 @@ def end_session(session_id: int, *, leader_reaped: bool) -> None:
     """
     if leader_reaped and _pid_exists(session_id):
         return
-    for group in {session_id, *(group for _, group, _ in _members(session_id))}:
+    for group in {session_id, *(group for _, group, _ in _members(session_id) or [])}:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(group, signal.SIGKILL)
 
@@ -192,7 +199,7 @@ def forget(session_id: int) -> None:
 
 
 def sweep_crashed() -> None:
-    """End the commands that a crashed backend left, and remove its records."""
+    """End the commands that a crashed backend left, and remove the records of those that are gone."""
     root = _root()
     if root is None or not root.is_dir():
         return
@@ -203,10 +210,13 @@ def sweep_crashed() -> None:
             continue
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            for record in folder.iterdir():
-                if record.name.isdecimal():
-                    _end_left(int(record.name), record.stat().st_mtime)
-            shutil.rmtree(folder, ignore_errors=True)
+            records = [record for record in folder.iterdir() if record.name.isdecimal()]
+            for record in records:
+                if _end_left(int(record.name), record.stat().st_mtime):
+                    record.unlink()
+            # A record that stays lets the next start try again.
+            if not any(record.exists() for record in records):
+                shutil.rmtree(folder, ignore_errors=True)
         except BlockingIOError:
             # Its backend still runs.
             continue
@@ -216,18 +226,30 @@ def sweep_crashed() -> None:
             os.close(fd)
 
 
-def _end_left(session_id: int, recorded: float) -> None:
+def _end_left(session_id: int, recorded: float) -> bool:
     """End one command of a crashed backend, unless another process has its pid now.
 
     Args:
         session_id: The command's session.
         recorded: The wall time of its record, right after its start.
+
+    Returns:
+        Whether the command is known to be gone.
     """
     table = _process_table()
-    booted = next((started for pid, _, started in table if pid == 1), None)
-    if booted is None or booted > recorded:
-        return
-    leader = next((started for pid, _, started in table if pid == session_id), None)
+    booted = next((started for pid, _, started in table or [] if pid == 1), None)
+    if booted is None:
+        return False
+    if booted > recorded:
+        return True
+    leader = next((started for pid, _, started in table or [] if pid == session_id), None)
     if leader is not None and abs(leader - recorded) > _START_SLACK_SECONDS:
-        return
+        return True
     end_session(session_id, leader_reaped=False)
+    deadline = time.monotonic() + _GONE_WAIT_SECONDS
+    # A killed process stays in the list until its parent reads its exit code.
+    while _members(session_id) != []:
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True

@@ -8,10 +8,12 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -520,6 +522,90 @@ def test_the_sweep_spares_a_process_that_took_an_old_pid(tmp_path: Path, age: in
     finally:
         other.kill()
         other.wait()
+
+
+def _fail_ps(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    """Let the runner's ``ps`` fail.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+        kind: ``raise`` for a timeout, ``exit`` for an exit code with no list.
+    """
+
+    def failed(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        """Fail as ``ps`` does.
+
+        Returns:
+            A failed result without rows.
+
+        Raises:
+            subprocess.TimeoutExpired: For the kind ``raise``.
+        """
+        if kind == "raise":
+            raise subprocess.TimeoutExpired("ps", 10)
+        return subprocess.CompletedProcess(["ps"], 1, stdout="", stderr="no")
+
+    monkeypatch.setattr(command_groups, "subprocess", SimpleNamespace(**{**vars(subprocess), "run": failed}))
+
+
+# A child in a process group of its own, which a kill of the shell's group does not reach.
+_OWN_GROUP = "/bin/bash -c 'set -m; sleep 300 >/dev/null 2>&1 & echo $! > pid'"
+
+
+@pytest.mark.parametrize("kind", ["raise", "exit"])
+def test_a_failed_process_list_ends_no_row_and_keeps_the_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """While ``ps`` fails, a live child is unknown: no end, no confirmed Stop, and the record stays."""
+    monkeypatch.setattr(runner_module, "_STOP_WAIT_SECONDS", 1.5)
+    monkeypatch.setattr(runner_module, "_END_GRACE_SECONDS", 0.3)
+    runner = HostCommandRunner(tmp_path)
+    ends = saved_ends(runner)
+    called(runner, "call-1", lambda: runner.exec_command(_OWN_GROUP, yield_time_ms=5_000))
+    child = started_pid(tmp_path / "pid")
+    session = runner.find_call("call-1")
+    assert session is not None
+    assert session.process is not None
+    folder = next((tmp_path / "state" / "command-groups").iterdir())
+    with monkeypatch.context() as patch:
+        _fail_ps(patch, kind)
+        time.sleep(1.5)
+        assert ends == {}
+        assert not runner.stop_and_wait(session, STOPPED_BY_USER)
+        assert lives(child)
+        assert ends == {}
+        assert (folder / str(session.process.pid)).exists()
+    # The runner tries the kill again, so the Stop is true once the list works.
+    wait(lambda: "call-1" in ends)
+    assert not lives(child)
+    assert ends["call-1"]["backgroundEnd"] == "cancelled"
+    wait(lambda: [path.name for path in folder.iterdir()] == ["lock"])
+
+
+@pytest.mark.parametrize("kind", ["raise", "exit"])
+def test_a_sweep_that_cannot_list_the_processes_keeps_the_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """A record goes only after a kill or a proof that its command is gone, so a later start can end it."""
+    left = subprocess.Popen(["/bin/sleep", "300"], start_new_session=True)
+    try:
+        crashed = tmp_path / "state" / "command-groups" / "old"
+        crashed.mkdir(parents=True)
+        (crashed / "lock").touch()
+        (crashed / str(left.pid)).touch()
+        with monkeypatch.context() as patch:
+            _fail_ps(patch, kind)
+            command_groups.sweep_crashed()
+        assert left.poll() is None
+        assert (crashed / str(left.pid)).exists()
+        # This test is the parent, so it must read the exit code before the process is gone.
+        threading.Thread(target=left.wait, daemon=True).start()
+        command_groups.sweep_crashed()
+        assert left.wait(5) == -signal.SIGKILL
+        assert not crashed.exists()
+    finally:
+        left.kill()
+        left.wait()
 
 
 def test_an_ended_command_leaves_no_record(tmp_path: Path) -> None:
