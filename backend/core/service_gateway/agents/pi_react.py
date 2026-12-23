@@ -865,7 +865,7 @@ class ReactOnPi:
         Args:
             tools: The wire specs of the tools.
         """
-        self._deferred = DeferredTools((spec["function"] for spec in tools), CORE_TOOLS | {SUBMIT_TOOL})
+        self._deferred = DeferredTools((spec["function"] for spec in tools), CORE_TOOLS | {SUBMIT_TOOL, RUN_CODE_TOOL})
         if self._deferred:
             tools = [*tools, {"type": "function", "function": self._deferred.search_spec()}]
             # A tool an earlier turn used stays loaded, so a follow-up needs no second search.

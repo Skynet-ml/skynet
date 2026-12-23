@@ -28,6 +28,7 @@ from sqlalchemy.pool import StaticPool
 from ...storage.code_state import CodeState, fold_calls, restore_lost_calls
 from ...storage.models import AgentCodeCallModel, AgentConversationModel, AgentMessageModel, Base
 from ..agents import code_mode as code_mode_module
+from ..agents import deferred_tools
 from ..agents import generalist as generalist_module
 from ..agents.agent_program import AgentProgram
 from ..agents.approval_choices import post_approval_choice
@@ -829,6 +830,18 @@ async def test_the_number_of_calls_has_a_limit(monkeypatch: pytest.MonkeyPatch) 
     assert [reply["ok"] for reply in replies] == [True, True, False]
     assert "limit of 2 calls" in replies[2]["error"]
     assert replies[2]["throws"]
+
+
+async def test_a_long_tool_list_never_hides_run_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The limit that puts rare tools behind a search keeps ``run_code`` in the model's list.
+
+    Args:
+        monkeypatch: Lowers the size limit.
+    """
+    monkeypatch.setattr(deferred_tools, "_LIMIT_CHARS", 0)
+    driver = _Driver(_tools(_Log()))
+    await driver.ready()
+    assert RUN_CODE_TOOL in [tool["function"]["name"] for tool in driver.handlers._call_kwargs()["tools"]]
 
 
 @pytest.mark.parametrize(("local", "limit"), [(False, 10_000), (True, 50_000)])
