@@ -20,6 +20,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import Mock
 
 import dspy
 import pytest
@@ -1300,14 +1301,22 @@ class _Store:
         """
         self.machine = machine
 
-    def write_output(self, name: str, text: str) -> None:
+    def mark_unsaved(self) -> None:
+        """Replace the machine with the mark."""
+        self.machine = SavedMachine("unsaved", None)
+
+    def write_output(self, name: str, text: str) -> bool:
         """Keep a text.
 
         Args:
             name: Its path.
             text: The text.
+
+        Returns:
+            ``True``.
         """
         self.outputs[name] = text
+        return True
 
     def read_output(self, name: str) -> str | None:
         """Read a text.
@@ -1324,7 +1333,7 @@ class _Store:
 class _LostStore(_Store):
     """Loses the database when a script's full text is written or read."""
 
-    def write_output(self, name: str, text: str) -> None:
+    def write_output(self, name: str, text: str) -> bool:
         """Fail as a lost connection does.
 
         Args:
@@ -1374,6 +1383,76 @@ async def test_a_text_that_cannot_be_stored_keeps_the_report(ending: str, report
     assert "psycopg" not in read["error"]
 
 
+@pytest.mark.parametrize("change", ["transfer", "delete"])
+async def test_a_cut_names_no_file_when_the_chat_left_the_user(change: str) -> None:
+    """A chat that is gone stores no text, so the model must not look for it.
+
+    Args:
+        change: What happened to the chat while the script ran.
+    """
+    engine = _chat_db()
+    driver = _Driver(_tools(_Log(seconds=0)), store=CodeState(engine, "a", "alice"))
+    await driver.start()
+    with Session(engine) as session:
+        chat = session.get_one(AgentConversationModel, "a")
+        if change == "transfer":
+            chat.username = "bob"
+        else:
+            session.delete(chat)
+        session.commit()
+    text = (await driver.end("x" * (MAX_PART_CHARS + 1), value=7))["text"]
+    assert "file(" not in text
+    assert _part(text, "note").endswith(code_mode_text_module.NOT_STORED)
+
+
+async def test_variables_of_an_earlier_reply_never_come_back_after_a_failed_save(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The next script gets no old values, and one note says why.
+
+    Args:
+        monkeypatch: Loses the database at the end of the second turn.
+    """
+    engine = _chat_db()
+    turns = [_Driver(_tools(_Log()), store=CodeState(engine, "a", "alice"), ran_before=n > 0) for n in range(3)]
+    for number, driver in enumerate(turns[:2]):
+        await driver.ready(restored=number > 0)
+        await driver.handlers.code_step({"step": "start", "run": "code-1", "code": "1"})
+        driver.state = {"key": "k", "data": "AAE=" if number else "AAEC"}
+        await driver.end(value=1)
+        if number:
+            monkeypatch.setattr(CodeState, "save", Mock(side_effect=RuntimeError("no connection")))
+        await driver.code_mode.close()
+    offered = await turns[2].ready()
+    assert offered["machine"]["state"] is None
+    await turns[2].handlers.code_step({"step": "start", "run": "code-1", "code": "1"})
+    text = (await turns[2].end(value=1))["text"]
+    assert "are gone, because Skynet did not store them when an earlier reply ended." in _part(text, "note")
+
+
+async def test_a_script_does_not_run_when_the_old_variables_cannot_be_marked() -> None:
+    """A lost database could also lose the save, and then the old values would come back. The next try works."""
+    store = _Store(SavedMachine("k", b"x"))
+    driver = _Driver(_tools(_Log()), store=store)
+    mark, store.mark_unsaved = store.mark_unsaved, Mock(side_effect=RuntimeError("no connection"))  # type: ignore[method-assign]
+    refused = await driver.start()
+    assert _part(refused["error"], "note").endswith(code_mode_text_module.NOT_STARTED)
+    assert driver.events[-1]["data"]["status"] == "error"
+    await driver.code_mode.close()
+    assert store.machine == SavedMachine("k", b"x")
+    store.mark_unsaved = mark  # type: ignore[method-assign]
+    assert (await driver.start("code-2"))["ok"]
+
+
+async def test_a_script_that_gave_no_end_keeps_the_earlier_variables() -> None:
+    """A stop can end the machine before it reports, and the variables from before are still right."""
+    store = _Store(SavedMachine("k", b"x"))
+    driver = _Driver(_tools(_Log()), store=store)
+    await driver.start()
+    await driver.code_mode.close()
+    assert store.machine == SavedMachine("k", b"x")
+
+
 async def test_a_state_that_cannot_be_kept_keeps_the_report() -> None:
     """The model reads its result, and that the variables do not stay."""
     store = _Store()
@@ -1416,7 +1495,7 @@ async def test_the_machine_goes_to_the_next_turn() -> None:
     await driver.start()
     driver.state = {"key": "k", "data": "AAEC"}
     await driver.end(value=1)
-    assert store.machine is None
+    assert store.machine == SavedMachine("unsaved", None)
     await driver.code_mode.close()
     assert store.machine == SavedMachine(key="k", data=b"\x00\x01\x02")
     offered = await _Driver(_tools(_Log()), store=store).ready(restored=True)
@@ -1431,6 +1510,7 @@ async def test_the_machine_goes_to_the_next_turn() -> None:
         (SavedMachine("k", b"x"), True, False, "the machine is new"),
         (SavedMachine("k", None), True, False, "too old or too large"),
         (None, True, False, "the machine is new"),
+        (SavedMachine("unsaved", None), True, False, "did not store them"),
     ],
 )
 async def test_the_first_result_says_that_the_variables_are_gone(

@@ -177,8 +177,9 @@ def test_a_script_that_ends_after_its_chat_left_the_user_writes_nothing(engine: 
     with Session(engine) as session:
         session.execute(delete(AgentCodeStateModel))
         session.commit()
+    state.mark_unsaved()
     state.save(SavedMachine("k", b"two"))
-    state.write_output("2", "secret")
+    assert not state.write_output("2", "secret")
     assert CodeState(engine, "a", "bob").load() is None
     with Session(engine) as session:
         assert session.scalars(select(AgentCodeStateModel.name)).all() == []

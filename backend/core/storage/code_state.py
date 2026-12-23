@@ -22,6 +22,7 @@ from ..service_gateway.agents.code_mode import (
     MAX_STATE_BYTES,
     RUN_CODE_TOOL,
     STATE_DAYS,
+    UNSAVED,
     SavedMachine,
 )
 from ..service_gateway.agents.code_mode_text import REPORTED_CALLS, counted, json_line
@@ -60,7 +61,7 @@ class CodeState:
         """Read the machine of the chat's last script.
 
         Returns:
-            The machine, without its data when it is too old, or ``None`` when the chat has none.
+            The machine, without its data when it is too old or was never saved, or ``None`` when the chat has none.
         """
         with Session(self.engine) as session:
             row = self._get(session, _MACHINE)
@@ -97,12 +98,22 @@ class CodeState:
             )
             session.commit()
 
-    def write_output(self, name: str, text: str) -> None:
+    def mark_unsaved(self) -> None:
+        """Replace the chat's machine with a mark, until the turn saves the new one."""
+        with Session(self.engine) as session:
+            if self._lock_chat(session):
+                self._put(session, _MACHINE, UNSAVED, None)
+                session.commit()
+
+    def write_output(self, name: str, text: str) -> bool:
         """Keep the full text of a result, and drop the oldest ones.
 
         Args:
             name: Its path, as the model reads it.
             text: The text. A text past the size limit keeps its first part.
+
+        Returns:
+            Whether the text was stored. A chat that left the user stores nothing.
         """
         # The limit counts the text itself: compressed, a huge text of one repeated letter is tiny.
         raw = text.encode(errors="replace")
@@ -111,7 +122,7 @@ class CodeState:
         data = zlib.compress(raw, 6)
         with Session(self.engine) as session:
             if not self._lock_chat(session):
-                return
+                return False
             self._put(session, name, "", data)
             session.flush()
             old = session.scalars(
@@ -128,6 +139,7 @@ class CodeState:
                     .where(AgentCodeStateModel.name.in_(old))
                 )
             session.commit()
+            return True
 
     def read_output(self, name: str) -> str | None:
         """Read the full text of a result.

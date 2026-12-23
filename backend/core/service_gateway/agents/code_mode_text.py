@@ -34,6 +34,7 @@ OUTPUT_FOLDER = "code-output/"
 
 CHECK_FIRST = "Before you repeat a call that can change something, check the present state."
 NOT_STORED = "Skynet could not store the full text of what is cut here, so no file has it."
+NOT_STARTED = "The script did not run, because Skynet could not reach the store of its variables. Try again later."
 STATE_NOT_KEPT = "Skynet could not keep the variables of this script for your next reply."
 _CALLS_NOTE = f"The calls block can leave out calls that ended or did not run. {CHECK_FIRST}"
 

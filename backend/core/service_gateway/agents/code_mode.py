@@ -41,6 +41,7 @@ from .approval_choices import approval_comments
 from .code_mode_text import (
     MAX_OUTPUT_CHARS,
     MAX_PART_CHARS,
+    NOT_STARTED,
     NOT_STORED,
     OUTPUT_FOLDER,
     REPORTED_CALLS,
@@ -94,6 +95,8 @@ _HOSTED_MEMORY = 256 * 1024 * 1024
 _LOCAL_MEMORY = 1024 * 1024 * 1024
 MAX_STATE_BYTES = 8 * 1024 * 1024
 STATE_DAYS = 7
+# The ``key`` of a chat's machine from the start of a turn's first script until the turn saves the new one.
+UNSAVED = "unsaved"
 MAX_IMAGES = 8
 # Past these, a row waits: the chat and its history show the first and the last calls and a count.
 SHOWN_CALLS = 100
@@ -131,7 +134,7 @@ class SavedMachine:
 
     # Names the build of the machine that wrote ``data``; another build cannot read it.
     key: str
-    # ``None`` when it was too large to keep or too old.
+    # ``None`` when it was too large to keep, too old or never saved (:data:`UNSAVED`).
     data: bytes | None
 
 
@@ -154,12 +157,19 @@ class StateStore(Protocol):
         """
         ...
 
-    def write_output(self, name: str, text: str) -> None:
+    def mark_unsaved(self) -> None:
+        """Replace the kept machine with :data:`UNSAVED`, because a script is about to change it."""
+        ...
+
+    def write_output(self, name: str, text: str) -> bool:
         """Keep the full text of a result that was cut.
 
         Args:
             name: Its path, as the model reads it.
             text: The text.
+
+        Returns:
+            Whether the text was stored.
         """
         ...
 
@@ -221,14 +231,21 @@ class _TurnStore:
             machine: The machine.
         """
 
-    def write_output(self, name: str, text: str) -> None:
+    def mark_unsaved(self) -> None:
+        """Do nothing, because no later turn can read an old machine."""
+
+    def write_output(self, name: str, text: str) -> bool:
         """Keep a full text until the turn ends.
 
         Args:
             name: Its path.
             text: The text.
+
+        Returns:
+            ``True``.
         """
         self._outputs[name] = text
+        return True
 
     def read_output(self, name: str) -> str | None:
         """Read such a text.
@@ -645,6 +662,8 @@ class CodeMode:
         self._ran_before = False
         self._loaded: SavedMachine | None = None
         self._machine: SavedMachine | None = None
+        # Whether the store has no machine until this turn saves one.
+        self._unsaved = False
         self._notice = ""
         # A stop or a refusal also covers the other scripts of the same reply.
         self._refused_reply: list[tuple[str, str]] = []
@@ -726,12 +745,14 @@ class CodeMode:
             script.cancel_open()
             self._finish(script, "stopped", "", {"state": "stopped"})
             await self._store_ends(script)
-        if self._machine is not None and self._machine != self._loaded:
-            machine, self._machine = self._machine, None
+        # A script that gave no end leaves the machine of the one before it.
+        machine, self._machine = self._machine or self._loaded, None
+        if self._unsaved and machine is not None:
+            self._unsaved = False
             try:
                 await asyncio.to_thread(self._store.save, machine)
             except Exception:
-                # The next script says that the variables are gone; the reply itself is complete.
+                # The store still says UNSAVED, so the next script says that the variables are gone.
                 logger.exception("Could not keep the state of the scripts")
 
     async def _offer_tools(self) -> dict[str, Any]:
@@ -740,6 +761,7 @@ class CodeMode:
         Returns:
             ``{ok, tools, machine}``.
         """
+        self._loaded = None
         try:
             self._loaded = await asyncio.to_thread(self._store.load)
         except Exception:
@@ -766,8 +788,13 @@ class CodeMode:
             return {"ok": False, "error": "No tool can run in a script."}
         self._tools = {tool["name"]: tool for tool in known}
         if not restored and (self._loaded is not None or self._ran_before):
-            too_old = self._loaded is not None and self._loaded.data is None
-            why = "they were too old or too large to keep" if too_old else "the machine is new"
+            why = "the machine is new"
+            if self._loaded is not None and self._loaded.data is None:
+                why = (
+                    "Skynet did not store them when an earlier reply ended"
+                    if self._loaded.key == UNSAVED
+                    else "they were too old or too large to keep"
+                )
             self._notice = _LOST.replace("{why}", why)
         shown = [tool["text"] for tool in known if tool["name"] not in self._connectors]
         numbers = {
@@ -915,7 +942,7 @@ class CodeMode:
             }
         )
         if self._review is None:
-            return {"ok": True}
+            return await self._mark_unsaved(script)
         approval_comments.set(script.comments)
         review = asyncio.ensure_future(self._review(run, title, code))
         try:
@@ -939,6 +966,27 @@ class CodeMode:
             return {"ok": False, "error": text}
         # The user's time to decide is not the script's time.
         script.started = script.measured = time.monotonic()
+        return await self._mark_unsaved(script)
+
+    async def _mark_unsaved(self, script: _Script) -> dict[str, Any]:
+        """Take the old machine out of the store before the turn's first script runs.
+
+        A save that fails at the turn's end can write no mark, so the mark is there first.
+
+        Args:
+            script: The script that is about to run.
+
+        Returns:
+            ``{"ok": True}``, or why the script may not run.
+        """
+        if not self._unsaved:
+            try:
+                await asyncio.to_thread(self._store.mark_unsaved)
+            except Exception:
+                logger.exception("Could not mark the state of the scripts")
+                self._finish(script, "error", NOT_STARTED, row_outcome("error", [], NOT_STARTED))
+                return {"ok": False, "error": marked([("note", NOT_STARTED)])}
+            self._unsaved = True
         return {"ok": True}
 
     async def _watch(self, script: _Script) -> dict[str, Any]:
@@ -1242,10 +1290,12 @@ class CodeMode:
         text, was_cut = lay_out(notes=notes, where=f'; `await file("{name}")` reads the text without this cut')
         if was_cut:
             full = "\n".join([*(part["text"] for part in printed), main])
+            stored = False
             try:
-                await asyncio.to_thread(self._store.write_output, name, full)
+                stored = await asyncio.to_thread(self._store.write_output, name, full)
             except Exception:
                 logger.exception("Could not store the full text of a script's result")
+            if not stored:
                 text, _ = lay_out(notes=[*notes, NOT_STORED], where="")
         parts = [*printed, *([value] if value else [])]
         if not failed:
