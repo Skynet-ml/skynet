@@ -45,7 +45,7 @@ import httpx
 from ..async_tasks import log_failure
 from . import cli_busy
 from .chat_providers import acp_registry, registry
-from .chat_providers.claude import open_background_calls, stop_kept_clis
+from .chat_providers.claude import open_background_calls, stop_every_kept_cli
 from .claude_code import find_cli, search_path
 from .cli_probe import cli_env
 
@@ -835,8 +835,8 @@ async def _update_cli(provider_id: str, job: dict[str, Any]) -> dict[str, Any]:
     path = await asyncio.to_thread(find_cli, binary)
     after = await asyncio.to_thread(_installed_version, provider_id, path) if path else None
     if provider_id == "claude-code" and after != before:
-        # A kept or spare process still runs the old binary.
-        await stop_kept_clis()
+        # A kept or spare process still runs the old binary, on every account.
+        await stop_every_kept_cli()
     if code is None:
         return {"status": "timeout", "version": after}
     if code != 0 or after is None:

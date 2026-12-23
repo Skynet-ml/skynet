@@ -2243,6 +2243,40 @@ async def test_a_sign_out_of_one_account_leaves_the_clis_of_the_others(
     assert claude._spare is not None
 
 
+@pytest.mark.parametrize("spare_added", [True, False], ids=["added_spare", "first_spare"])
+async def test_an_update_stops_the_clis_of_every_account(
+    spare_added: bool, fake_cli: Path, tmp_path: Path, no_spare: None, no_live: None
+) -> None:
+    """An update of ``claude`` stops the kept CLI of one account and the spare of another one.
+
+    Args:
+        spare_added: Whether the added account has the spare and the first one the kept CLI, or the other way round.
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_spare: Clears the parked spare.
+        no_live: Clears the kept CLIs.
+    """
+    added_env = {"FAKE_SCENARIO": "text", "CLAUDE_CONFIG_DIR": str(tmp_path / "added")}
+    first_env = {"FAKE_SCENARIO": "text"}
+    kept_env, spare_env = (first_env, added_env) if spare_added else (added_env, first_env)
+    session = claude.PROVIDER.create()
+    await _collect(session, _config(tmp_path, "text", keep_alive=True, env=kept_env))
+    await session.close()
+    [kept] = claude._live.values()
+    assert await claude.prewarm(_config(tmp_path, "text", model="claude-sonnet-5-5", env=spare_env))
+    spare = claude._spare
+    assert spare is not None
+    assert spare.account != kept.account
+    before = [claude.login_generation(account) for account in (kept.account, spare.account)]
+    await claude.stop_every_kept_cli()
+    assert claude._spare is None
+    assert not claude._live
+    assert await _gone(spare.proc.pid)
+    assert await _gone(kept.proc.pid)
+    # A turn or a prewarm that started before the update keeps no CLI either.
+    assert [claude.login_generation(account) for account in (kept.account, spare.account)] == [n + 1 for n in before]
+
+
 async def test_the_app_exit_kills_the_spare_and_the_kept_clis(
     fake_cli: Path, tmp_path: Path, no_spare: None, no_live: None
 ) -> None:

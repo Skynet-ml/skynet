@@ -452,7 +452,7 @@ async def test_a_claude_update_stops_the_kept_processes(
         """Record the version that is installed at the stop."""
         stopped.append(version.read_text(encoding="utf-8"))
 
-    monkeypatch.setattr(cli_update, "stop_kept_clis", stop)
+    monkeypatch.setattr(cli_update, "stop_every_kept_cli", stop)
     await cli_update.start_update("claude-code")
     assert (await _finish("claude-code"))["version"] == new
     assert stopped == [new] * stops

@@ -1189,6 +1189,8 @@ _spare_lock = asyncio.Lock()
 # A Claude Code sign-out bumps the count of its account folder; "" is the first account. A turn or
 # prewarm that began before it keeps no CLI, since that CLI may still hold the old login.
 _generations: Counter[str] = Counter()
+# Grows with each update of ``claude``, which ends the kept processes of every account.
+_updates = 0
 
 
 def account_folder(env: Mapping[str, str]) -> str:
@@ -1279,14 +1281,14 @@ async def prewarm(config: SessionConfig) -> bool:
     """
     global _spare
     account = account_folder(config.env)
-    generation = _generations[account] if config.login_generation is None else config.login_generation
+    generation = login_generation(account) if config.login_generation is None else config.login_generation
     binary = await asyncio.to_thread(find_claude)
     if binary is None:
         return False
     env = claude_env() | config.env
     key = _spare_key(binary, config, env)
     async with _spare_lock:
-        if generation != _generations[account]:
+        if generation != login_generation(account):
             return False
         old = _spare
         if old is not None and old.key == key and _spare_live(old):
@@ -1994,7 +1996,7 @@ def end_session(session_id: str) -> None:
 
 
 def login_generation(account: str = "") -> int:
-    """Return the Claude Code sign-out count of one account.
+    """Return the Claude Code sign-out count of one account; an update of the CLI counts for each account.
 
     A caller reads it before the login token and passes it as ``SessionConfig.login_generation``,
     so a sign-out between the two reads keeps no CLI with the old token.
@@ -2005,7 +2007,7 @@ def login_generation(account: str = "") -> int:
     Returns:
         The count.
     """
-    return _generations[account]
+    return _generations[account] + _updates
 
 
 async def stop_kept_clis(account: str = "") -> None:
@@ -2029,6 +2031,23 @@ async def stop_kept_clis(account: str = "") -> None:
         entry = _live.pop(session_id)
         _kill_live(entry)
         _tell_lost(entry, LOST_SIGNED_OUT)
+
+
+async def stop_every_kept_cli() -> None:
+    """Stop the spare and the kept ``claude`` of every account, because they run a binary that an update replaced.
+
+    A turn that runs now stops its CLI at its end, and a prewarm that runs now parks no spare.
+    """
+    global _spare, _updates
+    _updates += 1
+    async with _spare_lock:
+        spare, _spare = _spare, None
+    if spare is not None:
+        await _drop_spare(spare)
+    for session_id in list(_live):
+        entry = _live.pop(session_id)
+        _kill_live(entry)
+        _tell_lost(entry, LOST_CLI_CLOSED)
 
 
 class ClaudeCodeSession:
@@ -2118,7 +2137,7 @@ class ClaudeCodeSession:
         """
         self._session_id = config.resume_id
         self._account = account_folder(config.env)
-        self._generation = _generations[self._account] if config.login_generation is None else config.login_generation
+        self._generation = login_generation(self._account) if config.login_generation is None else config.login_generation
         self._title_message = title_input(config.title_message)
         # In a plan turn that the user chose, the CLI's asks still go to the user.
         self._full_access = config.mode is ChatMode.FULL_ACCESS and config.interaction_mode != "plan"
@@ -2507,7 +2526,7 @@ class ClaudeCodeSession:
         proc, key, session_id = self._proc, self._keep_key, self._session_id
         if key is None or not session_id or proc is None or proc.returncode is not None:
             return False
-        if self._generation != _generations[self._account]:
+        if self._generation != login_generation(self._account):
             return False
         if proc.stdin is None or proc.stdin.is_closing():
             return False
