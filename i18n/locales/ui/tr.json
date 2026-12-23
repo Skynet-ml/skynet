@@ -4952,7 +4952,7 @@
   "agent.input.submit_all": "Yanıtları gönder",
   "agent.input.show": "Soruyu ve seçeneklerini göster",
   "agent.input.hide": "Soruyu ve seçeneklerini gizle",
-  "agent.input.late": "Ajan yanıtınız olmadan devam etti. Yanıtınız bir sonraki mesajınız olarak gönderilir.",
+  "agent.input.late": "Ajan artık yanıtınızı beklemiyor. Yanıtınız bir sonraki mesajınız olarak gönderilir.",
   "agent.input.sent_as_message": "Ajan artık bu yanıtı beklemiyor, bu yüzden bir sonraki mesajınız olarak gönderiliyor",
   "agent.input.none": "Hiçbiri",
   "agent.model_menu.fast_double": "Hızlı mod. Ultrafast için çift tıklayın",

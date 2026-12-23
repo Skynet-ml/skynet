@@ -1072,7 +1072,7 @@ def _read_back(sent: str) -> str:
     note = cli_turn._CODEX_ESCAPE_NOTE
     if not sent.endswith(note):
         return sent
-    return re.sub(r"\\u(0024|005b|005c)", lambda code: chr(int(code[1], 16)), sent.removesuffix(note))
+    return re.sub(r"\\u(0024|0040|005b|005c)", lambda code: chr(int(code[1], 16)), sent.removesuffix(note))
 
 
 @pytest.mark.parametrize(
@@ -1117,9 +1117,11 @@ def test_two_texts_never_look_the_same_to_codex() -> None:
         "@",
         "u",
         "0024",
+        "0040",
         "005b",
         "005c",
         "\\u0024",
+        "\\u0040",
         "\\u005b",
         "\\u005c",
         "a",

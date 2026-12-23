@@ -1158,6 +1158,10 @@ test("a message sent mid-turn carries the picks of a late question, then closes 
     calls.length = 0;
     make([late])[name]("stop there");
     assert.deepEqual(calls, [[name, `${PICKED}> \u2063And then?\nstop there`], ["close"]]);
+    // A slash command goes alone, and the card keeps the picks for the next message.
+    calls.length = 0;
+    make([late])[name]("/goal ship it");
+    assert.deepEqual(calls, [[name, "/goal ship it"]]);
   }
   assert.equal(make([]), queue);
 });

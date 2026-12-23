@@ -125,7 +125,7 @@ export interface GeneralistAgentHandlers {
   ) => void;
   /** A local CLI waits for the user's answers. */
   onUserInputRequest?: (ev: UserInputRequestPayload) => void;
-  /** The user-input request `requestId` got its answers or ended; `expired` when its time limit passed first. */
+  /** The user-input request `requestId` got its answers or ended; `expired` when it ended with no answer. */
   onUserInputResolved?: (requestId: string, expired: boolean) => void;
   /** The user answered these questions, but the CLI could no longer take the answers. */
   onUserInputUndelivered?: (ev: {

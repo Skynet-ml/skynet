@@ -5009,7 +5009,7 @@
   "agent.input.submit_all": "Submit answers",
   "agent.input.show": "Show the question and its options",
   "agent.input.hide": "Hide the question and its options",
-  "agent.input.late": "The agent went on without your answer. Your answer goes as your next message.",
+  "agent.input.late": "The agent no longer waits for your answer. Your answer goes as your next message.",
   "agent.input.sent_as_message": "The agent no longer waits for this answer, so it goes as your next message",
   "agent.input.none": "None of these",
   "agent.model_menu.fast_double": "Fast mode. Double-click for Ultrafast",

@@ -74,7 +74,7 @@ export function userInputAnswers(
 
 /**
  * Starts each line that a model wrote in a late answer. It shows nothing. The server takes it off, and
- * keeps such a line from loading a Codex skill (`_MODEL_MARK` in cli_turn.py).
+ * keeps such a line from loading a file or a skill (`_MODEL_MARK` in cli_turn.py).
  */
 const MODEL_MARK = "\u2063";
 
@@ -112,6 +112,7 @@ export function lateAnswerMessage(
 
 /**
  * A message sent under late questions carries the answers picked so far, as those cards then close.
+ * A slash command works only at the start of a message, so it goes alone and the cards stay.
  *
  * Args:
  *   late: The late questions, the one on screen first.
@@ -127,14 +128,14 @@ export function withLatePicks(
   choose: string,
   typed = false,
 ): string {
+  if (text.trimStart().startsWith("/")) return text;
   const picked = late.map(({ requestId, questions }) =>
     lateAnswerMessage(questions, userInputAnswers(questions, states[requestId]?.answers ?? []), choose),
   );
   const state = late[0] && states[late[0].requestId];
   const step = state?.step ?? 0;
   const shown = late[0]?.questions[step];
-  // A slash command works only at the start of a message, and it is no answer.
-  const names = typed && shown && text && !text.trimStart().startsWith("/") && !answerValues(shown, state?.answers[step]).length;
+  const names = typed && shown && text && !answerValues(shown, state?.answers[step]).length;
   return [...picked, names ? `${quoted(shown, choose)}\n${text}` : text].filter(Boolean).join("\n\n");
 }
 

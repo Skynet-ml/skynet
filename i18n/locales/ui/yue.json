@@ -4952,7 +4952,7 @@
   "agent.input.submit_all": "提交答案",
   "agent.input.show": "顯示問題同選項",
   "agent.input.hide": "隱藏問題同選項",
-  "agent.input.late": "代理冇等你嘅答案就繼續咗。你嘅答案會作為下一條訊息發送。",
+  "agent.input.late": "代理已經唔再等你嘅答案。你嘅答案會作為下一條訊息發送。",
   "agent.input.sent_as_message": "代理已經唔再等呢個答案，所以會作為你嘅下一條訊息發送",
   "agent.input.none": "以上都唔係",
   "agent.model_menu.fast_double": "快速模式。㩒兩下開 Ultrafast",

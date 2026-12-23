@@ -4952,7 +4952,7 @@
   "agent.input.submit_all": "Enviar respuestas",
   "agent.input.show": "Mostrar la pregunta y sus opciones",
   "agent.input.hide": "Ocultar la pregunta y sus opciones",
-  "agent.input.late": "El agente siguió sin tu respuesta. Tu respuesta se enviará como tu próximo mensaje.",
+  "agent.input.late": "El agente ya no espera tu respuesta. Tu respuesta se enviará como tu próximo mensaje.",
   "agent.input.sent_as_message": "El agente ya no espera esta respuesta, así que se envía como tu próximo mensaje",
   "agent.input.none": "Ninguna de estas",
   "agent.model_menu.fast_double": "Modo rápido. Doble clic para Ultrafast",

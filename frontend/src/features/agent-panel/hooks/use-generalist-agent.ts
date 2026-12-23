@@ -1740,7 +1740,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         const queue = steerQueueFor(key);
         queue.setBusy(true);
         queue.enqueue(trimmed);
-        dropLateInputs(key);
+        if (!trimmed.startsWith("/")) dropLateInputs(key);
         return true;
       }
       const history = sessionsRef.current.get(key)?.messages ?? [];
@@ -1757,7 +1757,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         options?.modelTags,
       );
       // The user went on without the late questions; the panel puts their picks in this message.
-      if (!options?.hidden) dropLateInputs(key);
+      // A slash command goes without them, so the cards stay.
+      if (!options?.hidden && !trimmed.startsWith("/")) dropLateInputs(key);
       return true;
     },
     [dropLateInputs, getRuntime, requestRun, steerQueueFor],

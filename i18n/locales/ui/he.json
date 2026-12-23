@@ -5009,7 +5009,7 @@
   "agent.input.submit_all": "שליחת התשובות",
   "agent.input.show": "הצגת השאלה והאפשרויות שלה",
   "agent.input.hide": "הסתרת השאלה והאפשרויות שלה",
-  "agent.input.late": "הסוכן המשיך בלי התשובה שלכם. התשובה תישלח כהודעה הבאה שלכם.",
+  "agent.input.late": "הסוכן כבר לא ממתין לתשובה שלכם. התשובה תישלח כהודעה הבאה שלכם.",
   "agent.input.sent_as_message": "הסוכן כבר לא ממתין לתשובה הזאת, ולכן היא נשלחת כהודעה הבאה שלכם",
   "agent.input.none": "אף אחת מהאפשרויות",
   "agent.model_menu.fast_double": "מצב מהיר. לחיצה כפולה למצב Ultrafast",

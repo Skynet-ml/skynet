@@ -4952,7 +4952,7 @@
   "agent.input.submit_all": "回答を送信",
   "agent.input.show": "質問と選択肢を表示",
   "agent.input.hide": "質問と選択肢を隠す",
-  "agent.input.late": "エージェントは回答を待たずに先へ進みました。回答は次のメッセージとして送信されます。",
+  "agent.input.late": "エージェントは回答をもう待っていません。回答は次のメッセージとして送信されます。",
   "agent.input.sent_as_message": "エージェントはこの回答をもう待っていないため、次のメッセージとして送信します",
   "agent.input.none": "どれでもない",
   "agent.model_menu.fast_double": "高速モード。ダブルクリックで Ultrafast",

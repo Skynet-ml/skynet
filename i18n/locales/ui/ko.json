@@ -4952,7 +4952,7 @@
   "agent.input.submit_all": "답변 보내기",
   "agent.input.show": "질문과 선택지 표시",
   "agent.input.hide": "질문과 선택지 숨기기",
-  "agent.input.late": "에이전트가 답변 없이 계속 진행했습니다. 답변은 다음 메시지로 전송됩니다.",
+  "agent.input.late": "에이전트가 더 이상 답변을 기다리지 않습니다. 답변은 다음 메시지로 전송됩니다.",
   "agent.input.sent_as_message": "에이전트가 더 이상 이 답변을 기다리지 않아 다음 메시지로 전송합니다",
   "agent.input.none": "해당 없음",
   "agent.model_menu.fast_double": "빠른 모드. 더블클릭하면 Ultrafast",

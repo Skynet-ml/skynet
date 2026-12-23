@@ -724,7 +724,7 @@ void test("a late CLI question says that its answer goes as the next message", a
       onSubmit={() => {}}
     />,
   );
-  assert.match(view.container.textContent ?? "", /The agent went on without your answer/);
+  assert.match(view.container.textContent ?? "", /The agent no longer waits for your answer/);
   await view.unmount();
 });
 
@@ -733,7 +733,7 @@ void test("a late multi-select question still says to press Enter", async () => 
     <UserInputCard request={request} late answers={[]} step={1} onChange={() => {}} onSubmit={() => {}} />,
   );
   const text = view.container.textContent ?? "";
-  assert.match(text, /The agent went on without your answer/);
+  assert.match(text, /The agent no longer waits for your answer/);
   assert.match(text, /Select all that apply, then press Enter/);
   await view.unmount();
 });

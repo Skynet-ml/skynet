@@ -4952,7 +4952,7 @@
   "agent.input.submit_all": "إرسال الإجابات",
   "agent.input.show": "إظهار السؤال وخياراته",
   "agent.input.hide": "إخفاء السؤال وخياراته",
-  "agent.input.late": "تابع الوكيل من دون إجابتك. ستُرسل إجابتك كرسالتك التالية.",
+  "agent.input.late": "لم يعد الوكيل ينتظر إجابتك. ستُرسل إجابتك كرسالتك التالية.",
   "agent.input.sent_as_message": "لم يعد الوكيل ينتظر هذه الإجابة، لذا تُرسل كرسالتك التالية",
   "agent.input.none": "لا شيء مما سبق",
   "agent.model_menu.fast_double": "الوضع السريع. انقر نقرًا مزدوجًا لوضع Ultrafast",

@@ -1513,7 +1513,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     if (!controls || lateInputs.length === 0) return controls;
     const carry = (send: (text: string) => void) => (text: string) => {
       send(withLatePicks(lateInputs, inputStates, text, msg("agent.input.choose"), inputLate));
-      closeLateInputs();
+      // A slash command goes without the picks, so the cards keep them.
+      if (!text.trimStart().startsWith("/")) closeLateInputs();
     };
     return {
       ...controls,
@@ -1526,7 +1527,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // Prompts other features queue (global search's "ask") go out as if typed;
   // the caller shows the chat. One queued before the lazy panel mounted drains here.
   const agentSend = agent.send;
-  // Each send closes the late cards, so it takes their picks along.
+  // Each send but a slash command closes the late cards, so it takes their picks along.
   const sendWithPicks = React.useCallback(
     (text: string) => agentSend(withLatePicks(lateInputs, inputStates, text, msg("agent.input.choose"))),
     [agentSend, lateInputs, inputStates],

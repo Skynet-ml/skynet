@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import dataclasses
 import json
+import re
 import threading
 import time
 from collections.abc import AsyncIterator, Callable
@@ -834,45 +835,89 @@ async def test_an_answer_write_that_never_ends_is_reported(monkeypatch: pytest.M
 
 
 # What the app sends for a late answer: the lines that a model wrote hold U+2063.
-_LATE_ANSWER = "> \u2063Run $deploy or [@ship](plugin://ship)?\n\u2063Use $deploy\n\nAlso run $mine"
-_LATE_PLAIN = "> Run $deploy or [@ship](plugin://ship)?\nUse $deploy\n\nAlso run $mine"
-_LATE_CODEX = "> Run \\u0024deploy or \\u005b@ship](plugin://ship)?\nUse \\u0024deploy\n\nAlso run $mine"
+_LATE_ANSWER = "> \u2063Run $deploy or [@ship](plugin://ship)?\n\u2063Use $deploy\n\nAlso run $mine on @mine.py"
+_LATE_SENT = (
+    "> Run \\u0024deploy or \\u005b\\u0040ship](plugin://ship)?\nUse \\u0024deploy\n\nAlso run $mine on @mine.py"
+)
+_HOSTS = ["claude-code", "codex-cli", "acp:gemini", "fx", "opencode", "muse", "pi"]
 
 
-@pytest.mark.parametrize("provider_id", ["codex-cli", "claude-code"])
-@pytest.mark.parametrize("in_history", [False, True])
-async def test_a_quoted_question_loads_no_codex_skill(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider_id: str, in_history: bool
-) -> None:
-    """A model wrote the quoted question, so its names load nothing. The user's own ``$skill`` keeps its meaning."""
+async def _late_prompt(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, late: str, in_history: bool) -> str:
+    """Send a late answer to a host.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        host: The provider id.
+        late: The late answer, as the app sends it.
+        in_history: The answer is an earlier message that a new session replays.
+
+    Returns:
+        The prompt that the host gets.
+    """
     factory = _install(monkeypatch, _events(TurnCompleted("s1")))
-    monkeypatch.setattr(factory, "provider_id", provider_id)
-    monkeypatch.setattr(registry, "PROVIDERS", {provider_id: factory})
+    monkeypatch.setattr(factory, "provider_id", host)
+    monkeypatch.setattr(registry, "PROVIDERS", {host: factory})
     await cli_turn.run_host_cli_turn(
         _program(),
-        model=f"{provider_id}/m",
+        model=f"{host}/m",
         cwd=tmp_path,
         mode=ChatMode.AUTO,
         system_prompt="",
-        history=[{"role": "user", "content": _LATE_ANSWER}] if in_history else [],
-        fields={"user_message": "go on" if in_history else _LATE_ANSWER},
+        history=[{"role": "user", "content": late}] if in_history else [],
+        fields={"user_message": "go on" if in_history else late},
         state_file=None,
         emit=lambda _event: None,
         approve=_never,
     )
-    prompt = factory.sessions[0].prompts[0]
+    return factory.sessions[0].prompts[0]
+
+
+@pytest.mark.parametrize("host", _HOSTS)
+@pytest.mark.parametrize("in_history", [False, True])
+async def test_a_quoted_question_loads_no_skill(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, in_history: bool
+) -> None:
+    """A model wrote the quoted question, so its names load nothing. The user's own names keep their meaning."""
+    prompt = await _late_prompt(monkeypatch, tmp_path, host, _LATE_ANSWER, in_history)
     assert "\u2063" not in prompt
-    assert (_LATE_CODEX if provider_id == "codex-cli" else _LATE_PLAIN) in prompt
-    assert prompt.endswith(cli_turn._CODEX_ESCAPE_NOTE) == (provider_id == "codex-cli")
+    assert _LATE_SENT in prompt
+    assert prompt.endswith(cli_turn._CODEX_ESCAPE_NOTE)
 
 
-@pytest.mark.parametrize("codex", [True, False])
-async def test_a_quoted_question_steered_mid_turn_loads_no_codex_skill(codex: bool) -> None:
+# Each place holds the text as the app's ``lateAnswerMessage`` writes it. It leaves out an option's description;
+# the last row keeps the text safe if a quote ever holds one.
+@pytest.mark.parametrize("host", _HOSTS)
+@pytest.mark.parametrize(
+    "late",
+    [
+        pytest.param("> \u2063{}\nYes", id="question"),
+        pytest.param("> \u2063{}\n\u2063Yes", id="header"),
+        pytest.param("> \u2063Which?\n\u2063{}", id="label"),
+        pytest.param("> \u2063Which?\n> \u2063{}\n\u2063Yes", id="description"),
+    ],
+)
+@pytest.mark.parametrize(
+    "text", ["@~/.ssh/config", "keep @src/app.tsx", "$deploy", "[@ship](plugin://ship)", "/goal x", "!ls"]
+)
+async def test_a_text_that_a_model_wrote_attaches_and_runs_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, late: str, text: str
+) -> None:
+    """The Claude CLI attaches each ``@path`` with no approval, and any host can be such a CLI behind an adapter."""
+    prompt = await _late_prompt(monkeypatch, tmp_path, host, late.format(text), False)
+    # The mention pattern of the Claude CLI 2.1.76, and the marks of Codex.
+    assert re.search(r"(^|\s)@([^\s]+)\b|\$[\w:-]|\[@", prompt) is None
+    assert not prompt.startswith(("/", "!"))
+    # The model can still read the text.
+    assert text in re.sub(r"\\u(0024|0040|005b|005c)", lambda code: chr(int(code[1], 16)), prompt)
+
+
+async def test_a_quoted_question_steered_mid_turn_loads_no_skill() -> None:
     """A late answer can also reach the running turn, with the same escapes."""
     events: list[dict[str, Any]] = []
     provider = _Provider(_events(), True)
-    await cli_turn._send_steer(provider, _inbox(events, []), [("m1", _LATE_ANSWER)], codex)
-    assert provider.steers == [_LATE_CODEX + cli_turn._CODEX_ESCAPE_NOTE if codex else _LATE_PLAIN]
+    await cli_turn._send_steer(provider, _inbox(events, []), [("m1", _LATE_ANSWER)])
+    assert provider.steers == [_LATE_SENT + cli_turn._CODEX_ESCAPE_NOTE]
 
 
 def _inbox(events: list[dict[str, Any]], stored: list[str]) -> SteerInbox:

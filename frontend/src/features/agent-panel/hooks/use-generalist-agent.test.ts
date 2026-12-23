@@ -1124,6 +1124,26 @@ test("an answer the server no longer waits for, or that the CLI did not take, be
   }
 });
 
+test("a slash command keeps the late questions for the next message", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("fix it"));
+    await act(() => calls[0]!.handlers.onUserInputRequest!(lateQuestion));
+    for (const [turn, text] of ["/goal ship it", "go on"].entries()) {
+      await act(() => {
+        calls[turn]!.handlers.onDone!(done);
+        calls[turn]!.close();
+      });
+      assert.deepEqual(agent().lateInputs, [lateQuestion], text);
+      await act(() => agent().send(text));
+      assert.equal(calls[turn + 1]!.req.user_message, text);
+    }
+    assert.deepEqual(agent().lateInputs, []);
+  } finally {
+    await unmount();
+  }
+});
+
 test("a failed answer after a Stop brings the question back instead of starting a turn", async () => {
   const { agent, calls, act, unmount } = await mount();
   const g = globalThis as { inputOutcome?: string; inputGate?: Promise<void> };

@@ -174,12 +174,15 @@ _SUBAGENT_STOP_WAIT_SECONDS = 5.0
 # The start of a Codex ``$skill`` or ``[@plugin](plugin://id)`` mark. A ``${NAME}`` starts none.
 _CODEX_MENTION = re.compile(r"\$(?=[A-Za-z0-9_:-])|\[(?=@)")
 # A text can already hold one of the escapes. Its backslash is then an escape too, so each text can be read back.
-_CODEX_ESCAPE = re.compile(r"\\(?=u0024|u005b|u005c)")
+_CODEX_ESCAPE = re.compile(r"\\(?=u0024|u0040|u005b|u005c)")
 _CODEX_ESCAPED = re.compile(f"{_CODEX_MENTION.pattern}|{_CODEX_ESCAPE.pattern}")
+# What a CLI can act on in a line that a model wrote. The Claude CLI attaches the file of an ``@path`` and asks nobody.
+_MODEL_MENTION = re.compile(f"{_CODEX_MENTION.pattern}|@")
+_MODEL_ESCAPED = re.compile(f"{_MODEL_MENTION.pattern}|{_CODEX_ESCAPE.pattern}")
 _CODEX_ESCAPE_NOTE = (
-    "\n\nThis message holds escapes: \\u0024 stands for a dollar sign, \\u005b for an opening square bracket and "
-    "\\u005c for a backslash. Read each of them once, from left to right, also after another backslash. So "
-    "\\u005cu0024 is not a dollar sign: it is a backslash and then the text u0024. All other text means what it says."
+    "\n\nThis message holds escapes: \\u0024 stands for a dollar sign, \\u0040 for an at sign, \\u005b for an opening "
+    "square bracket and \\u005c for a backslash. Read each of them once, from left to right, also after another "
+    "backslash. So \\u005cu0024 is not a dollar sign: it is a backslash and then the text u0024. All other text means what it says."
 )
 # The app puts U+2063 in each line that a model wrote when it quotes a question in the user's message.
 _MODEL_MARK = "\u2063"
@@ -589,22 +592,24 @@ def _plain_codex_text(prompt: str) -> str:
     return _CODEX_ESCAPED.sub(lambda part: f"\\u{ord(part[0]):04x}", prompt) + _CODEX_ESCAPE_NOTE
 
 
-def _user_text(text: str, codex: bool) -> str:
-    """Take the app's marks off the lines that a model wrote, and keep those lines from loading Codex skills.
+def _user_text(text: str) -> str:
+    """Take the app's marks off the lines that a model wrote, and keep those lines from loading a file or a skill.
+
+    Every CLI gets the same escapes: an ACP agent can be Claude or Codex behind an adapter. A quote starts
+    with ``> ``, so a ``/`` command in a marked line never starts the message.
 
     Args:
         text: A message, or a prompt that holds messages.
-        codex: The text goes to Codex.
 
     Returns:
-        The text with no marks. For Codex, the names in the marked lines are escapes; the user's own ``$skill`` works.
+        The text with no marks. The names in the marked lines are escapes; the user's own ``@path`` or ``$skill`` works.
     """
     lines = [(line.replace(_MODEL_MARK, ""), _MODEL_MARK in line) for line in text.split("\n")]
-    if not codex or not any(marked and _CODEX_MENTION.search(line) for line, marked in lines):
+    if not any(marked and _MODEL_MENTION.search(line) for line, marked in lines):
         return "\n".join(line for line, _ in lines)
     return (
         "\n".join(
-            (_CODEX_ESCAPED if marked else _CODEX_ESCAPE).sub(lambda part: f"\\u{ord(part[0]):04x}", line)
+            (_MODEL_ESCAPED if marked else _CODEX_ESCAPE).sub(lambda part: f"\\u{ord(part[0]):04x}", line)
             for line, marked in lines
         )
         + _CODEX_ESCAPE_NOTE
@@ -1345,7 +1350,7 @@ def _event_payload(event: ProviderEvent) -> dict[str, Any] | None:
     return None
 
 
-async def _send_steer(provider: ChatProvider, inbox: SteerInbox, taken: list[tuple[str, str]], codex: bool) -> None:
+async def _send_steer(provider: ChatProvider, inbox: SteerInbox, taken: list[tuple[str, str]]) -> None:
     """Send taken steer messages into the CLI turn and record the result.
 
     A message the CLI does not take goes back unread, so it reaches the next turn.
@@ -1354,13 +1359,12 @@ async def _send_steer(provider: ChatProvider, inbox: SteerInbox, taken: list[tup
         provider: The turn's provider session.
         inbox: The turn's steer inbox.
         taken: The ``(id, text)`` pairs taken from the store.
-        codex: The CLI is Codex.
     """
     store = inbox.store
     text = "\n\n".join(message for _, message in taken)
     delivered = False
     try:
-        delivered = await provider.steer(_user_text(text, codex))
+        delivered = await provider.steer(_user_text(text))
     except Exception:
         logger.warning("The CLI did not take a steer message", exc_info=True)
     if not delivered:
@@ -1398,13 +1402,12 @@ async def _return_taken(inbox: SteerInbox, take: asyncio.Future[list[tuple[str, 
         logger.exception("Failed to return steer messages that a stopped turn took")
 
 
-async def _deliver_steers(provider: ChatProvider, inbox: SteerInbox, codex: bool = False) -> None:
+async def _deliver_steers(provider: ChatProvider, inbox: SteerInbox) -> None:
     """Send the user's mid-turn messages into the running CLI turn until cancelled.
 
     Args:
         provider: The turn's provider session.
         inbox: The turn's steer inbox.
-        codex: The CLI is Codex.
     """
     while True:
         await asyncio.sleep(_STEER_POLL_SECONDS)
@@ -1422,7 +1425,7 @@ async def _deliver_steers(provider: ChatProvider, inbox: SteerInbox, codex: bool
             continue
         if not taken:
             continue
-        send = asyncio.ensure_future(_send_steer(provider, inbox, taken, codex))
+        send = asyncio.ensure_future(_send_steer(provider, inbox, taken))
         try:
             await asyncio.shield(send)
         except asyncio.CancelledError:
@@ -1582,7 +1585,6 @@ async def _stream_turn(
     allowed: set[str] | None = None,
     on_title: Callable[[str], Awaitable[None]] | None = None,
     trace: _SessionTrace | None = None,
-    codex: bool = False,
 ) -> tuple[str, TurnCompleted | None]:
     """Run the provider's turn and map its events to the chat's stream events.
 
@@ -1600,7 +1602,6 @@ async def _stream_turn(
         allowed: The actions the user allowed for the chat's session, or ``None`` for this turn only.
         on_title: Saves the session title the CLI writes, or ``None``.
         trace: Gets what the events say about the CLI's session, also after a stop, or ``None``.
-        codex: The CLI is Codex.
 
     Returns:
         The reply text and the provider's last event, or ``None`` when it sent none.
@@ -1657,7 +1658,7 @@ async def _stream_turn(
         task.add_done_callback(lambda _: asking.pop(request_id, None))
 
     if steer_inbox is not None:
-        start(_deliver_steers(provider, steer_inbox, codex))
+        start(_deliver_steers(provider, steer_inbox))
     try:
         while (event := await queue.get()) is not None:
             if on_event is not None:
@@ -2268,10 +2269,10 @@ async def _run_host_cli_turn(
                 if typed:
                     # The CLI runs its own slash command (T3 sends ``/goal`` and ``/compact`` as typed).
                     prompt = message
-                codex = factory.provider_id == CODEX_PROVIDER_ID
-                prompt = _user_text(prompt, codex) if typed_commands else prompt.replace(_MODEL_MARK, "")
-                if codex and not typed_commands:
-                    prompt = _plain_codex_text(prompt)
+                if factory.provider_id == CODEX_PROVIDER_ID and not typed_commands:
+                    prompt = _plain_codex_text(prompt.replace(_MODEL_MARK, ""))
+                else:
+                    prompt = _user_text(prompt)
                 config = SessionConfig(
                     model=local_model,
                     cwd=cwd,
@@ -2322,7 +2323,6 @@ async def _run_host_cli_turn(
                         else None,
                         on_title=turn.on_title,
                         trace=trace,
-                        codex=codex,
                     )
                 except asyncio.CancelledError:
                     await asyncio.shield(asyncio.to_thread(write_early_end, resume, True))
