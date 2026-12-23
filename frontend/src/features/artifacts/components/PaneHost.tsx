@@ -722,6 +722,7 @@ export function PaneHost({
     refocus.current = true;
     for (const tab of gone) {
       if (tab.kind === "setup") setSetupLaunch(0);
+      if (tab.id === terminalId(0)) closedShells.add(conversationId ?? paneChat);
       TAB_VIEWS[tab.kind]?.onClose?.(tab, ctx);
       const artifact = artifactOf(tab);
       if (artifact) dispatch({ type: "close", key: artifact.key });
