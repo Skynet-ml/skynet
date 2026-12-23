@@ -25,6 +25,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from ...constants import TOKEN_SOURCE_BYOK
+from ...local import cli_busy
 from ...local.chat_providers import acp_registry
 from ...local.chat_providers.base import BackgroundEnded
 from ...models import ModelConfig
@@ -1048,6 +1049,30 @@ async def test_a_wake_turn_waits_for_the_running_message(waking_chat: _WakingCha
     await sent
     await chat.settle()
     assert chat.rows()[-4:] == ["slow", "re: slow", "<wake>", "the agents are done"]
+
+
+async def test_a_wake_turn_waits_for_the_running_update(waking_chat: _WakingChat) -> None:
+    """An update refuses turns, and nothing would start the wake turn a second time.
+
+    Args:
+        waking_chat: The chat.
+    """
+    chat = waking_chat
+    await chat.send("one")
+    chat.gate.set()
+    assert cli_busy.begin_update("claude-code")
+    try:
+        chat.woke = True
+        wake = chat.wake()
+        await asyncio.sleep(0.05)
+        # The wait does not hold the chat, so a message gets its refusal at once.
+        assert not agent_mod._turn_order_lock(chat.conversation_id).locked()
+        assert chat.ran == ["hi", "one"]
+        assert not wake.done()
+    finally:
+        cli_busy.end_update("claude-code")
+    await asyncio.wait_for(wake, 5)
+    assert chat.rows()[-2:] == ["<wake>", "the agents are done"]
 
 
 async def test_a_wake_turn_that_a_message_already_streamed_stores_nothing(waking_chat: _WakingChat) -> None:

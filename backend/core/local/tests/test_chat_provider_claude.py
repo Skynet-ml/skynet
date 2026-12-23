@@ -9,6 +9,8 @@ import signal
 import stat
 import sys
 import threading
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,7 +18,7 @@ from typing import Any, cast
 
 import pytest
 
-from core.local import claude_code
+from core.local import claude_code, cli_update
 from core.local.chat_providers import claude
 from core.local.chat_providers.base import (
     USER_AWAY,
@@ -376,7 +378,7 @@ elif scenario == "multi":
     task = os.environ.get("FAKE_TASK")
     if task:
         out({"type": "system", "subtype": "task_started", "session_id": "sess-1", "task_id": "bg1",
-             "task_type": "local_agent", "tool_use_id": "toolu_bg"})
+             "task_type": "local_agent", **({} if os.environ.get("FAKE_NO_CALL") else {"tool_use_id": "toolu_bg"})})
     if task == "done":
         out({"type": "system", "subtype": "task_notification", "session_id": "sess-1", "task_id": "bg1",
              "status": "completed"})
@@ -432,6 +434,9 @@ elif scenario == "multi":
             for fields in json.loads(os.environ.get("FAKE_BG_ENDS") or "[{}]"):
                 out({"type": "system", "subtype": "task_notification", "session_id": "sess-1", "task_id": "bg1",
                      "status": "completed", **fields})
+            # With FAKE_WAKE_FILE the CLI's own turn begins only when that file exists.
+            while os.environ.get("FAKE_WAKE_FILE") and not os.path.exists(os.environ["FAKE_WAKE_FILE"]):
+                time.sleep(0.02)
             if ask != "turn":
                 out({"type": "system", "subtype": "init", "session_id": "sess-1"})
             delta("text_delta", "text", "woke")
@@ -2268,7 +2273,7 @@ async def test_an_update_stops_the_clis_of_every_account(
     assert spare is not None
     assert spare.account != kept.account
     before = [claude.login_generation(account) for account in (kept.account, spare.account)]
-    await claude.stop_every_kept_cli()
+    await claude.retire_kept_clis()
     assert claude._spare is None
     assert not claude._live
     assert await _gone(spare.proc.pid)
@@ -2525,6 +2530,250 @@ async def test_a_background_task_keeps_its_cli_and_its_end_wakes_a_new_turn(
     assert len([m for m in _log(fake_cli, "stdin") if m.get("type") == "user"]) == 1
     assert len(_log(fake_cli, "argv")) == 1
     assert claude._live["sess-1"].proc.pid == pid
+
+
+async def _until(ready: Callable[[], bool]) -> None:
+    """Wait for a condition for at most five seconds.
+
+    Args:
+        ready: The condition.
+    """
+    for _ in range(250):
+        if ready():
+            return
+        await asyncio.sleep(0.02)
+    pytest.fail("the condition never became true")
+
+
+async def _update(monkeypatch: pytest.MonkeyPatch, during: Callable[[], Awaitable[None]] | None = None) -> str:
+    """Update Claude Code with a fake updater that installs a new version.
+
+    Args:
+        monkeypatch: Replaces the updater.
+        during: Runs while the updater works.
+
+    Returns:
+        The update's last status.
+    """
+    versions = iter(["1.0.0", "2.0.0"])
+
+    async def run(*_args: Any) -> tuple[int, str]:
+        """Run the updater.
+
+        Args:
+            *_args: Unused.
+
+        Returns:
+            Its exit code and output.
+        """
+        if during is not None:
+            await during()
+        return 0, ""
+
+    plan = SimpleNamespace(argv=["update"], source="", source_key=None)
+    with monkeypatch.context() as patch:
+        patch.setattr(cli_update, "_jobs", {})
+        patch.setattr(cli_update, "find_cli", lambda _name: "claude")
+        patch.setattr(cli_update, "_plan", lambda *_args: plan)
+        patch.setattr(cli_update, "_installed_version", lambda *_args: next(versions))
+        patch.setattr(cli_update, "_cached_latest", lambda *_args: None)
+        patch.setattr(cli_update, "_run_command", run)
+        status = (await cli_update.start_update("claude-code"))["status"]
+        await asyncio.gather(*cli_update._tasks)
+        return status if status == "busy" else cli_update.read_update("claude-code")["status"]
+
+
+async def test_an_update_waits_for_the_turn_that_the_cli_began(
+    fake_cli: Path, tmp_path: Path, no_live: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The update is refused until a wake turn streamed the reply, then it works and stops the idle CLI.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+        monkeypatch: Replaces the updater.
+    """
+    env = {"FAKE_SCENARIO": "multi", "FAKE_TASK": "wake", "FAKE_NO_CALL": "1"}
+    session = claude.PROVIDER.create()
+    await _collect(session, _kept_config(tmp_path, env=env, on_wake=lambda: None))
+    await session.close()
+    await _until(lambda: claude.woken("sess-1"))
+    assert await _update(monkeypatch) == "busy"
+    session = claude.PROVIDER.create()
+    config = _kept_config(tmp_path, env=env, resume_id="sess-1", wake=True, on_wake=lambda: None)
+    assert TextDelta(text="woke") in await _collect(session, config)
+    await session.close()
+    assert list(claude._live) == ["sess-1"]
+    assert await _update(monkeypatch) == "updated"
+    assert not claude._live
+    assert await _gone(_log(fake_cli, "pid")[0])
+
+
+async def test_an_update_waits_for_a_task_that_names_no_call(
+    fake_cli: Path, tmp_path: Path, no_live: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The update is refused while the task runs. It works after the task's end, also when no turn follows it.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+        monkeypatch: Replaces the updater.
+    """
+    env = {"FAKE_SCENARIO": "multi", "FAKE_TASK": "open", "FAKE_NO_CALL": "1"}
+    config = _kept_config(tmp_path, env=env, on_wake=lambda: None)
+    session = claude.PROVIDER.create()
+    await _collect(session, config)
+    await session.close()
+    assert await _update(monkeypatch) == "busy"
+    entry = claude._live["sess-1"]
+    assert entry.proc.stdin is not None
+    stop = {"type": "control_request", "request_id": "stop", "request": {"subtype": "stop_task", "task_id": "bg1"}}
+    entry.proc.stdin.write(json.dumps(stop).encode() + b"\n")
+    await _until(lambda: not entry.open_tasks)
+    assert await _update(monkeypatch) == "updated"
+    _save_session(tmp_path)
+    session = claude.PROVIDER.create()
+    await _collect(session, replace(config, resume_id="sess-1"))
+    await session.close()
+    # The next message runs on the new version.
+    assert len(_log(fake_cli, "argv")) == 2
+    assert await _gone(entry.proc.pid)
+
+
+async def test_an_update_does_not_wait_for_a_wake_turn_that_failed(
+    fake_cli: Path, tmp_path: Path, no_live: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nobody reads that CLI before the next message, so it blocks no update, and that message still streams the reply.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+        monkeypatch: Replaces the updater.
+    """
+    wakes: list[asyncio.Task[None]] = []
+    release = asyncio.Event()
+
+    async def fail() -> None:
+        """End without the CLI."""
+        await release.wait()
+
+    def on_wake() -> asyncio.Task[None]:
+        """Start the wake turn.
+
+        Returns:
+            Its task.
+        """
+        wakes.append(asyncio.create_task(fail()))
+        return wakes[0]
+
+    config = _kept_config(tmp_path, env={"FAKE_SCENARIO": "multi", "FAKE_TASK": "wake"}, on_wake=on_wake)
+    session = claude.PROVIDER.create()
+    await _collect(session, config)
+    await session.close()
+    await _until(lambda: bool(wakes))
+    assert await _update(monkeypatch) == "busy"
+    release.set()
+    await wakes[0]
+    assert await _update(monkeypatch) == "updated"
+    _save_session(tmp_path)
+    session = claude.PROVIDER.create()
+    events = await _collect(session, replace(config, resume_id="sess-1"))
+    await session.close()
+    assert TextDelta(text="woke") in events
+    assert len(_log(fake_cli, "argv")) == 2
+
+
+async def test_a_turn_that_the_cli_begins_during_an_update_is_not_lost(
+    fake_cli: Path, tmp_path: Path, no_live: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The task ended before the update and the CLI's own turn begins in it; a wake turn streams the reply later.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+        monkeypatch: Replaces the updater.
+    """
+    begin = tmp_path / "begin"
+    env = {"FAKE_SCENARIO": "multi", "FAKE_TASK": "wake", "FAKE_NO_CALL": "1", "FAKE_WAKE_FILE": str(begin)}
+    session = claude.PROVIDER.create()
+    # The fake answers nothing before its own turn, so the turn does not wait for the context report.
+    monkeypatch.setattr(claude, "_context_silenced", lambda _binary: True)
+    await _collect(session, _kept_config(tmp_path, env=env, on_wake=lambda: None))
+    await session.close()
+    await _until(lambda: not claude._live["sess-1"].open_tasks)
+
+    async def during() -> None:
+        """Let the CLI begin its turn."""
+        begin.touch()
+        await _until(lambda: claude.woken("sess-1"))
+
+    assert await _update(monkeypatch, during) == "updated"
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _kept_config(tmp_path, env=env, resume_id="sess-1", wake=True))
+    await session.close()
+    assert TextDelta(text="woke") in events
+    assert len(_log(fake_cli, "argv")) == 1
+
+
+@pytest.mark.parametrize("behind", ["turn", "task end"])
+async def test_a_wake_turn_keeps_the_lines_that_it_read_ahead(
+    fake_cli: Path, tmp_path: Path, no_live: None, monkeypatch: pytest.MonkeyPatch, behind: str
+) -> None:
+    """A late wake turn reads the CLI's own turn and what follows it at once, and loses none of it.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+        monkeypatch: Turns the context report off, as for a CLI that does not answer it.
+        behind: What follows the turn.
+    """
+    monkeypatch.setattr(claude, "_context_silenced", lambda _binary: True)
+    config = _kept_config(
+        tmp_path, env={"FAKE_SCENARIO": "multi", "FAKE_TASK": "open"}, resume_id="sess-1", on_wake=lambda: None
+    )
+    session = claude.PROVIDER.create()
+    await _collect(session, replace(config, resume_id=None))
+    await session.close()
+    entry = claude._live["sess-1"]
+    watcher, entry.watcher, entry.woke = entry.watcher, None, True
+    assert watcher is not None
+    watcher.cancel()
+
+    def text(value: str) -> dict[str, Any]:
+        """Build a text line.
+
+        Args:
+            value: The text.
+
+        Returns:
+            The record.
+        """
+        content = {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": value}}
+        return {"type": "stream_event", "session_id": "sess-1", "parent_tool_use_id": None, "event": content}
+
+    begin = {"type": "system", "subtype": "init", "session_id": "sess-1"}
+    end = {"type": "result", "subtype": "success", "is_error": False, "result": "", "session_id": "sess-1"}
+    task_end = {"type": "system", "subtype": "task_notification", "session_id": "sess-1", "task_id": "bg1"}
+    ahead = {
+        "turn": [begin, text("two"), end],
+        "task end": [{"type": "prompt_suggestion", "suggestion": "Next"}, {**task_end, "status": "completed"}],
+    }
+    lines = [begin, text("one"), end, *ahead[behind]]
+    entry.buffer.extend(json.dumps(line).encode() + b"\n" for line in lines)
+    session = claude.PROVIDER.create()
+    assert TextDelta(text="one") in await asyncio.wait_for(_collect(session, replace(config, wake=True)), 10)
+    await session.close()
+    if behind == "task end":
+        assert not claude._live["sess-1"].open_tasks
+        return
+    session = claude.PROVIDER.create()
+    assert TextDelta(text="two") in await asyncio.wait_for(_collect(session, replace(config, wake=True)), 10)
+    await session.close()
 
 
 async def test_a_deleted_chat_ends_its_kept_cli(fake_cli: Path, tmp_path: Path, no_live: None) -> None:
