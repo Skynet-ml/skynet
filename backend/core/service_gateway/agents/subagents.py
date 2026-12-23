@@ -17,9 +17,12 @@ chat's model catalogue into the allowed models and efforts,
 allow. A pick is never replaced by another model or effort.
 
 The user can tag models in a message. :func:`helpers_note` tells the chat's
-model to give each tagged model its part through this tool. A finished
+model to give each tagged model its part through this tool. A
 subagent can take a follow-up task by its id: :func:`stored_helpers` reads
 the finished ones back from the stored chat.
+
+A call waits for the report, or returns at once with ``wait`` off. Then the
+``subagent_tasks`` tool of :mod:`.subagent_runs` gets the result.
 """
 
 from __future__ import annotations
@@ -36,7 +39,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Coroutine, Generator, Iterable, Mapping, Sequence
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
@@ -53,8 +56,16 @@ from ...api.model_catalog import REASONING_EFFORTS, CatalogModel
 from ...storage.models import AgentApprovalModel
 from .agent_program import SUBMIT_TOOL, AgentProgram, history_from_turns
 from .host_shell import USE_FOLDER_TOOL
-from .pi_bridge import joined_turn_stop, turn_stopped
+from .pi_bridge import joined_turn_stop, own_turn_stop, turn_stopped
 from .pi_react import run_react_program_on_pi
+from .subagent_runs import (
+    AGENT_STOPPED_REPORT,
+    LOST_REPORT,
+    SUBAGENT_TASKS_TOOL,
+    SubagentNotice,
+    SubagentRun,
+    SubagentRuns,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +76,9 @@ SUBAGENT_MAX_RUNNING = 4
 # The earlier subagents that the note lists for a follow-up, newest last.
 _LISTED_HELPERS = 8
 _HELPER_TASK_CHARS = 120
+# The longest task and title that a call takes. A longer one is an error, never a cut task.
+_MAX_TASK_CHARS = 120_000
+_MAX_TITLE_CHARS = 512
 _HELPER_ID = re.compile(r"[0-9a-f]{12}")
 BALANCE_RAN_OUT = "The balance ran out while this subagent ran. Stop and tell the user to add credit."
 _STOP_POLL_SECONDS = 0.5
@@ -385,6 +399,75 @@ def stored_helpers(calls: Iterable[Any]) -> tuple[HelperTask, ...]:
     return tuple(tasks)
 
 
+def stored_notices(calls: Iterable[Any]) -> tuple[SubagentNotice, ...]:
+    """Read the subagent ends that the main agent did not get from a chat's stored tool calls.
+
+    Args:
+        calls: The stored calls, oldest first.
+
+    Returns:
+        The ends, oldest first.
+    """
+    notices = []
+    for call in calls:
+        payload = call.get("payload") if isinstance(call, dict) else None
+        if not isinstance(payload, dict) or payload.get("uncollected") is not True:
+            continue
+        arguments = payload.get("arguments")
+        if call.get("tool") != SUBAGENT_TOOL or not isinstance(arguments, dict):
+            continue
+        state = "stopped" if payload.get("stopped") else "done" if call.get("status") == "done" else "failed"
+        report = payload.get("result")
+        call_id = str(call.get("id"))
+        notices.append(
+            SubagentNotice(
+                call_id,
+                str(arguments.get("helper") or call_id),
+                str(arguments.get("model") or ""),
+                str(arguments.get("description") or "") or _short(str(arguments.get("task") or "")),
+                state,
+                report if isinstance(report, str) and report else "The turn ended before this subagent finished.",
+            )
+        )
+    return tuple(notices)
+
+
+def lost_calls(calls: Iterable[Any]) -> list[dict[str, Any]]:
+    """Give the calls of a turn that Skynet did not finish their true end.
+
+    Args:
+        calls: The turn's subagent calls, as they were when Skynet closed.
+
+    Returns:
+        The calls. One that still worked is an error that says its result is lost.
+    """
+    return [
+        {
+            **call,
+            "status": "error",
+            "endedAt": call.get("startedAt"),
+            "payload": {**(call.get("payload") or {}), "result": LOST_REPORT},
+        }
+        if call.get("status") == "running"
+        else call
+        for call in calls
+        if isinstance(call, dict)
+    ]
+
+
+def _short(text: str) -> str:
+    """Put a text on one short line.
+
+    Args:
+        text: The text.
+
+    Returns:
+        The line.
+    """
+    line = " ".join(text.split())
+    return f"{line[: _HELPER_TASK_CHARS - 1]}…" if len(line) > _HELPER_TASK_CHARS else line
+
+
 def _one_line(text: str, limit: int) -> str:
     """Put a text on one line of limited length, as a JSON string.
 
@@ -425,7 +508,9 @@ def helpers_note(
                 "cannot run these models.",
                 "Decide each part from the message. If the message gives one job to all, give each model that job. "
                 "A subagent sees only its task, so write all the context into it.",
-                "Send independent tasks in one reply, and they run at the same time. All of them work in this "
+                "Send independent tasks in one reply, and they run at the same time. When you can make only one call "
+                "at a time, or have your own part to do, start each one with `wait` false, and "
+                f"get the results with `{SUBAGENT_TASKS_TOOL}` before you finish your reply. All of them work in this "
                 "chat's folder: let tasks run together only when they read, or when each changes different files. "
                 "Else send them one after the other.",
                 "Never do a tagged model's part with another model. When one fails or is stopped, say so to the "
@@ -443,7 +528,8 @@ def helpers_note(
         for task in earlier:
             first.setdefault(task.helper, task)
         lines += [
-            f"These subagents of this chat finished. To continue one with its context, call `{SUBAGENT_TOOL}` with "
+            f"These subagents of this chat finished. For a follow-up on the same work, continue the subagent; for an "
+            f"independent review, start a new one with the first task and the findings. To continue one with its context, call `{SUBAGENT_TOOL}` with "
             "its `helper` id:",
             *(
                 f"- helper {task.helper}: model {json.dumps(task.model)}, "
@@ -498,6 +584,8 @@ class SubagentRouting:
             matches the composer's model picker (SKY-1373).
         earlier: The finished subagent tasks of the stored chat, oldest first,
             which a call can continue. Only the turn's first routing holds them.
+        notices: The subagent ends of earlier turns that the main agent did not
+            get, oldest first. Also only in the first routing.
     """
 
     catalog: SubagentCatalog
@@ -505,6 +593,36 @@ class SubagentRouting:
     hold: Callable[[Any], contextlib.AbstractContextManager[Any]] = lambda _config: contextlib.nullcontext()
     refresh: Callable[[], Coroutine[Any, Any, SubagentRouting]] | None = None
     earlier: tuple[HelperTask, ...] = ()
+    notices: tuple[SubagentNotice, ...] = ()
+
+    def report_of(self, helper: str) -> str | None:
+        """Return the last report that a subagent of an earlier turn gave.
+
+        Args:
+            helper: The subagent's id.
+
+        Returns:
+            The whole report, or ``None`` when no earlier turn had the subagent.
+        """
+        ends = [(task.helper, task.report) for task in self.earlier]
+        ends += [(notice.helper, notice.report) for notice in self.notices]
+        return next((report for known, report in reversed(ends) if known == helper), None)
+
+    def models_now(self, loop: asyncio.AbstractEventLoop) -> str:
+        """Name the models that a subagent can run on now.
+
+        Args:
+            loop: The turn's event loop.
+
+        Returns:
+            The names.
+        """
+        if self.refresh is None:
+            return _listed_models(self.catalog)
+        current = _wait_unless_stopped(
+            asyncio.run_coroutine_threadsafe(self.refresh(), loop), "The agent turn stopped before the list was read"
+        )
+        return _listed_models(current.catalog)
 
 
 class SubagentHeadroom:
@@ -667,8 +785,8 @@ def tool_parameters(catalog: SubagentCatalog, fixed: bool = True) -> dict[str, d
             and ``effort``, with the turn-start models only as a hint.
 
     Returns:
-        The JSON schema of each argument: ``task``, and the optional
-        ``model``, ``effort`` and ``helper``. A fixed catalogue limits them to its
+        The JSON schema of each argument: ``task``, and the optional ``model``, ``effort``,
+        ``helper``, ``title``, ``wait`` and ``request_id``. A fixed catalogue limits them to its
         values; with no effort ladder in it, ``effort`` accepts only null.
     """
     if not fixed:
@@ -701,7 +819,8 @@ def tool_parameters(catalog: SubagentCatalog, fixed: bool = True) -> dict[str, d
             "anyOf": [*effort_types, {"type": "null"}],
             "default": None,
             "description": (
-                "The reasoning effort. Leave it out for your own effort with your own model, "
+                "The reasoning effort. When the user asks for one in words, set it here. "
+                "Leave it out for your own effort with your own model, "
                 "or for the model's default with another model."
             ),
         },
@@ -709,8 +828,29 @@ def tool_parameters(catalog: SubagentCatalog, fixed: bool = True) -> dict[str, d
             "anyOf": [{"type": "string"}, {"type": "null"}],
             "default": None,
             "description": (
-                "The id of a finished subagent, to continue it with its context and its model. "
-                "Leave it out for a new subagent."
+                "The id of a subagent, to continue it with its context and its model. One that still works "
+                "takes the new task when it ends its present one. Leave it out for a new subagent."
+            ),
+        },
+        "title": {
+            "anyOf": [{"type": "string"}, {"type": "null"}],
+            "default": None,
+            "description": "A short name for the task, which the user sees.",
+        },
+        "wait": {
+            "type": "boolean",
+            "default": True,
+            "description": (
+                "True returns the report. False returns the helper id at once and the subagent goes on: do other "
+                f"work, then get the report with {SUBAGENT_TASKS_TOOL}."
+            ),
+        },
+        "request_id": {
+            "anyOf": [{"type": "string"}, {"type": "null"}],
+            "default": None,
+            "description": (
+                "An id of your choice for this call. A repeated call with the same id gives the same subagent, "
+                "not a second one."
             ),
         },
     }
@@ -940,6 +1080,7 @@ def subagent_tool(
     environment: list[str] | None = None,
     owner: str | None = None,
     run_cli: CliRunner | None = None,
+    runs: SubagentRuns | None = None,
 ) -> dspy.Tool:
     """Build the ``subagent`` tool of one chat turn.
 
@@ -961,53 +1102,48 @@ def subagent_tool(
         run_cli: Runs a subagent on a host CLI model as a child CLI turn: it
             gets the subagent's program, task, model, effort, transcript
             emitter and thread, and returns the CLI's reply. ``None`` refuses a host CLI pick.
+        runs: The turn's subagents, shared with the ``subagent_tasks`` tool. The turn must
+            settle and close it. ``None`` keeps them only here.
 
     Returns:
         The tool.
     """
-    skip = {SUBAGENT_TOOL, SUBMIT_TOOL, *exclude}
-    # Used only on the turn's loop. A waiting subagent already shows its row, so its Stop works.
+    skip = {SUBAGENT_TOOL, SUBAGENT_TASKS_TOOL, SUBMIT_TOOL, *exclude}
+    table = runs or SubagentRuns(emit)
+    # Both are used only on the turn's loop. A waiting subagent already shows its row, so its Stop works.
     places = asyncio.Semaphore(SUBAGENT_MAX_RUNNING)
+    one_task_each: dict[str, asyncio.Lock] = {}
     threads: dict[str, tuple[HelperTask, ...]] = {}
     for done in routing.earlier:
         threads[done.helper] = (*threads.get(done.helper, ()), done)
-    busy: set[str] = set()
-    threads_lock = threading.Lock()
+    requests: dict[str, concurrent.futures.Future[SubagentRun]] = {}
+    lock = threading.Lock()
 
-    @contextlib.contextmanager
-    def continued(helper: str | None, model: str | None) -> Generator[HelperThread | None]:
-        """Take a finished subagent for one more task.
+    def continued(helper: str, model: str | None) -> tuple[str, str | None]:
+        """Check that a subagent can take one more task.
 
         Args:
-            helper: The subagent's id, or ``None`` for a new one.
+            helper: The subagent's id.
             model: The picked model, or ``None``.
 
-        Yields:
-            The subagent's thread, or ``None`` for a new subagent.
+        Returns:
+            The subagent's model and effort.
 
         Raises:
-            SubagentPickError: When no subagent finished under the id, it runs
-                on another model, or it still works.
+            SubagentPickError: When the chat has no such subagent, or it runs on another model.
         """
-        if not helper:
-            yield None
-            return
-        with threads_lock:
-            if helper in busy:
-                raise SubagentPickError(f"Subagent {helper!r} still works. Wait for its report first.")
+        run = table.of(helper)
+        with lock:
             earlier = threads.get(helper)
-            if earlier is None:
-                raise SubagentPickError(f"No finished subagent {helper!r} is in this chat. Start a new one.")
-            if model and model != earlier[-1].model:
-                raise SubagentPickError(
-                    f"Subagent {helper!r} runs on {earlier[-1].model!r}. Leave model out, or start a new subagent."
-                )
-            busy.add(helper)
-        try:
-            yield HelperThread(helper, earlier)
-        finally:
-            with threads_lock:
-                busy.discard(helper)
+        if earlier is None and (run is None or run.ended.is_set()):
+            raise SubagentPickError(f"No finished subagent {helper!r} is in this chat. Start a new one.")
+        last = earlier[-1] if earlier else run
+        assert last is not None
+        if model and model != last.model:
+            raise SubagentPickError(
+                f"Subagent {helper!r} runs on {last.model!r}. Leave model out, or start a new subagent."
+            )
+        return last.model, last.effort
 
     def child_program(call_id: str, asks: bool = False, continues: bool = False) -> AgentProgram:
         """Build a subagent's program: the parent's tools under the subagent's call, and its brief.
@@ -1089,11 +1225,7 @@ def subagent_tool(
         inputs: dict[str, Any] = {"task": task}
         if thread.earlier:
             inputs["history"] = history_from_turns(
-                [
-                    turn
-                    for past in thread.earlier
-                    for turn in (("user", past.task), ("assistant", past.report))
-                ],
+                [turn for past in thread.earlier for turn in (("user", past.task), ("assistant", past.report))],
                 input_field="task",
                 output_field="report",
             )
@@ -1133,42 +1265,140 @@ def subagent_tool(
         )
 
     def subagent(
-        task: str, model: str | None = None, effort: str | None = None, helper: str | None = None
+        task: str,
+        model: str | None = None,
+        effort: str | None = None,
+        helper: str | None = None,
+        title: str | None = None,
+        wait: bool = True,
+        request_id: str | None = None,
     ) -> str:
-        """Run one subagent and return its report.
+        """Run one subagent, and return its report or its id.
 
         Args:
             task: The task.
             model: The picked model, or ``None``.
             effort: The picked effort, or ``None``.
-            helper: The id of a finished subagent to continue, or ``None``.
+            helper: The id of a subagent to continue, or ``None``.
+            title: The task's short name, or ``None``.
+            wait: Whether to wait for the report.
+            request_id: The caller's id of this request, or ``None``.
 
         Returns:
             The subagent's report with its id, or :data:`STOPPED_REPORT` when
-            the user stopped this subagent.
+            the user stopped this subagent. Without ``wait``, only the id.
 
         Raises:
-            SubagentPickError: When the task is blank, the subagent to
-                continue is not free, the catalogue or the
+            SubagentPickError: When the task is blank or too long, the turn is over, the
+                subagent to continue is unknown, the catalogue or the
                 parent's route refuses the pick, or the wallet cannot cover
                 one more subagent.
             RuntimeError: When the turn stops while the subagent is routed or runs.
         """
         if not task.strip():
             raise SubagentPickError("Give the subagent its task.")
-        with continued(helper, model) as thread:
-            if thread is not None:
-                model, effort = thread.earlier[-1].model, effort or thread.earlier[-1].effort
-            return start_one(task, model, effort, thread)
+        if len(task) > _MAX_TASK_CHARS or len(title or "") > _MAX_TITLE_CHARS:
+            raise SubagentPickError(
+                f"The task may have {_MAX_TASK_CHARS} characters and the title {_MAX_TITLE_CHARS}. Shorten them."
+            )
+        if table.closing.is_set():
+            raise SubagentPickError("This turn is over, so it starts no subagent.")
+        started: concurrent.futures.Future[SubagentRun] = concurrent.futures.Future()
+        if request_id:
+            with lock:
+                first = requests.setdefault(request_id, started)
+            if first is not started:
+                run = _wait_unless_stopped(first, "The agent turn stopped before the subagent started")
+                return joined(run) if wait else started_text(run)
 
-    def start_one(task: str, model: str | None, effort: str | None, thread: HelperThread | None) -> str:
+        def work() -> str:
+            """Start the subagent and wait for its report.
+
+            Returns:
+                The report for the parent.
+            """
+            try:
+                picked, picked_effort = model, effort
+                if helper:
+                    picked, own_effort = continued(helper, model)
+                    picked_effort = effort or own_effort
+                return start_one(task, picked, picked_effort, helper or None, title or "", started)
+            except BaseException as error:
+                if not started.done():
+                    # A refused request started nothing, so the same id may try again.
+                    with lock:
+                        requests.pop(request_id or "", None)
+                    started.set_exception(error)
+                raise
+
+        if wait:
+            with joined_turn_stop(table.closing):
+                try:
+                    return work()
+                finally:
+                    # A stopped turn has nobody left to read the end, so it stays for the next message.
+                    if started.exception() is None and not turn_stopped():
+                        table.collect([started.result()])
+
+        def in_background() -> None:
+            """Do the work under the stop of the turn's subagents. The run keeps its end for the parent."""
+            with own_turn_stop(table.closing), contextlib.suppress(Exception):
+                work()
+
+        threading.Thread(target=copy_context().run, args=(in_background,), name="subagent", daemon=True).start()
+        return started_text(_wait_unless_stopped(started, "The agent turn stopped before the subagent started"))
+
+    def started_text(run: SubagentRun) -> str:
+        """Tell the parent about a subagent that it does not wait for.
+
+        Args:
+            run: The started task.
+
+        Returns:
+            The text, with the subagent's id.
+        """
+        return (
+            f"Subagent {run.helper} works on this task with {run.model}. "
+            f"Get its report with {SUBAGENT_TASKS_TOOL}, action wait.\n\n(helper id: {run.helper})"
+        )
+
+    def joined(run: SubagentRun) -> str:
+        """Wait for a task that another call with the same request id started.
+
+        Args:
+            run: The task.
+
+        Returns:
+            The report for the parent.
+
+        Raises:
+            RuntimeError: When the turn stops first, or the subagent failed.
+        """
+        table.wait([run], None)
+        if not run.ended.is_set():
+            raise RuntimeError("The agent turn stopped before the subagent finished")
+        table.collect([run])
+        if run.state == "failed":
+            raise RuntimeError(run.report)
+        return f"{run.report}\n\n(helper id: {run.helper})"
+
+    def start_one(
+        task: str,
+        model: str | None,
+        effort: str | None,
+        helper: str | None,
+        title: str,
+        started: concurrent.futures.Future[SubagentRun],
+    ) -> str:
         """Check the pick against the current models, then run the subagent.
 
         Args:
             task: The task.
             model: The picked model, or ``None``.
             effort: The picked effort, or ``None``.
-            thread: The subagent to continue, or ``None`` for a new one.
+            helper: The subagent to continue, or ``None`` for a new one.
+            title: The task's short name, or an empty string.
+            started: Gets the run once its row shows.
 
         Returns:
             The report for the parent.
@@ -1190,12 +1420,12 @@ def subagent_tool(
             if routing.refresh is None:
                 raise
             raise SubagentPickError(f"{error} The models now: {_listed_models(current.catalog)}.") from error
+        run_picked = partial(run_one, task, picked, picked_effort, helper, title, started)
         if picked in current.catalog.cli_models:
             if run_cli is None:
                 raise SubagentPickError(f"Model {picked!r} runs on a coding CLI, which this chat cannot start.")
             # A host CLI bills the user's own CLI account, so it holds no wallet headroom.
-            start = partial(run_on_cli, run_cli, task, picked, picked_effort)
-            return run_one(task, picked, picked_effort, thread, start)
+            return run_picked(partial(run_on_cli, run_cli, task, picked, picked_effort))
         # Route and hold the headroom before the row: a refused pick or an empty wallet
         # is a result for the model, not a failed call on screen.
         config = _wait_unless_stopped(
@@ -1203,25 +1433,46 @@ def subagent_tool(
             "The agent turn stopped before the subagent started",
         )
         with current.hold(config) as before_call:
-            return run_one(task, picked, picked_effort, thread, partial(run_nested, task, config, before_call))
+            return run_picked(partial(run_nested, task, config, before_call))
 
-    async def in_a_place(start: Callable[[], Coroutine[Any, Any, str]]) -> str:
-        """Run a subagent once fewer than :data:`SUBAGENT_MAX_RUNNING` others run.
+    async def in_a_place(
+        start: Callable[[str, HelperThread], Coroutine[Any, Any, str]], run: SubagentRun, task: str, continues: bool
+    ) -> str:
+        """Run a task once its subagent is free and fewer than :data:`SUBAGENT_MAX_RUNNING` others run.
 
         Args:
-            start: Builds the subagent's run.
+            start: Builds the subagent's run from its call id and its thread.
+            run: The task's record.
+            task: The task.
+            continues: Whether the subagent has an earlier task.
 
         Returns:
             Its report.
+
+        Raises:
+            SubagentPickError: When the subagent's earlier task gave no report to continue from.
         """
-        async with places:
-            return await start()
+        async with one_task_each.setdefault(run.helper, asyncio.Lock()), places:
+            with lock:
+                earlier = threads.get(run.helper, ())
+            if continues and not earlier:
+                raise SubagentPickError(
+                    f"Subagent {run.helper!r} did not finish its earlier task, so it cannot continue. Start a new one."
+                )
+            report = (await start(run.call_id, HelperThread(run.helper, earlier))).strip()
+            report = report or "The subagent gave no answer."
+            if not run.stop.is_set():
+                with lock:
+                    threads[run.helper] = (*earlier, HelperTask(run.helper, run.model, run.effort, task, report))
+            return report
 
     def run_one(
         task: str,
         picked: str,
         picked_effort: str | None,
-        thread: HelperThread | None,
+        helper: str | None,
+        title: str,
+        started: concurrent.futures.Future[SubagentRun],
         start: Callable[[str, HelperThread], Coroutine[Any, Any, str]],
     ) -> str:
         """Run one checked subagent, with its row, its stop and its report.
@@ -1230,7 +1481,9 @@ def subagent_tool(
             task: The task.
             picked: The checked model.
             picked_effort: The checked effort, or ``None``.
-            thread: The subagent to continue, or ``None`` for a new one.
+            helper: The subagent to continue, or ``None`` for a new one.
+            title: The task's short name, or an empty string.
+            started: Gets the run once its row shows.
             start: Builds the subagent's run from its call id and its thread.
 
         Returns:
@@ -1245,11 +1498,13 @@ def subagent_tool(
             "task": task,
             "model": picked,
             **({"effort": picked_effort} if picked_effort else {}),
-            **({"helper": thread.helper} if thread else {}),
+            **({"helper": helper} if helper else {}),
+            # The name that the row of a CLI's own subagent reads its title from.
+            **({"description": title} if title else {}),
         }
-        thread = thread or HelperThread(call_id)
         # Registered before the row shows, so a Stop from the row always finds the subagent.
         stop = get_subagent_stops().add(call_id, owner) if owner else threading.Event()
+        run = SubagentRun(call_id, helper or call_id, picked, picked_effort, title or _short(task), stop)
         try:
             emit(
                 {
@@ -1262,16 +1517,20 @@ def subagent_tool(
                         "kind": "subagent",
                         # The panel offers Stop only for a subagent that a stop can reach.
                         "stoppable": owner is not None,
+                        # True until the parent gets the end; a stored true becomes a notice.
+                        "uncollected": True,
                     },
                 }
             )
             # The nested turn copies this context, so its tool threads and approval waits see the
             # subagent's own stop through turn_stopped(), as they see a turn stop, and end with it.
             with joined_turn_stop(stop):
-                future = asyncio.run_coroutine_threadsafe(in_a_place(partial(start, call_id, thread)), outer_loop)
+                future = asyncio.run_coroutine_threadsafe(in_a_place(start, run, task, helper is not None), outer_loop)
         except BaseException:
             get_subagent_stops().discard(call_id)
             raise
+        table.add(run)
+        started.set_result(run)
         next_read = [time.monotonic()]
 
         def cancelled() -> bool:
@@ -1286,6 +1545,24 @@ def subagent_tool(
                     stop.set()
             return stop.is_set()
 
+        def end(state: Literal["done", "failed", "stopped"], report: str, status: str) -> None:
+            """Show and record how the subagent ended.
+
+            Args:
+                state: How it ended.
+                report: Its report, or the reason it has none.
+                status: The row's status. ``stopped`` is only for this subagent's own Stop, not the turn's.
+            """
+            try:
+                emit(
+                    {
+                        "event": "tool_end",
+                        "data": {"id": call_id, "tool": SUBAGENT_TOOL, "status": status, "result": report},
+                    }
+                )
+            finally:
+                run.finish(state, report)
+
         try:
             failure: Exception | None = None
             try:
@@ -1299,31 +1576,17 @@ def subagent_tool(
             # stopped.
             if stop.is_set():
                 future.cancel()
-                emit(
-                    {
-                        "event": "tool_end",
-                        "data": {"id": call_id, "tool": SUBAGENT_TOOL, "status": "stopped", "result": STOPPED_REPORT},
-                    }
-                )
-                return STOPPED_REPORT
+                stopped_report = AGENT_STOPPED_REPORT if run.agent_stopped else STOPPED_REPORT
+                end("stopped", stopped_report, "stopped")
+                return stopped_report
             if failure is not None:
                 raise failure
         except BaseException as error:
-            emit(
-                {
-                    "event": "tool_end",
-                    "data": {"id": call_id, "tool": SUBAGENT_TOOL, "status": "error", "result": str(error)},
-                }
-            )
+            if not run.ended.is_set():
+                end("stopped" if turn_stopped() else "failed", str(error), "error")
             raise
-        report = report.strip() or "The subagent gave no answer."
-        emit({"event": "tool_end", "data": {"id": call_id, "tool": SUBAGENT_TOOL, "status": "ok", "result": report}})
-        with threads_lock:
-            threads[thread.helper] = (
-                *thread.earlier,
-                HelperTask(thread.helper, picked, picked_effort, task, report),
-            )
-        return f"{report}\n\n(helper id: {thread.helper})"
+        end("done", report, "ok")
+        return f"{report}\n\n(helper id: {run.helper})"
 
     return dspy.Tool(
         subagent,
@@ -1335,7 +1598,9 @@ def subagent_tool(
             + ". It sees only the task. Pick a model and an effort from the lists, or leave them out to use "
             + "your own. "
             + "When you have several independent tasks for subagents, put all their calls in the same reply: "
-            f"they run at the same time. When more than {SUBAGENT_MAX_RUNNING} run, the others wait. "
+            "they run at the same time. When you can make only one call at a time, set wait to false in each call, "
+            f"and get the reports with {SUBAGENT_TASKS_TOOL}. When more than {SUBAGENT_MAX_RUNNING} run, the others "
+            "wait. A model that is not in the list cannot run: say so, and never use another one in its place. "
             "A report ends with the subagent's helper id: give it as `helper` to continue that subagent."
         ),
         args=tool_parameters(routing.catalog, fixed=routing.refresh is None),
@@ -1357,10 +1622,12 @@ __all__ = [
     "build_catalog",
     "get_subagent_stops",
     "helpers_note",
+    "lost_calls",
     "model_efforts",
     "resolve_pick",
     "run_as_subagent",
     "stored_helpers",
+    "stored_notices",
     "subagent_instructions",
     "subagent_mcp_url",
     "subagent_of_path",

@@ -41,6 +41,7 @@ from core.service_gateway.agents import generalist, pi_bridge, pi_react, subagen
 from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.host_shell import SCRATCH_PATH_REFUSAL, request_folder_tool, use_folder_tool
 from core.service_gateway.agents.secret_request import secret_request_tool
+from core.service_gateway.agents.subagent_runs import SUBAGENT_COLLECTED_EVENT
 from core.service_gateway.agents.subagents import (
     BALANCE_RAN_OUT,
     STOPPED_REPORT,
@@ -587,12 +588,25 @@ async def _report_ok(program: AgentProgram, inputs: dict[str, Any], lm: Any, **_
     return {"report": "ok"}
 
 
+class _Events(list[dict[str, Any]]):
+    """The turn's streamed events, without the internal mark that the router keeps off the stream."""
+
+    def append(self, event: dict[str, Any], /) -> None:
+        """Record one event that the client can get.
+
+        Args:
+            event: The event.
+        """
+        if event["event"] != SUBAGENT_COLLECTED_EVENT:
+            super().append(event)
+
+
 class _Turn:
     """A fake turn: records events, routed configs and built LMs."""
 
     def __init__(self) -> None:
         """Start with nothing recorded."""
-        self.events: list[dict[str, Any]] = []
+        self.events = _Events()
         self.routed: list[tuple[str, str | None]] = []
         self.usage_sink: list[Any] = []
 
@@ -734,6 +748,7 @@ async def test_subagent_runs_nested_with_metering_and_nested_rows(monkeypatch: p
         "arguments": {"task": "x", "model": "openrouter/b/wide", "effort": "high"},
         "kind": "subagent",
         "stoppable": False,
+        "uncollected": True,
     }
     assert inner["data"]["parent_id"] == start["data"]["id"]
     assert end["data"] == {"id": start["data"]["id"], "tool": SUBAGENT_TOOL, "status": "ok", "result": _report(report)}

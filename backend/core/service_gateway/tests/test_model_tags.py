@@ -20,6 +20,7 @@ from core.service_gateway.agents import cli_turn, subagents
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.generalist import ApprovalRegistry, WizardState
+from core.service_gateway.agents.subagent_runs import SubagentNotice, SubagentRuns
 from core.service_gateway.agents.subagents import (
     SUBAGENT_MAX_RUNNING,
     SUBAGENT_TOOL,
@@ -130,6 +131,8 @@ class _Helpers:
             earlier: The stored chat's finished tasks.
         """
         self.turn = _Turn()
+        self.marks: list[dict[str, Any]] = []
+        self.runs = SubagentRuns(self.marks.append)
         self.inputs: list[dict[str, Any]] = []
         self.threads: list[HelperThread] = []
         self.running = 0
@@ -152,6 +155,7 @@ class _Helpers:
             outer_loop=asyncio.get_running_loop(),
             binary="pi",
             run_cli=self._cli,
+            runs=self.runs,
         )
 
     async def _nested(self, program: AgentProgram, inputs: dict[str, Any], lm: Any, **_: Any) -> dict[str, Any]:
@@ -263,16 +267,19 @@ async def test_a_helper_that_cannot_continue_is_refused(
 
 
 async def test_a_helper_takes_one_task_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Two tasks in one session at once would mix, so the second is refused until the first ends."""
+    """Two tasks in one session at once would mix, so the second waits and then knows the first."""
     helpers = _Helpers(monkeypatch, (_FIRST,))
     helpers.release.clear()
     running = asyncio.create_task(helpers.run("one", helper=_FIRST.helper))
     await asyncio.wait_for(helpers.started.wait(), 5)
-    with pytest.raises(SubagentPickError, match="still works"):
-        await helpers.run("two", helper=_FIRST.helper)
+    queued = asyncio.create_task(helpers.run("two", helper=_FIRST.helper))
+    await asyncio.sleep(0.1)
+    assert len(helpers.inputs) == 1
     helpers.release.set()
     await running
-    assert _report(await helpers.run("two", helper=_FIRST.helper)) == "did two"
+    assert _report(await queued) == "did two"
+    assert "did one" in str(helpers.inputs[1]["history"].messages)
+    assert helpers.most == 1
 
 
 def _write_state(path: Path, **state: Any) -> Path:
@@ -290,7 +297,9 @@ def _write_state(path: Path, **state: Any) -> Path:
     return path
 
 
-@pytest.mark.parametrize(("account", "resumed"), [({}, "s1"), ({"account": "default"}, "s1"), ({"account": "work"}, None)])
+@pytest.mark.parametrize(
+    ("account", "resumed"), [({}, "s1"), ({"account": "default"}, "s1"), ({"account": "work"}, None)]
+)
 def test_a_cli_session_belongs_to_one_account(tmp_path: Path, account: dict[str, str], resumed: str | None) -> None:
     """Another account starts a new session; a file from before accounts keeps its session."""
     state = _write_state(tmp_path / "cli-session.json", provider="fake", cwd=str(tmp_path), resume_id="s1", **account)
@@ -427,6 +436,9 @@ async def _tagged_turn(
     parent: Any = None,
     child: Any = None,
     earlier: tuple[HelperTask, ...] = (),
+    notices: tuple[SubagentNotice, ...] = (),
+    events: list[dict[str, Any]] | None = None,
+    plan: bool = False,
 ) -> dict[str, Any]:
     """Run a Mac app turn on Claude Code whose message tags a Codex model.
 
@@ -437,6 +449,9 @@ async def _tagged_turn(
         parent: Acts as the main CLI on its program, or ``None`` for a fixed reply.
         child: Acts as the helper's CLI turn, or ``None`` when none runs.
         earlier: The stored chat's finished tasks.
+        notices: The ends that the main agent did not get.
+        events: Gets the turn's events.
+        plan: Whether the chat is in plan mode.
 
     Returns:
         What the main CLI got.
@@ -495,11 +510,12 @@ async def _tagged_turn(
         user_message=user_message,
         trust_mode="full_access",
         registry=ApprovalRegistry(),
-        emit=lambda _event: None,
+        emit=(events if events is not None else []).append,
         lm=None,
         reply_language="English",
         cli_model="claude-code/sonnet",
-        subagents=SubagentRouting(catalog, route=route, earlier=earlier),
+        cli_settings=cli_turn.CliTurnSettings(interaction_mode="plan") if plan else None,
+        subagents=SubagentRouting(catalog, route=route, earlier=earlier, notices=notices),
         subagent_lm=lambda config: None,
         model_tags=[{"value": "codex-cli/gpt", "label": "GPT"}],
     )

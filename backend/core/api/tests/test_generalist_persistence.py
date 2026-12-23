@@ -375,6 +375,147 @@ def test_model_tags_are_stored_and_reach_the_agent_with_the_chats_finished_helpe
         assert [(row.router_metadata or {}).get("model_tags") for row in users] == [None, tags]
 
 
+def _helper_call(call_id: str, status: str, **payload: Any) -> dict[str, Any]:
+    """Build a stored subagent call.
+
+    Args:
+        call_id: The call's id.
+        status: Its row state.
+        **payload: More payload keys.
+
+    Returns:
+        The call.
+    """
+    arguments = {"task": "look", "model": "openai/gpt-test"}
+    return {
+        "id": call_id,
+        "tool": "subagent",
+        "status": status,
+        "payload": {"kind": "subagent", "arguments": arguments, **payload},
+    }
+
+
+def test_the_chat_gives_each_missed_subagent_end_once(wrapper_engine: Engine) -> None:
+    """A stopped turn and a crashed turn both leave an end for the next message; a told one does not come again."""
+    stopped = _helper_call("a" * 12, "error", uncollected=True)
+    crashed = _helper_call("b" * 12, "running", uncollected=True)
+    known = _helper_call("c" * 12, "done", result="looked")
+    told = _helper_call("d" * 12, "done", result="told", uncollected=True)
+    rows = [
+        ("user", None, None),
+        ("assistant", [stopped, known, told], None),
+        ("user", None, {"helpers": [crashed], "helper_notices": ["d" * 12]}),
+        ("user", None, None),
+    ]
+    with Session(wrapper_engine) as session:
+        for role, calls, meta in rows:
+            session.add(
+                AgentMessageModel(
+                    conversation_id=_CONV_ID, role=role, content="x", tool_calls=calls, router_metadata=meta
+                )
+            )
+        session.commit()
+    earlier, notices = agent_mod._chat_helpers(wrapper_engine, _CONV_ID)
+    assert [task.helper for task in earlier] == ["c" * 12, "d" * 12]
+    assert [notice.call_id for notice in notices] == ["a" * 12, "b" * 12]
+    assert "done" not in [notice.state for notice in notices]
+
+
+async def _helper_turn(engine: Engine, source: AsyncIterator[dict[str, Any]]) -> tuple[Any, int]:
+    """Wrap a turn that has a stored user row.
+
+    Args:
+        engine: The database.
+        source: The turn's events.
+
+    Returns:
+        The wrapped stream and the user row's id.
+    """
+    with Session(engine) as session:
+        row = AgentMessageModel(conversation_id=_CONV_ID, role="user", content="ask GPT")
+        session.add(row)
+        session.commit()
+        user_id = row.id
+    wrapped = agent_mod._wrap_with_persistence(
+        source, job_store=_StubStore(engine), conversation_id=_CONV_ID, title="hi", user_message_id=user_id
+    )
+    return wrapped, user_id
+
+
+def _user_meta(engine: Engine, message_id: int) -> dict[str, Any]:
+    """Read the metadata of a user row.
+
+    Args:
+        engine: The database.
+        message_id: The row's id.
+
+    Returns:
+        The metadata.
+    """
+    with Session(engine) as session:
+        return session.get_one(AgentMessageModel, message_id).router_metadata or {}
+
+
+def _helper_start(call_id: str) -> dict[str, Any]:
+    """Build the start event of a subagent.
+
+    Args:
+        call_id: The call's id.
+
+    Returns:
+        The event.
+    """
+    data = {"id": call_id, "tool": "subagent", "kind": "subagent", "arguments": {"task": "x"}, "uncollected": True}
+    return {"event": "tool_start", "data": data}
+
+
+async def test_a_running_subagent_is_stored_before_the_reply(wrapper_engine: Engine) -> None:
+    """A crash loses no subagent: the user row has it until the reply's row does."""
+    first, second = "a" * 12, "b" * 12
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Start two subagents, collect one, and reply."""
+        yield _helper_start(first)
+        yield _helper_start(second)
+        yield {"event": "tool_end", "data": {"id": first, "tool": "subagent", "status": "ok", "result": "looked"}}
+        yield {"event": "tool_end", "data": {"id": second, "tool": "subagent", "status": "ok", "result": "late"}}
+        yield {"event": "subagent_collected", "data": {"id": first}}
+        yield {"event": "subagent_notices", "data": {"ids": ["d" * 12]}}
+        yield {"event": "message_patch", "data": {"chunk": "ok"}}
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
+
+    wrapped, user_id = await _helper_turn(wrapper_engine, turn())
+    names, during = [], []
+    async for event in wrapped:
+        names.append(event["event"])
+        if event["event"] == "tool_start":
+            during.append([call["status"] for call in _user_meta(wrapper_engine, user_id)["helpers"]])
+    assert during == [["running"], ["running", "running"]]
+    assert not {"subagent_collected", "subagent_notices"} & set(names)
+    meta = _user_meta(wrapper_engine, user_id)
+    assert (meta["helpers"], meta["helper_notices"]) == (None, ["d" * 12])
+    calls = _assistant_rows(wrapper_engine)[0].tool_calls or []
+    assert [call["payload"].get("uncollected") for call in calls] == [None, True]
+
+
+async def test_a_stopped_turn_keeps_the_subagent_that_still_worked(wrapper_engine: Engine) -> None:
+    """The user's Stop stores the subagent's row with an end, although the turn wrote no text."""
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Start a subagent, then work on."""
+        yield _helper_start("a" * 12)
+        await asyncio.sleep(3600)
+
+    wrapped, user_id = await _helper_turn(wrapper_engine, turn())
+    async for event in wrapped:
+        if event["event"] == "tool_start":
+            break
+    await wrapped.aclose()
+    calls = _assistant_rows(wrapper_engine)[0].tool_calls or []
+    assert [(call["status"], call["payload"]["uncollected"]) for call in calls] == [("error", True)]
+    assert _user_meta(wrapper_engine, user_id)["helpers"] is None
+
+
 def test_a_message_takes_at_most_eight_model_tags(persistence_client: tuple[TestClient, Engine]) -> None:
     """Each tag can start a paid helper, so the list has a limit."""
     client, engine = persistence_client

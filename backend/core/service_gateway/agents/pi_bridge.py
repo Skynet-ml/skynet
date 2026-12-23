@@ -145,6 +145,26 @@ def joined_turn_stop(stop: threading.Event) -> Generator[None]:
         _TURN_STOP.reset(token)
 
 
+@contextlib.contextmanager
+def own_turn_stop(stop: threading.Event) -> Generator[None]:
+    """Replace the current turn's stops with one signal while the block runs.
+
+    For work that goes on after the tool call that started it: the call's own
+    turn stops first, and the work ends by its own signal.
+
+    Args:
+        stop: The work's stop signal.
+
+    Yields:
+        Nothing; the stops go back as they were after the block.
+    """
+    token = _TURN_STOP.set((stop,))
+    try:
+        yield
+    finally:
+        _TURN_STOP.reset(token)
+
+
 @dataclass
 class ToolOutcome:
     """What one bridged tool call returns to Pi."""

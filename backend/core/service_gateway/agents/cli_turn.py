@@ -116,9 +116,10 @@ from .deferred_tools import (
     search_text,
 )
 from .pi_bridge import _TURN_STOP, _LoopbackServer
-from .pi_react import _in_thread
+from .pi_react import CONCURRENT_TOOLS, _in_thread
 from .skills import SKILL_TOOL
 from .steering import STEER_APPLIED_EVENT, SteerInbox
+from .subagent_runs import SUBAGENT_TASKS_TOOL
 from .subagents import SUBAGENT_TOOL, run_as_subagent, subagent_of_path
 from .todo_tools import TODO_WRITE_TOOL
 from .tool_images import result_images
@@ -232,7 +233,7 @@ class CliTurnSettings:
 
 
 # Tools that a CLI with its own tool search also has itself, so Skynet's copies wait for a search.
-_CLI_OWN_TOOLS = frozenset({TODO_WRITE_TOOL, SUBAGENT_TOOL, SKILL_TOOL})
+_CLI_OWN_TOOLS = frozenset({TODO_WRITE_TOOL, SUBAGENT_TOOL, SUBAGENT_TASKS_TOOL, SKILL_TOOL})
 
 
 class _ToolServer:
@@ -359,7 +360,7 @@ class _ToolServer:
                 return _result(search_text(self._deferred.search(args, self._hidden(subagent)), schemas=True))
             if name == CALL_TOOL:
                 name, args = proxied_call(args)
-        async with contextlib.nullcontext() if name == SUBAGENT_TOOL else self._lock:
+        async with contextlib.nullcontext() if name in CONCURRENT_TOOLS else self._lock:
             served = self._served(subagent)
             if name not in served:
                 # A bare "Unknown tool" left the agent claiming the action happened anyway (SKY-745).
@@ -1702,6 +1703,19 @@ async def prewarm_host_cli(model: str, mode: ChatMode, turn: CliTurnSettings) ->
         login_generation=generation,
     )
     return await prewarm(config)
+
+
+def can_plan(model: str) -> bool:
+    """Tell whether a host CLI model has a plan mode that keeps it from changing files.
+
+    Args:
+        model: The host CLI model.
+
+    Returns:
+        Whether its provider has the mode.
+    """
+    resolved = registry.resolve(model)
+    return resolved is not None and "plan_mode" in resolved[0].capabilities
 
 
 async def run_host_cli_turn(
