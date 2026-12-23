@@ -254,6 +254,7 @@ type PendingDatasets = Readonly<Record<string, DraftDataset | null>>;
  *   tells if a draft has the pending card. ``staging``
  *   tells if Send must wait for the rows. ``take`` applies the dataset of a
  *   draft on Send and returns its turn override, or null for no dataset.
+ *   ``discard`` forgets the dataset of a deleted chat's draft.
  */
 export function useDatasetDraft({
   draftId,
@@ -275,6 +276,7 @@ export function useDatasetDraft({
   holds: (draft: string) => boolean;
   staging: (draft: string) => boolean;
   take: (draft: string) => { override: WizardState | undefined } | null;
+  discard: (chat: string) => void;
 } {
   const [allPending, setPending] = React.useState<PendingDatasets>({});
   // Send reads the latest dataset in the same tick as a confirm or a staging end.
@@ -282,6 +284,12 @@ export function useDatasetDraft({
   const update = React.useCallback((chat: string, next: DraftDataset | null) => {
     pendingRef.current = { ...pendingRef.current, [chat]: next };
     setPending(pendingRef.current);
+  }, []);
+  const discard = React.useCallback((chat: string) => {
+    const { [chat]: gone, ...rest } = pendingRef.current;
+    if (gone === undefined) return;
+    pendingRef.current = rest;
+    setPending(rest);
   }, []);
   const pending = allPending[draftId] ?? null;
 
@@ -404,8 +412,8 @@ export function useDatasetDraft({
   );
 
   return React.useMemo(
-    () => ({ attach, attachLibrary, holds, staging, take }),
-    [attach, attachLibrary, holds, staging, take],
+    () => ({ attach, attachLibrary, holds, staging, take, discard }),
+    [attach, attachLibrary, holds, staging, take, discard],
   );
 }
 

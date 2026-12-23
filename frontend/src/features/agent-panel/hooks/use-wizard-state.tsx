@@ -4,7 +4,7 @@ import * as React from "react";
 
 import { storedOptimizerChoice, type DataMode } from "@/shared/types/unified-run";
 import type { FileTarget } from "@/shared/ui/agent/file-actions";
-import { carryLineCommentId, type LineComment } from "@/shared/ui/agent/line-comments";
+import { carryLineCommentId, lineCommentId, type LineComment } from "@/shared/ui/agent/line-comments";
 
 import type { ScreenNav, ScreenNavigator } from "../lib/screen-agent";
 import { nextReturnScreen, reachedReturnScreen, runPendingScreenNavs } from "../lib/screen-agent";
@@ -146,13 +146,16 @@ interface WizardStateContextValue {
   removeLineComment: (comment: LineComment) => void;
   /** Change a comment's text in place, so it keeps its place and its id. */
   updateLineComment: (comment: LineComment, text: string) => void;
-  /** Move a file's comments to new line numbers after a write moves its lines. */
-  moveLineComments: (path: string, to: (line: number) => number) => void;
+  /** The Changes pane finds each comment's line in its file now; null while no pane is mounted. */
+  setCommentLine: (find: CommentLine | null) => void;
   /** Drop the comments of one composer draft; of the draft on screen when no id is given. */
   clearLineComments: (draftId?: string) => void;
   /** The chat panel names the composer draft on screen, whose comments show. */
   setLineCommentsDraft: (draftId: string) => void;
 }
+
+/** The line of a comment in its file now; null when no line matches or the file is not loaded. */
+export type CommentLine = (comment: LineComment) => number | null;
 
 /** A chat setup as its card in the chat shows it (SKY-1164). */
 export interface SetupSummary {
@@ -320,7 +323,26 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
     Readonly<Record<string, readonly LineComment[]>>
   >({});
   const [commentsDraft, setLineCommentsDraft] = React.useState("");
-  const lineComments = commentsByDraft[commentsDraft] ?? NO_LINE_COMMENTS;
+  const queuedComments = commentsByDraft[commentsDraft] ?? NO_LINE_COMMENTS;
+  const [commentLine, setCommentLineState] = React.useState<CommentLine | null>(null);
+  const setCommentLine = React.useCallback(
+    (find: CommentLine | null) => setCommentLineState(() => find),
+    [],
+  );
+  // Always worked out from the text the user commented on, never stored: a file
+  // can change while its chat is off screen, where nothing moves the line.
+  const lineComments = React.useMemo(
+    () =>
+      queuedComments.length === 0
+        ? NO_LINE_COMMENTS
+        : queuedComments.map((c) => {
+            if (c.on === undefined) return c;
+            const line = commentLine?.(c) ?? null;
+            if (line === c.line) return c;
+            return carryLineCommentId(c, line === null ? { ...c, lost: true } : { ...c, line });
+          }),
+    [queuedComments, commentLine],
+  );
   const setLineComments = React.useCallback(
     (change: (prev: readonly LineComment[]) => readonly LineComment[]) =>
       setCommentsByDraft((all) => {
@@ -335,27 +357,19 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
     [setLineComments],
   );
   const removeLineComment = React.useCallback(
-    (comment: LineComment) => setLineComments((prev) => prev.filter((c) => c !== comment)),
+    (comment: LineComment) =>
+      setLineComments((prev) => prev.filter((c) => lineCommentId(c) !== lineCommentId(comment))),
     [setLineComments],
   );
   const updateLineComment = React.useCallback(
     (comment: LineComment, text: string) =>
       setLineComments((prev) =>
-        prev.map((c) => (c === comment ? carryLineCommentId(c, { ...c, text }) : c)),
+        prev.map((c) =>
+          lineCommentId(c) === lineCommentId(comment) ? carryLineCommentId(c, { ...c, text }) : c,
+        ),
       ),
     [setLineComments],
   );
-  const moveLineComments = React.useCallback((path: string, to: (line: number) => number) => {
-    setLineComments((prev) =>
-      prev.some((c) => c.path === path && to(c.line) !== c.line)
-        ? prev.map((c) =>
-            c.path === path && to(c.line) !== c.line
-              ? carryLineCommentId(c, { ...c, line: to(c.line) })
-              : c,
-          )
-        : prev,
-    );
-  }, [setLineComments]);
   const clearLineComments = React.useCallback(
     (draftId = commentsDraft) => setCommentsByDraft(({ [draftId]: _gone, ...rest }) => rest),
     [commentsDraft],
@@ -577,7 +591,7 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       addLineComment,
       removeLineComment,
       updateLineComment,
-      moveLineComments,
+      setCommentLine,
       clearLineComments,
       setLineCommentsDraft,
     }),
@@ -630,7 +644,7 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       addLineComment,
       removeLineComment,
       updateLineComment,
-      moveLineComments,
+      setCommentLine,
       clearLineComments,
     ],
   );

@@ -144,6 +144,8 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
   const itemsRef = React.useRef<readonly DraftMedia[]>([]);
   // Tiles taken out whose Undo toast is still open.
   const removedRef = React.useRef(new Map<string, DraftMedia>());
+  // The drafts whose chat was deleted. A file read can end after that.
+  const goneRef = React.useRef(new Set<string>());
   const originalsRef = React.useRef<DraftOriginal[]>([]);
   const [draftOriginals, setDraftOriginals] = React.useState<readonly DraftOriginal[]>([]);
   const syncOriginals = React.useCallback((next: DraftOriginal[]) => {
@@ -244,7 +246,7 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
 
   const addOriginals = React.useCallback(
     (files: ReadonlyArray<{ file: File; card: string }>, chat = draftId) => {
-      if (closedRef.current) return;
+      if (closedRef.current || goneRef.current.has(chat)) return;
       // The composer drops a file over the limit first. The server takes no
       // original over it either, so such an upload would only fail.
       const fits = files.filter(({ file }) => file.size <= MAX_ATTACHMENT_MB * 1024 * 1024);
@@ -300,9 +302,9 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
 
   const remove = React.useCallback(
     (localId: string) => {
-      const index = itemsRef.current.findIndex((m) => m.localId === localId);
-      const item = itemsRef.current[index];
+      const item = itemsRef.current.find((m) => m.localId === localId);
       if (!item) return;
+      const index = inChat(itemsRef.current, item.chat).indexOf(item);
       update((prev) => prev.filter((m) => m.localId !== localId));
       removedRef.current.set(localId, item);
       let undone = false;
@@ -336,9 +338,9 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
               toast.error(msg("agent.media.too_many", { max: MAX_MEDIA_PER_MESSAGE }));
             } else if (undone && !closedRef.current) {
               update((prev) => {
-                const next = prev.slice();
-                next.splice(Math.min(index, next.length), 0, held);
-                return next;
+                // The place is among the chat's own files: other chats' files can go meanwhile.
+                const after = inChat(prev, item.chat)[index];
+                return prev.toSpliced(after ? prev.indexOf(after) : prev.length, 0, held);
               });
               return;
             }
@@ -420,8 +422,12 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
   // An upload that ends later finds no file and deletes its stored copy.
   const discard = React.useCallback(
     (chat: string) => {
+      goneRef.current.add(chat);
       restoreRef.current.set(chat, (restoreRef.current.get(chat) ?? 0) + 1);
-      const media = inChat(itemsRef.current, chat);
+      // An open Undo toast finds no file then.
+      const removed = inChat([...removedRef.current.values()], chat);
+      for (const m of removed) removedRef.current.delete(m.localId);
+      const media = [...inChat(itemsRef.current, chat), ...removed];
       const originals = inChat(originalsRef.current, chat);
       update((prev) => prev.filter((m) => m.chat !== chat));
       syncOriginals(originalsRef.current.filter((o) => o.chat !== chat));

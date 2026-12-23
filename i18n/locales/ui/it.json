@@ -4242,6 +4242,7 @@
   "agent.line_comments.go_to": "Vai al commento",
   "agent.line_comments.edit": "Modifica commento",
   "agent.line_comments.delete": "Elimina commento",
+  "agent.line_comments.lost": "Non inviato: nessuna riga di {file} corrisponde ora al tuo commento, oppure il file è ancora in caricamento. Riprova o elimina il commento.",
   "submit.agentic_ide.minimize_chat": "Riduci la chat",
   "submit.agentic_ide.expand_chat": "Espandi la chat",
   "submit.agentic_ide.dock_chat": "Aggancia la chat",

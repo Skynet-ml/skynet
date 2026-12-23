@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   type DraftView,
   type DraftsState,
+  adoptChat,
   clearOtherOwners,
   dropSlot,
   followView,
@@ -71,6 +72,10 @@ function page(view: DraftView, storage: DraftStorage | null = memoryStorage()) {
       state = dropSlot(state, slot);
       save();
     },
+    adopt(sessionKey: string, id: string) {
+      state = adoptChat(state, sessionKey, id);
+      save();
+    },
     id: () => state.shown,
     draft: () => state.drafts[state.shown]!,
     text: () => state.drafts[state.shown]!.text,
@@ -100,6 +105,7 @@ test("a new chat keeps its draft id when it becomes a saved chat, and the next n
   p.type("");
   p.show({ ...NEW, blank: false });
   p.type("typed during the reply");
+  p.adopt("1", "a");
   p.show({ ...saved("a"), sessionKey: "1" });
   assert.equal(p.id(), id);
   assert.equal(p.text(), "typed during the reply");
@@ -112,7 +118,10 @@ test("a chat that gets its id while another chat shows still has its draft", () 
   p.show({ ...NEW, blank: false });
   p.type("waits");
   p.show(saved("b"));
-  p.show({ ...saved("a"), sessionKey: "1" });
+  p.adopt("1", "a");
+  assert.equal(p.text(), "");
+  // The agent can drop the chat's local session before the user returns.
+  p.show(saved("a", "9"));
   assert.equal(p.text(), "waits");
 });
 

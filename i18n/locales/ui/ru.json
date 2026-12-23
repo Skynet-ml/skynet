@@ -4242,6 +4242,7 @@
   "agent.line_comments.go_to": "Перейти к комментарию",
   "agent.line_comments.edit": "Изменить комментарий",
   "agent.line_comments.delete": "Удалить комментарий",
+  "agent.line_comments.lost": "Не отправлено: в файле {file} больше нет строки, к которой относится комментарий, или файл ещё загружается. Повторите попытку или удалите комментарий.",
   "submit.agentic_ide.minimize_chat": "Свернуть чат",
   "submit.agentic_ide.expand_chat": "Развернуть чат",
   "submit.agentic_ide.dock_chat": "Закрепить чат",

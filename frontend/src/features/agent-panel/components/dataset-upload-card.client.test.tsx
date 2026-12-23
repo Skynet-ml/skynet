@@ -677,6 +677,14 @@ void test("each chat holds its own dataset, also when staging ends in another ch
   await React.act(async () => root.render(<Panel chat="a" />));
   assert.equal(api.staging(texts.a!), false);
   assert.equal(api.take(texts.a!)?.override?.staged_dataset_id, "staged-a");
+
+  // A deleted chat's rows leave the memory, and a staging that ends later brings none back.
+  await React.act(async () => void api.attach(QA_DATASET));
+  assert.ok(api.holds(texts.a!));
+  await React.act(async () => api.discard("a"));
+  assert.equal(api.holds(texts.a!), false);
+  await React.act(async () => finish.at(-1)!("staged-late"));
+  assert.equal(api.take(texts.a!), null);
   await React.act(async () => root.unmount());
 });
 

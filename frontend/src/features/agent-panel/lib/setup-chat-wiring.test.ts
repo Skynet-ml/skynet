@@ -130,15 +130,19 @@ test("the setup chat takes the server's id from its first saved turn", () => {
   const kept: (string | null)[] = [];
   const seen: string[] = [];
   const adopted: string[] = [];
+  const drafts: string[][] = [];
   const shownChatRef = { current: null as string | null };
   const meta = expression(panel, "handleConversationMeta", {
     store: { upsertFromMeta: () => {}, setActiveId: () => {}, markSeen: (id: string) => seen.push(id) },
     setupChatRef: { current: "setup-1" }, adoptedSetupChatId, keepSetupChat: (id: string | null) => kept.push(id),
     draftWorkspaceRef: { current: null }, setDraftWorkspace: () => {}, setWorkspaceOverride: () => {},
     shownChatRef, adoptPaneTabs: (id: string) => adopted.push(id),
+    draftOpsRef: { current: { adoptChat: (key: string, id: string) => drafts.push([key, id]) } },
   });
-  meta("c1", "Title", { isActive: true, conversationId: "c1" });
-  meta("c2", "Other", { isActive: false, conversationId: "c2" });
+  meta("c1", "Title", { isActive: true, conversationId: "c1", sessionKey: "k1" });
+  meta("c2", "Other", { isActive: false, conversationId: "c2", sessionKey: "k2" });
+  // The draft of a chat that is off screen moves to its id too.
+  assert.deepEqual(drafts, [["k1", "c1"], ["k2", "c2"]]);
   assert.deepEqual(kept, ["c1"]);
   assert.deepEqual(seen, ["c1"]);
   // Only a blank chat on screen hands its pane tabs to the new chat (SKY-1150).
@@ -165,6 +169,10 @@ function setupChat(options: {
 } = {}) {
   const log: unknown[][] = [];
   const moves: unknown[] = [];
+  const drafts: string[] = [];
+  const draftOpsRef = {
+    current: { dropSetup: () => drafts.push("drop"), restartSetup: () => drafts.push("restart") },
+  };
   const kickedScreensRef = { current: new Set(options.kicked ?? []) };
   const kickoffTurnRef = { current: null as unknown };
   const setupChatRef = { current: options.setupId === undefined ? "c1" : options.setupId };
@@ -182,7 +190,7 @@ function setupChat(options: {
     moves.push(open);
   };
   const restartSetupChat = expression(panel, "restartSetupChat", {
-    setupMessagesRef, keepSetupChat, newSetupChatId, openConversation,
+    setupMessagesRef, keepSetupChat, newSetupChatId, openConversation, draftOpsRef,
   });
   const retryInNewSetupChat = expression(panel, "retryInNewSetupChat", {
     unansweredTurn, restartSetupChat, SCREEN_KICKOFF, shownScreenRef, kickoffTurnRef,
@@ -193,7 +201,7 @@ function setupChat(options: {
   });
   const openSetupChat = expression(panel, "openSetupChat", {
     keepSetupChat, newSetupChatId, isSavedSetupChat, openConversation, settleSetupLoad, setupChatRef,
-    shownScreenRef, setupRunRef, kickedScreensRef,
+    shownScreenRef, setupRunRef, kickedScreensRef, draftOpsRef,
     newSession: () => log.push(["new"]),
     noteMissedReply: (id: string) => log.push(["missed", id]),
     activateConversation: (id: string) => (log.push(["activate", id]), options.active ?? false),
@@ -201,7 +209,7 @@ function setupChat(options: {
     loadConversation: (id: string) => (log.push(["load", id]), (options.load ?? (async () => ({ detail: null, missing: false })))(id)),
   });
   return {
-    log, moves, setupChatRef, liveChatRef, setupMessagesRef, shownScreenRef, kickedScreensRef, kickoffTurnRef,
+    log, moves, drafts, setupChatRef, liveChatRef, setupMessagesRef, shownScreenRef, kickedScreensRef, kickoffTurnRef,
     settleSetupLoad, openSetupChat, restartSetupChat, retryInNewSetupChat,
   };
 }
@@ -221,12 +229,16 @@ test("a new setup chat starts with no server id and its kickoff, so its first tu
   assert.equal(chat.log.length, 3);
   assert.match(String(chat.log[0][1]), /^setup-/);
   assert.deepEqual(chat.log.slice(1), [["new"], ["kickoff", "brief"]]);
+  // The text of a setup that ended with no server id does not show here.
+  assert.deepEqual(chat.drafts, ["drop"]);
 });
 
 test("a tab-only setup chat from an older build opens with no server id", async () => {
   const chat = setupChat({ setupId: "setup-1" });
   await chat.openSetupChat({ id: "setup-1", messages: tab }, "brief");
   assert.deepEqual(chat.log, [["open", null, tab], ["kickoff", "brief"]]);
+  // It is the same setup, so its text stays.
+  assert.deepEqual(chat.drafts, []);
 });
 
 test("a reopened setup chat shows the tab copy, loads the server copy, then sends its kickoff", async () => {
@@ -301,6 +313,7 @@ test("a restarted setup chat takes the old chat's queued follow-ups", () => {
   const chat = setupChat({ live: { id: "c1", messages: tab } });
   chat.restartSetupChat(tab);
   assert.deepEqual(chat.moves, [{ moveQueue: true }]);
+  assert.deepEqual(chat.drafts, ["restart"]);
 });
 
 test("openConversation moves the shown chat's queued follow-ups when asked, and holds them", async () => {
@@ -1083,6 +1096,7 @@ function datasetSubmit(options: {
     toast: { info: (text: string) => calls.push(["toast", text]) },
     msg: (key: string) => key,
     joinLineComments: (text: string) => text,
+    commentsReady: () => true,
     compacting: options.compacting ?? false,
     datasetDraft: {
       staging: () => options.staging ?? false,
@@ -1158,7 +1172,9 @@ test("Send passes the tagged models, and a /compact or a refused Send keeps them
 
 test("a mid-turn Send with the dataset card goes through handleSubmit, not the queue (SKY-780)", () => {
   const submitted: string[] = [];
+  let ready = true;
   const accepts = expression(panel, "acceptsMidTurn", {
+    commentsReady: () => ready,
     datasetDraft: { holds: (text: string) => text.includes("<card>") },
     handleSubmit: () => submitted.push("submit"),
     pendingInput: null,
@@ -1166,6 +1182,9 @@ test("a mid-turn Send with the dataset card goes through handleSubmit, not the q
   assert.equal(accepts("plain text"), true);
   assert.equal(accepts("use it <card>"), false);
   assert.deepEqual(submitted, ["submit"]);
+  // Steer, queue and interrupt all ask here, so none takes a comment whose line is gone.
+  ready = false;
+  assert.equal(accepts("plain text"), false);
   assert.match(source(panel), /acceptsMidTurn=\{acceptsMidTurn\}/);
 });
 
@@ -1622,12 +1641,13 @@ test("a start's kickoff waits for its turn to end and stays with its own chat", 
 });
 
 // A ui block's button in an answer (SKY-1315).
-function uiButton(options: { uiBusy?: boolean; asked?: boolean; refused?: boolean } = {}) {
+function uiButton(options: { uiBusy?: boolean; asked?: boolean; refused?: boolean; lost?: boolean } = {}) {
   const calls: unknown[][] = [];
   const make = expression(panel, "uiActions", {
     uiBusy: options.uiBusy ?? false,
     joinLineComments: (text: string, comments: string[]) => [text, ...comments].join(" + "),
     lineComments: ["comment"],
+    commentsReady: () => !options.lost,
     asked: options.asked ? { questions: ["q"] } : null,
     askAnswers: ["a"],
     withAnswersSoFar: (_q: unknown, answers: string[], typed: string) => `${answers.join()} | ${typed}`,
@@ -1651,6 +1671,8 @@ test("a ui button sends like Send: with the line comments and the answers picked
   assert.deepEqual(uiButton({ asked: true }).calls, [["send", "a | Compare them + comment"], ["clear comments"]]);
   // A refused turn keeps the comments, as Send keeps its draft.
   assert.deepEqual(uiButton({ refused: true }).calls, [["send", "Compare them + comment"]]);
+  // A comment whose line is gone holds the message.
+  assert.deepEqual(uiButton({ lost: true }).calls, []);
 });
 
 test("a ui button is off while the chat shows the agent working, also while a setup kickoff follows", () => {

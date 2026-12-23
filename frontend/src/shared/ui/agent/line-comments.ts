@@ -33,6 +33,10 @@ export interface LineComment {
   path: string;
   line: number;
   text: string;
+  /** The file's text when the user commented; the queued `line` is a line of it. */
+  on?: string;
+  /** The commented line is not in the file now, or the file is not loaded: do not send it. */
+  lost?: boolean;
 }
 
 const BLOCK_RE = /\n*<line_comment path="([^"]*)" line="(\d+)">\n?([\s\S]*?)\n?<\/line_comment>/g;

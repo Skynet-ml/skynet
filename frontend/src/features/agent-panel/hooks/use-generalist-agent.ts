@@ -91,6 +91,8 @@ import { addTranscriptChunk, listSubagents, transcriptOf } from "../lib/subagent
 export interface SessionEventContext {
   /** True when the event's session is the one currently displayed. */
   isActive: boolean;
+  /** The session's local key, which stays when the chat gets its id. */
+  sessionKey: string;
   /** The session's conversation id at event time (null before meta arrives). */
   conversationId: string | null;
 }
@@ -809,6 +811,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   const eventContext = React.useCallback((key: string): SessionEventContext => {
     return {
       isActive: activeKeyRef.current === key,
+      sessionKey: key,
       conversationId: sessionsRef.current.get(key)?.conversationId ?? null,
     };
   }, []);

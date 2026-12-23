@@ -4242,6 +4242,7 @@
   "agent.line_comments.go_to": "댓글로 이동",
   "agent.line_comments.edit": "댓글 편집",
   "agent.line_comments.delete": "댓글 삭제",
+  "agent.line_comments.lost": "전송되지 않았습니다. {file}에 댓글과 일치하는 줄이 없거나 파일을 아직 불러오는 중입니다. 다시 시도하거나 댓글을 삭제하세요.",
   "submit.agentic_ide.minimize_chat": "채팅 최소화",
   "submit.agentic_ide.expand_chat": "채팅 펼치기",
   "submit.agentic_ide.dock_chat": "채팅 고정",

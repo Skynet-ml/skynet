@@ -129,7 +129,7 @@ import { useColorTheme } from "@/shared/providers/theme-provider";
 import { isMarkedUnread, useConversationStore } from "../hooks/use-conversation-store";
 import { useFork } from "../hooks/use-fork";
 import { useChatMedia } from "../hooks/use-chat-media";
-import { useComposerDrafts } from "../hooks/use-composer-drafts";
+import { LOCAL_OWNER, useComposerDrafts, type ComposerDrafts } from "../hooks/use-composer-drafts";
 import { freeChatMediaUrls, resolveChatMediaUrl } from "../lib/chat-media";
 import { latestCompactionIndex } from "../lib/compaction";
 import { rollbackRefused } from "../lib/edit-turn";
@@ -614,9 +614,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   });
 
   const shownChatRef = React.useRef<string | null>(null);
+  // The drafts follow the agent's chat, so the agent's callbacks reach them through a ref.
+  const draftOpsRef = React.useRef<ComposerDrafts | null>(null);
   const handleConversationMeta = React.useCallback(
     (id: string, title: string, ctx: SessionEventContext) => {
       store.upsertFromMeta(id, title);
+      draftOpsRef.current?.adoptChat(ctx.sessionKey, id);
       const adopted = adoptedSetupChatId(setupChatRef.current, id, ctx.isActive);
       if (adopted) keepSetupChat(adopted);
       if (!ctx.isActive) return;
@@ -795,6 +798,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     (messages: AgentMessage[]) => {
       setupMessagesRef.current = messages;
       keepSetupChat(newSetupChatId());
+      draftOpsRef.current?.restartSetup();
       openConversation(null, messages, { moveQueue: true });
     },
     [keepSetupChat, openConversation],
@@ -859,6 +863,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const openSetupChat = React.useCallback(
     async (saved: { id: string; messages: AgentMessage[] } | null, kickoff: string | null) => {
       const run = ++setupRunRef.current;
+      if (!saved || isSavedSetupChat(saved.id)) draftOpsRef.current?.dropSetup();
       if (!saved) {
         // The first turn saves the chat and gives it the server's id.
         keepSetupChat(newSetupChatId());
@@ -1235,30 +1240,26 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   }, [agent, store]);
 
   // Each chat has its own text, model tags and files. The Mac app has one user.
-  const discardMediaRef = React.useRef<(draftId: string) => void>(() => {});
+  const discardFilesRef = React.useRef<(draftId: string) => void>(() => {});
   const clearLineComments = wizardCtx?.clearLineComments;
-  const {
-    draftId,
-    draft,
-    setDraft,
-    modelTags,
-    setModelTags,
-    setDraftOf,
-    hasDraft,
-    fillChat,
-  } = useComposerDrafts(
+  const drafts = useComposerDrafts(
     {
-      owner: isLocalMode() ? "local" : account,
+      owner: isLocalMode() ? LOCAL_OWNER : account,
       conversationId: agent.conversationId,
       sessionKey: agent.sessionKey,
       blank: agent.messages.length === 0,
       setup: setupChat,
     },
     (id) => {
-      discardMediaRef.current(id);
+      discardFilesRef.current(id);
       clearLineComments?.(id);
     },
   );
+  const { draftId, draft, setDraft, modelTags, setModelTags, setDraftOf, hasDraft, fillChat } =
+    drafts;
+  React.useLayoutEffect(() => {
+    draftOpsRef.current = drafts;
+  });
   const setLineCommentsDraft = wizardCtx?.setLineCommentsDraft;
   // A layout effect, so the other chat's comments never paint.
   React.useLayoutEffect(() => setLineCommentsDraft?.(draftId), [setLineCommentsDraft, draftId]);
@@ -1284,10 +1285,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     close: closeHotkeysCard,
   } = useSessionCard(chatView.key);
   const chatMedia = useChatMedia(draftId);
-  const discardMedia = chatMedia.discard;
-  React.useEffect(() => {
-    discardMediaRef.current = discardMedia;
-  }, [discardMedia]);
   const { forking, handleFork } = useFork({
     agent,
     store,
@@ -1340,6 +1337,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     wizard: wizardCtx,
     onRelease: reopenDatasetCard,
   });
+  const discardMedia = chatMedia.discard;
+  const discardDataset = datasetDraft.discard;
+  React.useEffect(() => {
+    discardFilesRef.current = (id) => {
+      discardMedia(id);
+      discardDataset(id);
+    };
+  }, [discardMedia, discardDataset]);
   const addOriginals = chatMedia.addOriginals;
   const handleDatasetConfirm = React.useCallback(
     (callId: string | undefined, confirmed: ConfirmedDataset, file: File, chat = draftId) => {
@@ -1380,6 +1385,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   );
 
   const lineComments = wizardCtx?.lineComments ?? NO_COMMENTS;
+  // A comment with no line in its file now would name a wrong line, so nothing goes out with it.
+  const commentsReady = React.useCallback(() => {
+    const lost = lineComments.find((c) => c.lost);
+    if (lost) toast.info(formatMsg("agent.line_comments.lost", { file: lost.path }));
+    return !lost;
+  }, [lineComments]);
   // A file card's id links its stored original, so a card that leaves the
   // draft takes its original out of the message (SKY-782).
   const draftFiles = React.useMemo(() => splitPastes(draft).files, [draft]);
@@ -1401,6 +1412,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       return;
     }
     if (!trimmed && lineComments.length === 0 && media.length === 0) return;
+    if (!commentsReady()) return;
     // Each file card names its stored file's path, where the agent reads it (SKY-781).
     const paths = chatMedia.filePaths(splitPastes(trimmed).files);
     const typed = joinLineComments(withFilePaths(trimmed, paths), lineComments);
@@ -1449,6 +1461,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     setDraft,
     setModelTags,
     lineComments,
+    commentsReady,
     clearLineComments,
     chatMedia,
     datasetDraft,
@@ -1525,11 +1538,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         setDraft("");
         return false;
       }
-      if (!datasetDraft.holds(text)) return true;
+      if (!datasetDraft.holds(text)) return commentsReady();
       handleSubmit();
       return false;
     },
-    [datasetDraft, handleSubmit, pendingInput, sendInput, inputAnswerList, inputStep, setInputState],
+    [datasetDraft, commentsReady, handleSubmit, pendingInput, sendInput, inputAnswerList, inputStep, setInputState],
   );
   const midTurn = React.useMemo(
     () => withLineComments(agent.midTurn, lineComments, clearLineComments),
@@ -1546,7 +1559,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const uiActions = React.useMemo<UiActions>(
     () => ({
       send: (text) => {
-        if (uiBusy) return;
+        if (uiBusy || !commentsReady()) return;
         const typed = joinLineComments(text, lineComments);
         const message = asked ? withAnswersSoFar(asked.questions, askAnswers, typed) : typed;
         if (agentSend(message)) clearLineComments?.();
@@ -1559,7 +1572,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           ? (command) => void runInTerminal(shownChatId, command)
           : undefined,
     }),
-    [agentSend, uiBusy, lineComments, clearLineComments, asked, askAnswers, shownChatId, webChat],
+    [agentSend, uiBusy, lineComments, commentsReady, clearLineComments, asked, askAnswers, shownChatId, webChat],
   );
   React.useEffect(() => {
     const drain = () => {

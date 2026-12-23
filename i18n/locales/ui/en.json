@@ -74,6 +74,7 @@
   "agent.line_comments.go_to": "Go to comment",
   "agent.line_comments.edit": "Edit comment",
   "agent.line_comments.delete": "Delete comment",
+  "agent.line_comments.lost": "Not sent: no line in {file} matches your comment now, or the file is still loading. Try again, or delete the comment.",
   "agent.mention.menu": "Files",
   "agent.mention.no_match": "No matching files",
   "agent.mention.no_match_all": "No matching skills or files",

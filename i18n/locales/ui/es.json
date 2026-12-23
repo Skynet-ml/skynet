@@ -4242,6 +4242,7 @@
   "agent.line_comments.go_to": "Ir al comentario",
   "agent.line_comments.edit": "Editar comentario",
   "agent.line_comments.delete": "Eliminar comentario",
+  "agent.line_comments.lost": "No se envió: ninguna línea de {file} coincide ahora con tu comentario, o el archivo aún se está cargando. Inténtalo de nuevo o elimina el comentario.",
   "submit.agentic_ide.minimize_chat": "Minimizar el chat",
   "submit.agentic_ide.expand_chat": "Expandir el chat",
   "submit.agentic_ide.dock_chat": "Acoplar el chat",

@@ -4242,6 +4242,7 @@
   "agent.line_comments.go_to": "الانتقال إلى التعليق",
   "agent.line_comments.edit": "تعديل التعليق",
   "agent.line_comments.delete": "حذف التعليق",
+  "agent.line_comments.lost": "لم تُرسل الرسالة: لا يوجد الآن سطر في {file} يطابق تعليقك، أو أن الملف ما زال قيد التحميل. حاول مرة أخرى أو احذف التعليق.",
   "submit.agentic_ide.minimize_chat": "تصغير المحادثة",
   "submit.agentic_ide.expand_chat": "توسيع المحادثة",
   "submit.agentic_ide.dock_chat": "إرساء المحادثة",

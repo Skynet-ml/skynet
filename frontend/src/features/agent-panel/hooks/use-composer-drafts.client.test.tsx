@@ -58,6 +58,7 @@ const { createRoot } = await import("react-dom/client");
 const { Composer } = await import("@/shared/ui/agent/composer");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { UserPrefsProvider } = await import("@/features/settings/hooks/use-user-prefs");
+const { clearAllDrafts } = await import("@/shared/lib/composer-draft-storage");
 const { forgetChatDraft } = await import("../lib/composer-drafts");
 const { useComposerDrafts } = await import("./use-composer-drafts");
 
@@ -145,6 +146,7 @@ void test("a new chat keeps its editor and its text when it gets its id", async 
   const editor = p.view();
   await p.show({ ...chat(null), blank: false });
   await p.type("typed during the reply");
+  await React.act(async () => p.drafts().adoptChat("new", "a"));
   await p.show({ ...chat("a"), sessionKey: "new" });
   assert.equal(p.view(), editor, "the editor does not remount");
   assert.equal(p.drafts().draft, "typed during the reply");
@@ -241,5 +243,99 @@ void test("a queued message taken back after a chat change goes to its own chat"
   assert.equal(p.drafts().draft, "");
   await p.show(chat("a"));
   assert.equal(p.drafts().draft, "queued words");
+  await p.unmount();
+});
+
+const stored = () =>
+  Array.from({ length: window.localStorage.length }, (_, i) =>
+    window.localStorage.getItem(window.localStorage.key(i)!),
+  ).join();
+
+void test("the draft of a chat that gets its id off screen is stored under that id", async () => {
+  const p = await mountPanel(chat(null));
+  await p.show({ ...chat(null), blank: false });
+  await p.type("waits");
+  await p.show(chat("b"));
+  assert.equal(stored(), "", "no id, no record");
+  await React.act(async () => p.drafts().adoptChat("new", "a"));
+  assert.match(stored(), /waits/);
+  await p.show({ ...chat("a"), sessionKey: "reopened" });
+  assert.equal(p.drafts().draft, "waits");
+  await p.unmount();
+});
+
+const setupChat = (sessionKey: string, id: string | null = null): DraftView => ({
+  ...chat(id),
+  sessionKey,
+  setup: true,
+});
+
+void test("a setup that ended leaves no text for the next setup", async () => {
+  const p = await mountPanel(setupChat("s1"));
+  await p.type("setup one text");
+  const id = p.drafts().draftId;
+  await p.show(chat(null));
+  await React.act(async () => p.drafts().dropSetup());
+  await p.show(setupChat("s2"));
+  assert.equal(p.drafts().draft, "");
+  assert.deepEqual(p.dropped, [id]);
+  await p.unmount();
+});
+
+void test("a setup chat that restarts with no id keeps the typed text, and its next id too", async () => {
+  const p = await mountPanel(setupChat("s1", "x"));
+  await p.type("typed meanwhile");
+  await React.act(async () => p.drafts().restartSetup());
+  await p.show(setupChat("s2"));
+  assert.equal(p.drafts().draft, "typed meanwhile");
+  assert.equal(stored(), "", "the gone chat has no record");
+  await React.act(async () => p.drafts().adoptChat("s2", "y"));
+  await p.show(setupChat("s2", "y"));
+  assert.equal(p.drafts().draft, "typed meanwhile");
+  await p.unmount();
+});
+
+void test("no late work writes a draft after the sign-out, and the next sign-in saves again", async () => {
+  const p = await mountPanel(chat(null));
+  await p.show({ ...chat(null), blank: false });
+  await p.type("private");
+  await p.show(chat("a"));
+  await p.type("private too");
+  const { draftId, fillChat, setDraftOf } = p.drafts();
+  await React.act(async () => clearAllDrafts());
+  assert.equal(stored(), "");
+  await React.act(async () => {
+    assert.equal(fillChat("f", { text: "late fork", modelTags: [] }), null);
+    setDraftOf(draftId, "late voice text");
+    p.drafts().adoptChat("new", "n");
+  });
+  assert.equal(p.drafts().hasDraft(draftId), false, "a late upload or read finds no draft");
+  await p.type("typed while the sign-out runs");
+  assert.equal(stored(), "");
+  await p.show({ ...chat("a"), owner: null });
+  await p.show({ ...chat("a"), owner: "bob" });
+  assert.equal(p.drafts().draft, "");
+  assert.equal(stored(), "");
+  await React.act(async () => {
+    assert.equal(fillChat("f", { text: "late fork", modelTags: [] }), null);
+  });
+  await p.type("bob's");
+  assert.match(stored(), /bob's/);
+  assert.doesNotMatch(stored(), /late|private|typed/);
+  await p.unmount();
+});
+
+void test("the Mac app's user keeps new drafts after an unlink, and a late fork writes none", async () => {
+  const local = (id: string) => ({ ...chat(id), owner: "local" });
+  const p = await mountPanel(local("a"));
+  await p.type("before");
+  const { fillChat } = p.drafts();
+  await React.act(async () => clearAllDrafts());
+  await React.act(async () => {
+    assert.equal(fillChat("f", { text: "late fork", modelTags: [] }), null);
+  });
+  assert.equal(stored(), "");
+  await p.type("after");
+  assert.match(stored(), /after/);
   await p.unmount();
 });

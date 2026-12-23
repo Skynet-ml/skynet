@@ -4242,6 +4242,7 @@
   "agent.line_comments.go_to": "Перейти до коментаря",
   "agent.line_comments.edit": "Змінити коментар",
   "agent.line_comments.delete": "Видалити коментар",
+  "agent.line_comments.lost": "Не надіслано: у файлі {file} більше немає рядка, якого стосується коментар, або файл ще завантажується. Спробуйте ще раз або видаліть коментар.",
   "submit.agentic_ide.minimize_chat": "Згорнути чат",
   "submit.agentic_ide.expand_chat": "Розгорнути чат",
   "submit.agentic_ide.dock_chat": "Закріпити чат",

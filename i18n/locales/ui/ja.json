@@ -4242,6 +4242,7 @@
   "agent.line_comments.go_to": "コメントへ移動",
   "agent.line_comments.edit": "コメントを編集",
   "agent.line_comments.delete": "コメントを削除",
+  "agent.line_comments.lost": "送信されませんでした。{file} にコメントと一致する行がないか、ファイルを読み込み中です。もう一度試すか、コメントを削除してください。",
   "submit.agentic_ide.minimize_chat": "チャットを最小化",
   "submit.agentic_ide.expand_chat": "チャットを展開",
   "submit.agentic_ide.dock_chat": "チャットをドッキング",

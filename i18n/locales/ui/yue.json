@@ -4242,6 +4242,7 @@
   "agent.line_comments.go_to": "去留言",
   "agent.line_comments.edit": "編輯留言",
   "agent.line_comments.delete": "刪除留言",
+  "agent.line_comments.lost": "未傳送：{file} 而家冇一行同你嘅留言相符，或者檔案仲載入緊。請再試一次，或者刪除留言。",
   "submit.agentic_ide.minimize_chat": "縮細對話",
   "submit.agentic_ide.expand_chat": "展開對話",
   "submit.agentic_ide.dock_chat": "固定對話",

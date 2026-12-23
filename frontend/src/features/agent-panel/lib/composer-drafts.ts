@@ -41,6 +41,8 @@ export interface DraftsState {
   drafts: Readonly<Record<string, ComposerDraft>>;
   /** The number of the next draft id. Ids are never used again. */
   next: number;
+  /** Changes at a sign-out and for another account, so older work can tell. */
+  since: number;
 }
 
 /** Tells the open panel that a chat is gone, with the chat's id as detail. */
@@ -51,7 +53,7 @@ const MAX_STORED_CHARS = 100_000;
 const EMPTY: ComposerDraft = { text: "", modelTags: [] };
 
 export const NEW_CHAT_SLOT = "new";
-const SETUP_SLOT = "setup";
+export const SETUP_SLOT = "setup";
 export const chatSlot = (conversationId: string) => `c:${conversationId}`;
 const sessionSlot = (sessionKey: string) => `s:${sessionKey}`;
 /** Only these slots mean the same chat after a reload. */
@@ -154,7 +156,9 @@ export function openSlot(
 
 function moveSlot(state: DraftsState, from: string, to: string): DraftsState {
   const { [from]: id, ...slots } = state.slots;
-  return id ? { ...state, slots: { ...slots, [to]: id } } : state;
+  if (!id || from === to) return state;
+  const { [slots[to] ?? ""]: _replaced, ...drafts } = state.drafts;
+  return { ...state, slots: { ...slots, [to]: id }, drafts };
 }
 
 function show(state: DraftsState, slot: string, view: DraftView, storage: DraftStorage | null) {
@@ -171,6 +175,7 @@ export function startDrafts(view: DraftView, storage: DraftStorage | null, next 
     slots: {},
     drafts: {},
     next,
+    since: next,
   };
   return show(state, viewSlot(view), view, storage);
 }
@@ -198,14 +203,26 @@ export function followView(
   // The first message makes a real chat of the blank one, so the draft goes with it.
   if (sameChat && state.slot === NEW_CHAT_SLOT && !view.setup)
     next = moveSlot(next, state.slot, slot);
-  if (view.conversationId) {
-    // The chat got its server id, on screen or while another chat showed.
+  // The agent opened a setup from a chat with no server id: the chat goes on in it.
+  if (sameChat && slot === SETUP_SLOT)
     next = moveSlot(next, sessionSlot(view.sessionKey), slot);
-    const setupText = next.drafts[next.slots[SETUP_SLOT] ?? ""]?.text;
-    if (view.setup && !next.slots[slot] && (sameChat || setupText))
-      next = moveSlot(next, SETUP_SLOT, slot);
-  }
   return show(next, slot, view, storage);
+}
+
+/** The server gave a chat its id, on screen or while another chat shows: its draft goes along. */
+export function adoptChat(
+  state: DraftsState,
+  sessionKey: string,
+  conversationId: string,
+): DraftsState {
+  const own = sessionSlot(sessionKey);
+  const from = state.slots[own] || state.sessionKey !== sessionKey ? own : state.slot;
+  return moveSlot(state, from, chatSlot(conversationId));
+}
+
+/** The setup chat on screen starts again with no server id and keeps its draft. */
+export function restartSetup(state: DraftsState): DraftsState {
+  return moveSlot(state, state.slot, SETUP_SLOT);
 }
 
 /** Change one draft. A draft that is gone stays gone. */
@@ -219,7 +236,7 @@ export function patchDraft(
   return { ...state, drafts: { ...state.drafts, [id]: { ...draft, ...patch(draft) } } };
 }
 
-/** Drop a deleted chat's draft. The chat on screen gets an empty one. */
+/** Drop the draft of a chat that is gone. The chat on screen gets an empty one. */
 export function dropSlot(state: DraftsState, slot: string): DraftsState {
   const { [slot]: id, ...slots } = state.slots;
   if (!id) return state;

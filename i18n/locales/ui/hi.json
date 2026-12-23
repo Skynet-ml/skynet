@@ -4242,6 +4242,7 @@
   "agent.line_comments.go_to": "टिप्पणी पर जाएँ",
   "agent.line_comments.edit": "टिप्पणी संपादित करें",
   "agent.line_comments.delete": "टिप्पणी हटाएँ",
+  "agent.line_comments.lost": "नहीं भेजा गया: {file} की कोई पंक्ति अब आपकी टिप्पणी से मेल नहीं खाती, या फ़ाइल अभी लोड हो रही है। फिर से कोशिश करें या टिप्पणी हटाएँ।",
   "submit.agentic_ide.minimize_chat": "चैट छोटा करें",
   "submit.agentic_ide.expand_chat": "चैट बड़ा करें",
   "submit.agentic_ide.dock_chat": "चैट डॉक करें",

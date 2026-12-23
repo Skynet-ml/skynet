@@ -4242,6 +4242,7 @@
   "agent.line_comments.go_to": "Zum Kommentar",
   "agent.line_comments.edit": "Kommentar bearbeiten",
   "agent.line_comments.delete": "Kommentar löschen",
+  "agent.line_comments.lost": "Nicht gesendet: Keine Zeile in {file} passt mehr zu deinem Kommentar, oder die Datei wird noch geladen. Versuche es erneut oder lösche den Kommentar.",
   "submit.agentic_ide.minimize_chat": "Chat minimieren",
   "submit.agentic_ide.expand_chat": "Chat erweitern",
   "submit.agentic_ide.dock_chat": "Chat andocken",

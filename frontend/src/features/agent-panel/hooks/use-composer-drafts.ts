@@ -8,12 +8,15 @@ import type { ModelTag } from "@/shared/ui/agent/types";
 import {
   DRAFT_DELETED_EVENT,
   NEW_CHAT_SLOT,
+  SETUP_SLOT,
+  adoptChat as adoptDraft,
   chatSlot,
   clearOtherOwners,
   dropSlot,
   followView,
   openSlot,
   patchDraft,
+  restartSetup as restartSetupDraft,
   saveDrafts,
   startDrafts,
   type DraftView,
@@ -22,6 +25,9 @@ import {
 
 type SetText = React.Dispatch<React.SetStateAction<string>>;
 type SetTags = React.Dispatch<React.SetStateAction<readonly ModelTag[]>>;
+
+/** The Mac app's drafts belong to its one user, not to an account. */
+export const LOCAL_OWNER = "local";
 
 export interface ComposerDrafts {
   /** The id of the draft on screen. It stays when a new chat becomes a saved one. */
@@ -43,6 +49,12 @@ export interface ComposerDrafts {
     conversationId: string | null,
     draft: { text: string; modelTags: readonly ModelTag[] },
   ) => string | null;
+  /** The server gave the chat of this session its id. The chat can be off screen. */
+  adoptChat: (sessionKey: string, conversationId: string) => void;
+  /** A setup with no server id ended: the next setup does not show its draft. */
+  dropSetup: () => void;
+  /** The setup chat on screen starts again with no server id and keeps its draft. */
+  restartSetup: () => void;
 }
 
 const resolve = <T>(next: React.SetStateAction<T>, prev: T): T =>
@@ -69,9 +81,12 @@ export function useComposerDrafts(
   }, []);
 
   const savedRef = React.useRef<DraftsState | null>(null);
+  // The account that signs out keeps its session until the sign-out ends.
+  const signedOutRef = React.useRef<string | null>(null);
   React.useEffect(() => {
+    if (view.owner !== signedOutRef.current) signedOutRef.current = null;
     // A signed-out panel writes nothing: the sign-out cleared the storage.
-    if (view.owner === null) return;
+    if (view.owner === null || signedOutRef.current !== null) return;
     saveDrafts(savedRef.current, state, draftStorage());
     savedRef.current = state;
   }, [state, view.owner]);
@@ -79,24 +94,24 @@ export function useComposerDrafts(
     if (view.owner) clearOtherOwners(view.owner);
   }, [view.owner]);
 
-  const onDropRef = React.useRef(onDrop);
   const viewRef = React.useRef(view);
+  const draftsRef = React.useRef(state.drafts);
   React.useEffect(() => {
-    onDropRef.current = onDrop;
     viewRef.current = view;
+    const before = draftsRef.current;
+    draftsRef.current = state.drafts;
+    for (const id of Object.keys(before)) if (!(id in state.drafts)) onDrop?.(id);
   });
   React.useEffect(() => {
     const onDeleted = (e: Event) => {
       const slot = chatSlot((e as CustomEvent<string>).detail);
-      const id = latestRef.current.slots[slot];
-      if (!id) return;
       commit((s) => dropSlot(s, slot));
-      onDropRef.current?.(id);
     };
     const onCleared = () => {
-      const ids = Object.keys(latestRef.current.drafts);
+      const { owner } = viewRef.current;
+      // The Mac app's one user stays after an unlink, and their next drafts are kept.
+      if (owner !== LOCAL_OWNER) signedOutRef.current = owner;
       commit((s) => startDrafts(viewRef.current, null, s.next));
-      for (const id of ids) onDropRef.current?.(id);
     };
     window.addEventListener(DRAFT_DELETED_EVENT, onDeleted);
     window.addEventListener(DRAFTS_CLEARED_EVENT, onCleared);
@@ -112,8 +127,11 @@ export function useComposerDrafts(
     [commit],
   );
   const hasDraft = React.useCallback((id: string) => id in latestRef.current.drafts, []);
+  const { since } = state;
   const fillChat = React.useCallback<ComposerDrafts["fillChat"]>(
     (conversationId, draft) => {
+      // Work that began before a sign-out holds the message of the user who left.
+      if (latestRef.current.since !== since) return null;
       const slot = conversationId ? chatSlot(conversationId) : NEW_CHAT_SLOT;
       commit((s) => openSlot(s, slot, draftStorage()));
       const id = latestRef.current.slots[slot]!;
@@ -121,8 +139,14 @@ export function useComposerDrafts(
       commit((s) => patchDraft(s, id, () => draft));
       return id;
     },
+    [commit, since],
+  );
+  const adoptChat = React.useCallback(
+    (sessionKey: string, id: string) => commit((s) => adoptDraft(s, sessionKey, id)),
     [commit],
   );
+  const dropSetup = React.useCallback(() => commit((s) => dropSlot(s, SETUP_SLOT)), [commit]);
+  const restartSetup = React.useCallback(() => commit(restartSetupDraft), [commit]);
 
   const draftId = state.shown;
   const setDraft = React.useCallback<SetText>(
@@ -135,5 +159,17 @@ export function useComposerDrafts(
     [draftId, commit],
   );
   const { text: draft, modelTags } = state.drafts[draftId]!;
-  return { draftId, draft, setDraft, modelTags, setModelTags, setDraftOf, hasDraft, fillChat };
+  return {
+    draftId,
+    draft,
+    setDraft,
+    modelTags,
+    setModelTags,
+    setDraftOf,
+    hasDraft,
+    fillChat,
+    adoptChat,
+    dropSetup,
+    restartSetup,
+  };
 }

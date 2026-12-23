@@ -114,11 +114,11 @@ test("a comment's line follows its line when lines above it move", () => {
   const to = lineMap(text, replaceLine(text, 3, null));
   assert.equal(to(10), 9);
   assert.equal(to(2), 2);
-  // A removed line maps to the line now in its place.
-  assert.equal(to(3), 3);
+  // A removed line has no line in the new text.
+  assert.equal(to(3), null);
   assert.equal(lineMap(text, replaceLine(text, 1, "a\nb"))(10), 11);
-  // A line past the new end stays on the last line.
-  assert.equal(lineMap(text, "line 1\n")(10), 1);
+  assert.equal(lineMap(text, "line 1\n")(10), null);
+  assert.equal(lineMap(text, "")(1), null);
 });
 
 test("a comment keeps its line in a file too large for a full diff", () => {

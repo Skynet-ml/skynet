@@ -596,6 +596,92 @@ void test("each chat keeps its own files, and an upload that ends after a chat c
   await React.act(async () => root.unmount());
 });
 
+/** Mount the hook on one chat at a time, with the toasts that offer Undo. */
+async function mountChats(first: string) {
+  let media!: ReturnType<typeof useChatMedia>;
+  function Panel({ chat }: { chat: string }) {
+    media = useChatMedia(chat);
+    return null;
+  }
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const show = (chat: string) =>
+    React.act(async () =>
+      root.render(
+        <>
+          <Panel chat={chat} />
+          <ToastContainer transition={Instant} autoClose={false} />
+        </>,
+      ),
+    );
+  await show(first);
+  return {
+    show,
+    media: () => media,
+    names: () => media.tiles.map((t) => t.name),
+    add: async (...ns: number[]) => {
+      await React.act(async () => media.addFiles(ns.map(image)));
+      await flush();
+    },
+    undo: async () => {
+      const button = [...container.querySelectorAll("button")].find(
+        (b) => b.textContent === "Undo",
+      );
+      assert.ok(button, "the toast offers Undo");
+      await React.act(async () => button.click());
+      await flush();
+    },
+    unmount: () => React.act(async () => root.unmount()),
+  };
+}
+
+void test("Undo after the file's chat was deleted brings nothing back and leaves no stored file", async () => {
+  await recordingRevokes(async (revoked) => {
+    const p = await mountChats("a");
+    await p.add(1);
+    const { id, url } = p.media().ready([])![0]!;
+    await React.act(async () => p.media().remove(p.media().tiles[0]!.id));
+    await flush();
+    await p.show("b");
+    const before = deleted.length;
+    await React.act(async () => p.media().discard("a"));
+    await p.undo();
+    assert.deepEqual(deleted.slice(before), [id], "the stored file goes once");
+    assert.deepEqual(revoked, [url]);
+    await p.show("a");
+    assert.deepEqual(p.names(), []);
+    await p.unmount();
+  });
+});
+
+void test("Undo puts a file back in its place among its own chat's files", async () => {
+  const p = await mountChats("b");
+  await p.add(9);
+  await p.show("a");
+  await p.add(1, 2, 3);
+  await React.act(async () => p.media().remove(p.media().tiles[0]!.id));
+  await flush();
+  await p.show("b");
+  await React.act(async () => p.media().clear([]));
+  await p.undo();
+  await p.show("a");
+  assert.deepEqual(p.names(), ["f-1.png", "f-2.png", "f-3.png"]);
+  await p.unmount();
+});
+
+void test("a file read that ends after its chat was deleted uploads nothing", async () => {
+  const p = await mountChats("a");
+  const { addOriginals, discard } = p.media();
+  const before = uploads;
+  await React.act(async () => discard("a"));
+  await React.act(async () => addOriginals([{ file: pdf("late.pdf"), card: "c-1" }]));
+  await flush();
+  assert.equal(uploads, before);
+  assert.deepEqual(p.media().shownOriginals(cards("c-1")), []);
+  await p.unmount();
+});
+
 /** Run ``body`` with URL.revokeObjectURL recording the URLs it frees. */
 async function recordingRevokes(body: (revoked: string[]) => Promise<void>) {
   const revoked: string[] = [];

@@ -141,17 +141,16 @@ export function replaceLine(text: string, line: number, next: string | null): st
 
 /**
  * Map each line number of a file's old text to the same line in its new
- * text, so a comment stays on its line when lines above it move. A removed
- * line maps to the line now in its place.
+ * text, so a comment stays on its line when lines above it move.
  *
  * Args:
  *   from: The file's old text.
  *   to: The file's new text.
  *
  * Returns:
- *   The new number of an old line.
+ *   The new number of an old line; null when the new text does not have the line.
  */
-export function lineMap(from: string, to: string): (line: number) => number {
+export function lineMap(from: string, to: string): (line: number) => number | null {
   const split = (text: string) => (body(text) ? body(text).split("\n") : []);
   const a = split(from);
   const b = split(to);
@@ -179,11 +178,10 @@ export function lineMap(from: string, to: string): (line: number) => number {
   )) {
     if (line.type === "add") newNo++;
     else if (line.type === "same") at[++oldNo] = ++newNo;
-    else if (line.type === "del") at[++oldNo] = newNo + 1;
+    else if (line.type === "del") oldNo++;
   }
   for (let i = 1; i <= tail; i++) at[oldNo + i] = newNo + i;
-  const last = Math.max(1, b.length);
-  return (line) => Math.min(at[line] ?? line, last);
+  return (line) => at[line] ?? null;
 }
 
 /**

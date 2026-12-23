@@ -105,6 +105,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 process.env.NEXT_PUBLIC_FEATURE_GENERALIST_AGENT = "1";
 
 const { createRoot } = await import("react-dom/client");
+const { toast } = await import("react-toastify");
 const { AppRouterContext } = await import("next/dist/shared/lib/app-router-context.shared-runtime");
 const { PathnameContext, SearchParamsContext } = await import(
   "next/dist/shared/lib/hooks-client-context.shared-runtime"
@@ -346,7 +347,7 @@ const at = "2026-12-06T10:00:00Z";
 const wait = (ms: number) => React.act(async () => new Promise((r) => setTimeout(r, ms)));
 const tags = [{ value: "openai/one", label: "Model One" }];
 
-/** Answer the reads of the saved chats "a" and "b". */
+/** Answer the reads of the saved chats "a", "b" and "c". */
 function savedChat(url: string, init?: RequestInit): unknown {
   const { pathname } = new URL(url, "https://example.test");
   if ((init?.method ?? "GET") !== "GET") return undefined;
@@ -358,7 +359,7 @@ function savedChat(url: string, init?: RequestInit): unknown {
     created_at: at,
     updated_at: at,
   });
-  const id = /\/agent\/conversations\/([ab])$/.exec(pathname)?.[1];
+  const id = /\/agent\/conversations\/([abc])$/.exec(pathname)?.[1];
   if (id)
     return {
       ...row(id),
@@ -367,7 +368,7 @@ function savedChat(url: string, init?: RequestInit): unknown {
         { role: "assistant", content: `ready ${id}`, created_at: at },
       ],
     };
-  if (pathname.endsWith("/agent/conversations")) return [row("a"), row("b")];
+  if (pathname.endsWith("/agent/conversations")) return [row("a"), row("b"), row("c")];
   if (pathname.endsWith("/wizard/setup-draft")) return { revision: 1, changed: true, draft: null };
   return undefined;
 }
@@ -468,6 +469,93 @@ void test("line comments stay with the chat they were made in", async () => {
     assert.deepEqual(marks(), [], "the deleted chat's comments are gone");
   } finally {
     await React.act(async () => root.unmount());
+    answer = () => undefined;
+  }
+});
+
+// A comment that no longer finds its line would send a wrong one, so Send waits for the user.
+void test("a comment whose line is gone holds the message", async (t) => {
+  localStorage.clear();
+  const info = t.mock.method(toast, "info", () => "");
+  const turns: string[] = [];
+  answer = (url, init) => {
+    if (url.endsWith("/optimizations/generalist-agent")) turns.push(String(init?.body));
+    return savedChat(url, init);
+  };
+  const { container, root } = await renderChat("chat=a", <Probe />);
+  try {
+    await wait(300);
+    await type(container, "please fix");
+    await React.act(async () =>
+      wizard.addLineComment({ path: "x.py", line: 2, text: "Rename", on: "x = 1\ny = 2\n" }),
+    );
+    assert.equal(wizard.lineComments[0]!.lost, true, "chat a has no x.py");
+    await send(container);
+    await wait(50);
+    assert.equal(turns.length, 0, "nothing goes out");
+    assert.equal(info.mock.callCount(), 1);
+    assert.match(String(info.mock.calls[0]!.arguments[0]), /x\.py/, "the user hears which file");
+    assert.equal(editor(container).textContent, "please fix", "the text stays");
+
+    await React.act(async () => wizard.removeLineComment(wizard.lineComments[0]!));
+    await send(container);
+    await wait(50);
+    assert.equal(turns.length, 1);
+    assert.doesNotMatch(turns[0]!, /Rename/);
+  } finally {
+    await React.act(async () => root.unmount());
+    answer = () => undefined;
+  }
+});
+
+void test("a new chat keeps its draft when its id comes while another chat is open", async () => {
+  localStorage.clear();
+  let say: (event: string, data: unknown) => void = () => {};
+  let end: () => void = () => {};
+  const realFetch = globalThis.fetch;
+  answer = savedChat;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (!String(input).endsWith("/optimizations/generalist-agent")) return realFetch(input, init);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        end = () => controller.close();
+        say = (event, data) =>
+          controller.enqueue(
+            new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
+          );
+      },
+    });
+    return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+  }) as typeof fetch;
+  const { container, root, show } = await renderChat("", <Probe />);
+  try {
+    await wait(300);
+    await type(container, "first message");
+    await send(container);
+    await wait(50);
+    await type(container, "typed since");
+    await show("chat=b");
+    await wait(100);
+    assert.equal(editor(container).textContent, "", "b has no draft");
+
+    await React.act(async () => say("conversation_meta", { conversation_id: "a", title: "A" }));
+    await wait(50);
+    assert.equal(editor(container).textContent, "", "nothing of a shows in b");
+    // The turn is over, so the next chat change drops the session that sent it.
+    await React.act(async () => {
+      say("done", { model: "m" });
+      end();
+    });
+    await wait(50);
+    for (const id of ["c", "a"]) {
+      await show("");
+      await show(`chat=${id}`);
+      await wait(100);
+    }
+    assert.equal(editor(container).textContent, "typed since");
+  } finally {
+    await React.act(async () => root.unmount());
+    globalThis.fetch = realFetch;
     answer = () => undefined;
   }
 });

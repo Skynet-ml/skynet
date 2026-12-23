@@ -4242,6 +4242,7 @@
   "agent.line_comments.go_to": "رفتن به نظر",
   "agent.line_comments.edit": "ویرایش نظر",
   "agent.line_comments.delete": "حذف نظر",
+  "agent.line_comments.lost": "ارسال نشد: اکنون هیچ خطی در {file} با نظر شما مطابقت ندارد، یا فایل هنوز در حال بارگیری است. دوباره امتحان کنید یا نظر را حذف کنید.",
   "submit.agentic_ide.minimize_chat": "کوچک کردن گفتگو",
   "submit.agentic_ide.expand_chat": "بزرگ کردن گفتگو",
   "submit.agentic_ide.dock_chat": "چسباندن گفتگو",

@@ -4242,6 +4242,7 @@
   "agent.line_comments.go_to": "Yoruma git",
   "agent.line_comments.edit": "Yorumu düzenle",
   "agent.line_comments.delete": "Yorumu sil",
+  "agent.line_comments.lost": "Gönderilmedi: {file} dosyasında artık yorumunuzla eşleşen bir satır yok veya dosya hâlâ yükleniyor. Tekrar deneyin ya da yorumu silin.",
   "submit.agentic_ide.minimize_chat": "Sohbeti küçült",
   "submit.agentic_ide.expand_chat": "Sohbeti genişlet",
   "submit.agentic_ide.dock_chat": "Sohbeti sabitle",

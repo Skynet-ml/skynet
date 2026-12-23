@@ -4242,6 +4242,7 @@
   "agent.line_comments.go_to": "转到评论",
   "agent.line_comments.edit": "编辑评论",
   "agent.line_comments.delete": "删除评论",
+  "agent.line_comments.lost": "未发送：{file} 中现在没有与评论对应的行，或文件仍在加载。请重试，或删除该评论。",
   "submit.agentic_ide.minimize_chat": "最小化聊天",
   "submit.agentic_ide.expand_chat": "展开聊天",
   "submit.agentic_ide.dock_chat": "停靠聊天",
