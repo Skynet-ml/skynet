@@ -333,6 +333,19 @@ class SubagentPickError(ValueError):
 
 
 @dataclass(frozen=True)
+class PlanLimits:
+    """What a subagent may do while its chat is in plan mode, whatever it runs on.
+
+    Attributes:
+        can_plan: Tells whether a host CLI model has a plan mode. A pick with none is refused.
+        read_tools: The parent's tools that only read. A subagent gets no other tool.
+    """
+
+    can_plan: Callable[[str], bool]
+    read_tools: frozenset[str]
+
+
+@dataclass(frozen=True)
 class HelperTask:
     """One finished task of a subagent, which the subagent can continue from.
 
@@ -363,6 +376,11 @@ class HelperThread:
     helper: str
     earlier: tuple[HelperTask, ...] = ()
 
+
+_PLAN_PROMPT = (
+    "The chat is in plan mode. You can only read, and you have no tool that runs a command or changes something. "
+    "Report your findings or a plan."
+)
 
 # Runs a subagent as a child host CLI turn: its program, task, model, effort, transcript emitter and thread, to the
 # reply.
@@ -1081,6 +1099,7 @@ def subagent_tool(
     owner: str | None = None,
     run_cli: CliRunner | None = None,
     runs: SubagentRuns | None = None,
+    plan: PlanLimits | None = None,
 ) -> dspy.Tool:
     """Build the ``subagent`` tool of one chat turn.
 
@@ -1104,6 +1123,7 @@ def subagent_tool(
             emitter and thread, and returns the CLI's reply. ``None`` refuses a host CLI pick.
         runs: The turn's subagents, shared with the ``subagent_tasks`` tool. The turn must
             settle and close it. ``None`` keeps them only here.
+        plan: The limits of a chat in plan mode; ``None`` for a chat that may make changes.
 
     Returns:
         The tool.
@@ -1156,8 +1176,13 @@ def subagent_tool(
         Returns:
             The program.
         """
-        child_tools = [_child_tool(tool, call_id) for tool in tools if getattr(tool, "name", None) not in skip]
-        signature = _SubagentSig.with_instructions(subagent_instructions(environment, asks))
+        offered = [tool for tool in tools if getattr(tool, "name", None) not in skip]
+        notes = environment
+        if plan is not None:
+            offered = [tool for tool in offered if getattr(tool, "name", None) in plan.read_tools]
+            notes = [*(environment or []), _PLAN_PROMPT]
+        child_tools = [_child_tool(tool, call_id) for tool in offered]
+        signature = _SubagentSig.with_instructions(subagent_instructions(notes, asks))
         if continues:
             signature = signature.append("history", dspy.InputField(), type_=dspy.History)
         return AgentProgram(signature, tools=child_tools, max_iters=SUBAGENT_MAX_ITERS)
@@ -1420,6 +1445,12 @@ def subagent_tool(
             if routing.refresh is None:
                 raise
             raise SubagentPickError(f"{error} The models now: {_listed_models(current.catalog)}.") from error
+        # Checked on every start, so a follow-up obeys the mode that the chat has now.
+        if plan is not None and picked in current.catalog.cli_models and not plan.can_plan(picked):
+            raise SubagentPickError(
+                f"This chat is in plan mode, and {picked!r} has no plan mode, so it could change files. "
+                "Pick another model."
+            )
         run_picked = partial(run_one, task, picked, picked_effort, helper, title, started)
         if picked in current.catalog.cli_models:
             if run_cli is None:

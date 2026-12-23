@@ -9,6 +9,7 @@ import threading
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import dspy
@@ -36,7 +37,7 @@ from core.service_gateway.agents.subagents import (
     tag_parent,
 )
 from core.service_gateway.tests.test_cli_turn_features import _events, _install, _program, _Provider
-from core.service_gateway.tests.test_generalist_agent import _FakeSession, _make_fake_tool
+from core.service_gateway.tests.test_generalist_agent import _make_fake_tool
 from core.service_gateway.tests.test_subagents import _ENTRIES, _report, _Turn
 
 _CATALOG = build_catalog(_ENTRIES, "openrouter/a/parent", "medium")
@@ -429,6 +430,28 @@ async def test_a_main_cli_runs_only_its_subagent_calls_side_by_side(
     assert most == together
 
 
+class _RouteSession:
+    """An MCP session with one route that reads and two that do not, with the hints of the real mount."""
+
+    async def list_tools(self) -> SimpleNamespace:
+        """List the routes.
+
+        Returns:
+            The listing.
+        """
+        routes = (
+            ("list_models_for_agent", True),
+            ("rename_job_optimizations", False),
+            ("cancel_job_optimizations", False),
+        )
+        return SimpleNamespace(
+            tools=[
+                SimpleNamespace(name=name, inputSchema={}, annotations=SimpleNamespace(readOnlyHint=reads))
+                for name, reads in routes
+            ]
+        )
+
+
 async def _tagged_turn(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -439,6 +462,8 @@ async def _tagged_turn(
     notices: tuple[SubagentNotice, ...] = (),
     events: list[dict[str, Any]] | None = None,
     plan: bool = False,
+    trust_mode: str = "full_access",
+    routing: SubagentRouting | None = None,
 ) -> dict[str, Any]:
     """Run a Mac app turn on Claude Code whose message tags a Codex model.
 
@@ -452,6 +477,8 @@ async def _tagged_turn(
         notices: The ends that the main agent did not get.
         events: Gets the turn's events.
         plan: Whether the chat is in plan mode.
+        trust_mode: The chat's approval mode.
+        routing: The turn's subagent routing, or ``None`` for two host CLI models only.
 
     Returns:
         What the main CLI got.
@@ -459,14 +486,14 @@ async def _tagged_turn(
     seen: dict[str, Any] = {}
 
     @contextlib.asynccontextmanager
-    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_RouteSession]:
         """Yield a session with one tool.
 
         Args:
             mcp_url: Ignored.
             auth_header: Ignored.
         """
-        yield _FakeSession(["list_models_for_agent"])
+        yield _RouteSession()
 
     async def cli_turn_fake(react: Any, **kwargs: Any) -> str:
         """Act as the main CLI, or pass a helper's turn on.
@@ -508,14 +535,14 @@ async def _tagged_turn(
         wizard_state=WizardState(),
         chat_history=[],
         user_message=user_message,
-        trust_mode="full_access",
+        trust_mode=trust_mode,
         registry=ApprovalRegistry(),
         emit=(events if events is not None else []).append,
         lm=None,
         reply_language="English",
         cli_model="claude-code/sonnet",
         cli_settings=cli_turn.CliTurnSettings(interaction_mode="plan") if plan else None,
-        subagents=SubagentRouting(catalog, route=route, earlier=earlier, notices=notices),
+        subagents=routing or SubagentRouting(catalog, route=route, earlier=earlier, notices=notices),
         subagent_lm=lambda config: None,
         model_tags=[{"value": "codex-cli/gpt", "label": "GPT"}],
     )

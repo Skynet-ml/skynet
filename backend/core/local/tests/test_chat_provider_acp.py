@@ -1477,6 +1477,32 @@ async def test_interrupt_cancels_open_elicitation(agent: Path, tmp_path: Path) -
     assert _requests(tmp_path, "session/cancel") == [{"sessionId": "s1"}]
 
 
+@pytest.mark.parametrize("offers_plan", [True, False])
+async def test_a_required_plan_mode_that_the_agent_does_not_offer_stops_the_turn(
+    agent: Path, tmp_path: Path, offers_plan: bool
+) -> None:
+    """A subagent of a planning chat gets no prompt on an agent that could only be asked not to write.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+        offers_plan: Whether the agent has a plan mode.
+    """
+    modes = {"currentModeId": "default", "availableModes": [{"id": "default"}, *([{"id": "plan"}] * offers_plan)]}
+    provider = _PLAIN.create()
+    provider._binary = str(agent)
+    config = _config(tmp_path, env=_fake_env(modes=modes), interaction_mode="plan", plan_required=True)
+    try:
+        events = await _turn(provider, config, "hi")
+    finally:
+        await provider.close()
+    assert len(_requests(tmp_path, "session/prompt")) == int(offers_plan)
+    end = events[-1]
+    assert isinstance(end, TurnCompleted)
+    assert (end.stop_reason == "end_turn") is offers_plan
+    assert offers_plan or "no plan mode" in str(end.error)
+
+
 async def test_plan_mode_switches_and_restores_session_mode(agent: Path, tmp_path: Path) -> None:
     """A plan turn sets the plan mode; a resumed default turn leaves plan mode and says so (T3).
 

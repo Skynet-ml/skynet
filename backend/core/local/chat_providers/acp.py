@@ -2035,11 +2035,15 @@ class AcpChatProvider:
                 await self._set_option_value(str(option.get("id")), effort)
                 return
 
-    async def _apply_interaction_mode(self, interaction_mode: InteractionMode) -> None:
+    async def _apply_interaction_mode(self, interaction_mode: InteractionMode, required: bool = False) -> None:
         """Switch to the CLI's plan mode, or out of a plan mode that the loaded session still has (T3 ``configureSession``).
 
         Args:
             interaction_mode: The turn's interaction mode.
+            required: Whether a plan turn needs a plan mode that the agent enforces.
+
+        Raises:
+            AcpError: When a required plan mode is not there.
         """
         available = [str(_record(mode).get("id")) for mode in self._modes.get("availableModes") or []]
         current = self._modes.get("currentModeId")
@@ -2052,11 +2056,14 @@ class AcpChatProvider:
             plan_mode = next((mode for mode in available if is_plan_mode_id(mode)), None)
             if plan_mode is not None and current != plan_mode:
                 await self._set_mode(plan_mode)
+            enforced = plan_mode is not None
             for option in plan_options:
                 values = [str(value.get("value")) for value in _select_values(option)]
                 choice = next((value for value in values if is_plan_mode_id(value)), None)
-                if choice is not None:
-                    await self._set_option_value(str(option.get("id")), choice)
+                if choice is not None and await self._set_option_value(str(option.get("id")), choice):
+                    enforced = True
+            if required and not enforced:
+                raise AcpError("this agent has no plan mode, so it could change files")
             return
         # T3 restores the mode that plan mode replaced; each turn here starts a new process, so a loaded session
         # that is still in plan mode goes to its first mode that is not a plan mode.
@@ -2106,7 +2113,7 @@ class AcpChatProvider:
             await self._open_session(config)
             self._mode, self._cwd = config.mode, config.cwd
             await self.apply_mode(config.mode)
-            await self._apply_interaction_mode(config.interaction_mode)
+            await self._apply_interaction_mode(config.interaction_mode, config.plan_required)
             await self._apply_model(config.model)
             await self._apply_effort(config.options.effort)
             blocks = self.attachment_prompt(

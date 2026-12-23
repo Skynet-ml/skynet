@@ -104,6 +104,7 @@ from .attachment_sandbox import (
     write_local_chat_files,
 )
 from .auto_review import AutoReviewer
+from .browser_tools import READ_TOOLS as BROWSER_READ_TOOLS
 from .browser_tools import browser_needs_approval, browser_tools, read_control
 from .cli_turn import (
     CLI_SESSION_FILE,
@@ -120,7 +121,7 @@ from .computer_tools import computer_available, computer_needs_approval, compute
 from .conduct import with_conduct
 from .connector_tools import DATASET_IMPORT_TOOLS
 from .deferred_tools import SEARCH_TOOL
-from .docs_tools import build_docs_tools
+from .docs_tools import SEARCH_DOCS_TOOL, build_docs_tools
 from .feedback import FeedbackTarget, send_feedback_tool
 from .folder_workspace import FolderWorkspace, live_workspace, saved_setup_secrets
 from .github_mcp import READ_TOOLS as GITHUB_READ_TOOLS
@@ -143,7 +144,15 @@ from .mcp_connector_tools import ConnectorToolset, account_connector_tools
 from .pi_bridge import PI_CONTEXT_WINDOW, turn_stopped
 from .pi_react import run_react_turn_on_pi
 from .repo_browser import checkout_commit, checkout_fetcher
-from .scratch_tools import EDIT_SCRATCH_TOOL, SCRATCH_PROMPT, SCRATCH_TOOLS, WRITE_SCRATCH_TOOL, scratch_tools
+from .scratch_tools import (
+    EDIT_SCRATCH_TOOL,
+    LIST_SCRATCH_TOOL,
+    READ_SCRATCH_TOOL,
+    SCRATCH_PROMPT,
+    SCRATCH_TOOLS,
+    WRITE_SCRATCH_TOOL,
+    scratch_tools,
+)
 from .secret_import import (
     SAVE_SECRET_FROM_COMMAND_TOOL,
     SECRET_IMPORT_PROMPT,
@@ -152,6 +161,7 @@ from .secret_import import (
 )
 from .secret_manage import (
     DELETE_SAVED_SECRET_TOOL,
+    LIST_SAVED_SECRETS_TOOL,
     SECRET_MANAGE_PROMPT,
     SET_SECRET_HOSTS_TOOL,
     checked_secret_hosts,
@@ -162,6 +172,7 @@ from .secret_manage import (
 )
 from .secret_request import SECRET_REQUEST_TOOL, secret_request_problem, secret_request_result, secret_request_tool
 from .skills import (
+    SKILL_TOOL,
     discover_skills,
     listed_skills,
     mentioned_skills,
@@ -180,7 +191,7 @@ from .subagent_runs import (
 from .subagents import (
     SUBAGENT_TOOL,
     HelperThread,
-    SubagentPickError,
+    PlanLimits,
     SubagentRouting,
     helpers_note,
     subagent_instructions,
@@ -4989,6 +5000,21 @@ SUBAGENT_EXCLUDED_TOOLS = frozenset(
         SECRET_REQUEST_TOOL,
     }
 )
+# Skynet's own tools that only read. A subagent of a chat in plan mode gets these and the read-only routes, so a
+# new tool stays out until it is listed here. Connector tools stay out: their servers' hints are not kept.
+_PLAN_READ_TOOLS = frozenset(
+    {
+        *GITHUB_READ_TOOLS,
+        LIST_REPO_TOOL,
+        READ_REPO_TOOL,
+        LIST_SCRATCH_TOOL,
+        READ_SCRATCH_TOOL,
+        SEARCH_DOCS_TOOL,
+        LIST_SAVED_SECRETS_TOOL,
+        SKILL_TOOL,
+        *BROWSER_READ_TOOLS,
+    }
+)
 # A subagent works in the folder its parent chose, so it reports a home folder instead of moving the chat.
 _SUBAGENT_SCRATCH_SHELL_PROMPT = SCRATCH_SHELL_PROMPT.replace(
     f"call {USE_FOLDER_TOOL} for that folder first.", "say so in your report, so your parent can pick that folder."
@@ -6466,6 +6492,16 @@ async def _drive_generalist_agent(
             None if authoring_flag.away else partial(_ask_user_input, get_user_input_registry(), emit, approval_owner)
         )
 
+        # Only a host CLI turn has settings: a managed or BYOK chat has no plan mode, so it has no such limit.
+        planning = cli_settings is not None and cli_settings.interaction_mode == "plan"
+        # The routes' own hints tell which only read; a route that asks in Supervised mode never counts.
+        plan_reads = _PLAN_READ_TOOLS | {
+            spec.name
+            for spec in listing.tools
+            if getattr(getattr(spec, "annotations", None), "readOnlyHint", None) is True
+            and not _needs_approval(spec.name, "supervised")
+        }
+
         async def run_cli_subagent(
             program: AgentProgram,
             task: str,
@@ -6487,12 +6523,6 @@ async def _drive_generalist_agent(
             Returns:
                 The CLI's reply, or the reply so far when the user cancels an approval.
             """
-            planning = cli_settings is not None and cli_settings.interaction_mode == "plan"
-            if planning and not can_plan(model):
-                raise SubagentPickError(
-                    f"This chat is in plan mode, and {model!r} has no plan mode, so it could change files. "
-                    "Pick another model."
-                )
             cwd, chat_file = await cli_folder()
             done = len(thread.earlier)
             # Its own session file: the subagent never takes the chat's session or its lock.
@@ -6504,7 +6534,9 @@ async def _drive_generalist_agent(
                     program,
                     model=model,
                     cwd=cwd,
-                    mode=ChatMode(trust_mode),
+                    # A CLI can enforce its plan mode only by its instructions (Codex), so the helper also asks
+                    # before each change: Full access must not let it write from a chat that only plans.
+                    mode=ChatMode.SUPERVISED if planning else ChatMode(trust_mode),
                     # The child's own session does not know that its parent turn began by itself.
                     system_prompt=f"{program.signature.instructions}\n\n{_AWAY_SUBAGENT_PROMPT}"
                     if authoring_flag.away
@@ -6523,7 +6555,9 @@ async def _drive_generalist_agent(
                     approve=cli_approve,
                     owner=approval_owner,
                     ask_input=ask_input,
-                    turn_settings=CliTurnSettings(effort=effort, interaction_mode="plan" if planning else "default"),
+                    turn_settings=CliTurnSettings(
+                        effort=effort, interaction_mode="plan" if planning else "default", plan_required=planning
+                    ),
                     subagent_excluded=SUBAGENT_EXCLUDED_TOOLS,
                     subagent_prompt=program.signature.instructions,
                     # A task that starts with "/" (a path, or "/review ...") is never the CLI's own command.
@@ -6555,6 +6589,7 @@ async def _drive_generalist_agent(
                     owner=approval_owner,
                     run_cli=run_cli_subagent if settings.local_mode else None,
                     runs=runs,
+                    plan=PlanLimits(can_plan, plan_reads) if planning else None,
                 ),
             ]
         # The Mac app's built-in browser; it is there only while the desktop app serves it.

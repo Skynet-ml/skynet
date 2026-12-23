@@ -206,6 +206,7 @@ class CliTurnSettings:
         effort: The reasoning-effort pick, or ``None`` for the CLI's default.
         fast_mode: Whether the CLI's fast mode is on.
         interaction_mode: ``plan`` asks the CLI for a plan only.
+        plan_required: Whether a ``plan`` turn must fail when the CLI cannot enforce its plan mode.
         rewind: Whether the turn rewinds the resumed session to the turns that ``keep`` names.
             A CLI without ``rollback`` starts a new session with the kept history instead.
         keep: For a rewind, the session key and completed turns of the last kept turn (T3 counts
@@ -222,6 +223,7 @@ class CliTurnSettings:
     effort: str | None = None
     fast_mode: bool = False
     interaction_mode: InteractionMode = "default"
+    plan_required: bool = False
     rewind: bool = False
     keep: tuple[str, int] | None = None
     files: tuple[AttachedFile, ...] = ()
@@ -2030,6 +2032,7 @@ async def _run_host_cli_turn(
                     env=env,
                     options=_options(capabilities, turn),
                     interaction_mode=turn.interaction_mode if "plan_mode" in capabilities else "default",
+                    plan_required=turn.plan_required,
                     attachments=attachments,
                     fork=resume is not None and start.fork_rollback is not None,
                     rollback_turns=rollback if resume else 0,
