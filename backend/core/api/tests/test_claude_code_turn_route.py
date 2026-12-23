@@ -920,11 +920,14 @@ async def test_a_kept_cli_that_ends_with_background_work_marks_its_chat_changed(
     await chat.settle()
 
 
-async def test_a_delete_stops_the_turn_that_the_kept_cli_began(waking_chat: _WakingChat) -> None:
-    """A wake turn has no client that could stop it, so only the delete does (BG-j-1).
+async def test_a_delete_stops_the_turn_that_the_kept_cli_began(
+    waking_chat: _WakingChat, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A wake turn has no client that could stop it, so only the delete does (BG-j-1), without an error (BG-k-1).
 
     Args:
         waking_chat: The chat.
+        caplog: Records the logs.
     """
     chat = waking_chat
     chat.app.include_router(create_agent_history_router(job_store=_Store(chat.engine)))
@@ -942,6 +945,7 @@ async def test_a_delete_stops_the_turn_that_the_kept_cli_began(waking_chat: _Wak
     with Session(chat.engine) as session:
         assert session.get(AgentConversationModel, chat.conversation_id) is None
     assert "the agents are done" not in chat.rows()
+    assert [record.getMessage() for record in caplog.records if record.levelname == "ERROR"] == []
 
 
 async def test_background_work_that_ends_during_the_first_turn_still_gets_its_reply(waking_chat: _WakingChat) -> None:

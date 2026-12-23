@@ -18,6 +18,8 @@ import unicodedata
 from collections.abc import AsyncIterator
 from typing import Any
 
+from ...async_tasks import cancel_and_wait
+
 logger = logging.getLogger(__name__)
 
 # The prompt asks for two to five words; the cut is only a guard for a
@@ -313,4 +315,4 @@ async def with_title_event(
                 yield _title_event(pending)
     finally:
         if next_event is not None:
-            next_event.cancel()
+            await cancel_and_wait(next_event)

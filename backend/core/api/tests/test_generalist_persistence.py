@@ -17,6 +17,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import threading
 import time
 from collections.abc import AsyncIterator
@@ -2838,6 +2839,64 @@ class _RunningChat:
         body = {"user_message": text, "chat_history": [], "wizard_state": {}, "conversation_id": self.conversation_id}
         return await self.request("POST", "/optimizations/generalist-agent", json=body)
 
+    async def compact(self) -> httpx.Response:
+        """Condense the chat with ``/compact``.
+
+        Returns:
+            The whole response.
+        """
+        turns = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "re: hi"}]
+        body = {"chat_history": turns, "conversation_id": self.conversation_id}
+        return await self.request("POST", "/optimizations/generalist-agent/compact", json=body)
+
+    async def send_until_client_leaves(self, text: str, conversation_id: str | None) -> None:
+        """Send one user message, and close the connection when the turn is at work, as the Stop button does.
+
+        ``httpx.ASGITransport`` never reports a closed connection, so this calls the app itself.
+
+        Args:
+            text: The message.
+            conversation_id: The chat, or None for a new one.
+        """
+        body = {"user_message": text, "chat_history": [], "wizard_state": {}, "conversation_id": conversation_id}
+        messages = [{"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}]
+
+        async def receive() -> dict[str, Any]:
+            """Give the request, and then the end of the connection.
+
+            Returns:
+                The ASGI message.
+            """
+            if messages:
+                return messages.pop()
+            await self.started.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(_message: Any) -> None:
+            """Take a part of the response.
+
+            Args:
+                _message: The ASGI message.
+            """
+
+        path = "/optimizations/generalist-agent"
+        token = f"Bearer {_session_token('alice@example.com')}"
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": "POST",
+            "path": path,
+            "raw_path": path.encode(),
+            "query_string": b"",
+            "root_path": "",
+            "scheme": "http",
+            "server": ("test", 80),
+            "client": ("client", 1),
+            "headers": [(b"content-type", b"application/json"), (b"authorization", token.encode())],
+        }
+        await self.app(scope, receive, send)
+
     async def delete(self, how: str, *, name: str = "alice@example.com") -> httpx.Response:
         """Delete the chat on one of the delete paths.
 
@@ -2862,6 +2921,13 @@ class _RunningChat:
         thread.start()
         thread.join(10)
         assert done[0].is_success
+
+    def delete_in_another_process(self) -> None:
+        """Delete the chat's rows only, so this process does not hear of it."""
+        with Session(self.engine) as session:
+            session.execute(delete(AgentMessageModel))
+            session.execute(delete(AgentConversationModel))
+            session.commit()
 
     def stored(self) -> tuple[int, list[str]]:
         """Read what the database keeps.
@@ -2926,6 +2992,70 @@ async def _finished(work: asyncio.Task[httpx.Response]) -> httpx.Response:
     return await asyncio.wait_for(work, 5)
 
 
+def _errors(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """Read the logged errors, which raise the production log alarm.
+
+    Args:
+        caplog: The log records.
+
+    Returns:
+        The message of every ERROR record.
+    """
+    return [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR]
+
+
+@pytest.fixture
+def fake_summary(running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the summary call of ``/compact`` wait for the gate.
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Fakes the call.
+    """
+    monkeypatch.setattr(agent_mod.compaction, "manual_cut", lambda *_args: 1)
+    monkeypatch.setattr(
+        agent_mod, "_compaction_events", lambda **kwargs: running_chat.paid("compact", kwargs["usage_sink"])
+    )
+
+
+@pytest.mark.parametrize("new_chat", [False, True])
+@pytest.mark.parametrize("end", ["stop", "delete", "normal"])
+async def test_every_end_of_a_turn_charges_once_and_logs_no_error(
+    running_chat: _RunningChat, caplog: pytest.LogCaptureFixture, end: str, new_chat: bool
+) -> None:
+    """The turn's stages end before the response does, so nothing closes one that still runs (BG-k-1).
+
+    Args:
+        running_chat: The chat.
+        caplog: Records the logs.
+        end: What ends the turn.
+        new_chat: Whether it is a chat's first turn, whose stream also carries the title.
+    """
+    chat = running_chat
+    caplog.clear()
+    known = chat.conversation_id
+    if new_chat:
+        chat.conversation_id = ""
+    if end == "stop":
+        await asyncio.wait_for(chat.send_until_client_leaves("slow", chat.conversation_id or None), 5)
+    else:
+        turn = asyncio.create_task(chat.send("slow"))
+        await asyncio.wait_for(chat.started.wait(), 5)
+        if end == "delete":
+            with Session(chat.engine) as session:
+                ids = [row.id for row in session.query(AgentConversationModel).all()]
+            chat.conversation_id = next(i for i in ids if i != known) if new_chat else known
+            assert (await chat.delete("single")).is_success
+        else:
+            chat.gate.set()
+        await _finished(turn)
+    # Read at once: a charge that comes after the response can be lost in a server shutdown.
+    assert chat.charged == ["alice@example.com"]
+    await asyncio.sleep(0.1)
+    assert chat.charged == ["alice@example.com"]
+    assert _errors(caplog) == []
+
+
 @pytest.mark.parametrize("how", ["single", "bulk", "account"])
 async def test_every_delete_path_stops_the_running_turn_and_charges_it(running_chat: _RunningChat, how: str) -> None:
     """The turn ends without the client's help, its cost is charged once, and the chat does not come back (BG-j-1).
@@ -2946,26 +3076,162 @@ async def test_every_delete_path_stops_the_running_turn_and_charges_it(running_c
     assert chat.stored() == (0, [])
 
 
+@pytest.mark.usefixtures("fake_summary")
 async def test_a_delete_stops_a_running_compaction_and_charges_it(
-    running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch
+    running_chat: _RunningChat, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The summary call of ``/compact`` is paid work of the chat too (BG-j-1).
 
     Args:
         running_chat: The chat.
-        monkeypatch: Fakes the summary call.
+        caplog: Records the logs.
     """
     chat = running_chat
-    monkeypatch.setattr(agent_mod.compaction, "manual_cut", lambda *_args: 1)
-    monkeypatch.setattr(agent_mod, "_compaction_events", lambda **kwargs: chat.paid("compact", kwargs["usage_sink"]))
-    turns = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "re: hi"}]
-    body = {"chat_history": turns, "conversation_id": chat.conversation_id}
-    compact = asyncio.create_task(chat.request("POST", "/optimizations/generalist-agent/compact", json=body))
+    compact = asyncio.create_task(chat.compact())
     await asyncio.wait_for(chat.started.wait(), 5)
     assert (await chat.delete("single")).is_success
     assert '"done"' not in (await _finished(compact)).text
     assert chat.charged == ["alice@example.com"]
     assert chat.stored() == (0, [])
+    assert _errors(caplog) == []
+
+
+@pytest.mark.usefixtures("fake_summary")
+async def test_a_compaction_of_a_chat_that_another_server_deleted_stops_at_the_next_heartbeat(
+    running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``/compact`` writes no activity, so it looks for its chat itself (BG-k-2).
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Makes the heartbeat fast.
+        caplog: Records the logs.
+    """
+    chat = running_chat
+    monkeypatch.setattr(agent_mod, "ACTIVITY_BEAT_SECONDS", 0.05)
+    compact = asyncio.create_task(chat.compact())
+    await asyncio.wait_for(chat.started.wait(), 5)
+    await asyncio.sleep(0.2)
+    assert not compact.done()
+    chat.delete_in_another_process()
+    await _finished(compact)
+    assert chat.charged == ["alice@example.com"]
+    assert _errors(caplog) == []
+
+
+@pytest.mark.usefixtures("fake_summary")
+async def test_a_compaction_goes_on_when_one_look_for_its_chat_fails(
+    running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A short database failure neither stops the summary nor the later looks (BG-k-2).
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Makes the heartbeat fast and its first look fail.
+    """
+    chat = running_chat
+    looks: list[str] = []
+    look = agent_mod._stop_if_deleted
+
+    def fail_once(job_store: Any, conversation_id: str) -> bool:
+        """Fail the first look.
+
+        Args:
+            job_store: The store.
+            conversation_id: The chat.
+
+        Returns:
+            Whether the chat is gone.
+
+        Raises:
+            RuntimeError: On the first look.
+        """
+        looks.append(conversation_id)
+        if len(looks) == 1:
+            raise RuntimeError("the database is down")
+        return look(job_store, conversation_id)
+
+    monkeypatch.setattr(agent_mod, "ACTIVITY_BEAT_SECONDS", 0.05)
+    monkeypatch.setattr(agent_mod, "_stop_if_deleted", fail_once)
+    compact = asyncio.create_task(chat.compact())
+    await asyncio.wait_for(chat.started.wait(), 5)
+    await asyncio.sleep(0.2)
+    assert not compact.done()
+    chat.delete_in_another_process()
+    await _finished(compact)
+    assert len(looks) > 1
+
+
+@pytest.mark.usefixtures("fake_summary")
+async def test_a_compaction_that_ends_looks_for_its_chat_no_more(
+    running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The looks end with the summary, which is charged once (BG-k-2).
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Makes the heartbeat fast and counts the looks.
+        caplog: Records the logs.
+    """
+    chat = running_chat
+    chat.gate.set()
+    looks: list[str] = []
+    monkeypatch.setattr(agent_mod, "ACTIVITY_BEAT_SECONDS", 0.02)
+    monkeypatch.setattr(agent_mod, "_stop_if_deleted", lambda _store, chat_id: looks.append(chat_id))
+    assert "event: done" in (await _finished(asyncio.create_task(chat.compact()))).text
+    # A look that already runs in its thread can still end.
+    await asyncio.sleep(0.05)
+    seen = len(looks)
+    await asyncio.sleep(0.2)
+    assert len(looks) == seen
+    assert chat.charged == ["alice@example.com"]
+    assert _errors(caplog) == []
+
+
+@pytest.mark.usefixtures("fake_summary")
+async def test_a_compaction_of_a_deleted_chat_is_a_404_and_free(running_chat: _RunningChat) -> None:
+    """A turn refuses a chat that is not stored, and so does ``/compact`` (BG-k-2).
+
+    Args:
+        running_chat: The chat.
+    """
+    chat = running_chat
+    chat.delete_in_another_process()
+    response = await _finished(asyncio.create_task(chat.compact()))
+    assert response.status_code == 404
+    assert chat.ran == []
+    assert chat.charged == []
+
+
+@pytest.mark.usefixtures("fake_summary")
+async def test_a_chat_deleted_during_the_setup_of_its_compaction_makes_no_paid_call(
+    running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The delete finds no running work yet, so the work itself reads the delete's mark (BG-k-3).
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Deletes the chat between the route's checks and its stream.
+    """
+    chat = running_chat
+    turn_limits = agent_mod._turn_limits
+
+    def delete_then_limits(*args: Any) -> Any:
+        """Delete the chat, then read the limits.
+
+        Args:
+            *args: The limits' arguments.
+
+        Returns:
+            The limits.
+        """
+        chat.delete_now()
+        return turn_limits(*args)
+
+    monkeypatch.setattr(agent_mod, "_turn_limits", delete_then_limits)
+    await _finished(asyncio.create_task(chat.compact()))
+    assert chat.ran == []
+    assert chat.charged == []
 
 
 async def test_a_chat_deleted_during_the_turns_setup_runs_no_agent(
@@ -3043,10 +3309,7 @@ async def test_a_chat_that_another_server_deleted_stops_at_the_next_heartbeat(
     monkeypatch.setattr(agent_mod, "ACTIVITY_BEAT_SECONDS", 0.05)
     turn = asyncio.create_task(chat.send("slow"))
     await asyncio.wait_for(chat.started.wait(), 5)
-    with Session(chat.engine) as session:
-        session.execute(delete(AgentMessageModel))
-        session.execute(delete(AgentConversationModel))
-        session.commit()
+    chat.delete_in_another_process()
     await _finished(turn)
     assert chat.charged == ["alice@example.com"]
     assert chat.stored() == (0, [])
