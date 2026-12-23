@@ -5649,7 +5649,7 @@ requires-dist = [
     { name = "gepa", git = "https://github.com/gepa-ai/gepa?rev=0632cdb5dcc052e690eab439e1b4a7e3e9cfe407" },
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.25" },
     { name = "httpx", marker = "extra == 'training'", specifier = ">=0.25" },
-    { name = "huggingface-hub", marker = "extra == 'hf-sandbox'", specifier = ">=1.22,<3" },
+    { name = "huggingface-hub", marker = "extra == 'hf-sandbox'", specifier = ">=1.31,<3" },
     { name = "hyperbrowser", marker = "extra == 'hyperbrowser'", specifier = ">=1.5.0" },
     { name = "kernel", marker = "extra == 'kernel'", specifier = ">=0.123.0" },
     { name = "kubernetes", marker = "extra == 'gke'", specifier = ">=32.0.0" },

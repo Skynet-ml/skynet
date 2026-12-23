@@ -237,11 +237,11 @@ superserve = [
 ]
 hf_sandbox = [
     # Hugging Face Sandbox provider (SKY-942), imported lazily by
-    # core.sandbox.providers.hf_sandbox. Harbor's hf_sandbox uses
-    # huggingface_hub.Sandbox, which first ships in 1.22.0. The base install
-    # already gets the hub through tokenizers, so this floor also lifts the
+    # core.sandbox.providers.hf_sandbox. The provider labels each box through
+    # Sandbox.create(labels=...), which first ships in 1.31.0. The base install
+    # already gets the hub through tokenizers, so this floor also applies to the
     # base pin. transformers 5.25.0 (GHSA-p9cj-vqc4-6qf6 fix) needs hub 2.x.
-    "huggingface-hub>=1.22,<3",
+    "huggingface-hub>=1.31,<3",
 ]
 
 [tool.uv]
