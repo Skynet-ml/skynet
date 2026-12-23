@@ -5151,6 +5151,7 @@
   "agent.background.reason.chat_closed": "la chat si è chiusa",
   "agent.background.reason.chat_rewound": "la chat è tornata indietro",
   "agent.background.reason.cli_closed": "la CLI si è chiusa",
+  "agent.background.reason.connection_lost": "la connessione si è interrotta",
   "agent.background.reason.folder_changed": "la cartella è cambiata",
   "agent.background.reason.settings_changed": "le impostazioni sono cambiate",
   "agent.background.reason.signed_out": "la CLI si è disconnessa",

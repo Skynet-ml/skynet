@@ -68,12 +68,13 @@ import { liveContextReport } from "../lib/live-context";
 import { loadConversation } from "../lib/conversation-api";
 import { rawWorkspace, type ChatWorkspace } from "../lib/chat-workspace";
 import {
+  CONNECTION_LOST,
   dropPendingToolCalls,
+  endToolCalls,
   pendingToolCall,
   placeToolCall,
-  shiftPastDropped,
   settleToolCalls,
-  stopToolCalls,
+  shiftPastDropped,
 } from "../lib/pending-tool-calls";
 import { editMode, retryMode, rollbackRefused } from "../lib/edit-turn";
 import { askedQuestions } from "../lib/ask-user";
@@ -1483,7 +1484,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                   // Nothing rendered yet — drop the empty assistant placeholder.
                   return prev.slice(0, -1);
                 }
-                // Mark any in-flight tool pills as errored so they stop
+                // End any in-flight tool pills so they stop
                 // spinning forever when the SSE socket dies mid-tool (e.g.
                 // backend restart, network drop). Without this the chip
                 // sits at "פועל כעת" indefinitely with no recovery path.
@@ -1492,8 +1493,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 const next = prev.slice();
                 next[next.length - 1] = {
                   ...last,
-                  toolCalls: last.toolCalls?.map((t) =>
-                    t.status === "running" ? { ...t, status: "error", endedAt: Date.now() } : t,
+                  toolCalls: endToolCalls(
+                    last.toolCalls ?? [],
+                    code === CONNECTION_LOST ? CONNECTION_LOST : "failed",
+                    Date.now(),
                   ),
                 };
                 return next;
@@ -1857,7 +1860,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const next = prev.slice();
       next[next.length - 1] = {
         ...last,
-        toolCalls: stopToolCalls(last.toolCalls, Date.now()),
+        toolCalls: endToolCalls(last.toolCalls, "stopped", Date.now()),
         ...(last.thinkingSegments
           ? { thinkingSegments: shiftPastDropped(last.toolCalls, last.thinkingSegments) }
           : {}),

@@ -23,7 +23,8 @@ from core.constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from core.models import ModelConfig
 from core.service_gateway.agents import cli_turn, pi_bridge
 from core.service_gateway.agents import generalist as generalist_module
-from core.service_gateway.agents.local_command_runner import LOST_APP_CLOSED, allow_commands
+from core.service_gateway.agents.chat_stop import TurnEnd, stoppable_turn
+from core.service_gateway.agents.local_command_runner import LOST_APP_CLOSED, LOST_CONNECTION, allow_commands
 from core.service_gateway.agents.subagent_runs import (
     SUBAGENT_BEGAN_EVENT,
     SUBAGENT_COLLECTED_EVENT,
@@ -37,6 +38,7 @@ from core.service_gateway.agents.subagent_runs import (
     subagent_tasks_tool,
 )
 from core.service_gateway.agents.subagents import (
+    LOST_CONNECTION_REPORT,
     LOST_REPORT,
     SUBAGENT_TOOL,
     SubagentPickError,
@@ -550,7 +552,7 @@ _LOST = ("error", None, "lost", LOST_APP_CLOSED, LOST_REPORT)
         ("quit", _LOST),
         ("quit after the reply", _LOST),
         ("crash", _LOST),
-        ("cancelled request", _LOST),
+        ("cancelled request", ("error", None, "lost", LOST_CONNECTION, LOST_CONNECTION_REPORT)),
         ("user stop", ("done", True, None, None, "stopped")),
         ("failure", ("error", None, None, None, "limit reached")),
         ("failure while the app quits", ("error", None, None, None, "limit reached")),
@@ -609,25 +611,27 @@ async def test_a_helper_keeps_its_true_end_however_the_turn_ends(
             app_module._graceful_shutdown_handler(None, None, signal.SIGTERM, None)
 
     until = "The reply" if how == "quit after the reply" else "Found one bug."
-    wrapped, _ = await _helper_turn(wrapper_engine, turn())
+    end = TurnEnd()
+    wrapped, _ = await _helper_turn(wrapper_engine, turn(), end)
     try:
-        async for event in wrapped:
-            if event["data"].get("chunk") != until:
-                continue
-            if how == "user stop":
-                assert get_subagent_stops().stop(helpers.runs.all()[0].call_id, "ada") == "stopped"
-            elif how.startswith("failure"):
-                if how != "failure":
-                    quit_app()
-                helpers.error = RuntimeError("limit reached")
-                helpers.release.set()
-            else:
-                break
-        if how == "crash":
-            shown = _shown_helper(wrapper_engine)
-        elif how.startswith("quit"):
-            quit_app()
-        await wrapped.aclose()
+        with stoppable_turn(_CONV_ID, end):
+            async for event in wrapped:
+                if event["data"].get("chunk") != until:
+                    continue
+                if how == "user stop":
+                    assert get_subagent_stops().stop(helpers.runs.all()[0].call_id, "ada") == "stopped"
+                elif how.startswith("failure"):
+                    if how != "failure":
+                        quit_app()
+                    helpers.error = RuntimeError("limit reached")
+                    helpers.release.set()
+                else:
+                    break
+            if how == "crash":
+                shown = _shown_helper(wrapper_engine)
+            elif how.startswith("quit"):
+                quit_app()
+            await wrapped.aclose()
     finally:
         allow_commands()
     if how != "crash":

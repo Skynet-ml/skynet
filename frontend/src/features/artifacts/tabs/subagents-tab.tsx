@@ -162,10 +162,10 @@ export function subagentInfo(entry: SubagentEntry, now: number): SubagentInfo {
   const { status, endedAt } = subagentEnd(call);
   const end = status === "running" ? Math.max(now, call.startedAt) : endedAt;
   const last = children.at(-1);
-  // A stopped subagent's result is the backend's English stop report; the status label says it.
+  // A stopped or lost subagent's result is the backend's English report of that; the status label says it.
   // A background subagent's result is the CLI's launch text, not a report.
   const result =
-    status !== "stopped" && payload.background !== true && typeof payload.result === "string"
+    status !== "stopped" && status !== "lost" && payload.background !== true && typeof payload.result === "string"
       ? firstLine(payload.result)
       : "";
   return {
@@ -194,7 +194,8 @@ export function subagentInfo(entry: SubagentEntry, now: number): SubagentInfo {
  */
 export function subagentMessages(entry: SubagentEntry): AgentMessage[] {
   const { call, children } = entry;
-  const running = subagentEnd(call).status === "running";
+  const { status } = subagentEnd(call);
+  const running = status === "running";
   const messages: AgentMessage[] = [{ role: "user", content: subagentInfo(entry, 0).task }];
   let cur: AgentMessage = { role: "assistant", content: "", toolCalls: [], thinkingSegments: [] };
   let placed = 0;
@@ -224,7 +225,7 @@ export function subagentMessages(entry: SubagentEntry): AgentMessage[] {
   });
   place(children.length);
   const result =
-    call.payload?.stopped !== true && call.payload?.background !== true && typeof call.payload?.result === "string"
+    status !== "stopped" && status !== "lost" && call.payload?.background !== true && typeof call.payload?.result === "string"
       ? call.payload.result.trim()
       : "";
   if (!running && result && cur.content.trim() !== result) {

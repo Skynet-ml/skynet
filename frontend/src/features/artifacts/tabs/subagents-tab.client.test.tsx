@@ -343,9 +343,10 @@ void it("reads a row's name, model and effort, status, time, calls, activity and
   const failed = tab.subagentInfo({ call: call("f", { status: "error" }, { kind: "subagent" }), children: [] }, T0);
   assert.equal(failed.status, "failed");
   assert.equal(failed.name, msg("agent.subagents.unnamed"));
-  const closed = { kind: "subagent", backgroundEnd: "lost", backgroundReason: "app_closed" };
+  const closed = { kind: "subagent", backgroundEnd: "lost", backgroundReason: "app_closed", result: "The English report." };
   const lost = tab.subagentInfo({ call: call("l", { status: "error" }, closed), children: [] }, T0);
   assert.deepEqual([lost.status, lost.elapsedMs], ["lost", null], "nobody knows when it ended");
+  assert.equal(lost.report, null, "the status label says why, live and after a reload");
 });
 
 void it("lists Active and Done subagents and stops one or all", async () => {

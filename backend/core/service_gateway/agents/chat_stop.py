@@ -23,15 +23,37 @@ import anyio
 from ...local import app_terminal
 from .attachment_sandbox import stop_chat_runner
 from .cli_turn import end_chat_cli
-from .local_command_runner import chat_deleted
+from .local_command_runner import LOST_APP_CLOSED, LOST_CONNECTION, STOPPED_BY_USER, chat_deleted
 
-# Why a turn ended: the user stopped it, its work failed, or Skynet stopped watching it.
-TurnCause = Literal["stopped", "failed", "lost"]
+# Why a turn ended: the user stopped it, its work failed, or Skynet stopped watching it. ``app_closed`` needs
+# proof that the app or server ended. A client that only left (a reload, a network drop) is ``connection_lost``.
+TurnCause = Literal["stopped", "failed", "app_closed", "connection_lost"]
+
+
+def background_end(cause: TurnCause) -> tuple[str, str | None]:
+    """Decide what the work that still ran at the end of a turn shows. No other place decides it.
+
+    ``endToolCalls`` in the web app shows the same for a turn that ends on screen.
+
+    Args:
+        cause: Why the turn ended.
+
+    Returns:
+        The background state and its reason; a failure has no reason.
+    """
+    if cause == "stopped":
+        return "cancelled", STOPPED_BY_USER
+    if cause == "failed":
+        return "failed", None
+    return "lost", LOST_APP_CLOSED if cause == "app_closed" else LOST_CONNECTION
 
 
 @dataclass(eq=False)
 class TurnEnd:
-    """Why one turn ended. The first cause wins, so the end of a turn that is ending already changes nothing."""
+    """Why one turn ended. The first cause wins, so the end of a turn that is ending already changes nothing.
+
+    One exception: a stop signal explains a connection that was lost just before it.
+    """
 
     owner: str = ""
     steer_key: str | None = None
@@ -43,8 +65,9 @@ class TurnEnd:
         Args:
             cause: Why the turn ends now.
         """
-        # No lock, because a signal handler records too.
-        if self.cause is None:
+        # No lock, because a signal handler records too. An app that quits can close its page before its server
+        # gets the signal. The work is lost in both cases, so only the reason becomes exact.
+        if self.cause is None or (self.cause == "connection_lost" and cause == "app_closed"):
             self.cause = cause
 
 
@@ -119,7 +142,7 @@ def lose_turns() -> None:
     """Record on every turn that the app closes, when the stop signal arrives. It stops no turn."""
     # No lock: the signal handler can interrupt the thread that holds it. The copy is safe against other threads.
     for turn in tuple(_TURNS):
-        turn.end.record("lost")
+        turn.end.record("app_closed")
 
 
 def stop_deleted_chat(conversation_id: str) -> None:

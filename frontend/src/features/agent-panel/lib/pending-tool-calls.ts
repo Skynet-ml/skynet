@@ -68,23 +68,37 @@ export function shiftPastDropped<S extends { toolsBefore: number }>(
   });
 }
 
+/** The error code of a stream that broke off, as opposed to an error that the server sent. */
+export const CONNECTION_LOST = "connection_lost";
+
+/** Why a turn ended on screen. The page cannot see that a server quit, so that is a lost connection here. */
+export type LiveTurnCause = "stopped" | "failed" | typeof CONNECTION_LOST;
+
 /**
- * End the rows of a stopped turn: placeholders go, and started calls end now.
- * A subagent or a command says that the user stopped it, as the saved turn does.
- * A stopped stream sends no `tool_end`, and a row left running kept the
- * turn's "Working for" header counting while the agent waited on the user.
+ * End the rows of a turn that did not finish: placeholders go, and started calls end now.
+ * A cut-off stream sends no `tool_end`, and a row left running kept the turn's "Working for"
+ * header counting. Each row gets the state and reason that the backend saves for the same
+ * cause (`background_end` and `_end_cut_call`), so a reload shows the same.
  */
-export function stopToolCalls(calls: readonly AgentToolCall[], now: number): AgentToolCall[] {
+export function endToolCalls(calls: readonly AgentToolCall[], cause: LiveTurnCause, now: number): AgentToolCall[] {
   return dropPendingToolCalls(calls).map((row) => {
     if (row.status !== "running") return row;
-    if (row.payload?.kind === "subagent") {
+    const subagent = row.payload?.kind === "subagent";
+    const command = row.payload?.kind === "command" || row.tool === "exec_command";
+    if (cause === "failed" || !(subagent || command)) return { ...row, status: "error", endedAt: now };
+    const end =
+      cause === "stopped"
+        ? { backgroundEnd: "cancelled", backgroundReason: "user" }
+        : { backgroundEnd: "lost", backgroundReason: CONNECTION_LOST };
+    if (command) {
+      const payload = { ...row.payload, background: true, ...end, backgroundEndedAt: now };
+      return { ...row, status: "done", endedAt: now, payload };
+    }
+    if (cause === "stopped") {
       return { ...row, status: "done", endedAt: now, payload: { ...row.payload, stopped: true } };
     }
-    if (row.payload?.kind === "command" || row.tool === "exec_command") {
-      const stopped = { background: true, backgroundEnd: "cancelled", backgroundEndedAt: now, backgroundReason: "user" };
-      return { ...row, status: "done", endedAt: now, payload: { ...row.payload, ...stopped } };
-    }
-    return { ...row, status: "error", endedAt: now };
+    // Nobody knows when a lost subagent ended.
+    return { ...row, status: "error", endedAt: row.startedAt, payload: { ...row.payload, ...end } };
   });
 }
 

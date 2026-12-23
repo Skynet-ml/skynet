@@ -227,6 +227,27 @@ test("a dropped stream fails the running call but keeps its live output (SKY-100
   }
 });
 
+for (const code of ["connection_lost", undefined]) {
+  test(`open work ends as ${code ?? "failed"} on screen, as a reload shows it`, async () => {
+    const { agent, calls, act, unmount } = await mount();
+    try {
+      await act(() => agent().send("one"));
+      const h = calls[0]!.handlers;
+      await act(() => h.onToolStart!({ id: "a", tool: "subagent", kind: "subagent", arguments: {} }));
+      await act(() => h.onToolStart!({ id: "b", tool: "exec_command", kind: "command", arguments: {} }));
+      await act(() => h.onError!("the stream ended", code));
+      const rows = agent().messages.at(-1)!.toolCalls!;
+      const end = code ? ["lost", code] : [undefined, undefined];
+      assert.deepEqual(
+        rows.map((row) => [row.status, row.payload?.backgroundEnd, row.payload?.backgroundReason]),
+        [["error", ...end], [code ? "done" : "error", ...end]],
+      );
+    } finally {
+      await unmount();
+    }
+  });
+}
+
 test("the live output keeps only its newest LIVE_OUTPUT_MAX_CHARS (SKY-1006)", () => {
   const live = tailOutput("a".repeat(LIVE_OUTPUT_MAX_CHARS), "bcd", false);
   assert.equal(live.length, LIVE_OUTPUT_MAX_CHARS);

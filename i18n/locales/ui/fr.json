@@ -5151,6 +5151,7 @@
   "agent.background.reason.chat_closed": "le chat s'est fermé",
   "agent.background.reason.chat_rewound": "le chat est revenu en arrière",
   "agent.background.reason.cli_closed": "la CLI s'est fermée",
+  "agent.background.reason.connection_lost": "la connexion a été perdue",
   "agent.background.reason.folder_changed": "le dossier a changé",
   "agent.background.reason.settings_changed": "les paramètres ont changé",
   "agent.background.reason.signed_out": "la CLI s'est déconnectée",

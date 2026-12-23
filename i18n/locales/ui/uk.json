@@ -5151,6 +5151,7 @@
   "agent.background.reason.chat_closed": "чат закрився",
   "agent.background.reason.chat_rewound": "чат повернувся назад",
   "agent.background.reason.cli_closed": "CLI закрився",
+  "agent.background.reason.connection_lost": "з'єднання перервалося",
   "agent.background.reason.folder_changed": "папка змінилася",
   "agent.background.reason.settings_changed": "налаштування змінилися",
   "agent.background.reason.signed_out": "CLI вийшов з акаунта",

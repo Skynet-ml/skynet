@@ -5151,6 +5151,7 @@
   "agent.background.reason.chat_closed": "sohbet kapandı",
   "agent.background.reason.chat_rewound": "sohbet geri alındı",
   "agent.background.reason.cli_closed": "CLI kapandı",
+  "agent.background.reason.connection_lost": "bağlantı kesildi",
   "agent.background.reason.folder_changed": "klasör değişti",
   "agent.background.reason.settings_changed": "ayarlar değişti",
   "agent.background.reason.signed_out": "CLI oturumu kapandı",

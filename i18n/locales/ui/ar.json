@@ -5151,6 +5151,7 @@
   "agent.background.reason.chat_closed": "أُغلقت المحادثة",
   "agent.background.reason.chat_rewound": "عادت المحادثة إلى نقطة سابقة",
   "agent.background.reason.cli_closed": "أُغلقت أداة CLI",
+  "agent.background.reason.connection_lost": "انقطع الاتصال",
   "agent.background.reason.folder_changed": "تغيّر المجلد",
   "agent.background.reason.settings_changed": "تغيّرت الإعدادات",
   "agent.background.reason.signed_out": "سُجّل الخروج من CLI",

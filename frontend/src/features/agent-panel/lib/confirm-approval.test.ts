@@ -20,8 +20,8 @@ registerHooks({
     if (stubs[specifier]) {
       return { shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(stubs[specifier])}` };
     }
-    if (specifier === "./stream-events") {
-      return { shortCircuit: true, url: new URL("./stream-events.ts", import.meta.url).href };
+    if (specifier === "./stream-events" || specifier === "./pending-tool-calls") {
+      return { shortCircuit: true, url: new URL(`${specifier}.ts`, import.meta.url).href };
     }
     return nextResolve(specifier, context);
   },

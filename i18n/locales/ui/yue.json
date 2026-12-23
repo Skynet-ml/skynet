@@ -5151,6 +5151,7 @@
   "agent.background.reason.chat_closed": "對話已關閉",
   "agent.background.reason.chat_rewound": "對話已返回之前",
   "agent.background.reason.cli_closed": "CLI 已關閉",
+  "agent.background.reason.connection_lost": "連線已中斷",
   "agent.background.reason.folder_changed": "資料夾已更改",
   "agent.background.reason.settings_changed": "設定已更改",
   "agent.background.reason.signed_out": "CLI 已登出",
