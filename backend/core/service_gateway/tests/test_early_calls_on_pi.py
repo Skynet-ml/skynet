@@ -17,7 +17,7 @@ from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices
 
 from ...config import settings
 from ..agents import pi_bridge, pi_react, repo_browser
-from ..agents.code_mode import RUN_CODE_TOOL, UNSAVED, CodeMode, SavedMachine, observe_calls
+from ..agents.code_mode import RUN_CODE_TOOL, CodeMode, SavedMachine, observe_calls
 from ..agents.code_mode_text import NOT_STARTED
 from ..agents.generalist import _NO_SCRIPT_TOOLS, ApprovalRegistry, _wrap_tool_with_approval
 from ..agents.pi_react import run_react_turn_on_pi
@@ -451,7 +451,7 @@ async def test_an_early_read_leaves_the_stored_variables_to_the_script(monkeypat
     """
     old = SavedMachine("k", b"x")
     store = _Store(old)
-    seen: list[tuple[bool, SavedMachine | None]] = []
+    seen: list[tuple[bool, SavedMachine | None, bool]] = []
 
     def read(path: str) -> str:
         """Note what the store holds.
@@ -462,17 +462,18 @@ async def test_an_early_read_leaves_the_stored_variables_to_the_script(monkeypat
         Returns:
             A text.
         """
-        seen.append((guessing(), store.machine))
+        seen.append((guessing(), store.machine, store.unsaved))
         return path
 
     code = f"""const early = await {_READ}({{ path: "a" }});{_REST}
 const late = await {_READ}({{ path: [early, "b"].join("") + Date.now() }});
 early"""
     await _turn(monkeypatch, _script(code), tool=read, store=store)
-    assert seen[0] == (True, old)
-    assert seen[-1] == (False, SavedMachine(UNSAVED, None))
+    assert seen[0] == (True, old, False)
+    assert seen[-1] == (False, old, True)
     assert store.machine is not None
     assert store.machine.data not in (None, b"x")
+    assert not store.unsaved
 
 
 async def test_an_early_read_of_a_script_that_cannot_start_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -484,8 +485,11 @@ async def test_an_early_read_of_a_script_that_cannot_start_changes_nothing(monke
     old = SavedMachine("k", b"x")
     store = _Store(old)
 
-    def fail() -> None:
+    def fail(turn: str) -> bool:
         """Lose the database.
+
+        Args:
+            turn: The turn's id.
 
         Raises:
             RuntimeError: Always.
