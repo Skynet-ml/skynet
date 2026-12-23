@@ -1244,9 +1244,14 @@ def test_local_folder_routes_refuse_a_folder_the_user_did_not_pick(local_folder:
 
 
 def test_local_folder_routes_check_private_parts_from_the_picked_folder(local_folder: Path) -> None:
-    """A folder named inside ``.git`` or ``.env*`` cannot hide that part from the checks."""
+    """A folder named inside a private folder cannot hide that part from the checks (FL-S1, FL-S3)."""
     client, _ = _make_client()
-    for parts in ((".git", "config"), (".git", "hooks", "run"), ("sub", ".Env.d", "keys.txt")):
+    for parts in (
+        (".git", "config"),
+        (".git", "hooks", "run"),
+        ("sub", ".Env.d", "keys.txt"),
+        (".Trashes", "501", "old.txt"),
+    ):
         private = local_folder.joinpath(*parts)
         private.parent.mkdir(parents=True, exist_ok=True)
         private.write_text("private text\n")
@@ -1257,6 +1262,27 @@ def test_local_folder_routes_check_private_parts_from_the_picked_folder(local_fo
             assert response.status_code == 400, (route, parts, response.text)
             assert response.json()["code"] == "connectors.invalid_ref"
             assert "private text" not in response.text
+
+
+def test_local_folder_routes_keep_an_ignored_folder_as_the_chat_folder(local_folder: Path) -> None:
+    """A gitignored folder reads only when it is the chat's folder; its private files never do (FL-S3)."""
+    client, _ = _make_client()
+    (local_folder / ".gitignore").write_text("build/\n")
+    build = local_folder / "build"
+    build.mkdir()
+    (build / "report.md").write_text("output\n")
+    (build / ".env").write_text("private text\n")
+    for route in ("raw", "file"):
+        url = f"/connectors/local/{route}"
+        own = client.get(url, params={"path": str(build), "file": "report.md"})
+        assert own.status_code == 200, own.text
+        assert "output" in own.text
+        above = client.get(url, params={"path": str(local_folder), "file": "build/report.md"})
+        assert "output" not in above.text
+        secret = client.get(url, params={"path": str(build), "file": ".env"})
+        assert secret.status_code == 400, secret.text
+    tree = client.get("/connectors/local/tree", params={"path": str(build)})
+    assert tree.json()["entries"] == [{"path": "report.md", "type": "file"}]
 
 
 def test_local_folder_routes_read_a_folder_below_a_picked_one(local_folder: Path) -> None:

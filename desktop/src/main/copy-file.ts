@@ -18,8 +18,16 @@ export function fileClipboardData(file: string): Record<string, string> {
   return { "text/uri-list": pathToFileURL(file).href };
 }
 
-/** The chat never reads these (is_env_name in folder_tree.py), so it cannot copy them either. */
-const isPrivatePart = (part: string) => /^\.env/i.test(part) || part.toLowerCase() === ".git";
+/** OS_NAMES in folder_tree.py. */
+const OS_NAMES = new Set([
+  ".ds_store", ".spotlight-v100", ".trashes", ".fseventsd", ".temporaryitems", "thumbs.db", "ehthumbs.db", "desktop.ini",
+]);
+
+/** The chat never reads these (is_private_name in folder_tree.py), so it cannot copy them either. */
+const isPrivatePart = (part: string) => {
+  const name = part.toLowerCase();
+  return name === ".git" || name.startsWith(".env") || name.startsWith("._") || OS_NAMES.has(name);
+};
 
 /** Copy a file of a picked folder. Return false when the path rules refuse it or the clipboard fails. */
 export async function copyPickedFile(

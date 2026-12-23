@@ -77,18 +77,31 @@ describe("copyPickedFile", () => {
     put(".git", "config");
     put(".git", "hooks", "run");
     put("sub", ".env.d", "keys.txt");
+    put(".Trashes", "old.txt");
     fs.symlinkSync(path.join(folder, ".git"), path.join(folder, "plain"));
     for (const [root, file] of [
       [".git", "config"],
       [".git/hooks", "run"],
       ["src/../.git", "config"],
       ["sub/.env.d", "keys.txt"],
+      [".Trashes", "old.txt"],
       ["plain", "config"],
     ] as const) {
       expect(await copyPickedFile(state, `${folder}/${root}`, file, copy), root).toBe(false);
     }
     expect(copy).not.toHaveBeenCalled();
     expect(await copyPickedFile(state, path.join(folder, "src"), "my file.ts", copy)).toBe(true);
+  });
+
+  it("copies a file that only .gitignore leaves out, as a click on its link opens it today", async () => {
+    fs.writeFileSync(path.join(folder, ".gitignore"), "build/\n");
+    fs.mkdirSync(path.join(folder, "build"));
+    fs.writeFileSync(path.join(folder, "build", "report.md"), "output");
+    fs.writeFileSync(path.join(folder, "build", ".env"), "secret");
+    expect(await copyPickedFile(state, folder, "build/report.md", copy)).toBe(true);
+    expect(await copyPickedFile(state, path.join(folder, "build"), "report.md", copy)).toBe(true);
+    expect(await copyPickedFile(state, path.join(folder, "build"), ".env", copy)).toBe(false);
+    expect(copy).toHaveBeenCalledTimes(2);
   });
 
   it.runIf(process.platform === "darwin")("leaves the attributes of the user's own file as they are", async () => {

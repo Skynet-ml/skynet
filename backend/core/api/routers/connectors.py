@@ -61,7 +61,7 @@ from ...connectors.pruning import browse_importable
 from ...connectors.transport import label
 from ...connectors.vault import ConnectorSecret, ConnectorVault
 from ...local import git_access, hosted_link
-from ...local.folder_tree import FolderTreeError, folder_entries, is_env_name
+from ...local.folder_tree import FolderTreeError, folder_entries, is_private_name
 from ...local.picked_folders import is_picked, picked_root
 from ...service_gateway.agents.repo_browser import folder_root, read_folder_bytes
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
@@ -394,6 +394,8 @@ def _readable_folder(path: str) -> Path:
 
     The caller names the folder, so ``<picked>/.git`` as the folder would hide
     that part from the file checks. The parts below the picked folder count too.
+    A folder that only a ``.gitignore`` above it leaves out stays readable: the
+    user can work in a build folder.
 
     Args:
         path: The folder's absolute path.
@@ -403,11 +405,11 @@ def _readable_folder(path: str) -> Path:
 
     Raises:
         DomainError: As :func:`local_folder`; 400 ``connectors.invalid_ref`` for a
-            folder inside a ``.git`` or ``.env*`` folder of the picked one.
+            folder with a private part (:func:`is_private_name`) below the picked one.
     """
     base = local_folder(path)
     root = picked_root(base, settings.local_state_dir)
-    if root is None or any(part.lower() == ".git" or is_env_name(part) for part in base.relative_to(root).parts):
+    if root is None or any(is_private_name(part) for part in base.relative_to(root).parts):
         raise DomainError("connectors.invalid_ref", status=400)
     return base
 
