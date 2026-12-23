@@ -59,6 +59,8 @@ test("a Markdown link target is a file only when it is a path", () => {
   assert.deepEqual(parseFileHref("src/a.ts"), { path: "src/a.ts", line: null });
   assert.deepEqual(parseFileHref("src/a.ts:12"), { path: "src/a.ts", line: 12 });
   assert.deepEqual(parseFileHref("src/a.ts#L7"), { path: "src/a.ts", line: 7 });
+  for (const href of ["src/a.ts#L7C5", "src/a.ts#L7C5-L9C3", "src/a.ts#L7-L9", "src/a.ts#L7C5-9"])
+    assert.deepEqual(parseFileHref(href), { path: "src/a.ts", line: 7 }, href);
   assert.deepEqual(parseFileHref("docs/plan.md#goals"), { path: "docs/plan.md", line: null });
   assert.deepEqual(parseFileHref("my%20notes.md"), { path: "my notes.md", line: null });
   for (const href of [

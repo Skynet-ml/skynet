@@ -95,7 +95,8 @@ export function parseFileHref(href: string): { path: string; line: number | null
   } catch {
     return null;
   }
-  const m = /^([^?#]+?)(?::(\d+)(?:[-:]\d+)?)?(?:#(?:L(\d+)(?:-L?\d+)?|.*))?$/.exec(text);
+  const m =
+    /^([^?#]+?)(?::(\d+)(?:[-:]\d+)?)?(?:#(?:L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?|.*))?$/.exec(text);
   if (!m?.[1] || !/[^/]\.\w+$/.test(m[1])) return null;
   const line = m[2] ?? m[3];
   return { path: m[1], line: line ? Number(line) : null };

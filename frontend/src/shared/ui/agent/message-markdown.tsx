@@ -781,8 +781,15 @@ function FileCode({
   );
 }
 
-const urlTransform: UrlTransform = (url, key, node) =>
-  key === "src" && node.tagName === "img" && isInlineImageSrc(url) ? url : defaultUrlTransform(url);
+/** A file name with a line, such as `setup.py:12`. Only digits follow its colon, and a scheme has no file ending. */
+const FILE_LINE_HREF = /^[^/?#:]*[^/?#:]\.[a-z]\w*:\d+(?:[-:]\d+)?(?:#.*)?$/i;
+
+const urlTransform: UrlTransform = (url, key, node) => {
+  if (key === "src" && node.tagName === "img" && isInlineImageSrc(url)) return url;
+  // `setup.py:` reads as an unknown scheme, which the default blocks; `./` makes it a path.
+  if (key === "href" && FILE_LINE_HREF.test(url)) return `./${url}`;
+  return defaultUrlTransform(url);
+};
 
 function VisualizationNote({ text }: { text: string }) {
   return (
