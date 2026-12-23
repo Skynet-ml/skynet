@@ -11,13 +11,14 @@ import json
 import os
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +49,56 @@ with (
     app = create_app(registry=ServiceRegistry())
     app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username="u", role="user", groups=())
     uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]), log_level="warning")
+"""
+
+# The real app, response, save and signals. Only the turn's events are fake: a helper that works on.
+_TURN_SERVER = """
+import asyncio, sys
+from unittest.mock import patch
+import uvicorn
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from core.api.app import create_app
+from core.api.routers import generalist_agent as agent
+from core.api.routers._helpers import sse_from_events
+from core.api.tests.test_app_integration import _make_mock_job_store, _make_mock_worker
+from core.api.tests.test_generalist_persistence import _StubStore, _helper_start
+from core.config import settings
+from core.registry import ServiceRegistry
+from core.storage.models import AgentConversationModel, AgentMessageModel, Base
+
+settings.local_mode = sys.argv[2] == "local"
+engine = create_engine("sqlite:///" + sys.argv[3])
+Base.metadata.create_all(engine)
+agent.queue_conversation_embed = lambda *args, **kwargs: None
+with Session(engine) as session:
+    session.add(AgentConversationModel(id="c", username="u", title="hi"))
+    session.add(AgentMessageModel(id=1, conversation_id="c", role="user", content="ask"))
+    session.commit()
+
+async def turn():
+    yield _helper_start("a" * 12)
+    if sys.argv[4] == "reply":
+        yield {"event": "message_patch", "data": {"chunk": "The reply"}}
+    yield {"event": "tool_start", "data": {"id": "t", "tool": "lookup", "arguments": {}}}
+    await asyncio.sleep(3600)
+
+async def closed():
+    pass
+
+async def stream():
+    events = agent._wrap_with_persistence(
+        turn(), job_store=_StubStore(engine), conversation_id="c", title="hi", user_message_id=1
+    )
+    return agent._TurnStreamingResponse(sse_from_events(events), "c", (events,), closed, media_type="text/event-stream")
+
+with (
+    patch("core.api.app.get_job_store", return_value=_make_mock_job_store()),
+    patch("core.api.app.get_worker", return_value=_make_mock_worker()),
+):
+    app = create_app(registry=ServiceRegistry())
+    app.add_api_route("/test-turn", stream)
+    uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]), log_level="warning", timeout_graceful_shutdown=1)
 """
 
 
@@ -97,12 +148,14 @@ class _Server:
         return time.monotonic() - start
 
 
-@pytest.fixture
-def server(tmp_path: Path) -> Iterator[_Server]:
-    """Start the local-mode backend on a free port with an empty home folder.
+@contextlib.contextmanager
+def _running(tmp_path: Path, script: str, *args: str) -> Generator[_Server]:
+    """Start a backend on a free port with an empty home folder.
 
     Args:
         tmp_path: The test's folder.
+        script: The backend's code.
+        *args: The code's arguments after the port.
 
     Yields:
         The running server.
@@ -118,7 +171,7 @@ def server(tmp_path: Path) -> Iterator[_Server]:
         "SHELL": "/bin/bash",
         "PYTHONPATH": str(_BACKEND),
     }
-    process = subprocess.Popen([sys.executable, "-c", _SERVER, str(port)], cwd=_BACKEND, env=env)
+    process = subprocess.Popen([sys.executable, "-c", script, str(port), *args], cwd=_BACKEND, env=env)
     found = _Server(process, port)
     try:
         deadline = time.monotonic() + 90
@@ -137,6 +190,20 @@ def server(tmp_path: Path) -> Iterator[_Server]:
         if process.poll() is None:
             process.kill()
             process.wait()
+
+
+@pytest.fixture
+def server(tmp_path: Path) -> Iterator[_Server]:
+    """Start the local-mode backend.
+
+    Args:
+        tmp_path: The test's folder.
+
+    Yields:
+        The running server.
+    """
+    with _running(tmp_path, _SERVER) as found:
+        yield found
 
 
 def _prompt_offset(server: _Server) -> int:
@@ -228,3 +295,29 @@ def test_agent_wait_does_not_keep_a_job_alive(server: _Server, tmp_path: Path, s
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.kill(job, signal.SIGKILL)
+
+
+@pytest.mark.parametrize("mode", ["local", "hosted"])
+@pytest.mark.parametrize("written", ["nothing", "reply"])
+def test_a_quit_stores_a_running_helper_as_lost(tmp_path: Path, mode: str, written: str) -> None:
+    """The stop signal cuts the open turn off: its helper is lost, as after a crash, and its other call failed."""
+    database = tmp_path / "chat.db"
+    with (
+        _running(tmp_path, _TURN_SERVER, mode, str(database), written) as server,
+        urllib.request.urlopen(server.base + "/test-turn", timeout=90) as reply,
+    ):
+        assert any(b"lookup" in line for line in reply)
+        server.stop(signal.SIGTERM)
+    with contextlib.closing(sqlite3.connect(database)) as rows:
+        ((content, stored),) = rows.execute(
+            "SELECT content, tool_calls FROM agent_messages WHERE role = 'assistant'"
+        ).fetchall()
+    helper, lookup = json.loads(stored)
+    assert content == ("The reply" if written == "reply" else "")
+    assert (helper["status"], helper["payload"]["backgroundEnd"], helper["payload"]["backgroundReason"]) == (
+        "error",
+        "lost",
+        "app_closed",
+    )
+    assert lookup["status"] == "error"
+    assert "backgroundEnd" not in (lookup["payload"] or {})
