@@ -1051,3 +1051,33 @@ async def test_a_tool_call_whose_reply_stream_was_dropped_is_not_lost(
         await response.body_iterator.aclose()
         release.set()
     assert [record.levelname for record in caplog.records] == ["WARNING"]
+
+
+async def test_a_turn_waits_for_its_last_read_of_pi_to_stop(caplog: pytest.LogCaptureFixture) -> None:
+    """A tool failure ends the turn while a read of Pi waits; a read that fails on its cancel is logged once."""
+    app = _BridgeApp(cast(Any, _Handlers()), _TOKEN)
+    stopped: list[bool] = []
+
+    async def records() -> AsyncIterator[dict[str, Any]]:
+        """Wait for a record, and fail slowly on the cancel."""
+        try:
+            app.failed.set()
+            await asyncio.Event().wait()
+            yield {}
+        finally:
+            await asyncio.sleep(0.02)
+            stopped.append(True)
+            raise RuntimeError("the read broke")
+
+    async def send(_record: dict[str, Any]) -> None:
+        """Take a command.
+
+        Args:
+            _record: Unused.
+        """
+
+    pi: Any = SimpleNamespace(send=send, records=records, stderr_tail=lambda: "")
+    async with quiet_background(caplog) as expected:
+        await pi_bridge._drive(pi, app, _translator([]), "go")
+        assert stopped == [True]
+        expected.append("A task that nobody waits for any more failed")

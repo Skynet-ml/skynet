@@ -244,7 +244,7 @@ class CliTurnSettings:
     title_message: str = ""
     on_title: Callable[[str], Awaitable[None]] | None = None
     wake: bool = False
-    on_wake: Callable[[], None] | None = None
+    on_wake: Callable[[], asyncio.Task[None] | None] | None = None
     on_background_end: Callable[[list[BackgroundEnded]], None] | None = None
 
 

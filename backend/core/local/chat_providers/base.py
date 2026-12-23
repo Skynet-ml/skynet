@@ -9,6 +9,7 @@ the agent driver and the UI never see a CLI's wire format.
 
 from __future__ import annotations
 
+import asyncio
 import enum
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
@@ -157,6 +158,7 @@ class SessionConfig:
             ``None`` reads the current count. A CLI started under an older count is not kept.
         wake: Stream the turn that the chat's kept CLI began by itself, with no user message.
         on_wake: Called when the kept CLI begins a turn by itself, as after its background tasks end.
+            Returns the task that streams it, if there is one.
         on_background_end: Called with the background work that ended between turns, or was lost with the kept CLI.
     """
 
@@ -177,7 +179,7 @@ class SessionConfig:
     keep_alive: bool = False
     login_generation: int | None = None
     wake: bool = False
-    on_wake: Callable[[], None] | None = field(default=None, compare=False)
+    on_wake: Callable[[], asyncio.Task[None] | None] | None = field(default=None, compare=False)
     on_background_end: Callable[[list[BackgroundEnded]], None] | None = field(default=None, compare=False)
 
 
