@@ -14,6 +14,9 @@ import type { ContinuousEnableRequest } from "@/shared/types/continuous";
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
 const { ScheduledRunSetup } = await import("./ScheduledRunSetup");
+const { ScheduleEditor } = await import("@/shared/ui/schedule/schedule-editor");
+const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
+const { checkWords } = await import("../lib/check-words");
 
 function switches(initial?: ContinuousEnableRequest | null): Record<string, string> {
   setClientLocale("en");
@@ -52,5 +55,30 @@ void describe("ScheduledRunSetup", () => {
       permitted: { task_model: true, reflection_model: false },
     };
     assert.deepEqual(switches(saved), { reflection_model: "false" });
+  });
+
+  void it("the shared editor still speaks of checks, with the wide frequency control", () => {
+    setClientLocale("en");
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <ScheduleEditor
+          value={{
+            frequency: "weekly",
+            every: 1,
+            time: "06:30",
+            weekdays: [0],
+            month_day: 1,
+            timezone: "UTC",
+          }}
+          onChange={() => {}}
+          idPrefix="t"
+          words={checkWords()}
+        />
+      </TooltipProvider>,
+    );
+    // Without a catalog in this process, a message shows its key.
+    assert.match(html, /aria-label="continuous_tab.schedule.label"/);
+    assert.equal(checkWords().none, "continuous_tab.schedule.calendar.no_check");
+    assert.match(html, /class="[^"]*sm:grid[^"]*"/);
   });
 });

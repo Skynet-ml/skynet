@@ -2,24 +2,40 @@
 
 import * as React from "react";
 
-import { parseSourceKey } from "@/shared/lib/api-route";
+import { parseSourceKey, type ApiSource } from "@/shared/lib/api-route";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { Clock, ListBullets, Repeat } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
+import { DeleteButton } from "@/shared/ui/schedule/schedule-parts";
 
-import { chatSchedules, sortSchedules } from "../lib/chat-schedules";
-import { refreshSchedules, useSchedules } from "../lib/chat-schedules-api";
+import { chatSchedules, sortSchedules, type ChatSchedule } from "../lib/chat-schedules";
+import { deleteSchedule, refreshSchedules, useSchedules } from "../lib/chat-schedules-api";
 
-import { ScheduleActions, ruleText, stateText } from "./ScheduleItem";
+import { ScheduleControl, ruleText, stateText, useScheduleWrite } from "./ScheduleItem";
 import { SchedulesDialog } from "./SchedulesDialog";
 
 // More rows would push the composer down; the list of all schedules holds the rest.
 const MAX_ROWS = 3;
 
+/** The controls at the end of a row. */
+function RowActions({ schedule, source }: { schedule: ChatSchedule; source: ApiSource }) {
+  const write = useScheduleWrite();
+  return (
+    <span className="flex shrink-0 items-center gap-1.5">
+      <ScheduleControl schedule={schedule} source={source} {...write} />
+      <DeleteButton
+        iconOnly
+        busy={write.busy}
+        onDelete={() => write.run(() => deleteSchedule(source, schedule.id))}
+      />
+    </span>
+  );
+}
+
 /**
  * This chat's loops and schedules, one quiet row each, above the composer:
- * the next run or the run of now, with Stop, Pause and Delete. Nothing shows
+ * the next run or the run of now, with Stop or the switch, and Delete. Nothing shows
  * for a chat without one.
  */
 export function ScheduleStrip({
@@ -77,7 +93,7 @@ export function ScheduleStrip({
                         : stateText(schedule)}
                     </span>
                   </span>
-                  <ScheduleActions schedule={schedule} source={source} />
+                  <RowActions schedule={schedule} source={source} />
                 </li>
               );
             })}

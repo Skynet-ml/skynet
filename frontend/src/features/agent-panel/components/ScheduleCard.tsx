@@ -40,7 +40,7 @@ function LiveSchedule({ initial }: { initial: ChatSchedule }) {
 
 /**
  * The chat card of a loop or a scheduled chat that the agent set up: what it
- * does, how often, its next run and its limits, live, with Pause and Delete.
+ * does, how often, its next run and its limits, live, with its switch and Delete.
  * A refusal or an error shows the plain step row.
  */
 export function ScheduleCard({ call }: { call: AgentToolCall }) {

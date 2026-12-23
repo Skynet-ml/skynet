@@ -4,18 +4,29 @@ import * as React from "react";
 import { toast } from "react-toastify";
 
 import { formatCentsUsd } from "@/features/billing";
-import { browserTimeZone, scheduleSummary } from "@/shared/lib/schedule-rule";
 import type { ApiSource } from "@/shared/lib/api-route";
 import { CHAT_MODE_LABEL, knownChatMode } from "@/shared/lib/chat-mode";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
+import { browserTimeZone, defaultRule } from "@/shared/lib/schedule-rule";
+import type { ScheduleRule } from "@/shared/types/continuous";
 import { AppDatePicker, toISODate } from "@/shared/ui/app-date-picker";
-import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
-import { Clock, Pause, PencilSimple, Play, Repeat, Square, Trash } from "@/shared/ui/icons";
+import { Clock, Gauge, Repeat, Square } from "@/shared/ui/icons";
 import { NumberInput } from "@/shared/ui/number-input";
 import { Badge } from "@/shared/ui/primitives/badge";
 import { Button } from "@/shared/ui/primitives/button";
+import { Switch } from "@/shared/ui/primitives/switch";
+import { describeSchedule, type ScheduleWords } from "@/shared/ui/schedule/schedule-editor";
+import {
+  DeleteButton,
+  EditButton,
+  SaveRow,
+  ScheduleNote,
+  ScheduleState,
+  ScheduleTimes,
+  SettingRow,
+} from "@/shared/ui/schedule/schedule-parts";
 
 import {
   endOfDay,
@@ -27,8 +38,8 @@ import {
 import {
   actOnSchedule,
   changeScheduleLimits,
+  changeScheduleTimes,
   deleteSchedule,
-  type ScheduleAction,
 } from "../lib/chat-schedules-api";
 
 const INTERVAL_KEYS = {
@@ -61,20 +72,22 @@ const STATUS_KEYS = {
   ended: "chat_schedule.status.ended",
 } as const satisfies Record<ChatSchedule["status"], MessageKey>;
 
-/** How often the schedule runs, in words; a rule in another zone than the viewer's names it. */
+/** What the shared schedule editor says for a chat: each time is a run. */
+function runWords(): ScheduleWords {
+  return {
+    label: msg("sidebar.filter.automation"),
+    none: msg("chat_schedule.calendar.no_run"),
+    count: (count) => formatMsg("chat_schedule.calendar.runs", { count }),
+  };
+}
+
+/** How often the schedule runs, in words. */
 export function repeatText(
   schedule: Pick<ChatSchedule, "kind" | "interval_seconds" | "rule" | "timezone">,
 ): string {
   if (schedule.kind === "self_paced") return msg("chat_schedule.self_paced");
   if (schedule.kind === "calendar" && schedule.rule) {
-    const { key, params } = scheduleSummary(schedule.rule, getActiveIntlLocale());
-    const text = formatMsg(key, params);
-    return schedule.timezone === browserTimeZone()
-      ? text
-      : formatMsg("continuous_tab.schedule.in_zone", {
-          schedule: text,
-          timezone: schedule.timezone,
-        });
+    return describeSchedule({ ...schedule.rule, timezone: schedule.timezone });
   }
   if (schedule.kind === "interval" && schedule.interval_seconds) {
     const { unit, count } = intervalParts(schedule.interval_seconds);
@@ -174,70 +187,63 @@ function failed(error: unknown) {
   toast.error((error instanceof Error && error.message) || msg("chat_schedule.action_failed"));
 }
 
-/** The buttons of one schedule: Stop while it runs, else Pause or Resume; and Delete. */
-export function ScheduleActions({
-  schedule,
-  source,
-  children,
-}: {
-  schedule: ChatSchedule;
-  source: ApiSource;
-  /** More buttons, before Delete. */
-  children?: React.ReactNode;
-}) {
+/**
+ * What the time editor starts from; null when the times cannot change. The
+ * agent alone sets a fixed interval, so the user's first change of one starts
+ * from the default times.
+ */
+function editableRule(schedule: ChatSchedule): ScheduleRule | null {
+  if (schedule.status === "ended") return null;
+  if (schedule.kind === "interval") return defaultRule(browserTimeZone());
+  if (schedule.kind !== "calendar" || !schedule.rule) return null;
+  return { ...schedule.rule, timezone: schedule.timezone };
+}
+
+/** One write at a time: the controls wait for its answer, and a refusal says why. */
+export function useScheduleWrite() {
   const [busy, setBusy] = React.useState(false);
-  const [confirming, setConfirming] = React.useState(false);
   const run = (work: () => Promise<void>) => {
     setBusy(true);
     work()
       .catch(failed)
       .finally(() => setBusy(false));
   };
-  const button = (action: ScheduleAction, Icon: typeof Play, label: string) => (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon-xs"
-      aria-label={label}
-      disabled={busy}
-      onClick={() => run(() => actOnSchedule(source, schedule.id, action))}
-    >
-      <Icon aria-hidden />
-    </Button>
-  );
-  const finished = schedule.kind === "once" && schedule.reason === "done";
-  return (
-    <span className="flex shrink-0 items-center gap-0.5">
-      {schedule.running
-        ? button("stop", Square, msg("chat_schedule.stop"))
-        : schedule.status === "active"
-          ? button("pause", Pause, msg("chat_schedule.pause"))
-          : !finished && button("resume", Play, msg("chat_schedule.resume"))}
-      {children}
+  return { busy, run };
+}
+
+type ScheduleWrite = ReturnType<typeof useScheduleWrite>;
+
+/** Stop while a run is on, else the switch that pauses and resumes. A finished one-time run has none. */
+export function ScheduleControl({
+  schedule,
+  source,
+  busy,
+  run,
+}: { schedule: ChatSchedule; source: ApiSource } & ScheduleWrite) {
+  if (schedule.running) {
+    return (
       <Button
         type="button"
         variant="ghost"
         size="icon-xs"
-        aria-label={msg("chat_schedule.delete")}
+        aria-label={msg("chat_schedule.stop")}
         disabled={busy}
-        onClick={() => setConfirming(true)}
+        onClick={() => run(() => actOnSchedule(source, schedule.id, "stop"))}
       >
-        <Trash aria-hidden />
+        <Square aria-hidden />
       </Button>
-      <ConfirmDialog
-        open={confirming}
-        onOpenChange={setConfirming}
-        variant="danger"
-        title={msg("chat_schedule.delete_title")}
-        description={formatMsg("chat_schedule.delete_body", { title: schedule.title })}
-        confirmLabel={msg("chat_schedule.delete")}
-        cancelLabel={msg("settings.secrets.cancel")}
-        onConfirm={() => {
-          setConfirming(false);
-          run(() => deleteSchedule(source, schedule.id));
-        }}
-      />
-    </span>
+    );
+  }
+  if (schedule.kind === "once" && schedule.reason === "done") return null;
+  return (
+    <Switch
+      checked={schedule.status === "active"}
+      disabled={busy}
+      onCheckedChange={(on) =>
+        run(() => actOnSchedule(source, schedule.id, on ? "resume" : "pause"))
+      }
+      aria-label={msg("continuous_tab.toggle")}
+    />
   );
 }
 
@@ -276,7 +282,7 @@ function LimitsForm({
   };
 
   return (
-    <div className="space-y-2 border-t border-border/60 pt-2" data-testid="schedule-limits">
+    <div className="space-y-3" data-testid="schedule-limits">
       <div className="grid gap-2 sm:grid-cols-3">
         {repeats && (
           <>
@@ -318,25 +324,22 @@ function LimitsForm({
           />
         </label>
       </div>
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        <p className="min-w-0 flex-1 text-xs text-muted-foreground">
-          {msg("chat_schedule.limit.hint")}
-        </p>
-        <Button type="button" variant="ghost" size="xs" disabled={saving} onClick={onClose}>
-          {msg("settings.secrets.cancel")}
-        </Button>
-        <Button type="button" size="xs" disabled={saving} onClick={save}>
-          {msg("agent.tool.request_secret.confirm")}
-        </Button>
-      </div>
+      <p className="text-xs text-muted-foreground">{msg("chat_schedule.limit.hint")}</p>
+      <SaveRow
+        saveLabel={msg("agent.tool.request_secret.confirm")}
+        disabled={saving}
+        onCancel={onClose}
+        onSave={save}
+      />
     </div>
   );
 }
 
 /**
  * One schedule with everything the user needs to control it: what it does,
- * how often, its next run, its limits, and the buttons. The chat's card and
- * the list of all schedules both show it.
+ * its state and next run, its times, its limits, and the controls, from the
+ * same parts as a scheduled optimization. The chat's card and the list of all
+ * schedules both show it.
  */
 export function ScheduleItem({
   schedule,
@@ -351,10 +354,21 @@ export function ScheduleItem({
   children?: React.ReactNode;
 }) {
   const [editing, setEditing] = React.useState(false);
+  const write = useScheduleWrite();
   const Kind = schedule.kind === "once" ? Clock : Repeat;
   // What the agent wrote as the title can equal the prompt; one of them is enough.
   const prompt = schedule.prompt.trim() === schedule.title.trim() ? null : schedule.prompt;
   const problems = [unknownCostText(schedule), errorText(schedule)].filter((text) => text !== null);
+  const live = !deleted && (schedule.running || schedule.status === "active");
+  const label = deleted
+    ? msg("chat_schedule.status.deleted")
+    : schedule.running
+      ? msg("chat_schedule.running")
+      : msg(STATUS_KEYS[schedule.status]);
+  // The hint holds the next run of a schedule that simply goes on; anything else is in plain sight.
+  const plain = schedule.status === "active" && !schedule.reason && schedule.kind !== "once";
+  const state = deleted || schedule.running ? null : stateText(schedule);
+  const note = plain || state === label ? null : state;
   return (
     <div className="w-full space-y-1.5 text-start">
       <div className="flex items-center gap-2">
@@ -367,55 +381,74 @@ export function ScheduleItem({
             {msg("chat_schedule.needs_user")}
           </Badge>
         )}
-        <Badge variant="secondary" size="sm" role="status">
-          {deleted
-            ? msg("chat_schedule.status.deleted")
-            : schedule.running
-              ? msg("chat_schedule.running")
-              : msg(STATUS_KEYS[schedule.status])}
-        </Badge>
       </div>
       {prompt && (
         <p dir="auto" className="line-clamp-2 whitespace-pre-wrap text-xs text-foreground/70">
           {prompt}
         </p>
       )}
-      <p className="text-xs text-muted-foreground">{ruleText(schedule)}</p>
+      <div role="status">
+        <ScheduleState
+          tone={live ? "success" : "muted"}
+          label={label}
+          hint={plain && state !== label ? state : null}
+        >
+          {!deleted && <ScheduleControl schedule={schedule} source={source} {...write} />}
+        </ScheduleState>
+      </div>
+      {note && <ScheduleNote>{note}</ScheduleNote>}
+      {!deleted &&
+        problems.map((text) => (
+          <p key={text} className="text-xs text-destructive">
+            {text}
+          </p>
+        ))}
+      <dl className="divide-y divide-border/50">
+        <ScheduleTimes
+          words={runWords()}
+          text={ruleText(schedule)}
+          rule={deleted ? null : editableRule(schedule)}
+          busy={write.busy}
+          idPrefix={`chat-schedule-${schedule.id}`}
+          compact
+          onSave={(rule, close) =>
+            write.run(() => changeScheduleTimes(source, schedule.id, rule).then(close))
+          }
+        />
+        {!deleted && (
+          <SettingRow
+            icon={Gauge}
+            label={msg("chat_schedule.limits")}
+            compact
+            action={
+              !editing && (
+                <EditButton
+                  label={msg("chat_schedule.edit_limits")}
+                  disabled={write.busy}
+                  onClick={() => setEditing(true)}
+                />
+              )
+            }
+          >
+            {editing ? (
+              <LimitsForm schedule={schedule} source={source} onClose={() => setEditing(false)} />
+            ) : (
+              <p className="text-sm font-medium tabular-nums">{limitText(schedule)}</p>
+            )}
+          </SettingRow>
+        )}
+      </dl>
       {!deleted && (
-        <>
-          {!schedule.running && (
-            <p className="text-xs text-foreground/80">{stateText(schedule)}</p>
-          )}
-          {problems.map((text) => (
-            <p key={text} className="text-xs text-destructive">
-              {text}
-            </p>
-          ))}
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="min-w-0 flex-1 basis-48 text-xs tabular-nums text-muted-foreground">
-              {limitText(schedule)}
-            </span>
-            {children}
-            <ScheduleActions schedule={schedule} source={source}>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={msg("chat_schedule.edit_limits")}
-                aria-expanded={editing}
-                onClick={() => setEditing((open) => !open)}
-              >
-                <PencilSimple aria-hidden />
-              </Button>
-            </ScheduleActions>
-          </div>
-          {editing && (
-            <LimitsForm schedule={schedule} source={source} onClose={() => setEditing(false)} />
-          )}
-          {source === "local" && isLocalMode() && schedule.status === "active" && (
-            <p className="text-xs text-muted-foreground">{msg("chat_schedule.app_open")}</p>
-          )}
-        </>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <DeleteButton
+            busy={write.busy}
+            onDelete={() => write.run(() => deleteSchedule(source, schedule.id))}
+          />
+          {children}
+        </div>
+      )}
+      {!deleted && source === "local" && isLocalMode() && schedule.status === "active" && (
+        <p className="text-xs text-muted-foreground">{msg("chat_schedule.app_open")}</p>
       )}
     </div>
   );

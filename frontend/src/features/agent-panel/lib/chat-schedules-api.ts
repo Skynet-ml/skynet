@@ -9,6 +9,7 @@ import * as React from "react";
 import { apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
+import type { ScheduleRule } from "@/shared/types/continuous";
 
 import type { ChatSchedule, ScheduleLimits } from "./chat-schedules";
 
@@ -120,9 +121,9 @@ export function useSchedules(source: ApiSource): SchedulesState {
 
 async function send(
   source: ApiSource,
-  method: "POST" | "PATCH" | "DELETE",
+  method: "POST" | "PATCH" | "PUT" | "DELETE",
   path: string,
-  body?: ScheduleLimits,
+  body?: ScheduleLimits | ScheduleRule,
 ): Promise<ChatSchedule | null> {
   const res = await fetchWithAuthRetry(scheduleUrl(source, path), {
     method,
@@ -142,7 +143,11 @@ async function send(
 async function write(
   source: ApiSource,
   id: string,
-  ...request: [method: "POST" | "PATCH" | "DELETE", path: string, body?: ScheduleLimits]
+  ...request: [
+    method: "POST" | "PATCH" | "PUT" | "DELETE",
+    path: string,
+    body?: ScheduleLimits | ScheduleRule,
+  ]
 ): Promise<void> {
   const store = stores[source];
   try {
@@ -177,6 +182,15 @@ export async function changeScheduleLimits(
   limits: ScheduleLimits,
 ): Promise<void> {
   await write(source, id, "PATCH", `/${encodeURIComponent(id)}`, limits);
+}
+
+/** Run the schedule at the times of a new rule; its limits and its counts stay. */
+export async function changeScheduleTimes(
+  source: ApiSource,
+  id: string,
+  rule: ScheduleRule,
+): Promise<void> {
+  await write(source, id, "PUT", `/${encodeURIComponent(id)}/schedule`, rule);
 }
 
 /** Delete a schedule and end the turn that runs now. */
