@@ -1,4 +1,4 @@
-import type { GeneralistAgentHandlers } from "./stream";
+import type { GeneralistAgentHandlers, SavedTimes } from "./stream";
 import type {
   ApprovalKind,
   ApprovalOffer,
@@ -79,6 +79,12 @@ function scheduleApproval(value: unknown): ScheduleApproval | undefined {
 /** A non-empty string, else undefined. */
 function text(value: unknown): string | undefined {
   return typeof value === "string" && value ? value : undefined;
+}
+
+/** The saved times of the turn's write, when the server names them. */
+function savedTimes(data: Record<string, unknown>): SavedTimes {
+  const at = text(data.updated_at);
+  return at ? { updated_from: text(data.updated_from) ?? null, updated_at: at } : {};
 }
 
 /** A finite number, else null. */
@@ -443,6 +449,7 @@ export function dispatchGeneralistEvent(
         title: String(data.title ?? ""),
         ...(typeof data.user_message_id === "number" ? { user_message_id: data.user_message_id } : {}),
         ...(data.after_wake === true ? { after_wake: true } : {}),
+        ...savedTimes(data),
       });
       break;
     case "conversation_title":
@@ -460,6 +467,7 @@ export function dispatchGeneralistEvent(
         model: typeof rawModel === "string" && rawModel.length > 0 ? rawModel : null,
         served_model: typeof rawServed === "string" && rawServed.length > 0 ? rawServed : null,
         stats: data.stats ?? null,
+        ...savedTimes(data),
       });
       break;
     }

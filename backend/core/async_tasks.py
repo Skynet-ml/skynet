@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import logging
 from typing import Any
 
@@ -30,10 +31,11 @@ def keep_until_closed(task: asyncio.Future[Any] | None) -> None:
         task.add_done_callback(closing_tasks.discard)
 
 
-def log_failure(task: asyncio.Future[Any], level: int = logging.ERROR) -> None:
+def log_failure(task: asyncio.Future[Any] | concurrent.futures.Future[Any], level: int = logging.ERROR) -> None:
     """Log the error of a task that nobody reads any more, as its done callback.
 
-    Without it, asyncio logs "Task exception was never retrieved" at a random later time.
+    Without it, asyncio logs "Task exception was never retrieved" at a random later time, and the error of a
+    task that another thread started is never logged.
 
     Args:
         task: The ended task.

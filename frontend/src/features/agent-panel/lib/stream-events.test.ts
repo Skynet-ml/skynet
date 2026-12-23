@@ -188,6 +188,17 @@ test("conversation metadata passes that the server ran a turn just before", () =
   ]);
 });
 
+test("the saved times of a turn's writes reach the meta and done handlers", () => {
+  const times = { updated_from: "2026-01-01T00:00:00+00:00", updated_at: "2026-01-01T00:00:01+00:00" };
+  const first = { updated_from: null, updated_at: times.updated_from };
+  const [meta, end] = dispatch([
+    ["conversation_meta", { conversation_id: "k", title: "T", ...first }],
+    ["done", { assistant_message: "hi", ...times }],
+  ]);
+  assert.deepEqual(meta, ["conversationMeta", { conversation_id: "k", title: "T", ...first }]);
+  assert.deepEqual(end, ["done", { assistant_message: "hi", model: null, served_model: null, stats: null, ...times }]);
+});
+
 test("the end of background work reaches its handler, one with no call or outcome never", () => {
   const end = { id: "a1", backgroundEnd: "completed", backgroundEndedAt: 5 };
   assert.deepEqual(dispatch([["background_end", end], ["background_end", { id: "a1" }], ["background_end", {}]]), [

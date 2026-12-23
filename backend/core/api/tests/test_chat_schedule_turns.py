@@ -1528,3 +1528,91 @@ async def test_a_scheduled_turn_lets_a_waiting_wake_turn_go_first(
     row = world.rows()[0]
     assert (row.status, row.reason, row.failure_streak, row.run_count) == ("active", "busy", 0, 0)
     assert row.next_at is not None
+
+
+@pytest.mark.parametrize("outcome", ["done", "failed"])
+async def test_a_scheduled_run_moves_the_chats_saved_time_with_each_write(
+    world: _World, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    """The list then has a later time than an open tab, so the tab reads the scheduled messages.
+
+    Args:
+        world: The world.
+        monkeypatch: Breaks the model.
+        outcome: Whether the model answers.
+    """
+    chat = await _loop_chat(world)
+
+    async def saved_at() -> datetime:
+        """Read the chat's saved time as the web app's list does.
+
+        Returns:
+            The time.
+        """
+        listed = (await world.call("GET", "/agent/conversations")).json()
+        # SQLite drops the zone that PostgreSQL keeps.
+        return datetime.fromisoformat(next(row["updated_at"] for row in listed if row["id"] == chat)).replace(
+            tzinfo=UTC
+        )
+
+    shown = await saved_at()
+    start = world.runner.start_turn
+    assert start is not None
+    events: dict[str, dict[str, Any]] = {}
+
+    async def recorded(run: Any, on_event: Any) -> Any:
+        """Start the run and keep what its stream sends.
+
+        Args:
+            run: The claimed run.
+            on_event: Gets each event of the turn.
+
+        Returns:
+            The response.
+        """
+        response = await start(run, on_event)
+        body = response.body_iterator
+
+        async def tee() -> AsyncGenerator[Any]:
+            """Keep the last event of each kind.
+
+            Yields:
+                Each event.
+            """
+            async for event in body:
+                events[event["event"]] = event["data"]
+                yield event
+
+        response.body_iterator = tee()
+        return response
+
+    async def broken(**_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Fail as a turn with a broken model does.
+
+        Args:
+            **_kwargs: Unused.
+
+        Yields:
+            The error event.
+        """
+        yield {"event": "error", "data": {"error": "The model broke."}}
+
+    if outcome == "failed":
+        monkeypatch.setattr(agent_mod, "run_generalist_agent", broken)
+    else:
+        world.turns.append(["Still green."])
+    world.runner.start_turn = recorded
+    world.now = _next(world)
+    assert await world.sweep() == 1
+    listed = await saved_at()
+    assert listed > shown
+    meta = events["conversation_meta"]
+    assert datetime.fromisoformat(meta["updated_from"]) == shown
+    assert datetime.fromisoformat(meta["updated_at"]) > shown
+    if outcome == "done":
+        done = events["done"]
+        assert done["updated_from"] == meta["updated_at"]
+        assert datetime.fromisoformat(done["updated_at"]) == listed
+        assert world.messages(chat)[-1][1] == "Still green."
+    else:
+        assert "done" not in events
