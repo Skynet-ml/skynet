@@ -53,6 +53,7 @@ InteractionMode = Literal["default", "plan"]
 PROVIDER_CAPABILITIES = frozenset(
     {
         "attachments",
+        "background_work",
         "effort",
         "fast_mode",
         "fork",

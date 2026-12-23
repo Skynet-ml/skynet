@@ -19,6 +19,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 from core.local.chat_providers.base import BackgroundEnded, SubagentOutcome
+from core.service_gateway.agents.command_groups import end_session as end_session_processes
 from core.service_gateway.agents.command_groups import forget, remember
 
 # Why background work was lost with its CLI. The panel has the words for each code.
@@ -43,6 +44,8 @@ class KeptCli:
     """A chat's CLI that stays up after its turn."""
 
     provider_id: str
+    # Whether the chat's next turn runs on this process; else :func:`end_before_turn` ends it first.
+    takes_turns: bool = True
     proc: asyncio.subprocess.Process
     loop: asyncio.AbstractEventLoop
     tmpdir: tempfile.TemporaryDirectory[str] | None = None
@@ -157,6 +160,9 @@ async def end(entry: KeptCli) -> None:
         return
     _cancel(entry)
     await entry.shut()
+    if entry.proc.returncode is not None:
+        # A CLI that died by itself leaves its commands running, and the chat hears that they are lost.
+        await asyncio.to_thread(end_session_processes, entry.proc.pid, leader_reaped=True)
 
 
 def end_soon(entry: KeptCli) -> None:
@@ -197,6 +203,26 @@ def lose(session_id: str, entry: KeptCli, reason: str) -> None:
         del kept[session_id]
         end_soon(entry)
         tell_lost(entry, reason)
+
+
+async def end_before_turn(session_id: str, reason: str = LOST_NEXT_MESSAGE) -> None:
+    """End the kept CLI of a chat whose next turn needs a new process, and tell the chat.
+
+    Args:
+        session_id: The CLI's session id.
+        reason: Why it ends.
+    """
+    entry = kept.get(session_id)
+    if entry is None or entry.takes_turns:
+        return
+    del kept[session_id]
+    lost = open_calls(entry.task_calls, entry.open_tasks, reason)
+    await end(entry)
+    if entry.loop is not asyncio.get_running_loop():
+        tell_lost(entry, reason)
+    elif entry.on_background_end is not None and lost:
+        # Told at once, so the turn that waits for this can put the ends in its prompt.
+        entry.on_background_end(lost)
 
 
 def full_of_work(session_id: str) -> bool:
