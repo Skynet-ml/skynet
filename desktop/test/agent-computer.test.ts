@@ -582,7 +582,7 @@ describe("AgentComputer actions", () => {
       ] as const) {
         const result = await computer.run("chat-1", tool, { app: "Notes", ...input });
         expect(result.isError, tool).toBe(true);
-        expect(textOf(result)).toMatch(/last window of Notes closed.*app_screenshot/);
+        expect(textOf(result)).toMatch(/window of your last screenshot of Notes closed.*app_screenshot/);
       }
       expect(textOf(await computer.run("chat-1", "app_ax_find", { app: "Notes" }))).toMatch(/This is window 7/);
     }
@@ -600,10 +600,54 @@ describe("AgentComputer actions", () => {
     const { driver, computer } = await ready();
     await computer.run("chat-1", "app_screenshot", { app: "Notes" });
     driver.apps = APPS.map((app) => (app.name === "Notes" ? { ...app, pid: 201 } : app));
-    expect(textOf(await computer.run("chat-1", "app_click", { app: "Notes", coordinate: [1, 1] }))).toMatch(/last window of Notes closed/);
+    expect(textOf(await computer.run("chat-1", "app_click", { app: "Notes", coordinate: [1, 1] }))).toMatch(/window of your last screenshot of Notes closed/);
     expect(driver.tools()).not.toContain("click");
     // A window that the agent names is its own choice.
     expect((await computer.run("chat-1", "app_click", { app: "Notes", coordinate: [1, 1], window_id: 7 })).isError).toBeFalsy();
+  });
+
+  it("open_application keeps the refusal", async () => {
+    for (const closes of [true, false]) {
+      const { driver, computer } = await ready();
+      await computer.run("chat-1", "app_screenshot", { app: "Notes" });
+      if (closes) driver.closed.add(9);
+      await computer.run("chat-1", "open_application", { app: "Notes" });
+      expect(textOf(await computer.run("chat-1", "app_click", { app: "Notes", coordinate: [1, 1] }))).toMatch(/nothing was sent/);
+      expect(driver.tools()).not.toContain("click");
+      await computer.run("chat-1", "app_screenshot", { app: "Notes" });
+      expect((await computer.run("chat-1", "app_click", { app: "Notes", coordinate: [1, 1] })).isError).toBeFalsy();
+    }
+  });
+
+  it("an app restart keeps the refusal after no window", async () => {
+    const { driver, computer } = await ready();
+    await computer.run("chat-1", "app_screenshot", { app: "Notes" });
+    [7, 9, 11].forEach((w) => driver.closed.add(w));
+    const none = textOf(await computer.run("chat-1", "app_click", { app: "Notes", coordinate: [1, 1] }));
+    expect.soft(none).toMatch(/has no window\. Call open_application/);
+    driver.closed.clear();
+    driver.apps = APPS.map((app) => (app.name === "Notes" ? { ...app, pid: 201 } : app));
+    expect(textOf(await computer.run("chat-1", "app_click", { app: "Notes", coordinate: [1, 1] }))).toMatch(/nothing was sent/);
+    expect(driver.tools()).not.toContain("click");
+  });
+
+  it("opening an app with no screenshot yet does not block keys", async () => {
+    const { computer } = await ready();
+    await computer.run("chat-1", "open_application", { app: "Notes" });
+    expect((await computer.run("chat-1", "app_key", { app: "Notes", combo: "cmd+n" })).isError).toBeFalsy();
+  });
+
+  it("a scroll refuses both axes", async () => {
+    const { driver, computer } = await ready();
+    expect.soft((await computer.run("chat-1", "app_scroll", { app: "Notes", dy: 2, dx: 3 })).isError).toBe(true);
+    expect.soft(textOf(await computer.run("chat-1", "scroll", { coordinate: [1, 1], dy: 2, dx: 3 }))).toMatch(/not both/);
+    expect(driver.tools()).not.toContain("scroll");
+  });
+
+  it("a combo with no key after the modifiers is refused", async () => {
+    const { driver, computer } = await ready();
+    expect(textOf(await computer.run("chat-1", "app_key", { app: "Notes", combo: "cmd++" }))).toMatch(/shift\+=/);
+    expect(driver.tools()).not.toContain("press_key");
   });
 
   it("ignores inputs that no tool offers", async () => {
