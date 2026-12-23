@@ -1536,6 +1536,52 @@ for (const [name, { messages, steps, tags }] of Object.entries(RULE))
     await composer.unmount();
   });
 
+// The keys that turn each formatting on and off, with Ctrl.
+const FORMATS: Record<string, KeyboardEventInit & { key: string }> = {
+  bold: { key: "b" },
+  italic: { key: "i" },
+  strike: { key: "x", shiftKey: true },
+};
+for (const [name, { key, ...init }] of Object.entries(FORMATS)) {
+  const toggle = (c: Mounted) => c.press(key, { ctrlKey: true, ...init });
+  const placesOf = (c: Mounted) =>
+    c.tags().flatMap(({ at }) => at!.map(([a, b]) => c.drafts.at(-1)!.slice(a, b)));
+
+  void test(`a space in ${name} after a tag keeps the tag`, async () => {
+    const composer = await mount("", false, undefined, undefined, { models: [] });
+    await React.act(async () => composer.editor.focus());
+    await composer.keys("ask @GPT-6");
+    await composer.models(TAG_MODELS);
+    assert.deepEqual(tagPieces(), ["GPT-6"], "the start");
+    await toggle(composer);
+    await composer.keys(" ");
+    assert.deepEqual([tagPieces(), placesOf(composer)], [["GPT-6"], ["@GPT-6"]], "after the space");
+    await composer.keys("now");
+    assert.deepEqual([tagPieces(), placesOf(composer)], [["GPT-6"], ["@GPT-6"]], "after the word");
+    const sign = { bold: "**", italic: "*", strike: "~~" }[name];
+    assert.equal(composer.drafts.at(-1), `ask @GPT-6 ${sign}now${sign}`);
+    await composer.unmount();
+  });
+
+  void test(`a space in ${name} between two equal tags keeps both`, async () => {
+    const composer = await mount("", false, undefined, undefined, { models: [] });
+    const view = composer.editor.pmView;
+    await React.act(async () => composer.editor.focus());
+    await composer.keys("@GPT-6 @GPT-6 x");
+    await composer.models(TAG_MODELS);
+    assert.deepEqual(tagPieces(), ["GPT-6", "GPT-6"], "the start");
+    await React.act(async () =>
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 7, 8))),
+    );
+    await toggle(composer);
+    assert.equal(view.state.doc.nodeAt(7)!.marks.length, 1, "the space has the formatting");
+    assert.deepEqual(tagPieces(), ["GPT-6", "GPT-6"], "shown");
+    assert.deepEqual(placesOf(composer), ["@GPT-6", "@GPT-6"], "sent");
+    assert.equal(composer.drafts.at(-1), "@GPT-6 @GPT-6 x");
+    await composer.unmount();
+  });
+}
+
 // Each part of a document that can hold a mark character `m` of the serializer: what the user pastes,
 // and the node or the mark that must then hold it.
 const PARTS: Record<string, { text?: (m: string) => string; html?: (m: string) => string; holds: string }> = {
@@ -1574,6 +1620,7 @@ for (const [name, { text, html, holds }] of Object.entries(PARTS))
         await React.act(async () => composer.editor.focus());
         await lateList(composer);
         if (side === "after") await caretAt(composer, 1);
+        const before = composer.drafts.length;
         if (text) await paste(composer, text(m));
         else
           await React.act(async () => {
@@ -1586,6 +1633,7 @@ for (const [name, { text, html, holds }] of Object.entries(PARTS))
         });
         assert.ok(held.includes(holds), `the document holds it in ${holds}, not in ${held.join()}`);
         assert.deepEqual(tagPieces(), ["GPT-6"], "shown");
+        assert.ok(composer.drafts.length > before, "the paste gives a draft");
         const draft = composer.drafts.at(-1)!;
         assert.doesNotMatch(draft, /[\ufdd0\ufdd1]/);
         assert.deepEqual(
