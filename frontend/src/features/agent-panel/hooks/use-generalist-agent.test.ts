@@ -1575,3 +1575,18 @@ test("a reload leaves a failed turn on view with its error", async () => {
     await unmount();
   }
 });
+
+test("the outcome of a script reaches its row before a reload", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("go"));
+    const h = calls[0]!.handlers;
+    const outcome = { state: "time", calls: 3, output: ["one"] };
+    await act(() => h.onToolStart!({ id: "r1", tool: "run_code", arguments: { code: "1" } } as never));
+    await act(() => h.onToolEnd!({ id: "r1", tool: "run_code", status: "error", result: "x", outcome } as never));
+    const row = agent().messages.at(-1)!.toolCalls!.find((call) => call.id === "r1")!;
+    assert.deepEqual(row.payload!.outcome, outcome);
+  } finally {
+    await unmount();
+  }
+});

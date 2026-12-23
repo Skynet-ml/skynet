@@ -5207,6 +5207,7 @@
   "agent.code_run.done": "کد اجرا شد",
   "agent.code_run.calls": "{count, plural, one {# فراخوانی ابزار} other {# فراخوانی ابزار}}",
   "agent.code_run.calls_label": "فراخوانی‌های ابزار از درون کد",
+  "agent.code_run.refused": "کد اجرا نشد.",
   "agent.code_run.declined": "یک فراخوانی ابزار را رد کردید و کد متوقف شد.",
   "agent.code_run.time": "کد به محدودیت زمانی رسید و متوقف شد.",
   "agent.code_run.limit": "کد به سقف فراخوانی‌های ابزار رسید و متوقف شد.",

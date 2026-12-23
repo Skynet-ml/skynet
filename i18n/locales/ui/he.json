@@ -5207,6 +5207,7 @@
   "agent.code_run.done": "הריץ קוד",
   "agent.code_run.calls": "{count, plural, one {קריאה אחת לכלי} other {# קריאות לכלים}}",
   "agent.code_run.calls_label": "קריאות לכלים מתוך הקוד",
+  "agent.code_run.refused": "הקוד לא הורץ.",
   "agent.code_run.declined": "דחית קריאה לכלי, ולכן הקוד נעצר.",
   "agent.code_run.time": "הקוד הגיע למגבלת הזמן ונעצר.",
   "agent.code_run.limit": "הקוד הגיע למגבלת הקריאות לכלים ונעצר.",

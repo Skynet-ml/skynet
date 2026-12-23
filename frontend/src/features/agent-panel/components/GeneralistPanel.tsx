@@ -1632,7 +1632,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           onStopOf={(c) => (subagentStoppable(c) ? () => void agentStopSubagent(c.id) : undefined)}
           onOpenOf={(c) => (c.payload?.kind === "subagent" ? () => openSubagents(c.id) : undefined)}
           renderScriptCall={draw}
-          stands={(c) => isScriptCard(c) || ["edit", "run"].includes(getToolKind(c.tool))}
+          stands={(c) => !["read", "search", "check"].includes(getToolKind(c.tool))}
+          isCard={isScriptCard}
         />
       );
     },

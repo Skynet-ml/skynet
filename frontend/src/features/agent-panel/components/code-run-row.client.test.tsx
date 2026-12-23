@@ -314,3 +314,30 @@ void test("a script with very many calls shows the exact total and one line for 
   assert.match(container.textContent!, /and 1000 more changes · and 1 more call that only read(?!s)/);
   await unmount();
 });
+
+void test("a script that did not run says so, and not that the user declined it", async () => {
+  const { container, unmount } = await mount(
+    row(script({ status: "error" }, { outcome: { state: "refused", calls: 0 } })),
+  );
+  await click(buttons(container)[0]!);
+  assert.match(container.textContent!, /The code did not run\./);
+  assert.doesNotMatch(container.textContent!, /declined/i);
+  await unmount();
+});
+
+void test("code with a fence in it stays in one block", async () => {
+  const code = "/*\n```\n*/\nreturn 1;";
+  const { container, unmount } = await mount(
+    row(script({}, { arguments: { code } })),
+  );
+  await click(buttons(container)[0]!);
+  await click(buttons(container).find((b) => b.textContent === "Code")!);
+  // The markdown parser loads with the first opened code.
+  for (let i = 0; i < 100 && !container.querySelector("pre"); i++) {
+    await React.act(async () => new Promise((done) => setTimeout(done, 20)));
+  }
+  const blocks = container.querySelectorAll("pre");
+  assert.equal(blocks.length, 1, container.innerHTML);
+  assert.ok(blocks[0]!.textContent!.includes(code), blocks[0]!.textContent!);
+  await unmount();
+});

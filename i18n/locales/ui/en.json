@@ -5207,6 +5207,7 @@
   "agent.code_run.done": "Ran code",
   "agent.code_run.calls": "{count, plural, one {# tool call} other {# tool calls}}",
   "agent.code_run.calls_label": "Tool calls from the code",
+  "agent.code_run.refused": "The code did not run.",
   "agent.code_run.declined": "You declined a tool call, so the code stopped.",
   "agent.code_run.time": "The code reached its time limit and stopped.",
   "agent.code_run.limit": "The code reached its limit of tool calls and stopped.",

@@ -5207,6 +5207,7 @@
   "agent.code_run.done": "Code ausgeführt",
   "agent.code_run.calls": "{count, plural, one {# Tool-Aufruf} other {# Tool-Aufrufe}}",
   "agent.code_run.calls_label": "Tool-Aufrufe aus dem Code",
+  "agent.code_run.refused": "Der Code wurde nicht ausgeführt.",
   "agent.code_run.declined": "Du hast einen Tool-Aufruf abgelehnt, daher wurde der Code angehalten.",
   "agent.code_run.time": "Der Code hat sein Zeitlimit erreicht und wurde angehalten.",
   "agent.code_run.limit": "Der Code hat sein Limit an Tool-Aufrufen erreicht und wurde angehalten.",

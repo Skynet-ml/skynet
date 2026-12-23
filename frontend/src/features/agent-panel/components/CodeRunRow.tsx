@@ -23,6 +23,7 @@ const MessageMarkdown = dynamic(
 
 /** What the row says of a script that did not finish by itself. */
 const STATE_TEXT = {
+  refused: "agent.code_run.refused",
   declined: "agent.code_run.declined",
   time: "agent.code_run.time",
   limit: "agent.code_run.limit",
@@ -43,6 +44,8 @@ interface CallRowProps {
   renderScriptCall?: (call: AgentToolCall) => React.ReactNode;
   /** Whether a script's call stays below its line after the script ends. */
   stands?: (call: AgentToolCall) => boolean;
+  /** Whether a script's call draws a card, which never folds away. */
+  isCard?: (call: AgentToolCall) => boolean;
 }
 
 /** One call's row, with the calls inside it as rows of the same kind. */
@@ -57,6 +60,7 @@ export function CallRow({ call, ...rest }: CallRowProps) {
         calls={own ?? []}
         renderCall={rest.renderScriptCall ?? row}
         stands={rest.stands}
+        isCard={rest.isCard}
       />
     );
   }
@@ -80,6 +84,7 @@ interface CodeRunRowProps {
   /** Draws one of those calls as its normal row. */
   renderCall: (call: AgentToolCall) => React.ReactNode;
   stands?: (call: AgentToolCall) => boolean;
+  isCard?: (call: AgentToolCall) => boolean;
 }
 
 /**
@@ -88,10 +93,10 @@ interface CodeRunRowProps {
  * changes and cards stay there after it ends. The open row has the code behind
  * its own control, the other calls and the result.
  */
-export function CodeRunRow({ call, calls, renderCall, stands }: CodeRunRowProps) {
+export function CodeRunRow({ call, calls, renderCall, stands, isCard }: CodeRunRowProps) {
   const running = call.status === "running";
   const elapsed = useElapsedMs(call);
-  const open = openCalls(calls, running, stands);
+  const open = openCalls(calls, running, stands, isCard);
   const folded = calls.filter((c) => !open.includes(c));
   const code = codeOf(call.payload?.arguments);
   const outcome = running ? null : codeRunOutcome(call);
@@ -109,7 +114,9 @@ export function CodeRunRow({ call, calls, renderCall, stands }: CodeRunRowProps)
       aria-label={msg("agent.code_run.calls_label")}
       className="flex min-w-0 flex-col gap-0.5"
     >
-      {shown.map(renderCall)}
+      {shown.map((c) => (
+        <React.Fragment key={c.id}>{renderCall(c)}</React.Fragment>
+      ))}
     </div>
   );
   return (

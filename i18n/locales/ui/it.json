@@ -5207,6 +5207,7 @@
   "agent.code_run.done": "Codice eseguito",
   "agent.code_run.calls": "{count, plural, one {# chiamata a strumento} other {# chiamate a strumenti}}",
   "agent.code_run.calls_label": "Chiamate a strumenti dal codice",
+  "agent.code_run.refused": "Il codice non è stato eseguito.",
   "agent.code_run.declined": "Hai rifiutato una chiamata a strumento, quindi il codice si è fermato.",
   "agent.code_run.time": "Il codice ha raggiunto il limite di tempo e si è fermato.",
   "agent.code_run.limit": "Il codice ha raggiunto il limite di chiamate a strumenti e si è fermato.",

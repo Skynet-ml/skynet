@@ -5207,6 +5207,7 @@
   "agent.code_run.done": "Code exécuté",
   "agent.code_run.calls": "{count, plural, one {# appel d’outil} other {# appels d’outils}}",
   "agent.code_run.calls_label": "Appels d’outils depuis le code",
+  "agent.code_run.refused": "Le code n’a pas été exécuté.",
   "agent.code_run.declined": "Vous avez refusé un appel d’outil, le code s’est donc arrêté.",
   "agent.code_run.time": "Le code a atteint sa limite de temps et s’est arrêté.",
   "agent.code_run.limit": "Le code a atteint sa limite d’appels d’outils et s’est arrêté.",

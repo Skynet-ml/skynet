@@ -5207,6 +5207,7 @@
   "agent.code_run.done": "Код выполнен",
   "agent.code_run.calls": "{count, plural, one {# вызов инструмента} few {# вызова инструментов} many {# вызовов инструментов} other {# вызова инструментов}}",
   "agent.code_run.calls_label": "Вызовы инструментов из кода",
+  "agent.code_run.refused": "Код не был запущен.",
   "agent.code_run.declined": "Вы отклонили вызов инструмента, поэтому код остановлен.",
   "agent.code_run.time": "Код достиг лимита времени и остановлен.",
   "agent.code_run.limit": "Код достиг лимита вызовов инструментов и остановлен.",

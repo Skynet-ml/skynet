@@ -5207,6 +5207,7 @@
   "agent.code_run.done": "Код виконано",
   "agent.code_run.calls": "{count, plural, one {# виклик інструмента} few {# виклики інструментів} many {# викликів інструментів} other {# виклику інструментів}}",
   "agent.code_run.calls_label": "Виклики інструментів із коду",
+  "agent.code_run.refused": "Код не було запущено.",
   "agent.code_run.declined": "Ви відхилили виклик інструмента, тому код зупинено.",
   "agent.code_run.time": "Код досяг ліміту часу й зупинився.",
   "agent.code_run.limit": "Код досяг ліміту викликів інструментів і зупинився.",

@@ -5207,6 +5207,7 @@
   "agent.code_run.done": "कोड चलाया",
   "agent.code_run.calls": "{count, plural, one {# टूल कॉल} other {# टूल कॉल}}",
   "agent.code_run.calls_label": "कोड से किए गए टूल कॉल",
+  "agent.code_run.refused": "कोड नहीं चला।",
   "agent.code_run.declined": "आपने एक टूल कॉल अस्वीकार किया, इसलिए कोड रुक गया।",
   "agent.code_run.time": "कोड अपनी समय सीमा तक पहुँचकर रुक गया।",
   "agent.code_run.limit": "कोड टूल कॉल की अपनी सीमा तक पहुँचकर रुक गया।",

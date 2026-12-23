@@ -5207,6 +5207,7 @@
   "agent.code_run.done": "코드 실행함",
   "agent.code_run.calls": "{count, plural, other {도구 호출 #회}}",
   "agent.code_run.calls_label": "코드에서 실행한 도구 호출",
+  "agent.code_run.refused": "코드가 실행되지 않았습니다.",
   "agent.code_run.declined": "도구 호출을 거부하여 코드가 중지되었습니다.",
   "agent.code_run.time": "코드가 시간 제한에 도달하여 중지되었습니다.",
   "agent.code_run.limit": "코드가 도구 호출 한도에 도달하여 중지되었습니다.",

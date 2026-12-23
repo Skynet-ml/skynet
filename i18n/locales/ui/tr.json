@@ -5207,6 +5207,7 @@
   "agent.code_run.done": "Kod çalıştırıldı",
   "agent.code_run.calls": "{count, plural, one {# araç çağrısı} other {# araç çağrısı}}",
   "agent.code_run.calls_label": "Koddan yapılan araç çağrıları",
+  "agent.code_run.refused": "Kod çalıştırılmadı.",
   "agent.code_run.declined": "Bir araç çağrısını reddettiğiniz için kod durdu.",
   "agent.code_run.time": "Kod süre sınırına ulaştı ve durdu.",
   "agent.code_run.limit": "Kod araç çağrısı sınırına ulaştı ve durdu.",
