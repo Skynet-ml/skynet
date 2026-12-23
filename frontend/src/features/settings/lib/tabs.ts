@@ -63,6 +63,8 @@ export type SettingsTabMeta = {
   rowKeys?: readonly MessageKey[];
   /** The same, for the rows that only the Mac app shows. */
   macRowKeys?: readonly MessageKey[];
+  /** The same, for the rows that only the web shows. */
+  webRowKeys?: readonly MessageKey[];
   group: "account" | "workflows" | "integrations" | "billing" | "system";
   adminOnly?: boolean;
 };
@@ -72,20 +74,52 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     icon: Shapes,
     labelKey: "settings.tab.wizard",
     keywordsKey: "app.shell.search.kw.wizard",
+    rowKeys: [
+      "settings.optimization.title",
+      "settings.optimization.engine.label",
+      "settings.optimization.task_model.label",
+      "settings.optimization.reflection_model.label",
+    ],
+    webRowKeys: ["settings.setup_billing.label"],
     group: "workflows",
   },
   account: {
     icon: User,
     labelKey: "settings.tab.account",
     keywordsKey: "app.shell.search.kw.account",
-    rowKeys: ["settings.motion.label"],
+    rowKeys: [
+      "settings.account.username.label",
+      "settings.account.role.label",
+      "shared.language.switch_aria",
+      "settings.account.theme.title",
+      "settings.account.custom_theme.title",
+      "settings.motion.label",
+      "experience.level.title",
+      "experience.rerun.label",
+      "app.shell.account.docs",
+      "legal.source_link",
+    ],
     group: "account",
   },
   notifications: {
     icon: Bell,
     labelKey: "settings.tab.notifications",
     keywordsKey: "app.shell.search.kw.notifications",
-    rowKeys: ["settings.notifications.chat", "settings.notifications.sound"],
+    rowKeys: [
+      "settings.notifications.chat",
+      "settings.notifications.sound",
+      "settings.notifications.hold.label",
+      "settings.notifications.hold.channels",
+      "notifications.channel.slack",
+      "settings.notifications.grid.label",
+      "notifications.event.budget_near",
+      "notifications.event.failed",
+      "notifications.event.finished",
+      "notifications.event.new_best",
+      "notifications.event.stuck",
+      "notifications.event.shared",
+      "notifications.event.product_news",
+    ],
     group: "account",
   },
   chat: {
@@ -109,7 +143,12 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     icon: BracketsCurly,
     labelKey: "settings.tab.code",
     keywordsKey: "app.shell.search.kw.code",
-    rowKeys: ["settings.code.wrap"],
+    rowKeys: [
+      "settings.code.font",
+      "settings.code.size",
+      "settings.code.wrap",
+      "settings.code.markers",
+    ],
     macRowKeys: [
       "settings.terminal.title",
       "settings.terminal.cursor",
@@ -123,60 +162,104 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     icon: Palette,
     labelKey: "settings.tab.mods",
     keywordsKey: "app.shell.search.kw.mods",
+    rowKeys: ["settings.mods.title"],
     group: "account",
   },
   security: {
     icon: Lock,
     labelKey: "settings.tab.security",
     keywordsKey: "app.shell.search.kw.security",
+    rowKeys: [
+      "settings.security.totp.label",
+      "settings.security.passkeys.label",
+      "settings.security.connected.label",
+      "settings.security.macs.label",
+    ],
     group: "account",
   },
   privacy: {
     icon: ShieldCheck,
     labelKey: "settings.tab.privacy",
     keywordsKey: "app.shell.search.kw.privacy",
+    rowKeys: [
+      "settings.privacy.analytics.label",
+      "settings.model_privacy.label",
+      "settings.privacy.clear_cache.label",
+      "settings.privacy.copy_username.label",
+      "settings.privacy.copy_email.label",
+      "settings.privacy.export.label",
+      "settings.privacy.delete.label",
+      "legal.terms_link",
+      "legal.privacy_link",
+    ],
     group: "account",
   },
   billing: {
     icon: CreditCard,
     labelKey: "settings.tab.billing",
     keywordsKey: "app.shell.search.kw.billing",
+    rowKeys: [
+      "billing.popover.title",
+      "billing.action.add_funds",
+      "billing.transactions.title",
+      "billing.profile.title",
+      "billing.payment_methods.title",
+    ],
     group: "billing",
   },
   usage: {
     icon: ChartBar,
     labelKey: "settings.tab.usage",
     keywordsKey: "app.shell.search.kw.usage",
+    rowKeys: [
+      "localUsage.cost",
+      "localUsage.tokens",
+      "localUsage.totals",
+      "localUsage.totals.cached",
+      "localUsage.totals.uncached",
+      "localUsage.totals.output",
+      "localUsage.totals.savings",
+      "localUsage.share.costByType",
+      "localUsage.share.tokensByType",
+      "localUsage.breakdown.models",
+    ],
+    macRowKeys: ["localUsage.extras", "localUsage.creditsLeft"],
     group: "billing",
   },
   providers: {
     icon: Plug,
     labelKey: "settings.tab.providers",
     keywordsKey: "app.shell.search.kw.providers",
+    rowKeys: ["settings.keys.json_title"],
     group: "integrations",
   },
   connectors: {
     icon: HardDrives,
     labelKey: "settings.tab.connectors",
     keywordsKey: "app.shell.search.kw.connectors",
+    macRowKeys: ["connectors.tabs.remote", "connectors.tabs.local"],
+    webRowKeys: ["connectors.mcp.heading"],
     group: "integrations",
   },
   secrets: {
     icon: Key,
     labelKey: "settings.tab.secrets",
     keywordsKey: "app.shell.search.kw.secrets",
+    rowKeys: ["settings.secrets.title"],
     group: "integrations",
   },
   api: {
     icon: Code,
     labelKey: "settings.tab.api",
     keywordsKey: "app.shell.search.kw.api",
+    rowKeys: ["settings.api.title", "settings.api.docs_label", "settings.api.guide_label"],
     group: "integrations",
   },
   admin: {
     icon: HardDrive,
     labelKey: "settings.tab.admin",
     keywordsKey: "app.shell.search.kw.admin",
+    rowKeys: ["settings.admin.storage.title", "settings.admin.activity.title"],
     group: "system",
     adminOnly: true,
   },
@@ -197,8 +280,8 @@ export function visibleSettingsTabs(isAdmin: boolean, hostedAvailable = true): S
 
 /** The localized words a search matches a tab by, next to its name. */
 export function settingsTabKeywords(tab: SettingsTab): string[] {
-  const { keywordsKey, rowKeys = [], macRowKeys = [] } = SETTINGS_TABS[tab];
-  const rows = isLocalMode() ? [...rowKeys, ...macRowKeys] : rowKeys;
+  const { keywordsKey, rowKeys = [], macRowKeys = [], webRowKeys = [] } = SETTINGS_TABS[tab];
+  const rows = [...rowKeys, ...(isLocalMode() ? macRowKeys : webRowKeys)];
   return [...splitKeywords(msg(keywordsKey)), ...rows.flatMap((key) => splitKeywords(msg(key)))];
 }
 

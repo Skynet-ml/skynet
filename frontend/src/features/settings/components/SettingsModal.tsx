@@ -1362,6 +1362,8 @@ export function SettingsModal() {
               data-settings-search
               className="px-3 pt-3"
               onKeyDown={(e) => {
+                // Safari ends an input method's composition before this Enter, and only 229 tells.
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === "Enter" && query.trim() && found[0]) selectTab(found[0]);
               }}
             >

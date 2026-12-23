@@ -171,6 +171,26 @@ export function readDevicePrefs(): DevicePrefs {
   return cache;
 }
 
+const SOUND_CACHE = "device-prefs";
+const SOUND_OFF_URL = "/prefs/notify-sound-off";
+let soundWrite: Promise<unknown> = Promise.resolve();
+
+/**
+ * Store the sound choice where the web push worker (`public/sw.js`) reads it, because a worker
+ * has no localStorage. An entry means off; no entry means on. The writes run one by one, so the
+ * last choice stays.
+ */
+function storeSoundForWorker(): void {
+  if (typeof caches === "undefined") return;
+  soundWrite = soundWrite
+    .then(async () => {
+      if (readDevicePrefs().notifySound) return caches.delete(SOUND_CACHE);
+      const cache = await caches.open(SOUND_CACHE);
+      return cache.put(SOUND_OFF_URL, new Response("off"));
+    })
+    .catch(() => undefined);
+}
+
 /** Put the choices that CSS and `matchMedia` read on the page's root element. */
 function applyToPage(prefs: DevicePrefs): void {
   const root = document.documentElement;
@@ -205,6 +225,7 @@ export function setDevicePrefs(patch: Partial<DevicePrefs>): void {
     }
   }
   applyToPage(next);
+  storeSoundForWorker();
   listeners.forEach((listener) => listener());
 }
 
