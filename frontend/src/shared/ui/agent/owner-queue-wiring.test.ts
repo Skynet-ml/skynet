@@ -8,7 +8,7 @@ import { askBody, isQuestionTooLong, trimHistory, MAX_QUESTION_CHARS } from "../
 import { handleComposerEscape } from "./composer-keys.ts";
 import { midTurnOf, SteerQueue } from "./steer-queue.ts";
 import { visibleSuggestion } from "./next-prompt.ts";
-import { keepModelMarks, splitMarks, withMarks } from "./model-marks.ts";
+import { NO_PARTS, asMessage, asWritten, changed, partsToWire } from "./model-parts.ts";
 import { dispatchGeneralistEvent } from "../../../features/agent-panel/lib/stream-events.ts";
 import { editMode, editTarget, retryMode } from "../../../features/agent-panel/lib/edit-turn.ts";
 import { carriesPicks } from "../../../features/agent-panel/lib/user-input.ts";
@@ -261,7 +261,7 @@ test("R2 an idle next-prompt hint cannot block streaming Escape", () => {
     const callback = expression(file, action, {
       MAX_MODEL_TAGS: 8, moveTags: () => [],
       activeKeyRef: { current: "chat" }, sessionsRef: { current: new Map([["chat", { messages }]]) },
-      runtimesRef: { current: new Map() }, editMode, editTarget, retryMode, carriesPicks, keepModelMarks, withMarks, BACKGROUND_WAKE,
+      runtimesRef: { current: new Map() }, editMode, editTarget, retryMode, carriesPicks, asMessage, asWritten, changed, NO_PARTS, tagsAfter: () => [], BACKGROUND_WAKE,
       steerQueueFor: () => queue, steerStore: queue, messages, setMessages: () => {}, patchSession: () => {}, dropLateInputs: () => {},
       autoFixAttemptsRef: { current: 0 }, requestRun: () => {}, runAgent: () => {},
       rollbackRefused: () => false, hostCliCapabilities: () => null, modelRef: { current: null },
@@ -279,6 +279,7 @@ for (const name of ["postAgentSteer", "withdrawAgentSteers"]) {
     const controller = new AbortController();
     let signal: AbortSignal | undefined;
     const callback = expression("src/shared/lib/api.ts", name, {
+      asWritten, partsToWire,
       AbortSignal: { timeout: () => controller.signal },
       request: (_path: string, init: RequestInit) => {
         signal = init.signal ?? undefined;
@@ -307,8 +308,8 @@ test("R2 Composer retains an over-limit mid-turn draft", () => {
 
 test("R2 a missing generalist session preserves queued input", () => {
   const source = readFileSync(new URL("../../../features/agent-panel/hooks/use-generalist-agent.ts", import.meta.url), "utf8");
-  const callbackBody = /queue\.setSend\(\(text\) => \{([\s\S]*?)\}\);/.exec(source)![1]!;
-  const send = new Function("sessionsRef", "requestRun", "key", `return (text) => {${callbackBody}}`)({ current: new Map() }, () => assert.fail("started without session"), "chat");
+  const callbackBody = /queue\.setSend\(\(message\) => \{([\s\S]*?)\}\);/.exec(source)![1]!;
+  const send = new Function("sessionsRef", "requestRun", "key", `return (message) => {${callbackBody}}`)({ current: new Map() }, () => assert.fail("started without session"), "chat");
   assert.equal(send("keep"), false);
 });
 
@@ -338,7 +339,7 @@ for (const owner of ["generalist"] as const) {
     const file = "src/features/agent-panel/hooks/use-generalist-agent.ts";
     const store = { applied: () => true };
     const callback = expression(file, "applySteer", {
-      splitMarks, withMarks, controller, rt: { controller: new AbortController(), replyBuf: "new answer" },
+      controller, rt: { controller: new AbortController(), replyBuf: "new answer" },
       abortRef: { current: new AbortController() }, steerAnchor: oldQuestion,
       steerQueue: store, key: "chat", patchMessages: (_key: string, update: Parameters<typeof patch>[0]) => patch(update),
       setMessages: patch, dropPendingRows: () => assert.fail("cleared replacement tools"),
@@ -352,7 +353,7 @@ for (const owner of ["generalist"] as const) {
 
 test("R2 docs refuses an over-length queued question without losing it", () => {
   const callback = expression(docs, "sendQueued", {
-    askLatestRef: { current: () => assert.fail("started over-length ask") }, isQuestionTooLong,
+    askLatestRef: { current: () => assert.fail("started over-length ask") }, isQuestionTooLong, asWritten,
   });
   assert.equal(callback("x".repeat(8001)), false);
 });

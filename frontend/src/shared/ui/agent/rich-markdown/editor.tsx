@@ -44,6 +44,7 @@ import {
 
 import { ModelTagLogo } from "../model-tag-token";
 import { modelTagKey, sameTags, type TaggableModel } from "../model-tags";
+import { NO_PARTS, sameParts, type ModelParts } from "../model-parts";
 import type { ModelTag } from "../types";
 import { normalizeLink, parseMarkdown, schema, serializeMarkdown, serializeTagged } from "./markdown";
 import { markdownInputRules, markdownKeymaps } from "./rules";
@@ -131,7 +132,9 @@ interface RichMarkdownEditorProps {
   value: string;
   /** The tagged models in `value`. Without it, a changed `value` has none. Text alone tags nothing. */
   tags?: readonly ModelTag[];
-  onChange: (text: string, tags: ModelTag[]) => void;
+  /** The places in `value` that the user did not write. Without it, a changed `value` has none. */
+  parts?: ModelParts;
+  onChange: (text: string, tags: ModelTag[], parts: ModelParts) => void;
   /** Runs before the editor's own keys; true means the host handled the key. */
   onKeyDown?: (event: KeyboardEvent, view: EditorView) => boolean;
   /** Runs before the editor's own paste; true means the host handled it. */
@@ -195,16 +198,21 @@ function paintPlugin(paintRef: React.RefObject<EditorPaint | undefined>) {
         if (paint?.mentions || skills.size)
           state.doc.descendants((node, pos) => {
             if (!node.isText || node.marks.some((m) => m.type === M.code)) return;
+            // A name that the user did not write does nothing, so it gets no token.
+            const own = (from: number, to: number) => !state.doc.rangeHasMark(from, to, M.model_part);
             if (paint?.mentions)
               for (const m of node.text!.matchAll(MENTION))
-                if (!tags.some((tag) => tag.from === pos + m.index))
+                if (
+                  !tags.some((tag) => tag.from === pos + m.index) &&
+                  own(pos + m.index, pos + m.index + m[0].length)
+                )
                   decos.push(
                     Decoration.inline(pos + m.index, pos + m.index + m[0].length, {
                       class: "text-primary",
                     }),
                   );
             for (const m of node.text!.matchAll(SKILL))
-              if (skills.has(m[1]!)) {
+              if (skills.has(m[1]!) && own(pos + m.index, pos + m.index + m[0].length)) {
                 const at = pos + m.index;
                 // The book icon stands in for the "$"; the text keeps `$name` for the backend.
                 // `data-skill-*` lets the composer find the token for its hover card.
@@ -459,6 +467,7 @@ function LinkField({
 export function RichMarkdownEditor({
   value,
   tags,
+  parts,
   onChange,
   onKeyDown,
   onPaste,
@@ -490,7 +499,7 @@ export function RichMarkdownEditor({
   // Only the first list of models tags what stands in the text; a later one could change its host.
   const modelsSeen = React.useRef(false);
   // The text and tags this editor last sent to the host; a different value came from outside.
-  const emitted = React.useRef({ text: value, tags: tags ?? [] });
+  const emitted = React.useRef({ text: value, tags: tags ?? [], parts: parts ?? NO_PARTS });
   const [focused, setFocused] = React.useState(false);
   const [popupFocus, setPopupFocus] = React.useState(false);
   const [stylesOpen, setStylesOpen] = React.useState(false);
@@ -510,7 +519,7 @@ export function RichMarkdownEditor({
     const records = tagRecordPlugin(() => paintRef.current?.models ?? []);
     const view = new EditorView(host, {
       state: EditorState.create({
-        doc: parseMarkdown(value, tags),
+        doc: parseMarkdown(value, tags, parts),
         plugins: [
           records.plugin,
           new Plugin({
@@ -565,7 +574,7 @@ export function RichMarkdownEditor({
           if (!tr.getMeta(EXTERNAL)) {
             const sent = serializeTagged(next.doc);
             emitted.current = sent;
-            props.current.onChange(sent.text, sent.tags);
+            props.current.onChange(sent.text, sent.tags, sent.parts);
           }
         }
         if (docChanged || tr.selectionSet) props.current.onSelectionChange?.(view);
@@ -594,13 +603,19 @@ export function RichMarkdownEditor({
   React.useLayoutEffect(() => {
     const view = viewRef.current;
     const last = emitted.current;
-    if (!view || (value === last.text && (!tags || sameTags(tags, last.tags)))) return;
-    emitted.current = { text: value, tags: tags ?? [] };
-    const doc = parseMarkdown(value, tags);
+    if (
+      !view ||
+      (value === last.text &&
+        (!tags || sameTags(tags, last.tags)) &&
+        (!parts || sameParts(parts, last.parts)))
+    )
+      return;
+    emitted.current = { text: value, tags: tags ?? [], parts: parts ?? NO_PARTS };
+    const doc = parseMarkdown(value, tags, parts);
     const tr = view.state.tr.replaceWith(0, view.state.doc.content.size, doc.content);
     tr.setSelection(Selection.atEnd(tr.doc)).setMeta(EXTERNAL, true);
     view.dispatch(tr);
-  }, [value, tags]);
+  }, [value, tags, parts]);
 
   const paintKey = paint ? `${paint.slashLength}:${paint.mentions}:${paint.skills.join(" ")}` : "";
   React.useLayoutEffect(() => {

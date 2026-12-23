@@ -45,6 +45,8 @@ import type { ApiSource } from "@/shared/lib/api-route";
 import { wasLinked } from "@/shared/hooks/use-linked-account";
 import { readResourcePick, resolveResourceMode } from "@/shared/lib/resource-mode";
 import { getActiveLocale } from "@/shared/lib/runtime-locale";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { asWritten, partsToWire, type Message } from "../ui/agent/model-parts.ts";
 import {
   gitPickerPath,
   // @ts-expect-error TS5097: node strip-types tests need the .ts extension.
@@ -4000,15 +4002,20 @@ export async function removeSharedAccess(kind: SharedItemKind, id: string) {
  *  the message's id, which a later `steer_applied` event or withdraw names. */
 export async function postAgentSteer(
   steerKey: string,
-  text: string,
+  message: Message,
   source?: ApiSource,
 ): Promise<string> {
+  const written = asWritten(message);
   const res = await request<{ id: string }>(
     "/optimizations/agent-steer",
     {
       method: "POST",
       signal: AbortSignal.timeout(30_000),
-      body: JSON.stringify({ steer_key: steerKey, text }),
+      body: JSON.stringify({
+        steer_key: steerKey,
+        text: written.text,
+        model_parts: partsToWire(written),
+      }),
     },
     source,
   );

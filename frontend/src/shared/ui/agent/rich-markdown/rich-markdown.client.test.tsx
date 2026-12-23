@@ -10,7 +10,15 @@ import { JSDOM } from "jsdom";
 import { EditorState, TextSelection } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
-import { escapeText, normalizeLink, parseMarkdown, schema, serializeMarkdown } from "./markdown";
+import { type ModelParts } from "../model-parts";
+import {
+  escapeText,
+  normalizeLink,
+  parseMarkdown,
+  schema,
+  serializeMarkdown,
+  serializeTagged,
+} from "./markdown";
 import { enterIsEditing } from "./rules";
 
 // prosemirror-keymap reads the platform when it loads, before jsdom replaces navigator.
@@ -76,6 +84,73 @@ void test("Markdown drafts survive the editor unchanged", () => {
     assert.equal(roundTrip(text), text);
 });
 
+/** A text with its parts in ⟦ ⟧. */
+const show = (text: string, parts: ModelParts) =>
+  [...parts]
+    .reverse()
+    .reduce((out, [a, b]) => `${out.slice(0, a)}⟦${out.slice(a, b)}⟧${out.slice(b)}`, text);
+
+function read(marked: string): [string, ModelParts] {
+  const start = marked.indexOf("⟦");
+  const end = marked.indexOf("⟧") - 1;
+  return [marked.replace(/[⟦⟧]/g, ""), [[start, end]]];
+}
+
+void test("the places that the user did not write survive the editor", () => {
+  for (const marked of [
+    "⟦/name Alpha⟧",
+    "> ⟦Deploy with $deploy now?⟧\n\nyes",
+    "> ⟦Open @src/a_b.py or a.b-c?⟧\n\nmine @src/a_b.py",
+    "- ⟦/a⟧\n- /b",
+    "1. mine\n2. ⟦5 things: x⟧",
+    "```py\n⟦$deploy⟧ mine\n```",
+    "`⟦$deploy⟧` $deploy",
+    "**⟦/tmp⟧** and *mine*",
+    "$dep⟦loy⟧ x",
+    "😀 ⟦😀 /x⟧ 😀",
+    "a ⟦/x⟧\nb",
+    "> ⟦*Best* of [a](https://example.com/x) &amp; <b>?⟧ mine",
+  ]) {
+    const [text, parts] = read(marked);
+    const sent = serializeTagged(parseMarkdown(text, [], parts));
+    const plain = serializeTagged(parseMarkdown(text));
+    assert.equal(sent.text, plain.text);
+    assert.deepEqual(plain.parts, []);
+    // Each name character of the part stays in a part.
+    const inPart = (at: number) => sent.parts.some(([a, b]) => at >= a && at < b);
+    if (sent.text === text) {
+      for (let i = parts[0]![0]; i < parts[0]![1]; i++)
+        if (/[\w$@/]/.test(text[i]!)) assert.ok(inPart(i), show(sent.text, sent.parts));
+    } else assert.ok(sent.parts.length, marked);
+  }
+  assert.equal(
+    (({ text, parts }) => show(text, parts))(serializeTagged(parseMarkdown(...([...read("> ⟦Use $deploy now?⟧\n\nyes $deploy")].toSpliced(1, 0, []) as [string, [], ModelParts])))),
+    "> ⟦Use $deploy now?⟧\n\nyes $deploy",
+  );
+});
+
+void test("text that the user types in a model's name is part of it, and next to it is the user's", async () => {
+  const [text, parts] = read("⟦/name⟧ x");
+  const at = async (pos: number, typed: string) => {
+    const editor = await mount(text, parts);
+    await editor.select(pos, pos);
+    await editor.type(typed);
+    const record = editor.records.at(-1);
+    await editor.unmount();
+    return record;
+  };
+  assert.equal(await at(3, "zz"), "⟦/nzzame⟧ x");
+  assert.equal(await at(6, "zz"), "⟦/name⟧zz x");
+  assert.equal(await at(1, "zz "), "zz ⟦/name⟧ x");
+  const editor = await mount(text, parts);
+  await editor.select(1, 6);
+  await editor.type("/name");
+  assert.equal(editor.records.at(-1), "/name x");
+  await editor.press("z", { [mod]: true });
+  assert.equal(editor.records.at(-1), "⟦/name⟧ x");
+  await editor.unmount();
+});
+
 void test("plain text that looks like syntax stays plain", () => {
   assert.equal(roundTrip("2 * 3 = 6"), "2 * 3 = 6");
   assert.equal(roundTrip("snake_case_name"), "snake_case_name");
@@ -135,16 +210,21 @@ type EditorElement = HTMLElement & { pmView: EditorView };
  * Returns:
  *   The editor element, the drafts it sent, and helpers to type, press and unmount.
  */
-async function mount(initial: string) {
+async function mount(initial: string, initialParts: ModelParts = []) {
   const drafts: string[] = [];
+  const records: string[] = [];
   function Host() {
     const [value, setValue] = React.useState(initial);
+    const [parts, setParts] = React.useState(initialParts);
     return (
       <RichMarkdownEditor
         value={value}
-        onChange={(text) => {
+        parts={parts}
+        onChange={(text, _tags, next) => {
           drafts.push(text);
+          records.push(show(text, next));
           setValue(text);
+          setParts(next);
         }}
         placeholder="Ask"
       />
@@ -166,6 +246,7 @@ async function mount(initial: string) {
     editor,
     view,
     drafts,
+    records,
     // Types as the browser does: each character goes through the input rules.
     type: async (text: string) => {
       for (const ch of text)

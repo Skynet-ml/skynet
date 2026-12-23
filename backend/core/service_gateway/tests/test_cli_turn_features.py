@@ -936,7 +936,7 @@ async def test_a_quoted_question_steered_mid_turn_loads_no_skill() -> None:
     assert provider.steers == [_LATE_SENT + cli_turn._CODEX_ESCAPE_NOTE]
 
 
-# Each sender of text that the user did not type, as the app writes it (model-marks.test.ts checks the writers).
+# Each sender of text that the user did not type, as the server marks it for the host.
 _MODEL_PLACES = {
     "question": "> \u2063{}\u2064\nNo",
     "picked option": "> \u2063Which?\u2064\n\u2063{}\u2064",

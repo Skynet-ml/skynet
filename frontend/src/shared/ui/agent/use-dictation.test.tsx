@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { after, afterEach, it } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
+import { asWritten, type Message } from "./model-parts";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -804,8 +805,8 @@ void it("a chat change after Send keeps the words in the draft and sends nothing
 
 void it("a chat change ends a running take, and its words go to the chat it started in", async () => {
   const words: Record<string, string> = { a: "hello", b: "" };
-  const onUpdate = (chat: string) => (update: (text: string) => string) => {
-    words[chat] = update(words[chat]!);
+  const onUpdate = (chat: string) => (update: (text: string) => Message) => {
+    words[chat] = asWritten(update(words[chat]!)).text;
   };
   const composer = await mountDraftComposer("hello", undefined, { onUpdate: onUpdate("a") });
   await React.act(async () => composer.state.set({ chatKey: 2, onUpdate: onUpdate("b") }));

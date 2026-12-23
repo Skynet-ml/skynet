@@ -17,7 +17,7 @@ const key = (k: string, mods: Partial<{ shiftKey: boolean; altKey: boolean; ctrl
 
 const caret = (value: string, at: number, end = at) => ({ value, selectionStart: at, selectionEnd: end });
 
-const entry = (text: string) => ({ text, tags: [] });
+const entry = (text: string) => ({ text, tags: [], parts: [] });
 /** `stepHistory` on texts without tags. */
 function stepText(texts: string[], nav: HistoryNav, value: string, direction: "older" | "newer") {
   const step = stepHistory(texts.map(entry), nav, entry(value), direction);
@@ -42,9 +42,22 @@ test("sentHistory keeps two messages in a row with one text and different tags",
   const tags = [{ value: "m", label: "M", at: [[0, 2]] as const }];
   const sent = (modelTags?: typeof tags): AgentMessage => ({ role: "user", content: "@M", modelTags });
   assert.deepEqual(sentHistory([sent(tags), sent(tags), sent()]), [
-    { text: "@M", tags },
-    { text: "@M", tags: [] },
+    { text: "@M", tags, parts: [] },
+    { text: "@M", tags: [], parts: [] },
   ]);
+});
+
+test("a recalled message carries the places that the user did not write, and they tell two texts apart", () => {
+  const messages: AgentMessage[] = [
+    { role: "user", content: "$deploy", modelParts: [[0, 7]] },
+    { role: "user", content: "$deploy" },
+  ];
+  const entries = sentHistory(messages);
+  assert.deepEqual(entries.map(({ parts }) => parts), [[[0, 7]], []]);
+  const last = stepHistory(entries, HISTORY_IDLE, entry("mine"), "older")!;
+  const first = stepHistory(entries, last.nav, last.entry, "older")!;
+  assert.deepEqual(first.entry, entries[0]);
+  assert.deepEqual(stepHistory(entries, first.nav, first.entry, "newer")?.entry, entries[1]);
 });
 
 test("historyKeyDirection: Up only on the first line, Down only on the last line", () => {

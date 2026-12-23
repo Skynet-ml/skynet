@@ -5,7 +5,8 @@ import ts from "typescript";
 
 import { registerHooks } from "node:module";
 
-import { withMarks } from "../../../shared/ui/agent/model-marks.ts";
+import { show, written } from "../../../shared/ui/agent/__fixtures__/written.ts";
+import { asMessage, asWritten, changed, NO_PARTS, type Message } from "../../../shared/ui/agent/model-parts.ts";
 
 // screen-agent.ts imports its neighbours the way the app's bundler resolves
 // them; the plain node runner needs the file paths.
@@ -19,6 +20,13 @@ registerHooks({
         : new URL(`${specifier}.ts`, screenAgentUrl);
       return { shortCircuit: true, url: url.href };
     }
+    const base = specifier.startsWith("@/")
+      ? new URL(specifier.slice(2), srcUrl)
+      : specifier.startsWith("./") && context.parentURL?.includes("/shared/")
+        ? new URL(specifier, context.parentURL)
+        : null;
+    if (base && !/\.[a-z]+$/.test(base.pathname))
+      return { shortCircuit: true, url: `${base.href}.ts` };
     return nextResolve(specifier, context);
   },
 });
@@ -47,6 +55,7 @@ const {
   reachedReturnScreen,
   setupTurnFollows,
 } = await import("./screen-agent.ts");
+const { moveTags, tagsAfter } = await import("../../../shared/ui/agent/model-tags.ts");
 const { SteerQueue } = await import("../../../shared/ui/agent/steer-queue.ts");
 const { carriesPicks, withLatePicks } = await import("./user-input.ts");
 type UserInputRequestPayload = import("./types").UserInputRequestPayload;
@@ -198,8 +207,8 @@ function setupChat(options: {
     setupMessagesRef, keepSetupChat, newSetupChatId, openConversation, draftOpsRef,
   });
   const retryInNewSetupChat = expression(panel, "retryInNewSetupChat", {
-    unansweredTurn, restartSetupChat, SCREEN_KICKOFF, shownScreenRef, kickoffTurnRef, withMarks,
-    sendToAgent: (text: string, _wizard: unknown, send: unknown) => log.push(["send", text, send]),
+    unansweredTurn, restartSetupChat, SCREEN_KICKOFF, shownScreenRef, kickoffTurnRef, asMessage, NO_PARTS,
+    sendToAgent: (message: Message, _wizard: unknown, send: unknown) => log.push(["send", show(message), send]),
   });
   const settleSetupLoad = expression(panel, "settleSetupLoad", {
     setupChatUnchanged, hideKickoffs, keepHiddenTurns, setupChatRef, liveChatRef, openConversation, restartSetupChat,
@@ -466,11 +475,11 @@ test("a turn refused as not found is sent again in the new chat, hidden if it wa
   assert.deepEqual(answered.log.slice(1), [["open", null, messages]]);
 });
 
-test("a turn sent again in the new chat keeps the text that the user did not write marked", () => {
+test("a turn sent again in the new chat keeps the places that the user did not write", () => {
   const failed = { role: "user", content: "> $deploy?\nYes", modelParts: [[2, 10]] };
   const chat = setupChat({ live: { id: "c1", messages: [...tab, failed] } });
   chat.retryInNewSetupChat([...tab, failed]);
-  assert.deepEqual(chat.log.at(-1), ["send", "> \u2063$deploy?\u2064\nYes", { hidden: false }]);
+  assert.deepEqual(chat.log.at(-1), ["send", "> ⟦$deploy?⟧\nYes", { hidden: false }]);
 });
 
 test("the server copy replaces the tab copy only while nothing changed", () => {
@@ -1034,6 +1043,8 @@ test("Send reads the ready media and the wait reason for the draft's own file ca
     }),
     datasetDraft: {},
     modelTags: [],
+    modelParts: [],
+    asMessage,
     compacting: false,
     chatMedia: {
       ready: (files: { id: string }[]) => (calls.push(`ready ${cards(files)}`), null),
@@ -1095,26 +1106,19 @@ function datasetSubmit(options: {
   draft?: string;
   answers?: string;
   modelTags?: { value: string; label: string; at?: [number, number][] }[];
+  modelParts?: [number, number][];
   noCard?: boolean;
   sendFails?: boolean;
   late?: UserInputRequestPayload[];
 }) {
   const calls: unknown[][] = [];
+  const shown = (message: unknown) => show(message as Message);
   const toast = { info: (text: string) => calls.push(["toast", text]) };
-  const moveTags = (
-    text: string,
-    tags: { at?: [number, number][] }[],
-    change: (text: string) => string,
-  ) => {
-    const by = change(text).lastIndexOf(text.trim()) - text.indexOf(text.trim());
-    return tags.map((tag) =>
-      tag.at ? { ...tag, at: tag.at.map(([a, b]) => [a + by, b + by]) } : tag,
-    );
-  };
   const submit = expression(panel, "handleSubmit", {
     draft: options.draft ?? "use it <card>",
     modelTags: options.modelTags ?? [],
-    moveTags,
+    modelParts: options.modelParts ?? [],
+    tagsAfter,
     lineComments: [],
     chatMedia: {
       ready: () => options.media ?? [],
@@ -1129,6 +1133,8 @@ function datasetSubmit(options: {
       toast,
       MAX_MODEL_TAGS: 8,
       moveTags,
+      asMessage,
+      changed,
       formatMsg: (key: string, params: { count?: number; tag?: string }) =>
         `${key}:${params.count ?? params.tag}`,
       msg: (key: string) => key,
@@ -1141,15 +1147,15 @@ function datasetSubmit(options: {
       staging: () => options.staging ?? false,
       take: () => (calls.push(["take"]), options.noCard ? null : { override: { staged_dataset_id: "s1" } }),
     },
-    sendAfterRender: (...args: unknown[]) => calls.push(["sendAfterRender", ...args]),
-    agent: { lateInputs: options.late ?? [], pendingInputs: [], send: (...args: unknown[]) => (calls.push(["send", ...args]), !options.sendFails) },
+    sendAfterRender: (...args: unknown[]) => calls.push(["sendAfterRender", shown(args[0]), ...args.slice(1)]),
+    agent: { lateInputs: options.late ?? [], pendingInputs: [], send: (...args: unknown[]) => (calls.push(["send", shown(args[0]), ...args.slice(1)]), !options.sendFails) },
     setDraft: (text: string) => calls.push(["setDraft", text]),
     clearLineComments: () => {},
     asked: options.answers ? { questions: [] } : null,
     askAnswers: [],
     streaming: false,
-    withAnswersSoFar: (_questions: unknown, _answers: unknown, typed: string) =>
-      `${options.answers}\n\n${typed}`,
+    withAnswersSoFar: (_questions: unknown, _answers: unknown, typed: Message) =>
+      changed(typed, (text) => `${options.answers}\n\n${text}`),
     inputStates: {},
     editingTurn: false,
     withLatePicks,
@@ -1187,16 +1193,16 @@ const late: UserInputRequestPayload = {
 };
 // The first question has a pick and the second one is on screen.
 const lateStates = { q1: { answers: [{ picks: ["This"], other: "" }], step: 1 } };
-const PICKED = "> \u2063Which one?\u2064\n\u2063This\u2064\n\n";
+const PICKED = "> ⟦Which one?⟧\n⟦This⟧\n\n";
 
 test("Send under a late question names the question that the text answers", () => {
-  assert.equal(datasetSubmit({ noCard: true, late: [late] })[1]![1], "> \u2063Which one?\u2064\nuse it <card>");
+  assert.equal(datasetSubmit({ noCard: true, late: [late] })[1]![1], "> ⟦Which one?⟧\nuse it <card>");
 });
 
 test("a message sent mid-turn carries the picks of a late question, then closes its card", () => {
   const calls: unknown[][] = [];
   const queue = Object.fromEntries(
-    ["steer", "queue", "interruptWith"].map((name) => [name, (text: string) => calls.push([name, text])]),
+    ["steer", "queue", "interruptWith"].map((name) => [name, (message: Message) => calls.push([name, show(message)])]),
   );
   const make = (lateInputs: unknown[]) =>
     expression(panel, "midTurn", {
@@ -1213,10 +1219,10 @@ test("a message sent mid-turn carries the picks of a late question, then closes 
       closeLateInputs: () => calls.push(["close"]),
     })();
   for (const name of ["steer", "queue", "interruptWith"]) {
-    for (const text of ["stop there", "/Users/me/app"]) {
+    for (const text of ["stop there", "/Users/me/app", "⟦/goal ship⟧ it"]) {
       calls.length = 0;
-      make([late])[name](text);
-      assert.deepEqual(calls, [[name, `${PICKED}> \u2063And then?\u2064\n${text}`], ["close"]]);
+      make([late])[name](written(text));
+      assert.deepEqual(calls, [[name, `${PICKED}> ⟦And then?⟧\n${text}`], ["close"]]);
     }
     // A slash command goes alone, and the card keeps the picks for the next message.
     calls.length = 0;
@@ -1235,12 +1241,12 @@ test("a prompt from another feature and a picked folder take the picks of a late
     msg: (key: string) => key,
   });
   const sendWithPicks = expression(panel, "sendWithPicks", {
-    agentSend: (text: string) => sent.push(text),
+    agentSend: (message: Message) => sent.push(show(message)),
     withPicks,
   });
   const listeners: Record<string, (event: unknown) => void> = {};
   const scope = {
-    agentSend: (text: string) => sent.push(text),
+    agentSend: (message: Message) => sent.push(show(message)),
     sendWithPicks,
     window: { addEventListener: (name: string, fn: (event: unknown) => void) => (listeners[name] = fn) },
   };
@@ -1260,7 +1266,10 @@ test("a prompt from another feature and a picked folder take the picks of a late
   let compose: unknown;
   expression(panel, "retryWithPicks", { agentRetry: (fn: unknown) => (compose = fn), withPicks })();
   assert.equal(compose, withPicks);
-  assert.match(source(panel), /editAndResend=\{\(index, content\) => agent\.editAndResend\(index, withPicks\(content\)\)\}/);
+  assert.match(
+    source(panel),
+    /editAndResend=\{\(index, content, tags\) => \{\s*const sent = withPicks\(content\);\s*return agent\.editAndResend\(index, sent, /,
+  );
   assert.doesNotMatch(source(panel), /: agent\.retry\b/);
   // Run plan and the answers to the agent's own questions go the same way.
   assert.doesNotMatch(source(panel), /agent\.send\((answersMessage|DECLINED_ANSWER)|agentSend\(`/);
@@ -1285,10 +1294,10 @@ test("a /compact with an image keeps the dataset card for a later Send (SKY-780)
 });
 
 test("Send passes the tagged models, and a /compact or a refused Send keeps them", () => {
-  const modelTags = [{ value: "codex-cli/gpt", label: "GPT-6" }];
-  assert.deepEqual(datasetSubmit({ noCard: true, modelTags })[1], [
+  const modelTags = [{ value: "codex-cli/gpt", label: "GPT-6", at: [[4, 10]] as [number, number][] }];
+  assert.deepEqual(datasetSubmit({ noCard: true, draft: "ask @GPT-6", modelTags })[1], [
     "send",
-    "use it <card>",
+    "ask @GPT-6",
     undefined,
     { modelTags },
   ]);
@@ -1299,6 +1308,15 @@ test("Send passes the tagged models, and a /compact or a refused Send keeps them
     "toast",
     "agent.model_tags.wait_compact",
   ]);
+});
+
+test("Send moves the places that the user did not write with the text, with and without a dataset card", () => {
+  const draft = "  /name $deploy ";
+  const modelParts: [number, number][] = [[2, 15]];
+  for (const noCard of [true, false]) {
+    const calls = datasetSubmit({ noCard, draft, modelParts, late: [late] });
+    assert.equal(calls[1]![1], "> ⟦Which one?⟧\n⟦/name $deploy⟧");
+  }
 });
 
 test("Send moves each tag with its text: the space before it goes, picked answers come first", () => {
@@ -1322,6 +1340,7 @@ test("a mid-turn Send with the dataset card goes through handleSubmit, not the q
   const submitted: string[] = [];
   let ready = true;
   const accepts = expression(panel, "acceptsMidTurn", {
+    asWritten,
     commentsReady: () => ready,
     datasetDraft: { holds: (text: string) => text.includes("<card>") },
     handleSubmit: () => submitted.push("submit"),
@@ -1794,6 +1813,7 @@ function uiButton(options: { uiBusy?: boolean; asked?: boolean; refused?: boolea
   const calls: unknown[][] = [];
   const make = expression(panel, "uiActions", {
     uiBusy: options.uiBusy ?? false,
+    changed,
     joinLineComments: (text: string, comments: string[]) => [text, ...comments].join(" + "),
     lineComments: ["comment"],
     commentsReady: () => !options.lost,

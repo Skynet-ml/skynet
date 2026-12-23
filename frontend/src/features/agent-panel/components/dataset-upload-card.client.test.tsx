@@ -13,6 +13,8 @@ import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { setClientLocale } from "@/shared/lib/runtime-locale";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 import type { ConfirmedDataset } from "./DatasetUploadCard";
+import { show } from "@/shared/ui/agent/__fixtures__/written";
+import type { Message } from "@/shared/ui/agent/model-parts";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -430,8 +432,8 @@ void test("two sends queued in one tick both go out, in order", async () => {
   let queueTwo: () => void = () => {};
 
   function Panel() {
-    const send = React.useCallback((note: string) => {
-      sent.push(note);
+    const send = React.useCallback((note: Message) => {
+      sent.push(show(note));
     }, []);
     const sendAfterRender = useSendAfterRender(send);
     queueTwo = () => {
@@ -457,8 +459,8 @@ void test("a send queued after the render but before the send effect still goes 
 
   function Panel() {
     const [late, setLate] = React.useState(false);
-    const send = React.useCallback((note: string) => {
-      sent.push(note);
+    const send = React.useCallback((note: Message) => {
+      sent.push(show(note));
     }, []);
     const sendAfterRender = useSendAfterRender(send);
     // A layout effect runs after the commit and before the passive send effect.

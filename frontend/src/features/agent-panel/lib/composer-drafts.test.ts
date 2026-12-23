@@ -172,11 +172,11 @@ test("a reload brings back the drafts of saved chats and of the new chat, with e
   const storage = memoryStorage();
   const before = page(saved("a"), storage);
   const tag: ModelTag = { value: "m/one", label: "One · Host", effort: "high", at: [[4, 13]] };
-  before.patch({ text: "for @One\u00a0High a", modelTags: [tag] });
+  before.patch({ text: "for @One\u00a0High a", modelTags: [tag], modelParts: [[0, 3]] });
   before.show(NEW);
   before.type("new");
   const after = page(saved("a"), storage);
-  assert.deepEqual(after.draft(), { text: "for @One\u00a0High a", modelTags: [tag] });
+  assert.deepEqual(after.draft(), { text: "for @One\u00a0High a", modelTags: [tag], modelParts: [[0, 3]] });
   after.show(NEW);
   assert.equal(after.text(), "new");
   after.type("");
@@ -198,19 +198,19 @@ test("an older stored draft with no tag places loads as plain text", () => {
     page(saved("a"), storage).type("x");
     const [key] = storage.map.keys();
     storage.map.set(key!, JSON.stringify({ text: "@Model One go", modelTags }));
-    assert.deepEqual(page(saved("a"), storage).draft(), { text: "@Model One go", modelTags: [] });
+    assert.deepEqual(page(saved("a"), storage).draft(), { text: "@Model One go", modelTags: [], modelParts: [] });
   }
 });
 
 test("text added after the typed text keeps the tags, and any other new text drops them", () => {
-  const draft = { text: "@Model One ", modelTags: [TAG] };
+  const draft = { text: "@Model One ", modelTags: [TAG], modelParts: [] };
   const card = attachedFile("notes.txt", "BODY");
   const withCard = joinPastes({ ...splitPastes(draft.text), files: [card] });
   for (const next of [`${draft.text}more`, "@Model One\n\nmore", withCard])
-    assert.deepEqual(withText(draft, next), { text: next, modelTags: [TAG] });
+    assert.deepEqual(withText(draft, next), { text: next, modelTags: [TAG], modelParts: [] });
   assert.deepEqual(withText({ ...draft, text: withCard }, draft.text).modelTags, [TAG]);
   for (const next of ["", "see @Model One", "@Model"])
-    assert.deepEqual(withText(draft, next), { text: next, modelTags: [] });
+    assert.deepEqual(withText(draft, next), { text: next, modelTags: [], modelParts: [] });
 });
 
 const TAG: ModelTag = { value: "openai/one", label: "Model One", at: [[0, 10]] };
@@ -227,7 +227,7 @@ const CHANGES: Record<string, (text: string) => string> = {
   "a dataset card joins": (text) => putDatasetChip(text, DATASET, null),
   "another dataset takes its place": (text) => putDatasetChip(text, OTHER, DATASET),
   "late words join": (text) => inTyped(text, (typed) => `${typed.trimEnd()} spoken`),
-  "a queued message joins": (text) => inTyped(text, (typed) => `${typed.trimEnd()}\nsee ${NAME}`),
+  "a queued message joins": (text) => inTyped(text, (typed) => `${typed.trimEnd()}\nsee ${NAME}!`),
   "the cards leave": (text) => splitPastes(text).text,
 };
 const CARDS = {
@@ -255,23 +255,26 @@ for (const [space, before] of Object.entries(SPACES))
   for (const [card, cards] of Object.entries(CARDS))
     for (const [place, [typed, nth]] of Object.entries(PLACES)) {
       const text = joinPastes({ text: `${before}${typed}`, ...cards });
-      const draft = { text, modelTags: [{ ...TAG, at: placeOf(text, nth) }] };
+      const at = placeOf(text, nth);
+      const draft = { text, modelTags: [{ ...TAG, at }], modelParts: at };
       const row = `${space} | ${card} | tag ${place}`;
       for (const [name, change] of Object.entries(CHANGES))
-        test(`the tag stays: ${name} | ${row}`, () => {
+        test(`the tag and the model's place stay: ${name} | ${row}`, () => {
           const next = change(text);
           assert.deepEqual(withText(draft, next), {
             text: next,
             modelTags: [{ ...TAG, at: placeOf(next, nth) }],
+            modelParts: placeOf(next, nth),
           });
         });
-      test(`the tag stays: a reload | ${row}`, () => {
+      test(`the tag and the model's place stay: a reload | ${row}`, () => {
         const storage = memoryStorage();
         page(saved("a"), storage).patch(draft);
         const after = page(saved("a"), storage).draft();
         assert.deepEqual(splitPastes(after.text).files, []);
         assert.deepEqual(splitPastes(after.text).pastes, cards.pastes);
         assert.deepEqual(after.modelTags, [{ ...TAG, at: placeOf(after.text, nth) }]);
+        assert.deepEqual(after.modelParts, placeOf(after.text, nth));
       });
     }
 

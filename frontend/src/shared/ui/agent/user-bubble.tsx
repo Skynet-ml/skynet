@@ -22,7 +22,8 @@ import { PastedTextCard } from "./pasted-text-card";
 import { TileRow, type MediaAttachment } from "./media-attachments";
 import { FileTile } from "./file-tiles";
 import { SentAttachments } from "./sent-attachments";
-import { typedTags } from "./tagged-content";
+import type { ModelParts } from "./model-parts";
+import { typedParts, typedTags } from "./tagged-content";
 import type { ModelTag } from "./types";
 import { joinPastes, shouldAttachPaste, splitPastes, type SplitMessage } from "./pasted-text";
 import { joinLineComments, splitLineComments, type LineComment } from "./line-comments";
@@ -232,7 +233,9 @@ interface UserBubbleEditorProps {
   value: string;
   /** The models that `value` tags, with their places in it. */
   tags?: readonly ModelTag[];
-  onChange: (v: string, tags: readonly ModelTag[]) => void;
+  /** The places in `value` that the user did not write. */
+  parts?: ModelParts;
+  onChange: (v: string, tags: readonly ModelTag[], parts: ModelParts) => void;
   onSubmit: () => void;
   onCancel: () => void;
   disabled?: boolean;
@@ -241,6 +244,7 @@ interface UserBubbleEditorProps {
 export function UserBubbleEditor({
   value,
   tags,
+  parts,
   onChange,
   onSubmit,
   onCancel,
@@ -251,8 +255,9 @@ export function UserBubbleEditor({
   const draft = splitPastes(rest);
   const draftTags = React.useMemo(() => typedTags(value, tags), [value, tags]);
   // The typed text comes first in the message, so its places are the same in both.
-  const change = (next: SplitMessage, nextTags = draftTags) =>
-    onChange(joinLineComments(joinPastes(next), comments), nextTags);
+  const draftParts = React.useMemo(() => typedParts(value, parts), [value, parts]);
+  const change = (next: SplitMessage, nextTags = draftTags, nextParts = draftParts) =>
+    onChange(joinLineComments(joinPastes(next), comments), nextTags, nextParts);
 
   return (
     <div className="flex justify-end">
@@ -292,7 +297,8 @@ export function UserBubbleEditor({
         <RichMarkdownEditor
           value={draft.text}
           tags={draftTags}
-          onChange={(text, next) => change({ ...draft, text }, next)}
+          parts={draftParts}
+          onChange={(text, next, nextParts) => change({ ...draft, text }, next, nextParts)}
           onKeyDown={(e, view) => {
             // The composer's send key sends; plain Enter in a list or code edits the text.
             const command = e.ctrlKey || e.metaKey;

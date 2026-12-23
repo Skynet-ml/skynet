@@ -34,7 +34,8 @@ dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
 
 const { createRoot } = await import("react-dom/client");
 const { UiActionsContext, UiBlock } = await import("./ui-block-view");
-const { withoutMarks } = await import("./model-marks");
+const { show } = await import("./__fixtures__/written");
+const { asWritten } = await import("./model-parts");
 const { UiButton, UiFormScope, UiTextField } = await import("./ui-controls");
 
 after(() => dom.window.close());
@@ -49,7 +50,7 @@ async function mount(source: string, opts: { open?: boolean; busy?: boolean } = 
   const draw = (src: string, open: boolean, busy: boolean) =>
     React.act(async () =>
       root.render(
-        <UiActionsContext.Provider value={{ send: (text) => (raw.push(text), sent.push(withoutMarks(text))), busy }}>
+        <UiActionsContext.Provider value={{ send: (message) => (raw.push(show(message)), sent.push(asWritten(message).text)), busy }}>
           <UiBlock source={src} open={open} />
         </UiActionsContext.Provider>,
       ),
@@ -246,7 +247,7 @@ void test("a form lists fields in page order after a keyed field moves", async (
   await click(buttonByText(view.container, "Go"));
   assert.deepEqual(view.sent, ["Go\nA: \nB: "]);
   // The agent wrote the field names, so a skill or a file in one does not load.
-  assert.deepEqual(view.raw, ["\u2063Go\u2064\n\u2063A\u2064: \n\u2063B\u2064: "]);
+  assert.deepEqual(view.raw, ["⟦Go⟧\n⟦A⟧: \n⟦B⟧: "]);
   await view.unmount();
 });
 
@@ -265,10 +266,10 @@ void test("a form marks what the agent wrote, and not what the user typed", asyn
   await click(buttonByText(view.container, "/deploy"));
   assert.deepEqual(view.raw, [
     [
-      "\u2063/deploy\u2064",
-      "\u2063Name\u2064: \u2063$deploy\u2064 it with $mine",
-      "\u2063Note\u2064: /mine @b.ts",
-      "\u2063Plan\u2064: \u2063@a.ts\u2064",
+      "⟦/deploy⟧",
+      "⟦Name⟧: ⟦$deploy it⟧ with $mine",
+      "⟦Note⟧: /mine @b.ts",
+      "⟦Plan⟧: ⟦@a.ts⟧",
     ].join("\n"),
   ]);
   await view.unmount();

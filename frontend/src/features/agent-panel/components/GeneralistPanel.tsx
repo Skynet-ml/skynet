@@ -46,7 +46,15 @@ import { UserMessageRail } from "@/shared/ui/agent/user-message-rail";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
 import { UiActionsContext, type UiActions } from "@/shared/ui/agent/ui-block-view";
 import { Composer } from "@/shared/ui/agent/composer";
-import { modelText, withMarks } from "@/shared/ui/agent/model-marks";
+import {
+  NO_PARTS,
+  asMessage,
+  asWritten,
+  byModel,
+  changed,
+  joinWritten,
+  type Message,
+} from "@/shared/ui/agent/model-parts";
 import { splitPastes, withFilePaths } from "@/shared/ui/agent/pasted-text";
 import { LineCommentLinkContext } from "@/shared/ui/agent/user-bubble";
 import { MediaUrlContext } from "@/shared/ui/agent/media-attachments";
@@ -88,7 +96,7 @@ import { ProviderLogo } from "@/shared/ui/provider-logo";
 import type { CatalogModel } from "@/shared/types/api";
 import { AskQuestions } from "@/shared/ui/agent/question-choices";
 import type { AgentMessage, AgentToolCall, AskAnswer, ModelTag } from "@/shared/ui/agent/types";
-import { moveTags } from "@/shared/ui/agent/model-tags";
+import { tagsAfter } from "@/shared/ui/agent/model-tags";
 import { SubmitSplashOverlay, SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
 import { cn } from "@/shared/lib/utils";
 import { SETUP_SUBMITTED_EVENT } from "@/shared/lib/setup-draft";
@@ -815,7 +823,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       if (turn.hidden && turn.content === SCREEN_KICKOFF && screen) {
         kickoffTurnRef.current = { screen, from: kept.length, started: false };
       }
-      sendToAgent(withMarks(turn), undefined, { hidden: turn.hidden ?? false });
+      sendToAgent(asMessage({ text: turn.content, modelParts: turn.modelParts ?? NO_PARTS }), undefined, { hidden: turn.hidden ?? false });
     },
     [restartSetupChat, sendToAgent],
   );
@@ -1257,7 +1265,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     },
     (id) => holdsFilesRef.current(id) || Boolean(wizardCtx?.hasLineComments(id)),
   );
-  const { draftId, draft, setDraft, modelTags, changeDraft, setDraftOf, hasDraft, fillChat } =
+  const { draftId, draft, setDraft, modelTags, modelParts, changeDraft, setDraftOf, hasDraft, fillChat } =
     drafts;
   const { holdDraft } = drafts;
   const holdShownDraft = React.useCallback(() => holdDraft(draftId), [holdDraft, draftId]);
@@ -1452,19 +1460,18 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       staging: datasetDraft.staging,
       lineComments,
       modelTags,
+      modelParts,
       compacting,
     });
     if (!turn || !commentsReady()) return;
     const { files, media } = turn;
     // Text typed while questions show carries the answers picked so far.
-    const withAnswers = (text: string) =>
-      asked && !streaming ? withAnswersSoFar(asked.questions, askAnswers, text) : text;
+    const answered =
+      asked && !streaming ? withAnswersSoFar(asked.questions, askAnswers, turn.message) : turn.message;
     const lateShown = !editingTurn && agent.pendingInputs.length === 0;
-    const complete = (text: string) =>
-      withLatePicks(agent.lateInputs, inputStates, withAnswers(text), msg("agent.input.choose"), lateShown);
-    const message = complete(turn.message);
+    const message = withLatePicks(agent.lateInputs, inputStates, answered, msg("agent.input.choose"), lateShown);
     const options = turn.options?.modelTags
-      ? { ...turn.options, modelTags: moveTags(turn.message, turn.options.modelTags, complete) }
+      ? { ...turn.options, modelTags: tagsAfter(turn.message, turn.options.modelTags, message) }
       : turn.options;
     const dataset = datasetDraft.take(draft);
     if (dataset) {
@@ -1502,6 +1509,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     editingTurn,
     streaming,
     modelTags,
+    modelParts,
   ]);
   // A local CLI's questions wait mid-turn; the first one shows its card,
   // except while the user edits an earlier message.
@@ -1553,11 +1561,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // While a local CLI asks, the text sent answers the question on screen and
   // moves on, as T3 Code's custom answer; the last one sends every answer.
   const acceptsMidTurn = React.useCallback(
-    (text: string) => {
+    (message: Message) => {
+      const { text } = asWritten(message);
       // Under a late question, typed text is a normal message.
       if (pendingInput && !inputLate && text.trim()) {
         const { questions, requestId } = pendingInput;
-        const answers = withCustomAnswer(inputAnswerList, inputStep, text, questions.length);
+        const answers = withCustomAnswer(inputAnswerList, inputStep, message, questions.length);
         const next = advanceInput(questions, answers, inputStep);
         // The card keeps the typed answer, so a failed submit brings it back with the card.
         setInputState(requestId, answers, next === "submit" ? inputStep : next);
@@ -1576,10 +1585,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const midTurn = React.useMemo(() => {
     const controls = withLineComments(agent.midTurn, lineComments, clearLineComments);
     if (!controls || lateInputs.length === 0) return controls;
-    const carry = (send: (text: string) => void) => (text: string) => {
-      send(withLatePicks(lateInputs, inputStates, text, msg("agent.input.choose"), inputLate));
+    const carry = (send: (message: Message) => void) => (message: Message) => {
+      send(withLatePicks(lateInputs, inputStates, message, msg("agent.input.choose"), inputLate));
       // A slash command goes without the picks, so the cards keep them.
-      if (carriesPicks(text)) closeLateInputs();
+      if (carriesPicks(message)) closeLateInputs();
     };
     return {
       ...controls,
@@ -1594,10 +1603,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const agentSend = agent.send;
   // Each send but a slash command closes the late cards, so it takes their picks along.
   const withPicks = React.useCallback(
-    (text: string) => withLatePicks(lateInputs, inputStates, text, msg("agent.input.choose")),
+    (message: Message) => withLatePicks(lateInputs, inputStates, message, msg("agent.input.choose")),
     [lateInputs, inputStates],
   );
-  const sendWithPicks = React.useCallback((text: string) => agentSend(withPicks(text)), [agentSend, withPicks]);
+  const sendWithPicks = React.useCallback((message: Message) => agentSend(withPicks(message)), [agentSend, withPicks]);
   const agentRetry = agent.retry;
   const retryWithPicks = React.useCallback(() => agentRetry(withPicks), [agentRetry, withPicks]);
   // A button in an answer's ui block sends its label as the user's next message.
@@ -1606,9 +1615,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // Like Send, it carries the answers picked in open questions and the line comments.
   const uiActions = React.useMemo<UiActions>(
     () => ({
-      send: (text) => {
+      send: (message) => {
         if (uiBusy || !commentsReady()) return;
-        const typed = joinLineComments(text, lineComments);
+        const typed = changed(message, (text) => joinLineComments(text, lineComments));
         const withAsked = asked ? withAnswersSoFar(asked.questions, askAnswers, typed) : typed;
         if (sendWithPicks(withAsked)) clearLineComments?.();
       },
@@ -1800,7 +1809,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               {message === lastMessage && (
                 <RunPlanButton
                   disabled={activeBusy}
-                  onRun={() => sendWithPicks(`${PLAN_IMPLEMENTATION_PROMPT_PREFIX}${modelText(plan)}`)}
+                  onRun={() => sendWithPicks(joinWritten([PLAN_IMPLEMENTATION_PROMPT_PREFIX, byModel(plan)]))}
                 />
               )}
             </ProposedPlanCard>
@@ -2366,9 +2375,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                         key={chatView.key}
                         messages={agent.messages}
                         streaming={shownStreaming}
-                        editAndResend={(index, content, tags) =>
-                          agent.editAndResend(index, withPicks(content), moveTags(content, tags, withPicks))
-                        }
+                        editAndResend={(index, content, tags) => {
+                          const sent = withPicks(content);
+                          return agent.editAndResend(index, sent, tagsAfter(content, tags, sent));
+                        }}
                         renderBeforeUser={(index) => {
                           const change = changedModels.get(index);
                           return (
@@ -2410,9 +2420,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                               <EditMessageComposer
                                 message={message}
                                 messages={agent.messages}
-                                onSave={(content, options) =>
-                                  agent.editAndResend(index, withPicks(content), moveTags(content, options.modelTags, withPicks), options)
-                                }
+                                onSave={(content, options) => {
+                                  const sent = withPicks(content);
+                                  return agent.editAndResend(index, sent, tagsAfter(content, options.modelTags, sent), options);
+                                }}
                                 onClose={close}
                                 busy={activeBusy || turnFollows}
                                 webChat={webChat}
@@ -2570,6 +2581,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         onUpdate={setDraft}
         onHold={holdShownDraft}
         modelTags={modelTags}
+        modelParts={modelParts}
         onSubmit={handleSubmit}
         onStop={agent.stop}
         placeholder={

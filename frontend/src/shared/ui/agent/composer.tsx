@@ -30,7 +30,18 @@ import { ComposerLoader } from "./composer-loader";
 import { handleComposerEscape } from "./composer-keys";
 import { MAX_ATTACHMENT_MB, describeAttachments, splitClaimed } from "./file-attachments";
 import { isUnsupportedImage, type MediaAttachment, mediaKind, TileRow } from "./media-attachments";
-import { keepModelMarks, withoutMarks } from "./model-marks";
+import {
+  NO_PARTS,
+  asMessage,
+  asWritten,
+  carriedParts,
+  changed,
+  movedParts,
+  typedCommand,
+  updatedParts,
+  type Message,
+  type ModelParts,
+} from "./model-parts";
 import { HISTORY_IDLE, historyKeyDirection, sentHistory, stepHistory } from "./input-history";
 import { PastedTextCard } from "./pasted-text-card";
 import { DraftAttachments } from "./file-tiles";
@@ -82,9 +93,9 @@ const NO_TAGS: readonly ModelTag[] = [];
 /** The part of a draft that the editor shows; the rest are cards. */
 const typedPart = (draft: string) => splitPastes(draft).text;
 /** A change of the typed text only; the cards stay after it. */
-const inTypedText = (change: (typed: string) => string) => (draft: string) => {
+const inTypedText = (change: (typed: string) => Message) => (draft: string) => {
   const parts = splitPastes(draft);
-  return joinPastes({ ...parts, text: change(parts.text) });
+  return changed(change(parts.text), (text) => joinPastes({ ...parts, text }));
 };
 
 // Plus, mic, Send and Stop copy the Claude app's Code-tab composer buttons 1:1 (SKY-1344): a 28px
@@ -102,16 +113,22 @@ interface ComposerProps {
    */
   chatKey?: string | number;
   value: string;
-  /** The new draft with the models that it tags. Without tags, the whole draft is plain text. */
-  onChange: (v: string, tags?: readonly ModelTag[]) => void;
+  /**
+   * The new draft with the models that it tags and the places in it that the user did not write.
+   * Without them, the whole draft is plain text of the user.
+   */
+  onChange: (v: string, tags?: readonly ModelTag[], parts?: ModelParts) => void;
   /** The models that `value` tags, with their places in it: the ones from the last `onChange`. */
   modelTags?: readonly ModelTag[];
+  /** The places in `value` that the user did not write: the ones from the last `onChange`. */
+  modelParts?: ModelParts;
   /**
-   * Changes the draft from its latest text. The composer keeps the function it
+   * Changes the draft from its latest text. Text that comes in brings its own places that the user did
+   * not write, and what stays of the draft keeps them. The composer keeps the function it
    * had when a take or a queued message's edit started, so a host with one per
    * chat gets the words in that chat after a chat change.
    */
-  onUpdate?: (update: (text: string) => string) => void;
+  onUpdate?: (update: (text: string) => Message) => void;
   /** A take or a queued message's edit will add to this draft. Returns the call that ends the work. */
   onHold?: () => () => void;
   onSubmit: () => void;
@@ -138,7 +155,7 @@ interface ComposerProps {
   midTurn?: MidTurnQueue;
   /** Checks a message before it is steered or queued; false keeps it in the
    *  draft. A queued message is sent later, when its rejection would lose it. */
-  acceptsMidTurn?: (text: string) => boolean;
+  acceptsMidTurn?: (message: Message) => boolean;
   /** Whether the host handles a picked or pasted file itself instead of the
    *  composer making it a file card (the generalist sends datasets to its
    *  column-mapping card this way). The host takes only the first such file;
@@ -188,6 +205,8 @@ interface ComposerProps {
     rest?: string;
     /** The models that `rest` tags. */
     restTags?: readonly ModelTag[];
+    /** The places in `rest` that the user did not write. */
+    restParts?: ModelParts;
   };
   /** Items that go with the next message, such as line comments, shown above the draft. */
   chips?: React.ReactNode;
@@ -416,6 +435,7 @@ export function Composer({
   models,
   onCancel,
   modelTags = NO_TAGS,
+  modelParts = NO_PARTS,
 }: ComposerProps) {
   const inline = layout === "inline";
   const menuSide = onCancel ? "origin-top top-full mt-2" : "origin-bottom bottom-full mb-2";
@@ -425,13 +445,22 @@ export function Composer({
 
   const valueRef = React.useRef(value);
   const modelTagsRef = React.useRef(modelTags);
+  const modelPartsRef = React.useRef(modelParts);
   React.useEffect(() => {
     valueRef.current = value;
     modelTagsRef.current = modelTags;
-  }, [value, modelTags]);
-  /** Every change of the draft by a program that keeps its text; `standingTags` has the rule. */
-  const putDraft = (next: string, tags = modelTagsRef.current) =>
-    onChange(next, standingTags(next, tags));
+    modelPartsRef.current = modelParts;
+  }, [value, modelTags, modelParts]);
+  const latest = () => ({ text: valueRef.current, modelParts: modelPartsRef.current });
+  /**
+   * Every change of the draft by a program that keeps its text; `standingTags` and `carriedParts` have
+   * the rules.
+   */
+  const putDraft = (
+    next: string,
+    tags = modelTagsRef.current,
+    parts = carriedParts(latest(), next),
+  ) => onChange(next, standingTags(next, tags), parts);
   /**
    * The newest draft in parts, for a change that comes after a wait. The split trims the space
    * before the typed text, so the tags have their places in that text.
@@ -452,8 +481,10 @@ export function Composer({
   };
   const updateDraft =
     onUpdate ??
-    ((update: (text: string) => string) =>
-      putDraft(update(valueRef.current), latestDraft().tags));
+    ((update: (text: string) => Message) => {
+      const next = update(valueRef.current);
+      putDraft(asWritten(next).text, latestDraft().tags, updatedParts(latest(), next));
+    });
   // The draft the running take started in.
   const takeUpdate = React.useRef(updateDraft);
   const takeHold = React.useRef(onHold);
@@ -470,7 +501,7 @@ export function Composer({
       const add = inTypedText((prev) =>
         prev.trim() ? `${prev.replace(/\s+$/, "")} ${text}` : text,
       );
-      if (sendAfterTake.current) takeDraft.current = add(valueRef.current);
+      if (sendAfterTake.current) takeDraft.current = asWritten(add(valueRef.current)).text;
       takeUpdate.current(add);
       // The editor remounts from the live text on this same commit —
       // focus it once it's back in the tree.
@@ -530,21 +561,13 @@ export function Composer({
   // Each entry has the tags that the draft shows for it, so an edit of the tags is seen as one.
   const history = React.useMemo(
     () =>
-      sentHistory(suggest?.messages).map(({ text, tags }) => ({
-        text,
-        tags: standingTags(text, tags),
+      sentHistory(suggest?.messages).map((entry) => ({
+        ...entry,
+        tags: standingTags(entry.text, entry.tags),
       })),
     [suggest?.messages],
   );
   const historyNav = React.useRef(HISTORY_IDLE);
-  // Messages taken back into the draft. A model wrote some of their text, and an edit must not turn it into the user's.
-  const recalled = React.useRef("");
-  React.useEffect(() => {
-    if (!value) recalled.current = "";
-  }, [value]);
-  React.useEffect(() => {
-    recalled.current = "";
-  }, [chatKey]);
   // Long pastes live in `value` as tagged blocks; the textarea only edits
   // what was typed, and each block shows as a card above it.
   const draft = splitPastes(value);
@@ -554,6 +577,13 @@ export function Composer({
     () => moveTags(value, modelTags, typedPart),
     [value, modelTags],
   );
+  const draftParts = React.useMemo(
+    () => movedParts(value, modelParts, typedPart),
+    [value, modelParts],
+  );
+  // A "/name" that the user did not write is text: it opens no menu and runs nothing.
+  const ownSlash =
+    !draftParts.length || typedCommand({ text: draft.text, modelParts: draftParts }) !== null;
   const setPastes = (pastes: string[], text = draft.text) =>
     putDraft(joinPastes({ ...draft, text, pastes }), draftTags);
   const setFiles = (files: AttachedFile[]) =>
@@ -569,7 +599,7 @@ export function Composer({
   const plainDraft = !draft.pastes.length && !draft.files.length;
   // A draft that runs as a command marks "/name" as a token.
   const tokenLength =
-    slash && !picking && plainDraft && !disabled && !locked
+    slash && ownSlash && !picking && plainDraft && !disabled && !locked
       ? slashTokenLength(draft.text, slash.commands)
       : 0;
   // The editor compares the fields, so a new object each render is fine.
@@ -600,7 +630,7 @@ export function Composer({
     ? null
     : pickingCommand
       ? optionsMenu(pickingCommand, draft.text)
-      : slashDismissed !== draft.text
+      : ownSlash && slashDismissed !== draft.text
         ? slashMenu(draft.text, slash.commands)
         : null;
   // The cursor decides which "@query" the file menu filters by.
@@ -813,12 +843,16 @@ export function Composer({
     }
   }, [dictationKind]);
 
+  /** Run the draft as a command, when the user wrote its name. */
+  const runDraft = () => ownSlash && runSlash(draft.text);
+
+  /** Run a command that the user typed or picked. */
   const runSlash = (text: string, fromMenu = false): boolean => {
     if (!slash || !plainDraft) return false;
     const call = parseSlashCommand(text, slash.commands);
     if (!call) return false;
     // Clear first: a command may set the draft itself (a /fork at the first message restores it).
-    onChange(slash.rest ?? "", slash.restTags);
+    onChange(slash.rest ?? "", slash.restTags, slash.restParts);
     if (call.command.hidden)
       // The isolates keep "/name" whole between right-to-left words.
       toast.error(msg("agent.slash.unavailable", { command: `\u2066/${call.command.name}\u2069` }));
@@ -921,15 +955,15 @@ export function Composer({
       setLengthNotice(value);
       return;
     }
-    if (acceptsMidTurn && !acceptsMidTurn(value)) return;
+    const message = asMessage({ text: value, modelParts });
+    if (acceptsMidTurn && !acceptsMidTurn(message)) return;
     setLengthNotice(null);
-    const text = keepModelMarks(recalled.current, value);
     // Steer interrupts: stop the answer, then send this message as the next turn.
     if (mode === "steer" && onStop) {
-      midTurn.interruptWith(text);
+      midTurn.interruptWith(message);
       onStop();
-    } else if (mode === "steer") midTurn.steer(text);
-    else midTurn.queue(text);
+    } else if (mode === "steer") midTurn.steer(message);
+    else midTurn.queue(message);
     onChange("");
   };
 
@@ -943,7 +977,7 @@ export function Composer({
       return;
     }
     // A command runs mid-turn too: a model or effort change applies to the next turn.
-    if (!disabled && !dictating && runSlash(draft.text)) return;
+    if (!disabled && !dictating && runDraft()) return;
     if (streaming) {
       sendMidTurn(readDevicePrefs().followUp);
       return;
@@ -984,9 +1018,9 @@ export function Composer({
     const update = updateDraft;
     const release = onHold?.();
     try {
-      const text = await midTurn?.edit(id);
-      if (text == null) return;
-      update(inTypedText((prev) => appendToDraft(prev, text)));
+      const message = await midTurn?.edit(id);
+      if (message == null) return;
+      update(inTypedText((prev) => appendToDraft(prev, message)));
     } finally {
       release?.();
     }
@@ -1145,11 +1179,11 @@ export function Composer({
         followUp,
       });
       if (action === "recall") {
-        const text = midTurn.recallLast();
-        if (text !== null) {
+        const message = midTurn.recallLast();
+        if (message !== null) {
           e.preventDefault();
-          recalled.current = text;
-          onChange(withoutMarks(text));
+          const { text, modelParts: parts } = asWritten(message);
+          onChange(text, undefined, parts);
           refocus();
         }
         return;
@@ -1157,7 +1191,7 @@ export function Composer({
       if (action) {
         e.preventDefault();
         // Enter and Tab during a reply skip handleSubmit, so run a command here.
-        if (runSlash(draft.text)) return;
+        if (runDraft()) return;
         sendMidTurn(action);
         return;
       }
@@ -1165,12 +1199,12 @@ export function Composer({
     const inCode = Boolean(view.state.selection.$from.parent.type.spec.code);
     const direction = menuOpen || inCode ? null : historyKeyDirection(e, historyField(view));
     if (direction) {
-      const now = { text: value, tags: modelTags };
+      const now = { text: value, tags: modelTags, parts: modelParts };
       const step = stepHistory(history, historyNav.current, now, direction);
       if (step) {
         e.preventDefault();
         historyNav.current = step.nav;
-        putDraft(step.entry.text, step.entry.tags);
+        putDraft(step.entry.text, step.entry.tags, step.entry.parts);
         refocus();
       }
       return;
@@ -1645,11 +1679,12 @@ export function Composer({
                 autoFocus={Boolean(onCancel)}
                 value={draft.text}
                 tags={draftTags}
-                onChange={(text, tags) => {
+                parts={draftParts}
+                onChange={(text, tags, parts) => {
                   setSlashIndex(0);
                   setSlashDismissed(null);
                   setMentionIndex(0);
-                  onChange(joinPastes({ ...draft, text }), tags);
+                  onChange(joinPastes({ ...draft, text }), tags, parts);
                 }}
                 onSelectionChange={(view) => {
                   const next = cursorBlock(view);

@@ -11,6 +11,7 @@ import { cn } from "@/shared/lib/utils";
 import { DATASET_UPLOAD_ACCEPT, parseDatasetFile } from "@/shared/lib/parse-dataset";
 
 import { attachedFile, type AttachedFile } from "@/shared/ui/agent/pasted-text";
+import type { Message } from "@/shared/ui/agent/model-parts";
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 import { draftHasChip, putDatasetChip } from "../lib/dataset-chip";
 import type { WizardState } from "../lib/types";
@@ -167,11 +168,11 @@ type SendOptions = Pick<AgentMessage, "media" | "modelTags">;
  *   A function that queues one note, its turn override and its send options.
  */
 export function useSendAfterRender(
-  send: (note: string, override?: WizardState, options?: SendOptions) => void,
-): (note: string, override?: WizardState, options?: SendOptions) => void {
+  send: (note: Message, override?: WizardState, options?: SendOptions) => void,
+): (note: Message, override?: WizardState, options?: SendOptions) => void {
   // A queue, so two sends in one tick both go out, in order.
   const [pending, setPending] = React.useState<
-    Array<{ note: string; override?: WizardState; options?: SendOptions }>
+    Array<{ note: Message; override?: WizardState; options?: SendOptions }>
   >([]);
   React.useEffect(() => {
     if (pending.length === 0) return;

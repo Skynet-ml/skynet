@@ -5,7 +5,7 @@ import { answerValues, pickOption } from "../../../shared/ui/agent/types.ts";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { automaticTurnBody } from "../../../shared/ui/agent/automatic-turn.ts";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-import { modelText } from "../../../shared/ui/agent/model-marks.ts";
+import { asMessage, asWritten, byModel, changed, joinWritten, typedCommand, type Message, type Written } from "../../../shared/ui/agent/model-parts.ts";
 
 import type { UserInputQuestion, UserInputRequestPayload } from "./types";
 
@@ -42,11 +42,13 @@ export function pickInputOption(
 export function withCustomAnswer(
   answers: readonly AskAnswer[],
   index: number,
-  text: string,
+  message: Message,
   count: number,
 ): AskAnswer[] {
+  const { text, modelParts } = asWritten(changed(message, (whole) => whole.trim()));
+  const answer = { picks: [], other: text, ...(modelParts.length ? { otherParts: modelParts } : {}) };
   return Array.from({ length: count }, (_, i) =>
-    i === index ? { picks: [], other: text.trim() } : (answers[i] ?? { picks: [], other: "" }),
+    i === index ? answer : (answers[i] ?? { picks: [], other: "" }),
   );
 }
 
@@ -72,17 +74,23 @@ export function advanceInput(
 export function userInputAnswers(
   questions: readonly UserInputQuestion[],
   answers: readonly AskAnswer[],
-): Record<string, string[]> {
-  return Object.fromEntries(questions.map((q, i) => [q.id, answerValues(q, answers[i])]));
+): Record<string, Message[]> {
+  return Object.fromEntries(
+    questions.map((q, i) => {
+      const { other = "", otherParts } = answers[i] ?? {};
+      const own = (value: string) => (otherParts && value === other ? { text: value, modelParts: otherParts } : value);
+      return [q.id, answerValues(q, answers[i]).map(own)];
+    }),
+  );
 }
 
 /** The question as a quote; one with no words quotes `choose`, as its card shows. */
-function quoted(question: UserInputQuestion, choose: string): string {
+function quoted(question: UserInputQuestion, choose: string): Written {
   const words = (question.question || question.header).trim() || choose;
-  return words
-    .split(/\r\n|[\n\r\u2028\u2029]/)
-    .map((line) => `> ${modelText(line)}`)
-    .join("\n");
+  return joinWritten(
+    words.split(/\r\n|[\n\r\u2028\u2029]/).map((line) => joinWritten(["> ", byModel(line)])),
+    "\n",
+  );
 }
 
 /**
@@ -97,28 +105,30 @@ function quoted(question: UserInputQuestion, choose: string): string {
  */
 export function lateAnswerMessage(
   questions: readonly UserInputQuestion[],
-  answers: Record<string, string[]>,
+  answers: Record<string, Message[]>,
   choose: string,
   none = "",
-): string {
-  return questions
-    .flatMap((q) => {
-      const values = answers[q.id] ?? [];
-      const answer = values
-        .map((value) => (q.options.some((option) => option.label === value) ? modelText(value) : value))
-        .join(", ");
-      if (!answer) return none ? [`${quoted(q, choose)}\n${none}`] : [];
-      return [`${quoted(q, choose)}\n${answer}`];
-    })
-    .join("\n\n");
+): Message {
+  const parts = questions.flatMap((q) => {
+    const answer = joinWritten(
+      (answers[q.id] ?? []).map((value) =>
+        typeof value === "string" && q.options.some((option) => option.label === value) ? byModel(value) : value,
+      ),
+      ", ",
+    );
+    if (!answer.text && !none) return [];
+    return [joinWritten([quoted(q, choose), answer.text ? answer : none], "\n")];
+  });
+  return asMessage(joinWritten(parts, "\n\n"));
 }
 
 /**
- * A message can carry the picks of late questions. A slash command and the app's own automatic turn work
+ * A message can carry the picks of late questions. A slash command that the user wrote and the app's own automatic turn work
  * only at the start of a message, so each goes alone and the cards stay. A second slash makes it a path.
  */
-export function carriesPicks(message: string): boolean {
-  return !/^\s*\/[^\s/]+(\s|$)/.test(message) && automaticTurnBody(message) === null;
+export function carriesPicks(message: Message): boolean {
+  const written = asWritten(message);
+  return !typedCommand(written) && automaticTurnBody(written.text) === null;
 }
 
 /**
@@ -135,10 +145,10 @@ export function carriesPicks(message: string): boolean {
 export function withLatePicks(
   late: readonly UserInputRequestPayload[],
   states: Record<string, { answers: AskAnswer[]; step: number }>,
-  text: string,
+  text: Message,
   choose: string,
   typed = false,
-): string {
+): Message {
   if (!carriesPicks(text)) return text;
   const picked = late.map(({ requestId, questions }) =>
     lateAnswerMessage(questions, userInputAnswers(questions, states[requestId]?.answers ?? []), choose),
@@ -146,8 +156,9 @@ export function withLatePicks(
   const state = late[0] && states[late[0].requestId];
   const step = state?.step ?? 0;
   const shown = late[0]?.questions[step];
-  const names = typed && shown && text && !answerValues(shown, state?.answers[step]).length;
-  return [...picked, names ? `${quoted(shown, choose)}\n${text}` : text].filter(Boolean).join("\n\n");
+  const names = typed && shown && asWritten(text).text && !answerValues(shown, state?.answers[step]).length;
+  const pieces = [...picked, names ? joinWritten([quoted(shown, choose), text], "\n") : text];
+  return asMessage(joinWritten(pieces.filter((piece) => asWritten(piece).text), "\n\n"));
 }
 
 /**

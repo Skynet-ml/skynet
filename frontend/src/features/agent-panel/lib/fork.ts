@@ -2,8 +2,8 @@
 // this one. The tests map its `@/` imports, so `node --test` loads it.
 
 import { splitLineComments } from "@/shared/ui/agent/line-comments";
-import { withMarks } from "@/shared/ui/agent/model-marks";
 import type { MediaAttachment } from "@/shared/ui/agent/media-attachments";
+import { NO_PARTS, movedParts, type ModelParts } from "@/shared/ui/agent/model-parts";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
 import { moveTags } from "@/shared/ui/agent/model-tags";
 import type { AgentMessage, ModelTag } from "@/shared/ui/agent/types";
@@ -14,6 +14,8 @@ export interface ForkSlice {
   draft: string;
   /** The models that the draft tags, with their places in it. */
   modelTags: readonly ModelTag[];
+  /** The places in the draft that the user did not write. */
+  modelParts: ModelParts;
   media: readonly MediaAttachment[];
 }
 
@@ -33,6 +35,7 @@ export function forkSlice(messages: readonly AgentMessage[], index: number): For
       history: messages.slice(0, index).map(withoutCost),
       draft: withoutComments(target.content),
       modelTags: moveTags(target.content, target.modelTags, withoutComments),
+      modelParts: movedParts(target.content, target.modelParts, withoutComments),
       media: target.media ?? [],
     };
   }
@@ -40,6 +43,7 @@ export function forkSlice(messages: readonly AgentMessage[], index: number): For
     history: messages.slice(0, index + 1).map(withoutCost),
     draft: "",
     modelTags: [],
+    modelParts: NO_PARTS,
     media: [],
   };
 }

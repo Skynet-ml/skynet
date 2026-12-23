@@ -5,6 +5,8 @@
  * shows each one as a row linked to its line.
  */
 
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { changed } from "./model-parts.ts";
 import type { MidTurnQueue } from "./steer-queue";
 
 // A stable id per comment object. An edit or a line move replaces the object,
@@ -100,12 +102,12 @@ export function withLineComments(
   if (!comments.length) return midTurn;
   return {
     ...midTurn,
-    steer: (text) => {
-      midTurn.steer(joinLineComments(text.trim(), comments));
+    steer: (message) => {
+      midTurn.steer(changed(message, (text) => joinLineComments(text.trim(), comments)));
       clear?.();
     },
-    queue: (text) => {
-      midTurn.queue(joinLineComments(text.trim(), comments));
+    queue: (message) => {
+      midTurn.queue(changed(message, (text) => joinLineComments(text.trim(), comments)));
       clear?.();
     },
   };

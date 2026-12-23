@@ -1,6 +1,7 @@
 /** Model tags in a whole message, which also holds pasted text, files and line comments. */
 
 import { splitLineComments } from "./line-comments";
+import { movedParts, type ModelParts } from "./model-parts";
 import {
   modelTagKey,
   modelTokens,
@@ -18,6 +19,11 @@ const typedText = (content: string) => splitPastes(splitLineComments(content).re
 /** The tags of a message, with their places in its typed text, as a composer shows that text. */
 export function typedTags(content: string, tags: readonly ModelTag[] | undefined): ModelTag[] {
   return moveTags(content, tags, typedText);
+}
+
+/** The places in a message that the user did not write, with their places in its typed text. */
+export function typedParts(content: string, parts: ModelParts | undefined): ModelParts {
+  return movedParts(content, parts, typedText);
 }
 
 /**

@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { DRAFTS_CLEARED_EVENT, draftStorage } from "@/shared/lib/composer-draft-storage";
+import type { Message, ModelParts } from "@/shared/ui/agent/model-parts";
 import type { ModelTag } from "@/shared/ui/agent/types";
 
 import {
@@ -21,11 +22,14 @@ import {
   saveDrafts,
   startDrafts,
   withText,
+  type ComposerDraft,
   type DraftView,
   type DraftsState,
 } from "../lib/composer-drafts";
 
-type SetText = React.Dispatch<React.SetStateAction<string>>;
+/** A new text, or a change of the latest one. A `Message` brings the places in it that the user did not write. */
+type NextText = Message | ((prev: string) => Message);
+type SetText = (next: NextText) => void;
 
 /** The Mac app's drafts belong to its one user, not to an account. */
 export const LOCAL_OWNER = "local";
@@ -40,10 +44,19 @@ export interface ComposerDrafts {
    */
   setDraft: SetText;
   modelTags: readonly ModelTag[];
-  /** The user's own edit of that draft: its text, and the models that it tags. */
-  changeDraft: (text: string, modelTags?: readonly ModelTag[]) => void;
+  /** The places in the draft that the user did not write. */
+  modelParts: ModelParts;
+  /**
+   * The user's own edit of that draft: its text, the models that it tags, and the places in it that
+   * the user did not write.
+   */
+  changeDraft: (
+    text: string,
+    modelTags?: readonly ModelTag[],
+    modelParts?: ModelParts,
+  ) => void;
   /** `setDraft` for one draft, for work that ends after a chat change. */
-  setDraftOf: (draftId: string, next: React.SetStateAction<string>) => void;
+  setDraftOf: (draftId: string, next: NextText) => void;
   /** False once the draft's chat is deleted. */
   hasDraft: (draftId: string) => boolean;
   /** Work that will add to a draft began, so the draft is not empty. Returns the call that ends it. */
@@ -54,7 +67,7 @@ export interface ComposerDrafts {
    */
   fillChat: (
     conversationId: string | null,
-    draft: { text: string; modelTags: readonly ModelTag[] },
+    draft: ComposerDraft,
   ) => string | null;
   /** The server gave the chat of this session its id. The chat can be off screen. */
   adoptChat: (sessionKey: string, conversationId: string) => void;
@@ -64,8 +77,8 @@ export interface ComposerDrafts {
   restartSetup: () => void;
 }
 
-const resolve = <T>(next: React.SetStateAction<T>, prev: T): T =>
-  typeof next === "function" ? (next as (prev: T) => T)(prev) : next;
+const resolve = (next: NextText, prev: string): Message =>
+  typeof next === "function" ? next(prev) : next;
 
 /**
  * The composer's text and model tags, one draft for each chat, kept over a reload.
@@ -133,7 +146,7 @@ export function useComposerDrafts(
   }, [commit]);
 
   const setDraftOf = React.useCallback(
-    (id: string, next: React.SetStateAction<string>) =>
+    (id: string, next: NextText) =>
       commit((s) => patchDraft(s, id, (d) => withText(d, resolve(next, d.text)))),
     [commit],
   );
@@ -183,15 +196,17 @@ export function useComposerDrafts(
     [draftId, setDraftOf],
   );
   const changeDraft = React.useCallback<ComposerDrafts["changeDraft"]>(
-    (text, tags = []) => commit((s) => patchDraft(s, draftId, () => ({ text, modelTags: tags }))),
+    (text, modelTags = [], modelParts = []) =>
+      commit((s) => patchDraft(s, draftId, () => ({ text, modelTags, modelParts }))),
     [draftId, commit],
   );
-  const { text: draft, modelTags } = state.drafts[draftId]!;
+  const { text: draft, modelTags, modelParts } = state.drafts[draftId]!;
   return {
     draftId,
     draft,
     setDraft,
     modelTags,
+    modelParts,
     changeDraft,
     setDraftOf,
     hasDraft,

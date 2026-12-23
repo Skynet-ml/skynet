@@ -1,7 +1,7 @@
 import type { NarrationPart } from "@/shared/lib/narration";
 import type { ThinkingSegment } from "@/shared/lib/thinking-segments";
 import type { MediaAttachment } from "./media-attachments";
-import type { ModelParts } from "./model-marks";
+import type { ModelParts } from "./model-parts";
 
 export type AgentStatus = "idle" | "streaming" | "queued" | "done" | "error";
 
@@ -194,6 +194,8 @@ export interface AskAnswer {
   picks: string[];
   /** Text typed in the question's "Other" row; empty when unused. */
   other: string;
+  /** The places in `other` that the user did not write, such as text of a recalled message. */
+  otherParts?: ModelParts;
 }
 
 // The answer picker's rules: pure, so ask-user.test.ts covers them without a DOM.

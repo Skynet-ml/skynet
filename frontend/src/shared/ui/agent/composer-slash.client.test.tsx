@@ -20,6 +20,8 @@ import { closeHistory, redo, undo } from "prosemirror-history";
 import type { EditorView } from "prosemirror-view";
 import { TextSelection } from "prosemirror-state";
 import { parseMarkdown, serializeMarkdown } from "./rich-markdown/markdown";
+import { show } from "./__fixtures__/written";
+import type { Message, ModelParts, Written } from "./model-parts";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -132,6 +134,8 @@ interface Mounted {
   type: (text: string) => Promise<void>;
   /** Types each character as the user does. */
   keys: (text: string) => Promise<void>;
+  /** The draft, with ⟦ ⟧ around what the user did not write. */
+  shown: () => string;
   /** The tags that the composer gave with its last change. */
   tags: () => readonly ModelTag[];
   /** Changes the draft from outside, as a send that clears it does. */
@@ -142,8 +146,9 @@ interface Mounted {
 }
 
 type ComposerProps = React.ComponentProps<typeof Composer>;
-type SetDraft = (text: string, tags?: readonly ModelTag[]) => void;
+type SetDraft = (text: string, tags?: readonly ModelTag[], parts?: ModelParts) => void;
 interface Live {
+  draft: Written;
   tags: readonly ModelTag[];
   set: SetDraft;
   setModels: (models: ComposerProps["models"]) => void;
@@ -164,20 +169,24 @@ function Controlled({
   children: (
     value: string,
     setValue: SetDraft,
-    more: Pick<ComposerProps, "modelTags" | "models">,
+    more: Pick<ComposerProps, "modelTags" | "modelParts" | "models">,
   ) => React.ReactNode;
 }) {
-  const [draft, setDraft] = React.useState({ value: initial, tags: extra?.modelTags ?? [] });
+  const [draft, setDraft] = React.useState({
+    value: initial,
+    tags: extra?.modelTags ?? [],
+    parts: extra?.modelParts ?? [],
+  });
   const [models, setModels] = React.useState(extra?.models);
-  const setValue: SetDraft = (text, tags = []) => {
+  const setValue: SetDraft = (text, tags = [], parts = []) => {
     onDraft(text);
-    onLive({ tags });
-    setDraft({ value: text, tags });
+    onLive({ tags, draft: { text, modelParts: parts } });
+    setDraft({ value: text, tags, parts });
   };
   React.useLayoutEffect(() => {
     onLive({ set: setValue, setModels });
   });
-  return children(draft.value, setValue, { modelTags: draft.tags, models });
+  return children(draft.value, setValue, { modelTags: draft.tags, modelParts: draft.parts, models });
 }
 
 async function mount(
@@ -190,13 +199,18 @@ async function mount(
   const ran: string[] = [];
   const sent: string[] = [];
   const drafts: string[] = [];
-  const live: Live = { tags: extra?.modelTags ?? [], set: () => {}, setModels: () => {} };
+  const live: Live = {
+    draft: { text: draft, modelParts: extra?.modelParts ?? [] },
+    tags: extra?.modelTags ?? [],
+    set: () => {},
+    setModels: () => {},
+  };
   const store = new SteerQueue();
   const midTurn = {
     ...midTurnOf(() => store, store.getSnapshot()),
     canSteer: true,
-    steer: (text: string) => sent.push(`steer:${text}`),
-    queue: (text: string) => sent.push(`queue:${text}`),
+    steer: (message: Message) => sent.push(`steer:${show(message)}`),
+    queue: (message: Message) => sent.push(`queue:${show(message)}`),
   };
   const container = document.createElement("div");
   document.body.append(container);
@@ -285,6 +299,7 @@ async function mount(
       });
     },
     tags: () => live.tags,
+    shown: () => show(live.draft),
     set: async (text) => React.act(async () => live.set(text)),
     models: async (models) => React.act(async () => live.setModels(models)),
     unmount: unmounter(root, container),
@@ -321,28 +336,30 @@ void test("Enter during a reply queues a normal message", async () => {
   });
 });
 
-void test("a sent message taken back and edited keeps the model's names marked", async () => {
+void test("a sent message taken back and edited keeps the places of the model's names", async () => {
   const messages = [
     { role: "user" as const, content: "> Run $deploy?\nNo", modelParts: [[2, 14]] as Array<[number, number]> },
     { role: "assistant" as const, content: "ok" },
   ];
   for (const streaming of [false, true]) {
-    const submitted: unknown[] = [];
-    const composer = await mount("", streaming, { messages } as never, undefined, {
-      onSubmit: (marked) => submitted.push(marked),
-    });
+    const composer = await mount("", streaming, { messages } as never);
     await composer.press("ArrowUp");
     assert.match(composer.value(), /deploy/);
-    await composer.type("> Run $deploy?\n\nNo, use @src/app.tsx");
+    await React.act(async () => {
+      const view = composer.editor.pmView;
+      view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
+    });
+    await composer.keys(", use @src/app.tsx");
     await composer.press("Enter");
-    const [text] = streaming ? composer.sent.map((sent) => sent.replace(/^\w+:/, "")) : submitted;
-    assert.match(String(text), /\u2063\$deploy\?\u2064/);
-    assert.match(String(text), /No, use @src\/app\.tsx$/);
+    // The panel sends the draft that it holds.
+    const text = streaming ? composer.sent[0]! : composer.shown();
+    assert.match(text, /⟦Run \$deploy\?⟧/);
+    assert.match(text, /No, use @src\/app\.tsx$/);
     await composer.unmount();
   }
 });
 
-void test("an edited message in the chat is sent as clean text, and the chat's owner marks it (LA-c-4)", async () => {
+void test("an edited message in the chat keeps the places that the user did not write (LA-c-4)", async () => {
   const sent: string[] = [];
   const container = document.createElement("div");
   document.body.append(container);
@@ -354,7 +371,7 @@ void test("an edited message in the chat is sent as clean text, and the chat's o
           <ChatTranscript
             messages={[{ role: "user", content: "> Run $deploy?\nYes", modelParts: [[2, 14], [15, 18]] }]}
             streaming={false}
-            editAndResend={(_index, content) => void sent.push(content)}
+            editAndResend={(_index, content) => void sent.push(show(content))}
           />
         </UserPrefsProvider>
       </LocaleProvider>,
@@ -366,8 +383,9 @@ void test("an edited message in the chat is sent as clean text, and the chat's o
   const view = editor.pmView;
   assert.ok(!view.state.doc.textContent.includes("\u2063"));
   await React.act(async () => {
-    const next = parseMarkdown("> Run $deploy?\n\nThe app, and @src/app.tsx");
-    view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, next.content));
+    // The user writes over "Yes" and keeps the question.
+    const end = TextSelection.atEnd(view.state.doc).to;
+    view.dispatch(view.state.tr.insertText("The app, and @src/app.tsx", end - 3, end));
   });
   await React.act(async () => {
     editor.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
@@ -375,7 +393,7 @@ void test("an edited message in the chat is sent as clean text, and the chat's o
   await React.act(async () => root.unmount());
   container.remove();
   assert.equal(sent.length, 1);
-  assert.match(sent[0]!, /^> Run \$deploy\?\n+The app, and @src\/app\.tsx$/);
+  assert.match(sent[0]!, /^> ⟦Run \$deploy\?⟧\n> The app, and @src\/app\.tsx$/);
 });
 
 void test("Enter during a reply quietly refuses a message while files wait", async () => {

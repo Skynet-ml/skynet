@@ -20,8 +20,11 @@ test("parseStoredModelTags drops bad entries and returns undefined when nothing 
 });
 
 test("a stored turn keeps the places that the user did not write, and drops a broken one", () => {
-  assert.deepEqual(parseStoredModelParts([[2, 8], [1], ["a", 2], [-1, 4], null]), [[2, 8]]);
-  for (const raw of [null, undefined, {}, [], [[1]]]) assert.equal(parseStoredModelParts(raw), undefined);
+  const text = "> Which? No";
+  assert.deepEqual(parseStoredModelParts(text, [[2, 8], [1], ["a", 2], [-1, 4], null]), [[2, 8]]);
+  for (const raw of [null, undefined, {}, [], [[1]]]) assert.equal(parseStoredModelParts(text, raw), undefined);
+  // The server counts characters, and the app counts UTF-16 units.
+  assert.deepEqual(parseStoredModelParts("🙂 $a b", [[2, 4]]), [[3, 5]]);
 });
 
 test("parseStoredModelTags keeps the effort of a tag, and an old tag stays without one", () => {

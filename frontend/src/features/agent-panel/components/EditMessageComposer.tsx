@@ -12,9 +12,10 @@ import {
   type LineComment,
 } from "@/shared/ui/agent/line-comments";
 import type { MediaAttachment } from "@/shared/ui/agent/media-attachments";
+import type { Message, ModelParts } from "@/shared/ui/agent/model-parts";
 import { joinPastes, splitPastes } from "@/shared/ui/agent/pasted-text";
 import type { SlashCommand } from "@/shared/ui/agent/slash-commands";
-import { typedTags } from "@/shared/ui/agent/tagged-content";
+import { typedParts, typedTags } from "@/shared/ui/agent/tagged-content";
 import type { AgentMessage, ModelTag } from "@/shared/ui/agent/types";
 
 import { composeTurn } from "../hooks/compose-turn";
@@ -36,6 +37,7 @@ const NOT_IN_EDIT = new Set(["fork", "clone", "new", "compact", "resume", "reloa
 function sentDraft(message: AgentMessage): {
   text: string;
   tags: readonly ModelTag[];
+  parts: ModelParts;
   draft: string;
   comments: LineComment[];
   media: readonly MediaAttachment[];
@@ -63,6 +65,7 @@ function sentDraft(message: AgentMessage): {
     text: split.text,
     // `joinPastes` puts the text first, so these places are the same in `draft`.
     tags: typedTags(message.content, message.modelTags),
+    parts: typedParts(message.content, message.modelParts),
     draft: joinPastes({ ...split, files }),
     comments,
     media,
@@ -92,7 +95,7 @@ export function EditMessageComposer({
   messages: readonly AgentMessage[];
   /** Sends the edited message; false when the chat refuses it. */
   onSave: (
-    content: string,
+    content: Message,
     options: EditOptions & Pick<AgentMessage, "modelTags">,
   ) => boolean | void;
   onClose: () => void;
@@ -110,7 +113,7 @@ export function EditMessageComposer({
   const [sent] = React.useState(() => sentDraft(message));
   const [draft, setDraft] = React.useState(sent.draft);
   const [comments, setComments] = React.useState<readonly LineComment[]>(sent.comments);
-  const { modelTags, setModelTags } = useDraftTags(draft, sent.tags);
+  const { modelTags, modelParts, setModelTags } = useDraftTags(draft, sent.tags, sent.parts);
   const chatMedia = useChatMedia("", { deleteOnClose: true });
   const { adopt, addOriginals, shownOriginals } = chatMedia;
   React.useEffect(() => adopt(sent.media), [adopt, sent]);
@@ -150,6 +153,7 @@ export function EditMessageComposer({
       staging: datasetDraft.staging,
       lineComments: comments,
       modelTags,
+      modelParts,
       // The send of an edit cancels a /compact, so nothing waits for it.
       compacting: false,
     });
@@ -170,6 +174,7 @@ export function EditMessageComposer({
       // The user types a command over the message, so the message comes back after it.
       rest: sent.text,
       restTags: sent.tags,
+      restParts: sent.parts,
     }),
     [commands, runCommand, sent],
   );
@@ -180,9 +185,10 @@ export function EditMessageComposer({
       className="w-full border-t-0 px-0 pb-0 pt-0"
       value={draft}
       modelTags={modelTags}
-      onChange={(text, tags) => {
+      modelParts={modelParts}
+      onChange={(text, tags, parts) => {
         setDraft(text);
-        setModelTags(text, tags);
+        setModelTags(text, tags, parts);
       }}
       onSubmit={handleSubmit}
       onCancel={onClose}

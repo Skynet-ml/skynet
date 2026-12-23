@@ -1,3 +1,5 @@
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { NO_PARTS, sameParts, type ModelParts } from "./model-parts.ts";
 import type { AgentMessage, ModelTag } from "./types";
 
 /**
@@ -11,20 +13,25 @@ export interface HistoryNav {
   draft: HistoryEntry;
 }
 
-/** A text with its own tagged models: two messages with one text can differ in their tags. */
+/** A text with its own records: two messages with one text can differ in their tags and parts. */
 export interface HistoryEntry {
   text: string;
   tags: readonly ModelTag[];
+  /** The places in the text that the user did not write. */
+  parts: ModelParts;
 }
 
-export const HISTORY_IDLE: HistoryNav = { index: null, draft: { text: "", tags: [] } };
+export const HISTORY_IDLE: HistoryNav = {
+  index: null,
+  draft: { text: "", tags: [], parts: NO_PARTS },
+};
 
 /** The user's visible sent messages, oldest first, without repeats in a row. */
 export function sentHistory(messages: readonly AgentMessage[] | undefined): HistoryEntry[] {
   const out: HistoryEntry[] = [];
   for (const m of messages ?? []) {
     if (m.role !== "user" || m.hidden || !m.content.trim()) continue;
-    const entry = { text: m.content, tags: m.modelTags ?? [] };
+    const entry = { text: m.content, tags: m.modelTags ?? [], parts: m.modelParts ?? NO_PARTS };
     if (JSON.stringify(out.at(-1)) !== JSON.stringify(entry)) out.push(entry);
   }
   return out;
@@ -47,11 +54,11 @@ export function historyKeyDirection(
   return null;
 }
 
-/** Whether the draft still is an entry: the same text with the same tags at the same places. */
+/** Whether the draft still is an entry: the same text with the same tags and parts at the same places. */
 const sameEntry = (a: HistoryEntry, b: HistoryEntry) => {
   const tagsOf = ({ tags }: HistoryEntry) =>
     JSON.stringify(tags.map(({ value, effort, at }) => [value, effort ?? null, at ?? []]));
-  return a.text === b.text && tagsOf(a) === tagsOf(b);
+  return a.text === b.text && tagsOf(a) === tagsOf(b) && sameParts(a.parts, b.parts);
 };
 
 /**

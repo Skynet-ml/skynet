@@ -2,14 +2,15 @@
 
 A stored or shown message is clean, and its ``model_parts`` say which text the
 user did not write. Only a prompt for a host CLI, and a steer message on its
-way to the turn, holds marks (:mod:`.cli_turn` turns them into escapes).
+way to the turn, holds marks (:mod:`.cli_turn` turns them into escapes). The
+app gets and sends only ``model_parts``.
 """
 
 import re
 from collections.abc import Sequence
 
 # These go around the text that a model wrote in a prompt, line by line. A stored message has none: its
-# ``model_parts`` say which text the user did not write. The app composes with the same marks (model-marks.ts).
+# ``model_parts`` say which text the user did not write.
 _MODEL_OPEN = "\u2063"
 _MODEL_CLOSE = "\u2064"
 _MODEL_PART = re.compile(f"([{_MODEL_OPEN}{_MODEL_CLOSE}\n])")

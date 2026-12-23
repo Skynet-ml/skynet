@@ -1,4 +1,5 @@
-import type { ModelParts } from "@/shared/ui/agent/model-marks";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { partsFromWire, type ModelParts } from "../../../shared/ui/agent/model-parts.ts";
 import type { ModelTag } from "@/shared/ui/agent/types";
 
 const isPlace = (place: unknown): place is [number, number] =>
@@ -24,12 +25,13 @@ export function parseStoredModelTags(raw: unknown): ModelTag[] | undefined {
   return tags.length ? tags : undefined;
 }
 
-/** Read the places in a stored user turn that the user did not write; a broken place is dropped. */
-export function parseStoredModelParts(raw: unknown): ModelParts | undefined {
+/** Read the places in a text of the server that the user did not write; a broken place is dropped. */
+export function parseStoredModelParts(text: string, raw: unknown): ModelParts | undefined {
   if (!Array.isArray(raw)) return undefined;
   const parts = raw.filter(
     (part): part is [number, number] =>
       Array.isArray(part) && part.length === 2 && part.every((at) => Number.isInteger(at) && at >= 0),
   );
-  return parts.length ? parts : undefined;
+  const places = partsFromWire(text, parts);
+  return places.length ? places : undefined;
 }

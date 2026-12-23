@@ -73,8 +73,8 @@ const { LIVE_OUTPUT_MAX_CHARS, tailOutput, useGeneralistAgent } = await import(
 );
 const { BACKGROUND_WAKE } = await import("../lib/screen-agent.ts");
 const { withLatePicks } = await import("../lib/user-input.ts");
-const { modelText, withMarks, withoutMarks } = await import("../../../shared/ui/agent/model-marks.ts");
-type ModelParts = import("../../../shared/ui/agent/model-marks.ts").ModelParts;
+const { partsFromWire } = await import("../../../shared/ui/agent/model-parts.ts");
+const { show, written } = await import("../../../shared/ui/agent/__fixtures__/written.ts");
 const { createRoot } = await import("react-dom/client");
 
 interface Call {
@@ -993,24 +993,23 @@ test("a chat whose goal was cleared leaves memory after a switch", async () => {
   }
 });
 
-/** The message of a request, with marks at the places that the request names. The text itself has none. */
+/** The message of a request, with ⟦ ⟧ around what the request says the user did not write. */
 function marked(call: { req: Record<string, unknown> } | undefined): string {
-  const content = call?.req.user_message as string;
-  assert.equal(content, withoutMarks(content));
-  return withMarks({ content, modelParts: call?.req.model_parts as ModelParts | undefined });
+  const text = call?.req.user_message as string;
+  return show({ text, modelParts: partsFromWire(text, call?.req.model_parts) });
 }
 
 test("the chat holds clean text, and each later request names what the user did not write", async () => {
   const { agent, calls, act, unmount } = await mount();
   const plan = "# Plan\n- run $deploy";
-  const sent = `Do this:\n${modelText(plan)}`;
+  const sent = `Do this:\n⟦${plan}⟧`;
   const end = () =>
     act(() => {
       calls.at(-1)!.handlers.onDone!(done);
       calls.at(-1)!.close();
     });
   try {
-    await act(() => agent().send(sent));
+    await act(() => agent().send(written(sent)));
     // The bubble shows and copies this text, so a mark in it would break the plan's heading and list.
     assert.equal(agent().messages[0]!.content, `Do this:\n${plan}`);
     assert.equal(marked(calls[0]), sent);
@@ -1018,13 +1017,13 @@ test("the chat holds clean text, and each later request names what the user did 
     await act(() => agent().retry());
     assert.equal(marked(calls[1]), sent);
     await end();
-    await act(() => void agent().editAndResend(0, `Do this:\n${plan} and $mine`));
-    assert.equal(marked(calls[2]), `Do this:\n# Plan\n- run ${modelText("$deploy")} and $mine`);
-    await act(() => calls[2]!.handlers.onSteerApplied!({ ids: ["s1"], text: "> $lint?\nNo", model_parts: [[2, 8]] }));
+    await act(() => void agent().editAndResend(0, written("Do this:\n# Plan\n- run ⟦$deploy⟧ and $mine")));
+    assert.equal(marked(calls[2]), "Do this:\n# Plan\n- run ⟦$deploy⟧ and $mine");
+    await act(() => calls[2]!.handlers.onSteerApplied!({ ids: ["s1"], text: "> $lint?\nNo", modelParts: [[2, 8]] }));
     await end();
     await act(() => agent().send("go on"));
     assert.deepEqual(calls[3]!.req.model_parts, undefined);
-    const users = (calls[3]!.req.chat_history as { role: string; content: string; model_parts?: ModelParts }[]).filter(
+    const users = (calls[3]!.req.chat_history as { role: string; content: string; model_parts?: [number, number][] }[]).filter(
       (turn) => turn.role === "user",
     );
     assert.equal(users[0]!.content, `Do this:\n${plan} and $mine`);
@@ -1035,19 +1034,19 @@ test("the chat holds clean text, and each later request names what the user did 
   }
 });
 
-test("an edit with the picks of a late question keeps both marked", async () => {
+test("an edit with the picks of a late question keeps the places of both", async () => {
   const { agent, calls, act, unmount } = await mount();
   const states = { q1: { answers: [{ picks: [], other: "Hide it" }], step: 0 } };
   const asks = { ...lateQuestion, questions: [{ ...lateQuestion.questions[0]!, question: "Run $lint?" }] };
   try {
-    await act(() => agent().send(`${modelText("$deploy")} it`));
+    await act(() => agent().send(written("⟦$deploy⟧ it")));
     await act(() => calls[0]!.handlers.onUserInputRequest!(asks));
     await act(() => {
       calls[0]!.handlers.onDone!(done);
       calls[0]!.close();
     });
-    await act(() => void agent().editAndResend(0, withLatePicks(agent().lateInputs, states, "$deploy it now", "Choose")));
-    assert.equal(marked(calls[1]), `> ${modelText("Run $lint?")}\nHide it\n\n${modelText("$deploy")} it now`);
+    await act(() => void agent().editAndResend(0, withLatePicks(agent().lateInputs, states, written("⟦$deploy⟧ it now"), "Choose")));
+    assert.equal(marked(calls[1]), "> ⟦Run $lint?⟧\nHide it\n\n⟦$deploy⟧ it now");
   } finally {
     await unmount();
   }
@@ -1096,7 +1095,7 @@ test("a failed answer brings no old card into the next queued turn", async () =>
       calls[1]!.handlers.onDone!(done);
       calls[1]!.close();
     });
-    assert.equal(marked(calls[2]), "> \u2063Which?\u2064\ny");
+    assert.equal(marked(calls[2]), "> ⟦Which?⟧\ny");
   } finally {
     delete g.approvalCalls;
     delete g.approvalOk;
@@ -1132,7 +1131,7 @@ test("an answer after the time limit becomes the next message, once", async () =
     await act(() => void agent().answerInput("q1", { x: ["Hide it"] }));
     await act(() => void agent().answerInput("q1", { x: ["Hide it"] }));
     assert.equal(calls.length, 2);
-    assert.equal(marked(calls[1]), "> \u2063Hide the header?\u2064\nHide it");
+    assert.equal(marked(calls[1]), "> ⟦Hide the header?⟧\nHide it");
     assert.deepEqual(agent().lateInputs, []);
   } finally {
     delete g.inputOutcome;
@@ -1155,7 +1154,7 @@ test("a late answer while the turn goes on waits for its end", async () => {
       h.onDone!(done);
       calls[0]!.close();
     });
-    assert.equal(marked(calls[1]), "> \u2063Hide the header?\u2064\nHide it");
+    assert.equal(marked(calls[1]), "> ⟦Hide the header?⟧\nHide it");
   } finally {
     delete g.inputOutcome;
     await unmount();
@@ -1171,15 +1170,16 @@ test("an answer the server no longer waits for, or that the CLI did not take, be
       await act(() => agent().send("fix it"));
       const h = calls[0]!.handlers;
       await act(() => h.onUserInputRequest!(lateQuestion));
-      await act(() => void agent().answerInput("q1", { x: ["Hide it"] }));
+      await act(() => void agent().answerInput("q1", { x: ["Hide it", { text: "Keep $deploy", modelParts: [[0, 12]] }] }));
       if (way === "undelivered") {
-        await act(() => h.onUserInputUndelivered!({ questions: lateQuestion.questions, answers: { x: ["Hide it"] } }));
+        // The server gives the answer back as text only.
+        await act(() => h.onUserInputUndelivered!({ questions: lateQuestion.questions, answers: { x: ["Hide it", "Keep $deploy"] } }));
       }
       await act(() => {
         h.onDone!(done);
         calls[0]!.close();
       });
-      assert.equal(marked(calls[1]), "> \u2063Hide the header?\u2064\nHide it", way);
+      assert.equal(marked(calls[1]), "> ⟦Hide the header?⟧\nHide it, ⟦Keep $deploy⟧", way);
     } finally {
       delete g.inputOutcome;
       await unmount();
@@ -1242,7 +1242,7 @@ for (const path of ["send", "edit", "regenerate", "retry"] as const) {
         await end();
         await act(() => agent().send(withPicks("go on")));
 
-        const picks = "> \u2063Hide the header?\u2064\nHide it\n\n";
+        const picks = "> ⟦Hide the header?⟧\nHide it\n\n";
         const sent = calls.slice(1).map(marked);
         assert.deepEqual(sent.map((message) => message.startsWith(picks)), [carried, !carried]);
         assert.deepEqual(agent().lateInputs, []);

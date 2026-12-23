@@ -2,6 +2,7 @@ import { toast } from "react-toastify";
 
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { joinLineComments, type LineComment } from "@/shared/ui/agent/line-comments";
+import { asMessage, changed, type Message, type ModelParts } from "@/shared/ui/agent/model-parts";
 import { MAX_MODEL_TAGS, moveTags } from "@/shared/ui/agent/model-tags";
 import { splitPastes, withFilePaths, type AttachedFile } from "@/shared/ui/agent/pasted-text";
 import type { AgentMessage, ModelTag } from "@/shared/ui/agent/types";
@@ -10,7 +11,7 @@ import type { useChatMedia } from "./use-chat-media";
 
 /** A draft that is ready to send: its message, its file cards, and its stored files and tags. */
 interface ComposedTurn {
-  message: string;
+  message: Message;
   files: AttachedFile[];
   media: NonNullable<AgentMessage["media"]>;
   options: Pick<AgentMessage, "media" | "modelTags"> | undefined;
@@ -26,6 +27,7 @@ export function composeTurn({
   staging,
   lineComments,
   modelTags,
+  modelParts,
   compacting,
 }: {
   draft: string;
@@ -35,6 +37,8 @@ export function composeTurn({
   lineComments: readonly LineComment[];
   /** The models that `draft` tags, with their places in it. */
   modelTags: readonly ModelTag[];
+  /** The places in `draft` that the user did not write. */
+  modelParts: ModelParts;
   /** Whether the turn would wait for a manual /compact, in the chat's text-only queue. */
   compacting: boolean;
 }): ComposedTurn | null {
@@ -69,7 +73,7 @@ export function composeTurn({
   const messageOf = (text: string) =>
     joinLineComments(withFilePaths(text.trim(), paths), lineComments);
   return {
-    message: messageOf(draft),
+    message: changed(asMessage({ text: draft, modelParts }), messageOf),
     files,
     media,
     options:

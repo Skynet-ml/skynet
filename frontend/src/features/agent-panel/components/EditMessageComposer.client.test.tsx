@@ -16,6 +16,7 @@ import { parseMarkdown, serializeMarkdown } from "@/shared/ui/agent/rich-markdow
 import type { SlashCommand } from "@/shared/ui/agent/slash-commands";
 import type { AgentMessage, ModelTag } from "@/shared/ui/agent/types";
 import type { EditOptions } from "../hooks/use-generalist-agent";
+import { asWritten, type ModelParts } from "@/shared/ui/agent/model-parts";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -151,6 +152,7 @@ const savedTags = ({ content, options }: Saved) =>
 interface Saved {
   index: number;
   content: string;
+  modelParts: ModelParts;
   options: EditOptions & Pick<AgentMessage, "modelTags">;
 }
 type EditorElement = HTMLElement & { pmView: EditorView };
@@ -173,7 +175,7 @@ async function mountChat(
   const suggest = { messages };
   function Chat({ chat, busy }: { chat: string; busy: boolean }) {
     const [draft, setDraft] = React.useState("half written");
-    const { modelTags, setModelTags } = useDraftTags(draft);
+    const { modelTags, modelParts, setModelTags } = useDraftTags(draft);
     React.useEffect(() => {
       mainDraft = draft;
       mainTags = modelTags;
@@ -182,7 +184,7 @@ async function mountChat(
     fork = () => {
       const slice = forkSlice(messages, 0)!;
       setDraft(slice.draft);
-      setModelTags(slice.draft, slice.modelTags);
+      setModelTags(slice.draft, slice.modelTags, slice.modelParts);
     };
     return (
       <>
@@ -197,7 +199,8 @@ async function mountChat(
               messages={messages}
               onSave={(content, options) => {
                 if (refuse) return false;
-                saved.push({ index, content, options });
+                const { text, modelParts } = asWritten(content);
+                saved.push({ index, content: text, modelParts, options });
               }}
               onClose={close}
               busy={busy}
@@ -218,9 +221,10 @@ async function mountChat(
           <Composer
             value={draft}
             modelTags={modelTags}
-            onChange={(text, tags) => {
+            modelParts={modelParts}
+            onChange={(text, tags, parts) => {
               setDraft(text);
-              setModelTags(text, tags);
+              setModelTags(text, tags, parts);
             }}
             onSubmit={() => assert.fail("the chat's composer must not send")}
             onStop={() => {}}

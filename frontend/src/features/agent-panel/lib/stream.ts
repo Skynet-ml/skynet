@@ -15,7 +15,7 @@ import type {
   WizardState,
 } from "./types";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import type { ModelParts } from "@/shared/ui/agent/model-marks";
+import type { ModelParts } from "@/shared/ui/agent/model-parts";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
 import type { ModelTag } from "@/shared/ui/agent/types";
 import type { RawWorkspace } from "./chat-workspace";
@@ -69,7 +69,7 @@ export interface GeneralistAgentRequest {
   media_cards?: Record<string, string>;
   /** The models this message tags; the chat's agent gives each one its part as a subagent. */
   model_tags?: ModelTag[];
-  /** The places in `user_message` that the user did not write; no name in them acts. */
+  /** The places in `user_message` that the user did not write, in code points (`partsToWire`). */
   model_parts?: ModelParts;
   /** The repository or folder a new chat works in; the server saves it when the turn creates the chat. */
   workspace?: RawWorkspace;
@@ -81,7 +81,7 @@ export interface GeneralistAgentRequest {
 export interface SteerApplied {
   ids: string[];
   text: string;
-  model_parts?: ModelParts;
+  modelParts?: ModelParts;
   message_id?: number;
 }
 

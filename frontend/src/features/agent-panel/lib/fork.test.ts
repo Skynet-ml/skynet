@@ -31,12 +31,14 @@ const agent = (content: string): AgentMessage => ({ role: "assistant", content }
 const chat = [user("first"), agent("one"), user("second"), agent("two")];
 
 test("a user message forks before itself and refills the composer", () => {
-  assert.deepEqual(forkSlice(chat, 2), { history: chat.slice(0, 2), draft: "second", modelTags: [], media: [] });
+  assert.deepEqual(forkSlice(chat, 2), { history: chat.slice(0, 2), draft: "second", modelTags: [], modelParts: [], media: [] });
 });
 
-test("a fork keeps the model's text in the draft marked, so it still cannot act", () => {
-  const marked = [user("/deploy now", { modelParts: [[0, 7]] })];
-  assert.equal(forkSlice(marked, 0)?.draft, "\u2063/deploy\u2064 now");
+test("a fork keeps the places in the draft that the user did not write", () => {
+  const sent = joinLineComments(" /deploy now", [{ path: "src/a.ts", line: 3, text: "here" }]);
+  const fork = forkSlice([user(sent, { modelParts: [[1, 8]] })], 0);
+  assert.equal(fork?.draft, " /deploy now");
+  assert.deepEqual(fork?.modelParts, [[1, 8]]);
 });
 
 test("a user message with media puts its media back into the composer", () => {
@@ -51,8 +53,8 @@ test("a user message with line comments refills the composer with its text only"
 });
 
 test("an assistant message forks after itself with an empty composer", () => {
-  assert.deepEqual(forkSlice(chat, 1), { history: chat.slice(0, 2), draft: "", modelTags: [], media: [] });
-  assert.deepEqual(forkSlice(chat, 3), { history: chat, draft: "", modelTags: [], media: [] });
+  assert.deepEqual(forkSlice(chat, 1), { history: chat.slice(0, 2), draft: "", modelTags: [], modelParts: [], media: [] });
+  assert.deepEqual(forkSlice(chat, 3), { history: chat, draft: "", modelTags: [], modelParts: [], media: [] });
 });
 
 test("an index that names no message gives no fork", () => {

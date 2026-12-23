@@ -5,7 +5,7 @@ import pytest
 from core.service_gateway.agents.model_text import mark_model_text, model_text, split_model_text
 from core.service_gateway.agents.steering import steer_applied
 
-# model-marks.test.ts has the same rows, so the app and the server read the same places.
+# Each row: the text with marks, the clean text and the places of the text that the user did not write.
 _CASES = [
     ("mine", "mine", []),
     ("\u2063a\u2064 b", "a b", [[0, 1]]),

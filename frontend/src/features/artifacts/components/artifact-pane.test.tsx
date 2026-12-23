@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { after, it } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
+import { show } from "@/shared/ui/agent/__fixtures__/written";
 import { act } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { PaneTabs, TabProps } from "../tabs/registry";
@@ -1056,7 +1057,7 @@ void it("Send to agent sends the error and shows the chat", async () => {
     const view = await mount(
       <PaneHost
         changes={<p>{CHANGES_TEXT}</p>}
-        onSendError={(prompt) => void sent.push(prompt)}
+        onSendError={(prompt) => void sent.push(show(prompt))}
         onShowChat={() => void shown++}
       />,
     );
@@ -1085,7 +1086,7 @@ void it("Send to agent sends the error and shows the chat", async () => {
     await flush();
     assert.equal(sent.length, 1, "the error goes to the agent");
     // The user wrote neither the title nor the error, so a file or a skill in them does not load.
-    assert.equal(sent[0], "Fix \u2063Page @a.ts\u2064: \u2063boom $deploy\u2064");
+    assert.equal(sent[0], "Fix ⟦Page @a.ts⟧: ⟦boom $deploy⟧");
     delete messages["artifacts.fix_prompt"];
     assert.equal(shown, 1, "the chat comes on screen");
     opener.remove();

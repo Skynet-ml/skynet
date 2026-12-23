@@ -404,7 +404,7 @@ export function dispatchGeneralistEvent(
       handlers.onSteerApplied?.({
         ids: Array.isArray(data.ids) ? data.ids.map(String) : [],
         text: String(data.text ?? ""),
-        model_parts: parseStoredModelParts(data.model_parts),
+        modelParts: parseStoredModelParts(String(data.text ?? ""), data.model_parts),
         ...(typeof data.message_id === "number" ? { message_id: data.message_id } : {}),
       });
       break;

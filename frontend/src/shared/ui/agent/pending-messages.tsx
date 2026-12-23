@@ -11,7 +11,6 @@ import {
 } from "@/shared/ui/icons";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { splitLineComments } from "./line-comments";
-import { withoutMarks } from "./model-marks";
 import { splitPastes } from "./pasted-text";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { cn } from "@/shared/lib/utils";
@@ -217,7 +216,7 @@ export function PendingMessages({
 
 /** A queued message's one-line preview, with files, pastes and line comments named instead of dumped. */
 function previewText(text: string): string {
-  const { rest, comments } = splitLineComments(withoutMarks(text));
+  const { rest, comments } = splitLineComments(text);
   const { text: typed, pastes, files } = splitPastes(rest);
   const label = [
     ...files.map((file) => `[${file.name}]`),

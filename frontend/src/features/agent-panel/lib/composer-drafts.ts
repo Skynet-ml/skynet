@@ -11,6 +11,8 @@ import type { ModelTag } from "@/shared/ui/agent/types";
 import { DRAFT_KEY_PREFIX, clearStoredDrafts } from "../../../shared/lib/composer-draft-storage.ts";
 import type { DraftStorage } from "@/shared/lib/composer-draft-storage";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { NO_PARTS, asWritten, movedParts, partsIn, updatedParts, type Message, type ModelParts } from "../../../shared/ui/agent/model-parts.ts";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { moveTags, restoreTags } from "../../../shared/ui/agent/model-tags.ts";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { joinPastes, splitPastes } from "../../../shared/ui/agent/pasted-text.ts";
@@ -21,6 +23,8 @@ export interface ComposerDraft {
   text: string;
   /** The models that the text tags, with their places in it. */
   modelTags: readonly ModelTag[];
+  /** The places in the text that the user did not write. */
+  modelParts: ModelParts;
 }
 
 export interface DraftView {
@@ -54,7 +58,7 @@ export const DRAFT_DELETED_EVENT = "composer-draft:deleted";
 
 /** A longer draft stays in memory only, so one chat cannot fill the storage. */
 const MAX_STORED_CHARS = 100_000;
-const EMPTY: ComposerDraft = { text: "", modelTags: [] };
+const EMPTY: ComposerDraft = { text: "", modelTags: [], modelParts: NO_PARTS };
 
 /**
  * No text. A model tag, a file card and a dataset card are part of the text.
@@ -99,11 +103,13 @@ function readDraft(
   try {
     const saved: unknown = JSON.parse(storage.getItem(recordKey(owner, slot)) ?? "null");
     if (!saved || typeof saved !== "object") return EMPTY;
-    const { text, modelTags } = saved as { text?: unknown; modelTags?: unknown };
+    const { text, modelTags, modelParts } = saved as Record<keyof ComposerDraft, unknown>;
+    const kept = typeof text === "string" ? text : "";
     return {
-      text: typeof text === "string" ? text : "",
+      text: kept,
       // A tag with no place comes from an older draft: its text is plain text.
       modelTags: (parseStoredModelTags(modelTags) ?? []).filter((tag: ModelTag) => tag.at),
+      modelParts: partsIn(kept, modelParts),
     };
   } catch {
     return EMPTY;
@@ -130,7 +136,11 @@ function writeDraft(
   try {
     // First, so a write that fails leaves no older draft to come back.
     storage.removeItem(recordKey(owner, slot));
-    const kept = { text, modelTags: moveTags(draft.text, draft.modelTags, withoutFiles) };
+    const kept: ComposerDraft = {
+      text,
+      modelTags: moveTags(draft.text, draft.modelTags, withoutFiles),
+      modelParts: movedParts(draft.text, draft.modelParts, withoutFiles),
+    };
     if (isEmptyDraft(kept) || text.length > MAX_STORED_CHARS) return;
     storage.setItem(recordKey(owner, slot), JSON.stringify(kept));
   } catch {
@@ -255,12 +265,16 @@ const typedIn = (text: string) => splitPastes(text).text.trim();
 /**
  * A draft with a text that a program wrote. Words or a card after the typed
  * text keep the tags, which move with it; any other change makes it plain text.
+ * What stays of a text that the user did not write is still not the user's, and text that comes in
+ * brings its own places.
  */
-export function withText({ text, modelTags }: ComposerDraft, next: string): ComposerDraft {
+export function withText({ text, modelTags, modelParts }: ComposerDraft, message: Message): ComposerDraft {
+  const next = asWritten(message).text;
   const keeps = typedIn(next).startsWith(typedIn(text));
   return {
     text: next,
     modelTags: keeps ? restoreTags(next, moveTags(text, modelTags, typedIn), typedIn) : [],
+    modelParts: updatedParts({ text, modelParts }, message),
   };
 }
 

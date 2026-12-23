@@ -105,16 +105,16 @@ function nextRanges(tr: Transaction, before: readonly Range[]): readonly Range[]
   return merged;
 }
 
-/** Whether a range has one look and no code, so that one record can cover it. */
+/** Whether a range has one look, no code and only the user's own text, so that one record can cover it. */
 function isPlainRun(doc: PMNode, from: number, to: number): boolean {
-  const { model_tag: tagType, code } = schema.marks;
+  const { model_tag: tagType, model_part: part, code } = schema.marks;
   let look: readonly Mark[] | null = null;
   let plain = true;
   doc.nodesBetween(from, to, (node) => {
     if (!node.isInline) return;
     const marks = node.marks.filter((mark) => mark.type !== tagType);
     const same = look === null || (look.length === marks.length && look.every((m, i) => m.eq(marks[i]!)));
-    if (!node.isText || !same || marks.some((mark) => mark.type === code)) plain = false;
+    if (!node.isText || !same || marks.some((mark) => mark.type === code || mark.type === part)) plain = false;
     look = marks;
   });
   return plain;

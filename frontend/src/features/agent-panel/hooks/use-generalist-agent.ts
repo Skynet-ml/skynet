@@ -32,10 +32,18 @@ import { appendNarration } from "@/shared/lib/narration";
 import { isTodoTool } from "@/shared/lib/todo-tools";
 
 import type { AgentMessage, AgentStatus, AgentToolCall, ModelTag } from "@/shared/ui/agent/types";
-import { MAX_MODEL_TAGS, moveTags } from "@/shared/ui/agent/model-tags";
+import { MAX_MODEL_TAGS, moveTags, tagsAfter } from "@/shared/ui/agent/model-tags";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
 import { keptOriginals } from "@/shared/ui/agent/file-originals";
-import { keepModelMarks, splitMarks, withMarks, type ModelParts } from "@/shared/ui/agent/model-marks";
+import {
+  NO_PARTS,
+  asMessage,
+  asWritten,
+  changed,
+  partsToWire,
+  type Message,
+  type ModelParts,
+} from "@/shared/ui/agent/model-parts";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
 import { withApprovalResolved, withAutoReviewDenied } from "@/shared/ui/agent/denied-count";
 import { parseTurnStats } from "@/shared/ui/agent/turn-stats";
@@ -155,11 +163,11 @@ export interface GeneralistAgentState {
   ultrafastMode: boolean;
   setUltrafastMode: (on: boolean) => void;
   /** Answer the local CLI's question request `requestId`. */
-  answerInput: (requestId: string, answers: Record<string, string[]>) => Promise<boolean>;
+  answerInput: (requestId: string, answers: Record<string, Message[]>) => Promise<boolean>;
   /** Send a chat turn; ``hidden`` sends it without a user bubble (a kickoff the app started).
    *  Returns false when the chat refuses the turn and the caller keeps its draft. */
   send: (
-    message: string,
+    message: Message,
     wizardStateOverride?: WizardState,
     options?: { hidden?: boolean } & Pick<AgentMessage, "media" | "modelTags">,
   ) => boolean;
@@ -171,12 +179,12 @@ export interface GeneralistAgentState {
    *  files. Without, it keeps the message's files. */
   editAndResend: (
     messageIndex: number,
-    content: string,
+    content: Message,
     modelTags?: readonly ModelTag[],
     options?: EditOptions,
   ) => boolean | void;
   /** Send the last user message again; `compose` adds the picks of late questions to it. */
-  retry: (compose?: (text: string) => string) => void;
+  retry: (compose?: (message: Message) => Message) => void;
   stop: () => void;
   /** Answer the pending approval `callId`; `choice` carries the chat scope or a decline note. */
   confirmApproval: (callId: string, approved: boolean, choice?: ApprovalChoice) => Promise<void>;
@@ -356,7 +364,7 @@ interface SessionRuntime {
   /** Where the latest turn runs; its approval confirm goes to the same place. */
   source: ApiSource;
   /** A hidden send that came during a manual /compact; it runs when the compaction ends. */
-  afterCompact?: { message: string; override?: WizardState } | null;
+  afterCompact?: { message: Message; override?: WizardState } | null;
   /** Instructions of a `/compact` typed during a reply; it runs when the reply ends. */
   compactAfterTurn?: string | null;
   /** An edit cancelled a /compact the server may still save; read its cost when the turn ends. */
@@ -546,10 +554,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     },
     [steerQueues],
   );
+  // The sent answers that hold text the user did not write, by their text. The server gives an answer
+  // that the CLI dropped back as text only.
+  const mixedAnswersRef = React.useRef(new Map<string, Message>());
   // An answer the CLI can no longer take goes to the agent as the chat's next message: now, or after
   // the running turn.
   const sendLateAnswer = React.useCallback(
-    (key: string, questions: UserInputQuestion[], answers: Record<string, string[]>) => {
+    (key: string, questions: UserInputQuestion[], answers: Record<string, Message[]>) => {
       const session = sessionsRef.current.get(key);
       if (!session) return;
       const queue = steerQueueFor(key);
@@ -1001,12 +1012,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       let titleWait: { id: string; cutTitle: string } | null = null;
       const steerKey = newSteerKey();
       const steerQueue = steerQueueFor(key);
-      const applySteer = ({ ids, text, model_parts, message_id }: SteerApplied) => {
+      const applySteer = ({ ids, text, modelParts, message_id }: SteerApplied) => {
         if (!steerQueue.applied(ids)) return;
         if (!text.trim()) return;
         const message: AgentMessage = {
-          // A steer that the server stored but could not report comes back with the app's own marks.
-          role: "user", ...splitMarks(withMarks({ content: text, modelParts: model_parts })), createdAt: Date.now(),
+          role: "user", content: text, createdAt: Date.now(),
+          ...(modelParts?.length ? { modelParts } : {}),
           ...(message_id !== undefined ? { id: message_id } : {}),
         };
         const previousAnchor = steerAnchor;
@@ -1078,7 +1089,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             chat_allowed_tools: [...rt.chatAllowedTools],
             ...(run.mediaIds.length ? { media_ids: run.mediaIds } : {}),
             ...(run.modelTags.length ? { model_tags: [...run.modelTags] } : {}),
-            ...(run.modelParts.length ? { model_parts: run.modelParts } : {}),
+            ...(run.modelParts.length
+              ? { model_parts: partsToWire({ text: run.message, modelParts: run.modelParts }) }
+              : {}),
             ...(Object.keys(run.mediaCards).length ? { media_cards: run.mediaCards } : {}),
             ...(!saved && run.workspace ? { workspace: rawWorkspace(run.workspace)! } : {}),
           },
@@ -1206,7 +1219,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             onUserInputUndelivered: ({ questions, answers }) => {
               // Not `ended()`: the CLI can drop the answer as its turn ends.
               if (controller.signal.aborted) return;
-              sendLateAnswer(key, questions, answers);
+              const values = Object.entries(answers).map(
+                ([id, list]) => [id, list.map((value) => mixedAnswersRef.current.get(value) ?? value)] as const,
+              );
+              sendLateAnswer(key, questions, Object.fromEntries(values));
               toast.info(msg("agent.input.sent_as_message"));
             },
             onTodoUpdate: (todos) => {
@@ -1633,8 +1649,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   const requestRun = React.useCallback(
     (
       key: string,
-      /** The message, with marks around the text that the user did not write. */
-      marked: string,
+      message: Message,
       history: AgentMessage[],
       wizardStateOverride?: WizardState,
       regenerate = false,
@@ -1644,7 +1659,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       sentMedia: AgentMessage["media"] = undefined,
       modelTags: AgentMessage["modelTags"] = undefined,
     ) => {
-      const { content: userMessage, modelParts } = splitMarks(marked);
+      const { text: userMessage, modelParts } = asWritten(message);
       // An edit may take a file out of the message; its original stays out too.
       const media = messageMedia(sentMedia, userMessage);
       // A resend within the same session replaces its own in-flight or queued
@@ -1664,7 +1679,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         ...(compaction ? { compaction } : {}),
         ...(media?.length ? { media } : {}),
         ...(modelTags?.length ? { modelTags } : {}),
-        ...(modelParts ? { modelParts } : {}),
+        ...(modelParts.length ? { modelParts } : {}),
       };
       // The window is read with the new message, so a compaction on it sends
       // its summary and none of the turns it summarized; then the message goes.
@@ -1693,7 +1708,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         editUserTurn,
         mediaIds: media?.map((m) => m.id) ?? [],
         modelTags: modelTags ?? [],
-        modelParts: modelParts ?? [],
+        modelParts,
         mediaCards: Object.fromEntries(
           (media ?? []).flatMap((m) => (m.kind === "document" && m.card ? [[m.id, m.card]] : [])),
         ),
@@ -1740,12 +1755,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
 
   const send = React.useCallback(
     (
-      message: string,
+      message: Message,
       wizardStateOverride?: WizardState,
       options?: { hidden?: boolean } & Pick<AgentMessage, "media" | "modelTags">,
     ): boolean => {
-      const trimmed = message.trim();
-      if (!trimmed && !options?.media?.length) return false;
+      const trimmed = changed(message, (text) => text.trim());
+      if (!asWritten(trimmed).text && !options?.media?.length) return false;
       const key = activeKeyRef.current;
       if (wizardStateOverride) keepExtras(getRuntime(key), wizardStateOverride);
       // A message sent during a manual /compact waits in the chat's queue and
@@ -1781,7 +1796,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         null,
         undefined,
         options?.media,
-        moveTags(message, options?.modelTags, (text) => text.trim()),
+        moveTags(asWritten(message).text, options?.modelTags, (text) => text.trim()),
       );
       // The user went on without the late questions; the panel puts their picks in this message.
       // A slash command goes without them, so the cards stay.
@@ -1794,12 +1809,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   const editAndResend = React.useCallback(
     (
       messageIndex: number,
-      content: string,
+      content: Message,
       modelTags: readonly ModelTag[] = [],
       options?: EditOptions,
     ) => {
-      const trimmed = content.trim();
-      if (!trimmed && !options?.media?.length) return;
+      const trimmed = changed(content, (text) => text.trim());
+      if (!asWritten(trimmed).text && !options?.media?.length) return;
       const key = activeKeyRef.current;
       // T3's rewind refuses a provider with no rollback before it sends anything. The turn runs the
       // model the chip shows, on the chat's side.
@@ -1815,8 +1830,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         toast.info(formatMsg("agent.model_tags.limit", { count: MAX_MODEL_TAGS }));
         return false;
       }
-      const old = current[messageIndex];
-      const marked = old ? keepModelMarks(withMarks(old), trimmed) : trimmed;
       const truncated = current.slice(0, messageIndex);
       const { regenerate, editUserTurn } = editMode(
         current,
@@ -1832,7 +1845,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const held = rt?.afterCompact ?? null;
       requestRun(
         key,
-        marked,
+        trimmed,
         truncated,
         options?.override,
         regenerate,
@@ -1840,9 +1853,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         editUserTurn,
         current[messageIndex]?.compaction,
         (options ?? current[messageIndex])?.media,
-        moveTags(content, modelTags, (text) => text.trim()),
+        moveTags(asWritten(content).text, modelTags, (text) => text.trim()),
       );
-      if (carriesPicks(marked)) dropLateInputs(key);
+      if (carriesPicks(trimmed)) dropLateInputs(key);
       if (rt && held) rt.afterCompact = held;
     },
     [dropLateInputs, requestRun, steerQueueFor],
@@ -1853,7 +1866,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // user message so we don't re-feed a failed assistant turn into history.
   // A CLI with no rollback (Muse) retries too: the server refuses only when the retry
   // drops a turn that the chat's CLI session holds.
-  const retry = React.useCallback((compose?: (text: string) => string) => {
+  const retry = React.useCallback((compose?: (message: Message) => Message) => {
     const key = activeKeyRef.current;
     const current = sessionsRef.current.get(key)?.messages ?? [];
     let lastUserIndex = -1;
@@ -1868,18 +1881,18 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     const lastUser = current[lastUserIndex];
     if (!lastUser) return;
     const truncated = current.slice(0, lastUserIndex);
-    const sent = withMarks(lastUser);
+    const sent = asMessage({ text: lastUser.content, modelParts: lastUser.modelParts ?? NO_PARTS });
     const carries = !lastUser.hidden && carriesPicks(sent);
-    const text = carries && compose ? compose(sent) : sent;
+    const message = carries && compose ? compose(sent) : sent;
     // The server finds the stored turn by its text, so a retry with added picks names the old text.
     const { regenerate, editUserTurn } = retryMode(
       runtimesRef.current.get(key)?.unsavedEdit ??
-        (text === sent ? null : editTarget(current, lastUserIndex)),
+        (asWritten(message).text === lastUser.content ? null : editTarget(current, lastUserIndex)),
     );
     steerQueueFor(key).pause();
     requestRun(
       key,
-      text,
+      message,
       truncated,
       undefined,
       regenerate,
@@ -1887,7 +1900,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       editUserTurn,
       lastUser.compaction,
       lastUser.media,
-      lastUser.modelTags,
+      tagsAfter(sent, lastUser.modelTags, message),
     );
     if (carries) dropLateInputs(key);
   }, [dropLateInputs, requestRun, steerQueueFor]);
@@ -2103,10 +2116,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // queue run its next follow-up.
   React.useEffect(() => {
     for (const [key, queue] of steerQueues) {
-      queue.setSend((text) => {
+      queue.setSend((message) => {
         const session = sessionsRef.current.get(key);
         if (!session) return false;
-        requestRun(key, text, session.messages);
+        requestRun(key, message, session.messages);
         return true;
       });
       // Read from the ref: a /compact that the effect above just started holds the queue.
@@ -2190,7 +2203,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       if (moved.length === 0) return;
       // Held, as on the old chat, so no follow-up runs ahead of a resent turn.
       const queue = steerQueueFor(key);
-      for (const text of moved) queue.enqueue(text);
+      for (const message of moved) queue.enqueue(message);
       queue.pause();
     },
     [commit, nextKey, pruneInactive, setActive, steerQueues, steerQueueFor],
@@ -2363,7 +2376,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   }, [stopSubagent]);
 
   const answerInput = React.useCallback(
-    async (requestId: string, answers: Record<string, string[]>) => {
+    async (requestId: string, answers: Record<string, Message[]>) => {
       const entryIn = (session: SessionView | undefined) =>
         session?.inputs.find((entry) => entry.request.requestId === requestId);
       // Not the shown chat: a card sends its pick also as the user leaves its chat.
@@ -2380,7 +2393,11 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const runtime = runtimesRef.current.get(key);
       const turn = runtime?.controller;
       // Also for a late question: only the server knows if an earlier try arrived.
-      const outcome = await submitUserInput(requestId, answers, runtime?.source ?? "local");
+      const values = Object.entries(answers).map(([id, list]) => {
+        for (const value of list) if (typeof value !== "string") mixedAnswersRef.current.set(value.text, value);
+        return [id, list.map((value) => asWritten(value).text)] as const;
+      });
+      const outcome = await submitUserInput(requestId, Object.fromEntries(values), runtime?.source ?? "local");
       const entry = entryIn(sessionsRef.current.get(key));
       // The CLI's own event can tell first that the answer arrived.
       if (outcome === "sent" || !entry) {

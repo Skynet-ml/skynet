@@ -104,7 +104,7 @@ from ...service_gateway.agents.generalist import (
     get_user_input_registry,
     run_generalist_agent,
 )
-from ...service_gateway.agents.model_text import split_model_text
+from ...service_gateway.agents.model_text import mark_model_text, split_model_text
 from ...service_gateway.agents.next_prompt import suggest_next_prompt
 from ...service_gateway.agents.steering import (
     STEER_APPLIED_EVENT,
@@ -598,6 +598,10 @@ class SteerMessageRequest(BaseModel):
 
     steer_key: str = Field(..., min_length=1, max_length=STEER_KEY_MAX_CHARS, description="The running turn's key.")
     text: str = Field(..., min_length=1, max_length=STEER_TEXT_MAX_CHARS, description="The message text.")
+    model_parts: list[tuple[int, int]] = Field(
+        default_factory=list,
+        description="The [start, end] places in text, in code points, that the user did not write.",
+    )
 
 
 class SteerMessageResponse(BaseModel):
@@ -4721,7 +4725,9 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             DomainError: The pending allowance is full (429).
         """
         try:
-            message_id = get_steer_store().post(current_user.username, req.steer_key, req.text)
+            message_id = get_steer_store().post(
+                current_user.username, req.steer_key, mark_model_text(req.text, req.model_parts)
+            )
         except SteerInputError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except SteerLimitError as exc:

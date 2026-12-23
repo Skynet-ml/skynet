@@ -8,9 +8,9 @@ import { toast } from "react-toastify";
 
 import { msg } from "@/shared/lib/messages";
 import type { MediaAttachment } from "@/shared/ui/agent/media-attachments";
-import type { ModelTag } from "@/shared/ui/agent/types";
 
 import { forkConversation, loadConversation } from "../lib/conversation-api";
+import type { ComposerDraft } from "../lib/composer-drafts";
 import { forkOpening, forkSlice, type ForkSlice } from "../lib/fork";
 import type { ConversationStoreState } from "./use-conversation-store";
 import type { GeneralistAgentState } from "./use-generalist-agent";
@@ -29,7 +29,7 @@ interface UseForkArgs {
    */
   fillChat: (
     conversationId: string | null,
-    draft: { text: string; modelTags: readonly ModelTag[] },
+    draft: ComposerDraft,
   ) => string | null;
   /** Puts the forked message's media into a draft that has none. */
   restoreMedia: (media: readonly MediaAttachment[], draftId: string) => void;
@@ -41,7 +41,11 @@ export function useFork({ agent, store, liveChatRef, fillChat, restoreMedia }: U
   // A draft that is not empty stays, and then the message's media stays out with its text.
   const fillComposer = React.useCallback(
     (conversationId: string | null, slice: Omit<ForkSlice, "history">) => {
-      const draftId = fillChat(conversationId, { text: slice.draft, modelTags: slice.modelTags });
+      const draftId = fillChat(conversationId, {
+        text: slice.draft,
+        modelTags: slice.modelTags,
+        modelParts: slice.modelParts,
+      });
       if (draftId) restoreMedia(slice.media, draftId);
     },
     [fillChat, restoreMedia],

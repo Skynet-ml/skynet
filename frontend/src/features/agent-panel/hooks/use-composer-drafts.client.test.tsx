@@ -205,7 +205,7 @@ void test("a fork fills the draft of the chat it opens, and keeps text that is t
   await p.type("mine");
   let filled: string | null = null;
   await React.act(async () => {
-    filled = p.drafts().fillChat("f", { text: "forked", modelTags: [] });
+    filled = p.drafts().fillChat("f", { text: "forked", modelTags: [], modelParts: [] });
   });
   assert.equal(p.drafts().draft, "mine");
   assert.match(
@@ -218,7 +218,7 @@ void test("a fork fills the draft of the chat it opens, and keeps text that is t
   assert.equal(p.drafts().draftId, filled);
   assert.equal(p.drafts().draft, "forked");
   await React.act(async () => {
-    assert.equal(p.drafts().fillChat("a", { text: "no", modelTags: [] }), null);
+    assert.equal(p.drafts().fillChat("a", { text: "no", modelTags: [], modelParts: [] }), null);
   });
   await p.show(chat("a"));
   assert.equal(p.drafts().draft, "mine");
@@ -245,7 +245,7 @@ void test("a queued message taken back after a chat change goes to its own chat"
   await React.act(async () => edit.click());
   await p.show(chat("b"));
   await React.act(async () => {
-    const fork = p.drafts().fillChat("a", { text: "forked", modelTags: [] });
+    const fork = p.drafts().fillChat("a", { text: "forked", modelTags: [], modelParts: [] });
     assert.equal(fork, null, "the text on its way counts as the draft's");
   });
   await React.act(async () => give("queued words"));
@@ -314,7 +314,7 @@ void test("no late work writes a draft after the sign-out, and the next sign-in 
   await React.act(async () => clearAllDrafts());
   assert.equal(stored(), "");
   await React.act(async () => {
-    assert.equal(fillChat("f", { text: "late fork", modelTags: [] }), null);
+    assert.equal(fillChat("f", { text: "late fork", modelTags: [], modelParts: [] }), null);
     setDraftOf(draftId, "late voice text");
     p.drafts().adoptChat("new", "n");
   });
@@ -326,7 +326,7 @@ void test("no late work writes a draft after the sign-out, and the next sign-in 
   assert.equal(p.drafts().draft, "");
   assert.equal(stored(), "");
   await React.act(async () => {
-    assert.equal(fillChat("f", { text: "late fork", modelTags: [] }), null);
+    assert.equal(fillChat("f", { text: "late fork", modelTags: [], modelParts: [] }), null);
   });
   await p.type("bob's");
   assert.match(stored(), /bob's/);
@@ -341,7 +341,7 @@ void test("the Mac app's user keeps new drafts after an unlink, and a late fork 
   const { fillChat } = p.drafts();
   await React.act(async () => clearAllDrafts());
   await React.act(async () => {
-    assert.equal(fillChat("f", { text: "late fork", modelTags: [] }), null);
+    assert.equal(fillChat("f", { text: "late fork", modelTags: [], modelParts: [] }), null);
   });
   assert.equal(stored(), "");
   await p.type("after");
@@ -363,7 +363,7 @@ const chips = (root: HTMLElement) =>
     .join("");
 const fillTagged = (p: Awaited<ReturnType<typeof mountPanel>>, id: string) =>
   React.act(async () => {
-    assert.ok(p.drafts().fillChat(id, { text: TAGGED, modelTags: [TAG] }));
+    assert.ok(p.drafts().fillChat(id, { text: TAGGED, modelTags: [TAG], modelParts: [] }));
   });
 
 void test("each chat keeps its own tag records, also over a reload", async () => {

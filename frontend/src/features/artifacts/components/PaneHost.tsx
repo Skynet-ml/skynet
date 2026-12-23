@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import type { Message } from "@/shared/ui/agent/model-parts";
 import { DetachedFiles, FileTabsContext, type FileTabs } from "@/shared/lib/file-tabs";
 import { webPicked } from "@/shared/lib/api";
 import { registerLinkOpener } from "@/shared/lib/in-app-links";
@@ -259,7 +260,7 @@ export function PaneHost({
   openChanges?: number;
   /** A tab opened or the agent started an artifact, so the host shows the pane. */
   onOpen?: () => void;
-  onSendError?: (prompt: string) => void;
+  onSendError?: (prompt: Message) => void;
   /** Bring the chat on screen for "Show in chat" and "Send to agent". */
   onShowChat?: () => void;
   /** The last tab closed, so the host hides the pane. */

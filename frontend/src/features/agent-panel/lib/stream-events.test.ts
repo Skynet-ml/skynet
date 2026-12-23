@@ -201,12 +201,12 @@ test("a steer passes its saved row id only when the server sends a number", () =
     dispatch([
       ["steer_applied", { ids: ["s1"], text: "less", message_id: 12 }],
       ["steer_applied", { ids: ["s2"], text: "more", message_id: "12" }],
-      ["steer_applied", { ids: ["s3"], text: "> Which? No", model_parts: [[2, 8]] }],
+      ["steer_applied", { ids: ["s3"], text: "> 🙂ich? No", model_parts: [[2, 7]] }],
     ]),
     [
-      ["steerApplied", { ids: ["s1"], text: "less", model_parts: undefined, message_id: 12 }],
-      ["steerApplied", { ids: ["s2"], text: "more", model_parts: undefined }],
-      ["steerApplied", { ids: ["s3"], text: "> Which? No", model_parts: [[2, 8]] }],
+      ["steerApplied", { ids: ["s1"], text: "less", modelParts: undefined, message_id: 12 }],
+      ["steerApplied", { ids: ["s2"], text: "more", modelParts: undefined }],
+      ["steerApplied", { ids: ["s3"], text: "> 🙂ich? No", modelParts: [[2, 8]] }],
     ],
   );
 });

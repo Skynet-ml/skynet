@@ -15,6 +15,8 @@ import { msg } from "@/shared/lib/messages";
 import { HOST_CLI_PROVIDERS } from "../../lib/cli-providers.ts";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { LAB_NAMES } from "../../lib/model-provider.ts";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { asWritten, freeMarks, type Message } from "./model-parts.ts";
 import type { SkillMention } from "./file-mentions";
 import type { ModelTag } from "./types";
 
@@ -203,17 +205,6 @@ export function shiftTags(
 type Place = { start: number; end: number };
 type Marks = readonly [first: string, last: string];
 
-/** Two mark characters that the texts do not hold, or null when they hold almost all of them. */
-function freeMarks(...texts: string[]): Marks | null {
-  const used = new Set(texts.flatMap((text) => text.match(/[\ufdd0-\ufdef]/g) ?? []));
-  const free: string[] = [];
-  for (let code = 0xfdd0; code <= 0xfdef && free.length < 2; code++) {
-    const mark = String.fromCharCode(code);
-    if (!used.has(mark)) free.push(mark);
-  }
-  return free.length === 2 ? [free[0]!, free[1]!] : null;
-}
-
 /** Where `change` puts one tag of a text, or null when it cuts the tag out. */
 function movedPlace(
   text: string,
@@ -242,7 +233,7 @@ export function moveTags(
   change: (text: string) => string,
 ): ModelTag[] {
   if (!tags?.length) return [];
-  const marks = freeMarks(text, change(text));
+  const marks = freeMarks(2, text, change(text)) as Marks | null;
   if (!marks) return [];
   return tagRecords(
     placedTags(text, tags).flatMap((place) => {
@@ -250,6 +241,13 @@ export function moveTags(
       return moved ? [{ ...moved, tag: place.tag }] : [];
     }),
   );
+}
+
+/** The tags of a message that got text before it, such as the answers to late questions. */
+export function tagsAfter(message: Message, tags: readonly ModelTag[] | undefined, whole: Message): ModelTag[] {
+  const { text } = asWritten(message);
+  const before = asWritten(whole).text.slice(0, -text.length);
+  return text ? moveTags(text, tags, (own) => before + own) : [];
 }
 
 /** The reverse of `moveTags`: tags with places in `change(text)` get their places in `text`. */
@@ -260,7 +258,7 @@ export function restoreTags(
 ): ModelTag[] {
   if (!tags?.length) return [];
   const changed = change(text);
-  const marks = freeMarks(text, changed);
+  const marks = freeMarks(2, text, changed) as Marks | null;
   if (!marks) return [];
   return tagRecords(
     placedTags(changed, tags).flatMap(({ start, end, tag }) => {

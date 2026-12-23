@@ -4,7 +4,7 @@ import * as React from "react";
 
 import { formatMsg, msg } from "@/shared/lib/messages";
 import type { EdgeCaseNode } from "@/shared/types/hardening";
-import { modelText } from "@/shared/ui/agent/model-marks";
+import { fillWritten, type Message } from "@/shared/ui/agent/model-parts";
 import { Warning } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 
@@ -134,7 +134,7 @@ export function ArtifactPane({
   /** The loaded artifact's title, so the tab and the dialog name it. */
   onTitle?: (title: string) => void;
   /** Send a preview error to the agent; absent when the host has no chat. */
-  onSendError?: (prompt: string) => void;
+  onSendError?: (prompt: Message) => void;
   onBack?: () => void;
   /** Bring the chat on screen, then call `show`, when given, to scroll to the version's card. */
   onShowChat?: (show?: () => void) => void;
@@ -265,7 +265,7 @@ export function ArtifactPane({
                 size="xs"
                 onClick={() => {
                   onSendError(
-                    formatMsg("artifacts.fix_prompt", { title: modelText(title), error: modelText(shownError) }),
+                    fillWritten({ title, error: shownError }, (values) => formatMsg("artifacts.fix_prompt", values)),
                   );
                   // The sent message shows in the chat, so the send brings the chat on screen as "Show in chat" does.
                   onShowChat?.();

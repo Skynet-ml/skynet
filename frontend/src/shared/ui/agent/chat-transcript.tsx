@@ -15,6 +15,7 @@ import { TimestampSeparator } from "./timestamp-separator";
 import { TtftIndicator } from "./ttft-indicator";
 import { UserBubble, UserBubbleEditor } from "./user-bubble";
 import { AnsweredQuestion } from "./answered-question";
+import { NO_PARTS, asMessage, changed, type Message, type ModelParts } from "./model-parts";
 import { moveTags } from "./model-tags";
 import type {
   AgentMessage,
@@ -30,9 +31,11 @@ type Pair = TranscriptPair<AgentMessage>;
 interface EditDraft {
   text: string;
   tags: readonly ModelTag[];
+  /** The places in the text that the user did not write. */
+  parts: ModelParts;
 }
 
-const NO_EDIT: EditDraft = { text: "", tags: [] };
+const NO_EDIT: EditDraft = { text: "", tags: [], parts: NO_PARTS };
 
 interface ChatTranscriptState {
   isEditingAny: boolean;
@@ -45,7 +48,7 @@ interface ChatTranscriptProps {
   /** Returns false when the edit was refused; the editor then stays open. */
   editAndResend: (
     index: number,
-    content: string,
+    content: Message,
     modelTags?: readonly ModelTag[],
   ) => boolean | void;
   thinking?: AgentThinking;
@@ -180,7 +183,7 @@ export function ChatTranscript({
 
   const startEdit = React.useCallback(({ index, msg }: NonNullable<Pair["user"]>) => {
     setEditingIndex(index);
-    setEditDraft({ text: msg.content, tags: msg.modelTags ?? [] });
+    setEditDraft({ text: msg.content, tags: msg.modelTags ?? [], parts: msg.modelParts ?? NO_PARTS });
   }, []);
 
   const cancelEdit = React.useCallback(() => {
@@ -190,11 +193,11 @@ export function ChatTranscript({
 
   const submitEdit = React.useCallback(() => {
     if (editingIndex === null) return;
-    const { text, tags } = editDraft;
-    const trimmed = text.trim();
-    if (!trimmed) return;
+    const { text, tags, parts } = editDraft;
+    if (!text.trim()) return;
+    const content = changed(asMessage({ text, modelParts: parts }), (whole) => whole.trim());
     const sent = moveTags(text, tags, (whole) => whole.trim());
-    if (editAndResend(editingIndex, trimmed, sent) === false) return;
+    if (editAndResend(editingIndex, content, sent) === false) return;
     setEditingIndex(null);
     setEditDraft(NO_EDIT);
   }, [editingIndex, editDraft, editAndResend]);
@@ -202,7 +205,11 @@ export function ChatTranscript({
   const handleRegenerate = React.useCallback(
     (userIndex: number, userContent: string) => {
       if (streaming) return;
-      editAndResend(userIndex, userContent, messages[userIndex]?.modelTags);
+      editAndResend(
+        userIndex,
+        asMessage({ text: userContent, modelParts: messages[userIndex]?.modelParts ?? NO_PARTS }),
+        messages[userIndex]?.modelTags,
+      );
     },
     [streaming, editAndResend, messages],
   );
@@ -264,7 +271,8 @@ export function ChatTranscript({
             <UserBubbleEditor
               value={editDraft.text}
               tags={editDraft.tags}
-              onChange={(text, tags) => setEditDraft({ text, tags })}
+              parts={editDraft.parts}
+              onChange={(text, tags, parts) => setEditDraft({ text, tags, parts })}
               onSubmit={submitEdit}
               onCancel={cancelEdit}
               disabled={streaming}

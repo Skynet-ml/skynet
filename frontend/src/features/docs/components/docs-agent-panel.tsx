@@ -9,7 +9,7 @@ import { ChatErrorBanner } from "@/shared/ui/agent/chat-error-banner";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
 import { UiActionsContext, type UiActions } from "@/shared/ui/agent/ui-block-view";
 import { Composer } from "@/shared/ui/agent/composer";
-import { withoutMarks } from "@/shared/ui/agent/model-marks";
+import { asWritten, type Message } from "@/shared/ui/agent/model-parts";
 import { CopyChatMenu } from "@/shared/ui/agent/copy-chat-menu";
 import { agentSteerChannel, newSteerKey, useSteerQueue } from "@/shared/ui/agent/use-steer-queue";
 import { AppMark } from "@/shared/ui/app-mark";
@@ -164,7 +164,8 @@ export function DocsAgentPanel({
   }, [update]);
 
   const askLatestRef = React.useRef<((question: string) => Promise<void>) | null>(null);
-  const sendQueued = React.useCallback((text: string) => {
+  const sendQueued = React.useCallback((message: Message) => {
+    const { text } = asWritten(message);
     if (!askLatestRef.current || isQuestionTooLong(text)) return false;
     void askLatestRef.current(text);
     return true;
@@ -348,9 +349,9 @@ export function DocsAgentPanel({
   // A button in an answer's ui block asks its label as the next question; it is off while a reply streams.
   const uiActions = React.useMemo<UiActions>(
     () => ({
-      send: (text) => {
-        // This chat has no commands, files or skills, so its messages need no marks.
-        if (!streaming) void ask(withoutMarks(text));
+      send: (message) => {
+        // This chat has no commands, files or skills, so only the text goes out.
+        if (!streaming) void ask(asWritten(message).text);
       },
       busy: streaming,
     }),
@@ -368,7 +369,8 @@ export function DocsAgentPanel({
     setDraft("");
   };
 
-  const editAndResend = (index: number, content: string) => {
+  const editAndResend = (index: number, message: Message) => {
+    const content = asWritten(message).text;
     if (streaming) return false;
     if (isQuestionTooLong(content)) {
       setNotice("tooLong");
@@ -524,8 +526,8 @@ export function DocsAgentPanel({
                 placeholder={labels.agentPlaceholder}
                 streaming={streaming}
                 midTurn={midTurn}
-                acceptsMidTurn={(text) => {
-                  if (!isQuestionTooLong(text)) return true;
+                acceptsMidTurn={(message) => {
+                  if (!isQuestionTooLong(asWritten(message).text)) return true;
                   setNotice("tooLong");
                   return false;
                 }}

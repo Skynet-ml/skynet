@@ -10,7 +10,14 @@ import { Input } from "@/shared/ui/primitives/input";
 import { Textarea } from "@/shared/ui/primitives/textarea";
 import { Spinner } from "@/shared/ui/spinner";
 
-import { keepModelMarks, modelText, withoutMarks } from "./model-marks";
+import {
+  asMessage,
+  byModel,
+  carriedParts,
+  changed,
+  joinWritten,
+  type Message,
+} from "./model-parts";
 import { uiText, type UiElement } from "./ui-block";
 import { flag, num, startValue, str, withDefaults, type UiValue } from "./ui-registry";
 import { BUTTON_SIZE, BUTTON_VARIANT } from "./ui-style";
@@ -21,7 +28,7 @@ import { BUTTON_SIZE, BUTTON_VARIANT } from "./ui-style";
  * `busy` is true while a reply streams: a send then would stop that reply.
  */
 export interface UiActions {
-  send: (text: string) => void;
+  send: (message: Message) => void;
   busy: boolean;
   /** Names the chat's own sandbox domain for its charts. */
   conversationId?: string | null;
@@ -38,8 +45,8 @@ export const OpenContext = React.createContext(false);
 interface FormField {
   label: string;
   element: React.RefObject<HTMLElement | null>;
-  /** The value, with marks around the text that a model wrote. */
-  read: () => string;
+  /** The value, with the places in it that a model wrote. */
+  read: () => Message;
 }
 
 /** Each mounted field of the form around a control. */
@@ -95,7 +102,7 @@ export function UiFormScope({ node, children }: { node: UiElement; children: Rea
 function useFormField(
   label: string,
   element: React.RefObject<HTMLElement | null>,
-  read: () => string,
+  read: () => Message,
 ) {
   const fields = React.useContext(FormFieldsContext);
   const recount = React.useContext(FormSizeContext)?.recount;
@@ -121,7 +128,7 @@ function useFormField(
  * Fields go in page order. A value's own line breaks become indented lines, so typed text
  * cannot add a line that looks like another field.
  */
-function formMessage(label: string, fields: FormFields): string {
+function formMessage(label: string, fields: FormFields): Message {
   const shown = [...fields.values()].map((field) => field.current);
   shown.sort((a, b) => {
     const [x, y] = [a.element.current, b.element.current];
@@ -129,10 +136,14 @@ function formMessage(label: string, fields: FormFields): string {
     if (!x || !y) return x ? -1 : y ? 1 : 0;
     return x.compareDocumentPosition(y) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
   });
-  const lines = shown.map(
-    ({ label: name, read }) => `${modelText(name)}: ${read().replace(LINE_BREAK, "\n  ")}`,
+  const lines = shown.map(({ label: name, read }) =>
+    joinWritten([
+      byModel(name),
+      ": ",
+      changed(read(), (value) => value.replace(LINE_BREAK, "\n  ")),
+    ]),
   );
-  return [modelText(label), ...lines].join("\n");
+  return asMessage(joinWritten([byModel(label), ...lines], "\n"));
 }
 
 const LINE_BREAK = /\r\n|[\r\n\u2028\u2029\u0085]/g;
@@ -350,10 +361,17 @@ export function UiTextField({ node }: { node: UiElement }) {
   const lines = React.useState(() =>
     value.split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 40)), 0),
   )[0];
-  const [written] = React.useState(() => modelText(value));
-  useFormField(fieldLabel(props), ref, () =>
-    keepModelMarks(written, withoutMarks(ref.current?.value ?? "")),
-  );
+  // The default is the model's text. Each edit moves its places, so what stays of it is still the model's.
+  const [parts, setParts] = React.useState(() => byModel(value).modelParts);
+  const written = { text: value, modelParts: parts };
+  useFormField(fieldLabel(props), ref, () => {
+    const text = ref.current?.value ?? "";
+    return asMessage({ text, modelParts: carriedParts(written, text) });
+  });
+  const edit = (text: string) => {
+    setParts(carriedParts(written, text));
+    setValue(text);
+  };
   const common = {
     id,
     ref,
@@ -374,7 +392,7 @@ export function UiTextField({ node }: { node: UiElement }) {
             Math.min(12, Math.max(node.tag === "textarea" ? num(props.rows, 3) : 1, lines)),
           )}
           className={FIELD_MIN_WIDTH}
-          onChange={(e) => setValue(e.target.value)}
+          onChange={(e) => edit(e.target.value)}
         />
       </Field>
     );
@@ -389,7 +407,7 @@ export function UiTextField({ node }: { node: UiElement }) {
         className={FIELD_MIN_WIDTH}
         min={node.tag === "date-picker" ? str(props.min) : undefined}
         max={node.tag === "date-picker" ? str(props.max) : undefined}
-        onChange={(e) => setValue(e.target.value)}
+        onChange={(e) => edit(e.target.value)}
       />
     </Field>
   );
@@ -443,7 +461,7 @@ export function UiChoice({ node }: { node: UiElement }) {
   });
   const shown = choices.find((choice) => choice.value === value)?.label ?? "";
   const ref = React.useRef<HTMLElement>(null);
-  useFormField(fieldLabel(props), ref, () => modelText(shown));
+  useFormField(fieldLabel(props), ref, () => asMessage(byModel(shown)));
   const label = shownLabel(props);
   const disabled = flag(props.disabled);
   if (node.tag === "select")

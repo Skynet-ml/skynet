@@ -126,7 +126,7 @@ function toMessage(raw: RawMessage): AgentMessage {
   const media = role === "user" ? parseStoredMedia(raw.media) : undefined;
   const modelTags =
     role === "user" ? storedTags(raw.content, parseStoredModelTags(raw.model_tags)) : [];
-  const modelParts = role === "user" ? parseStoredModelParts(raw.model_parts) : undefined;
+  const modelParts = role === "user" ? parseStoredModelParts(raw.content, raw.model_parts) : undefined;
   const notices = storedNotices(raw.notices, msg("agent.cli.compacted"));
   const todos = storedTodos(raw.todos);
   const narration = Array.isArray(raw.narration)
