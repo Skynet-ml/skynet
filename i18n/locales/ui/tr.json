@@ -4973,5 +4973,7 @@
   "settings.secrets.empty_description": "API anahtarlarını ve belirteçleri buraya kaydedin. Çalıştırmalar her birini yalnızca izin verdiğiniz sunuculara gönderir.",
   "optimizations.logs.empty_body": "Optimizasyon çalışmaya başladığında günlükler burada görünür.",
   "settings.retry": "Tekrar deneyin",
-  "settings.security.load_failed": "Güvenlik ayarları yüklenemedi."
+  "settings.security.load_failed": "Güvenlik ayarları yüklenemedi.",
+  "share.local.linked_title": "Yerel öğeler paylaşılamaz",
+  "share.local.linked_body": "Bu öğe bu bilgisayarda saklanıyor, bu yüzden başkaları ona giden bir bağlantıyı açamaz. Paylaşmak için Web modundaki bir öğeyi kullanın."
 }

@@ -4973,5 +4973,7 @@
   "settings.secrets.empty_description": "احفظ مفاتيح API والرموز هنا. ترسل عمليات التشغيل كل واحد منها فقط إلى المضيفين الذين تسمح بهم.",
   "optimizations.logs.empty_body": "تظهر السجلات هنا عندما يبدأ تشغيل التحسين.",
   "settings.retry": "إعادة المحاولة",
-  "settings.security.load_failed": "تعذّر تحميل إعدادات الأمان."
+  "settings.security.load_failed": "تعذّر تحميل إعدادات الأمان.",
+  "share.local.linked_title": "لا يمكن مشاركة العناصر المحلية",
+  "share.local.linked_body": "هذا العنصر محفوظ على هذا الكمبيوتر، لذلك لا يمكن للآخرين فتح رابط إليه. للمشاركة، استخدم عنصرًا في وضع الويب."
 }

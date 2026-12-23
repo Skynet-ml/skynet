@@ -4973,5 +4973,7 @@
   "connectors.local_mcp.empty": "אין שרתים מקומיים",
   "connectors.local_mcp.empty_description": "הוסיפו שרת MCP שרץ על ה-Mac הזה. ההרצות יוכלו להשתמש בכלים שלו.",
   "settings.retry": "ניסיון חוזר",
-  "settings.security.load_failed": "לא ניתן לטעון את הגדרות האבטחה."
+  "settings.security.load_failed": "לא ניתן לטעון את הגדרות האבטחה.",
+  "share.local.linked_title": "אי אפשר לשתף פריטים מקומיים",
+  "share.local.linked_body": "הפריט הזה שמור במחשב הזה, ולכן אנשים אחרים לא יכולים לפתוח קישור אליו. כדי לשתף, השתמשו בפריט במצב ווב."
 }

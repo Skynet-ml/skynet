@@ -150,6 +150,29 @@ export function onLinkChange(listener: () => void): () => void {
 }
 
 /**
+ * What the Mac app knows of its link: still loading, the load failed, linked,
+ * or not linked. A failed load says nothing about the link, so the UI must not
+ * show "signed out" for it.
+ */
+export type LinkState = "loading" | "failed" | "linked" | "unlinked";
+
+/**
+ * The link state from the last loaded account and whether the last load failed.
+ * A known account wins over a later failed reload.
+ *
+ * Args:
+ *   account: The last loaded account, or undefined while none loaded.
+ *   failed: True when the last load threw.
+ *
+ * Returns:
+ *   The link state.
+ */
+export function linkState(account: LinkedAccount | undefined, failed: boolean): LinkState {
+  if (account) return account.linked ? "linked" : "unlinked";
+  return failed ? "failed" : "loading";
+}
+
+/**
  * The hosted account of the Mac app: `undefined` while unknown or outside
  * local mode.
  *
@@ -160,8 +183,20 @@ export function onLinkChange(listener: () => void): () => void {
  * after a browser sign-in.
  */
 export function useLinkedAccount(refreshKey: unknown = 0): LinkedAccount | undefined {
+  return useLinkedAccountLoad(refreshKey).account;
+}
+
+/**
+ * The hosted account of the Mac app, as useLinkedAccount reads it, and whether
+ * the last read failed. `failed` stays false outside local mode.
+ */
+export function useLinkedAccountLoad(refreshKey: unknown = 0): {
+  account: LinkedAccount | undefined;
+  failed: boolean;
+} {
   const local = isLocalMode();
   const [account, setAccount] = React.useState<LinkedAccount | undefined>(undefined);
+  const [failed, setFailed] = React.useState(false);
   const [changes, setChanges] = React.useState(0);
 
   // A reload cannot loop: writeCache announces only when the known link state
@@ -176,13 +211,17 @@ export function useLinkedAccount(refreshKey: unknown = 0): LinkedAccount | undef
     let cancelled = false;
     loadLinkedAccount()
       .then((next) => {
-        if (!cancelled) setAccount(next);
+        if (cancelled) return;
+        setAccount(next);
+        setFailed(false);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
     return () => {
       cancelled = true;
     };
   }, [local, refreshKey, changes]);
 
-  return local ? account : undefined;
+  return local ? { account, failed } : { account: undefined, failed: false };
 }
