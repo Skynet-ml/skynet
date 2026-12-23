@@ -21,6 +21,7 @@ import threading
 import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -841,17 +842,20 @@ _CONV_ID = "conv-1"
 
 
 @pytest.fixture
-def wrapper_engine(monkeypatch: pytest.MonkeyPatch) -> Engine:
+def wrapper_engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Engine:
     """Create a SQLite engine with agent tables and a seeded conversation row.
 
     Args:
         monkeypatch: Pytest fixture used to no-op the embedding hook so the
             persistence path can run without a live engine background thread.
+        tmp_path: The test's own folder for the database file.
 
     Returns:
         The bound ``Engine`` holding one ``agent_conversations`` row.
     """
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    # A stopped turn writes from two threads at the same time. A file gives each session its own
+    # connection; on one shared in-memory connection, one session's rollback drops the other's write.
+    engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}")
     Base.metadata.create_all(engine)
     monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
     with Session(engine) as session:
