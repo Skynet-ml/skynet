@@ -70,6 +70,21 @@ test("a stopped turn leaves no row running", () => {
   );
 });
 
+test("a stopped turn says that the user stopped its subagents and commands", () => {
+  const agent = { ...started("a", "spawn_agent", 1), payload: { kind: "subagent", model: "m" } };
+  const command = { ...started("b", "Bash", 1), payload: { kind: "command" } };
+  const own = started("c", "exec_command", 1);
+  const end = { background: true, backgroundEnd: "cancelled", backgroundEndedAt: 9, backgroundReason: "user" };
+  assert.deepEqual(
+    stopToolCalls([agent, command, own], 9).map((row) => [row.status, row.endedAt, row.payload]),
+    [
+      ["done", 9, { kind: "subagent", model: "m", stopped: true }],
+      ["done", 9, { kind: "command", ...end }],
+      ["done", 9, end],
+    ],
+  );
+});
+
 test("a finished turn ends a row that lost its end event, and keeps the others", () => {
   const failed: AgentToolCall = { ...started("c0", "fetch", 1), status: "error", endedAt: 2 };
   assert.deepEqual(

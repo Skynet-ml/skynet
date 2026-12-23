@@ -39,8 +39,10 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 from starlette.requests import ClientDisconnect
 
+from ...config import settings
 from ...constants import TOKEN_SOURCE_MANAGED
 from ...models import ModelConfig
+from ...service_gateway.agents.chat_stop import TurnCause, TurnEnd, stoppable_turn
 from ...service_gateway.agents.feedback import FEEDBACK_NOT_SENT, send_feedback_tool
 from ...service_gateway.agents.generalist import ApprovalRegistry, TurnContext, approval_key
 from ...service_gateway.agents.subagents import HelperTask, SubagentCatalog
@@ -67,6 +69,7 @@ from ..routers.generalist_agent import (
     create_generalist_agent_router,
     history_for_agent,
 )
+from .conftest import TEST_USER, bypass_auth
 from .turn_ends import TURN_ERROR, TURN_KINDS, install_waiting_turn, quiet_background
 
 _SECRET = "test-secret"
@@ -435,12 +438,15 @@ def test_the_chat_gives_each_missed_subagent_end_once(wrapper_engine: Engine) ->
     assert "done" not in [notice.state for notice in notices]
 
 
-async def _helper_turn(engine: Engine, source: AsyncIterator[dict[str, Any]]) -> tuple[Any, int]:
+async def _helper_turn(
+    engine: Engine, source: AsyncIterator[dict[str, Any]], turn_end: TurnEnd | None = None
+) -> tuple[Any, int]:
     """Wrap a turn that has a stored user row.
 
     Args:
         engine: The database.
         source: The turn's events.
+        turn_end: Why the turn ended.
 
     Returns:
         The wrapped stream and the user row's id.
@@ -451,7 +457,12 @@ async def _helper_turn(engine: Engine, source: AsyncIterator[dict[str, Any]]) ->
         session.commit()
         user_id = row.id
     wrapped = agent_mod._wrap_with_persistence(
-        source, job_store=_StubStore(engine), conversation_id=_CONV_ID, title="hi", user_message_id=user_id
+        source,
+        job_store=_StubStore(engine),
+        conversation_id=_CONV_ID,
+        title="hi",
+        user_message_id=user_id,
+        turn_end=turn_end,
     )
     return wrapped, user_id
 
@@ -541,22 +552,69 @@ async def test_a_stopped_turn_stores_which_subagent_never_started(wrapper_engine
     assert [(task.helper, task.began) for task in earlier] == [(began, True), (queued, False)]
 
 
-async def test_a_stopped_turn_keeps_the_subagent_that_still_worked(wrapper_engine: Engine) -> None:
-    """The user's Stop stores the subagent's row with an end, although the turn wrote no text."""
+@pytest.mark.parametrize(("cause", "status"), [("stopped", "done"), ("failed", "error"), ("lost", "error")])
+async def test_a_cut_off_turn_keeps_the_subagent_that_still_worked(
+    wrapper_engine: Engine, cause: TurnCause, status: str
+) -> None:
+    """Each cut-off turn stores the subagent's row with an end, although the turn wrote no text."""
 
     async def turn() -> AsyncIterator[dict[str, Any]]:
         """Start a subagent, then work on."""
         yield _helper_start("a" * 12)
         await asyncio.sleep(3600)
 
-    wrapped, user_id = await _helper_turn(wrapper_engine, turn())
+    wrapped, user_id = await _helper_turn(wrapper_engine, turn(), TurnEnd(cause=cause))
     async for event in wrapped:
         if event["event"] == "tool_start":
             break
     await wrapped.aclose()
     calls = _assistant_rows(wrapper_engine)[0].tool_calls or []
-    assert [(call["status"], call["payload"]["uncollected"]) for call in calls] == [("error", True)]
+    assert [(call["status"], call["payload"]["uncollected"]) for call in calls] == [(status, True)]
     assert _user_meta(wrapper_engine, user_id)["helpers"] is None
+
+
+@pytest.mark.parametrize(("owner", "status"), [(TEST_USER.username, "done"), ("someone-else", "error")])
+@pytest.mark.parametrize("here", [True, False])
+async def test_the_stop_route_stops_only_the_callers_turn(
+    wrapper_engine: Engine, monkeypatch: pytest.MonkeyPatch, owner: str, status: str, here: bool
+) -> None:
+    """The user's Stop marks the open subagent as stopped, also when another API task streams the turn.
+
+    Args:
+        wrapper_engine: The database.
+        monkeypatch: Sets the mode and binds the shared table.
+        owner: The turn's owner.
+        status: The state of the subagent.
+        here: Whether the task that gets the stop streams the turn.
+    """
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(agent_mod.get_pi_subagent_stops(), "_engine", wrapper_engine)
+    app = FastAPI()
+    app.include_router(create_generalist_agent_router(job_store=_StubStore(wrapper_engine)))
+    bypass_auth(app)
+    end = TurnEnd(owner=owner, steer_key="k")
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Start a subagent, then work on."""
+        yield _helper_start("a" * 12)
+        await asyncio.sleep(3600)
+
+    wrapped, _ = await _helper_turn(wrapper_engine, turn(), end)
+    async for event in wrapped:
+        if event["event"] == "tool_start":
+            break
+    client, path = TestClient(app), "/optimizations/generalist-agent/stop"
+    with stoppable_turn(_CONV_ID, end) if here else contextlib.nullcontext() as scope:
+        posting = asyncio.create_task(asyncio.to_thread(client.post, path, json={"steer_key": "k"}))
+        # Neither wait cancels the request when the stop cancels this block.
+        await asyncio.wait([posting])
+        await asyncio.sleep(0.2)
+    response = await posting
+    assert response.status_code == 204
+    assert scope is None or scope.cancelled_caught is (owner == TEST_USER.username)
+    await wrapped.aclose()
+    (helper,) = _assistant_rows(wrapper_engine)[0].tool_calls or []
+    assert (helper["status"], helper["payload"].get("stopped")) == (status, True if status == "done" else None)
 
 
 def test_a_message_takes_at_most_eight_model_tags(persistence_client: tuple[TestClient, Engine]) -> None:

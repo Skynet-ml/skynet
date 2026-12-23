@@ -550,7 +550,7 @@ _LOST = ("error", None, "lost", LOST_APP_CLOSED, LOST_REPORT)
         ("quit", _LOST),
         ("quit after the reply", _LOST),
         ("crash", _LOST),
-        ("cancelled request", ("error", None, None, None, None)),
+        ("cancelled request", _LOST),
         ("user stop", ("done", True, None, None, "stopped")),
         ("failure", ("error", None, None, None, "limit reached")),
         ("failure while the app quits", ("error", None, None, None, "limit reached")),

@@ -43,6 +43,8 @@ const stubs: Record<string, string> = {
     " if (chat) (globalThis.backgroundStops ??= []).push([id, chat]);" +
     " (globalThis.subagentStops ??= []).push(id); await globalThis.subagentGate;" +
     " return globalThis.subagentStopOutcome ?? 'cancelled'; };" +
+    "export const stopTurn = async (...args) => {" +
+    " (globalThis.turnStops ??= []).push(args); await globalThis.turnStopGate; };" +
     "export const prewarmHostCli = async () => {};",
   "../lib/conversation-api":
     "export const loadConversation = async () => ({ detail: globalThis.savedDetail ?? null });",
@@ -382,6 +384,57 @@ test("a stream that ends in an error but stays open counts against the cap", asy
     assert.equal(calls.length, 5);
     assert.equal(calls[0]!.handlers.signal.aborted, true);
   } finally {
+    await unmount();
+  }
+});
+
+test("a user's stop reaches the server before the stream closes, and an unmount sends none", async () => {
+  const g = globalThis as { turnStops?: unknown[][]; turnStopGate?: Promise<void> };
+  g.turnStops = [];
+  let answer = () => {};
+  g.turnStopGate = new Promise((resolve) => (answer = resolve));
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("one"));
+    await act(() => calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "one" }));
+    await act(() => calls[0]!.handlers.onToolStart!({ id: "t1", tool: "exec_command", arguments: {} }));
+    await act(() => agent().stop());
+    assert.equal(agent().status, "idle", "the chat does not wait for the server");
+    assert.deepEqual(g.turnStops, [[calls[0]!.req.steer_key, "local"]]);
+    assert.equal(calls[0]!.handlers.signal.aborted, false, "a close before the stop would read as a lost connection");
+    await act(() => answer());
+    assert.equal(calls[0]!.handlers.signal.aborted, true);
+
+    // A turn that the server did not start has nothing to stop, and must not start later.
+    await act(() => agent().send("two"));
+    await act(() => agent().stop());
+    assert.equal(calls[1]!.handlers.signal.aborted, true);
+
+    await act(() => agent().send("three"));
+    await act(() => calls[2]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "one" }));
+  } finally {
+    await unmount();
+    delete g.turnStopGate;
+  }
+  assert.equal(calls[2]!.handlers.signal.aborted, true);
+  assert.equal(g.turnStops.length, 1);
+});
+
+test("a stop that gets no answer still closes the stream", async (t) => {
+  const g = globalThis as { turnStopGate?: Promise<void> };
+  g.turnStopGate = new Promise(() => {});
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("one"));
+    await act(() => calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "one" }));
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    agent().stop();
+    assert.equal(calls[0]!.handlers.signal.aborted, false);
+    t.mock.timers.tick(2_000);
+    assert.equal(calls[0]!.handlers.signal.aborted, true);
+  } finally {
+    t.mock.timers.reset();
+    delete g.turnStopGate;
     await unmount();
   }
 });
