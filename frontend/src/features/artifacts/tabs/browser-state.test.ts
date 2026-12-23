@@ -83,7 +83,7 @@ test("an address splits into the host and the rest, like Chrome shows it", () =>
 test("a site icon is read only as small image data", () => {
   const read = (icon: unknown) =>
     parseBrowserState({ tabs: [{ tabId: "t", url: "https://a.test/", icon }] }).tabs[0]?.icon;
-  for (const icon of ["data:image/png;base64,iVBORw0KGgo=", "data:image/svg+xml;base64,PHN2Zy8+"])
+  for (const icon of ["data:image/png;base64,iVBORw0KGgo=", "data:image/x-icon;base64,AAABAA=="])
     assert.equal(read(icon), icon);
   for (const icon of [
     undefined,
@@ -91,7 +91,8 @@ test("a site icon is read only as small image data", () => {
     "",
     "https://a.test/favicon.ico",
     "data:text/html;base64,AAAA",
-    "data:image/svg+xml,<svg/>",
+    "data:image/svg+xml;base64,PHN2Zy8+",
+    "data:image/jpeg;base64,/9j/",
     'data:image/png;base64,AA"A',
     `data:image/png;base64,${"A".repeat(200_000)}`,
   ])

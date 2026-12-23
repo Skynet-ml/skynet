@@ -20,11 +20,11 @@ export interface BrowserPage {
 /** The desktop app sends at most 128 KB of image, which is about 175,000 characters. */
 const MAX_ICON_CHARS = 180_000;
 
-/** Take an icon only as image data, so this window never loads an address that a page chose. */
+/** Take an icon only as the image data that the desktop app checks, so this window never loads an address that a page chose. */
 const iconOf = (raw: unknown): string | null =>
   typeof raw === "string" &&
   raw.length <= MAX_ICON_CHARS &&
-  /^data:image\/(?:png|jpeg|gif|webp|x-icon|svg\+xml);base64,[A-Za-z0-9+/]+=*$/.test(raw)
+  /^data:image\/(?:png|x-icon);base64,[A-Za-z0-9+/]+=*$/.test(raw)
     ? raw
     : null;
 

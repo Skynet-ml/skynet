@@ -198,7 +198,7 @@ describe("setupAgentBrowser", () => {
 
   it("gets a page's icon in the browser's own session, without cookies", async () => {
     const body = Buffer.alloc(24);
-    body.writeUInt32BE(0x89504e47, 0);
+    body.write("\x89PNG\r\n\x1a\n\0\0\0\rIHDR", "latin1");
     body.writeUInt32BE(16, 16);
     body.writeUInt32BE(16, 20);
     const answer = { chunks: [body.subarray(0, 10), body.subarray(10)] };
@@ -223,6 +223,14 @@ describe("setupAgentBrowser", () => {
     page.emit("page-favicon-updated", {}, ["https://docs.test/icon.png"]);
     await vi.waitFor(async () => expect(await icons()).toEqual([`data:image/png;base64,${body.toString("base64")}`]));
     expect(fake.request).toHaveBeenCalledWith({ url: "https://docs.test/icon.png", session: fake.session, credentials: "omit", redirect: "manual" });
+    // Another server's icon goes to a checked address, which a proxy would choose by itself.
+    const resolveProxy = vi.fn(async () => "PROXY proxy.test:8080; DIRECT");
+    Object.assign(fake.session, { resolveProxy, resolveHost: async () => ({ endpoints: [{ address: "93.184.216.34" }] }) });
+    fake.request.mockClear();
+    page.emit("page-favicon-updated", {}, ["https://cdn.test/icon.png"]);
+    await vi.waitFor(() => expect(fake.request).toHaveBeenCalledTimes(1));
+    expect(resolveProxy).toHaveBeenCalledWith("https://cdn.test/icon.png");
+    expect(fake.request.mock.lastCall?.[0]).toMatchObject({ url: "https://docs.test/favicon.ico" });
     page.emit("did-fail-load", {}, -3, "", "https://docs.test/file", true);
     page.emit("did-fail-load", {}, -105, "", "https://ads.test/", false);
     expect(await icons()).not.toEqual([null]);

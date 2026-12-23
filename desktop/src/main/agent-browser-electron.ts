@@ -24,7 +24,7 @@ import {
   tabShortcut,
   writeControlFile,
 } from "./agent-browser";
-import { type IconAnswer, type IconNetwork, TabIcon } from "./agent-browser-icon";
+import { getPinned, type IconAnswer, type IconNetwork, TabIcon } from "./agent-browser-icon";
 import { PAGE_WORLD_ID } from "./agent-browser-page";
 import {
   addRecords,
@@ -103,7 +103,12 @@ function getIcon(ses: Session, url: string, limit: number, signal: AbortSignal):
 }
 
 const iconNetwork = (ses: Session, blockedOrigins: () => readonly string[]): IconNetwork => ({
-  get: (url, limit, signal) => getIcon(ses, url, limit, signal),
+  get: async (url, limit, signal, address) => {
+    if (address === null) return getIcon(ses, url, limit, signal);
+    // A proxy finds the host by itself, so the address has no check there. The icon must also not go around the proxy.
+    if ((await ses.resolveProxy(url)) !== "DIRECT") throw new Error("A proxy hides the address of the icon's server.");
+    return getPinned(url, address, limit, signal);
+  },
   resolve: async (host) => (await ses.resolveHost(host)).endpoints.map((endpoint) => endpoint.address),
   blockedOrigins,
 });

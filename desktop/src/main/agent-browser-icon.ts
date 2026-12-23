@@ -1,3 +1,5 @@
+import { type IncomingMessage, request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { BlockList, isIP } from "node:net";
 
 import { checkUrl } from "./agent-browser";
@@ -5,6 +7,9 @@ import { checkUrl } from "./agent-browser";
 // The site icon of a browser tab. The page chooses the address of its icon, so
 // the address and the answer are both untrusted: the app's own window never
 // loads the address, it only gets a small checked image as a data URL.
+// Only PNG and ICO files pass: their size is at one fixed place, so this check
+// and the window's decoder read the same one. An SVG can hang a window, and the
+// other formats can hide a large picture or many frames behind a small size.
 // This file does not import Electron, so the tests run it with a fake network.
 
 export const ICON_MAX_BYTES = 128 * 1024;
@@ -22,8 +27,11 @@ export interface IconAnswer {
 }
 
 export interface IconNetwork {
-  /** Send one GET without cookies in the tab's own session. It rejects when the body is over the limit. */
-  get(url: string, limit: number, signal: AbortSignal): Promise<IconAnswer>;
+  /**
+   * Send one GET without cookies. It rejects when the body is over the limit.
+   * With an `address` it connects to that IP address and to no other, else it uses the tab's own session.
+   */
+  get(url: string, limit: number, signal: AbortSignal, address: string | null): Promise<IconAnswer>;
   /** The IP addresses of a host name. */
   resolve(host: string): Promise<string[]>;
   /** The app's own origins, which the browser does not open. */
@@ -45,55 +53,24 @@ function originOf(raw: string): string | null {
   return url && /^https?:$/.test(url.protocol) ? url.origin : null;
 }
 
-type Pixels = readonly [width: number, height: number];
+const isSide = (side: number) => side >= 1 && side <= ICON_MAX_PIXELS;
+const PNG = Buffer.from("\x89PNG\r\n\x1a\n\0\0\0\rIHDR", "latin1");
 
-function jpegPixels(data: Buffer): Pixels | null {
-  let at = 2;
-  while (at + 9 <= data.length && data[at] === 0xff) {
-    const marker = data[at + 1] as number;
-    if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) return [data.readUInt16BE(at + 7), data.readUInt16BE(at + 5)];
-    at += 2 + data.readUInt16BE(at + 2);
-  }
-  return null;
-}
+/** A still PNG of a small size. An animation can keep the window busy with many frames. */
+const isSmallPng = (data: Buffer) => data.subarray(0, PNG.length).equals(PNG) && isSide(data.readUInt32BE(16)) && isSide(data.readUInt32BE(20)) && !data.includes("acTL");
 
-function webpPixels(data: Buffer): Pixels | null {
-  const chunk = data.toString("latin1", 12, 16);
-  if (chunk === "VP8X") return [data.readUIntLE(24, 3) + 1, data.readUIntLE(27, 3) + 1];
-  if (chunk === "VP8 ") return [data.readUInt16LE(26) & 0x3fff, data.readUInt16LE(28) & 0x3fff];
-  if (chunk !== "VP8L") return null;
-  const bits = data.readUInt32LE(21);
-  return [(bits & 0x3fff) + 1, ((bits >>> 14) & 0x3fff) + 1];
-}
+/** A plain bitmap of an ICO file. Its height counts the picture and its mask. */
+const isSmallBitmap = (data: Buffer) => data.readUInt32LE(0) === 40 && isSide(data.readInt32LE(4)) && isSide(data.readInt32LE(8) / 2) && data.readUInt32LE(16) === 0;
 
-/** The largest picture of an ICO file; its directory can lie, so read each picture's own header. */
-function icoPixels(data: Buffer): Pixels | null {
+/** An ICO file. Its directory can lie about a size, so each picture's own header must be right. */
+function isSmallIco(data: Buffer): boolean {
   const count = data.readUInt16LE(4);
-  let width = 0;
-  let height = 0;
+  if (data.readUInt32LE(0) !== 0x10000 || count === 0) return false;
   for (let index = 0; index < count; index += 1) {
     const picture = data.subarray(data.readUInt32LE(6 + index * 16 + 12));
-    const png = picture.subarray(0, 4).equals(PNG);
-    // The height of a bitmap in an ICO file counts the picture and its mask.
-    width = Math.max(width, png ? picture.readUInt32BE(16) : Math.abs(picture.readInt32LE(4)));
-    height = Math.max(height, png ? picture.readUInt32BE(20) : Math.abs(picture.readInt32LE(8)) / 2);
+    if (!isSmallPng(picture) && !isSmallBitmap(picture)) return false;
   }
-  return count ? [width, height] : null;
-}
-
-const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
-
-function readImage(data: Buffer): { type: string; pixels: Pixels | null } | null {
-  const head = data.toString("latin1", 0, 12);
-  if (data.subarray(0, 4).equals(PNG)) return { type: "image/png", pixels: [data.readUInt32BE(16), data.readUInt32BE(20)] };
-  if (/^GIF8[79]a/.test(head)) return { type: "image/gif", pixels: [data.readUInt16LE(6), data.readUInt16LE(8)] };
-  if (head.startsWith("\xff\xd8\xff")) return { type: "image/jpeg", pixels: jpegPixels(data) };
-  if (/^RIFF[^]{4}WEBP/.test(head)) return { type: "image/webp", pixels: webpPixels(data) };
-  if (head.startsWith("\0\0\x01\0")) return { type: "image/x-icon", pixels: icoPixels(data) };
-  const markup = data.toString("utf8");
-  // An SVG has no pixels of its own. The window shows it only as an image, where its scripts and links do not run.
-  if (/^\uFEFF?\s*(<\?xml[^>]*>\s*)?(<!--[^]*?-->\s*|<!DOCTYPE svg[^>[]*>\s*)*<svg[\s>]/i.test(markup)) return { type: "image/svg+xml", pixels: [1, 1] };
-  return null;
+  return true;
 }
 
 /**
@@ -102,14 +79,13 @@ function readImage(data: Buffer): { type: string; pixels: Pixels | null } | null
  * The bytes give the type, because the type that a server names can be wrong.
  *
  * Returns:
- *   The data URL, or null when the bytes are not a small image of a known type.
+ *   The data URL, or null when the bytes are not a small PNG or ICO image.
  */
 export function iconData(data: Buffer): string | null {
   if (data.length === 0 || data.length > ICON_MAX_BYTES) return null;
   try {
-    const image = readImage(data);
-    if (!image?.pixels || image.pixels.some((side) => side < 1 || side > ICON_MAX_PIXELS)) return null;
-    return `data:${image.type};base64,${data.toString("base64")}`;
+    const type = isSmallPng(data) ? "png" : isSmallIco(data) ? "x-icon" : null;
+    return type && `data:image/${type};base64,${data.toString("base64")}`;
   } catch {
     // A header that ends too early: the file is not a usable image.
     return null;
@@ -127,15 +103,44 @@ function inlineIcon(raw: string): string | null {
   }
 }
 
-/** Say if the page may have its icon at this address: each redirect gets the same check. */
-async function mayFetch(raw: string, page: string, network: IconNetwork): Promise<boolean> {
+/**
+ * Send one GET to an IP address that is already checked. The host's name server
+ * could give another address the second time, so nothing asks it again.
+ */
+export async function getPinned(raw: string, address: string, limit: number, signal: AbortSignal): Promise<IconAnswer> {
+  const url = new URL(raw);
+  const found = { address, family: isIP(address) };
+  const response = await new Promise<IncomingMessage>((resolve, reject) => {
+    const send = url.protocol === "https:" ? httpsRequest : httpRequest;
+    // A shared agent could reuse a connection to an older address of the same host.
+    send(url, { agent: false, signal, lookup: (_host, options, done) => (options.all ? done(null, [found]) : done(null, found.address, found.family)) }, resolve)
+      .on("error", reject)
+      .end();
+  });
+  const status = response.statusCode ?? 0;
+  const location = status >= 300 && status < 400 ? (response.headers.location ?? null) : null;
+  const chunks: Buffer[] = [];
+  let size = 0;
+  if (location !== null) response.destroy();
+  else
+    for await (const chunk of response as AsyncIterable<Buffer>) {
+      size += chunk.length;
+      // Leaving the loop with an error also closes the connection.
+      if (size > limit) throw new Error("The icon is too large.");
+      chunks.push(chunk);
+    }
+  return { status, location, body: Buffer.concat(chunks) };
+}
+
+/** Say how the page may get its icon at this address, or null when it may not. Each redirect gets the same check. */
+async function wayTo(raw: string, page: string, network: IconNetwork): Promise<{ address: string | null } | null> {
   const origin = originOf(raw);
-  if (!origin || "error" in checkUrl(raw, network.blockedOrigins())) return false;
-  // The page's own server already has this visitor. Another server must be on the public internet.
-  if (origin === originOf(page)) return true;
+  if (!origin || "error" in checkUrl(raw, network.blockedOrigins())) return null;
+  // The page can read its own server by itself. Another server must be on the public internet.
+  if (origin === originOf(page)) return { address: null };
   const host = new URL(raw).hostname.replace(/^\[|\]$/g, "");
   const addresses = isIP(host) ? [host] : await network.resolve(host);
-  return addresses.length > 0 && addresses.every(isPublicAddress);
+  return addresses[0] && addresses.every(isPublicAddress) ? { address: addresses[0] } : null;
 }
 
 /**
@@ -155,8 +160,9 @@ export async function fetchIcon(raw: string, page: string, network: IconNetwork,
   let url = raw;
   try {
     for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-      if (!(await mayFetch(url, page, network)) || signal.aborted) return null;
-      const answer = await network.get(url, ICON_MAX_BYTES, signal);
+      const way = await wayTo(url, page, network);
+      if (!way || signal.aborted) return null;
+      const answer = await network.get(url, ICON_MAX_BYTES, signal, way.address);
       if (answer.location === null) return answer.status >= 200 && answer.status < 300 ? iconData(answer.body) : null;
       url = new URL(answer.location, url).href;
     }
