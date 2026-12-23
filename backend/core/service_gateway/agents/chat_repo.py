@@ -1,0 +1,160 @@
+"""Give a plain web chat a shell in the GitHub repository it selected (SKY-1403).
+
+The setup chat reads a checkout that follows its branch (SKY-945). A plain
+chat edits its copy, so the copy stays at its first commit while the box is
+open and the same branch stays selected. ``chat_repo_publish`` sends the
+edits to GitHub after the user approves them.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from ...api.errors import DomainError
+from ...connectors import repo_hosts
+from ...connectors.github import PROVIDER as GITHUB_PROVIDER
+from ...connectors.github_repo import RepoFetchError
+from .attachment_sandbox import ChatCheckout, CommandRunner, chat_runner, held_chat_runner
+from .repo_browser import RepoCheckoutError, checkout_fetcher
+
+GithubToken = Callable[[], str | None]
+
+PULL_REQUEST_TOOL = "open_draft_pull_request"
+
+CHAT_REPO_PROMPT = """\
+Repository workspace: exec_command runs in a cloud sandbox that holds a copy \
+of the selected repository in the folder repo/. Read, search, edit and run the \
+code there. The copy has no .git history, and the sandbox has no network. The \
+repository read tools show the branch on GitHub, not your edits. Your edits \
+stay in repo/ between messages while the sandbox is open, and they are gone \
+when it closes. When a command's result says that edits are gone, tell the \
+user. Sandbox time uses the user's wallet credit, also with the user's own \
+model keys, so use the read tools when you only need to read a few files."""
+
+# Apart, because a subagent gets the workspace but not the tool.
+PULL_REQUEST_PROMPT = f"""\
+The edits in repo/ reach GitHub only through {PULL_REQUEST_TOOL}, which shows \
+the user the changed files and asks for approval. Call it when the user wants \
+to keep the edits. Never say that edits are saved before it returns a pull \
+request link."""
+
+# GitHub's answers that mean "this user cannot read it", not "try again later".
+_REFUSALS = frozenset({"connectors.not_found", "connectors.rejected"})
+
+
+def _refused(error: Exception) -> bool:
+    """Tell whether GitHub refused the user, as opposed to an outage or a rate limit.
+
+    Args:
+        error: The failure of a commit lookup.
+
+    Returns:
+        True for a definite refusal.
+    """
+    cause = error.__cause__
+    return isinstance(error, RepoFetchError) and isinstance(cause, DomainError) and cause.code in _REFUSALS
+
+
+def _failing_fetch(message: str) -> Callable[[], bytes]:
+    """Build a checkout fetch that only reports why there is no checkout.
+
+    Args:
+        message: The reason, for the command's result.
+
+    Returns:
+        The fetch.
+    """
+
+    def fetch() -> bytes:
+        """Report the reason.
+
+        Raises:
+            RepoCheckoutError: Always.
+        """
+        raise RepoCheckoutError(message)
+
+    return fetch
+
+
+def _choice(
+    github_token: GithubToken | None, repository: str, ref: str
+) -> tuple[str, Callable[[], bytes], ChatCheckout | None]:
+    """Check the user's access to the selected branch now, and pin its newest commit.
+
+    Args:
+        github_token: Returns the caller's GitHub token, or None.
+        repository: ``owner/name``.
+        ref: The selected branch; empty for the default branch.
+
+    Returns:
+        The checkout's key, its fetch and the copy to edit. A definite refusal gives no copy, so
+        the workspace drops the copy it holds. An outage gives a copy with no commit: the
+        workspace keeps the copy it holds, and a new one reports the outage.
+    """
+    outage = (
+        f"{repository}@?#{ref}",
+        _failing_fetch("GitHub did not answer. Send another message to try again."),
+        ChatCheckout(repository, ref, ""),
+    )
+    try:
+        token = (github_token() if github_token is not None else None) or None
+    except Exception:  # the vault did not answer, which says nothing about the user's access
+        return outage
+    try:
+        commit = repo_hosts.resolve_commit(GITHUB_PROVIDER, token, repository, ref or None)
+    except Exception as error:
+        if not _refused(error):
+            return outage
+        reason = f"your GitHub connection cannot read {repository} now. Connect GitHub again or select another one."
+        if ref:
+            try:
+                repo_hosts.resolve_commit(GITHUB_PROVIDER, token, repository, None)
+            except Exception as repo_error:
+                if not _refused(repo_error):
+                    return outage
+            else:
+                # The branch is gone, not the access: a merged and deleted branch must not wipe the edits.
+                return (
+                    f"{repository}@gone#{ref}",
+                    _failing_fetch(f"{repository} has no branch {ref} now. Select another branch."),
+                    ChatCheckout(repository, ref, ""),
+                )
+        return f"{repository}!refused", _failing_fetch(reason), None
+    return (
+        f"{repository}@{commit}#{ref}",
+        checkout_fetcher(lambda: token, repository, commit),
+        ChatCheckout(repository, ref, commit),
+    )
+
+
+def choose_chat_repo(
+    github_token: GithubToken | None,
+    engine: Any,
+    username: str,
+    conversation_id: str,
+    checkout: tuple[str, str] | None,
+) -> CommandRunner | None:
+    """Point a plain web chat's workspace at the repository the chat has selected for this turn.
+
+    Args:
+        github_token: Returns the caller's GitHub token, or None.
+        engine: The SQLAlchemy engine.
+        username: The chat's owner.
+        conversation_id: The stored chat.
+        checkout: The repository and branch, or None when the chat has no GitHub repository.
+
+    Returns:
+        The chat's runner, or None when the chat has no GitHub repository.
+    """
+    if checkout is None:
+        if (held := held_chat_runner(conversation_id)) is not None:
+            held.set_repo(None, None)
+        return None
+    choice = _choice(github_token, *checkout)
+    runner = chat_runner(engine, username, conversation_id)
+    runner.set_repo(*choice)
+    return runner
+
+
+__all__ = ["CHAT_REPO_PROMPT", "PULL_REQUEST_PROMPT", "PULL_REQUEST_TOOL", "choose_chat_repo"]

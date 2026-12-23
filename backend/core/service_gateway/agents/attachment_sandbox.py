@@ -38,7 +38,7 @@ from concurrent.futures import Future
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar
 from uuid import uuid4
 
 import dspy
@@ -61,6 +61,8 @@ from .local_command_runner import CommandSession, LocalCommandRunner, SessionTab
 from .repo_browser import RepoCheckoutError
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 EXEC_COMMAND_TOOL = "exec_command"
 WRITE_STDIN_TOOL = "write_stdin"
@@ -100,6 +102,21 @@ repo/ is missing, the first command's result says why."""
 
 # Builds the archive of a checkout: a gzip tar of its folders and regular files only.
 RepoFetch = Callable[[], bytes]
+
+
+@dataclass(frozen=True)
+class ChatCheckout:
+    """The repository copy of a plain chat, which the agent edits (SKY-1403)."""
+
+    repository: str
+    # The branch the user selected; empty for the default branch.
+    ref: str
+    # Empty when GitHub did not say which commit the branch is at.
+    commit: str
+
+
+class NoLiveCheckoutError(RuntimeError):
+    """The chat has no open workspace that holds the repository it has selected now."""
 
 
 @dataclass(frozen=True)
@@ -158,12 +175,13 @@ class CommandRunner(Protocol):
         """
         ...
 
-    def set_repo(self, key: str | None, fetch: RepoFetch | None) -> None:
+    def set_repo(self, key: str | None, fetch: RepoFetch | None, checkout: ChatCheckout | None = None) -> None:
         """Choose the repository checkout that the workspace holds at ``repo/``.
 
         Args:
             key: Names the repository and ref; None removes the checkout.
             fetch: Builds the checkout's archive; called only when the key is not in the workspace.
+            checkout: Set for a copy the agent edits, which then stays while its branch stays selected.
         """
         ...
 
@@ -306,6 +324,28 @@ def _checkout_note(exc: Exception) -> str:
     return f"Note: the repository checkout is not in the workspace at {REPO_FOLDER}/: {reason}\n\n"
 
 
+_LOST_EDITS_NOTE = (
+    f"Note: edits that earlier commands made in {REPO_FOLDER}/ are gone, except those in a pull request that the "
+    "user approved. Tell the user.\n\n"
+)
+
+
+def _new_copy_note(checkout: ChatCheckout) -> str:
+    """Say which commit a new editable copy is at, and that it holds no earlier edit.
+
+    Args:
+        checkout: The copy.
+
+    Returns:
+        The note to put before the next command's result.
+    """
+    return (
+        f"Note: {REPO_FOLDER}/ is a new copy of {checkout.repository} at commit {checkout.commit[:12]}. If earlier "
+        "commands in this chat changed files there, those edits are gone, except those in a pull request that the "
+        "user approved. In that case, tell the user.\n\n"
+    )
+
+
 # The key of a Mac workspace that an earlier app process may have left a checkout in.
 _UNKNOWN_REPO = ""
 
@@ -321,24 +361,62 @@ class _RepoSlot:
         """
         self.repo: tuple[str, RepoFetch] | None = None
         self.held = held
+        # The copy the agent edits: the chosen one, and the one that the workspace holds.
+        self.checkout: ChatCheckout | None = None
+        self.held_checkout: ChatCheckout | None = None
+        # An edited copy is gone and no command's result said so yet.
+        self.lost = False
         self.failed: str | None = None
         # A key above a size or entry limit, and its note; no turn downloads it again.
         self.refused: tuple[str, str] | None = None
         self.note = ""
 
-    def choose(self, key: str | None, fetch: RepoFetch | None) -> None:
+    def choose(self, key: str | None, fetch: RepoFetch | None, checkout: ChatCheckout | None = None) -> None:
         """Choose the checkout for the next command.
 
         Args:
             key: Names the repository and ref; None removes the checkout.
             fetch: Builds the checkout's archive, in the backend.
+            checkout: The copy the agent edits; None for a copy that only follows its branch.
         """
         self.repo = (key, fetch) if key is not None and fetch is not None else None
+        self.checkout = checkout
         # A failed copy is tried again once each turn, so a short GitHub outage does not last the whole chat.
         # An old note that no command took is about a checkout this turn may not want.
         self.failed, self.note = None, ""
         if self.refused is not None and self.repo is not None and self.refused[0] == key:
             self.note = self.refused[1]
+
+    def keeps_edits(self) -> bool:
+        """Tell whether the workspace already holds the copy that the agent edits.
+
+        A branch that moved on GitHub, or a short GitHub outage, must not wipe the edits,
+        so the copy stays at its first commit while the chat selects the same branch.
+
+        Returns:
+            True when the held copy is of the chosen repository and branch.
+        """
+        chosen, held = self.checkout, self.held_checkout
+        return (
+            chosen is not None and held is not None and (chosen.repository, chosen.ref) == (held.repository, held.ref)
+        )
+
+    def lose(self) -> None:
+        """Forget what the workspace holds, and say so when the agent could have edited it."""
+        if self.held_checkout is not None:
+            self.lost = True
+        self.held = self.held_checkout = None
+
+    def hold(self, key: str) -> None:
+        """Record the checkout that was just copied in.
+
+        Args:
+            key: The checkout's key.
+        """
+        self.held, self.held_checkout = key, self.checkout
+        if self.checkout is not None:
+            # A restarted backend does not know about an earlier copy, so every new copy gives the same true note.
+            self.note, self.lost = _new_copy_note(self.checkout), False
 
     def wanted(self) -> tuple[str, RepoFetch] | None:
         """Return the checkout the workspace should hold.
@@ -358,9 +436,11 @@ class _RepoSlot:
             key: The checkout that failed.
             exc: The failure of the fetch or the copy.
         """
-        self.held, self.failed, self.note = None, key, _checkout_note(exc)
+        self.note = _checkout_note(exc)
         if isinstance(exc, RepoCheckoutError) and exc.permanent:
             self.refused = (key, self.note)
+        self.failed = key
+        self.lose()
 
     def take_note(self) -> str:
         """Take the note for the next command's result.
@@ -368,7 +448,8 @@ class _RepoSlot:
         Returns:
             The note, or an empty string.
         """
-        note, self.note = self.note, ""
+        note = self.note + (_LOST_EDITS_NOTE if self.lost else "")
+        self.note, self.lost = "", False
         return note
 
 
@@ -507,14 +588,34 @@ class SandboxCommandRunner(SessionTable):
             session, started=started, yield_ms=clamp_yield_ms(yield_time_ms), max_output_tokens=max_output_tokens
         )
 
-    def set_repo(self, key: str | None, fetch: RepoFetch | None) -> None:
+    def set_repo(self, key: str | None, fetch: RepoFetch | None, checkout: ChatCheckout | None = None) -> None:
         """Choose the repository checkout that the box holds at ``repo/``; the next command copies it.
 
         Args:
             key: Names the repository and ref; None removes the checkout.
             fetch: Builds the checkout's archive, in the backend.
+            checkout: Set for a copy the agent edits, which then stays while its branch stays selected.
         """
-        self._repo.choose(key, fetch)
+        self._repo.choose(key, fetch, checkout)
+
+    def read_checkout(self, read: Callable[[SandboxEnvironment, ChatCheckout], T]) -> T:
+        """Read the edited copy from the open box; no box opens for it, because a new box has no edits.
+
+        Args:
+            read: Takes the box and the copy's repository, branch and commit.
+
+        Returns:
+            What ``read`` returns.
+
+        Raises:
+            NoLiveCheckoutError: When no open box holds the repository and branch that the chat selects now.
+        """
+        with self._box_lock:
+            env, checkout = self._env, self._repo.held_checkout
+            expired = self._clock() - self._box_started >= self._lifetime
+            if env is None or checkout is None or expired or not self._repo.keeps_edits():
+                raise NoLiveCheckoutError
+            return read(env, checkout)
 
     def take_charge_cents(self) -> int:
         """Take the cents the box's live time owes since the last charge.
@@ -571,7 +672,8 @@ class SandboxCommandRunner(SessionTable):
                 self._stop(old)
             prefetched: tuple[str, bytes] | None = None
             if self._env is None:
-                self._repo.held = self._repo.failed = None
+                self._repo.lose()
+                self._repo.failed = None
                 # The backend downloads the checkout before the box starts, so the user pays no box time for it.
                 prefetched = self._fetch_repo()
                 env = self._factory(self._conversation_id)
@@ -653,12 +755,12 @@ class SandboxCommandRunner(SessionTable):
         """
         repo = self._repo.wanted()
         key = repo[0] if repo is not None else None
-        if key == self._repo.held:
+        if key == self._repo.held or self._repo.keeps_edits():
             return
         if repo is None:
             with contextlib.suppress(Exception):
                 sync_bridge.run(partial(env.exec, f"rm -rf {REPO_FOLDER}", timeout_sec=COMMAND_TIMEOUT_SECONDS))
-            self._repo.held = None
+            self._repo.lose()
             return
         try:
             self._put_repo(env, prefetched[1] if prefetched is not None and prefetched[0] == key else repo[1]())
@@ -674,7 +776,7 @@ class SandboxCommandRunner(SessionTable):
                     )
                 )
             return
-        self._repo.held = key
+        self._repo.hold(repo[0])
 
     def _put_repo(self, env: SandboxEnvironment, archive: bytes) -> None:
         """Unpack a checkout's archive into the box at ``repo/``, in place of any older checkout.
@@ -976,12 +1078,13 @@ class _LocalFilesRunner(LocalCommandRunner):
         self._repo = _RepoSlot(_UNKNOWN_REPO)
         self._closed = False
 
-    def set_repo(self, key: str | None, fetch: RepoFetch | None) -> None:
+    def set_repo(self, key: str | None, fetch: RepoFetch | None, checkout: ChatCheckout | None = None) -> None:
         """Choose the repository checkout that the workspace holds at ``repo/``; the next command copies it.
 
         Args:
             key: Names the repository and ref; None removes the checkout.
             fetch: Builds the checkout's archive, in the backend.
+            checkout: Not used: a Mac chat edits its folder, not a copy.
         """
         self._repo.choose(key, fetch)
 
@@ -1399,7 +1502,9 @@ def chat_command_tools(
 __all__: Iterable[str] = (
     "FILE_TOOLS_PROMPT",
     "REPO_CHECKOUT_PROMPT",
+    "ChatCheckout",
     "ChatFile",
+    "NoLiveCheckoutError",
     "SandboxCommandRunner",
     "attachment_path",
     "charge_chat_sandbox",
