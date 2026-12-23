@@ -63,6 +63,7 @@ from .turn_ends import install_waiting_turn, quiet_background
 _ALICE = "alice@example.com"
 _MALLORY = "mallory@example.com"
 _START = datetime(2027, 1, 4, 8, 0, tzinfo=UTC)
+_DAILY = {"frequency": "daily", "time": "06:30", "timezone": "UTC"}
 _LOOP = {"title": "Build", "prompt": "Check the build.", "repeat": "every_minutes", "every": 10}
 Step = Any
 
@@ -441,14 +442,51 @@ async def test_agent_cannot_raise_a_limit_but_the_user_can(world: _World) -> Non
     )
 
 
+async def test_the_user_changes_the_times_of_a_schedule(world: _World) -> None:
+    """New times replace the interval and nothing else; a paused schedule stays paused, an ended one is refused."""
+    await _loop_chat(world)
+    before = world.rows()[0]
+    path = f"/chat-schedules/{before.id}"
+    changed = (await world.call("PUT", f"{path}/schedule", json=_DAILY)).json()
+    assert (changed["kind"], changed["interval_seconds"], changed["rule"]["frequency"]) == ("calendar", None, "daily")
+    assert (changed["status"], changed["next_at"][11:16]) == ("active", "06:30")
+    kept = ("max_runs", "run_count", "daily_limit_cents", "prompt", "trust_mode", "ends_at")
+    assert {name: getattr(world.rows()[0], name) for name in kept} == {name: getattr(before, name) for name in kept}
+
+    await world.call("POST", f"{path}/pause")
+    paused = (await world.call("PUT", f"{path}/schedule", json={**_DAILY, "time": "07:00"})).json()
+    assert (paused["status"], paused["rule"]["time"]) == ("paused", "07:00")
+    wrong = await world.call("PUT", f"{path}/schedule", json={**_DAILY, "timezone": "Mars/Base"})
+    assert wrong.status_code == 422
+
+    await world.call("POST", f"{path}/stop")
+    refused = await world.call("PUT", f"{path}/schedule", json=_DAILY)
+    assert (refused.status_code, refused.json()["code"]) == (409, "agent.schedule.finished")
+
+
+@pytest.mark.parametrize("kind", ["once", "self_paced"])
+async def test_a_schedule_without_a_rule_gets_none(world: _World, kind: str) -> None:
+    """A single run and a self-paced loop keep their own time."""
+    await _loop_chat(world)
+    with Session(world.engine) as session, session.begin():
+        row = session.scalars(select(ChatScheduleModel)).one()
+        row.kind, row.interval_seconds = kind, None
+        path = f"/chat-schedules/{row.id}/schedule"
+        next_at = row.next_at
+    refused = await world.call("PUT", path, json=_DAILY)
+    assert (refused.status_code, refused.json()["code"]) == (422, "agent.schedule.invalid")
+    assert (world.rows()[0].kind, world.rows()[0].next_at) == (kind, next_at)
+
+
 async def test_another_users_schedule_is_not_found(world: _World) -> None:
     """A stranger sees and changes nothing, on every route and with the tools."""
     await _loop_chat(world)
     schedule_id = world.rows()[0].id
     path = f"/chat-schedules/{schedule_id}"
     calls = [("PATCH", path), ("DELETE", path), *(("POST", f"{path}/{act}") for act in ("pause", "resume", "stop"))]
+    calls.append(("PUT", f"{path}/schedule"))
     for method, target in calls:
-        body = {"json": {"max_runs": 1}} if method == "PATCH" else {}
+        body = {"json": {"PATCH": {"max_runs": 1}, "PUT": _DAILY}[method]} if method in {"PATCH", "PUT"} else {}
         response = await world.call(method, target, who="mallory@example.com", **body)
         assert (response.status_code, response.json()["code"]) == (404, "agent.schedule.not_found")
     assert (await world.call("GET", "/chat-schedules", who="mallory@example.com")).json() == []
@@ -684,8 +722,11 @@ async def test_an_api_token_only_reads_schedules(world: _World) -> None:
     world.api_token = token
     path = f"/chat-schedules/{schedule_id}"
     calls = [("PATCH", path), ("DELETE", path), *(("POST", f"{path}/{act}") for act in ("pause", "resume", "stop"))]
+    calls.append(("PUT", f"{path}/schedule"))
     for method, target in calls:
-        body: dict[str, Any] = {"json": {"max_runs": 1}} if method == "PATCH" else {}
+        body: dict[str, Any] = (
+            {"json": {"PATCH": {"max_runs": 1}, "PUT": _DAILY}[method]} if method in {"PATCH", "PUT"} else {}
+        )
         refused = await world.call(method, target, **body)
         assert (refused.status_code, refused.json()["code"]) == (403, "agent.schedule.session_required")
     assert len((await world.call("GET", "/chat-schedules")).json()) == 1

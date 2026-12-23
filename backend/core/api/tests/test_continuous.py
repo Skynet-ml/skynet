@@ -2817,7 +2817,7 @@ def test_every_change_of_a_check_locks_its_plan_first(env: _Env, step: str) -> N
     if step == "finish":
         env.edit_cycle(claimed, status="optimizing", optimization_id=source_id)
     owner = AuthenticatedUser("alice", "user", ())
-    payload = SimpleNamespace(optimization_id=source_id)
+    payload: Any = SimpleNamespace(optimization_id=source_id)
     env.monkeypatch.setattr(
         continuous, "submit_repo_payload", lambda *_args, **_kwargs: SimpleNamespace(optimization_id=source_id)
     )
