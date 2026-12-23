@@ -114,6 +114,7 @@ const loop: ChatSchedule = {
   daily_limit_cents: 500,
   spent_today_cents: 12,
   total_cents: 12,
+  cost_unknown: false,
   last_error: null,
   needs_user: false,
   trust_mode: "supervised",
@@ -319,6 +320,29 @@ void test("the last error shows as plain words, never as a code", async () => {
   const raw = await cardText({ ...paused, last_error: "HTTP 500: boom" });
   assert.match(raw, /The run had an error\./);
   assert.doesNotMatch(raw, /boom/);
+});
+
+void test("a run of unknown cost shows as such, with the next run and no invented amount", async () => {
+  const lost = {
+    ...loop,
+    cost_unknown: true,
+    last_error: "interrupted",
+    spent_today_cents: 0,
+    daily_limit_cents: 500,
+  } as ChatSchedule;
+  const waits = await cardText({ ...lost, reason: "cost_unknown" });
+  assert.match(waits, /its cost is not known, so it waits until the next day\. Next run: /);
+  assert.match(waits, /\$0\.00/);
+  assert.equal(waits.split("interrupted").length, 2);
+  // Another day, or a loop without a limit: it goes on, and the card still tells it.
+  const goesOn = await cardText({ ...lost, reason: null });
+  assert.match(goesOn, /Next run: /);
+  assert.match(goesOn, /A run was interrupted\. Its cost is not known\./);
+  // The known cost arrived.
+  assert.doesNotMatch(
+    await cardText({ ...lost, reason: null, cost_unknown: false }),
+    /interrupted|not known/,
+  );
 });
 
 void test("an untouched limits form sends nothing after the row changed under it", async () => {

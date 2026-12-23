@@ -9,6 +9,7 @@ export type ScheduleReason =
   | "user"
   | "busy"
   | "daily_limit"
+  | "cost_unknown"
   | "usage_limit"
   | "balance"
   | "failures"
@@ -25,6 +26,7 @@ const REASONS: ReadonlySet<string> = new Set<ScheduleReason>([
   "user",
   "busy",
   "daily_limit",
+  "cost_unknown",
   "usage_limit",
   "balance",
   "failures",
@@ -61,6 +63,8 @@ export interface ChatSchedule {
   daily_limit_cents: number | null;
   spent_today_cents: number;
   total_cents: number;
+  /** A run was lost, and nobody knows its cost yet; the amounts do not hold it. */
+  cost_unknown: boolean;
   last_error: string | null;
   needs_user: boolean;
   trust_mode: string;

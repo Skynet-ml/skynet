@@ -41,6 +41,7 @@ const REASON_KEYS: Record<ScheduleReason, MessageKey> = {
   user: "chat_schedule.reason.user",
   busy: "chat_schedule.reason.busy",
   daily_limit: "chat_schedule.reason.daily_limit",
+  cost_unknown: "chat_schedule.reason.cost_unknown",
   usage_limit: "chat_schedule.reason.usage_limit",
   balance: "chat_schedule.reason.balance",
   failures: "chat_schedule.reason.failures",
@@ -109,8 +110,15 @@ export function ruleText(schedule: ChatSchedule): string {
     .join(" · ");
 }
 
-/** The last error in the viewer's words: the server stores codes and raw errors. */
-function errorText(error: string): string {
+/** What went wrong, in the viewer's words: the server stores codes and raw errors. */
+function errorText(schedule: ChatSchedule): string | null {
+  const error = schedule.last_error;
+  if (schedule.cost_unknown) {
+    // The state line already says it while the loop waits for the next day.
+    if (!schedule.running && scheduleReason(schedule) === "cost_unknown") return null;
+    if (!error || error === "interrupted") return msg("chat_schedule.cost_unknown");
+  }
+  if (!error || schedule.status === "active") return null;
   if (error === "timeout") return msg("chat_schedule.error.timeout");
   if (error === "interrupted") return msg("chat_schedule.error.interrupted");
   return msg("chat_schedule.error.other");
@@ -342,6 +350,7 @@ export function ScheduleItem({
   const Kind = schedule.kind === "once" ? Clock : Repeat;
   // What the agent wrote as the title can equal the prompt; one of them is enough.
   const prompt = schedule.prompt.trim() === schedule.title.trim() ? null : schedule.prompt;
+  const problem = errorText(schedule);
   return (
     <div className="w-full space-y-1.5 text-start">
       <div className="flex items-center gap-2">
@@ -373,9 +382,7 @@ export function ScheduleItem({
           {!schedule.running && (
             <p className="text-xs text-foreground/80">{stateText(schedule)}</p>
           )}
-          {schedule.last_error && schedule.status !== "active" && (
-            <p className="text-xs text-destructive">{errorText(schedule.last_error)}</p>
-          )}
+          {problem && <p className="text-xs text-destructive">{problem}</p>}
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="min-w-0 flex-1 basis-48 text-xs tabular-nums text-muted-foreground">
               {limitText(schedule)}

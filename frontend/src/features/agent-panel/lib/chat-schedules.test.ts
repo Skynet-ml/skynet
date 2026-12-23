@@ -27,6 +27,7 @@ const base: ChatSchedule = {
   daily_limit_cents: 500,
   spent_today_cents: 0,
   total_cents: 0,
+  cost_unknown: false,
   last_error: null,
   needs_user: false,
   trust_mode: "supervised",
