@@ -4235,6 +4235,7 @@
   "agent.mention.no_match_models": "Nenhum modelo, habilidade ou arquivo correspondente",
   "agent.mention.models": "Modelos",
   "agent.model_tags.limit": "Uma mensagem pode marcar até {count} modelos.",
+  "agent.model_tags.unclear": "{tag} não corresponde a um modelo e esforço disponíveis. Escolha-o novamente no menu @ ou elimine a marcação.",
   "agent.model_tags.wait_compact": "Aguarde a compactação do chat terminar e depois envie a mensagem com os modelos marcados.",
   "agent.line_comments.queued": "Comentários para a próxima mensagem",
   "agent.line_comments.go_to": "Ir para o comentário",

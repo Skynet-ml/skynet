@@ -4235,6 +4235,7 @@
   "agent.mention.no_match_models": "هیچ مدل، مهارت یا فایل منطبقی نیست",
   "agent.mention.models": "مدل‌ها",
   "agent.model_tags.limit": "هر پیام می‌تواند حداکثر {count} مدل را برچسب بزند.",
+  "agent.model_tags.unclear": "{tag} با هیچ مدل و سطح تلاش موجودی مطابقت ندارد. دوباره از منوی @ انتخابش کنید یا برچسب را حذف کنید.",
   "agent.model_tags.wait_compact": "صبر کنید تا فشرده‌سازی گفتگو تمام شود، سپس پیام را با مدل‌های برچسب‌خورده بفرستید.",
   "agent.line_comments.queued": "نظرها برای پیام بعدی",
   "agent.line_comments.go_to": "رفتن به نظر",
