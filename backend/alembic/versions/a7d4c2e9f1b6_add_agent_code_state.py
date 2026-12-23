@@ -37,8 +37,10 @@ def upgrade() -> None:
             primary_key=True,
         ),
         sa.Column("name", sa.String(200), primary_key=True),
-        sa.Column("key", sa.String(200), nullable=False),
+        sa.Column("key", sa.String(200), nullable=True),
         sa.Column("data", sa.LargeBinary(), nullable=True),
+        sa.Column("turn", sa.String(32), nullable=True),
+        sa.Column("unsaved", sa.Boolean(), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
     )
     op.create_table(

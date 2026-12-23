@@ -21,7 +21,8 @@ type Reply = { ok: boolean; error?: string; [key: string]: any };
 /** Sends one step to the backend and returns its JSON text. */
 type Send = (name: string, body?: Record<string, unknown>) => Promise<string>;
 type Limits = { calls: number; open: number; error: string; compute_ms: number; compute_max_ms: number };
-type Saved = { key: string; data: Uint8Array } | null;
+// The data is null when it was too large to keep.
+type Saved = { key: string; data: Uint8Array | null } | null;
 type Report = {
   stopped?: "stopped" | "compute";
   value?: { text: string; json?: unknown };
@@ -102,7 +103,7 @@ class Machine {
   constructor(
     private readonly sizes: { memoryBytes: number; stateBytes: number },
     private readonly tools: { name: string; js: string }[],
-    /** The machine's memory after the last script, or null when there is none to keep. */
+    /** The machine's memory after the last script, or null when no script left variables. */
     public saved: Saved,
   ) {}
 
@@ -127,13 +128,14 @@ class Machine {
           clearTimeout(timer);
           this.worker = worker;
           key = message.key;
+          if (!message.restored) this.saved = null;
           worker.postMessage({ type: "tools", list: this.tools });
           resolve(message.restored);
         } else if (message.run !== this.script?.run) {
           return;
         } else if (message.type === "done") {
           // A script that did not start leaves the state as it was.
-          if (message.state !== undefined) this.saved = message.state && { key, data: message.state };
+          if (message.state !== undefined) this.saved = { key, data: message.state };
           this.finish(message.report);
         } else {
           this.script?.onMessage(message);
@@ -338,7 +340,7 @@ export default async function (pi: ExtensionAPI) {
           end = { report: { error: `The script did not run: ${error}` } };
         }
         const { saved } = machine;
-        const state = saved && { key: saved.key, data: Buffer.from(saved.data).toString("base64") };
+        const state = saved && { key: saved.key, data: saved.data && Buffer.from(saved.data).toString("base64") };
         const reply = await step("end", { run, state, ...end });
         if (!reply.ok) throw new Error(reply.error);
         const images = (reply.images ?? []).map((image: object) => ({ type: "image" as const, ...image }));
