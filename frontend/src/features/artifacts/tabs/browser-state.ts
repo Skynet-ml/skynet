@@ -15,6 +15,13 @@ export interface BrowserPage {
   agent: boolean;
 }
 
+/** The most pages the desktop app keeps; `MAX_TABS` in `desktop/src/main/agent-browser.ts`. */
+const MAX_PAGES = 12;
+
+/** Whether one more Browser tab can get no page of its own. */
+export const browsersFull = (tabs: ReadonlyArray<{ kind: string }>) =>
+  tabs.filter((t) => t.kind === "browser").length >= MAX_PAGES;
+
 /** What the Browser tab shows. */
 export interface BrowserState {
   tabs: BrowserPage[];

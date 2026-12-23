@@ -77,7 +77,7 @@ import { optimizationsTab } from "../tabs/optimizations-tab";
 import { tasksTab } from "../tabs/tasks-tab";
 import { adoptTerminals, terminalTab, useMovedShells } from "../tabs/terminal-tab";
 import { needsOwnShell, newPaneChat, terminalId, terminalsFull } from "../tabs/terminal-tabs";
-import { browserBridge, parseBrowserState } from "../tabs/browser-state";
+import { browserBridge, browsersFull, parseBrowserState } from "../tabs/browser-state";
 import { browserTab, closing, markFreshBrowserTab } from "../tabs/browser-tab";
 
 // The record type makes every tab kind register a view.
@@ -1025,7 +1025,8 @@ export function PaneHost({
               (t) =>
                 (hasFiles || t.kind !== "changes") &&
                 (!LOCAL_ONLY_KINDS.includes(t.kind) || localTabs) &&
-                (t.kind !== "terminal" || !terminalsFull(opened.tabs)),
+                (t.kind !== "terminal" || !terminalsFull(opened.tabs)) &&
+                (t.kind !== "browser" || !browsersFull(opened.tabs)),
             ).map(({ kind, Icon, label }) => {
               const status = overviewStatus(kind);
               return (

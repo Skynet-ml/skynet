@@ -1071,3 +1071,24 @@ void it("a tab that the user just opened asks for a new page and leaves the open
   );
   assert.deepEqual(refs, ["tab_new"]);
 });
+
+void it("the New tab page offers no Browser while each page the desktop app keeps has a tab", async () => {
+  const w = await renderSynced();
+  const newTab = () => act(async () => button(document.body, msg("artifacts.new_tab")).click());
+  const offered = () => {
+    const rows = [...document.querySelectorAll("[data-new-tab] button")];
+    assert.ok(rows.length > 0);
+    return rows.some((row) => row.textContent === msg("agent.browser.tab"));
+  };
+  while (w.pages().length < 11) await w.command({ type: "new" });
+  await newTab();
+  assert.equal(offered(), true);
+  await w.click(0);
+  await w.command({ type: "new" });
+  await assert.rejects(w.command({ type: "new" }), /12 tabs/);
+  assert.equal(w.pane.chips().length, 12);
+  await newTab();
+  assert.equal(offered(), false);
+  await w.menu(0, "close");
+  assert.equal(offered(), true);
+});

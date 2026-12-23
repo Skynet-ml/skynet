@@ -13,6 +13,7 @@ interface Page {
   snapshot(options: { depth: number; filter: string; maxChars: number }): { text: string };
   find(query: string): string[];
   text(maxChars: number): { text: string };
+  hasText(text: string): boolean;
   fill(id: string, value: unknown): { error?: string; secret?: boolean };
 }
 
@@ -103,6 +104,13 @@ describe("secret fields", () => {
         expect(tree()).not.toContain("s3cret");
       });
     }
+
+    it("does not match a wait for text, which still sees the other text", () => {
+      const { page } = inside(`<main><p>Before</p>${FIELD}<p>Order <b>placed</b></p></main>`);
+      expect(page.hasText("s3")).toBe(false);
+      expect(page.hasText("s3cret")).toBe(false);
+      expect(page.hasText("Order placed")).toBe(true);
+    });
 
     it("does not show in the page text, which keeps the other text", () => {
       const { page } = inside(`<main><p>Be<b>fore</b></p>${FIELD}<p style="display: none">gone</p><p>After</p>one<br>two</main>`);
