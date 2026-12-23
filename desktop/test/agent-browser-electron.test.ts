@@ -251,7 +251,21 @@ describe("setupAgentBrowser", () => {
     expect(await icons()).toEqual([null]);
   }, 2_000);
 
-  it("stops the icon request of a tab that closes, and asks for no other icon", async () => {
+  it.each([
+    [
+      "the user closes",
+      async () => {
+        const { tabs } = (await call("browser:state")) as { tabs: { tabId: string }[] };
+        await call("browser:command", { type: "close", tabId: tabs[0]?.tabId });
+      },
+    ],
+    [
+      "closes itself",
+      async (page: FakeContents) => {
+        page.emit("destroyed");
+      },
+    ],
+  ])("stops the icon request of a tab that %s, and asks for no other icon", async (_how, end) => {
     const abort = vi.fn();
     // This server never answers.
     fake.request.mockReset().mockImplementation(() => Object.assign(new EventEmitter(), { abort, end: () => undefined }));
@@ -260,8 +274,7 @@ describe("setupAgentBrowser", () => {
     page.emit("did-navigate", {}, "https://docs.test/");
     page.emit("page-favicon-updated", {}, ["https://docs.test/a.png", "https://docs.test/b.png"]);
     await vi.waitFor(() => expect(fake.request).toHaveBeenCalledTimes(1));
-    const { tabs } = (await call("browser:state")) as { tabs: { tabId: string }[] };
-    await call("browser:command", { type: "close", tabId: tabs[0]?.tabId });
+    await end(page);
     expect(abort).toHaveBeenCalledTimes(1);
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(fake.request).toHaveBeenCalledTimes(1);

@@ -169,6 +169,8 @@ class ElectronTab implements PageTab {
     this.siteIcon = new TabIcon(iconNetwork(ses, blockedOrigins), onChange);
     wc.on("did-navigate", (_event, url) => this.siteIcon.navigated(url));
     wc.on("page-favicon-updated", (_event, urls) => this.siteIcon.offered(urls));
+    // A page can also end without `close`: it closes itself, or a crash destroys it.
+    wc.on("destroyed", () => this.siteIcon.stop());
     wc.on("did-stop-loading", () => this.siteIcon.loaded());
     wc.on("did-fail-load", (_event, code, _description, _url, isMainFrame) => {
       // -3 is a load that stopped (a download, a new address): the old page is still there.
