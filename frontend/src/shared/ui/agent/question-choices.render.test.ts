@@ -92,7 +92,7 @@ async function renderTests() {
 
   const { createRoot } = await import("react-dom/client");
   // DOMPurify binds to the window it finds at import, so the picker loads after jsdom.
-  const { AskQuestions } = await import("./question-choices");
+  const { AskQuestions, QuestionChoices } = await import("./question-choices");
   type Questions = Parameters<typeof AskQuestions>[0]["questions"];
   type Answers = Parameters<typeof AskQuestions>[0]["answers"];
   const h = React.createElement;
@@ -433,14 +433,67 @@ async function renderTests() {
     assert.deepEqual(
       rows.map((li) => [li.textContent, li.hasAttribute("data-picked")]),
       [
-        ["train.csvTraining rows", true],
-        ["test.csv", false],
-        ["notes.md", true],
+        ["1train.csvTraining rows", true],
+        ["2test.csv", false],
+        ["3notes.md", true],
+        ["all of them", true],
       ],
     );
+    assert.equal(rows[3]!.className, rows[0]!.className);
+    assert.ok(rows[3]!.querySelector(":scope > svg:last-child"), "the typed text has the check too");
     assert.equal(rows[1]!.getAttribute("aria-hidden"), "true");
-    assert.match(host.textContent!, /all of them/);
     assert.doesNotMatch(host.textContent!, /[{}"]/);
+    await React.act(async () => root.unmount());
+    host.remove();
+  });
+
+  test("a filled row's badge keeps a visible frame, also on hover; other rows stay as they are", async () => {
+    const badge = (row: HTMLElement) => row.querySelector<HTMLElement>("[aria-hidden]")!;
+    const framed = (row: HTMLElement) => {
+      assert.match(row.className, /\bon-ink-fill\b/);
+      assert.match(badge(row).className, /(^|\s)border border-primary-foreground\/60 bg-primary-foreground\/15(\s|$)/);
+      // The row's own fill, or its hover tint, would hide the frame and the number.
+      assert.doesNotMatch(badge(row).className, /on-primary|on-ink-fill|group-hover:/);
+    };
+    const plain = (row: HTMLElement) => {
+      assert.doesNotMatch(row.className, /\bon-ink-fill\b/);
+      assert.match(badge(row).className, /\bborder-border\/70 bg-muted text-muted-foreground\b/);
+      assert.match(badge(row).className, /group-hover:text-primary/);
+    };
+
+    // Two questions, so a pick does not send and the picker stays.
+    const single = await mount([question("First?"), question("Second?")]);
+    await single.click(single.all("[data-ask-option]")[0]!);
+    await single.click(single.all("[role=tab]")[0]!);
+    const [picked, other] = single.all("[data-ask-option]");
+    framed(picked!);
+    assert.equal(badge(picked!).textContent, "1");
+    plain(other!);
+    // The step tabs stand on no filled row, so they keep their own fill and get no row hover.
+    assert.match(single.all("[role=tab]")[0]!.className, /\bon-primary on-ink-fill\b/);
+    assert.doesNotMatch(single.all("[role=tab]")[1]!.className, /group-hover:/);
+    await single.unmount();
+
+    const multi = await mount([question("Which ones?", { multiSelect: true })]);
+    await multi.click(multi.all("[role=checkbox]")[0]!);
+    const [checked, empty] = multi.all("[role=checkbox]");
+    framed(checked!);
+    assert.ok(badge(checked!).querySelector("svg"), "the check mark shows");
+    assert.match(badge(empty!).className, /\bborder border-border bg-background\b/);
+    assert.ok(!badge(empty!).querySelector("svg"));
+    await multi.unmount();
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    await React.act(async () =>
+      root.render(
+        h(QuestionChoices, { options: [{ label: "A" }, { label: "B" }], selected: "B", onSelect: () => {} }),
+      ),
+    );
+    const cards = Array.from(host.querySelectorAll<HTMLElement>("button"));
+    plain(cards[0]!);
+    framed(cards[1]!);
     await React.act(async () => root.unmount());
     host.remove();
   });

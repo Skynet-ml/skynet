@@ -26,6 +26,7 @@ const EXEC_COMMAND_TOOL = "exec_command";
 
 import {
   MessageBody,
+  messageStatus,
   SubagentActions,
   SubagentBody,
   SubagentItemsContext,
@@ -34,9 +35,27 @@ import {
 import { FileChangesList, fileChangesOf } from "./CliTurnParts";
 import { CommandBox, parseExecResult } from "./CommandBox";
 import { FoldedRows } from "./EntryRow";
-import { McpHeader, NativeToolBody } from "./NativeToolBody";
+import { McpHeader, nativeToolCard } from "./NativeToolBody";
 import { OutputBox } from "./OutputBox";
 import { Section, ToolProse } from "./ToolProse";
+
+// A line's text up to this length counts as shown in full: the open row wraps
+// it. Longer text, and a value that the host cut, shows in the details.
+const LINE_TEXT_MAX = 300;
+// The arguments a line can be made from, in the order the Claude host tries
+// them (`_row_title` in claude.py); `name` is for Skynet's own summaries.
+const LINE_FIELDS = [
+  "description",
+  "command",
+  "file_path",
+  "notebook_path",
+  "path",
+  "pattern",
+  "query",
+  "url",
+  "skill",
+  "name",
+];
 
 interface ToolCallRowProps {
   call: AgentToolCall;
@@ -114,14 +133,12 @@ export function ToolCallRow({
         ? { output: result, exitCode: cliExitCode }
         : parseExecResult(result)
       : null;
-  const commandBox = command && (!hasResult || exec) && (
-    <CommandBox
-      command={command}
-      output={exec ? exec.output : liveOutput}
-      exitCode={exec?.exitCode ?? cliExitCode}
-      isError={isError}
-    />
-  );
+  const commandProps = command && (!hasResult || exec) && {
+    command,
+    output: exec ? exec.output : liveOutput,
+    exitCode: exec?.exitCode ?? cliExitCode,
+    isError,
+  };
   // A local CLI's file-change item opens to each file's diff.
   const changes = fileChangesOf(payload);
   const stat = diffStat(changes);
@@ -132,15 +149,9 @@ export function ToolCallRow({
   const elapsed = useElapsedMs(isSubagent && !background ? call : null);
   const canStop = isSubagent && call.status === "running" && Boolean(onStop);
   const canOpen = isSubagent && Boolean(onOpen);
-  const changesBody = customBody === undefined && changes.length > 0 && (
-    <FileChangesList changes={changes} />
-  );
-  // While the live box shows below the line, the open row adds nothing.
-  const commandBody =
-    customBody !== undefined || !commandBox ? undefined : liveOutput ? null : commandBox;
   // A CLI's own tool (a read, an edit, a search, a to-do list) opens to its own card.
   const view =
-    customBody === undefined && commandBody === undefined && !changesBody
+    customBody === undefined && !commandProps && !changes.length
       ? // A failed call's result is its error, not a report, an answer or a list.
         nativeToolView(call.tool, payload.kind, args, isError ? undefined : result, call.reason)
       : null;
@@ -170,29 +181,106 @@ export function ToolCallRow({
           : "";
   const triggerText = summary ?? (call.reason || viewDetail || null);
   const showReasonInBody = call.reason && call.reason !== triggerText;
+  // The one rule for every kind of row: the details leave out what the line shows in full.
+  const lineText =
+    triggerText && triggerText.length <= LINE_TEXT_MAX && !triggerText.trim().includes("\n") ? triggerText.trim() : "";
+  const inRow = (text: string) => lineText !== "" && text.trim() === lineText;
+  // A file change's line can hold a verb before its path ("Edit src/a.ts").
+  const [change] = changes.length === 1 ? changes : [];
+  const pathShown =
+    change !== undefined && !change.oldPath && (inRow(change.path) || lineText.endsWith(` ${change.path}`));
+  const changesShown =
+    customBody === undefined &&
+    changes.length > 0 &&
+    !(pathShown && change?.change === "modify" && !change.diff.trim());
+  // While the live box shows below the line, the open row adds nothing.
+  const commandShown = inRow(command);
+  let commandBody: React.ReactNode;
+  if (customBody === undefined && commandProps) {
+    const nothingNew = commandShown && !commandProps.output && commandProps.exitCode === null;
+    commandBody =
+      liveOutput || nothingNew ? null : <CommandBox {...commandProps} commandShown={commandShown} />;
+  }
+  // Only the argument that made the line is left out; another one can have the same value.
+  const lineField = LINE_FIELDS.find((key) => typeof args[key] === "string" && inRow(args[key]));
+  const shownArgs = argEntries.filter(([key]) => key !== lineField);
+  const showArgs =
+    customBody === undefined &&
+    commandBody === undefined &&
+    shownArgs.some(([, v]) => !isBlank(v)) &&
+    (!nativeView || namelessTask) &&
+    !changes.length;
+  const showMcpHeader =
+    view?.type === "mcp" &&
+    (hasArgs || hasResult || call.status === "running") &&
+    !inRow(view.server ? `${view.server}: ${view.tool}` : view.tool) &&
+    !inRow(`${view.server}.${view.tool}`);
+  const showRunningHint = !hasArgs && !hasResult && !liveOutput && !nativeView && call.status === "running";
   // A subagent's report is text; a host that answers with data shows as rows instead.
   const dataReport = nativeView?.type === "subagent" && hasResult && !resultText(result).trim();
   // A card shows its result itself; only a failure or such data shows apart.
   const showResult = hasResult && (!nativeView || isError || dataReport);
+  const [agent] = waited.length === 1 ? waited : [];
+  const agentShown = agent !== undefined && inRow(agent.name);
+  let card: React.ReactNode = null;
+  if (nativeView?.type === "subagent") {
+    if (hasArgs || hasResult || call.status === "running" || subagentReport(call) !== "")
+      card = (
+        <SubagentBody
+          call={call}
+          task={inRow(task) ? "" : task}
+          nested={nested}
+          showReport={!isError && !dataReport}
+        />
+      );
+  } else if (nativeView?.type === "agents") {
+    if (!agentShown || agent.state || agent.report || agent.rest || nativeView.note || lost)
+      card = <WaitedAgentsBody agents={waited} note={nativeView.note} lost={lost} nameShown={agentShown} />;
+  } else if (nativeView?.type === "message") {
+    const to = recipientName(nativeView.to, subagents);
+    const toShown = inRow(to);
+    const text = !toShown && inRow(nativeView.text) ? "" : nativeView.text;
+    const status = messageStatus(nativeView);
+    if ((to && !toShown) || text.trim() || status)
+      card = <MessageBody to={toShown ? "" : to} text={text} status={status} failed={nativeView.failed} />;
+  } else if (nativeView) {
+    card = nativeToolCard({ view: nativeView, status: call.status, inRow });
+  }
+  // Text that the line cannot hold shows whole in the details, unless they already hold it.
+  const longText = lineText ? "" : (summary ?? call.reason ?? "").trim();
+  const held = [
+    commandBody === undefined ? "" : command,
+    changesShown ? `Edit ${changes.map((c) => c.path).join(", ")}` : "",
+    ...(nativeView?.type === "subagent" ? [task] : Object.values(nativeView ?? {})),
+    ...(nativeView?.type === "questions" ? nativeView.items.map((item) => item.question) : []),
+    ...(showArgs ? Object.values(args) : []),
+  ];
+  const showLongText =
+    longText !== "" && !held.some((v) => typeof v === "string" && v.trim().startsWith(longText));
   const hasBody =
     customBody !== undefined ||
     Boolean(nested) ||
     canStop ||
     canOpen ||
-    Boolean(changesBody) ||
+    changesShown ||
     showReasonInBody ||
+    showLongText ||
     (commandBody !== undefined
       ? commandBody !== null
-      : hasArgs ||
-        hasResult ||
-        call.status === "running" ||
-        (nativeView?.type === "subagent" && subagentReport(call) !== ""));
+      : showMcpHeader || showArgs || card !== null || showResult || showRunningHint);
 
-  const row = (
+  return (
     <StepRow
       icon={icon ?? kindIcon(payload.kind, call.tool) ?? meta.icon}
       label={derivedTitle}
-      detail={triggerText && <span title={triggerText}>{triggerText}</span>}
+      detail={
+        triggerText && (
+          <span dir="auto" title={triggerText}>
+            {triggerText}
+          </span>
+        )
+      }
+      wrapDetail={lineText}
       // Codex shows a call the user declined as a plain step, not as a failure.
       status={
         call.userDeclined
@@ -213,41 +301,46 @@ export function ToolCallRow({
           {background && <span className="shrink-0 opacity-70">{msg("agent.subagent.background")}</span>}
         </>
       }
+      // The row starts closed, so the live text shows below its line, as the Codex running cell does.
+      below={
+        liveOutput
+          ? (line) => (
+              <div className="pb-2 pe-1 ps-5.5 pt-0.5">
+                {commandProps ? (
+                  <LiveCommand {...commandProps} inRow={commandShown} {...line} />
+                ) : (
+                  <Section label={msg("agent.tool.live_output")}>
+                    <OutputBox text={liveOutput} testId="tool-live-output" />
+                  </Section>
+                )}
+              </div>
+            )
+          : undefined
+      }
     >
       {hasBody && (
         <>
+          {showLongText && (
+            <div dir="auto" className="whitespace-pre-wrap wrap-anywhere">
+              {longText}
+            </div>
+          )}
           {showReasonInBody && <div>{call.reason}</div>}
           {nested && nativeView?.type !== "subagent" && <div className="flex flex-col gap-0.5">{nested}</div>}
-          {changesBody}
+          {changesShown && <FileChangesList changes={changes} pathShown={pathShown} />}
           {customBody !== undefined || commandBody !== undefined ? (
             (customBody ?? commandBody)
           ) : (
             <>
-              {view?.type === "mcp" && <McpHeader server={view.server} tool={view.tool} />}
-              {hasArgs && (!nativeView || namelessTask) && !changesBody && (
+              {showMcpHeader && <McpHeader server={view.server} tool={view.tool} />}
+              {showArgs && (
                 <Section label={msg("auto.features.agent.panel.components.toolcallrow.literal.3")}>
                   <dl className="space-y-1.5">
-                    <FoldedRows entries={argEntries} tidy />
+                    <FoldedRows entries={shownArgs} tidy />
                   </dl>
                 </Section>
               )}
-              {nativeView?.type === "subagent" ? (
-                <SubagentBody
-                  call={call}
-                  task={task}
-                  nested={nested}
-                  showReport={!isError && !dataReport}
-                />
-              ) : nativeView?.type === "agents" ? (
-                <WaitedAgentsBody agents={waited} note={nativeView.note} lost={lost} />
-              ) : nativeView?.type === "message" ? (
-                <MessageBody
-                  {...nativeView}
-                  to={recipientName(nativeView.to, subagents)}
-                />
-              ) : (
-                nativeView && <NativeToolBody view={nativeView} status={call.status} />
-              )}
+              {card}
               {showResult && (
                 <Section
                   label={
@@ -259,7 +352,7 @@ export function ToolCallRow({
                   <ResultBody result={result} isError={isError} />
                 </Section>
               )}
-              {!hasArgs && !hasResult && !liveOutput && !nativeView && call.status === "running" && (
+              {showRunningHint && (
                 <div className="italic">
                   {msg("auto.features.agent.panel.components.toolcallrow.2")}
                 </div>
@@ -277,20 +370,26 @@ export function ToolCallRow({
       )}
     </StepRow>
   );
-  if (!liveOutput) return row;
-  // The row starts closed, so the live text shows below its line, as the Codex running cell does.
-  return (
-    <>
-      {row}
-      <div className="pb-2 pe-1 ps-5.5 pt-0.5">
-        {commandBox || (
-          <Section label={msg("agent.tool.live_output")}>
-            <OutputBox text={liveOutput} testId="tool-live-output" />
-          </Section>
-        )}
-      </div>
-    </>
-  );
+}
+
+/**
+ * A running command's box. It names the command only when the line above does not show it whole.
+ * The line's first measured width decides, so a resize does not move the output while it streams.
+ * A chat that is hidden has no width yet, so its box names the command.
+ */
+function LiveCommand({
+  inRow,
+  cut,
+  open,
+  ...box
+}: Omit<React.ComponentProps<typeof CommandBox>, "commandShown"> & {
+  inRow: boolean;
+  cut: boolean | null;
+  open: boolean;
+}) {
+  const [firstCut, setFirstCut] = React.useState(cut);
+  if (firstCut === null && cut !== null) setFirstCut(cut);
+  return <CommandBox {...box} commandShown={inRow && (open || firstCut === false)} />;
 }
 
 /** A subagent row's model chip: the call's own model, or else its turn's. */
