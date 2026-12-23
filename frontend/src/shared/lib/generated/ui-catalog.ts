@@ -79756,7 +79756,7 @@ const ui_uk: Partial<Record<MessageKey, string>> = {
   "agent.tool.web_search.title": "Пошук в інтернеті",
   "agent.tool.workspace_file.confirm": "Дозволити",
   "agent.tool.write_mod.confirm": "Зберегти мод",
-  "agent.tool.write_mod.description": "Асистент зберігає мод оформлення у вашому акаунті. Якщо мод увімкнено, він також змінює кольори застосунку.",
+  "agent.tool.write_mod.description": "Асистент зберігає мод оформлення у вашому обліковому записі. Якщо мод увімкнено, він також змінює кольори застосунку.",
   "agent.tool.write_mod.done": "Мод збережено: {name}",
   "agent.tool.write_mod.failed": "Не вдалося зберегти мод",
   "agent.tool.write_mod.running": "Збереження мода",

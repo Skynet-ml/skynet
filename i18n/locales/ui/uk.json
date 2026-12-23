@@ -4986,7 +4986,7 @@
   "agent.tool.list_mods.done": "Моди прочитано",
   "agent.tool.list_mods.failed": "Не вдалося завантажити моди",
   "agent.tool.write_mod.title": "Зберегти мод оформлення",
-  "agent.tool.write_mod.description": "Асистент зберігає мод оформлення у вашому акаунті. Якщо мод увімкнено, він також змінює кольори застосунку.",
+  "agent.tool.write_mod.description": "Асистент зберігає мод оформлення у вашому обліковому записі. Якщо мод увімкнено, він також змінює кольори застосунку.",
   "agent.tool.write_mod.confirm": "Зберегти мод",
   "agent.tool.write_mod.running": "Збереження мода",
   "agent.tool.write_mod.done": "Мод збережено: {name}",
