@@ -6,6 +6,7 @@ import calendar
 import importlib.util
 import logging
 import os
+import re
 import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -26,7 +27,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from sqlalchemy import JSON, Column, MetaData, String, Table, create_engine, func, inspect, select, text
+from sqlalchemy import JSON, Column, MetaData, String, Table, create_engine, event, func, inspect, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -2886,3 +2887,83 @@ def test_the_lease_migration_keeps_existing_plans_and_checks(env: _Env) -> None:
             columns = {column["name"]: column["nullable"] for column in inspect(connection).get_columns(table)}
             assert columns == {column.name: column.nullable for column in Base.metadata.tables[table].columns}
         assert {table: rows(connection, table) for table in added} == before
+
+
+@pytest.mark.parametrize("store", ["postgres"], indirect=True)
+@pytest.mark.parametrize(("change", "answers"), [("delete", {204}), ("approve", {200, 404, 409})])
+@pytest.mark.parametrize("work", ["review", "reclaim"])
+def test_a_worker_and_the_owner_lock_the_plan_before_its_check(
+    env: _Env, work: str, change: str, answers: set[int]
+) -> None:
+    """Let both sides hold their first lock at once; the opposite order would make PostgreSQL stop one of them.
+
+    Args:
+        env: Test environment.
+        work: What the worker does.
+        change: What the owner does.
+        answers: The status codes the owner may get.
+    """
+    _, plan, cycle = _started(env)
+    now = datetime.now(UTC)
+    if work == "review":
+        _finish(env, cycle.optimization_id, result=_result(0.5, 0.9))
+    else:
+        env.edit_cycle(
+            cycle.id,
+            status=continuous.CYCLE_CHECKING,
+            lease_token="dead",
+            lease_until=now - timedelta(minutes=1),
+            started_at=now - timedelta(minutes=40),
+        )
+    both_hold = threading.Barrier(2)
+    paused: set[int] = set()
+    first_lock = re.compile(
+        r"FROM continuous_(plans|cycles)\b.* FOR UPDATE|^(UPDATE|DELETE FROM) continuous_(plans|cycles)\b", re.DOTALL
+    )
+
+    def after(connection: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        """Hold a transaction after its first lock until the other side has one, or for one second.
+
+        Args:
+            connection: Tells the two sides apart.
+            _cursor: Not used.
+            statement: The SQL.
+            *_rest: Not used.
+        """
+        side = id(connection.connection.dbapi_connection)
+        if side in paused or not first_lock.search(statement):
+            return
+        paused.add(side)
+        try:
+            both_hold.wait(1)
+        except threading.BrokenBarrierError:
+            # The other side waits for this lock, as it should.
+            return
+
+    def owner() -> int:
+        """Send the owner's request.
+
+        Returns:
+            The status code.
+        """
+        path = f"/continuous/{plan['id']}"
+        if change == "delete":
+            return env.client.delete(path).status_code
+        return env.client.post(f"{path}/cycles/{cycle.id}/approve").status_code
+
+    def worker() -> None:
+        """Do the worker's part."""
+        if work == "review":
+            continuous.review_cycle(env.store, cycle.id)
+        else:
+            continuous._reclaim_stale(env.store, now)
+
+    event.listen(env.store.engine, "after_cursor_execute", after)
+    try:
+        with ThreadPoolExecutor(2) as pool:
+            works, asks = pool.submit(worker), pool.submit(owner)
+            works.result(60)
+            assert asks.result(60) in answers
+    finally:
+        event.remove(env.store.engine, "after_cursor_execute", after)
+    assert len(paused) == 2
