@@ -282,6 +282,11 @@ test("a CLI that cannot roll back refuses an edit, as T3's Muse does, and leaves
     await act(() => agent().send("one"));
     await settle();
     await act(() => calls[0]!.handlers.onDone!(done));
+    let refused = false;
+    await act(() => void (refused = agent().editRefused()));
+    assert.equal(refused, true, "the composer asks before it applies the edit");
+    assert.deepEqual(g.toastErrors, ["agent.cli.rollback_unavailable"]);
+    g.toastErrors.length = 0;
     let kept: boolean | void = undefined;
     await act(() => {
       kept = agent().editAndResend(0, "one, edited");

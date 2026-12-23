@@ -71,6 +71,7 @@ function sentDraft(message: AgentMessage): {
 export function EditMessageComposer({
   message,
   messages,
+  refused,
   onSave,
   onClose,
   busy,
@@ -85,6 +86,8 @@ export function EditMessageComposer({
   message: AgentMessage;
   /** The chat's messages, which Up and Down recall. */
   messages: readonly AgentMessage[];
+  /** Tells the user and returns true when the chat cannot take an edit now. */
+  refused: () => boolean;
   /** Sends the edited message; false when the chat refuses it. */
   onSave: (content: string, options: EditOptions) => boolean | void;
   onClose: () => void;
@@ -141,6 +144,9 @@ export function EditMessageComposer({
       compacting,
     });
     if (!turn) return;
+    // Taking the dataset empties the draft's pending one and writes the wizard, and the
+    // wizard must render before the turn reads it. So the chat accepts the Save first.
+    if (refused()) return;
     const dataset = datasetDraft.take(draft);
     // As the chat's composer sends a dataset: after the cleared roles render.
     if (dataset) saveAfterRender(turn.message, dataset.override, turn.options);

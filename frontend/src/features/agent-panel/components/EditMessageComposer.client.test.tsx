@@ -156,6 +156,7 @@ async function mountChat(
             <EditMessageComposer
               message={messages[index]!}
               messages={messages}
+              refused={() => refuse}
               onSave={(content, options) => {
                 if (refuse) return false;
                 saved.push({ index, content, options });
@@ -472,6 +473,92 @@ void test("a saved edit deletes no file, also after the chat closes", async () =
   await chat.unmount();
   await flush();
   assert.deepEqual(deleted, []);
+});
+
+/** An edit with a pasted dataset, and a wizard that records what the edit writes. */
+async function mountDatasetEdit() {
+  const writes: string[] = [];
+  const handed: unknown[] = [];
+  const onHanded = (e: Event) => handed.push((e as CustomEvent).detail);
+  dom.window.sessionStorage.removeItem("wizard:staged-dataset");
+  dom.window.addEventListener("wizard:dataset-staged", onHanded as never);
+  const chat = await mountChat(
+    { content: "use it" },
+    {
+      claimsFile: (file: File) => file.name.endsWith(".csv"),
+      wizard: {
+        setField: (key: string) => writes.push(`set ${key}`),
+        clearField: (key: string) => writes.push(`clear ${key}`),
+      } as never,
+    },
+  );
+  await chat.paste([new File(["q,a\n1,2\n"], "rows.csv", { type: "text/csv" })]);
+  for (let i = 0; i < 50 && !/rows\.csv/.test(chat.form()!.textContent!); i++) await flush();
+  await flush();
+  assert.match(chat.form()!.textContent!, /rows\.csv/, "the dataset's card shows");
+  const unmount = async () => {
+    dom.window.removeEventListener("wizard:dataset-staged", onHanded as never);
+    dom.window.sessionStorage.removeItem("wizard:staged-dataset");
+    await chat.unmount();
+  };
+  return { ...chat, writes, handed, unmount };
+}
+
+const stagedOverride = {
+  staged_dataset_id: "staged",
+  source_dataset_id: undefined,
+  dataset_ready: true,
+  dataset_columns: ["q", "a"],
+};
+
+void test("an accepted Save applies the edit's dataset once", async () => {
+  const chat = await mountDatasetEdit();
+  try {
+    assert.equal(chat.writes.length, 0, "the wizard changes only on Save");
+    await chat.press("Enter");
+    await flush();
+    assert.equal(chat.saved.length, 1);
+    assert.deepEqual(chat.saved[0]!.options.override, stagedOverride);
+    assert.equal(chat.writes.filter((w) => w === "set staged_dataset_id").length, 1);
+    assert.equal(chat.handed.length, 1);
+    assert.equal(chat.form(), null);
+  } finally {
+    await chat.unmount();
+  }
+});
+
+void test("a Save after a refused one still sends the edit's dataset", async () => {
+  const chat = await mountDatasetEdit();
+  try {
+    chat.refuse(true);
+    await chat.press("Enter");
+    await flush();
+    assert.equal(chat.saved.length, 0);
+    chat.refuse(false);
+    await chat.press("Enter");
+    await flush();
+    assert.equal(chat.saved.length, 1);
+    assert.deepEqual(chat.saved[0]!.options.override, stagedOverride);
+    assert.equal(chat.handed.length, 1);
+  } finally {
+    await chat.unmount();
+  }
+});
+
+void test("Cancel after a refused Save leaves the wizard as it was", async () => {
+  const chat = await mountDatasetEdit();
+  try {
+    chat.refuse(true);
+    await chat.press("Enter");
+    await flush();
+    await React.act(async () => chat.button("Cancel")!.click());
+    assert.equal(chat.form(), null);
+    assert.deepEqual(chat.writes, []);
+    assert.equal(chat.handed.length, 0);
+    assert.equal(dom.window.sessionStorage.getItem("wizard:staged-dataset"), null);
+  } finally {
+    await chat.unmount();
+  }
 });
 
 void test("a running turn holds the edit open, and a refused edit keeps its text", async () => {
