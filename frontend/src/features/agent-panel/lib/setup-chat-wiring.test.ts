@@ -49,6 +49,7 @@ const { SteerQueue } = await import("../../../shared/ui/agent/steer-queue.ts");
 
 const hook = "src/features/agent-panel/hooks/use-generalist-agent.ts";
 const panel = "src/features/agent-panel/components/GeneralistPanel.tsx";
+const composeTurnFile = "src/features/agent-panel/hooks/compose-turn.ts";
 const wizard = "src/features/submit/hooks/use-unified-wizard.tsx";
 const conversationApi = "src/features/agent-panel/lib/conversation-api.ts";
 
@@ -1002,13 +1003,18 @@ test("Send reads the ready media and the wait reason for the draft's own file ca
   const submit = expression(panel, "handleSubmit", {
     draft: "see report.pdf",
     lineComments: [],
-    splitPastes: () => ({ files: [{ name: "report.pdf", id: "c-1" }] }),
+    composeTurn: expression(composeTurnFile, "composeTurn", {
+      splitPastes: () => ({ files: [{ name: "report.pdf", id: "c-1" }] }),
+      toast: { info: (text: string) => calls.push(`toast ${text}`) },
+      msg: (key: string) => key,
+    }),
+    datasetDraft: {},
+    modelTags: [],
+    compacting: false,
     chatMedia: {
       ready: (files: { id: string }[]) => (calls.push(`ready ${cards(files)}`), null),
       blocked: (files: { id: string }[]) => (calls.push(`blocked ${cards(files)}`), "wait"),
     },
-    toast: { info: (text: string) => calls.push(`toast ${text}`) },
-    msg: (key: string) => key,
   });
   submit();
   assert.deepEqual(calls, ["ready c-1", "blocked c-1", "toast wait"]);
@@ -1061,22 +1067,27 @@ function datasetSubmit(options: {
   sendFails?: boolean;
 }) {
   const calls: unknown[][] = [];
+  const toast = { info: (text: string) => calls.push(["toast", text]) };
   const submit = expression(panel, "handleSubmit", {
     draft: "use it <card>",
     modelTags: options.modelTags ?? [],
     setModelTags: (tags: unknown[]) => tags.length && calls.push(["setModelTags", tags]),
     lineComments: [],
-    splitPastes: () => ({ files: [] }),
     chatMedia: {
       ready: () => options.media ?? [],
       filePaths: () => [],
       blocked: () => null,
       clear: () => calls.push(["clear media"]),
     },
-    withFilePaths: (text: string) => text,
-    toast: { info: (text: string) => calls.push(["toast", text]) },
+    composeTurn: expression(composeTurnFile, "composeTurn", {
+      splitPastes: () => ({ files: [] }),
+      withFilePaths: (text: string) => text,
+      joinLineComments: (text: string) => text,
+      toast,
+      msg: (key: string) => key,
+    }),
+    toast,
     msg: (key: string) => key,
-    joinLineComments: (text: string) => text,
     compacting: options.compacting ?? false,
     datasetDraft: {
       staging: () => options.staging ?? false,
@@ -1671,16 +1682,19 @@ test("a tagged model holds a message during a reply, but not the answer to a CLI
 });
 
 test("a message takes eight tagged models, each one time, and says why it takes no ninth", () => {
-  const limit = Number(source(panel).match(/const MAX_MODEL_TAGS = (\d+);/)?.[1]);
+  const limit = Number(source(composeTurnFile).match(/const MAX_MODEL_TAGS = (\d+);/)?.[1]);
   let modelTags: { value: string; label: string }[] = [];
   const notes: string[] = [];
+  const addModelTag = expression(composeTurnFile, "addModelTag", {
+    MAX_MODEL_TAGS: limit,
+    toast: { info: (text: string) => notes.push(text) },
+    formatMsg: (key: string, params: { count: number }) => `${key}:${params.count}`,
+  });
   const tag = (value: string) =>
     expression(panel, "tagModel", {
-      MAX_MODEL_TAGS: limit,
+      addModelTag,
       modelTags,
       setModelTags: (next: typeof modelTags) => (modelTags = next),
-      toast: { info: (text: string) => notes.push(text) },
-      formatMsg: (key: string, params: { count: number }) => `${key}:${params.count}`,
     })({ value, label: value, group: "g" });
   for (let i = 1; i <= 8; i += 1) tag(`m${i}`);
   tag("m1");

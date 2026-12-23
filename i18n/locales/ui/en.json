@@ -4386,6 +4386,7 @@
   "agent.media.uploading": "Wait for the files to finish uploading.",
   "agent.media.remove_failed": "Remove the files that failed to attach, then send.",
   "agent.media.wait_compact": "Wait for the chat to finish compacting, then send the files.",
+  "agent.edit.wait_reply": "Wait for the reply to finish, then send the edit.",
   "agent.media.reference_only": "This model cannot view some of the attached files. It gets only their names.",
   "agent.media.removed": "Removed {name}.",
   "agent.media.undo": "Undo",

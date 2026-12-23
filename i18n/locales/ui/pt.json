@@ -4284,6 +4284,7 @@
   "agent.media.uploading": "Aguarde o fim do envio dos arquivos.",
   "agent.media.remove_failed": "Remova os arquivos cujo envio falhou e depois envie.",
   "agent.media.wait_compact": "Aguarde a compactação do chat terminar e depois envie os arquivos.",
+  "agent.edit.wait_reply": "Aguarde a resposta terminar e depois envie a edição.",
   "agent.media.reference_only": "Este modelo não consegue ver alguns arquivos anexados. Ele recebe só os nomes.",
   "agent.media.removed": "{name} removido.",
   "agent.media.undo": "Desfazer",

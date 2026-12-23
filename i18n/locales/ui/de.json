@@ -4284,6 +4284,7 @@
   "agent.media.uploading": "Warte, bis die Dateien hochgeladen sind.",
   "agent.media.remove_failed": "Entferne die Dateien, deren Upload fehlgeschlagen ist, und sende dann.",
   "agent.media.wait_compact": "Warte, bis der Chat fertig komprimiert ist, und sende dann die Dateien.",
+  "agent.edit.wait_reply": "Warte, bis die Antwort fertig ist, und sende dann die Änderung.",
   "agent.media.reference_only": "Dieses Modell kann einige angehängte Dateien nicht ansehen. Es erhält nur ihre Namen.",
   "agent.media.removed": "{name} entfernt.",
   "agent.media.undo": "Rückgängig",

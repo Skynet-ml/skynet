@@ -4386,6 +4386,7 @@
   "agent.media.uploading": "צריך לחכות לסיום העלאת הקבצים.",
   "agent.media.remove_failed": "צריך להסיר את הקבצים שלא צורפו, ואז לשלוח.",
   "agent.media.wait_compact": "צריך לחכות לסיום הדחיסה של השיחה, ואז לשלוח את הקבצים.",
+  "agent.edit.wait_reply": "צריך לחכות לסיום התשובה, ואז לשלוח את העריכה.",
   "agent.media.reference_only": "המודל הזה לא יכול לראות חלק מהקבצים המצורפים. הוא מקבל רק את השמות שלהם.",
   "agent.media.removed": "{name} הוסר.",
   "agent.media.undo": "ביטול",
