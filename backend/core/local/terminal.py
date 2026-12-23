@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Literal
 
 from core.local.claude_code import search_path
-from core.local.cli_probe import cli_env
+from core.local.cli_probe import cli_env, cli_folder_env
 
 Status = Literal["running", "done", "failed"]
 
@@ -79,6 +79,8 @@ def shell_env(extra: dict[str, str] | None = None, path: str | None = None) -> d
     """
     return {
         **cli_env(),
+        # A ``claude`` or ``codex`` that the user types here must use the sign-in that the chats use.
+        **cli_folder_env("CLAUDE_CONFIG_DIR", "CODEX_HOME"),
         "PATH": path or search_path(),
         "TERM": "xterm-256color",
         "COLORTERM": "truecolor",

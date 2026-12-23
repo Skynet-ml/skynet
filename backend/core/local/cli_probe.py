@@ -60,6 +60,20 @@ def cli_env() -> dict[str, str]:
     return {key: value for key, value in os.environ.items() if key in CLI_ENV_KEYS or key.startswith(CLI_ENV_PREFIXES)}
 
 
+def cli_folder_env(*names: str) -> dict[str, str]:
+    """Return the vendor folder variables that this process has, for the CLI that reads them.
+
+    They stay out of :func:`cli_env`, so a probe or another vendor's CLI never gets them.
+
+    Args:
+        *names: The variables, such as ``CLAUDE_CONFIG_DIR``.
+
+    Returns:
+        The variables that are set and not empty.
+    """
+    return {name: os.environ[name] for name in names if os.environ.get(name)}
+
+
 def _run(args: list[str]) -> subprocess.CompletedProcess[str] | None:
     """Run one probe command without a shell, input, or provider keys.
 
