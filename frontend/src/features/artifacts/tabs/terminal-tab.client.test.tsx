@@ -499,3 +499,16 @@ for (const [when, back] of [
     await p.pick(chat);
     assert.equal(p.names().length, 2);
   });
+
+void it("a closed first shell stays closed when a new chat is saved and shown again", async () => {
+  const p = await pane();
+  await p.show("terminal");
+  await p.show("tasks");
+  await p.close(0);
+  await p.turn("D");
+  await p.pick("B");
+  await p.pick("D");
+  await p.show("tasks");
+  await p.more();
+  assert.equal(calls.at(-1), "POST D#1");
+});
