@@ -176,43 +176,118 @@ test("a comment stays with its record when an equal-looking record goes in above
   assert.deepEqual([5, 6, 7].map(to), [8, 9, 10]);
 });
 
-/** The slow reference: whether some smallest diff keeps a line, from the table of all line pairs. */
-function keptLines(a: readonly string[], b: readonly string[]): (i: number, j: number) => boolean {
-  const table = (x: readonly string[], y: readonly string[]) => {
-    const w = y.length + 1;
-    const t = new Uint16Array((x.length + 1) * w);
-    for (let i = 1; i <= x.length; i++)
-      for (let j = 1; j <= y.length; j++)
-        t[i * w + j] =
-          x[i - 1] === y[j - 1]
-            ? t[(i - 1) * w + j - 1]! + 1
-            : Math.max(t[(i - 1) * w + j]!, t[i * w + j - 1]!);
-    return (i: number, j: number) => t[i * w + j]!;
-  };
-  const start = table(a, b);
-  const end = table(a.toReversed(), b.toReversed());
-  const all = start(a.length, b.length);
-  return (i, j) =>
-    a[i] === b[j] && start(i, j) + 1 + end(a.length - 1 - i, b.length - 1 - j) === all;
+const records = (names: readonly string[]) => names.map((n) => ["  {", `    "id": "${n}"`, "  },"]);
+const functions = (names: readonly string[]) =>
+  names.map((n) => ["@pytest.fixture", `def ${n}():`, "    return 1", ""]);
+const names = ["a", "b", "c", "d", "e"];
+for (const [kind, blocks, added] of [
+  ["unique lines", names.map((n) => [n]), ["x"]],
+  ["records with repeated lines", records(names), records(["x"])[0]!],
+  ["functions with empty lines", functions(names), functions(["x"])[0]!],
+  ["records with no indent", names.map((n) => ["{", n, "}"]), ["{", "x", "}"]],
+] as const) {
+  // One edit alone, and the same edit in a file whose first and last lines change too.
+  for (const [ends, first, last] of [
+    ["one edit", ["top"], ["bottom"]],
+    ["one edit in a file with no other lines", [], []],
+    ["three edits", ["new top", "more"], ["new bottom"]],
+  ] as const) {
+    test(`${kind}, ${ends}: each line follows an insert, a delete and a replace`, () => {
+      const [top, bottom] = first.length ? [["top"], ["bottom"]] : [[], []];
+      const old = [...top, ...blocks.flat(), ...bottom];
+      const numbers = old.map((_, i) => i + 1);
+      const same = ends === "three edits" ? -1 : 1;
+      const check = (now: ReadonlyArray<readonly [readonly string[], boolean]>, what: string) => {
+        const text = [...first, ...now.flatMap(([lines]) => lines), ...last, ""].join("\n");
+        const expected = top.map((): number | null => (same > 0 ? 1 : null));
+        let line = first.length;
+        for (const [lines, kept] of now) {
+          if (kept) expected.push(...lines.map((_, i) => line + i + 1));
+          else if (what.startsWith("delete")) expected.push(...blocks[0]!.map(() => null));
+          line += lines.length;
+        }
+        expected.push(...bottom.map(() => (same > 0 ? line + 1 : null)));
+        assert.deepEqual(numbers.map(lineMap([...old, ""].join("\n"), text)), expected, what);
+      };
+      const kept = blocks.map((lines) => [lines, true] as const);
+      for (const at of [0, 2, 4, 5]) {
+        check([...kept.slice(0, at), [added, false], ...kept.slice(at)], `insert at ${at}`);
+      }
+      for (const at of [0, 2, 4]) {
+        check([...kept.slice(0, at), [[], false], ...kept.slice(at + 1)], `delete at ${at}`);
+        // One line of the block gets another text.
+        const start = top.length + at * blocks[0]!.length;
+        const line = start + Math.min(1, blocks[0]!.length - 1);
+        const next = [...first, ...blocks.flat(), ...last];
+        const shift = first.length - top.length;
+        next[line + shift] = "    changed";
+        const to = lineMap([...old, ""].join("\n"), [...next, ""].join("\n"));
+        assert.deepEqual(
+          numbers.slice(top.length, old.length - bottom.length).map(to),
+          numbers
+            .slice(top.length, old.length - bottom.length)
+            .map((n) => (n === line + 1 ? null : n + shift)),
+          `replace at ${at}`,
+        );
+      }
+    });
+  }
 }
 
-test("a line is gone only when no smallest diff keeps it, in any file and for any edits", () => {
+test("many small edits, one after another, give the lines that one edit gives", () => {
+  const old = ["[", ...records(names).flat(), "]"].join("\n");
+  const block = `${records(["x"])[0]!.join("\n")}\n`;
+  const at = old.indexOf("  {", 20);
+  const insert = (n: number) => old.slice(0, at) + block.slice(0, n) + old.slice(at);
+  // Each key press reads the map again; the last one is the whole record.
+  const maps = Array.from({ length: block.length }, (_, n) => lineMap(old, insert(n + 1)));
+  assert.deepEqual([4, 5, 6, 7].map(maps.at(-1)!), [4, 8, 9, 10]);
+  assert.deepEqual([4, 5, 6, 7].map(lineMap(old, insert(block.length))), [4, 8, 9, 10]);
+});
+
+test("the comments on one text share one line map", () => {
+  const old = lines(50).join("\n");
+  const now = `new\n${old}`;
+  const map = lineMap(old, now);
+  // An edit of another file with comments does not drop it.
+  lineMap("other", "other file");
+  assert.equal(lineMap(old, now), map);
+  assert.notEqual(lineMap(old, `${now}\nmore`), map);
+});
+
+/** The slow reference: the most lines a diff can keep, from the table of all line pairs. */
+function mostKept(a: readonly string[], b: readonly string[]): number {
+  let row = new Uint16Array(b.length + 1);
+  for (const line of a) {
+    const next = new Uint16Array(b.length + 1);
+    for (let j = 1; j <= b.length; j++)
+      next[j] = line === b[j - 1] ? row[j - 1]! + 1 : Math.max(row[j]!, next[j - 1]!);
+    row = next;
+  }
+  return row[b.length]!;
+}
+
+test("a line map keeps as many lines as a smallest diff, in any file and for any edits", () => {
   let seed = 7;
   const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
-  const check = (a: readonly string[], b: readonly string[], asked: readonly number[]) => {
+  const check = (a: readonly string[], b: readonly string[]) => {
     const to = lineMap(a.join("\n"), b.join("\n"));
-    const kept = keptLines(a, b);
-    for (const i of asked) {
+    let last = 0;
+    let kept = 0;
+    a.forEach((text, i) => {
       const line = to(i + 1);
-      if (line === null) assert.ok(!b.some((_, j) => kept(i, j)), `line ${i + 1} is not gone`);
-      else assert.ok(kept(i, line - 1), `line ${i + 1} does not go to ${line}`);
-    }
+      if (line === null) return;
+      assert.equal(b[line - 1], text);
+      assert.ok(line > last, "two lines never swap or share a line");
+      last = line;
+      kept++;
+    });
+    assert.equal(kept, mostKept(a, b));
   };
   // Line counts around the 32 lines of one step, too.
-  for (let round = 0; round < 400; round++) {
-    const text = () => Array.from({ length: 1 + random(70) }, () => "abcd"[random(1 + random(4))]!);
-    const a = text();
-    check(a, text(), [...a.keys()]);
+  for (let round = 0; round < 600; round++) {
+    const text = () => Array.from({ length: 1 + random(90) }, () => "abcd"[random(1 + random(4))]!);
+    check(text(), text());
   }
   // Large files of mostly repeated lines; [edits, how many lines lie between them].
   for (const [edits, gap] of [
@@ -235,11 +310,9 @@ test("a line is gone only when no smallest diff keeps it, in any file and for an
       else if (kind === 1) b.push(`changed ${i}`);
       return b.length;
     });
-    check(
-      a,
-      b,
-      Array.from({ length: 25 }, () => random(a.length)),
-    );
+    check(a, b);
+    // A moved half is farther away than the lines the first look covers.
+    check(a, [...b.slice(1250), ...b.slice(0, 1250)]);
   }
 });
 
