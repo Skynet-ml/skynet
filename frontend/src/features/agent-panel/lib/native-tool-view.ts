@@ -5,6 +5,11 @@
  * MCP tool) and never the raw arguments.
  */
 
+import type { BackgroundState } from "@/shared/lib/subagent-transcript";
+import type { AnsweredItem } from "@/shared/ui/agent/types";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { endedQuestions } from "./ask-user.ts";
+
 export interface WebHit {
   title: string;
   url?: string;
@@ -15,6 +20,14 @@ export interface TodoItem {
   status: "pending" | "in_progress" | "completed";
 }
 
+/** What a wait or result tool says about one agent; empty fields are what it did not say. */
+export interface AgentReport {
+  id: string;
+  name: string;
+  state: BackgroundState | null;
+  text: string;
+}
+
 export type NativeToolView =
   | { type: "read"; path: string; excerpt: string }
   | { type: "edit"; path: string; diff: string }
@@ -22,7 +35,10 @@ export type NativeToolView =
   | { type: "search"; query: string; scope: string; results: string[] }
   | { type: "web"; target: string; hits: WebHit[]; text: string }
   | { type: "todo"; items: TodoItem[] }
-  | { type: "subagent"; description: string; prompt: string; agentType: string }
+  | { type: "subagent"; description: string; prompt: string }
+  | { type: "agents"; reports: AgentReport[]; note: string }
+  | { type: "message"; to: string; text: string; outcome: string; failed: boolean }
+  | { type: "questions"; items: AnsweredItem[]; declined: boolean; note: string }
   | { type: "mcp"; server: string; tool: string };
 
 const READ_TOOLS = new Set(["read", "read_file", "notebookread", "view", "fs_read", "read_many_files"]);
@@ -34,7 +50,7 @@ const EDIT_TOOLS = new Set([
   "str_replace_editor",
   "str_replace_based_edit_tool",
 ]);
-const WRITE_TOOLS = new Set(["write", "write_file", "create", "fs_write"]);
+const WRITE_TOOLS = new Set(["write", "write_file", "create", "fs_write", "notebookedit"]);
 const SEARCH_TOOLS = new Set([
   "glob",
   "grep",
@@ -50,7 +66,25 @@ const SEARCH_TOOLS = new Set([
 ]);
 const WEB_TOOLS = new Set(["fetch", "webfetch", "web_fetch", "websearch", "web_search", "google_web_search"]);
 const TODO_TOOLS = new Set(["todowrite", "todoread", "write_todos", "update_plan"]);
-const SUBAGENT_TOOLS = new Set(["task", "agent", "subagent"]);
+const SUBAGENT_TOOLS = new Set(["task", "agent", "subagent", "spawn_subagent", "spawn_agent", "spawnagent"]);
+// The tools that wait for agents or read their results, without "_" and with any MCP prefix removed.
+const AGENT_RESULT_TOOLS = new Set([
+  "taskoutput",
+  "agentoutput",
+  "agentoutputtool",
+  "waitagent",
+  "waitagents",
+  "waitforagent",
+  "waitforagents",
+  "waitsubagent",
+  "waitsubagents",
+  "waitforsubagents",
+  "getagentresult",
+  "getsubagentresult",
+  "readagent",
+]);
+const MESSAGE_TOOLS = new Set(["sendmessage", "sendinput", "messageagent"]);
+const QUESTION_TOOLS = new Set(["askuserquestion", "askuser", "askquestion", "requestuserinput"]);
 
 const PATH_KEYS = ["file_path", "filePath", "notebook_path", "absolute_path", "target_file", "path", "file"];
 const MCP_RE = /^mcp__(.+?)__(.+)$/;
@@ -175,6 +209,168 @@ export function mcpParts(tool: string, reason: string | null | undefined): { ser
 }
 
 /**
+ * Read a text made only of `<tag>value</tag>` blocks, as Claude Code's task tools return it.
+ *
+ * Args:
+ *   value: The result text.
+ *
+ * Returns:
+ *   Each tag's text, or null for any other text.
+ */
+export function parseTagText(value: string): Record<string, string> | null {
+  const out: Record<string, string> = {};
+  let rest = value.trim();
+  if (!rest.startsWith("<")) return null;
+  while (rest) {
+    const tag = /^<([a-z][a-z_-]*)>/.exec(rest)?.[1];
+    if (!tag || Object.hasOwn(out, tag)) return null;
+    // Command or agent output can hold any tag, so it ends at its last closing tag.
+    const close = tag === "output" ? rest.lastIndexOf(`</${tag}>`) : rest.indexOf(`</${tag}>`);
+    if (close < 0) return null;
+    out[tag] = rest.slice(tag.length + 2, close).trim();
+    rest = rest.slice(close + tag.length + 3).trim();
+  }
+  return out;
+}
+
+const AGENT_STATES: Record<string, BackgroundState> = {
+  completed: "done",
+  complete: "done",
+  done: "done",
+  success: "done",
+  succeeded: "done",
+  running: "running",
+  working: "running",
+  pending: "running",
+  in_progress: "running",
+  pending_init: "running",
+  failed: "failed",
+  error: "failed",
+  errored: "failed",
+  stopped: "stopped",
+  killed: "stopped",
+  cancelled: "stopped",
+  canceled: "stopped",
+  interrupted: "stopped",
+  shutdown: "stopped",
+};
+
+function agentState(value: unknown): BackgroundState | null {
+  const key = text(value).toLowerCase();
+  return Object.hasOwn(AGENT_STATES, key) ? AGENT_STATES[key]! : null;
+}
+
+const AGENT_ID_KEYS = ["task_id", "agent_id", "agentId", "subagent_id", "id", "target"];
+const AGENT_NAME_KEYS = ["description", "name", "title", "nickname"];
+const AGENT_TEXT_KEYS = ["result", "output", "report", "response", "final_message", "summary", "message", "text", "error"];
+
+/** One agent's record; null when it names no agent and tells nothing of one. */
+function agentRecord(value: unknown, id = ""): AgentReport | null {
+  // Codex gives each agent as "running" or {"completed": "its last message"}.
+  if (typeof value === "string") {
+    const state = agentState(value);
+    return id && state ? { id, name: "", state, text: "" } : null;
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const r = value as Record<string, unknown>;
+  const [only, ...more] = Object.keys(r);
+  if (id && only && !more.length && agentState(only)) {
+    return { id, name: "", state: agentState(only), text: text(r[only]).trim() };
+  }
+  const report = {
+    id: firstText(r, AGENT_ID_KEYS) || id,
+    name: firstText(r, AGENT_NAME_KEYS),
+    state: agentState(r.status ?? r.state),
+    text: firstText(r, AGENT_TEXT_KEYS),
+  };
+  return report.id || report.name ? report : null;
+}
+
+/** The agents a JSON result lists: as a list, one record, or a map by agent id. */
+function agentRecords(value: Record<string, unknown> | unknown[]): AgentReport[] {
+  if (Array.isArray(value)) return value.flatMap((v) => agentRecord(v) ?? []);
+  for (const key of ["agents", "results", "tasks", "statuses", "status"]) {
+    const inner = value[key];
+    if (Array.isArray(inner)) return agentRecords(inner);
+    if (typeof inner === "object" && inner !== null) {
+      return Object.entries(inner).flatMap(([id, v]) => agentRecord(v, id) ?? []);
+    }
+  }
+  const one = agentRecord(value);
+  return one ? [one] : [];
+}
+
+/** The agent ids a wait or result call asks for. */
+function askedAgents(args: Record<string, unknown>): string[] {
+  for (const key of ["task_ids", "agent_ids", "agentIds", "ids", "targets", "agents"]) {
+    const list = args[key];
+    if (Array.isArray(list)) return list.filter((v): v is string => typeof v === "string" && v !== "");
+  }
+  const id = firstText(args, AGENT_ID_KEYS);
+  return id ? [id] : [];
+}
+
+/** What a wait or result call tells about its agents; null when it reads a shell command's output. */
+function agentsView(args: Record<string, unknown>, result: unknown): NativeToolView | null {
+  const asked = askedAgents(args);
+  const body = resultText(result).trim();
+  const tags = parseTagText(body);
+  if (tags?.task_type && !tags.task_type.includes("agent")) return null;
+  const json = typeof result === "object" && result !== null && !body ? result : parseJsonText(body);
+  const told = tags ? agentRecords(tags) : json ? agentRecords(json as Record<string, unknown>) : [];
+  const reports = told.map((report) => ({
+    ...report,
+    // Older Claude Code versions give the agent's raw JSON log here, which is not its report.
+    text: /^\{"/.test(report.text) ? "" : report.text,
+  }));
+  for (const id of asked) {
+    if (!reports.some((r) => r.id === id || r.name === id)) reports.push({ id, name: "", state: null, text: "" });
+  }
+  // Plain text from a call for one agent is that agent's report.
+  const plain = !tags && !json ? body : "";
+  if (plain && asked.length === 1) {
+    reports[0]!.text = plain;
+    return { type: "agents", reports, note: "" };
+  }
+  return { type: "agents", reports, note: plain };
+}
+
+/** A message to another agent and what came of it; null when the call carries no text. */
+function messageView(args: Record<string, unknown>, result: unknown): NativeToolView | null {
+  const message = firstText(args, ["message", "content", "text", "input", "prompt"]);
+  if (!message) return null;
+  const body = resultText(result).trim();
+  const json = body ? parseJsonText(body) : result;
+  const record = typeof json === "object" && json !== null && !Array.isArray(json) ? (json as Record<string, unknown>) : null;
+  return {
+    type: "message",
+    to: firstText(args, ["to", "recipient", "target", "agent_id", "agentId", "id"]),
+    text: message,
+    outcome: record ? firstText(record, ["message", "error", "status"]) : body,
+    failed: record?.success === false,
+  };
+}
+
+/** Claude's task list, one "#1 [completed] Title" line for each task; empty for any other text. */
+function taskListItems(body: string): TodoItem[] {
+  return lines(body).flatMap((line) => {
+    const m = /^#\S+\s+\[(pending|in_progress|completed)\]\s+(.+)$/.exec(line);
+    return m ? [{ text: m[2]!, status: m[1] as TodoItem["status"] }] : [];
+  });
+}
+
+/** The tool names a tool search found, from its references or its schema text. */
+function foundTools(result: unknown): string[] {
+  if (Array.isArray(result)) {
+    const names = result.map((part) => text((part as { tool_name?: unknown } | null)?.tool_name)).filter(Boolean);
+    if (names.length) return names;
+  }
+  const body = resultText(result);
+  const names = [...body.matchAll(/<function>.*?"name":\s*"([^"]+)"/g)].map((m) => m[1]!);
+  return names.length ? names : lines(body);
+}
+
+/**
  * The card a local CLI's tool call opens to; null when the call has no
  * card of its own and shows its arguments and result as a key/value table.
  */
@@ -185,11 +381,29 @@ export function nativeToolView(
   result: unknown,
   reason?: string | null,
 ): NativeToolView | null {
+  const agentTool = tool.replace(/^mcp__.+?__/, "").toLowerCase().replaceAll("_", "");
+  if (AGENT_RESULT_TOOLS.has(agentTool)) return agentsView(args, result);
   if (kind === "mcp_tool" || MCP_RE.test(tool)) {
     return { type: "mcp", ...mcpParts(tool, reason) };
   }
   const name = tool.toLowerCase();
   const path = firstText(args, PATH_KEYS);
+  // Other tools also use the name "wait"; Codex's names its agents.
+  if (agentTool === "wait" && askedAgents(args).length) return agentsView(args, result);
+  if (MESSAGE_TOOLS.has(agentTool)) return messageView(args, result);
+  if (QUESTION_TOOLS.has(agentTool)) {
+    const body = resultText(result);
+    const ended = endedQuestions(args, body ? (parseJsonText(body) ?? body) : result);
+    return ended && { type: "questions", ...ended };
+  }
+  if (name === "tasklist") {
+    const items = taskListItems(resultText(result));
+    return items.length ? { type: "todo", items } : null;
+  }
+  if (name === "toolsearch") {
+    const query = firstText(args, ["query"]);
+    return query ? { type: "search", query, scope: "", results: foundTools(result) } : null;
+  }
   if (TODO_TOOLS.has(name)) {
     const items = todoItems(args);
     return items.length ? { type: "todo", items } : null;
@@ -198,7 +412,7 @@ export function nativeToolView(
     const description = firstText(args, ["description", "agentPath", "name"]);
     const prompt = firstText(args, ["prompt", "task", "message"]);
     if (!description && !prompt) return null;
-    return { type: "subagent", description, prompt, agentType: firstText(args, ["subagent_type", "agent_type"]) };
+    return { type: "subagent", description, prompt };
   }
   if (EDIT_TOOLS.has(name) && path) {
     const diff = editDiff(args);
@@ -206,7 +420,7 @@ export function nativeToolView(
   }
   if (WRITE_TOOLS.has(name) && path) {
     // Untrimmed: the file's first line keeps its indentation.
-    const content = ["content", "file_text", "text"].map((k) => text(args[k])).find((v) => v.trim()) ?? "";
+    const content = ["content", "file_text", "text", "new_source"].map((k) => text(args[k])).find((v) => v.trim()) ?? "";
     return { type: "write", path, content };
   }
   if (READ_TOOLS.has(name) && path) {

@@ -178,7 +178,7 @@ async function mount(node: React.ReactNode) {
   await act(async () => root.render(<TooltipProvider>{node}</TooltipProvider>));
   await flush();
   await flush();
-  // Tabs open on request, as in Codex: open the Library tab, then go back to the New tab page.
+  // Tabs open on request, as in Codex: open the Library tab, then open an Overview tab.
   if (openPaneTab({ kind: "library", ref: null, preview: false })) {
     await flush();
     await act(async () =>

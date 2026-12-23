@@ -213,7 +213,7 @@ async function pane(first: string | null = null) {
       await act(async () => openPaneTab({ kind, ref: null, preview: false }));
       await settle();
     },
-    /** Add one more Terminal tab from the New tab page. */
+    /** Add one more Terminal tab from an Overview tab. */
     more: async () => {
       await press(buttons().find((b) => b.getAttribute("aria-label") === msg("artifacts.new_tab")));
       await press(
@@ -230,8 +230,11 @@ async function pane(first: string | null = null) {
       await press([...(chips[at]?.querySelectorAll("button") ?? [])].at(-1));
     },
     host,
+    /** The open tabs without an Overview. */
     names: () =>
-      [...host.querySelectorAll('[role="group"] > div')].map((chip) => chip.textContent ?? ""),
+      [...host.querySelectorAll('[data-chip]:not([data-chip^="overview"])')].map(
+        (chip) => chip.textContent ?? "",
+      ),
   };
 }
 
@@ -430,8 +433,11 @@ async function page() {
       await act(async () => openPaneTab({ kind: "terminal", ref: null, preview: false }));
       await settle();
     },
+    /** The open tabs without an Overview. */
     names: () =>
-      [...host.querySelectorAll('[role="group"] > div')].map((chip) => chip.textContent ?? ""),
+      [...host.querySelectorAll('[data-chip]:not([data-chip^="overview"])')].map(
+        (chip) => chip.textContent ?? "",
+      ),
   };
 }
 

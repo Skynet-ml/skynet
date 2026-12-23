@@ -72,6 +72,7 @@ import {
   type SlashCommand,
 } from "@/shared/ui/agent/slash-commands";
 import { downloadChatMarkdown } from "@/shared/lib/chat-export";
+import { SubagentItemsContext } from "./AgentToolBody";
 import { ChatHeader } from "./ChatHeader";
 import { ChatShareDialog } from "./ChatShareDialog";
 import { cliEffort, liveEffort } from "@/shared/lib/effort-slider";
@@ -224,7 +225,7 @@ import { getActiveDir } from "@/shared/lib/runtime-locale";
 
 import { ApprovalCard } from "./ApprovalCard";
 import { ComputerAccessCards, ComputerUseBar, useChatComputer } from "./ComputerUse";
-import { planState, TodoProgressPanel, withoutDockedTodos } from "./TodoProgressPanel";
+import { TodoProgressPanel } from "./TodoProgressPanel";
 import {
   CliTurnParts,
   hasCliTurnParts,
@@ -1679,15 +1680,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     },
     [inSetup, renderEditedFiles, lastMessage, activeBusy, agentSend],
   );
-  const dockedTodos = planState(agent.messages, streaming)?.todos;
   const renderBeforeAnswer = React.useCallback(
-    (message: AgentMessage) => {
-      const shown = withoutDockedTodos(message, dockedTodos);
-      return hasCliTurnParts(shown) ? (
-        <CliTurnParts message={shown} streaming={message === lastMessage && activeBusy} />
-      ) : null;
-    },
-    [dockedTodos, lastMessage, activeBusy],
+    (message: AgentMessage) =>
+      hasCliTurnParts(message) ? (
+        <CliTurnParts message={message} streaming={message === lastMessage && activeBusy} />
+      ) : null,
+    [lastMessage, activeBusy],
   );
   const rollbackBlocked = rollbackRefused(cliCaps);
 
@@ -2494,7 +2492,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     <>
       {panelDock &&
         createPortal(
-          <SubagentDefaultsContext.Provider value={subagentDefaults}>{chatBody}</SubagentDefaultsContext.Provider>,
+          <SubagentDefaultsContext.Provider value={subagentDefaults}>
+            <SubagentItemsContext.Provider value={subagentItems}>{chatBody}</SubagentItemsContext.Provider>
+          </SubagentDefaultsContext.Provider>,
           panelDock,
         )}
 

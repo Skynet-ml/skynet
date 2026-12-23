@@ -17,6 +17,8 @@ import {
   paneTabsSnapshot,
   parsePaneTabs,
   pinTab,
+  replaceTab,
+  showOverview,
   tabId,
   TAB_KINDS,
   type PaneTabs,
@@ -37,6 +39,7 @@ test("the registry lists every tab kind", () => {
     "file",
     "library",
     "optimizations",
+    "overview",
     "setup",
     "subagents",
     "tasks",
@@ -374,4 +377,25 @@ test("a page opens in the tab that holds it, then in a tab with no live page, th
   state = openPageTab(state, "browser", "p3", new Set(["p2", "p3"]));
   assert.deepEqual(state.tabs.map((t) => t.ref), ["p3", "p2"]);
   assert.equal(state.active, state.tabs[0]!.id);
+});
+
+test("showOverview selects the open Overview tab, else opens one; an empty pane stays empty", () => {
+  assert.equal(showOverview(EMPTY_TABS), EMPTY_TABS);
+  const tasks = openTab(EMPTY_TABS, { kind: "tasks", ref: null, preview: false });
+  const shown = showOverview(tasks);
+  assert.deepEqual(ids(shown), ["tasks", "overview"]);
+  assert.equal(shown.active, "overview");
+  const back = showOverview({ ...shown, active: "tasks" });
+  assert.deepEqual(ids(back), ["tasks", "overview"]);
+  assert.equal(back.active, "overview");
+});
+
+test("replaceTab puts a tab in the place of the tab that leaves", () => {
+  let state = EMPTY_TABS;
+  for (const kind of ["overview", "tasks", "setup"] as const)
+    state = openTab(state, { kind, ref: null, preview: false });
+  const next = replaceTab(state, "overview", "setup");
+  assert.deepEqual(ids(next), ["setup", "tasks"]);
+  assert.equal(next.active, "setup");
+  assert.equal(replaceTab(next, "overview", "tasks"), next);
 });

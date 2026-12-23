@@ -86,26 +86,16 @@ const click = (el: Element | null | undefined) =>
     el.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
   });
 
-void test("a CLI turn shows its progress text, to-do list and notices before the answer", async () => {
+void test("a CLI turn shows its progress text and notices before the answer", async () => {
   const message: AgentMessage = {
     role: "assistant",
     content: "Done.",
     commentary: "Reading the tests first.",
-    todos: {
-      explanation: "",
-      steps: [
-        { step: "Read the tests", status: "completed" },
-        { step: "Fix the parser", status: "in_progress", activeForm: "Fixing the parser" },
-        { step: "Run the suite", status: "pending" },
-      ],
-    },
     notices: [{ level: "warning", kind: "rate_limit", message: "Rate limited", retryInS: 4.2 }],
   };
   const view = await mount(<parts.CliTurnParts message={message} streaming />);
   const text = view.container.textContent ?? "";
   assert.match(text, /Reading the tests first\./);
-  assert.match(text, /To-do list/);
-  assert.match(text, /2\/3/);
   assert.match(text, /Rate limited/);
   assert.match(text, /Retrying in 5s/);
   assert.equal(
@@ -116,64 +106,7 @@ void test("a CLI turn shows its progress text, to-do list and notices before the
     view.container.querySelector("[data-kind=rate_limit]")?.getAttribute("role"),
     "status",
   );
-  // While work remains the list is open, as Claude's is; the running step shows its activeForm.
-  const steps = () =>
-    [...view.container.querySelectorAll("li[data-status]")].map((li) =>
-      li.getAttribute("data-status"),
-    );
-  assert.deepEqual(steps(), ["completed", "in_progress", "pending"]);
-  assert.match(text, /Fixing the parser, In progress/);
-  assert.doesNotMatch(text, /Fix the parser/);
-  assert.equal(view.container.querySelector(".line-through"), null);
-  const toggle = view.container.querySelector("button[aria-expanded]");
-  assert.equal(toggle?.getAttribute("aria-label"), "Show only the current step, 2 of 3");
-  // Closed, the header shows only the running step.
-  await click(toggle);
-  assert.deepEqual(steps(), []);
-  assert.match(view.container.textContent ?? "", /Fixing the parser/);
   await view.unmount();
-
-  // Leading completed steps fold behind "N earlier steps"; the last two stay in view.
-  const long = await mount(
-    <parts.CliTurnParts
-      message={{
-        role: "assistant",
-        content: "",
-        todos: {
-          explanation: "",
-          steps: [
-            { step: "a", status: "completed" },
-            { step: "b", status: "completed" },
-            { step: "c", status: "completed" },
-            { step: "d", status: "completed" },
-            { step: "e", status: "in_progress" },
-          ],
-        },
-      }}
-    />,
-  );
-  const hidden = () => long.container.querySelectorAll("li[aria-hidden=true]").length;
-  assert.equal(hidden(), 2);
-  const earlier = [...long.container.querySelectorAll("button")].find((b) => b.textContent === "2 earlier steps");
-  assert.ok(earlier, "the fold button names the folded steps");
-  await click(earlier);
-  assert.equal(hidden(), 0);
-  assert.match(long.container.textContent ?? "", /Hide earlier steps/);
-  // A step still in progress after the turn ends reads as stopped.
-  assert.match(long.container.textContent ?? "", /e, Stopped/);
-  await long.unmount();
-
-  const allDone = await mount(
-    <parts.CliTurnParts
-      message={{
-        role: "assistant",
-        content: "",
-        todos: { explanation: "", steps: [{ step: "Ship", status: "completed" }] },
-      }}
-    />,
-  );
-  assert.match(allDone.container.textContent ?? "", /All done/);
-  await allDone.unmount();
 
   const empty = await mount(<parts.CliTurnParts message={{ role: "assistant", content: "Hi" }} />);
   assert.equal(empty.container.innerHTML, "");
@@ -188,7 +121,6 @@ void test("a turn with no CLI parts adds nothing before the answer", () => {
   // With narration, each part heads its steps in the history, so the block would repeat it.
   const narrated = { ...plain, commentary: "Reading", narration: [{ text: "Reading", toolsBefore: 0 }] };
   assert.equal(parts.hasCliTurnParts(narrated), false);
-  assert.equal(parts.hasCliTurnParts({ ...plain, todos: { explanation: "", steps: [] } }), false);
 });
 
 void test("a retry notice reads as recovered once the turn goes on, and drops its countdown", async () => {
@@ -762,21 +694,6 @@ void test("a CLI question card takes the page's direction, so a collapsed card k
   assert.ok(card);
   // `dir="auto"` on the card would resolve to LTR when only "·" and "1/2" are left to read.
   assert.equal(card.hasAttribute("dir"), false);
-  await view.unmount();
-});
-
-void test("the to-do explanation takes the direction of its own text", async () => {
-  const view = await mount(
-    <parts.CliTurnParts
-      message={{
-        role: "assistant",
-        content: "",
-        todos: { explanation: "Tests first", steps: [{ step: "Read", status: "in_progress" }] },
-      }}
-    />,
-  );
-  const explanation = [...view.container.querySelectorAll("p")].find((p) => p.textContent === "Tests first");
-  assert.equal(explanation?.getAttribute("dir"), "auto");
   await view.unmount();
 });
 

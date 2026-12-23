@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { mcpParts, nativeToolView, parseJsonText, resultText, todoItems, webHits } from "./native-tool-view.ts";
+import { mcpParts, nativeToolView, parseJsonText, parseTagText, resultText, todoItems, webHits } from "./native-tool-view.ts";
 import { diffLineKinds, diffStat } from "./tool-row-stats.ts";
 
 void test("a file read, edit and write open to their path and text", () => {
@@ -110,10 +110,10 @@ void test("a to-do or plan tool opens to its checklist in each CLI's shape", () 
   );
 });
 
-void test("a subagent opens to its description, type and prompt; an MCP tool to its server and tool", () => {
+void test("a subagent opens to its description and prompt; an MCP tool to its server and tool", () => {
   assert.deepEqual(
     nativeToolView("Task", "subagent", { description: "Find it", prompt: "Look", subagent_type: "Explore" }, ""),
-    { type: "subagent", description: "Find it", prompt: "Look", agentType: "Explore" },
+    { type: "subagent", description: "Find it", prompt: "Look" },
   );
   assert.equal(nativeToolView("Task", "subagent", {}, ""), null);
   assert.deepEqual(nativeToolView("mcp__github__create_issue", "mcp_tool", { title: "x" }, ""), {
@@ -135,4 +135,36 @@ void test("an unknown tool has no card, and JSON text and MCP content parts are 
   assert.equal(parseJsonText('{"id": 1234567890123456789}'), null, "a bigint id stays raw text");
   assert.deepEqual(parseJsonText('{"id": 123456789012345, "n": 1.5}'), { id: 123456789012345, n: 1.5 });
   assert.equal(resultText([{ type: "text", text: "a" }, { type: "image" }, "b"]), "a\nb");
+});
+
+void test("a wait or result call lists its agents in each host's shape", () => {
+  const reports = (tool: string, args: Record<string, unknown>, result: unknown) => {
+    const view = nativeToolView(tool, "other", args, result);
+    return view?.type === "agents" ? view.reports : view;
+  };
+  assert.deepEqual(
+    reports("TaskOutput", { task_id: "a1" }, "<task_id>a1</task_id><task_type>local_agent</task_type><status>completed</status><output>It works.</output>"),
+    [{ id: "a1", name: "", state: "done", text: "It works." }],
+  );
+  assert.deepEqual(reports("wait_agent", { ids: ["a", "b"] }, { status: { a: { completed: "Found it." }, b: "running" } }), [
+    { id: "a", name: "", state: "done", text: "Found it." },
+    { id: "b", name: "", state: "running", text: "" },
+  ]);
+  assert.deepEqual(reports("mcp__skynet__wait_agent", { agent_id: "a" }, "The report."), [
+    { id: "a", name: "", state: null, text: "The report." },
+  ]);
+  assert.equal(
+    reports("TaskOutput", { task_id: "b1" }, "<task_id>b1</task_id><task_type>local_bash</task_type><output>ok</output>"),
+    null,
+    "a shell command's output is not an agent's",
+  );
+});
+
+void test("parseTagText reads whole tag blocks only", () => {
+  assert.deepEqual(parseTagText("<status>done</status>\n<output>a </b> <output>x</output></output>"), {
+    status: "done",
+    output: "a </b> <output>x</output>",
+  });
+  assert.equal(parseTagText("<p>Hi</p> there"), null);
+  assert.equal(parseTagText("plain"), null);
 });

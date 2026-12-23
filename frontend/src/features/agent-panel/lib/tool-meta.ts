@@ -84,7 +84,7 @@ import {
 } from "@/shared/ui/icons";
 import { HookIcon } from "@/shared/ui/hook-icon";
 import { TERMS } from "@/shared/lib/terms";
-import { formatMsg, msg } from "@/shared/lib/messages";
+import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 
 export type ApprovalSeverity = "destructive" | "warning" | "info";
@@ -742,6 +742,10 @@ export const TOOL_ICONS: Record<string, Icon> = {
 };
 
 function prettifyToolName(tool: string): string {
+  // Claude Code names its tools in one word: "ScheduleWakeup" reads "Schedule wakeup".
+  if (/^[A-Z][a-z]+([A-Z][a-z]+)*$/.test(tool)) {
+    return tool.replace(/(?<=[a-z])[A-Z]/g, (c) => ` ${c.toLowerCase()}`);
+  }
   return tool
     .replace(/_(post|get|put|delete|patch)$/i, "")
     .replace(/_/g, " ")
@@ -782,6 +786,7 @@ function artifactToolTitle(tool: string): string | undefined {
 // case ("Bash", "bash"). A Skynet tool of the same name keeps its own entry.
 interface NativeTool {
   verb?: keyof typeof VERB_KEYS;
+  title?: MessageKey;
   icon: Icon;
 }
 
@@ -790,6 +795,11 @@ const read = (): NativeTool => ({ verb: "read", icon: FileCode });
 const edit = (): NativeTool => ({ verb: "edit", icon: PencilSimple });
 const search = (): NativeTool => ({ verb: "search", icon: MagnifyingGlass });
 const list = (): NativeTool => ({ verb: "list", icon: FolderOpen });
+const results = (): NativeTool => ({ title: "agent.tool.agent_results.title", icon: AgentRobot });
+const message = (): NativeTool => ({ title: "agent.tool.send_message.title", icon: ChatCenteredDots });
+const question = (): NativeTool => ({ title: "agent.tools.label.ask_user", icon: ChatCenteredDots });
+const plan = (): NativeTool => ({ icon: ListChecks });
+const timer = (): NativeTool => ({ icon: ClockCounterClockwise });
 const web = (): NativeTool => ({ verb: "web", icon: Globe });
 
 const NATIVE_TOOLS: Record<string, NativeTool> = {
@@ -860,6 +870,41 @@ const NATIVE_TOOLS: Record<string, NativeTool> = {
   agent: { icon: AgentRobot },
   think: { icon: Brain },
   save_memory: { icon: Brain },
+  // Claude Code's and Codex's tools for agents, questions, plans and schedules.
+  taskoutput: { title: "agent.tool.task_result.title", icon: Scroll },
+  agentoutput: results(),
+  agentoutputtool: results(),
+  wait_agent: results(),
+  wait_agents: results(),
+  wait_for_agent: results(),
+  wait_for_agents: results(),
+  get_agent_result: results(),
+  get_subagent_result: results(),
+  read_agent: results(),
+  spawn_subagent: { icon: AgentRobot },
+  spawn_agent: { icon: AgentRobot },
+  listagents: { icon: AgentRobot },
+  sendmessage: message(),
+  send_message: message(),
+  send_input: message(),
+  askuserquestion: question(),
+  request_user_input: question(),
+  taskcreate: plan(),
+  taskget: plan(),
+  tasklist: plan(),
+  taskupdate: plan(),
+  enterplanmode: plan(),
+  exitplanmode: plan(),
+  taskstop: { icon: Square },
+  toolsearch: search(),
+  skill: { icon: BookOpen },
+  monitor: { icon: Pulse },
+  schedulewakeup: timer(),
+  croncreate: timer(),
+  crondelete: timer(),
+  cronlist: timer(),
+  enterworktree: { icon: GitBranch },
+  exitworktree: { icon: GitBranch },
 };
 
 // T3 Code's icon for each canonical item kind a local CLI's call carries. An
@@ -911,10 +956,12 @@ export function getToolMeta(tool: string): ToolMeta {
 // A row title in TOOL_TITLES wins over the approval title, so a screen move's
 // row keeps its receipt wording ("Moved to the next screen").
 export function getToolTitle(tool: string): string {
+  const native = nativeTool(tool)?.title;
   return (
     TOOL_TITLES[tool]?.() ??
     TOOL_META[tool]?.title() ??
     artifactToolTitle(tool) ??
+    (native && msg(native)) ??
     prettifyToolName(withoutRepeatedServer(tool.replace(MCP_PREFIX_RE, "")))
   );
 }
