@@ -76,7 +76,7 @@ export interface ModelTag {
   value: string;
   /** The model's name, with its CLI or key when it has one. */
   label: string;
-  /** The reasoning effort the user chose; without it the model runs at its default. */
+  /** The reasoning effort the user chose; without it the chat's agent chooses. */
   effort?: string;
 }
 

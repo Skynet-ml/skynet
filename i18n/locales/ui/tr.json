@@ -4235,7 +4235,7 @@
   "agent.mention.no_match_models": "Eşleşen model, beceri veya dosya yok",
   "agent.mention.models": "Modeller",
   "agent.model_tags.limit": "Bir mesajda en fazla {count} model etiketlenebilir.",
-  "agent.model_tags.unclear": "{tag}, kullanılabilir bir model ve çaba düzeyiyle eşleşmiyor. @ menüsünden yeniden seçin veya etiketi silin.",
+  "agent.model_tags.unclear": "{tag}, kullanılabilir bir model ve çaba düzeyiyle eşleşmiyor. Modeli yeniden seçin veya etiketi silin.",
   "agent.model_tags.wait_compact": "Sohbetin sıkıştırılması bitene kadar bekleyin, sonra mesajı etiketlenen modellerle gönderin.",
   "agent.line_comments.queued": "Sonraki mesaj için yorumlar",
   "agent.line_comments.go_to": "Yoruma git",

@@ -42,13 +42,13 @@ export function unclearTag(
   return unclearTagIn(typedText(content), taggable(models, pins));
 }
 
-/** The pins of the typed text, from the pins of the text before it. */
+/** The pins of a draft: those from before, also when their text is gone, and the typed text's own. */
 export function contentPins(
   content: string,
   models: readonly TaggableModel[],
   pins: TagPins = NO_PINS,
 ): TagPins {
-  return tagPinsIn(typedText(content), taggable(models, pins));
+  return { ...pins, ...tagPinsIn(typedText(content), taggable(models, pins)) };
 }
 
 /** The pins of a sent message, for its text in a composer. */
@@ -58,22 +58,26 @@ export function sentPins(sent: Sent): TagPins {
   return tagPinsIn(text, storedModels(sent.modelTags, text));
 }
 
-// A plain resend keeps the stored tags, also of a message from before the tags were text.
-const isResend = (sent: Sent, content: string) => sent?.content.trim() === content.trim();
+// A plain resend keeps the stored tags, also of a message from before the tags were text. A new
+// pick can write the same text for another host.
+const isResend = (sent: Sent, content: string, pins: TagPins) =>
+  sent?.content.trim() === content.trim() &&
+  Object.entries(sentPins(sent)).every(([name, value]) => pins[name] === value);
 // An empty list says nothing about a model, so then the stored tags stand.
 const editModels = (sent: Sent, models: readonly TaggableModel[]) =>
   models.length || !sent?.modelTags
     ? models
     : storedModels(sent.modelTags, typedText(taggedContent(sent.content, sent.modelTags)));
 
-/** The tags of an edited message. Each stored tag keeps its host. */
+/** The tags of an edited message. Each stored tag keeps its host; `pins` are the edit's own. */
 export function editedTags(
   sent: Sent,
   content: string,
   models: readonly TaggableModel[] = [],
+  pins: TagPins = sentPins(sent),
 ): readonly ModelTag[] {
-  if (isResend(sent, content)) return sent?.modelTags ?? [];
-  return contentTags(content, editModels(sent, models), sentPins(sent));
+  if (isResend(sent, content, pins)) return sent?.modelTags ?? [];
+  return contentTags(content, editModels(sent, models), pins);
 }
 
 /** The first tag of an edited message whose model or effort is not available: do not send it. */
@@ -81,9 +85,10 @@ export function unclearEditedTag(
   sent: Sent,
   content: string,
   models: readonly TaggableModel[] = [],
+  pins: TagPins = sentPins(sent),
 ): string | null {
-  if (isResend(sent, content)) return null;
-  return unclearTag(content, editModels(sent, models), sentPins(sent));
+  if (isResend(sent, content, pins)) return null;
+  return unclearTag(content, editModels(sent, models), pins);
 }
 
 /** A sent message's content with its stored tags in the typed text, ready to edit. */

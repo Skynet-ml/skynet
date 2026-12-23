@@ -706,3 +706,30 @@ void test("a sent message shows its tag inside the text, also one from before ta
     container.remove();
   }
 });
+
+void test("a sent message shows no tag in the answers that a model's question holds", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const answers =
+    `User has answered your questions: "Ask @GPT-6?"="@GPT-6". ` +
+    "You can now continue with the user's answers in mind.";
+  await React.act(async () =>
+    root.render(
+      <UserBubble
+        content={`${answers}\n\nask @GPT-6 now`}
+        modelTags={[{ value: "codex-cli/gpt", label: "GPT-6 · Codex" }]}
+      />,
+    ),
+  );
+  const tokens = () => container.querySelectorAll("[data-model-tag]");
+  for (let i = 0; i < 100 && !tokens().length; i++)
+    await React.act(() => new Promise<void>((resolve) => setTimeout(resolve, 100)));
+  try {
+    assert.equal(tokens().length, 1);
+    assert.match(tokens()[0]!.nextSibling?.textContent ?? "", /^ now/);
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+});

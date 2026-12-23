@@ -24,6 +24,7 @@ registerHooks({
 });
 
 const {
+  asPlainText,
   modelTagCards,
   modelTagKey,
   modelTagsIn,
@@ -119,7 +120,25 @@ test("a name that two hosts have tags nothing without its host", () => {
 test("a tag whose host left the list does not go to another host", () => {
   const text = "@Opus 5.5 · Claude Code\u00a0High";
   assert.deepEqual(modelTagsIn(text, [COPILOT]), []);
-  assert.equal(unclearTagIn(text, [COPILOT]), "@Opus 5.5 · Claude");
+  assert.equal(unclearTagIn(text, [COPILOT]), text);
+});
+
+test("text after a tag is plain, unless it is the source of a host", () => {
+  assert.deepEqual(modelTagsIn("@Opus 5.5 · review", [OPUS]), [tagOf(OPUS)]);
+  assert.equal(unclearTagIn("@Opus 5.5 · review", [OPUS]), null);
+  assert.equal(
+    unclearTagIn("@Opus 5.5 · GitHub Copilot", [OPUS]),
+    "@Opus 5.5 · GitHub Copilot",
+  );
+});
+
+test("a text from elsewhere tags nothing, and shows the same characters", () => {
+  const text = "ask @Opus 5.5\u00a0High, @opus 5\\.5 or me@site.com";
+  const plain = asPlainText(text, [OPUS]);
+  assert.deepEqual(modelTagsIn(plain, [OPUS]), []);
+  assert.equal(unclearTagIn(plain, [OPUS]), null);
+  assert.equal(plain.replaceAll("\u2060", ""), text);
+  assert.match(plain, / me@site\.com$/);
 });
 
 test("a letter that grows in lower case does not move a tag", () => {

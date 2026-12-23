@@ -44,6 +44,7 @@ import { PendingMessages } from "./pending-messages";
 import { suggestKeyAction } from "./next-prompt";
 import { appendToDraft, midTurnKeyAction, type MidTurnQueue } from "./steer-queue";
 import { SuggestionGhost } from "./suggestion-ghost";
+import { sentPins } from "./tagged-content";
 import {
   completeSlash,
   optionsMenu,
@@ -65,7 +66,16 @@ import {
   type ModelMention,
   type SkillMention,
 } from "./file-mentions";
-import { modelTagCards, modelTagsIn, modelTokens, modelTokenText } from "./model-tags";
+import {
+  asPlainText,
+  modelTagCards,
+  modelTagsIn,
+  modelTokens,
+  modelTokenText,
+  pickPins,
+  pinsOf,
+  type TagPins,
+} from "./model-tags";
 import { docModelTokens, RichMarkdownEditor, type RichEditorHandle } from "./rich-markdown/editor";
 import { useSkillHover } from "./skill-hover-card";
 import { enterIsEditing } from "./rich-markdown/rules";
@@ -171,6 +181,9 @@ interface ComposerProps {
    *  with effort levels. The host reads the tags back from the draft with `contentTags`. Keep one
    *  array while the list is the same. */
   models?: readonly ModelMention[];
+  /** The draft's pins after the user picks a model or recalls a message. They replace the pins that
+   *  the host gave with `models`. */
+  onTagPins?: (pins: TagPins) => void;
 }
 
 /** The "@" menu's second step: the effort of one model tag. The positions are in the document. */
@@ -194,7 +207,8 @@ function holdsStep(step: EffortStep, cursor: CursorBlock): boolean {
   );
 }
 
-/** The step's rows. A model with an unknown default first gets a row that names no level. */
+/** The step's rows. A model with an unknown default first gets a row that names no level: then the
+ *  chat's agent chooses it, so the row says "Auto". */
 function effortRows({ efforts = [], defaultEffort }: ModelMention): Array<string | null> {
   return defaultEffort && efforts.includes(defaultEffort) ? [...efforts] : [null, ...efforts];
 }
@@ -351,6 +365,7 @@ export function Composer({
   mentions,
   skills,
   models,
+  onTagPins,
 }: ComposerProps) {
   const inline = layout === "inline";
   const hasBar = Boolean(barStart || barEnd);
@@ -431,6 +446,8 @@ export function Composer({
   // messages feed the Up/Down recall of what the user sent.
   const history = React.useMemo(() => sentHistory(suggest?.messages), [suggest?.messages]);
   const historyNav = React.useRef(HISTORY_IDLE);
+  // The pins of the own draft while the user browses the history.
+  const ownPins = React.useRef<TagPins>({});
   // Long pastes live in `value` as tagged blocks; the textarea only edits
   // what was typed, and each block shows as a card above it.
   const draft = splitPastes(value);
@@ -721,6 +738,7 @@ export function Composer({
         .insertText(step.edit ? token : `${token} `, step.from, step.to + (spaced ? 1 : 0))
         .scrollIntoView(),
     );
+    onTagPins?.(pickPins(pinsOf(models ?? []), token, step.model));
     setEffortStep(null);
     view.focus();
   };
@@ -748,6 +766,8 @@ export function Composer({
     const from = cursor.base + mention.start;
     const to = cursor.base + cursor.offset + (cursor.text[cursor.offset] === " " ? 1 : 0);
     view.dispatch(view.state.tr.insertText(token, from, to).scrollIntoView());
+    if (item.kind === "model")
+      onTagPins?.(pickPins(pinsOf(models ?? []), token.trimEnd(), item.model));
     setMentionIndex(0);
     view.focus();
   };
@@ -945,7 +965,7 @@ export function Composer({
     });
     if (suggestAction === "accept") {
       e.preventDefault();
-      onChange(suggestion);
+      onChange(asPlainText(suggestion, ready));
       refocus();
       return;
     }
@@ -992,8 +1012,17 @@ export function Composer({
       const step = stepHistory(history, historyNav.current, value, direction);
       if (step) {
         e.preventDefault();
+        const { index } = historyNav.current;
+        if (index === null || history[index] !== value) ownPins.current = pinsOf(models ?? []);
         historyNav.current = step.nav;
         onChange(step.value);
+        const recalled = suggest?.messages.findLast(
+          (m) => m.role === "user" && !m.hidden && m.content === step.value,
+        );
+        // An undo can bring the own draft back, so its other names stay pinned.
+        onTagPins?.(
+          step.nav.index === null ? ownPins.current : { ...ownPins.current, ...sentPins(recalled) },
+        );
         refocus();
       }
       return;
@@ -1247,7 +1276,7 @@ export function Composer({
                     >
                       <span className="flex min-w-0 flex-1 items-baseline gap-2">
                         <span className={cn("truncate text-foreground", current && "font-medium")}>
-                          {level ? effortLabel(level) : msg("agent.model_menu.effort_default")}
+                          {level ? effortLabel(level) : msg("agent.model_menu.auto")}
                         </span>
                         {level && level === step.model.defaultEffort && (
                           <span className="shrink-0 text-xs text-muted-foreground">

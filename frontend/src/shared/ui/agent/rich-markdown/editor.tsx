@@ -42,8 +42,9 @@ import {
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
 
+import { ANSWERS_TAIL, answersEnd } from "../answers-text";
 import { ModelTagLogo } from "../model-tag-token";
-import { modelTagKey, modelTokens, type TaggableModel } from "../model-tags";
+import { asPlainText, modelTagKey, modelTokens, type TaggableModel } from "../model-tags";
 import type { ModelTag } from "../types";
 import { normalizeLink, parseMarkdown, schema, serializeMarkdown } from "./markdown";
 import { markdownInputRules, markdownKeymaps } from "./rules";
@@ -153,16 +154,46 @@ interface RichMarkdownEditorProps {
   handleRef?: React.Ref<RichEditorHandle>;
 }
 
+/** Where the answers to the agent's questions end in a document, as `answersEnd` in a text. */
+function docAnswersEnd(doc: PMNode): number {
+  let end = 0;
+  doc.descendants((node, pos) => {
+    if (!node.isTextblock) return;
+    const text = node.textBetween(0, node.content.size, "", "\ufffc");
+    const at = answersEnd(text);
+    if (text.includes(ANSWERS_TAIL)) end = pos + 1 + at;
+    else if (pos === 0 && at) end = doc.content.size;
+  });
+  return end;
+}
+
+/** The slice with each model tag in it broken, for a text that the user did not write. */
+function withoutTags(slice: Slice, models: readonly TaggableModel[]): Slice {
+  const walk = (content: Fragment): Fragment => {
+    const nodes: PMNode[] = [];
+    content.forEach((node) => {
+      if (node.type.spec.code || node.marks.some((m) => m.type === M.code)) nodes.push(node);
+      else if (node.isText) nodes.push(schema.text(asPlainText(node.text!, models), node.marks));
+      else nodes.push(node.copy(walk(node.content)));
+    });
+    return Fragment.fromArray(nodes);
+  };
+  return new Slice(walk(slice.content), slice.openStart, slice.openEnd);
+}
+
 /** The model tags of a document in order, with their positions in it. Inline code tags nothing. */
 export function docModelTokens(doc: PMNode, models: readonly TaggableModel[]) {
   const out: Array<{ from: number; nameEnd: number; to: number; tag: ModelTag }> = [];
-  if (models.length)
+  if (models.length) {
+    const own = docAnswersEnd(doc);
     doc.descendants((node, pos) => {
       if (node.type.spec.code) return false;
       if (!node.isText || node.marks.some((m) => m.type === M.code)) return;
       for (const { start, nameEnd, end, tag } of modelTokens(node.text!, models))
-        out.push({ from: pos + start, nameEnd: pos + nameEnd, to: pos + end, tag });
+        if (pos + start >= own)
+          out.push({ from: pos + start, nameEnd: pos + nameEnd, to: pos + end, tag });
     });
+  }
   return out;
 }
 
@@ -255,12 +286,16 @@ function parseClipboardText(text: string, $context: { parent: PMNode }, plain: b
   return Slice.maxOpen(parseMarkdown(text).content);
 }
 
+// The last text that a composer copied. Only this text can bring its model tags along in a paste.
+let ownCopy: string | null = null;
+
 /** Copy a selection as Markdown, as the draft would send it. */
 function clipboardMarkdown(slice: Slice): string {
   const doc = schema.topNodeType.createAndFill(null, slice.content);
-  return doc
+  ownCopy = doc
     ? serializeMarkdown(doc)
     : slice.content.textBetween(0, slice.content.size, "\n\n", "\n");
+  return ownCopy;
 }
 
 /** The range of the link mark around a position, or null outside a link. */
@@ -516,6 +551,8 @@ export function RichMarkdownEditor({
   React.useLayoutEffect(() => {
     const host = hostRef.current;
     if (!host) return;
+    // Whether the text that arrives now is from outside the composer.
+    let foreign = false;
     const view = new EditorView(host, {
       state: EditorState.create({
         doc: parseMarkdown(value),
@@ -535,7 +572,24 @@ export function RichMarkdownEditor({
                 v.dispatch(v.state.tr.addMark(from, to, M.link.create({ href })));
                 return true;
               },
+              transformPasted: (slice) =>
+                foreign ? withoutTags(slice, paintRef.current?.models ?? []) : slice,
+              // A part of the model's question loses its place in the answers when it is copied.
+              transformCopied: (slice, v) =>
+                v.state.selection.from < docAnswersEnd(v.state.doc) &&
+                !slice.content.textBetween(0, slice.content.size, "\n").includes(ANSWERS_TAIL)
+                  ? withoutTags(slice, paintRef.current?.models ?? [])
+                  : slice,
               handleDOMEvents: {
+                paste: (_, e) => {
+                  const text = e.clipboardData?.getData("text/plain") ?? "";
+                  foreign = text.replace(/\r\n/g, "\n") !== ownCopy;
+                  return false;
+                },
+                drop: (v) => {
+                  foreign = !v.dragging;
+                  return false;
+                },
                 focus: () => {
                   setFocused(true);
                   props.current.onFocus?.();

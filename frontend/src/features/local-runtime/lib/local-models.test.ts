@@ -30,7 +30,6 @@ const {
   menuModelGroup,
   modelMentions,
   otherSidePick,
-  HOST_CLI_PROVIDERS,
   hostCliCapabilityMap,
   hostCliCatalog,
   hostCliProvider,
@@ -49,6 +48,7 @@ const {
   webMenuModels,
 } = await import("./local-models.ts");
 const {
+  HOST_CLI_PROVIDERS,
   SUBSCRIPTION_CLIS,
   SUBSCRIPTION_OFF,
   subscriptionFromPick,

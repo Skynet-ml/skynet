@@ -6,6 +6,7 @@
  * Managed, the web account's OpenRouter rows that run on Skynet credits.
  */
 import {
+  HOST_CLI_PROVIDERS,
   SUBSCRIPTION_CLIS,
   type SubscriptionCli,
   subscriptionFromPick,
@@ -97,22 +98,6 @@ export function webAgentModel(
   if (pick && allModels.some((row) => row.value === pick)) return pick;
   return models[0]?.value ?? null;
 }
-
-// The Mac's own agent CLIs that the local backend can chat through
-// (SKY-1293): a model id is `<provider id>/<model>`. Brand names stay as is.
-// The backend also lists each public ACP registry agent as `acp:<id>`; those
-// are not known ahead, so their label comes from the backend's row.
-export const HOST_CLI_PROVIDERS: Readonly<Record<string, string>> = {
-  "claude-code": "Claude Code",
-  "codex-cli": "Codex",
-  antigravity: "Antigravity",
-  kiro: "Kiro",
-  copilot: "GitHub Copilot",
-  opencode: "OpenCode",
-  pi: "Pi",
-  muse: "Muse",
-  fx: "fx",
-};
 
 /** The host CLI provider id of a `<provider id>/<model>` id, else null. */
 export function hostCliProvider(model: string | null | undefined): string | null {

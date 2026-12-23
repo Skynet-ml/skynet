@@ -87,8 +87,7 @@ import { ProviderLogo } from "@/shared/ui/provider-logo";
 import type { CatalogModel } from "@/shared/types/api";
 import { AskQuestions } from "@/shared/ui/agent/question-choices";
 import type { AgentMessage, AgentToolCall, AskAnswer } from "@/shared/ui/agent/types";
-import { MAX_MODEL_TAGS, withPins, type TagPins } from "@/shared/ui/agent/model-tags";
-import { contentPins, contentTags, unclearTag } from "@/shared/ui/agent/tagged-content";
+import { MAX_MODEL_TAGS } from "@/shared/ui/agent/model-tags";
 import { SubmitSplashOverlay, SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
 import { cn } from "@/shared/lib/utils";
 import { SETUP_SUBMITTED_EVENT } from "@/shared/lib/setup-draft";
@@ -127,6 +126,7 @@ import { useLocale } from "@/shared/providers/locale-provider";
 import { useColorTheme } from "@/shared/providers/theme-provider";
 
 import { isMarkedUnread, useConversationStore } from "../hooks/use-conversation-store";
+import { useDraftTags } from "../hooks/use-draft-tags";
 import { useFork } from "../hooks/use-fork";
 import { useChatMedia } from "../hooks/use-chat-media";
 import { freeChatMediaUrls, resolveChatMediaUrl } from "../lib/chat-media";
@@ -1232,7 +1232,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   }, [agent, store]);
 
   const [draft, setDraft] = React.useState("");
-  const [draftPins, setDraftPins] = React.useState<TagPins>({});
   const [catalogAll, setCatalogAll] = React.useState<CatalogModel[] | undefined>(undefined);
   React.useEffect(() => {
     let cancelled = false;
@@ -1273,24 +1272,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [setupChat, localMenu.allModels, localMenu.models, localMenu.side, localMenu.signedOut, catalogModels, slashPick],
   );
   // The models the draft's text tags. A pasted text or a file tags nothing.
-  const modelTags = React.useMemo(
-    () => contentTags(draft, mentionModels ?? [], draftPins),
-    [draft, mentionModels, draftPins],
-  );
-  const unclearModel = React.useMemo(
-    () => (mentionModels ? unclearTag(draft, mentionModels, draftPins) : null),
-    [draft, mentionModels, draftPins],
-  );
-  // Each name in the draft keeps the model it was written for when the list changes.
-  const nextPins = React.useMemo(
-    () => contentPins(draft, mentionModels ?? [], draftPins),
-    [draft, mentionModels, draftPins],
-  );
-  if (JSON.stringify(nextPins) !== JSON.stringify(draftPins)) setDraftPins(nextPins);
-  const composerModels = React.useMemo(
-    () => mentionModels && withPins(mentionModels, draftPins),
-    [mentionModels, draftPins],
-  );
+  const {
+    modelTags,
+    unclearModel,
+    composerModels,
+    setPins: setDraftPins,
+  } = useDraftTags(draft, mentionModels);
   const {
     open: sessionCardOpen,
     show: showSessionCard,
@@ -1462,6 +1449,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       }
     }
     setDraft("");
+    setDraftPins({});
     chatMedia.clear(files);
     clearLineComments?.();
   }, [
@@ -2510,6 +2498,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         mentions={wizardCtx?.repoPaths ?? undefined}
         skills={localSkills}
         models={composerModels}
+        onTagPins={setDraftPins}
         streaming={activeBusy}
         midTurn={midTurn}
         acceptsMidTurn={acceptsMidTurn}

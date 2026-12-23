@@ -4235,7 +4235,7 @@
   "agent.mention.no_match_models": "Keine passenden Modelle, Skills oder Dateien",
   "agent.mention.models": "Modelle",
   "agent.model_tags.limit": "Eine Nachricht kann bis zu {count} Modelle markieren.",
-  "agent.model_tags.unclear": "{tag} passt zu keinem verfügbaren Modell und Aufwand. Wähle es im @-Menü neu aus oder lösche die Markierung.",
+  "agent.model_tags.unclear": "{tag} passt zu keinem verfügbaren Modell und Aufwand. Wähle das Modell neu aus oder lösche die Markierung.",
   "agent.model_tags.wait_compact": "Warte, bis der Chat fertig komprimiert ist, und sende dann die Nachricht mit den markierten Modellen.",
   "agent.line_comments.queued": "Kommentare für die nächste Nachricht",
   "agent.line_comments.go_to": "Zum Kommentar",

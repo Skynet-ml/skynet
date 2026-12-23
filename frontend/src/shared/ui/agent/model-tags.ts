@@ -4,16 +4,27 @@
  * a second composer or a saved draft needs only the text and the models to read it back.
  * `TagPins` say which model a name in the text was written for: another host can get a model
  * with the same name later. A tag that does not name one model and effort is never guessed.
+ * Only text that the user typed or picked can tag: the answers part of a message tags nothing,
+ * and `asPlainText` breaks the tags of a text that came from elsewhere.
  */
 
 import { EFFORT_WORDS } from "@/shared/lib/generated/effort-words";
 import { effortLabel } from "@/shared/lib/model-efforts";
 import { msg } from "@/shared/lib/messages";
 
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { HOST_CLI_PROVIDERS } from "../../lib/cli-providers.ts";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { LAB_NAMES } from "../../lib/model-provider.ts";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { answersEnd } from "./answers-text.ts";
 import type { SkillMention } from "./file-mentions";
 import type { ModelTag } from "./types";
 
 const NBSP = "\u00a0";
+const WORD_JOINER = "\u2060";
+// Markdown marks can touch a tag: "**@Opus 5.5**" is one, and so is "(@Opus 5.5)".
+const BEFORE_TAG = "^|[\\s*_~([\"']";
 
 /** The most models one message can tag; the server refuses more. */
 export const MAX_MODEL_TAGS = 8;
@@ -81,6 +92,18 @@ function effortAt(text: string, at: number): { level: string | null; end: number
   return word ? { level: null, end: at + 1 + word.length } : null;
 }
 
+/** The " · Claude Code" after a name, for a source that a host can have. Other text is no source. */
+function sourceAt(text: string, at: number, models: readonly TaggableModel[]): string {
+  if (!text.startsWith(" · ", at)) return "";
+  const listed = models.map(({ label }) => label.slice(label.lastIndexOf(" · ") + 3));
+  const credits = msg("agent.model_menu.group_credits");
+  const known = [...listed, credits, ...Object.values(HOST_CLI_PROVIDERS), ...Object.values(LAB_NAMES)];
+  const hit = known
+    .sort((a, b) => b.length - a.length)
+    .find((source) => standsAt(text, at + 3, source));
+  return hit ? text.slice(at, at + 3 + hit.length) : "";
+}
+
 /** The one model that a written name means: its pin, then its full label, then its only owner. */
 function modelNamed(name: string, models: readonly TaggableModel[]): TaggableModel | undefined {
   const only = (found: TaggableModel[]) => (found.length === 1 ? found[0] : undefined);
@@ -98,8 +121,7 @@ function writtenTags(text: string, models: readonly TaggableModel[]): WrittenTag
     .flatMap((model) => [...names(model), ...(model.pinned ?? [])])
     .sort((a, b) => b.length - a.length);
   const out: WrittenTag[] = [];
-  // Markdown marks can touch a tag: "**@Opus 5.5**" is one, and so is "(@Opus 5.5)".
-  for (const m of text.matchAll(/(?<=^|[\s*_~(["'])@/g)) {
+  for (const m of text.matchAll(new RegExp(`(?<=${BEFORE_TAG})@`, "g"))) {
     const start = m.index;
     if (start < (out.at(-1)?.end ?? 0)) continue;
     const name = known.find((n) => standsAt(text, start + 1, n));
@@ -107,13 +129,13 @@ function writtenTags(text: string, models: readonly TaggableModel[]): WrittenTag
     const model = modelNamed(name, models);
     const nameEnd = start + 1 + name.length;
     // "@Opus 5.5 · Claude" when that host left the list: not the Opus 5.5 of another host.
-    const source = /^ · [\p{L}\p{N}]+/u.exec(text.slice(nameEnd))?.[0];
-    const effort = source ? null : effortAt(text, nameEnd);
+    const source = sourceAt(text, nameEnd, models);
+    const effort = effortAt(text, nameEnd + source.length);
     const { value, label } = model ?? { value: "", label: name };
     out.push({
       start,
       nameEnd,
-      end: effort?.end ?? nameEnd + (source?.length ?? 0),
+      end: effort?.end ?? nameEnd + source.length,
       tag: effort?.level ? { value, label, effort: effort.level } : { value, label },
       problem:
         !model ||
@@ -146,9 +168,21 @@ export function modelTokenText(
   return `@${shown}${effort ? NBSP + effortWord(effort) : ""}`;
 }
 
-/** The text of a Markdown draft with no escapes and no code, which tags nothing. */
+/** A text that the user did not write in the composer, with each "@name" broken so that it tags nothing. */
+export function asPlainText(text: string, models: readonly TaggableModel[]): string {
+  if (!models.length || !text.includes("@")) return text;
+  // Markdown can escape the punctuation of a name.
+  const known = models
+    .flatMap((model) => [...names(model), ...(model.pinned ?? [])])
+    .map((name) => [...name].map((c) => `\\\\?${escapeRegExp(c)}`).join(""));
+  const tag = new RegExp(`(?<=(?:${BEFORE_TAG})\\\\?)@(?=${known.join("|")})`, "giu");
+  return text.replace(tag, `@${WORD_JOINER}`);
+}
+
+/** The user's own text of a Markdown draft, with no escapes and no code, which tags nothing. */
 const plainText = (markdown: string) =>
   markdown
+    .slice(answersEnd(markdown))
     .replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|$(?![\s\S]))/gm, "`")
     .replace(/(?<![\\`])(`+)(?!`)[\s\S]*?[^`]\1(?!`)/g, "`")
     .replace(/\\([!-/:-@[-`{-~])/g, "$1");
@@ -170,6 +204,19 @@ export function unclearTagIn(markdown: string, models: readonly TaggableModel[])
   const text = plainText(markdown);
   const found = writtenTags(text, models).find(({ problem }) => problem);
   return found ? text.slice(found.start, found.end) : null;
+}
+
+/** The pins that `withPins` put in a list. */
+export const pinsOf = (models: readonly TaggableModel[]): TagPins =>
+  Object.fromEntries(
+    models.flatMap(({ value, pinned = [] }) => pinned.map((name) => [name, value])),
+  );
+
+/** The pins after the user picks `model` for the tag `token`: its name now means that model. */
+export function pickPins(pins: TagPins, token: string, model: TaggableModel): TagPins {
+  const name = token.slice(1).split(NBSP)[0]!;
+  const others = Object.entries(pins).filter(([pin]) => !same(pin, name));
+  return Object.fromEntries([...others, [name, model.value]]);
 }
 
 /** The pins of a Markdown draft: each name in it, with the model it means or meant before. */
@@ -249,6 +296,12 @@ export function storedModels(tags: readonly ModelTag[], text: string): TaggableM
  */
 export function withStoredTags(text: string, tags: readonly ModelTag[] | undefined): string {
   if (!tags?.length) return text;
+  const own = answersEnd(text);
+  if (own) {
+    const rest = text.slice(own).trimStart();
+    const marked = withStoredTags(rest, tags);
+    return marked === rest ? text : `${text.slice(0, own)}\n\n${marked}`;
+  }
   const models = storedModels(tags, text);
   const has = (draft: string, value: string) =>
     modelTagsIn(draft, models).some((tag) => tag.value === value);

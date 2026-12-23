@@ -1064,6 +1064,7 @@ function datasetSubmit(options: {
   const calls: unknown[][] = [];
   const submit = expression(panel, "handleSubmit", {
     draft: "use it <card>",
+    setDraftPins: () => {},
     modelTags: options.modelTags ?? [],
     unclearModel: options.unclearModel ?? null,
     MAX_MODEL_TAGS: 8,
