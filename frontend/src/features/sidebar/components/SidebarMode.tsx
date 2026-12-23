@@ -140,7 +140,7 @@ interface ChatGroup {
   status?: ChatStatus;
   environment?: ChatEnvironment;
 }
-/** Where a chat runs. The id tells it also for a row that the client just made, which has no source. */
+/** Where a chat runs. The id tells it, also for a row that the client just made. */
 const chatPlace = (row: ChatRow): ChatEnvironment =>
   isLocalMode() && !isHostedConversation(row.id) ? "local" : "cloud";
 // The order the user gave the groups with Move up, Move down and Sort A to Z.
