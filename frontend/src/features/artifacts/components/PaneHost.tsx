@@ -97,7 +97,7 @@ const PANE_KEYS: Partial<Record<TabKind, string>> = {
   library: LIBRARY_TAB,
 };
 
-// Setup, Data, File, Subagents, Optimizations, and Terminal tabs keep their selection in the opened tabs; the artifact pane holds the rest.
+// Setup, Data, File, Subagents, Optimizations and Terminal tabs keep their selection in the opened tabs; the artifact pane holds the rest.
 const ownKind = (kind: TabKind) =>
   kind === "setup" ||
   kind === "data" ||
