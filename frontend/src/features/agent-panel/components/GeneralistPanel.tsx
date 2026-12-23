@@ -109,7 +109,7 @@ import { isLocale } from "@/shared/lib/locale";
 import { useLocale } from "@/shared/providers/locale-provider";
 import { useColorTheme } from "@/shared/providers/theme-provider";
 
-import { useConversationStore } from "../hooks/use-conversation-store";
+import { isMarkedUnread, useConversationStore } from "../hooks/use-conversation-store";
 import { useFork } from "../hooks/use-fork";
 import { useChatMedia } from "../hooks/use-chat-media";
 import { freeChatMediaUrls, resolveChatMediaUrl } from "../lib/chat-media";
@@ -139,7 +139,11 @@ import { SessionStatsCard, useSessionCard } from "./SessionStatsCard";
 import { useGeneralistAgent, type SessionEventContext } from "../hooks/use-generalist-agent";
 import { useGeneralistPanelState } from "../hooks/use-panel-state";
 import { useChatDeepLinks } from "../hooks/use-chat-deep-links";
-import { useResyncOnTurnEnd, useSeenOnLeave } from "../hooks/use-seen-on-leave";
+import {
+  useReloadOnServerTurn,
+  useResyncOnTurnEnd,
+  useSeenOnLeave,
+} from "../hooks/use-seen-on-leave";
 import {
   CONVERSATION_DELETED_EVENT,
   getConversation,
@@ -529,7 +533,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [updatePrefs, wizardCtx, startSubmitSplash, setTheme, setLocale, openSettingsTo, router],
   );
 
-  const store = useConversationStore({ enabled: panelDock !== null });
+  const store = useConversationStore({ enabled: panelDock !== null, poll: true });
   const reloadTitleLater = useTitleReloads(store.reloadTitle);
   // A new chat keeps its repository or folder here until its first turn creates it.
   const [draftWorkspace, setDraftWorkspace] = React.useState<ChatWorkspace | null>(null);
@@ -1115,8 +1119,26 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   React.useEffect(() => {
     reportWorkspace(shownWorkspace);
   }, [reportWorkspace, shownWorkspace]);
-  useSeenOnLeave(shownChatId, activeBusy, panelDock !== null, store.markSeen);
+  useSeenOnLeave(shownChatId, activeBusy, panelDock !== null, store.markSeen, isMarkedUnread);
   useResyncOnTurnEnd(agent.busyConversationIds, store.resync);
+  // A reply that the server ran by itself shows without a reopen.
+  const openShownChat = agent.openConversation;
+  const reloadShownChat = React.useCallback(
+    async (id: string) => {
+      const detail = await getConversation(id);
+      const live = liveChatRef.current;
+      if (!detail || live.id !== id || live.busy) return;
+      openShownChat(id, hideKickoffs(detail.messages));
+    },
+    [openShownChat],
+  );
+  useReloadOnServerTurn(
+    shownChatId,
+    activeBusy,
+    store.serverActivity.busy,
+    store.conversations,
+    reloadShownChat,
+  );
 
   // The sidebar's Chats view deletes through its own store. It asks first, so the
   // stream stops before the delete request, as a running turn would save to the chat.

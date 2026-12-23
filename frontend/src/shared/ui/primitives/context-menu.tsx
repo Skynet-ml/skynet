@@ -79,8 +79,53 @@ function ContextMenuSeparator({
   );
 }
 
+function ContextMenuSub({ ...props }: React.ComponentProps<typeof ContextMenuPrimitive.Sub>) {
+  return <ContextMenuPrimitive.Sub data-slot="context-menu-sub" {...props} />;
+}
+
+function ContextMenuSubTrigger({
+  className,
+  ...props
+}: React.ComponentProps<typeof ContextMenuPrimitive.SubTrigger>) {
+  return (
+    <ContextMenuPrimitive.SubTrigger
+      data-slot="context-menu-sub-trigger"
+      className={cn(rowClass, "data-[state=open]:bg-accent", className)}
+      {...props}
+    />
+  );
+}
+
+function ContextMenuSubContent({
+  className,
+  children,
+  sideOffset = 6,
+  collisionPadding = 8,
+  ...props
+}: React.ComponentProps<typeof ContextMenuPrimitive.SubContent>) {
+  return (
+    <ContextMenuPrimitive.Portal>
+      <ContextMenuPrimitive.SubContent
+        data-slot="context-menu-sub-content"
+        sideOffset={sideOffset}
+        collisionPadding={collisionPadding}
+        className={cn(panelClass, className)}
+        // As in DropdownMenuSubContent: Radix never clamps a submenu's cross axis.
+        style={{ zIndex: 50, maxWidth: "var(--radix-context-menu-content-available-width)" }}
+        {...props}
+      >
+        <SlidingHighlight />
+        {children}
+      </ContextMenuPrimitive.SubContent>
+    </ContextMenuPrimitive.Portal>
+  );
+}
+
 export {
   ContextMenu,
+  ContextMenuSub,
+  ContextMenuSubTrigger,
+  ContextMenuSubContent,
   ContextMenuTrigger,
   ContextMenuContent,
   ContextMenuItem,

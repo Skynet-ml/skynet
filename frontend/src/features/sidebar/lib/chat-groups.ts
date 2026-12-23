@@ -16,13 +16,89 @@ export const CHAT_GROUP_BYS: readonly ChatGroupBy[] = [
 
 export type ChatSort = "updatedAt" | "createdAt" | "name" | "manual";
 export type ChatFilter = "all" | "unread";
+/** Which way the sort runs: "desc" puts the newest (or Z) first. */
+export type ChatSortDirection = "desc" | "asc";
+/** The "Last activity" window in days; "all" shows every chat. */
+export type ChatActivity = "1" | "3" | "7" | "30" | "all";
+
+export const CHAT_ACTIVITIES: readonly ChatActivity[] = ["1", "3", "7", "30", "all"];
+
 /** How the Chats view shows its list; the browser keeps it between visits. */
 export interface ChatView {
   sort: ChatSort;
+  direction: ChatSortDirection;
   filter: ChatFilter;
   groupBy: ChatGroupBy;
+  activity: ChatActivity;
 }
-export const DEFAULT_CHAT_VIEW: ChatView = { sort: "updatedAt", filter: "all", groupBy: "date" };
+export const DEFAULT_CHAT_VIEW: ChatView = {
+  sort: "updatedAt",
+  direction: "desc",
+  filter: "all",
+  groupBy: "date",
+  activity: "all",
+};
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Tell whether a chat had activity inside the "Last activity" window.
+ *
+ * Args:
+ *   updatedMs: The chat's last activity in ms; 0 when unknown.
+ *   activity: The window.
+ *   nowMs: The time now in ms.
+ *
+ * Returns:
+ *   True when the window is "all" or the chat had activity inside it.
+ */
+export function inActivityWindow(updatedMs: number, activity: ChatActivity, nowMs: number): boolean {
+  return activity === "all" || nowMs - updatedMs <= Number(activity) * DAY_MS;
+}
+
+/**
+ * Put the groups in the order the user gave them with Move up and Move down.
+ *
+ * Args:
+ *   groups: The groups in their natural order.
+ *   stored: The stored group keys, first to last.
+ *
+ * Returns:
+ *   The groups the stored order does not hold (in their natural order), then the
+ *   others in the stored order, so a new group shows at the top, as a new chat does.
+ */
+export function applyGroupOrder<T extends { key: string }>(
+  groups: readonly T[],
+  stored: readonly string[],
+): T[] {
+  const rank = new Map(stored.map((key, index) => [key, index]));
+  const fresh = groups.filter((group) => !rank.has(group.key));
+  const known = groups
+    .filter((group) => rank.has(group.key))
+    .sort((a, b) => rank.get(a.key)! - rank.get(b.key)!);
+  return [...fresh, ...known];
+}
+
+/**
+ * Move one group up or down by one place.
+ *
+ * Args:
+ *   shownKeys: The group keys on view, top to bottom.
+ *   key: The group to move.
+ *   delta: -1 moves it up, 1 moves it down.
+ *
+ * Returns:
+ *   The new group order to store; the same order when the group cannot move.
+ */
+export function moveGroupKey(shownKeys: readonly string[], key: string, delta: -1 | 1): string[] {
+  const next = [...shownKeys];
+  const from = next.indexOf(key);
+  const to = from + delta;
+  if (from < 0 || to < 0 || to >= next.length) return next;
+  next[from] = next[to]!;
+  next[to] = key;
+  return next;
+}
 
 /**
  * Tell whether the Chats view has nothing for "Reset to defaults" to reset.
@@ -38,7 +114,9 @@ export function isDefaultChatView(view: ChatView, unreadGroups: ReadonlySet<stri
   return (
     view.groupBy === DEFAULT_CHAT_VIEW.groupBy &&
     view.sort === DEFAULT_CHAT_VIEW.sort &&
+    view.direction === DEFAULT_CHAT_VIEW.direction &&
     view.filter === DEFAULT_CHAT_VIEW.filter &&
+    view.activity === DEFAULT_CHAT_VIEW.activity &&
     unreadGroups.size === 0
   );
 }

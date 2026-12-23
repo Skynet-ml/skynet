@@ -2,13 +2,17 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  applyGroupOrder,
   bucketChats,
   CHAT_ENVIRONMENT_ORDER,
   CHAT_STATUS_ORDER,
   chatStatus,
   DEFAULT_CHAT_VIEW,
+  inActivityWindow,
   isDefaultChatView,
+  moveGroupKey,
 } from "./chat-groups.ts";
+import { reorderChatIds } from "./chat-order.ts";
 
 const activity = { waiting: new Set(["w", "wb"]), busy: new Set(["b", "wb", "bu"]) };
 const unread = new Set(["u", "bu"]);
@@ -52,4 +56,42 @@ test("isDefaultChatView is false while any group keeps its own filter", () => {
   assert.equal(isDefaultChatView(DEFAULT_CHAT_VIEW, new Set()), true);
   assert.equal(isDefaultChatView(DEFAULT_CHAT_VIEW, new Set(["status:done"])), false);
   assert.equal(isDefaultChatView({ ...DEFAULT_CHAT_VIEW, sort: "name" }, new Set()), false);
+});
+
+test("isDefaultChatView is false for a changed direction or activity window", () => {
+  assert.equal(isDefaultChatView({ ...DEFAULT_CHAT_VIEW, direction: "asc" }, new Set()), false);
+  assert.equal(isDefaultChatView({ ...DEFAULT_CHAT_VIEW, activity: "7" }, new Set()), false);
+});
+
+test("inActivityWindow keeps a chat only inside the chosen number of days", () => {
+  const day = 24 * 60 * 60 * 1000;
+  const now = 100 * day;
+  assert.equal(inActivityWindow(0, "all", now), true);
+  assert.equal(inActivityWindow(now - day, "1", now), true);
+  assert.equal(inActivityWindow(now - day - 1, "1", now), false);
+  assert.equal(inActivityWindow(now - 29 * day, "30", now), true);
+  assert.equal(inActivityWindow(now - 31 * day, "30", now), false);
+});
+
+test("applyGroupOrder puts new groups first, then the stored order", () => {
+  const groups = [{ key: "a" }, { key: "b" }, { key: "c" }, { key: "d" }];
+  assert.deepEqual(
+    applyGroupOrder(groups, ["c", "x", "a"]).map((g) => g.key),
+    ["b", "d", "c", "a"],
+  );
+  assert.deepEqual(applyGroupOrder(groups, []).map((g) => g.key), ["a", "b", "c", "d"]);
+});
+
+test("moveGroupKey swaps a group with its neighbor and stops at the ends", () => {
+  assert.deepEqual(moveGroupKey(["a", "b", "c"], "b", -1), ["b", "a", "c"]);
+  assert.deepEqual(moveGroupKey(["a", "b", "c"], "b", 1), ["a", "c", "b"]);
+  assert.deepEqual(moveGroupKey(["a", "b", "c"], "a", -1), ["a", "b", "c"]);
+  assert.deepEqual(moveGroupKey(["a", "b", "c"], "c", 1), ["a", "b", "c"]);
+});
+
+test("a group that moves while another group is hidden leaves the hidden group in its place", () => {
+  const stored = ["waiting", "unread", "done", "working"];
+  const shown = ["unread", "done", "working"];
+  const next = reorderChatIds(stored, shown, moveGroupKey(shown, "working", -1));
+  assert.deepEqual(next, ["waiting", "unread", "working", "done"]);
 });
