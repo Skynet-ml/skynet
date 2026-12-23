@@ -47,6 +47,10 @@ interface Backend {
   /** The version checks, and how many times the app read them. */
   updates: CliUpdate[];
   updateReads: number;
+  /** While true, a version check gets no answer. */
+  updatesFail: boolean;
+  /** While set, version checks wait here, each answering with the versions at its start. */
+  heldUpdates: Array<() => void> | null;
   /** The usage status of a signed-in CLI. */
   signedInQuota: "ok" | "unknown" | "unavailable";
 }
@@ -96,6 +100,8 @@ async function withSetup(
     lateCodes: 0,
     updates: [],
     updateReads: 0,
+    updatesFail: false,
+    heldUpdates: null,
     signedInQuota: "ok",
   };
   before?.(backend);
@@ -153,7 +159,14 @@ async function withSetup(
     }
     if (url.endsWith("/local/cli-usage/updates")) {
       backend.updateReads += 1;
-      return json({ updates: backend.updates });
+      if (backend.updatesFail) return Promise.resolve(new Response("", { status: 500 }));
+      const answer = json({ updates: backend.updates });
+      const held = backend.heldUpdates;
+      if (held === null) return answer;
+      return new Promise<Response>((resolve) => held.push(() => void answer.then(resolve)));
+    }
+    if (url.endsWith("/providers/codex-cli/update")) {
+      return json({ status: "updated", bytes: null, total: null, version: "1.1.0", reason: null });
     }
     // The panel's cost and token read: no report, so the page shows only the limits.
     if (url.includes("/local/cli-usage/tokens")) {
@@ -289,8 +302,150 @@ async function withSetup(
 const { CliTerminal, resetOpenedPagesForTests, setupStatusKey } = await import("./CliTerminal");
 const { LocalCliUsagePanel } = await import("./LocalCliUsagePanel");
 const { loadLoginFolders, readSetups, setUpClis } = await import("../hooks/use-local-cli-usage");
-const { resetUpdatesForTests } = await import("../lib/update-store");
+const { AccountInfo } = await import("./AccountInfo");
+const { resetUpdatesForTests, runUpdate } = await import("../lib/update-store");
 delete (globalThis as { document?: unknown }).document;
+
+void describe("version checks", () => {
+  const codex = (current: string): CliUpdate => ({
+    id: "codex-cli",
+    current,
+    latest: current,
+    status: "current",
+    automatic: true,
+    manual: null,
+  });
+  interface Steps extends Page {
+    visit: (tab: string) => Promise<void>;
+    /** Run a change outside React and let its reads answer. */
+    run: (change: () => unknown) => Promise<void>;
+  }
+  const signIn = async ({ backend, poll }: Steps) => {
+    backend.folders.codex = "signed_in";
+    await poll();
+  };
+  const cases: Array<{
+    name: string;
+    folder?: Folder;
+    before?: (backend: Backend) => void;
+    steps?: (page: Steps) => Promise<void>;
+    reads: number;
+    version: string | null;
+  }> = [
+    { name: "a first visit checks once, and no version is an answer", reads: 1, version: null },
+    {
+      name: "repeat visits do not check again",
+      steps: async ({ visit }) => {
+        for (const tab of ["claude", "codex", "claude", "codex"]) await visit(tab);
+      },
+      reads: 1,
+      version: null,
+    },
+    {
+      name: "an install and its sign-in check once",
+      folder: "not_installed",
+      steps: async (page) => {
+        page.backend.updates = [codex("1.0.0")];
+        await page.run(() => void setUpClis(["codex"]));
+        assert.equal(page.backend.updateReads, 2, "the end of the install checks");
+        await signIn(page);
+      },
+      reads: 2,
+      version: "1.0.0",
+    },
+    {
+      name: "a sign-in to a CLI that the answer missed checks once",
+      steps: async (page) => {
+        await page.run(() => void setUpClis(["codex"]));
+        assert.equal(page.backend.updateReads, 1);
+        page.backend.updates = [codex("1.0.0")];
+        await signIn(page);
+      },
+      reads: 2,
+      version: "1.0.0",
+    },
+    {
+      name: "a sign-in to a CLI with a known version does not check",
+      before: (backend) => (backend.updates = [codex("1.0.0")]),
+      steps: async (page) => {
+        await page.run(() => void setUpClis(["codex"]));
+        await signIn(page);
+      },
+      reads: 1,
+      version: "1.0.0",
+    },
+    {
+      name: "an update checks once",
+      before: (backend) => (backend.updates = [codex("1.0.0")]),
+      steps: async ({ backend, run }) => {
+        backend.updates = [codex("1.1.0")];
+        await run(() => runUpdate("codex-cli"));
+      },
+      reads: 2,
+      version: "1.1.0",
+    },
+    {
+      name: "a failed check is no answer, so the next visit checks",
+      before: (backend) => (backend.updatesFail = true),
+      steps: async ({ backend, visit }) => {
+        Object.assign(backend, { updatesFail: false, updates: [codex("1.0.0")] });
+        await visit("claude");
+      },
+      reads: 2,
+      version: "1.0.0",
+    },
+    {
+      name: "a late answer from before the install does not count",
+      folder: "not_installed",
+      before: (backend) => (backend.heldUpdates = []),
+      steps: async (page) => {
+        const { backend, run } = page;
+        const old = backend.heldUpdates!;
+        Object.assign(backend, { heldUpdates: null, updates: [codex("1.0.0")] });
+        await run(() => void setUpClis(["codex"]));
+        await run(() => old.forEach((release) => release()));
+        await signIn(page);
+      },
+      reads: 2,
+      version: "1.0.0",
+    },
+  ];
+  for (const { name, folder = "signed_out", before, steps, reads, version } of cases) {
+    void it(name, async () => {
+      let show: (tab: string) => void = () => {};
+      function Card() {
+        const [tab, setTab] = React.useState("codex");
+        show = setTab;
+        return <AccountInfo tab={tab} account={null} />;
+      }
+      await withSetup(
+        <Card />,
+        { codex: folder },
+        async (page) => {
+          const { act } = await import("react");
+          const { backend, container } = page;
+          const run = async (change: () => unknown) => {
+            await act(async () => void (await change()));
+            await act(async () => {});
+          };
+          const visit = (tab: string) => run(() => show(tab));
+          await steps?.({ ...page, run, visit });
+          // The card shows the version with no visit after the change. "grok" never has one.
+          await visit("codex");
+          const icon = container.querySelector<HTMLElement>('[aria-label="localUsage.accountInfo"]')!;
+          await act(async () => icon.focus());
+          const values = [...document.querySelectorAll('[role="tooltip"] dd')].map((value) => value.textContent);
+          assert.equal(values[2], version ?? "localUsage.valueUnknown");
+          await visit("grok");
+          await visit("codex");
+          await visit("grok");
+          assert.equal(backend.updateReads, reads);
+        },
+        before,
+      );
+    });
+  }
+});
 
 void describe("CliTerminal menu", () => {
   void it("lists every CLI with its state, and starts no install or sign-in before a pick", async () => {

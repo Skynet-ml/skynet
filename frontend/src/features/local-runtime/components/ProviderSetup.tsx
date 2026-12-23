@@ -11,7 +11,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 import type { CliProvider } from "@/features/billing";
-import { CliTerminal, readSetups, subscribeSetups } from "@/features/local-usage";
+import { CliTerminal, readSetups, recheckUpdates, subscribeSetups } from "@/features/local-usage";
 import { msg } from "@/shared/lib/messages";
 import { modelProviderSlug } from "@/shared/lib/model-provider";
 import { radioNavigationIndex } from "@/shared/lib/radio-navigation";
@@ -342,6 +342,7 @@ export function AddProviderWizard({
                   setInstalled((ids) => new Set(ids).add(selected.id));
                   setInstallView(selected.id);
                   announceChange();
+                  void recheckUpdates();
                 }}
               />
               {installed.has(selected.id) && (

@@ -79,7 +79,7 @@ import {
   setRunningLogout,
   subscribeLogouts,
 } from "../lib/logout-store";
-import { loadUpdates, readUpdates, subscribeUpdates } from "../lib/update-store";
+import { readUpdates, refreshUpdates, subscribeUpdates } from "../lib/update-store";
 import {
   MAX_SPAN_DAYS,
   USAGE_PERIODS,
@@ -1009,7 +1009,7 @@ export function LocalCliUsagePanel() {
     if (before !== undefined && accounts !== undefined && accounts !== before) void loadLoginFolders(true);
   }, [accounts]);
   useEffect(() => {
-    if (isLocalMode()) void loadUpdates();
+    if (isLocalMode()) void refreshUpdates();
   }, []);
   // A new CLI version can read or report its limits in another way, so an ended update reads them again.
   const updated = useSyncExternalStore(subscribeUpdates, countUpdated, countUpdated);

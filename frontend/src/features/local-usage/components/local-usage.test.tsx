@@ -36,7 +36,7 @@ import {
 const { LocalCliUsagePanel, LocalCliUsageView } = await import("./LocalCliUsagePanel");
 const { CliUpdateButton, CliUpdateNote } = await import("./CliUpdate");
 const { clampSpan, spanBounds } = await import("@/shared/ui/range-picker");
-const { loadUpdates, readUpdates, resetUpdatesForTests, runUpdate } = await import("../lib/update-store");
+const { loadUpdates, readUpdates, refreshUpdates, resetUpdatesForTests, runUpdate } = await import("../lib/update-store");
 const { resetLogoutsForTests } = await import("../lib/logout-store");
 const { resetSetupsForTests } = await import("../hooks/use-local-cli-usage");
 const { useCliTokenUsage } = await import("../hooks/use-cli-token-usage");
@@ -1203,7 +1203,7 @@ void describe("LocalCliUsagePanel sign-out", () => {
         assert.deepEqual(await read("grok", null), rows(null, null, null));
         // A check that gives no answer keeps the version.
         answer = () => new Response("", { status: 500 });
-        await loadUpdates();
+        await refreshUpdates();
         assert.deepEqual(await read("claude", null), rows(null, null, "2.1.0"));
       });
     } finally {
@@ -1325,6 +1325,27 @@ void describe("LocalCliUsagePanel sign-out", () => {
       assert.ok(tab?.getAttribute("aria-label")?.startsWith("subscription.cli.codex"));
       assert.ok(document.activeElement === tab, "the selected tab has the focus");
     });
+  });
+
+  void it("keeps the focus on the button when an even newer version is available", async () => {
+    const newer: CliUpdate = {
+      id: "codex-cli",
+      current: "1.1.0",
+      latest: "1.2.0",
+      status: "available",
+      automatic: true,
+      manual: null,
+    };
+    await updateCodex(
+      () => ({ updates: [newer] }),
+      async (_page, button) => {
+        const { act } = await import("react");
+        await act(() => new Promise((resolve) => setTimeout(resolve, 2_200)));
+        assert.equal(button.isConnected, true);
+        assert.equal(button.getAttribute("aria-label"), "localUsage.update");
+        assert.ok(document.activeElement === button, "the button keeps the focus");
+      },
+    );
   });
 
   void it("leaves the focus where the user moved it during the check mark", async () => {

@@ -56,6 +56,9 @@ function ProgressRing({ fraction }: { fraction: number | null }) {
   );
 }
 
+/** Skynet can update this CLI now, so its button shows. */
+const canUpdate = (update: CliUpdate | undefined) => update?.status === "available" && update.automatic;
+
 /** The update button of one CLI. It shows the progress of the update, then a check mark that fades out. */
 export function CliUpdateButton({
   name,
@@ -72,7 +75,7 @@ export function CliUpdateButton({
 }) {
   const running = progress?.status === "running";
   const done = progress?.status === "updated";
-  if (!running && !done && !(update?.status === "available" && update.automatic)) return null;
+  if (!running && !done && !canUpdate(update)) return null;
   const locale = getActiveIntlLocale();
   const fraction = progress ? updateFraction(progress) : null;
   let label = msg("localUsage.update", { cli: name, version: update?.latest ?? "" });
@@ -216,8 +219,10 @@ export function useCliUpdate(
   useEffect(() => {
     if (!done) return;
     const timer = setTimeout(() => {
-      // Without this, the focus of the removed button falls back to the top of the page.
-      if (buttonRef.current && document.activeElement === buttonRef.current) {
+      // The focus of a removed button falls back to the top of the page. The button stays when an
+      // even newer version is available.
+      const stays = canUpdate(readUpdates().updates.find((item) => item.id === id));
+      if (!stays && buttonRef.current && document.activeElement === buttonRef.current) {
         row.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.focus();
       }
       clearUpdateResult(id);

@@ -24,10 +24,9 @@ export function AccountInfo({ tab, account }: { tab: string; account: CliAccount
   const { updates } = useSyncExternalStore(subscribeUpdates, readUpdates, readUpdates);
   const version = updates.find((item) => item.id === updateId(tab))?.current;
   // The card also shows where no Usage panel loads the versions, such as the connect terminal.
-  const missing = !version;
   useEffect(() => {
-    if (missing && isLocalMode()) void loadUpdates();
-  }, [tab, missing]);
+    if (isLocalMode()) void loadUpdates();
+  }, [tab]);
   // "Unknown" is a word of the page's language, so it takes no direction of its own.
   const row = (value: string | null | undefined, dir: "ltr" | "auto") =>
     value ? { value, dir } : { value: msg("localUsage.valueUnknown") };
