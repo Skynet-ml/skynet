@@ -1700,6 +1700,8 @@ class _Live(KeptCli):
     buffer: deque[bytes] = field(default_factory=deque)
     # Whether permission requests between turns get the answer of Full access, and not a decline.
     full_access: bool = False
+    # Whether the CLI started in code mode; the switch can change while it runs.
+    code_mode: bool = False
     # The last total spend that the CLI reported, or None when no turn read one after a resume.
     spent: float | None = None
 
@@ -2020,7 +2022,6 @@ class ClaudeCodeSession:
         self._title_message = title_input(config.title_message)
         # In a plan turn that the user chose, the CLI's asks still go to the user.
         self._full_access = config.mode is ChatMode.FULL_ACCESS and config.interaction_mode != "plan"
-        self._code_mode = _code_mode(config)
         self._on_wake, self._on_background_end = config.on_wake, config.on_background_end
         self._away = config.wake
         binary = await asyncio.to_thread(find_claude)
@@ -2113,6 +2114,8 @@ class ClaudeCodeSession:
                     resume_failed=True,
                 )
                 return
+        if not reused:
+            self._code_mode = _code_mode(config)
         spare = None if resume_id else await _take_spare(_spare_key(binary, config, env))
         claimed = spare is not None and await self._claim(spare, config)
         if not claimed and not reused:
@@ -2243,6 +2246,8 @@ class ClaudeCodeSession:
         pending = self._pending.pop(request_id, None)
         if pending is None:
             return
+        if pending["once"] and decision is ApprovalDecision.ACCEPT_FOR_SESSION:
+            decision = ApprovalDecision.ACCEPT
         result = permission_result(
             decision,
             pending["tool_name"],
@@ -2442,6 +2447,7 @@ class ClaudeCodeSession:
         self._task_calls |= entry.task_calls
         self._texts |= entry.texts
         self._spent = self._spent_before = entry.spent
+        self._code_mode = entry.code_mode
 
     def _can_park(self) -> bool:
         """Tell whether the CLI is up, and no sign-out or update came since the turn began.
@@ -2483,6 +2489,7 @@ class ClaudeCodeSession:
             stderr_tail=self._stderr_tail,
             loop=loop,
             spent=self._spent,
+            code_mode=self._code_mode,
             unread=deque(self._early),
         )
         self._proc = self._tmpdir = self._stderr_task = self._reader = None
@@ -2932,6 +2939,7 @@ class ClaudeCodeSession:
             if call_id in self._asked:
                 del self._asked[call_id]
                 self._ended.add(call_id)
+                self._finished_tools.add(call_id)
                 self._ends.append(ToolFinished(call_id=call_id, output=output, is_error=is_error))
 
     def _script_of(self, call_id: str, request: dict[str, Any]) -> str | None:
@@ -3451,18 +3459,23 @@ class ClaudeCodeSession:
             or summarize_tool(tool_name, tool_input)
         )
         suggestions = request.get("permission_suggestions")
+        once = False
         if self._code_mode and isinstance(suggestions, list):
             # "Allow for this chat" must not put a code mode session in auto mode, see ``_code_mode``.
-            suggestions = [
+            kept = [
                 item
                 for item in suggestions
                 if not (isinstance(item, dict) and item.get("type") == "setMode" and item.get("mode") == "auto")
             ]
+            # An empty list means that the CLI suggests nothing, and then the answer allows the whole tool.
+            once = bool(suggestions) and not kept
+            suggestions = kept
         self._pending[request_id] = {
             "tool_name": tool_name,
             "input": tool_input,
             "tool_use_id": tool_use_id,
             "suggestions": suggestions,
+            "once": once,
         }
         suppress = request.get("suppress_always_allow_rule") or request.get("suppressAlwaysAllowRule")
         server, tool = mcp_name(tool_name)
@@ -3475,7 +3488,7 @@ class ClaudeCodeSession:
                 detail=command or ("" if reason == prompt else reason),
                 input=tool_input,
                 reason="" if reason == prompt else reason,
-                session_scope=suppress is not True,
+                session_scope=suppress is not True and not once,
                 mcp_server=server,
                 mcp_tool=tool,
             )
