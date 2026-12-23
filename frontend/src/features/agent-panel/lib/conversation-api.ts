@@ -320,6 +320,19 @@ export async function markConversationSeen(conversationId: string): Promise<bool
   }
 }
 
+/** Clear the read mark, so the chat shows unread on every tab and device. */
+export async function markConversationUnseen(conversationId: string): Promise<boolean> {
+  if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return false;
+  try {
+    const res = await fetchWithAuthRetry(conversationUrl(conversationId, "/seen"), {
+      method: "DELETE",
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 export async function deleteConversation(conversationId: string): Promise<boolean> {
   if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return false;
   try {

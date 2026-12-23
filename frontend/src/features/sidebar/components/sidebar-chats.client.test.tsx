@@ -1,15 +1,18 @@
 /*
  * Mounts the sidebar Chats view in jsdom: its heading, and the Fork item of
  * a chat row's menu (the copy opens), and rows that show no repository name.
- * Also mounts the optimizations heading's New chat button and the collapsed
- * rail's one.
+ * Also mounts the nav row's New chat button and its plus menu, the collapsed
+ * rail's plus, the "Group by" choice and a group heading's right-click menu.
+ * Also mounts the Optimizations section heading, an optimization row and its
+ * menu, the shared empty state, and
+ * checks an icon on every row of the Chats and Optimizations view menus.
  * sidebar-chats.render.test.ts runs this file through jiti inside
  * `npm run test:unit`, with next/navigation swapped for
  * __fixtures__/next-navigation-mock.ts.
  */
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -47,9 +50,19 @@ Object.assign(globalThis, {
   FocusEvent: dom.window.FocusEvent,
   KeyboardEvent: dom.window.KeyboardEvent,
   MouseEvent: dom.window.MouseEvent,
+  // A right-click menu places itself at a DOMRect of the pointer.
+  DOMRect: dom.window.DOMRect,
   getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
   localStorage: dom.window.localStorage,
   IS_REACT_ACT_ENVIRONMENT: true,
+  // The session provider listens on a BroadcastChannel, which keeps Node alive after the tests.
+  BroadcastChannel: undefined,
+  // The poppers of the dropdown menus and the tooltips measure size.
+  ResizeObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
 });
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
@@ -64,7 +77,12 @@ registerHooks({
 });
 const { createRoot } = await import("react-dom/client");
 const { SidebarChats } = await import("./SidebarMode");
-const { NewChatButton, RailNewChatButton } = await import("./SidebarHeadingActions");
+const { NewChatNavItem, RunsSectionHeader } = await import("./SidebarHeadingActions");
+const { SidebarListEmpty } = await import("./WorkspaceGroupHeader");
+const { JobRow } = await import("./Sidebar");
+const { SessionProvider } = await import("next-auth/react");
+const { ChatsCircle } = await import("@/shared/ui/icons");
+const { DEFAULT_RUN_VIEW } = await import("../lib/run-view");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { toast } = await import("react-toastify");
@@ -73,9 +91,21 @@ const { pushes } = await import("./__fixtures__/next-navigation-mock");
 
 after(() => dom.window.close());
 
-/** Mount the Chats view, inactive so it loads no list unless `active` is set. */
-async function mount(active = false) {
+const VIEW_KEY = "app.sidebar.chats.view";
+const GROUP_ORDER_KEY = "app.sidebar.chats.group_order";
+
+/**
+ * Mount the Chats view.
+ *
+ * Args:
+ *   active: False loads no list.
+ *   stored: The saved view.
+ *   groupOrder: The saved order of the groups the user moved.
+ */
+async function mount(active = false, stored?: object, groupOrder?: string[]) {
   window.localStorage.clear();
+  if (stored) window.localStorage.setItem(VIEW_KEY, JSON.stringify(stored));
+  if (groupOrder) window.localStorage.setItem(GROUP_ORDER_KEY, JSON.stringify(groupOrder));
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -97,32 +127,29 @@ async function mount(active = false) {
   };
 }
 
-void test("the Chats heading shows its own New chat and not the tour's one", async () => {
+void test("the Chats heading has no New chat button; the nav row holds it", async () => {
   const view = await mount();
   try {
-    assert.ok(
-      view.container.querySelector('button[aria-label="New chat"]'),
-      view.container.innerHTML,
-    );
+    assert.equal(view.container.querySelector('button[aria-label="New chat"]'), null);
     assert.equal(view.container.querySelector('[data-setup="new-chat"]'), null);
   } finally {
     view.unmount();
   }
 });
 
-void test("the optimizations New chat is New optimization and opens /submit while the agent is off", async (t) => {
+void test("the nav row is New chat, and New optimization that opens /submit while the agent is off", async (t) => {
   t.after(() => delete process.env.NEXT_PUBLIC_FEATURE_GENERALIST_AGENT);
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  /** Render the button under the flag value, click it, and return its label. */
+  /** Render the row under the flag value, click it, and return its visible label. */
   const renderAndClick = async (flag: string) => {
     process.env.NEXT_PUBLIC_FEATURE_GENERALIST_AGENT = flag;
     await React.act(async () =>
       root.render(
         <LocaleProvider initialLocale="en" key={flag}>
           <TooltipProvider>
-            <NewChatButton />
+            <NewChatNavItem collapsed={false} tooltipSide="right" />
           </TooltipProvider>
         </LocaleProvider>,
       ),
@@ -130,11 +157,13 @@ void test("the optimizations New chat is New optimization and opens /submit whil
     const button = container.querySelector<HTMLButtonElement>('[data-setup="new-chat"]');
     assert.ok(button, container.innerHTML);
     await React.act(async () => button.click());
-    return button.getAttribute("aria-label");
+    return button.textContent;
   };
   try {
     pushes.length = 0;
     assert.equal(await renderAndClick("0"), "New optimization");
+    // With the agent off the row is one button: it has no menu.
+    assert.equal(container.querySelector('button[aria-label="More ways to start"]'), null);
     assert.equal(await renderAndClick("1"), "New chat");
     assert.deepEqual(pushes, ["/submit", "/chat?new=1"]);
   } finally {
@@ -143,40 +172,88 @@ void test("the optimizations New chat is New optimization and opens /submit whil
   }
 });
 
-void test("the collapsed rail offers New optimization while the agent is off", async (t) => {
+void test("the collapsed rail shows the New chat plus, named by its aria-label", async (t) => {
   t.after(() => delete process.env.NEXT_PUBLIC_FEATURE_GENERALIST_AGENT);
   process.env.NEXT_PUBLIC_FEATURE_GENERALIST_AGENT = "0";
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  /** Render the rail entry, collapsed or not. */
-  const render = (collapsed: boolean) =>
-    React.act(async () =>
+  try {
+    pushes.length = 0;
+    await React.act(async () =>
       root.render(
         <LocaleProvider initialLocale="en">
           <TooltipProvider>
-            <RailNewChatButton collapsed={collapsed} />
+            <NewChatNavItem collapsed tooltipSide="right" />
           </TooltipProvider>
         </LocaleProvider>,
       ),
     );
-  try {
-    pushes.length = 0;
-    await render(true);
     const button = container.querySelector<HTMLButtonElement>(
       'button[aria-label="New optimization"]',
     );
     assert.ok(button, container.innerHTML);
+    assert.equal(button.textContent, "");
     await React.act(async () => button.click());
     assert.deepEqual(pushes, ["/submit"]);
-    // Expanded, the optimizations heading holds the button instead.
-    await render(false);
-    assert.equal(container.querySelector("button"), null);
   } finally {
     React.act(() => root.unmount());
     container.remove();
   }
 });
+
+for (const collapsed of [false, true]) {
+  void test(`the ${collapsed ? "collapsed rail" : "nav row"}'s plus opens New chat and New optimization beside it, each with its icon first`, async (t) => {
+    t.after(() => delete process.env.NEXT_PUBLIC_FEATURE_GENERALIST_AGENT);
+    process.env.NEXT_PUBLIC_FEATURE_GENERALIST_AGENT = "1";
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    /** Open the plus's menu. */
+    const openMenu = async () => {
+      const plus = container.querySelector<HTMLElement>(
+        `button[aria-label="${collapsed ? "New chat" : "More ways to start"}"]`,
+      );
+      assert.ok(plus, container.innerHTML);
+      // Radix opens a dropdown on pointerdown or a key, not on click; jsdom has no PointerEvent.
+      await React.act(async () => {
+        plus.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+    };
+    try {
+      pushes.length = 0;
+      await React.act(async () =>
+        root.render(
+          <LocaleProvider initialLocale="en">
+            <TooltipProvider>
+              <NewChatNavItem collapsed={collapsed} tooltipSide="right" />
+            </TooltipProvider>
+          </LocaleProvider>,
+        ),
+      );
+      // The rail has only the plus; the open row has the label and the plus.
+      assert.equal(container.querySelectorAll("button").length, collapsed ? 1 : 2);
+      await openMenu();
+      assert.equal(document.querySelector('[role="menu"]')?.getAttribute("data-side"), "right");
+      const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+      assert.deepEqual(
+        items.map((item) => item.textContent),
+        ["New chat", "New optimization"],
+      );
+      for (const item of items) {
+        assert.equal(item.firstElementChild?.tagName.toLowerCase(), "svg", item.outerHTML);
+        assert.ok(item.firstElementChild?.classList.contains("size-4"), item.outerHTML);
+      }
+      await React.act(async () => menuItem("New optimization").click());
+      await openMenu();
+      await React.act(async () => menuItem("New chat").click());
+      assert.deepEqual(pushes, ["/submit", "/chat?new=1"]);
+    } finally {
+      React.act(() => root.unmount());
+      container.remove();
+    }
+  });
+}
 
 const NOW = new Date().toISOString();
 const rawChat = (id: string, title: string, workspace: unknown = null) => ({
@@ -299,6 +376,931 @@ void test("a failed fork shows the failure toast and opens nothing", async () =>
   } finally {
     view.unmount();
     toast.error = realError;
+    server.restore();
+  }
+});
+
+/** Find the open menu item whose text is `label`, in the menus that portal to the body. */
+function menuItem(label: string) {
+  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
+    el.textContent?.trim().startsWith(label),
+  );
+  assert.ok(item, `${label}: ${document.body.innerHTML}`);
+  return item;
+}
+
+/** Right-click the first group heading, or the list when it has none, then pick `option` in "Group by". */
+async function pickGroupBy(container: Element, option: string) {
+  const trigger =
+    container.querySelector<HTMLElement>("button[aria-expanded]:not([aria-haspopup])") ??
+    container.querySelector<HTMLElement>('[role="group"][aria-label="Chats"]');
+  assert.ok(trigger, container.innerHTML);
+  await React.act(async () => {
+    trigger.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, button: 2 }));
+  });
+  await React.act(async () => menuItem("Group by").click());
+  await React.act(async () => menuItem(option).click());
+  await settle();
+}
+
+/** Right-click the group heading named `label` and click `action` in its menu. */
+async function groupAction(container: Element, label: string, action: string) {
+  const heading = [...container.querySelectorAll<HTMLElement>("button[aria-expanded]")].find(
+    (b) => b.textContent === label,
+  );
+  assert.ok(heading, container.innerHTML);
+  await React.act(async () => {
+    heading.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, button: 2 }));
+  });
+  await React.act(async () => menuItem(action).click());
+  await settle();
+}
+
+void test("Group by Folder puts a chat with no repository under No folder and keeps the choice", async () => {
+  const server = serveChats(200);
+  const view = await mount(true);
+  try {
+    await settle();
+    await pickGroupBy(view.container, "Folder");
+    assert.ok(view.container.textContent!.includes("No folder"), view.container.innerHTML);
+    const stored = JSON.parse(window.localStorage.getItem("app.sidebar.chats.view") ?? "null");
+    assert.equal(stored.groupBy, "folder");
+  } finally {
+    view.unmount();
+    server.restore();
+  }
+});
+
+void test("a group heading's menu collapses and expands the groups, and offers no move for one group", async () => {
+  const server = serveChats(200);
+  const view = await mount(true);
+  try {
+    await settle();
+    await pickGroupBy(view.container, "Folder");
+    assert.ok(view.container.textContent!.includes("Tune the prompt"));
+    await groupAction(view.container, "No folder", "Collapse all");
+    assert.ok(!view.container.textContent!.includes("Tune the prompt"), view.container.innerHTML);
+    await groupAction(view.container, "No folder", "Expand all");
+    assert.ok(view.container.textContent!.includes("Tune the prompt"), view.container.innerHTML);
+    // A single group cannot move; the delete item counts the group's sessions.
+    const heading = [...view.container.querySelectorAll<HTMLElement>("button[aria-expanded]")].find(
+      (b) => b.textContent === "No folder",
+    )!;
+    await React.act(async () => {
+      heading.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, button: 2 }));
+    });
+    const labels = [...document.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent);
+    assert.ok(!labels.includes("Move up") && !labels.includes("Move down"), labels.join(", "));
+    assert.ok(labels.includes("Delete all chats (1)"), labels.join(", "));
+    await React.act(async () => {
+      document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+  } finally {
+    view.unmount();
+    server.restore();
+  }
+});
+
+/**
+ * Mount the Optimizations section heading.
+ *
+ * Args:
+ *   onViewChange: Called with the view the user picks.
+ *   runView: The view the heading shows.
+ */
+async function mountRunsHeader(
+  onViewChange: (next: typeof DEFAULT_RUN_VIEW) => void = () => {},
+  runView = DEFAULT_RUN_VIEW,
+) {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await React.act(async () =>
+    root.render(
+      <LocaleProvider initialLocale="en">
+        <TooltipProvider>
+          <RunsSectionHeader view={runView} onViewChange={onViewChange} open onToggle={() => {}} />
+        </TooltipProvider>
+      </LocaleProvider>,
+    ),
+  );
+  return {
+    container,
+    unmount: () => {
+      React.act(() => root.unmount());
+      container.remove();
+    },
+  };
+}
+
+/** Right-click the Optimizations heading. */
+async function rightClickRunsHeading(container: Element) {
+  const heading = container.querySelector<HTMLElement>("button[aria-expanded]");
+  assert.ok(heading, container.innerHTML);
+  await React.act(async () => {
+    heading.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, button: 2 }));
+  });
+}
+
+void test("the Optimizations heading is a Chats group heading with its icon first", async () => {
+  const view = await mountRunsHeader();
+  try {
+    const heading = view.container.querySelector<HTMLElement>("button[aria-expanded]");
+    assert.equal(heading?.textContent, "Optimizations", view.container.innerHTML);
+    // The icon comes before the name, so it sits at the start side in RTL too.
+    // Compare tag names, not nodes: a failed node compare prints the whole DOM.
+    assert.equal(heading?.firstElementChild?.tagName.toLowerCase(), "svg", heading?.outerHTML);
+    assert.ok(heading?.firstElementChild?.classList.contains("size-4"), heading?.outerHTML);
+    // The same row classes as a Chats group heading (SidebarGroupHeader).
+    const row = heading?.parentElement;
+    for (const cls of ["text-sm", "text-muted-foreground", "ps-2.5", "pe-1", "h-8"])
+      assert.ok(row?.classList.contains(cls), `${cls}: ${row?.outerHTML}`);
+    assert.ok(view.container.querySelector('button[aria-label="Filter and sort"]'));
+    assert.ok(view.container.querySelector('button[aria-label="New optimization"]'));
+  } finally {
+    view.unmount();
+  }
+});
+
+void test("an empty Chats list draws the shared sidebar empty state, the same as the Optimizations one", async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) =>
+    String(input).includes("/agent/conversations")
+      ? new Response("[]", { status: 200 })
+      : new Response("null", { status: 404 })) as typeof fetch;
+  const view = await mount(true);
+  const expected = document.createElement("div");
+  const root = createRoot(expected);
+  try {
+    await settle();
+    await React.act(async () =>
+      root.render(<SidebarListEmpty icon={ChatsCircle} title="No chats yet" />),
+    );
+    // The chat list's empty state is the first child of the right-click area.
+    const empty = view.container.firstElementChild?.firstElementChild;
+    assert.equal(empty?.outerHTML, expected.firstElementChild?.outerHTML, view.container.innerHTML);
+    // The empty Chats list offers no filter button, as the empty Optimizations list does not.
+    assert.equal(view.container.querySelector('button[aria-label="Filter this group"]'), null);
+  } finally {
+    React.act(() => root.unmount());
+    view.unmount();
+    globalThis.fetch = real;
+  }
+});
+
+void test("every row of the Chats view menu starts with an icon", async () => {
+  const server = serveChats(200);
+  const view = await mount(true);
+  try {
+    await settle();
+    // Group by Folder gives the list a heading with a right-click menu and a filter button.
+    await pickGroupBy(view.container, "Folder");
+    const heading = view.container.querySelector<HTMLElement>("button[aria-expanded]");
+    assert.ok(heading, view.container.innerHTML);
+    await React.act(async () => {
+      heading.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, button: 2 }));
+    });
+    const seen = new Set<string>();
+    for (const name of ["Group by", "Sort by", "Last activity", "Show"]) {
+      await React.act(async () => menuItem(name).click());
+      for (const item of document.querySelectorAll<HTMLElement>('[role="menuitem"]')) {
+        const icon = item.firstElementChild;
+        assert.equal(icon?.tagName.toLowerCase(), "svg", `${item.textContent}: no icon`);
+        assert.ok(icon.classList.contains("size-4"), `${item.textContent}: ${icon.outerHTML}`);
+        seen.add(item.textContent!.trim());
+      }
+    }
+    for (const label of [
+      "Name",
+      "Manual",
+      "Ascending",
+      "Descending",
+      "Unread",
+      "Reset to defaults",
+    ]) {
+      assert.ok(
+        [...seen].some((text) => text.startsWith(label)),
+        `${label} not seen in ${[...seen].join(", ")}`,
+      );
+    }
+  } finally {
+    await React.act(async () => {
+      document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    view.unmount();
+    server.restore();
+  }
+});
+
+void test("every row of the Optimizations filter and sort menu starts with an icon", async () => {
+  const picked: Array<typeof DEFAULT_RUN_VIEW> = [];
+  const view = await mountRunsHeader((next) => picked.push(next), {
+    ...DEFAULT_RUN_VIEW,
+    sort: "name",
+    direction: "asc",
+  });
+  try {
+    assert.ok(view.container.querySelector('button[aria-label="Filter and sort"]'));
+    await rightClickRunsHeading(view.container);
+    const submenus = ["Group by", "Sort by", "Last activity", "Owner", "Status", "Schedule"];
+    const seen = new Set<string>();
+    for (const name of submenus) {
+      await React.act(async () => menuItem(name).click());
+      for (const item of document.querySelectorAll<HTMLElement>('[role="menuitem"]')) {
+        const icon = item.firstElementChild;
+        assert.equal(icon?.tagName.toLowerCase(), "svg", `${item.textContent}: no icon`);
+        assert.ok(icon.classList.contains("size-4"), `${item.textContent}: ${icon.outerHTML}`);
+        seen.add(item.textContent!.trim());
+      }
+    }
+    // Each group's choices were open, so their rows were checked too.
+    for (const label of [
+      "By project",
+      "Name",
+      "Ascending",
+      "Descending",
+      "Mine",
+      "Shared with me",
+      "Running",
+      "Stopped or failed",
+      "One-off runs",
+      "Reset to defaults",
+    ]) {
+      assert.ok(
+        [...seen].some((text) => text.startsWith(label)),
+        `${label} not seen in ${[...seen].join(", ")}`,
+      );
+    }
+    await React.act(async () => menuItem("Status").click());
+    await React.act(async () => menuItem("Running").click());
+    assert.equal(picked.at(-1)?.status, "active");
+  } finally {
+    await React.act(async () => {
+      document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    view.unmount();
+  }
+});
+
+/** Close the open menu. */
+async function closeMenu() {
+  await React.act(async () => {
+    document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+}
+
+void test("a date sort of the Optimizations offers no direction: the server pages newest first", async () => {
+  const view = await mountRunsHeader();
+  try {
+    await rightClickRunsHeading(view.container);
+    await React.act(async () => menuItem("Sort by").click());
+    const labels = [...document.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent);
+    assert.ok(labels.includes("Name"), labels.join(", "));
+    assert.ok(!labels.includes("Ascending") && !labels.includes("Descending"), labels.join(", "));
+  } finally {
+    await closeMenu();
+    view.unmount();
+  }
+});
+
+void test("New optimization in the Optimizations heading opens /submit while the agent is on", async (t) => {
+  t.after(() => delete process.env.NEXT_PUBLIC_FEATURE_GENERALIST_AGENT);
+  process.env.NEXT_PUBLIC_FEATURE_GENERALIST_AGENT = "1";
+  const view = await mountRunsHeader();
+  try {
+    pushes.length = 0;
+    const button = view.container.querySelector<HTMLElement>(
+      'button[aria-label="New optimization"]',
+    );
+    assert.ok(button, view.container.innerHTML);
+    await React.act(async () => button.click());
+    assert.deepEqual(pushes, ["/submit"]);
+  } finally {
+    view.unmount();
+  }
+});
+
+for (const empty of [false, true]) {
+  void test(`the Chats view menu opens by right-click and by keyboard with no groups and ${empty ? "an empty" : "a filled"} list`, async () => {
+    const server = serveChats(200);
+    if (empty)
+      globalThis.fetch = (async (input: RequestInfo | URL) =>
+        String(input).includes("/agent/conversations")
+          ? new Response("[]", { status: 200 })
+          : new Response("null", { status: 404 })) as typeof fetch;
+    const view = await mount(true, { groupBy: "none" });
+    try {
+      await settle();
+      const area = view.container.querySelector<HTMLElement>('[role="group"][aria-label="Chats"]');
+      assert.ok(area, view.container.innerHTML);
+      assert.equal(area.tabIndex, 0);
+      const opens = [
+        new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }),
+        ...[{ key: "F10", shiftKey: true }, { key: "ContextMenu" }].map(
+          (init) =>
+            new window.KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true }),
+        ),
+      ];
+      for (const event of opens) {
+        await React.act(async () => void area.dispatchEvent(event));
+        menuItem("Group by");
+        await closeMenu();
+        assert.equal(document.querySelectorAll('[role="menuitem"]').length, 0);
+      }
+      if (!empty) {
+        // The key on a row is the row's own: the view menu stays closed.
+        const row = area.querySelector<HTMLElement>("li button")!;
+        await React.act(async () => {
+          row.dispatchEvent(
+            new window.KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true }),
+          );
+        });
+        assert.equal(document.querySelectorAll('[role="menuitem"]').length, 0);
+      }
+    } finally {
+      await closeMenu();
+      view.unmount();
+      server.restore();
+    }
+  });
+}
+
+void test("a date label opens the Chats view menu", async () => {
+  const server = serveChats(200);
+  const view = await mount(true);
+  try {
+    await settle();
+    const label = [...view.container.querySelectorAll<HTMLElement>("div")].find(
+      (el) => el.textContent === "Today",
+    );
+    assert.ok(label, view.container.innerHTML);
+    await React.act(async () => {
+      label.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, button: 2 }));
+    });
+    menuItem("Group by");
+  } finally {
+    await closeMenu();
+    view.unmount();
+    server.restore();
+  }
+});
+
+void test("a view that hides every chat says so, and does not say that no chat exists", async () => {
+  const server = serveChats(200);
+  const real = globalThis.fetch;
+  // The chat is old and read.
+  const old = { ...rawChat("a", "Old"), updated_at: "2026-01-01T00:00:00Z", last_seen_at: NOW };
+  globalThis.fetch = (async (input: RequestInfo | URL) =>
+    String(input).includes("/agent/conversations")
+      ? new Response(JSON.stringify([old]), { status: 200 })
+      : new Response("null", { status: 404 })) as typeof fetch;
+  try {
+    for (const [stored, text] of [
+      [{ groupBy: "none", activity: "7" }, "No chats match these filters"],
+      [{ groupBy: "none", filter: "unread" }, "No unread chats"],
+      [{ groupBy: "none", filter: "unread", activity: "7" }, "No chats match these filters"],
+    ] as const) {
+      const view = await mount(true, stored);
+      try {
+        await settle();
+        assert.equal(view.container.textContent, text);
+      } finally {
+        view.unmount();
+      }
+    }
+  } finally {
+    globalThis.fetch = real;
+    server.restore();
+  }
+});
+
+void test("a failed delete of a group's chats shows how many stay", async () => {
+  const server = serveChats(200);
+  const answer = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) =>
+    init?.method === "DELETE"
+      ? new Response("null", { status: 500 })
+      : answer(input, init)) as typeof fetch;
+  const errors: string[] = [];
+  const realError = toast.error;
+  toast.error = ((content: string) => {
+    errors.push(content);
+    return "";
+  }) as typeof toast.error;
+  const view = await mount(true, { groupBy: "folder" });
+  try {
+    await settle();
+    await groupAction(view.container, "No folder", "Delete all chats (1)");
+    const confirm = [
+      ...document.querySelectorAll<HTMLElement>(
+        '[role="dialog"] button, [role="alertdialog"] button',
+      ),
+    ].find((b) => b.textContent?.startsWith("Delete"));
+    assert.ok(confirm, document.body.innerHTML);
+    await React.act(async () => confirm.click());
+    await settle();
+    assert.deepEqual(errors, ["Chats not deleted: 1"]);
+    assert.ok(view.container.textContent!.includes("Tune the prompt"), view.container.innerHTML);
+  } finally {
+    view.unmount();
+    toast.error = realError;
+    server.restore();
+  }
+});
+
+/** Open the menu of a focused group heading with Shift+F10, then with the menu key. */
+async function assertHeadingMenuOpensByKey(heading: HTMLElement, item: string) {
+  await React.act(async () => heading.focus());
+  assert.ok(document.activeElement === heading, heading.outerHTML);
+  for (const init of [{ key: "F10", shiftKey: true }, { key: "ContextMenu" }]) {
+    await React.act(async () => {
+      heading.dispatchEvent(
+        new window.KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true }),
+      );
+    });
+    menuItem(item);
+    await closeMenu();
+    assert.equal(document.querySelectorAll('[role="menuitem"]').length, 0);
+  }
+}
+
+void test("a chat group heading opens its own menu by keyboard", async () => {
+  const server = serveChats(200);
+  const view = await mount(true, { groupBy: "folder" });
+  try {
+    await settle();
+    const heading = [...view.container.querySelectorAll<HTMLElement>("button[aria-expanded]")].find(
+      (b) => b.textContent === "No folder",
+    );
+    assert.ok(heading, view.container.innerHTML);
+    await assertHeadingMenuOpensByKey(heading, "Delete all chats (1)");
+  } finally {
+    await closeMenu();
+    view.unmount();
+    server.restore();
+  }
+});
+
+void test("the Optimizations heading opens its menu by keyboard", async () => {
+  const view = await mountRunsHeader();
+  try {
+    const heading = view.container.querySelector<HTMLElement>("button[aria-expanded]");
+    assert.ok(heading, view.container.innerHTML);
+    await assertHeadingMenuOpensByKey(heading, "Sort by");
+  } finally {
+    await closeMenu();
+    view.unmount();
+  }
+});
+
+void test("the group delete dialog names only the shown chats, and deletes only them", async () => {
+  const server = serveChats(200);
+  const old = { ...rawChat("b", "Old"), updated_at: "2026-01-01T00:00:00Z", last_seen_at: NOW };
+  const deleted: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (init?.method === "DELETE") {
+      deleted.push(url.split("/").at(-1)!);
+      return new Response(null, { status: 204 });
+    }
+    return url.includes("/agent/conversations")
+      ? new Response(JSON.stringify([rawChat("a", "New"), old]), { status: 200 })
+      : new Response("null", { status: 404 });
+  }) as typeof fetch;
+  // The activity filter hides the old chat of the same group.
+  const view = await mount(true, { groupBy: "folder", activity: "7" });
+  try {
+    await settle();
+    await groupAction(view.container, "No folder", "Delete all chats (1)");
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"], [role="alertdialog"]');
+    assert.ok(dialog, document.body.innerHTML);
+    assert.ok(
+      dialog.textContent!.includes("Delete the chats shown in this group (1)?"),
+      dialog.textContent!,
+    );
+    assert.ok(
+      dialog.textContent!.includes("This deletes only the chats shown in this group"),
+      dialog.textContent!,
+    );
+    const confirm = [...dialog.querySelectorAll<HTMLElement>("button")].find((b) =>
+      b.textContent?.startsWith("Delete"),
+    );
+    assert.ok(confirm, dialog.innerHTML);
+    await React.act(async () => confirm.click());
+    await settle();
+    assert.deepEqual(deleted, ["a"]);
+  } finally {
+    view.unmount();
+    server.restore();
+  }
+});
+
+void test("a moved group is not the default view, and Reset puts the groups back in order", async () => {
+  const server = serveChats(200);
+  const view = await mount(true, undefined, ["folder:/tmp/a"]);
+  try {
+    await settle();
+    const area = view.container.querySelector<HTMLElement>('[role="group"][aria-label="Chats"]')!;
+    await React.act(async () => {
+      area.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, button: 2 }));
+    });
+    await React.act(async () => menuItem("Reset to defaults").click());
+    assert.equal(window.localStorage.getItem(GROUP_ORDER_KEY), "[]");
+  } finally {
+    view.unmount();
+    server.restore();
+  }
+});
+
+/** Hold a finger on `el` for longer than the 700 ms long press; `native` adds the browser's own contextmenu. */
+async function longPress(el: Element, native: boolean) {
+  const touch = (type: string) => {
+    const event = new window.MouseEvent(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "pointerType", { value: "touch" });
+    return event;
+  };
+  // The trigger's timer is on jsdom's window, which node's mock timers do not reach.
+  const { setTimeout: realSet, clearTimeout: realClear } = window;
+  mock.timers.enable({ apis: ["setTimeout"] });
+  Object.assign(window, { setTimeout, clearTimeout });
+  try {
+    await React.act(async () => void el.dispatchEvent(touch("pointerdown")));
+    await React.act(async () => mock.timers.tick(500));
+    if (native) await React.act(async () => void el.dispatchEvent(touch("contextmenu")));
+    await React.act(async () => mock.timers.tick(400));
+    await React.act(async () => void el.dispatchEvent(touch("pointerup")));
+  } finally {
+    Object.assign(window, { setTimeout: realSet, clearTimeout: realClear });
+    mock.timers.reset();
+  }
+}
+
+/** Right-click `el`. Returns true when the browser still shows its own menu. */
+async function rightClick(el: Element) {
+  let native = false;
+  await React.act(async () => {
+    native = el.dispatchEvent(
+      new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }),
+    );
+  });
+  return native;
+}
+
+const openMenus = () => document.querySelectorAll('[role="menu"]').length;
+
+/** Open a Radix dropdown menu from its button. */
+async function openDropdown(button: Element) {
+  await React.act(async () => {
+    button.dispatchEvent(new window.MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+  });
+}
+
+/** Click the button with `label` in an open row menu or dialog. */
+async function clickButton(label: string) {
+  const button = [...document.querySelectorAll("button")].find((b) => b.textContent === label);
+  assert.ok(button, `no "${label}" button`);
+  await React.act(async () => button.click());
+}
+
+/** Count the open menus that hold a "Group by" item: the view menu and a group heading's menu. */
+const viewMenus = () =>
+  [...document.querySelectorAll('[role="menu"]')].filter((el) =>
+    el.textContent?.includes("Group by"),
+  ).length;
+
+void test("a long press on a group heading, or in its menu, opens only that heading's menu", async () => {
+  for (const native of [false, true]) {
+    const server = serveChats(200);
+    const view = await mount(true, { groupBy: "folder" });
+    try {
+      await settle();
+      await longPress(view.container.querySelector("button[aria-expanded]")!, native);
+      assert.equal(viewMenus(), 1);
+      assert.ok(menuItem("New"));
+      await longPress(menuItem("Collapse all"), false);
+      assert.equal(viewMenus(), 1);
+    } finally {
+      await closeMenu();
+      view.unmount();
+      server.restore();
+    }
+  }
+});
+
+void test("a long press on a chat row does not open the Chats view menu, in both row kinds", async () => {
+  for (const sort of ["updatedAt", "manual"]) {
+    for (const native of [false, true]) {
+      const server = serveChats(200);
+      const view = await mount(true, { groupBy: "none", sort });
+      try {
+        await settle();
+        await longPress(view.container.querySelector("li button")!, native);
+        assert.equal(viewMenus(), 0);
+        const rename = [...document.querySelectorAll("button")].filter(
+          (b) => b.textContent === "Rename chat",
+        );
+        assert.equal(rename.length, native ? 1 : 0);
+      } finally {
+        view.unmount();
+        server.restore();
+      }
+    }
+  }
+});
+
+void test("a long press on the list around the rows still opens the Chats view menu", async () => {
+  const server = serveChats(200);
+  const view = await mount(true);
+  try {
+    await settle();
+    await longPress(view.container.querySelector('[role="group"][aria-label="Chats"]')!, false);
+    assert.equal(viewMenus(), 1);
+  } finally {
+    await closeMenu();
+    view.unmount();
+    server.restore();
+  }
+});
+
+void test("a press in a heading's filter menu does not open the heading's menu", async () => {
+  const check = async (container: Element, item: string) => {
+    await openDropdown(container.querySelector('button[aria-haspopup="menu"]')!);
+    assert.equal(openMenus(), 1);
+    await longPress(menuItem(item), false);
+    assert.equal(openMenus(), 1);
+    assert.equal(await rightClick(menuItem(item)), true);
+    assert.equal(openMenus(), 1);
+    await closeMenu();
+  };
+  const server = serveChats(200);
+  const view = await mount(true, { groupBy: "folder" });
+  try {
+    await settle();
+    await check(view.container, "All chats");
+  } finally {
+    view.unmount();
+    server.restore();
+  }
+  const runs = await mountRunsHeader();
+  try {
+    await check(runs.container, "Status");
+  } finally {
+    runs.unmount();
+  }
+});
+
+void test("a right-click in a heading's menu does not open the Chats view menu", async () => {
+  const server = serveChats(200);
+  const view = await mount(true, { groupBy: "folder" });
+  try {
+    await settle();
+    await rightClick(view.container.querySelector("button[aria-expanded]")!);
+    assert.equal(openMenus(), 1);
+    assert.equal(await rightClick(menuItem("Collapse all")), true);
+    assert.equal(openMenus(), 1);
+  } finally {
+    await closeMenu();
+    view.unmount();
+    server.restore();
+  }
+});
+
+void test("a press in a row's menu, delete dialog or rename field does not open the Chats view menu", async () => {
+  const server = serveChats(200);
+  const view = await mount(true, { groupBy: "none" });
+  const openRowMenu = () => rightClick(view.container.querySelector("li button")!);
+  // Each press must open no menu and leave the browser's own menu, which has Paste.
+  const check = async (el: Element | null) => {
+    assert.ok(el);
+    assert.equal(await rightClick(el), true);
+    assert.equal(openMenus(), 0);
+    await longPress(el, false);
+    assert.equal(openMenus(), 0);
+  };
+  try {
+    await settle();
+    await openRowMenu();
+    await check(
+      [...document.querySelectorAll("button")].find((b) => b.textContent === "Rename chat") ?? null,
+    );
+    await clickButton("Rename chat");
+    await check(view.container.querySelector('input[aria-label="Rename chat"]'));
+    await React.act(async () => {
+      view.container
+        .querySelector('input[aria-label="Rename chat"]')!
+        .dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await openRowMenu();
+    await clickButton("Delete");
+    await check(document.querySelector('[role="dialog"]'));
+    await clickButton("Cancel");
+  } finally {
+    view.unmount();
+    server.restore();
+  }
+});
+
+/** Mount one optimization row. */
+async function mountJobRow(source: "local" | "hosted" = "local") {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const job = {
+    optimization_id: "run-1",
+    name: "Run one",
+    status: "success",
+    created_at: NOW,
+    source,
+  } as unknown as React.ComponentProps<typeof JobRow>["job"];
+  await React.act(async () =>
+    root.render(
+      <LocaleProvider initialLocale="en">
+        <TooltipProvider>
+          <SessionProvider session={null}>
+            <JobRow
+              job={job}
+              isShared={false}
+              isActive={false}
+              onDelete={() => {}}
+              onRefresh={() => {}}
+            />
+          </SessionProvider>
+        </TooltipProvider>
+      </LocaleProvider>,
+    ),
+  );
+  return {
+    container,
+    unmount: () => {
+      React.act(() => root.unmount());
+      container.remove();
+    },
+  };
+}
+
+/** Mount a chat row, then an optimization row, and run `check` on each one's main part and dots button. */
+async function eachRowKind(check: (main: Element, dots: () => Element) => Promise<void>) {
+  const server = serveChats(200);
+  const chats = await mount(true, { groupBy: "none" });
+  const dotsIn = (container: Element) => () =>
+    container.querySelector('button[aria-haspopup="dialog"]')!;
+  try {
+    await settle();
+    await check(chats.container.querySelector("li button")!, dotsIn(chats.container));
+  } finally {
+    chats.unmount();
+    server.restore();
+  }
+  const run = await mountJobRow();
+  try {
+    await check(run.container.querySelector("a")!, dotsIn(run.container));
+  } finally {
+    run.unmount();
+  }
+}
+
+/** The open or closing row menus. */
+const rowMenus = () => [
+  ...document.querySelectorAll<HTMLElement>("[data-radix-popper-content-wrapper] > .bui-menu"),
+];
+
+/** Close the row menu; the dots button that gets the focus back shows no tooltip over the list. */
+async function closeRowMenu() {
+  await closeMenu();
+  assert.equal(rowMenus().length, 0);
+  await React.act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  assert.equal(document.querySelectorAll('[role="tooltip"]').length, 0);
+}
+
+void test("a right-click on a row or its dots button opens the row's menu, and not one in that menu", async () => {
+  await eachRowKind(async (main, dots) => {
+    for (const target of [() => main, dots]) {
+      assert.equal(await rightClick(target()), false);
+      assert.equal(rowMenus().length, 1);
+      assert.equal(openMenus(), 0);
+      const item = rowMenus()[0]!.querySelector("button")!;
+      assert.equal(await rightClick(item), true);
+      assert.equal(openMenus(), 0);
+      await closeRowMenu();
+    }
+  });
+});
+
+void test("a hosted run has no row menu, so a right-click keeps the browser's own", async () => {
+  const run = await mountJobRow("hosted");
+  try {
+    assert.equal(await rightClick(run.container.querySelector("a")!), true);
+    assert.equal(rowMenus().length, 0);
+  } finally {
+    run.unmount();
+  }
+});
+
+void test("a row menu opened at the pointer stays there while it closes, and the dots button opens it at the button", async () => {
+  const proto = window.HTMLElement.prototype;
+  const realRect = proto.getBoundingClientRect;
+  const realStyle = globalThis.getComputedStyle;
+  // jsdom has no layout: give the page a size, the dots button a place, and the menu its
+  // closing animation.
+  const page = document.documentElement;
+  Object.defineProperties(page, {
+    clientWidth: { configurable: true, value: 1200 },
+    clientHeight: { configurable: true, value: 800 },
+  });
+  proto.getBoundingClientRect = function (this: HTMLElement) {
+    return this.getAttribute("aria-haspopup") === "dialog"
+      ? new DOMRect(230, 100, 24, 24)
+      : new DOMRect();
+  };
+  let animate = true;
+  globalThis.getComputedStyle = ((el: Element, pseudo?: string | null) => {
+    const style = realStyle(el, pseudo);
+    if (animate && el.classList.contains("bui-menu"))
+      Object.defineProperty(style, "animationName", {
+        configurable: true,
+        get: () => `menu-${el.getAttribute("data-state")}`,
+      });
+    return style;
+  }) as typeof getComputedStyle;
+  const place = async () => {
+    await React.act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    const menu = rowMenus()[0];
+    return menu && `${menu.dataset.state} ${menu.parentElement!.style.transform}`;
+  };
+  try {
+    await eachRowKind(async (main, dots) => {
+      const click = () => React.act(async () => (dots() as HTMLElement).click());
+      const openAtPointer = () =>
+        React.act(async () => {
+          main.dispatchEvent(
+            new window.MouseEvent("contextmenu", {
+              bubbles: true,
+              cancelable: true,
+              clientX: 60,
+              clientY: 110,
+            }),
+          );
+        });
+      for (const close of [closeMenu, click]) {
+        animate = true;
+        await openAtPointer();
+        const atPointer = await place();
+        assert.match(atPointer ?? "", /^open translate/);
+        await close();
+        assert.equal(await place(), atPointer!.replace("open", "closed"));
+        // Enter and Space on the button send the same click.
+        await click();
+        const atButton = await place();
+        assert.match(atButton ?? "", /^open translate/);
+        assert.notEqual(atButton, atPointer);
+        animate = false;
+        await closeRowMenu();
+        await click();
+        assert.equal(await place(), atButton);
+        await closeRowMenu();
+      }
+    });
+  } finally {
+    proto.getBoundingClientRect = realRect;
+    globalThis.getComputedStyle = realStyle;
+    Reflect.deleteProperty(page, "clientWidth");
+    Reflect.deleteProperty(page, "clientHeight");
+  }
+});
+
+void test("the chat list keeps free space under its rows for a long press", async () => {
+  const server = serveChats(200);
+  const view = await mount(true, { groupBy: "none" });
+  try {
+    await settle();
+    const list = view.container.querySelector('[role="group"][aria-label="Chats"]')!;
+    assert.ok(list.classList.contains("pb-12"));
+  } finally {
+    view.unmount();
+    server.restore();
+  }
+});
+
+void test("a moved group leaves the stored groups that are not on view in their places", async () => {
+  const server = serveChats(200);
+  // An earlier test read chat "a", so these chats have their own ids.
+  const chats = [rawChat("new", "New"), { ...rawChat("read", "Read"), last_seen_at: NOW }];
+  globalThis.fetch = (async (input: RequestInfo | URL) =>
+    String(input).includes("/agent/conversations")
+      ? new Response(JSON.stringify(chats), { status: 200 })
+      : new Response("null", { status: 404 })) as typeof fetch;
+  const keys = (...names: string[]) => names.map((name) => `status:${name}`);
+  const stored = keys("waiting", "unread", "done", "working");
+  const view = await mount(true, { groupBy: "status" }, stored);
+  try {
+    await settle();
+    await groupAction(view.container, "Done", "Move up");
+    assert.deepEqual(
+      JSON.parse(window.localStorage.getItem(GROUP_ORDER_KEY)!),
+      keys("waiting", "done", "unread", "working"),
+    );
+  } finally {
+    view.unmount();
     server.restore();
   }
 });

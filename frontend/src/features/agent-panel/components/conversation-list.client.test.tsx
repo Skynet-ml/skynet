@@ -49,6 +49,7 @@ registerHooks({
 const { createRoot } = await import("react-dom/client");
 const { ConversationList } = await import("./ConversationDrawer");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
+const { toast } = await import("react-toastify");
 const { SIDEBAR_ROW_CLASS } = await import("@/shared/ui/sidebar-row");
 
 after(() => dom.window.close());
@@ -66,7 +67,7 @@ async function mount(busyIds: ReadonlySet<string> = new Set()) {
   const root = createRoot(container);
   const noop = () => {};
   const renames: Array<[string, string]> = [];
-  const copies: string[] = [];
+  const reads: Array<[string, boolean]> = [];
   const forks: string[] = [];
   const deletes: string[] = [];
   const show = (rows: typeof ROWS, loading = false, hideWorkspace = false) =>
@@ -82,7 +83,7 @@ async function mount(busyIds: ReadonlySet<string> = new Set()) {
             busyIds={busyIds}
             onPick={noop}
             onRename={(id: string, title: string) => renames.push([id, title])}
-            onCopy={(row: { id: string }) => copies.push(row.id)}
+            onToggleRead={(id: string, read: boolean) => reads.push([id, read])}
             onFork={(id: string) => forks.push(id)}
             onTogglePin={noop}
             onDelete={(id: string) => deletes.push(id)}
@@ -91,7 +92,7 @@ async function mount(busyIds: ReadonlySet<string> = new Set()) {
       ),
     );
   await show(ROWS);
-  return { container, root, show, renames, copies, forks, deletes };
+  return { container, root, show, renames, reads, forks, deletes };
 }
 
 /** Open row `index`'s menu and pick the action named `label`. */
@@ -147,15 +148,29 @@ void test("a chat row has the box of an optimization row, and Pin is only in its
   container.remove();
 });
 
-void test("a live mark leads the title, and the row menu always shows", async () => {
+void test("a live mark holds the row's end and gives way to the menu on hover; on touch it leads the title", async () => {
   const { container, root } = await mount(new Set([ROWS[0]!.id]));
   const row = container.querySelectorAll("li")[0]!;
   const marks = [...row.querySelectorAll('[role="img"]')];
-  assert.equal(marks.length, 1);
-  const lead = marks[0]!.parentElement!.className.split(/\s+/);
-  assert.ok(lead.includes("inline-flex") && !lead.includes("hidden"));
+  assert.equal(marks.length, 2);
+  // Touch always shows the menu at the row's end, so there the mark leads the title.
+  const title = row.querySelector("button")!;
+  const [lead, end] = marks as [Element, Element];
+  assert.equal(title.firstElementChild?.contains(lead), true);
+  const leadClass = lead.parentElement!.className.split(/\s+/);
+  assert.ok(leadClass.includes("hidden") && leadClass.includes("any-pointer-coarse:inline-flex"));
+  const slot = end.parentElement!;
+  const slotClass = slot.className.split(/\s+/);
+  assert.ok(slotClass.includes("absolute") && slotClass.includes("end-1"));
+  assert.ok(slotClass.includes("group-hover/row:opacity-0"));
+  assert.ok(
+    slotClass.includes("any-pointer-coarse:opacity-0") ||
+      slotClass.includes("any-pointer-coarse:hidden"),
+    slot.className,
+  );
+  assert.equal(title.contains(end), false);
   const menu = row.querySelector('button[aria-label="More actions"]')!.className.split(/\s+/);
-  assert.ok(menu.includes("opacity-100") && !menu.includes("opacity-0"));
+  assert.ok(menu.includes("opacity-0") && menu.includes("group-hover/row:opacity-100"));
   assert.equal(container.querySelectorAll("li")[1]!.querySelectorAll('[role="img"]').length, 0);
   await React.act(async () => root.unmount());
   container.remove();
@@ -288,22 +303,33 @@ void test("the title that comes back after a rename shows part by part when it i
   container.remove();
 });
 
-void test("Copy chat in a row's menu copies that chat", async () => {
-  const { container, root, copies } = await mount();
-  await pickAction(container, 1, "Copy chat");
-  assert.deepEqual(copies, ["b"]);
+void test("Mark as unread in a row's menu marks that chat unread", async () => {
+  const { container, root, reads } = await mount();
+  await pickAction(container, 1, "Mark as unread");
+  assert.deepEqual(reads, [["b", false]]);
   await React.act(async () => root.unmount());
   container.remove();
 });
 
-void test("a row's menu lists Rename, Copy, Fork, then Pin and Delete after a line", async () => {
+void test("a working chat cannot change its read state", async () => {
+  const { container, root } = await mount(new Set(["b"]));
+  await click(container.querySelectorAll('button[aria-label="More actions"]')[1]!);
+  const item = [...document.querySelectorAll("button")].find(
+    (b) => b.textContent === "Mark as unread",
+  );
+  assert.equal(item?.disabled, true);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("a row's menu lists Pin, Mark as unread, Rename, Fork, then Delete after a line", async () => {
   const { container, root } = await mount();
   await click(container.querySelectorAll('button[aria-label="More actions"]')[0]!);
   const menu = document.querySelector('[role="dialog"]')!;
   const items = [...menu.querySelectorAll('button, [role="separator"]')].map((el) =>
     el.getAttribute("role") === "separator" ? "---" : el.textContent,
   );
-  assert.deepEqual(items, ["Rename chat", "Copy chat", "Fork", "---", "Pin", "Delete"]);
+  assert.deepEqual(items, ["Pin", "Mark as unread", "Rename chat", "Fork", "---", "Delete"]);
   await React.act(async () => root.unmount());
   container.remove();
 });
@@ -318,6 +344,37 @@ void test("Fork in a row's menu forks that chat and closes the menu", async () =
   );
   await React.act(async () => root.unmount());
   container.remove();
+});
+
+void test("Open in Finder shows an error only when the folder does not open", async () => {
+  const path = "/tmp/gone";
+  const errors: unknown[] = [];
+  const realError = toast.error;
+  toast.error = ((content: unknown) => {
+    errors.push(content);
+    return "";
+  }) as typeof toast.error;
+  let reveal = async () => true;
+  Object.assign(window, { skynetDesktop: { revealFolder: () => reveal() } });
+  const { container, root, show } = await mount();
+  try {
+    await show([
+      { ...ROWS[0]!, workspace: { provider: "local", repository: "gone", path } },
+    ] as never);
+    await pickAction(container, 0, "Open in Finder");
+    assert.deepEqual(errors, []);
+    reveal = async () => false;
+    await pickAction(container, 0, "Open in Finder");
+    assert.deepEqual(errors, [`Could not open ${path}`]);
+    reveal = () => Promise.reject(new Error("no handler"));
+    await pickAction(container, 0, "Open in Finder");
+    assert.deepEqual(errors, [`Could not open ${path}`, `Could not open ${path}`]);
+  } finally {
+    toast.error = realError;
+    Reflect.deleteProperty(window, "skynetDesktop");
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
 });
 
 void test("Delete in a row's menu asks first, and deletes nothing before the answer", async () => {

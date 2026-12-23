@@ -33,7 +33,14 @@ from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ...service_gateway.agents.cli_turn import CLI_FORK_FILE, CLI_SESSION_FILE
 from ...service_gateway.agents.generalist import WizardState, cli_scratch_folder
 from ...service_gateway.agents.scratch_tools import scratch_tools
-from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatMediaModel, SetupDraftModel
+from ...storage.models import (
+    AgentConversationModel,
+    AgentMessageModel,
+    Base,
+    ChatMediaModel,
+    ChatShareGrantModel,
+    SetupDraftModel,
+)
 from ...storage.remote import RemoteDBJobStore
 from ...storage.scratch_files import ScratchFiles
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -1039,6 +1046,45 @@ def test_seen_route_stores_the_read_time_for_the_owner_only() -> None:
     assert seen >= updated
     assert client.post("/agent/conversations/theirs/seen").status_code == 403
     assert client.post("/agent/conversations/nope/seen").status_code == 404
+
+
+def test_unseen_route_clears_the_read_time_for_the_owner_only() -> None:
+    """``DELETE /seen`` clears ``last_seen_at`` on an owned chat and refuses other users' chats."""
+    client, store = _client(_ALICE)
+    _seed(store, ("mine", "alice"), ("theirs", "bob"))
+    assert client.post("/agent/conversations/mine/seen").status_code == 204
+
+    res = client.delete("/agent/conversations/mine/seen")
+
+    assert res.status_code == 204
+    assert _listed(client)["mine"]["last_seen_at"] is None
+    assert client.delete("/agent/conversations/theirs/seen").status_code == 403
+    assert client.delete("/agent/conversations/nope/seen").status_code == 404
+
+
+@pytest.mark.parametrize("method", ["POST", "DELETE"])
+def test_an_editor_leaves_the_owners_read_mark(method: str) -> None:
+    """An editor may call ``/seen``, but the owner's ``last_seen_at`` stays.
+
+    Args:
+        method: The HTTP method: POST marks read, DELETE marks unread.
+    """
+    client, store = _client(_ALICE)
+    _seed(store, ("theirs", "bob"))
+    seen = datetime(2026, 1, 1)
+    _set_row(store, "theirs", last_seen_at=seen)
+    with store._session_factory() as session:
+        session.add(
+            ChatShareGrantModel(conversation_id="theirs", grantee_username="alice", role="editor", created_by="bob")
+        )
+        session.commit()
+
+    assert client.request(method, "/agent/conversations/theirs/seen").status_code == 204
+
+    with store._session_factory() as session:
+        row = session.get(AgentConversationModel, "theirs")
+        assert row is not None
+        assert row.last_seen_at == seen
 
 
 def test_patch_keeps_a_read_chat_read_and_an_unread_chat_unread() -> None:

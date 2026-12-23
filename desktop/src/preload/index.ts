@@ -79,6 +79,7 @@ if (window.location.protocol === "file:") {
       clisOnHost: (): Promise<string[]> => ipcRenderer.invoke("clis:on-host"),
       openFile: (folder: string, file: string, reveal: boolean): Promise<boolean> =>
         ipcRenderer.invoke("files:open", folder, file, reveal),
+      revealFolder: (folder: string): Promise<boolean> => ipcRenderer.invoke("folders:reveal", folder),
       onConnectorsChanged: (listener: (change: ConnectorsChange) => void): (() => void) => {
         connectorsListeners.add(listener);
         // A result from before the page subscribed (a cold start) goes to the first listener.

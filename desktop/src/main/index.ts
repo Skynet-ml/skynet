@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, screen, session, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
 import { appScheme, appUrlFromArgv, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, parseConnectorsCallback, parseLinkCallback, hostedDocsUrl, useAppScheme } from "./app-url";
-import { createFolderIn, isAppPageSender, openPickedFile, rememberPickedFolder } from "./folders";
+import { createFolderIn, isAppPageSender, openPickedFile, rememberPickedFolder, revealPickedFolder } from "./folders";
 import { setupUsercontent } from "./usercontent";
 import { type EmailResult, HostedLinkClient, type SignInProvider, type LinkCheck, parseEmailVerify, watchLink } from "./hosted-link";
 import { isOpenAppUrl, parseTheme, pickTheme, type Theme } from "./theme";
@@ -1070,6 +1070,11 @@ ipcMain.handle("folders:create", (event, name: unknown) => {
 ipcMain.handle("files:open", (event, folder: unknown, file: unknown, reveal: unknown) => {
   if (!fromAppPage(event)) return false;
   return openPickedFile(localStateDir, folder, file, reveal, shell);
+});
+// A chat's "Open in > Finder": only a folder the user picked opens.
+ipcMain.handle("folders:reveal", (event, folder: unknown) => {
+  if (!fromAppPage(event)) return false;
+  return revealPickedFolder(localStateDir, folder, shell);
 });
 
 /**

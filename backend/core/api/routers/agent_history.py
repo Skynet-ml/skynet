@@ -613,6 +613,34 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             session.commit()
 
     @router.delete(
+        "/agent/conversations/{conversation_id}/seen",
+        status_code=204,
+        summary="Mark a conversation unread",
+    )
+    def mark_conversation_unseen(conversation_id: str, user: AuthenticatedUserDep) -> None:
+        """Clear the owner's read mark, so every tab and device shows the chat unread.
+
+        Args:
+            conversation_id: UUID of the conversation to mark unread.
+            user: Authenticated caller; must own the row or hold its
+                ``editor`` grant.
+
+        Raises:
+            DomainError: 404 when unknown, 403 when the caller may not open it.
+        """
+        with Session(job_store.engine) as session:
+            row = session.get(AgentConversationModel, conversation_id)
+            if row is None:
+                raise DomainError("agent.conversation.not_found", status=404)
+            if row.username != user.username:
+                if not may_continue(session, row, user.username):
+                    raise DomainError("agent.conversation.forbidden", status=403)
+                # The read mark is the owner's: an editor leaves it alone.
+                return
+            row.last_seen_at = None
+            session.commit()
+
+    @router.delete(
         "/agent/conversations/{conversation_id}",
         status_code=204,
         summary="Permanently delete a conversation and its messages",

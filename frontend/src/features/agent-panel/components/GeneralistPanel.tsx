@@ -109,7 +109,7 @@ import { isLocale } from "@/shared/lib/locale";
 import { useLocale } from "@/shared/providers/locale-provider";
 import { useColorTheme } from "@/shared/providers/theme-provider";
 
-import { useConversationStore } from "../hooks/use-conversation-store";
+import { isMarkedUnread, useConversationStore } from "../hooks/use-conversation-store";
 import { useFork } from "../hooks/use-fork";
 import { useChatMedia } from "../hooks/use-chat-media";
 import { freeChatMediaUrls, resolveChatMediaUrl } from "../lib/chat-media";
@@ -139,7 +139,11 @@ import { SessionStatsCard, useSessionCard } from "./SessionStatsCard";
 import { useGeneralistAgent, type SessionEventContext } from "../hooks/use-generalist-agent";
 import { useGeneralistPanelState } from "../hooks/use-panel-state";
 import { useChatDeepLinks } from "../hooks/use-chat-deep-links";
-import { useResyncOnTurnEnd, useSeenOnLeave } from "../hooks/use-seen-on-leave";
+import {
+  useReloadOnServerTurn,
+  useResyncOnTurnEnd,
+  useSeenOnLeave,
+} from "../hooks/use-seen-on-leave";
 import {
   CONVERSATION_DELETED_EVENT,
   getConversation,
@@ -529,7 +533,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [updatePrefs, wizardCtx, startSubmitSplash, setTheme, setLocale, openSettingsTo, router],
   );
 
-  const store = useConversationStore({ enabled: panelDock !== null });
+  const store = useConversationStore({ enabled: panelDock !== null, poll: true });
   const reloadTitleLater = useTitleReloads(store.reloadTitle);
   // A new chat keeps its repository or folder here until its first turn creates it.
   const [draftWorkspace, setDraftWorkspace] = React.useState<ChatWorkspace | null>(null);
@@ -571,6 +575,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     },
     [store, keepSetupChat],
   );
+
+  // Chats whose turn followed one that the server ran by itself, so the chat on view may lack its reply.
+  const missedRepliesRef = React.useRef(new Set<string>());
+  const noteMissedReply = React.useCallback((id: string) => {
+    missedRepliesRef.current.add(id);
+  }, []);
 
   const agent = useGeneralistAgent({
     wizardState: effectiveWizard,
@@ -645,11 +655,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         if (!detail) return;
         agent.openConversation(id, hideKickoffs(detail.messages));
         setWorkspaceOverride({ id, workspace: detail.workspace ?? null });
+      } else {
+        // The server may have run a turn of the kept chat while another chat showed.
+        noteMissedReply(id);
       }
       store.setActiveId(id);
       store.markSeen(id);
     },
-    [agent, store],
+    [agent, store, noteMissedReply],
   );
 
   const handleNewConversation = React.useCallback(() => {
@@ -797,6 +810,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         // new one. A restart to a new id during the load keeps the setup.
         if (run !== setupRunRef.current || setupChatRef.current === null) return;
         settleSetupLoad(saved, load);
+      } else {
+        // The server may have run a turn of the kept chat while another chat showed.
+        noteMissedReply(saved.id);
       }
       // A screen change during the load set that screen's own kickoff, and a
       // return to this screen during the load already sent its kickoff.
@@ -804,7 +820,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         setKickoffScreen(kickoff);
       }
     },
-    [keepSetupChat, newSession, openConversation, activateConversation, settleSetupLoad],
+    [keepSetupChat, newSession, openConversation, activateConversation, settleSetupLoad, noteMissedReply],
   );
   React.useEffect(() => {
     const from = shownScreenRef.current;
@@ -1115,8 +1131,33 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   React.useEffect(() => {
     reportWorkspace(shownWorkspace);
   }, [reportWorkspace, shownWorkspace]);
-  useSeenOnLeave(shownChatId, activeBusy, panelDock !== null, store.markSeen);
+  useSeenOnLeave(shownChatId, activeBusy, panelDock !== null, store.markSeen, isMarkedUnread);
   useResyncOnTurnEnd(agent.busyConversationIds, store.resync);
+  // A background-agent reply that the server ran by itself shows without a reopen.
+  const reloadLiveChat = agent.reloadConversation;
+  const reloadShownChat = React.useCallback(
+    async (id: string) => {
+      const taken = await reloadLiveChat(id, async () => {
+        const detail = await getConversation(id);
+        return detail && hideKickoffs(detail.messages);
+      });
+      if (!taken) noteMissedReply(id);
+    },
+    [reloadLiveChat, noteMissedReply],
+  );
+  useReloadOnServerTurn(
+    shownChatId,
+    activeBusy,
+    store.serverActivity.busy,
+    store.conversations,
+    reloadShownChat,
+  );
+  // An error stays on view with its Retry, so the read waits for a turn that ends well.
+  const turnFailed = Boolean(agent.error);
+  React.useEffect(() => {
+    if (!shownChatId || activeBusy || compacting || turnFailed) return;
+    if (missedRepliesRef.current.delete(shownChatId)) void reloadShownChat(shownChatId);
+  }, [shownChatId, activeBusy, compacting, turnFailed, reloadShownChat]);
 
   // The sidebar's Chats view deletes through its own store. It asks first, so the
   // stream stops before the delete request, as a running turn would save to the chat.

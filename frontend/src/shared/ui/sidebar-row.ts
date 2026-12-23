@@ -1,3 +1,48 @@
+import type { KeyboardEvent, MouseEvent, PointerEvent } from "react";
+
+/**
+ * Make a sidebar context menu trigger ignore a press that is not its own. React also sends it
+ * the presses in menus and dialogs opened from inside it, and in a trigger nested in it.
+ * Set it as the trigger's `onContextMenu` and `onPointerDown`.
+ */
+export function ignoreForeignPress(event: MouseEvent) {
+  const nearest = (event.target as Element).closest('[data-slot="context-menu-trigger"]');
+  // Radix skips its handler when this flag is set. preventDefault() would also set it, but it
+  // would block the browser's own menu, which has Paste for a dialog's text field.
+  if (nearest !== event.currentTarget) event.defaultPrevented = true;
+}
+
+/**
+ * Keep a touch or pen press on a chat row from the list around it. The list's context menu
+ * opens after a long press, so without this it opens over the row's own menu.
+ */
+export function keepLongPress(event: PointerEvent) {
+  if (event.pointerType !== "mouse") event.stopPropagation();
+}
+
+/**
+ * Open the focused element's right-click menu with Shift+F10 or the menu key.
+ * macOS sends no contextmenu event for these keys, so this sends one.
+ *
+ * Args:
+ *   e: The key press; one that comes from a child, such as a row, is ignored.
+ */
+export function openMenuByKey(e: KeyboardEvent<HTMLElement>) {
+  if (e.target !== e.currentTarget) return;
+  if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
+  e.preventDefault();
+  const box = e.currentTarget.getBoundingClientRect();
+  e.currentTarget.dispatchEvent(
+    new window.MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: box.left + box.width / 2,
+      // A scrolled list starts above the window.
+      clientY: Math.max(box.top, 0) + 16,
+    }),
+  );
+}
+
 // One look for the optimization rows and the chat rows in the sidebar.
 // The row's first child is its main link or button: the press, the focus ring
 // and the inline-start edge bar follow it. The menu button sits over the
