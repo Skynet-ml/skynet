@@ -52,6 +52,7 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
     ...init,
     headers: init.body ? { "Content-Type": "application/json" } : undefined,
   });
+  if (res.status === 409) throw new AccountRefusedError();
   if (!res.ok) throw new Error(`terminal: ${res.status}`);
   return (await res.json()) as T;
 }
@@ -66,9 +67,40 @@ function inOrder<T>(run: () => Promise<T>): Promise<T> {
   return next;
 }
 
+// The CLI accounts the user picked in the chat on view. A new shell gets them, so a CLI typed in
+// it uses the account that the chat's next message uses. A new chat has no id, as its draft key.
+let picked: { chat: string | null; accounts: Readonly<Record<string, string>> } = { chat: null, accounts: {} };
+
+/** Tell the Terminal tab the account picks of the chat on view. */
+export function setTerminalAccounts(
+  chat: string | null,
+  accounts: Readonly<Record<string, string>>,
+): void {
+  picked = { chat, accounts };
+}
+
+/** The backend would start the shell on an account that the user did not choose. */
+class AccountRefusedError extends Error {}
+
+/** The body part with the picks of `chat`; throws when the user must choose an account first. */
+function accountsFor(chat: string): { accounts?: Readonly<Record<string, string>> } {
+  const { accounts } = picked;
+  const same = picked.chat === null ? chat.startsWith("draft-") : picked.chat === chat;
+  if (!same || Object.keys(accounts).length === 0) return {};
+  // An empty pick means that the chat's account is not known.
+  if (Object.values(accounts).includes("")) throw new AccountRefusedError();
+  return { accounts };
+}
+
 /** Start a tab's shell, or return the one that runs. */
 const openTerminal = (chat: string, tab: number) =>
-  inOrder(() => call<TerminalState>(`${terminalPath(chat)}${tabQuery(tab)}`, { method: "POST" }));
+  inOrder(async () => {
+    const body = accountsFor(chat);
+    return call<TerminalState>(`${terminalPath(chat)}${tabQuery(tab)}`, {
+      method: "POST",
+      ...(body.accounts ? { body: JSON.stringify(body) } : {}),
+    });
+  });
 
 /**
  * Type a one-line command into the chat's shell and press Enter, for the Run button on a
@@ -77,10 +109,19 @@ const openTerminal = (chat: string, tab: number) =>
 export async function runInTerminal(chat: string, command: string): Promise<void> {
   openPaneTab({ kind: "terminal", ref: null, preview: false });
   await last;
-  const reply = await call<{ outcome: string }>(`${terminalPath(chat)}/run`, {
-    method: "POST",
-    body: JSON.stringify({ command }),
-  }).catch(() => null);
+  let refused = false;
+  const reply = await (async () =>
+    call<{ outcome: string }>(`${terminalPath(chat)}/run`, {
+      method: "POST",
+      body: JSON.stringify({ command, ...accountsFor(chat) }),
+    }))().catch((error: unknown) => {
+    refused = error instanceof AccountRefusedError;
+    return null;
+  });
+  if (refused) {
+    toast.error(msg("cli_accounts.terminal_refused"));
+    return;
+  }
   const outcome = reply?.outcome;
   if (outcome === "typed") return;
   // Skynet never types over a command that runs or a line the user started.
@@ -188,14 +229,20 @@ export function useMovedShells(
  */
 function ChatTerminal({ chat, tab, active }: { chat: string; tab: number; active: boolean }) {
   const [state, setState] = React.useState<TerminalState | null>(null);
-  const [failed, setFailed] = React.useState(false);
+  const [failed, setFailed] = React.useState<
+    "agent.terminal.start_failed" | "cli_accounts.terminal_refused" | null
+  >(null);
   const control = React.useRef<XtermControl>(null);
 
   const open = React.useCallback(async () => {
-    setFailed(false);
-    const next = await openTerminal(chat, tab).catch(() => null);
-    if (next) setState(next);
-    else setFailed(true);
+    setFailed(null);
+    try {
+      setState(await openTerminal(chat, tab));
+    } catch (error) {
+      setFailed(
+        error instanceof AccountRefusedError ? "cli_accounts.terminal_refused" : "agent.terminal.start_failed",
+      );
+    }
   }, [chat, tab]);
 
   React.useEffect(() => {
@@ -237,7 +284,7 @@ function ChatTerminal({ chat, tab, active }: { chat: string; tab: number; active
     return (
       <EmptyState
         icon={Terminal}
-        text={msg("agent.terminal.start_failed")}
+        text={msg(failed)}
         action={msg("agent.terminal.restart")}
         onAction={() => void open()}
       />

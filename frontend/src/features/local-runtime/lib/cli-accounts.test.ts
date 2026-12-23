@@ -15,7 +15,7 @@ registerHooks({
 });
 
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-const { accountErrorKey, chatAccount, pickedCliAccount } = await import("./cli-accounts.ts");
+const { accountErrorKey, carriedAccounts, chatAccount, codexAccountOf, pickedCliAccount } = await import("./cli-accounts.ts");
 
 const account = (id: string, extra = {}) => ({ id, name: id, default: false, paused: false, ...extra });
 const data = (chat: Record<string, string> = {}): CliAccounts => ({
@@ -71,4 +71,34 @@ test("a paused account is open only to the chat that already uses it", () => {
 test("an unknown reason gets the general message", () => {
   assert.equal(accountErrorKey("in_use"), "cli_accounts.error.in_use");
   assert.equal(accountErrorKey("toString"), "cli_accounts.error.failed");
+});
+
+test("an account that is not known is asked for, also with one account, until a pick", () => {
+  const lost = { ...data(), chat_unreadable: ["claude-code", "codex-cli"] };
+  assert.equal(chatAccount(lost, "claude-code")?.current, null);
+  assert.equal(chatAccount(lost, "claude-code")?.unreadable, true);
+  assert.deepEqual(chatAccount(lost, "codex-cli")?.rows.map((row) => row.id), ["first"]);
+  assert.equal(chatAccount(lost, "claude-code", "work")?.current?.id, "work");
+  assert.equal(chatAccount(lost, "claude-code", "work")?.unreadable, false);
+  // A chat that moved without a known account carries the empty pick.
+  assert.equal(chatAccount(data({ "claude-code": "work" }), "claude-code", "")?.unreadable, true);
+  assert.equal(chatAccount(data({ "claude-code": "gone" }), "claude-code")?.unreadable, false);
+});
+
+test("the Codex model list follows the pick, then the chat, then the default", () => {
+  assert.equal(codexAccountOf(null, {}), "");
+  assert.equal(codexAccountOf(data({ "codex-cli": "work" }), {}), "work");
+  assert.equal(codexAccountOf(data({ "codex-cli": "work" }), { "codex-cli": "first" }), "first");
+});
+
+test("a chat that moves keeps its accounts and marks the ones that are not known", () => {
+  const chat = data({ "claude-code": "work" });
+  assert.deepEqual(carriedAccounts(chat, {}, "c1"), { "claude-code": "work" });
+  assert.deepEqual(carriedAccounts(chat, { "claude-code": "first" }, "c1"), { "claude-code": "first" });
+  assert.deepEqual(carriedAccounts({ ...chat, chat_unreadable: ["codex-cli"] }, {}, "c1"), {
+    "claude-code": "work",
+    "codex-cli": "",
+  });
+  assert.deepEqual(carriedAccounts(null, { "claude-code": "work" }, "c1"), { "claude-code": "work", "codex-cli": "" });
+  assert.deepEqual(carriedAccounts(null, {}, null), {});
 });

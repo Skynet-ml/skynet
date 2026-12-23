@@ -260,6 +260,12 @@ export function streamGeneralistAgent(
   handlers: GeneralistAgentHandlers,
   source: ApiSource = "local",
 ): Promise<void> {
+  // An empty account means "not known" (ASK_ACCOUNT). The backend would take the default one,
+  // which the user did not choose, so the turn stops here and Retry works after a pick.
+  if (req.cli_account === "") {
+    handlers.onError?.(msg("cli_accounts.unknown"));
+    return Promise.resolve();
+  }
   return streamAgentRoute("/optimizations/generalist-agent", req, handlers, source);
 }
 
@@ -416,6 +422,7 @@ export type CliPrewarmRequest = Pick<
  * Desktop does for a draft. A failure only means the first turn starts cold.
  */
 export async function prewarmHostCli(body: CliPrewarmRequest): Promise<void> {
+  if (body.cli_account === "") return;
   try {
     await fetchWithAuthRetry(`${apiBase()}/local/cli-usage/prewarm`, {
       method: "POST",

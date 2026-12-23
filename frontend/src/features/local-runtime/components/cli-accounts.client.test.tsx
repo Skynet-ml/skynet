@@ -83,10 +83,16 @@ interface Sent {
   body: Record<string, unknown> | null;
 }
 
+/** Holds back the sign-in states while a test looks at the row. */
+let gate: Promise<void> | undefined;
+/** Why a sign-in does not start; `no_sign_in` means that the account needs none. */
+let loginRefusal = "start_failed";
+
 /** Mount the section on a fake backend; `refuse` is the reason the next change gets. */
 async function mount(rows: CliAccount[], signedIn: Record<string, boolean | null> = {}, refuse?: string) {
   let accounts = rows;
   const sent: Sent[] = [];
+  const logins: string[] = [];
   globalThis.fetch = async (input, init) => {
     const path = decodeURIComponent(String(input).replace("http://api.test", ""));
     const method = init?.method ?? "GET";
@@ -94,7 +100,14 @@ async function mount(rows: CliAccount[], signedIn: Record<string, boolean | null
     if (path === "/local/host-cli/providers") {
       return json({ providers: [cli("claude-code", "Claude"), cli("codex-cli", "Codex", false)] });
     }
-    if (path.endsWith("/status")) return json({ signed_in: signedIn[path.split("/").at(-2)!] ?? null });
+    if (path.endsWith("/status")) {
+      await gate;
+      return json({ signed_in: signedIn[path.split("/").at(-2)!] ?? null });
+    }
+    if (path.endsWith("/login")) {
+      logins.push(path.split("/").at(-2)!);
+      return json({ detail: loginRefusal }, 409);
+    }
     if (!path.startsWith("/local/host-cli/accounts")) return json({ detail: "not here" }, 404);
     if (method !== "GET") {
       const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : null;
@@ -134,6 +147,7 @@ async function mount(rows: CliAccount[], signedIn: Record<string, boolean | null
   return {
     host,
     sent,
+    logins,
     row: (id: string) => host.querySelector<HTMLElement>(`[data-account="${id}"]`),
     button: (name: string) => find("button", name),
     click: (name: string) => click(find("button", name)),
@@ -255,6 +269,102 @@ void test("a refused name keeps the form open", async () => {
     assert.equal(m.sent.length, 1);
     assert.equal(m.host.querySelector("input")?.value, "Work");
   } finally {
+    await m.unmount();
+  }
+});
+
+void test("each account signs in under its own id, the first one too", async () => {
+  const m = await mount([first, work], { first: false, work: false });
+  try {
+    const signIn = (id: string) => [...m.row(id)!.querySelectorAll("button")].find((b) => b.textContent === "Sign in");
+    for (const id of ["first", "work"]) {
+      await act(async () => signIn(id)!.click());
+      const prompt = [...m.row(id)!.querySelectorAll("button")].find((b) => /Press Enter/.test(b.textContent ?? ""));
+      await act(async () => prompt!.click());
+      await act(async () => {
+        for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+      });
+    }
+    assert.deepEqual([...new Set(m.logins)], ["claude-code@first", "claude-code@work"]);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("the keyboard focus stays in the list through a rename, a pause, an add and a removal", async () => {
+  const m = await mount([first, work], { first: true, work: true });
+  const settle = () => act(async () => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+  const focused = () => {
+    const el = document.activeElement;
+    return el?.getAttribute("aria-label") ?? el?.textContent;
+  };
+  try {
+    await m.openMenu("Work");
+    await m.pick("Rename");
+    await settle();
+    assert.equal(focused(), "Account name");
+    await m.click("Cancel");
+    assert.equal(focused(), "Actions for Work");
+    await m.openMenu("Work");
+    await m.pick("Pause");
+    await settle();
+    assert.equal(focused(), "Actions for Work");
+    await m.click("Add account");
+    await m.click("Cancel");
+    assert.equal(focused(), "Add account");
+    await m.openMenu("Work");
+    await m.pick("Remove");
+    const dialog = document.querySelector('[role="alertdialog"], [role="dialog"]')!;
+    await act(async () => [...dialog.querySelectorAll("button")].find((b) => b.textContent === "Remove")!.click());
+    await settle();
+    assert.equal(m.row("work"), null);
+    assert.equal(focused(), "Add account");
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("a removal that fails after the sign-out shows the account as signed out", async () => {
+  const signedIn: Record<string, boolean> = { first: true, work: true };
+  const m = await mount([first, work], signedIn, "trash_failed");
+  try {
+    await m.openMenu("Work");
+    await m.pick("Remove");
+    signedIn.work = false;
+    const dialog = document.querySelector('[role="alertdialog"], [role="dialog"]')!;
+    await act(async () => [...dialog.querySelectorAll("button")].find((b) => b.textContent === "Remove")!.click());
+    await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+    assert.match(m.row("work")?.textContent ?? "", /Not signed in/);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("a finished sign-in offers no second one while the new state loads", async () => {
+  const signedIn: Record<string, boolean> = { first: true, work: false };
+  const m = await mount([first, work], signedIn);
+  const inRow = (name: RegExp) =>
+    [...m.row("work")!.querySelectorAll("button")].find((b) => name.test(b.textContent ?? ""));
+  let release = () => {};
+  loginRefusal = "no_sign_in";
+  try {
+    await act(async () => inRow(/^Sign in$/)!.click());
+    gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    await act(async () => inRow(/Press Enter/)!.click());
+    await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+    assert.ok(!inRow(/Press Enter|Cancel/), "the sign-in closed");
+    assert.ok(!inRow(/^Sign in$/), "no second sign-in");
+    assert.equal(document.activeElement?.getAttribute("aria-label"), "Actions for Work");
+    signedIn.work = true;
+    release();
+    await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+    assert.match(m.row("work")?.textContent ?? "", /Signed in/);
+  } finally {
+    release();
+    gate = undefined;
+    loginRefusal = "start_failed";
     await m.unmount();
   }
 });

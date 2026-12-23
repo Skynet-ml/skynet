@@ -12,6 +12,7 @@ import {
   type MenuSide,
 } from "@/features/local-runtime";
 import {
+  ArrowClockwise,
   Check,
   CaretUp,
   Coins,
@@ -105,6 +106,8 @@ export interface ModelMenuAccounts {
   /** What a switch does, or why the user must choose. */
   note: string | null;
   onPick: (id: string) => void;
+  /** Loads the accounts again; present only when they did not load. */
+  onRetry?: () => void;
   /** Opens the place that adds and changes accounts. */
   onManage: () => void;
 }
@@ -811,6 +814,19 @@ export function ComposerModelMenu({
               <p role="status" className="px-3 py-1 text-xs text-muted-foreground">
                 {accounts.note}
               </p>
+            )}
+            {accounts.onRetry && (
+              <DropdownMenuItem
+                className="rounded-none px-3 text-sm"
+                onSelect={(event) => {
+                  // The menu stays open to show the accounts.
+                  event.preventDefault();
+                  accounts.onRetry?.();
+                }}
+              >
+                <ArrowClockwise aria-hidden className="size-4 shrink-0" />
+                {msg("local_providers.retry")}
+              </DropdownMenuItem>
             )}
             <DropdownMenuItem
               className="rounded-none px-3 text-sm"

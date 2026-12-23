@@ -101,6 +101,7 @@ import {
   menuPickState,
   RETIRED_AUTO_MODEL,
   useChatCliAccount,
+  useChatCliAccounts,
   useLocalAgentMenuModels,
   useLocalSkills,
 } from "@/features/local-runtime";
@@ -113,7 +114,7 @@ import {
 } from "@/features/settings";
 import { I18N_KEY } from "@/shared/lib/i18n";
 import { isColorTheme } from "@/shared/lib/color-theme";
-import { openPaneTab, paneTabAction, requestSetupLaunch, runInTerminal } from "@/features/artifacts";
+import { openPaneTab, paneTabAction, requestSetupLaunch, runInTerminal, setTerminalAccounts } from "@/features/artifacts";
 import {
   openSubagents,
   publishSubagents,
@@ -654,6 +655,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     id: agent.conversationId,
     messages: agent.messages,
     busy: false,
+    // The account picks of the chat, and what a chat that replaces it must keep.
+    picks: agent.cliAccounts,
+    accounts: agent.cliAccounts,
   });
   const streaming = agent.status === "streaming";
   const asked = React.useMemo(() => askedQuestions(agent.messages), [agent.messages]);
@@ -792,7 +796,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     (messages: AgentMessage[]) => {
       setupMessagesRef.current = messages;
       keepSetupChat(newSetupChatId());
-      openConversation(null, messages, { moveQueue: true });
+      // The new chat has no record of the old chat's accounts, so they move with the messages.
+      openConversation(null, messages, { moveQueue: true, cliAccounts: liveChatRef.current.accounts });
     },
     [keepSetupChat, openConversation],
   );
@@ -827,6 +832,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           openConversation(
             opened.id,
             keepHiddenTurns(hideKickoffs(load.detail.messages), opened.messages),
+            { cliAccounts: live.picks },
           );
         }
       } else if (
@@ -1007,7 +1013,21 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       if (!ok) setWorkspaceOverride({ id, workspace: before });
     });
   };
-  const localMenu = useLocalAgentMenuModels(agent.model, webChat);
+  const setCliAccount = agent.setCliAccount;
+  const cliPicks = agent.cliAccounts;
+  const chatAccounts = useChatCliAccounts({
+    chat: webChat ? null : agentConversationId,
+    picks: cliPicks,
+    // A turn records the chat's account, so the list loads again when one ends.
+    turn: activeBusy,
+    onPick: setCliAccount,
+  });
+  const carriedAccounts = chatAccounts.carried;
+  // Before the Terminal tab's own effect, which can start a shell in the same commit.
+  React.useLayoutEffect(() => {
+    setTerminalAccounts(agentConversationId, cliPicks);
+  }, [agentConversationId, cliPicks]);
+  const localMenu = useLocalAgentMenuModels(agent.model, webChat, false, chatAccounts.codexAccount);
   // Not in activeBusy: that also locks the composer, which stays open during /compact.
   // It counts as busy for the live chat, so a fork that returns during it does not
   // switch away, and a 404 on a setup chat's load waits for the next turn to restart it.
@@ -1017,13 +1037,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       id: agentConversationId,
       messages: agentMessages,
       busy: activeBusy || compacting,
+      picks: cliPicks,
+      accounts: carriedAccounts,
     };
     kickoffTurnRef.current = trackKickoffTurn(kickoffTurnRef.current, activeBusy);
     const id = setupChatRef.current;
     if (!id || agentConversationId !== id || activeBusy) return;
     setupMessagesRef.current = agentMessages;
     keepSetupChat(id);
-  }, [agentMessages, agentConversationId, activeBusy, compacting, keepSetupChat]);
+  }, [agentMessages, agentConversationId, activeBusy, compacting, keepSetupChat, cliPicks, carriedAccounts]);
   const agentErrorCode = agent.errorCode;
   React.useEffect(() => {
     if (setupChatGone(setupChatRef.current, agentConversationId, agentErrorCode)) {
@@ -1543,14 +1565,16 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     ? agent.model
     : localMenu.models?.[0]?.value;
   const cliCaps = localMenu.capabilities?.get(cliModel ?? "");
-  const { provider: cliProvider, account: cliAccount } = useChatCliAccount({
-    chat: webChat ? null : agentConversationId,
+  const {
+    provider: cliProvider,
+    account: cliAccount,
+    failed: cliAccountsFailed,
+  } = useChatCliAccount({
+    accounts: chatAccounts,
     model: localMenu.side === "local" ? cliModel : null,
-    picks: agent.cliAccounts,
-    // A turn records the chat's account, so the list loads again when one ends.
-    turn: activeBusy,
+    picks: cliPicks,
   });
-  const setCliAccount = agent.setCliAccount;
+  const cliAccountRows = cliAccount?.rows;
   // T3 shows a subagent's Stop only where a stop can reach it. The server marks each such
   // subagent when it registers the stop, so a CLI or chat that cannot stop it shows no Stop.
   // A turn's own subagent stops only in the last turn; one that works on after its launch, at any time.
@@ -1697,6 +1721,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         <CliTurnParts
           message={message}
           streaming={message === lastMessage && activeBusy}
+          accounts={cliAccountRows}
           onContinueWith={
             // With another CLI's model chosen, the account would not take the message.
             message === lastMessage && !activeBusy && message.notices?.some((n) => n.limit?.provider === cliProvider)
@@ -1708,7 +1733,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           }
         />
       ) : null,
-    [lastMessage, activeBusy, cliProvider, setCliAccount, agentSend],
+    [lastMessage, activeBusy, cliProvider, cliAccountRows, setCliAccount, agentSend],
   );
   const rollbackBlocked = rollbackRefused(cliCaps);
 
@@ -2026,18 +2051,23 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         side={localMenu.side}
         onAddProvider={localMenu.side === "local" ? () => setAddingProvider(true) : undefined}
         accounts={
-          cliProvider && cliAccount
+          cliProvider && (cliAccount || cliAccountsFailed)
             ? {
-                rows: cliAccount.rows.map((row) => ({ ...row, name: cliAccountName(row) })),
-                current: cliAccount.current?.id ?? null,
-                note: !cliAccount.current
-                  ? msg("cli_accounts.menu.removed")
-                  : cliAccount.switches
-                    ? msg("cli_accounts.menu.switch", {
-                        cli: HOST_CLI_PROVIDERS[cliProvider] ?? cliProvider,
-                        name: cliAccountName(cliAccount.current),
-                      })
-                    : null,
+                rows: (cliAccount?.rows ?? []).map((row) => ({ ...row, name: cliAccountName(row) })),
+                current: cliAccount?.current?.id ?? null,
+                note: !cliAccount
+                  ? msg("cli_accounts.load_failed")
+                  : cliAccount.unreadable
+                    ? msg("cli_accounts.menu.unreadable")
+                    : !cliAccount.current
+                      ? msg("cli_accounts.menu.removed")
+                      : cliAccount.switches
+                        ? msg("cli_accounts.menu.switch", {
+                            cli: HOST_CLI_PROVIDERS[cliProvider] ?? cliProvider,
+                            name: cliAccountName(cliAccount.current),
+                          })
+                        : null,
+                onRetry: cliAccount ? undefined : chatAccounts.reload,
                 onPick: (id) => setCliAccount(cliProvider, id),
                 onManage: () => openSettingsTo("providers"),
               }

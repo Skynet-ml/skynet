@@ -184,8 +184,9 @@ export interface GeneralistAgentState {
   /**
    * Open a conversation as the displayed session. A null id shows messages
    * the server has no copy of: the next turn saves a new conversation.
+   * `cliAccounts` are the account picks the session starts with.
    */
-  openConversation: (id: string | null, messages: AgentMessage[], options?: { moveQueue?: boolean }) => void;
+  openConversation: (id: string | null, messages: AgentMessage[], options?: OpenOptions) => void;
   /**
    * Show the saved messages that `read` returns in the live session of this conversation, which
    * keeps its goal, queue, context use and Stop state. Resolves false when the chat did not
@@ -268,6 +269,11 @@ const MAX_PARALLEL_STREAMS = 4;
 
 // The first session's key; ``keyCounterRef`` therefore starts at 1.
 const INITIAL_SESSION_KEY = "session-0";
+
+interface OpenOptions {
+  moveQueue?: boolean;
+  cliAccounts?: Record<string, string>;
+}
 
 /** Per-session render state — everything the panel needs to draw one chat. */
 interface SessionView {
@@ -2035,6 +2041,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         // T3 keeps a thread's goal; a reload of a saved chat would lose it. The CLI sends a goal
         // again only when it changes. A chat with no id can never open again, and a cleared goal shows nothing.
         if (session.conversationId !== null && session.goal?.objective.trim()) continue;
+        // An account pick lives only here until a turn records it.
+        if (Object.keys(session.cliAccounts).length > 0) continue;
         draft.delete(key);
         runtimesRef.current.delete(key);
         dropSteerQueue(key);
@@ -2048,9 +2056,17 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     if (cur && cur.status === "idle" && cur.messages.length === 0 && cur.conversationId === null) {
       return;
     }
-    const key = nextKey();
+    // An empty chat with an account pick waits for its first message; the pick is its only trace.
+    const waiting = [...sessionsRef.current.values()].find(
+      (s) =>
+        s.status === "idle" &&
+        s.messages.length === 0 &&
+        s.conversationId === null &&
+        Object.keys(s.cliAccounts).length > 0,
+    );
+    const key = waiting?.key ?? nextKey();
     commit((draft) => {
-      draft.set(key, blankSession(key));
+      if (!waiting) draft.set(key, blankSession(key));
       pruneInactive(draft, key);
     });
     setActive(key);
@@ -2075,7 +2091,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   );
 
   const openConversation = React.useCallback(
-    (id: string | null, loaded: AgentMessage[], options?: { moveQueue?: boolean }) => {
+    (id: string | null, loaded: AgentMessage[], options?: OpenOptions) => {
       const from = options?.moveQueue ? steerQueues.get(activeKeyRef.current) : undefined;
       const moved = (from?.getSnapshot().queued ?? []).flatMap((item) => from?.take(item.id) ?? []);
       const key = nextKey();
@@ -2084,6 +2100,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           ...blankSession(key),
           conversationId: id,
           messages: loaded,
+          cliAccounts: options?.cliAccounts ?? {},
         });
         pruneInactive(draft, key);
       });

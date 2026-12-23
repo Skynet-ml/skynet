@@ -36,5 +36,10 @@ export {
 export { cliLabel } from "@/shared/ui/cli-logo";
 export { AddProviderDialog, ProviderSetupList } from "./components/ProviderSetup";
 export { CliAccountsSection } from "./components/CliAccounts";
-export { cliAccountName, useChatCliAccount } from "./hooks/use-cli-accounts";
-export { pickedCliAccount } from "./lib/cli-accounts";
+export {
+  cliAccountName,
+  cliAccountSignedIn,
+  useChatCliAccount,
+  useChatCliAccounts,
+} from "./hooks/use-cli-accounts";
+export { ASK_ACCOUNT, pickedCliAccount } from "./lib/cli-accounts";

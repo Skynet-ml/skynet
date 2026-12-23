@@ -88,6 +88,46 @@ test("pruning keeps an idle chat with messages and no server id, which the serve
   assert.deepEqual([...sessions.keys()], ["setup"]);
 });
 
+test("an account pick that no turn sent keeps its idle chat, and the next empty chat takes it", () => {
+  const blankSession = expression(hook, "blankSession", {});
+  const picked = { ...blankSession("draft"), cliAccounts: { "claude-code": "work" } };
+  const saved = { ...blankSession("saved"), conversationId: "c1", cliAccounts: { "claude-code": "work" } };
+  const sessions = new Map<string, any>([["draft", picked], ["saved", saved], ["idle", blankSession("idle")]]);
+  const pruneInactive = expression(hook, "pruneInactive", {
+    isBusy: () => false, steerQueues: new Map(), runtimesRef: { current: new Map() }, dropSteerQueue: () => {},
+  });
+  pruneInactive(sessions, "other");
+  assert.deepEqual([...sessions.keys()], ["draft", "saved"]);
+
+  const shown: string[] = [];
+  const newSession = expression(hook, "newSession", {
+    sessionsRef: { current: sessions }, activeKeyRef: { current: "saved" }, nextKey: () => "fresh", blankSession,
+    commit: (mutate: (d: Map<string, any>) => void) => mutate(sessions), pruneInactive,
+    setActive: (key: string) => shown.push(key),
+  });
+  newSession();
+  assert.deepEqual(shown, ["draft"]);
+  assert.deepEqual(sessions.get("draft")?.cliAccounts, { "claude-code": "work" });
+});
+
+test("openConversation starts the chat with the accounts it gets", () => {
+  const draft = new Map<string, any>();
+  const open = expression(hook, "openConversation", {
+    nextKey: () => "k", commit: (mutate: (d: Map<string, any>) => void) => mutate(draft),
+    blankSession: expression(hook, "blankSession", {}), pruneInactive: () => {}, setActive: () => {},
+  });
+  open("c1", [], { cliAccounts: { "codex-cli": "work" } });
+  assert.deepEqual(draft.get("k")?.cliAccounts, { "codex-cli": "work" });
+});
+
+test("a setup chat that loads its saved messages keeps the account pick", () => {
+  const picks = { "claude-code": "work" };
+  const opened = { id: "c1", messages: [] };
+  const chat = setupChat({ live: { ...opened, picks } });
+  chat.settleSetupLoad(opened, { detail: { messages: tab }, missing: false });
+  assert.deepEqual(chat.moves, [{ cliAccounts: picks }]);
+});
+
 test("openConversation with no id shows the messages with no server id", () => {
   const draft = new Map<string, any>();
   let key = 0;
@@ -138,7 +178,7 @@ test("only a setup chat with a server id counts as saved", () => {
 // The panel's setup chat callbacks, wired to each other, with the hook and the API stubbed.
 function setupChat(options: {
   setupId?: string | null;
-  live?: { id: string | null; messages: unknown[]; busy?: boolean };
+  live?: { id: string | null; messages: unknown[]; busy?: boolean; picks?: object; accounts?: object };
   load?: (id: string) => Promise<unknown>;
   active?: boolean;
   screen?: string | null;
@@ -163,7 +203,7 @@ function setupChat(options: {
     moves.push(open);
   };
   const restartSetupChat = expression(panel, "restartSetupChat", {
-    setupMessagesRef, keepSetupChat, newSetupChatId, openConversation,
+    setupMessagesRef, keepSetupChat, newSetupChatId, openConversation, liveChatRef,
   });
   const retryInNewSetupChat = expression(panel, "retryInNewSetupChat", {
     unansweredTurn, restartSetupChat, SCREEN_KICKOFF, shownScreenRef, kickoffTurnRef,
@@ -279,9 +319,11 @@ test("a screen whose kickoff ran during the load gets no second kickoff when the
 });
 
 test("a restarted setup chat takes the old chat's queued follow-ups", () => {
-  const chat = setupChat({ live: { id: "c1", messages: tab } });
+  // The old chat's accounts go along: one is known and one is not.
+  const accounts = { "claude-code": "work", "codex-cli": "" };
+  const chat = setupChat({ live: { id: "c1", messages: tab, accounts } });
   chat.restartSetupChat(tab);
-  assert.deepEqual(chat.moves, [{ moveQueue: true }]);
+  assert.deepEqual(chat.moves, [{ moveQueue: true, cliAccounts: { "claude-code": "work", "codex-cli": "" } }]);
 });
 
 test("openConversation moves the shown chat's queued follow-ups when asked, and holds them", async () => {

@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { cliAccountName, HOST_CLI_PROVIDERS } from "@/features/local-runtime";
+import { cliAccountName, cliAccountSignedIn, HOST_CLI_PROVIDERS } from "@/features/local-runtime";
 import { formatReset } from "@/features/local-usage";
 import { CheckCircle, Info, Play, Target, Warning, WarningCircle } from "@/shared/ui/icons";
 import { formatMsg, msg } from "@/shared/lib/messages";
@@ -114,10 +114,13 @@ function commentaryOf(message: AgentMessage): string | undefined {
 export function CliTurnParts({
   message,
   streaming = false,
+  accounts,
   onContinueWith,
 }: {
   message: AgentMessage;
   streaming?: boolean;
+  /** The CLI's accounts as they are now; the message keeps the ones of its own time. */
+  accounts?: readonly AccountChoice[];
   /** Continues the chat on another account; absent when the limit is not the chat's latest state. */
   onContinueWith?: (limit: AccountLimit, account: string) => void;
 }) {
@@ -138,7 +141,7 @@ export function CliTurnParts({
       )}
       {notices.map((n, i) =>
         n.limit ? (
-          <AccountLimitRow key={i} limit={n.limit} onContinueWith={onContinueWith} />
+          <AccountLimitRow key={i} limit={n.limit} accounts={accounts} onContinueWith={onContinueWith} />
         ) : (
           <NoticeRow key={i} notice={n} recovered={noticeRecovered(n, message, streaming)} />
         ),
@@ -147,15 +150,67 @@ export function CliTurnParts({
   );
 }
 
+/** An account to choose; a disabled one cannot take this chat. */
+interface AccountChoice {
+  id: string;
+  name: string;
+  disabled: boolean;
+}
+
+/** Whether an account can take a message now. A CLI that gives no answer can still be signed in. */
+const canContinue = (provider: string, id: string) =>
+  cliAccountSignedIn(provider, id).then(
+    (signedIn) => signedIn !== false,
+    () => false,
+  );
+
 /** A CLI account at its usage limit. The user waits or picks another account; Skynet never switches by itself. */
 function AccountLimitRow({
   limit,
+  accounts = [],
   onContinueWith,
 }: {
   limit: AccountLimit;
+  accounts?: readonly AccountChoice[];
   onContinueWith?: (limit: AccountLimit, account: string) => void;
 }) {
   const [waits, setWaits] = React.useState(false);
+  // The accounts that answered that they can take the chat; the others are not offered.
+  const [ready, setReady] = React.useState<readonly string[]>([]);
+  const others = accounts.filter((row) => !row.disabled && limit.others.some((other) => other.id === row.id));
+  const offers = others.filter((row) => ready.includes(row.id));
+  const open = Boolean(onContinueWith) && !waits;
+  const ids = others.map((row) => row.id).join(" ");
+  const { provider } = limit;
+  React.useEffect(() => {
+    if (!open || !ids) return;
+    let active = true;
+    for (const id of ids.split(" ")) {
+      void canContinue(provider, id).then((can) => {
+        if (active) setReady((now) => [...now.filter((other) => other !== id), ...(can ? [id] : [])]);
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [open, ids, provider]);
+  // Empty when the chat moved on while a click asked the account again.
+  const continueRef = React.useRef<typeof onContinueWith>(undefined);
+  React.useEffect(() => {
+    continueRef.current = onContinueWith;
+    return () => {
+      continueRef.current = undefined;
+    };
+  }, [onContinueWith]);
+  const asking = React.useRef(false);
+  const continueWith = async (id: string) => {
+    if (asking.current) return;
+    asking.current = true;
+    const can = await canContinue(provider, id);
+    asking.current = false;
+    if (can) continueRef.current?.(limit, id);
+    else setReady((now) => now.filter((other) => other !== id));
+  };
   const cli = HOST_CLI_PROVIDERS[limit.provider] ?? limit.provider;
   const time =
     limit.resetsAt === null ? null : formatReset(new Date(limit.resetsAt).toISOString(), getActiveIntlLocale());
@@ -167,22 +222,24 @@ function AccountLimitRow({
           {msg("cli_accounts.limit.reached", { name: cliAccountName(limit.account), cli })}
           {time && ` ${msg("cli_accounts.limit.resets", { time })}`}
         </p>
-        {onContinueWith && !waits && (
+        {open && (
           <>
-            <p dir="auto" className="text-muted-foreground">
-              {msg("cli_accounts.limit.note")}
-            </p>
+            {offers.length > 0 && (
+              <p dir="auto" className="text-muted-foreground">
+                {msg("cli_accounts.limit.note")}
+              </p>
+            )}
             <div className="flex min-w-0 flex-wrap gap-2">
               <Button variant="outline" size="xs" onClick={() => setWaits(true)}>
                 {msg("cli_accounts.limit.wait")}
               </Button>
-              {limit.others.map((other) => (
+              {offers.map((other) => (
                 <Button
                   key={other.id}
                   variant="outline"
                   size="xs"
                   className="max-w-full"
-                  onClick={() => onContinueWith(limit, other.id)}
+                  onClick={() => void continueWith(other.id)}
                 >
                   <span className="truncate" dir="auto">
                     {msg("cli_accounts.limit.continue", { name: cliAccountName(other) })}

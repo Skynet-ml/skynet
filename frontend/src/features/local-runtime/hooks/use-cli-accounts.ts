@@ -5,11 +5,15 @@ import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import { msg } from "@/shared/lib/messages";
 import {
+  ACCOUNT_CLIS,
   ACCOUNTS_CHANGED_EVENT,
+  ASK_ACCOUNT,
+  carriedAccounts,
   chatAccount,
   type ChatAccount,
   type CliAccount,
   type CliAccounts,
+  codexAccountOf,
 } from "../lib/cli-accounts";
 import { hostCliProvider } from "../lib/local-models";
 
@@ -19,7 +23,14 @@ const BASE = "/local/host-cli/accounts";
 export const cliAccountName = (account: { name: string }) => account.name || msg("cli_accounts.this_mac");
 
 /** A refused change; `message` is the backend's reason. */
-export class CliAccountError extends Error {}
+export class CliAccountError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
 
 /** Call the Mac app's account routes and return the JSON body. */
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -29,7 +40,7 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   });
   if (res.ok) return (await res.json()) as T;
   const body = (await res.json().catch(() => null)) as { detail?: unknown } | null;
-  throw new CliAccountError(typeof body?.detail === "string" ? body.detail : "failed");
+  throw new CliAccountError(typeof body?.detail === "string" ? body.detail : "failed", res.status);
 }
 
 /** Run a change, then tell every open list to load again, also after a change that failed halfway. */
@@ -77,6 +88,20 @@ export async function cliAccountSignedIn(provider: string, id: string): Promise<
   return (await call<{ signed_in: boolean | null }>(`${accountPath(provider, id)}/status`)).signed_in;
 }
 
+/** The accounts, and the ones `chat` uses. A chat that the server lost has a list but no known account. */
+async function loadAccounts(chat: string | null): Promise<{ data: CliAccounts; lost: boolean }> {
+  if (!chat) return { data: await call<CliAccounts>(BASE), lost: false };
+  try {
+    return { data: await call<CliAccounts>(`${BASE}?chat=${encodeURIComponent(chat)}`), lost: false };
+  } catch (error) {
+    if (!(error instanceof CliAccountError) || error.status !== 404) throw error;
+    const data = await call<CliAccounts>(BASE);
+    // With one account there is nothing to mistake.
+    const chat_unreadable = Object.keys(data.accounts).filter((cli) => data.accounts[cli]!.length > 1);
+    return { data: { ...data, chat_unreadable }, lost: true };
+  }
+}
+
 /**
  * The accounts of the Mac's CLIs, and the ones a chat uses. Hosted builds load nothing.
  * `turn` is any value that changes when a turn ends: a chat's first turn records its account.
@@ -87,7 +112,7 @@ export function useCliAccounts(
 ): { data: CliAccounts | null; error: boolean; reload: () => void } {
   const local = isLocalMode();
   const [loaded, setLoaded] = React.useState<{ chat: string | null; data: CliAccounts } | null>(null);
-  const [error, setError] = React.useState(false);
+  const [failed, setFailed] = React.useState<{ chat: string | null } | null>(null);
   const [tries, setTries] = React.useState(0);
   const reload = React.useCallback(() => setTries((n) => n + 1), []);
   React.useEffect(() => {
@@ -98,36 +123,81 @@ export function useCliAccounts(
   React.useEffect(() => {
     if (!local) return;
     let active = true;
-    call<CliAccounts>(chat ? `${BASE}?chat=${encodeURIComponent(chat)}` : BASE)
-      .then((data) => {
+    loadAccounts(chat)
+      .then(({ data, lost }) => {
         if (!active) return;
-        setError(false);
-        setLoaded({ chat, data });
+        setFailed(null);
+        // What the chat used before the server lost it is still true.
+        setLoaded((before) => (lost && before?.chat === chat ? before : { chat, data }));
       })
       .catch(() => {
-        if (active) setError(true);
+        if (active) setFailed({ chat });
       });
     return () => {
       active = false;
     };
   }, [local, chat, turn, tries]);
   // Another chat's answer says nothing about this chat's account.
-  return { data: loaded && loaded.chat === chat ? loaded.data : null, error, reload };
+  return { data: loaded && loaded.chat === chat ? loaded.data : null, error: failed?.chat === chat, reload };
+}
+
+/** The accounts of a chat that hold for each of its CLIs, whichever model runs. */
+export interface ChatCliAccounts {
+  data: CliAccounts | null;
+  error: boolean;
+  reload: () => void;
+  /** The account of the Codex model list; empty for the default account. */
+  codexAccount: string;
+  /** What a new chat with this chat's messages must keep. */
+  carried: Record<string, string>;
+}
+
+/** Load a chat's accounts. `onPick` stores a pick, as the model menu does. */
+export function useChatCliAccounts({
+  chat,
+  picks,
+  turn,
+  onPick,
+}: {
+  chat: string | null;
+  picks: Readonly<Record<string, string>>;
+  turn: unknown;
+  onPick: (provider: string, account: string) => void;
+}): ChatCliAccounts {
+  const local = isLocalMode();
+  const { data, error, reload } = useCliAccounts(chat, turn);
+  const carried = React.useMemo(
+    () => (local ? carriedAccounts(data, picks, chat) : {}),
+    [local, data, picks, chat],
+  );
+  // A chat can restart before its accounts load. A CLI with one account then leaves nothing to ask.
+  React.useEffect(() => {
+    for (const cli of ACCOUNT_CLIS) {
+      const rows = data?.accounts[cli];
+      if (picks[cli] === ASK_ACCOUNT && rows?.length === 1) onPick(cli, rows[0]!.id);
+    }
+  }, [data, picks, onPick]);
+  return { data, error, reload, codexAccount: codexAccountOf(data, picks), carried };
 }
 
 /** The CLI that runs `model`, and the account a chat's next message uses; no account when there is no choice. */
 export function useChatCliAccount({
-  chat,
+  accounts,
   model,
   picks,
-  turn,
 }: {
-  chat: string | null;
+  accounts: Pick<ChatCliAccounts, "data" | "error">;
   model: string | null | undefined;
   picks: Readonly<Record<string, string>>;
-  turn: unknown;
-}): { provider: string | null; account: ChatAccount | null } {
-  const { data } = useCliAccounts(chat, turn);
+}): {
+  provider: string | null;
+  account: ChatAccount | null;
+  /** The list of the CLI's accounts did not load. */
+  failed: boolean;
+} {
+  const { data, error } = accounts;
   const provider = hostCliProvider(model);
-  return { provider, account: chatAccount(data, provider, provider ? picks[provider] : undefined) };
+  const pick = provider ? picks[provider] : undefined;
+  const account = React.useMemo(() => chatAccount(data, provider, pick), [data, provider, pick]);
+  return { provider, account, failed: error && !data && ACCOUNT_CLIS.some((cli) => cli === provider) };
 }

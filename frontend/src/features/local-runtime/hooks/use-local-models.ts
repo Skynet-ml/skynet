@@ -32,6 +32,8 @@ import { PROVIDERS_CHANGED_EVENT } from "../lib/add-provider";
 // so that it resolves a pick against the rows the menu shows.
 let hostCliRows: CatalogModel[] | null = null;
 let hostCliCaps = new Map<string, ReadonlySet<string>>();
+// The Codex account of that list; empty for the default account.
+let hostCliAccount = "";
 // The last rows of the keys saved on this Mac (custom endpoints, then the
 // OpenRouter key) the local backend gave, for the same reason.
 let customRows: CatalogModel[] | null = null;
@@ -46,13 +48,20 @@ let hostCliLoads = 0;
 let hostCliRowsLoad = 0;
 
 /** Load the signed-in host CLI's models; empty when it is missing or signed out. */
-async function loadHostCliModels(): Promise<CatalogModel[]> {
+async function loadHostCliModels(account = hostCliAccount): Promise<CatalogModel[]> {
+  if (account !== hostCliAccount) {
+    hostCliAccount = account;
+    // Another account can have other models, so no turn resolves its pick against the old list.
+    hostCliRows = null;
+  }
   const load = ++hostCliLoads;
-  const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/host-cli/models`, {
+  const query = account ? `?codex_account=${encodeURIComponent(account)}` : "";
+  const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/host-cli/models${query}`, {
     method: "GET",
   });
   if (!res.ok) throw new Error(`host CLI models: ${res.status}`);
   const body = (await res.json()) as { models: HostCliModel[] };
+  if (account !== hostCliAccount) return hostCliRows ?? loadHostCliModels();
   if (hostCliRows && load < hostCliRowsLoad) return hostCliRows;
   hostCliRowsLoad = load;
   hostCliRows = hostCliCatalog(body.models);
@@ -141,12 +150,14 @@ export function localAgentEffort(
  * the Web shortlist. Hosted builds
  * get undefined and keep the catalog. `capabilities` maps each host CLI model
  * to what its CLI can do in a chat turn; only the Local side gets it, and it
- * changes when the list loads, so the gates it drives render again.
+ * changes when the list loads, so the gates it drives render again. `codexAccount`
+ * is the account whose Codex models the list shows; empty for the default account.
  */
 export function useLocalAgentMenuModels(
   pick: string | null,
   web: boolean,
   openRouterOnly = false,
+  codexAccount = "",
 ): {
   models: CatalogModel[] | undefined;
   allModels: CatalogModel[] | undefined;
@@ -172,7 +183,7 @@ export function useLocalAgentMenuModels(
     if (!local || web) return;
     let active = true;
     // Each mount, switch to Local and provider change reloads it, so a new sign-in shows up.
-    loadHostCliModels()
+    loadHostCliModels(codexAccount)
       .then((rows) => {
         if (!active) return;
         setCliModels(rows);
@@ -192,7 +203,7 @@ export function useLocalAgentMenuModels(
       active = false;
       unsubscribe();
     };
-  }, [local, web, providerChanges]);
+  }, [local, web, providerChanges, codexAccount]);
   React.useEffect(() => {
     if (!local) return;
     let active = true;

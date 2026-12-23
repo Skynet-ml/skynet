@@ -59,12 +59,14 @@ function NameForm({
   initial = "",
   note,
   submitLabel,
+  inputRef,
   onSubmit,
   onCancel,
 }: {
   initial?: string;
   note?: string;
   submitLabel: string;
+  inputRef?: React.Ref<HTMLInputElement>;
   /** Rejects when the backend refuses the name; the form stays open then. */
   onSubmit: (name: string) => Promise<void>;
   onCancel: () => void;
@@ -92,6 +94,7 @@ function NameForm({
     >
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <Input
+          ref={inputRef}
           autoFocus
           dir="auto"
           value={name}
@@ -123,11 +126,13 @@ function AccountRow({
   provider,
   account,
   startSignIn,
+  onRemoved,
 }: {
   provider: HostCliProvider;
   account: CliAccount;
   /** Opens the sign-in at once, for an account that was just added. */
   startSignIn: boolean;
+  onRemoved: () => void;
 }) {
   const first = account.id === FIRST_ACCOUNT;
   const name = cliAccountName(account);
@@ -137,6 +142,21 @@ function AccountRow({
   const [mode, setMode] = React.useState<"view" | "rename" | "sign-in">(startSignIn ? "sign-in" : "view");
   const [removing, setRemoving] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
+  const running = React.useRef(false);
+  const rowRef = React.useRef<HTMLLIElement>(null);
+  const triggerRef = React.useRef<HTMLButtonElement>(null);
+  const nameRef = React.useRef<HTMLInputElement>(null);
+
+  const askAgain = () => {
+    setSignedIn(undefined);
+    setChecks((n) => n + 1);
+  };
+  /** Close the name field or the sign-in; the focus in it goes to the row's menu, not to the page. */
+  const backToView = () => {
+    const at = document.activeElement;
+    if (!at || at === document.body || rowRef.current?.contains(at)) triggerRef.current?.focus();
+    setMode("view");
+  };
 
   React.useEffect(() => {
     let active = true;
@@ -151,12 +171,17 @@ function AccountRow({
   }, [provider.id, account.id, checks]);
 
   const run = async (action: () => Promise<void>) => {
+    if (running.current) return;
+    running.current = true;
     setBusy(true);
     try {
       await action();
     } catch (error) {
       showError(error);
+      // A change can fail halfway, for example a removal after the sign-out.
+      askAgain();
     } finally {
+      running.current = false;
       setBusy(false);
     }
   };
@@ -178,17 +203,18 @@ function AccountRow({
   ].filter(Boolean);
 
   return (
-    <li className="flex flex-col gap-2 py-2" data-account={account.id}>
+    <li ref={rowRef} className="flex flex-col gap-2 py-2" data-account={account.id}>
       <div className="flex min-w-0 items-center gap-2.5">
         {mode === "rename" ? (
           <NameForm
+            inputRef={nameRef}
             initial={account.name}
             submitLabel={msg("local_providers.wizard.save")}
             onSubmit={async (next) => {
               await updateCliAccount(provider.id, account.id, { name: next });
-              setMode("view");
+              backToView();
             }}
-            onCancel={() => setMode("view")}
+            onCancel={backToView}
           />
         ) : (
           <div className="min-w-0 flex-1">
@@ -209,7 +235,8 @@ function AccountRow({
         )}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="plain" size="icon-sm" disabled={busy} aria-label={msg("cli_accounts.actions", { name })}>
+            {/* Not disabled during a change: a disabled button loses the keyboard focus. */}
+            <Button ref={triggerRef} variant="plain" size="icon-sm" aria-label={msg("cli_accounts.actions", { name })}>
               <DotsThree aria-hidden />
             </Button>
           </DropdownMenuTrigger>
@@ -218,6 +245,7 @@ function AccountRow({
             onCloseAutoFocus={(event) => {
               // The rename field and the sign-in take the focus; the menu must not take it back.
               if (mode !== "view") event.preventDefault();
+              if (mode === "rename") nameRef.current?.focus();
             }}
           >
             <DropdownMenuItem onSelect={() => setMode("rename")}>
@@ -275,18 +303,20 @@ function AccountRow({
       {mode === "sign-in" && (
         <div className="flex flex-col gap-2">
           <HostLoginTerminal
-            provider={
-              first
-                ? provider
-                : // The plain command would sign the first account in, so the terminal offers no copy of it.
-                  { ...provider, id: `${provider.id}@${account.id}`, label: name, login_command: null }
-            }
+            provider={{
+              ...provider,
+              // The sign-in needs the account's id: the plain CLI id has no sign-in command.
+              id: `${provider.id}@${account.id}`,
+              label: first ? provider.label : name,
+              // The plain command would sign the first account in, so the terminal offers no copy of it.
+              login_command: first ? provider.login_command : null,
+            }}
             onReady={() => {
-              setChecks((n) => n + 1);
-              setMode("view");
+              askAgain();
+              backToView();
             }}
           />
-          <Button variant="ghost" size="xs" className="w-fit" onClick={() => setMode("view")}>
+          <Button variant="ghost" size="xs" className="w-fit" onClick={backToView}>
             {msg("local_providers.wizard.cancel")}
           </Button>
         </div>
@@ -303,6 +333,7 @@ function AccountRow({
         onConfirm={() =>
           void run(async () => {
             await removeCliAccount(provider.id, account.id);
+            onRemoved();
             setRemoving(false);
           })
         }
@@ -315,13 +346,21 @@ function AccountRow({
 function CliAccountGroup({ provider, accounts }: { provider: HostCliProvider; accounts: CliAccount[] }) {
   const [adding, setAdding] = React.useState(false);
   const [added, setAdded] = React.useState<string | null>(null);
+  const addRef = React.useRef<HTMLButtonElement>(null);
+  // What closes and leaves the focus to the Add button: a removed account's id, or "" for the name form.
+  const closing = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (closing.current === null || adding || accounts.some((row) => row.id === closing.current)) return;
+    closing.current = null;
+    addRef.current?.focus();
+  }, [adding, accounts]);
   return (
     <div role="group" aria-label={provider.name} className="flex flex-col">
       <div className="flex items-center gap-2.5">
         <ProviderLogo slug={modelProviderSlug(`${provider.id}/model`)} size={20} />
         <p className="min-w-0 flex-1 truncate text-sm font-medium">{provider.name}</p>
         {provider.installed && !adding && (
-          <Button variant="ghost" size="xs" onClick={() => setAdding(true)}>
+          <Button ref={addRef} variant="ghost" size="xs" onClick={() => setAdding(true)}>
             <Plus aria-hidden />
             {msg("cli_accounts.add")}
           </Button>
@@ -329,7 +368,15 @@ function CliAccountGroup({ provider, accounts }: { provider: HostCliProvider; ac
       </div>
       <ul className="flex flex-col divide-y divide-border/60 ps-[1.875rem]">
         {accounts.map((account) => (
-          <AccountRow key={account.id} provider={provider} account={account} startSignIn={account.id === added} />
+          <AccountRow
+            key={account.id}
+            provider={provider}
+            account={account}
+            startSignIn={account.id === added}
+            onRemoved={() => {
+              closing.current = account.id;
+            }}
+          />
         ))}
         {adding && (
           <li className="flex py-2">
@@ -341,7 +388,10 @@ function CliAccountGroup({ provider, accounts }: { provider: HostCliProvider; ac
                 setAdded(account.id);
                 setAdding(false);
               }}
-              onCancel={() => setAdding(false)}
+              onCancel={() => {
+                closing.current = "";
+                setAdding(false);
+              }}
             />
           </li>
         )}

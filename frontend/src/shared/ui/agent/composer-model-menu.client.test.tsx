@@ -956,3 +956,24 @@ void test("the menu shows CLI accounts only when there is a choice", async () =>
     await m.unmount();
   }
 });
+
+void test("a list of CLI accounts that did not load says so and can load again", async () => {
+  let retries = 0;
+  const m = await mount(null, LISTED, undefined, undefined, undefined, {
+    rows: [],
+    current: null,
+    note: "Accounts did not load.",
+    onRetry: () => retries++,
+    onPick: () => {},
+    onManage: () => {},
+  });
+  try {
+    const group = document.querySelector('[role="group"][aria-label="Account"]')!;
+    assert.equal(group.querySelector('[role="status"]')?.textContent, "Accounts did not load.");
+    await click([...group.querySelectorAll('[role="menuitem"]')].find((el) => /again/i.test(el.textContent ?? ""))!);
+    assert.equal(retries, 1);
+    assert.ok(document.querySelector('[role="menu"]'), "the menu stays open to show the accounts");
+  } finally {
+    await m.unmount();
+  }
+});

@@ -16,6 +16,8 @@ export interface CliAccounts {
   accounts: Record<string, CliAccount[]>;
   /** Only the CLIs the chat already ran. An id that is not in `accounts` is an account the user removed. */
   chat: Record<string, string>;
+  /** The CLIs whose account in this chat is not known, because its record is damaged or gone. */
+  chat_unreadable?: string[];
 }
 
 /** Fires after a change, so that every open list loads the accounts again. */
@@ -23,6 +25,12 @@ export const ACCOUNTS_CHANGED_EVENT = "skynet:cli-accounts-changed";
 
 /** The id of the account that uses the CLI's own folder. */
 export const FIRST_ACCOUNT = "first";
+
+/** The CLIs that can have several accounts. */
+export const ACCOUNT_CLIS = ["claude-code", "codex-cli"] as const;
+
+/** A pick that says "not known": nothing goes out on it until the user chooses an account. */
+export const ASK_ACCOUNT = "";
 
 /** The account the user picked in a chat for the CLI that runs `model`; none for any other model. */
 export function pickedCliAccount(picks: Record<string, string>, model: string | null | undefined): string | undefined {
@@ -32,8 +40,10 @@ export function pickedCliAccount(picks: Record<string, string>, model: string | 
 
 /** What the model menu says about the accounts of the CLI that runs. */
 export interface ChatAccount {
-  /** The account the next message uses, or null when the user removed it. */
+  /** The account the next message uses, or null when the user removed it or it is not known. */
   current: CliAccount | null;
+  /** The chat's account is not known, so the user must choose one. */
+  unreadable: boolean;
   /** The accounts to choose from. A paused one is open only to the chat that already uses it. */
   rows: Array<CliAccount & { disabled: boolean }>;
   /** The next message leaves the chat's CLI session for another account. */
@@ -49,14 +59,42 @@ export function chatAccount(data: CliAccounts | null, provider: string | null, p
   const rows = provider ? data?.accounts[provider] : undefined;
   if (!provider || !rows?.length) return null;
   const present = data?.chat[provider];
-  const wanted = pick ?? present ?? rows.find((row) => row.default)?.id;
+  const unreadable =
+    pick === ASK_ACCOUNT || (pick === undefined && Boolean(data?.chat_unreadable?.includes(provider)));
+  const wanted = unreadable ? undefined : (pick ?? present ?? rows.find((row) => row.default)?.id);
   const current = rows.find((row) => row.id === wanted) ?? null;
   if (rows.length < 2 && current) return null;
   return {
     current,
+    unreadable,
     rows: rows.map((row) => ({ ...row, disabled: row.paused && row.id !== present })),
     switches: Boolean(current && present && present !== current.id),
   };
+}
+
+/** The Codex account whose model list the chat shows; empty for the default account's list. */
+export function codexAccountOf(data: CliAccounts | null, picks: Readonly<Record<string, string>>): string {
+  return picks["codex-cli"] || data?.chat["codex-cli"] || "";
+}
+
+/**
+ * The accounts a chat takes along when its messages move to a new chat, which has no record
+ * of its own. `data` is null when the accounts of `chat` did not load.
+ */
+export function carriedAccounts(
+  data: CliAccounts | null,
+  picks: Readonly<Record<string, string>>,
+  chat: string | null,
+): Record<string, string> {
+  // A chat that was never saved has only its picks.
+  if (chat === null) return { ...picks };
+  return Object.fromEntries(
+    ACCOUNT_CLIS.flatMap((provider) => {
+      const known = data && !data.chat_unreadable?.includes(provider) ? data.chat[provider] : ASK_ACCOUNT;
+      const account = picks[provider] ?? known;
+      return account === undefined ? [] : [[provider, account]];
+    }),
+  );
 }
 
 const ERROR_KEYS: Record<string, MessageKey> = {
