@@ -1,4 +1,4 @@
-/** Tests for the view rules of the to-do list card. */
+/** Tests for the view rules of the to-do list. */
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -7,10 +7,7 @@ import type { TodoStep } from "@/shared/ui/agent/types";
 
 import {
   todoAllDone,
-  todoCounterStep,
   todoCurrentIndex,
-  todoFoldCount,
-  todoRailFill,
   todoRowState,
   todoTitle,
   todoWindow,
@@ -30,33 +27,15 @@ test("a running step shows its activeForm; other steps show their imperative tex
   assert.equal(todoTitle({ ...done("Run tests"), activeForm: "Running tests" }), "Run tests");
 });
 
-test("the counter shows the running step's place, else the completed count", () => {
-  const steps = [done("a"), done("b"), running("c"), waiting("d")];
-  assert.equal(todoCurrentIndex(steps), 2);
-  assert.equal(todoCounterStep(steps), 3);
-  assert.equal(todoCounterStep([done("a"), waiting("b")]), 1);
-  assert.equal(todoCounterStep([done("a"), done("b")]), 2);
+test("the current step is the running one", () => {
+  assert.equal(todoCurrentIndex([done("a"), done("b"), running("c"), waiting("d")]), 2);
+  assert.equal(todoCurrentIndex([done("a"), waiting("b")]), -1);
 });
 
 test("all done needs at least one step, and every step completed", () => {
   assert.equal(todoAllDone([]), false);
   assert.equal(todoAllDone([done("a"), done("b")]), true);
   assert.equal(todoAllDone([done("a"), running("b")]), false);
-});
-
-test("leading completed steps fold, and the last two of them stay visible", () => {
-  assert.equal(todoFoldCount([done("a"), done("b"), running("c")]), 0);
-  assert.equal(todoFoldCount([done("a"), done("b"), done("c"), done("d"), running("e")]), 2);
-  assert.equal(todoFoldCount([done("a"), waiting("b"), done("c"), done("d"), done("e")]), 0);
-  assert.equal(todoFoldCount([]), 0);
-});
-
-test("the rail fills completed rows whole and the running row to its knob", () => {
-  assert.deepEqual(todoRailFill([done("a"), running("b"), waiting("c")]), [
-    "whole",
-    "toKnob",
-    "none",
-  ]);
 });
 
 test("a step left in progress reads as stopped once the turn ends", () => {

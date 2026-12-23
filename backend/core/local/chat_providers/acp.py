@@ -1723,9 +1723,11 @@ class AcpChatProvider:
             return
         self._finished.add(child)
         error = state.get("error")
-        output = str(_record(error).get("message") or error or "") if status == "error" else ""
+        message = str(_record(error).get("message") or error or "") if status == "error" else ""
         is_error = status in ("error", "cancelled")
-        self._events.put_nowait(ToolFinished(child, output or str(state.get("stopReason") or status), is_error))
+        # A stop reason is not an answer: the child's own text deltas carry that.
+        output = message or str(state.get("stopReason") or status) if is_error else ""
+        self._events.put_nowait(ToolFinished(child, output, is_error))
 
     def _merge_tool(self, session_id: str, update: dict[str, Any]) -> dict[str, Any]:
         """Merge a tool call update into the tracked tool call.

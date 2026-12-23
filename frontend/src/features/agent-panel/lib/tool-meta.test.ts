@@ -137,6 +137,10 @@ test("a script has its own words in the running and the done form", () => {
 test("an MCP tool keeps its own name without the server prefix, and an unknown one falls back", () => {
   assert.equal(getToolTitle("mcp__github__create_issue"), "create issue");
   assert.equal(getToolTitle("tavily__tavily_search"), "tavily search");
+  assert.equal(getToolTitle("ScheduleWakeup"), "Schedule wakeup");
+  assert.equal(getToolTitle("SendMessage"), "agent.tool.send_message.title");
+  assert.equal(getToolTitle("AskUserQuestion"), "agent.tools.label.ask_user");
+  assert.equal(getToolTitle("TaskOutput"), "agent.tool.task_result.title");
   assert.equal(getToolMeta("mcp__github__create_issue").icon, "Plug");
   assert.equal(getToolMeta("mcp__fs_server__read_file").icon, "FileCode");
   assert.equal(getToolMeta("some_new_tool").icon, "Check");

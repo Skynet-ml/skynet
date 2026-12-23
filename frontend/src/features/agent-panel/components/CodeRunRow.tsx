@@ -11,7 +11,8 @@ import { cn } from "@/shared/lib/utils";
 
 import { codeOf, codeRunOutcome, isCodeRun, openCalls } from "../lib/code-run";
 import { getCallLabel, getToolMeta } from "../lib/tool-meta";
-import { ResultBody, Section, ToolCallRow, formatElapsed, useElapsedMs } from "./ToolCallRow";
+import { ResultBody, ToolCallRow, formatElapsed, useElapsedMs } from "./ToolCallRow";
+import { Section } from "./ToolProse";
 
 // The feature barrel sits in the app shell's static graph, so the markdown
 // parser loads only once a script's code is opened.

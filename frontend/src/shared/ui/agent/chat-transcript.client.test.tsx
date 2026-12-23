@@ -149,6 +149,64 @@ void describe("ChatTranscript scripts", () => {
   });
 });
 
+void describe("ChatTranscript to-do calls", () => {
+  const call = (id: string, tool: string): AgentToolCall => ({
+    id,
+    tool,
+    reason: "",
+    status: "done",
+    startedAt: 0,
+    endedAt: 1,
+    payload: {},
+  });
+  const html = (toolCalls: AgentToolCall[]) =>
+    renderToStaticMarkup(
+      <ChatTranscript
+        messages={[
+          { role: "user", content: "Fix the bug" },
+          { role: "assistant", content: "Done.", toolCalls },
+        ]}
+        streaming={false}
+        editAndResend={() => true}
+        renderToolCall={(c) => <span data-call={c.id} />}
+        isStepCall={() => false}
+      />,
+    );
+
+  // The list shows only above the composer, so its updates are no rows here.
+  void it("leaves the to-do list's calls out, for every host's tool name", () => {
+    const shown = [
+      ...html([
+        call("claude", "TodoWrite"),
+        call("codex", "update_plan"),
+        call("gemini", "write_todos"),
+        call("opencode", "todoread"),
+        call("bash", "Bash"),
+      ]).matchAll(/data-call="([^"]*)"/g),
+    ].map((m) => m[1]);
+    assert.deepEqual(shown, ["bash"]);
+    // A turn with no other call shows only its answer.
+    assert.equal(html([call("claude", "TodoWrite")]), html([]));
+  });
+
+  void it("keeps them in a subagent's own chat, whose list shows nowhere else", () => {
+    const out = renderToStaticMarkup(
+      <ChatTranscript
+        messages={[
+          { role: "user", content: "Fix the bug" },
+          { role: "assistant", content: "Done.", toolCalls: [call("todo", "TodoWrite")] },
+        ]}
+        streaming={false}
+        editAndResend={() => true}
+        renderToolCall={(c) => <span data-call={c.id} />}
+        isStepCall={() => false}
+        showTodoCalls
+      />,
+    );
+    assert.match(out, /data-call="todo"/);
+  });
+});
+
 void describe("ChatTranscript proposed plan", () => {
   const html = (content: string) =>
     renderToStaticMarkup(

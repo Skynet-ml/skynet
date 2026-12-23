@@ -160,7 +160,7 @@ export const closing = new Set<string>();
 /** Browser tabs that the user just opened, by tab id. Such a tab asks for a new page and takes no open one. */
 const fresh = new Set<string>();
 
-/** Note that the user opened this Browser tab from the New tab page. */
+/** Note that the user opened this Browser tab from an Overview tab. */
 export const markFreshBrowserTab = (id: string) => void fresh.add(id);
 
 /**
