@@ -60,6 +60,11 @@ export function AgentThread({
     setAtBottom(stickToBottomRef.current);
   }, []);
 
+  const endJump = React.useCallback(() => {
+    clearTimeout(jumpTimer.current);
+    jumpTimer.current = undefined;
+  }, []);
+
   // A smooth jump up starts near the bottom, where a new token would pin the thread and
   // stop the jump. So following stays off until the jump comes to rest.
   const startJump = React.useCallback(() => {
@@ -75,9 +80,9 @@ export function AgentThread({
     scrollBox?.addEventListener(THREAD_JUMP_EVENT, startJump);
     return () => {
       scrollBox?.removeEventListener(THREAD_JUMP_EVENT, startJump);
-      clearTimeout(jumpTimer.current);
+      endJump();
     };
-  }, [scrollBox, startJump]);
+  }, [scrollBox, startJump, endJump]);
 
   const handleScroll = React.useCallback(() => {
     if (jumpTimer.current === undefined) return readPosition();
@@ -89,10 +94,9 @@ export function AgentThread({
   // history. This effect runs before the pin below, so the pin follows; the
   // scroll event from the pin then clears the jump button.
   React.useEffect(() => {
-    clearTimeout(jumpTimer.current);
-    jumpTimer.current = undefined;
+    endJump();
     stickToBottomRef.current = true;
-  }, [followKey]);
+  }, [followKey, endJump]);
 
   React.useEffect(() => {
     const el = scrollRef.current;
@@ -120,9 +124,10 @@ export function AgentThread({
   const jumpToLatest = React.useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
+    endJump();
     const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     el.scrollTo({ top: el.scrollHeight, behavior: reduceMotion ? "auto" : "smooth" });
-  }, []);
+  }, [endJump]);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
