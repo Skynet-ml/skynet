@@ -462,7 +462,7 @@ async def _tagged_turn(
     notices: tuple[SubagentNotice, ...] = (),
     events: list[dict[str, Any]] | None = None,
     plan: bool = False,
-    trust_mode: str = "full_access",
+    trust_mode: Any = "full_access",
     routing: SubagentRouting | None = None,
 ) -> dict[str, Any]:
     """Run a Mac app turn on Claude Code whose message tags a Codex model.
@@ -537,7 +537,7 @@ async def _tagged_turn(
         user_message=user_message,
         trust_mode=trust_mode,
         registry=ApprovalRegistry(),
-        emit=(events if events is not None else []).append,
+        emit=tag_parent((events if events is not None else []).append),
         lm=None,
         reply_language="English",
         cli_model="claude-code/sonnet",
@@ -625,3 +625,81 @@ async def test_a_cli_helper_keeps_its_own_session_between_messages(
     ]
     assert children[1]["model"] == "codex-cli/gpt"
     assert children[1]["keep_alive"] is False
+
+
+async def test_a_helpers_requests_name_the_helper(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The helper's row shows that it waits, so its approval and its question carry its call id."""
+    events: list[dict[str, Any]] = []
+
+    async def child(_react: Any, **kwargs: Any) -> str:
+        """Act as a helper that asks for an approval and an answer, and gets neither.
+
+        Args:
+            _react: Unused.
+            **kwargs: The turn's options.
+
+        Returns:
+            The report.
+        """
+        pending = {"id": "a1", "tool": "Bash", "arguments": {}}
+        for request in (kwargs["approve"](pending), kwargs["ask_input"]([{"id": "q1", "question": "Which?"}])):
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(request, 0.05)
+        return "looked"
+
+    async def parent(react: Any) -> str:
+        """Start the helper.
+
+        Args:
+            react: The main turn's program.
+
+        Returns:
+            The tool's text.
+        """
+        return await asyncio.to_thread(react.tools[SUBAGENT_TOOL], task="look", model="codex-cli/gpt")
+
+    await _tagged_turn(monkeypatch, tmp_path, "ask GPT", parent, child, events=events)
+    calls = [e["data"]["id"] for e in events if e["event"] == "tool_start" and e["data"]["tool"] == SUBAGENT_TOOL]
+    asked = {e["event"]: e["data"].get("parent_id") for e in events}
+    assert len(calls) == 1
+    assert asked["pending_approval"] == asked["user_input_request"] == calls[0]
+
+
+async def test_a_tag_keeps_the_chats_model_and_an_unknown_model_starts_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The chat's own model runs the turn, the helper gets the exact pick, and no other model replaces a bad pick."""
+    ran: list[str] = []
+
+    async def child(_react: Any, **kwargs: Any) -> str:
+        """Record the model that a helper runs on.
+
+        Args:
+            _react: Unused.
+            **kwargs: The turn's options.
+
+        Returns:
+            The report.
+        """
+        ran.append(kwargs["model"])
+        return "looked"
+
+    async def parent(react: Any) -> str:
+        """Start a helper on a model that is not there, then on the tagged one.
+
+        Args:
+            react: The main turn's program.
+
+        Returns:
+            The error of the first call.
+        """
+        with pytest.raises(SubagentPickError) as refused:
+            await asyncio.to_thread(react.tools[SUBAGENT_TOOL], task="look", model="codex-cli/gone")
+        assert ran == []
+        await asyncio.to_thread(react.tools[SUBAGENT_TOOL], task="look", model="codex-cli/gpt")
+        return str(refused.value)
+
+    seen = await _tagged_turn(monkeypatch, tmp_path, "ask GPT", parent, child)
+    assert seen["model"] == "claude-code/sonnet"
+    assert ran == ["codex-cli/gpt"]
+    assert "codex-cli/gone" in seen["reply"]

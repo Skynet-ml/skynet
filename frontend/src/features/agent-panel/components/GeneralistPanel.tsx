@@ -2001,6 +2001,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   ]);
 
   const pendingApprovalKey = [...pendingApprovalIds].join(" ");
+  const waitingSubagents = [...agent.pendingApprovals, ...agent.pendingInputs]
+    .flatMap((request) => request.parentId ?? [])
+    .join(" ");
   React.useEffect(() => {
     const source: SubagentsSource = {
       items: subagentItems,
@@ -2010,6 +2013,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       stepLabel: (call) => subagentRenderers.current.stepLabel(call),
       formatElapsed,
       canStop: (call) => stoppableSubagents.split(" ").includes(call.id),
+      isWaiting: (call) => waitingSubagents.split(" ").includes(call.id),
       stop: (id) => void agentStopSubagent(id),
       stopAll: () => void agentStopAllSubagents(),
       defaults: subagentDefaults,
@@ -2020,6 +2024,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   }, [
     subagentItems,
     stoppableSubagents,
+    waitingSubagents,
     pendingApprovalKey,
     stepKind,
     agentStopSubagent,

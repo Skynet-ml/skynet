@@ -176,6 +176,7 @@ function publish(
   messages: AgentMessage[],
   defaults?: { modelId: string | null; effort: string | null },
   shells: BackgroundShell[] = [],
+  waiting?: string,
 ): Source {
   const seen: Source = { stops: [], stopAlls: 0 };
   tab.publishSubagents({
@@ -186,6 +187,7 @@ function publish(
     isStepCall: () => false,
     formatElapsed: (ms) => `${ms} ms`,
     canStop: () => true,
+    isWaiting: (c) => c.id === waiting,
     stop: (id) => seen.stops.push(id),
     stopAll: () => {
       seen.stopAlls += 1;
@@ -264,6 +266,27 @@ void it("keeps a background subagent running after its launch, and never shows t
   publish(messages);
   const host = await mount(<Pane initial="ok" />);
   assert.ok(!host.textContent!.includes("launched successfully"));
+});
+
+void it("shows that a running helper waits for the user, in its row and in its chat", async () => {
+  const helper = (id: string, over: Partial<AgentToolCall> = {}) =>
+    call(id, over, { kind: "subagent", arguments: { task: "Read every file\nin src", description: `Review ${id}` } });
+  const live = { status: "running", endedAt: null } as Partial<AgentToolCall>;
+  publish(
+    [{ role: "assistant", content: "", toolCalls: [helper("asks", live), helper("works", live)] }],
+    undefined,
+    [],
+    "asks",
+  );
+  const host = await mount(<Pane initial={null} />);
+  const row = (id: string) => host.querySelector(`[data-subagent="${id}"]`)!;
+  assert.equal(row("asks").querySelector("[data-name]")!.textContent, "Review asks");
+  assert.equal(row("asks").querySelector("[data-state-label]")!.textContent, msg("sidebar.chats.status_waiting"));
+  assert.ok(row("asks").querySelector("[data-waiting]"));
+  assert.equal(row("works").querySelector("[data-state-label]")!.textContent, msg("agent.subagents.status.running"));
+  assert.equal(row("works").querySelector("[data-waiting]"), null);
+  await click(row("asks").querySelector("button"));
+  assert.ok(host.querySelector("[data-status-label]")!.textContent!.includes(msg("sidebar.chats.status_waiting")));
 });
 
 void it("reads a row's name, model and effort, status, time, calls, activity and report", () => {

@@ -357,7 +357,13 @@ async def test_a_helper_of_a_chat_in_plan_mode_only_plans(
 
 @pytest.mark.parametrize(
     ("model", "plans"),
-    [("claude-code/sonnet", True), ("codex-cli/gpt-5", True), ("kiro/auto", True), ("fx/m", False), ("fake/none", False)],
+    [
+        ("claude-code/sonnet", True),
+        ("codex-cli/gpt-5", True),
+        ("kiro/auto", True),
+        ("fx/m", False),
+        ("fake/none", False),
+    ],
 )
 def test_the_registry_tells_which_clis_can_plan(model: str, plans: bool) -> None:
     """The answer comes from the provider, so a new CLI needs no list here.

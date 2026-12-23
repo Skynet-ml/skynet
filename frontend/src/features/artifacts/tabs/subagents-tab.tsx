@@ -59,6 +59,8 @@ export interface SubagentsSource {
   canStop: (call: AgentToolCall) => boolean;
   stop: (callId: string) => void;
   stopAll: () => void;
+  /** Whether a running subagent waits for the user's approval or answer. */
+  isWaiting?: (call: AgentToolCall) => boolean;
   /** The model each subagent call ran at when the call names none. */
   defaults?: SubagentFallback;
   /** The chat's shell commands that run in the background, newest first. */
@@ -256,12 +258,17 @@ const STATUS_COLOR: Record<Exclude<SubagentStatus, "running">, string> = {
   stopped: "var(--status-cancelled)",
 };
 
-function StatusDot({ status }: { status: SubagentStatus }) {
+/** The words for a state; a subagent that waits for the user says so, as a chat row does. */
+function stateLabel(state: BackgroundState, waiting = false): string {
+  return msg(waiting ? "sidebar.chats.status_waiting" : STATUS_LABEL[state]);
+}
+
+function StatusDot({ status, waiting }: { status: SubagentStatus; waiting?: boolean }) {
   return (
-    <span data-status={status} className="inline-flex shrink-0">
+    <span data-status={status} data-waiting={waiting || undefined} className="inline-flex shrink-0">
       <SidebarRowStatusMark
-        status={status === "running" ? "working" : null}
-        label={msg(STATUS_LABEL[status])}
+        status={waiting ? "question" : status === "running" ? "working" : null}
+        label={stateLabel(status, waiting)}
         color={status === "running" ? undefined : STATUS_COLOR[status]}
       />
     </span>
@@ -315,10 +322,20 @@ function KindIcon({ kind }: { kind: BackgroundKind }) {
 }
 
 /** A row's state label and time, after its name. */
-function RowFacts({ state, elapsed, format }: { state: BackgroundState; elapsed: number | null; format: (ms: number) => string }) {
+function RowFacts({
+  state,
+  waiting,
+  elapsed,
+  format,
+}: {
+  state: BackgroundState;
+  waiting?: boolean;
+  elapsed: number | null;
+  format: (ms: number) => string;
+}) {
   return (
     <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-      <span data-state-label={state}>{msg(STATUS_LABEL[state])}</span>
+      <span data-state-label={state}>{stateLabel(state, waiting)}</span>
       {elapsed !== null && (
         <>
           <Dot />
@@ -344,6 +361,7 @@ function SubagentRow({
 }) {
   const info = subagentInfo(entry, now);
   const detail = info.status === "running" ? info.activity : info.report;
+  const waiting = info.status === "running" && source.isWaiting?.(entry.call);
   return (
     <li data-subagent={entry.call.id} className="flex items-start gap-2 rounded-md px-2 py-1.5 hover:bg-accent/50">
       <button
@@ -353,12 +371,12 @@ function SubagentRow({
         className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 text-start"
       >
         <span className="flex min-w-0 items-center gap-2 text-sm">
-          <StatusDot status={info.status} />
+          <StatusDot status={info.status} waiting={waiting} />
           <KindIcon kind="subagent" />
           <span data-name className="min-w-0 flex-1 truncate font-medium">
             {info.name}
           </span>
-          <RowFacts state={info.status} elapsed={info.elapsedMs} format={source.formatElapsed} />
+          <RowFacts state={info.status} waiting={waiting} elapsed={info.elapsedMs} format={source.formatElapsed} />
         </span>
         {detail && (
           <span data-detail className="truncate ps-3.5 text-xs text-muted-foreground">
@@ -578,6 +596,7 @@ function SubagentDetail({
   const running = subagentEnd(entry.call).status === "running";
   const now = useNow(running);
   const info = subagentInfo(entry, now);
+  const waiting = running && source.isWaiting?.(entry.call);
   const messages = React.useMemo(() => subagentMessages(entry), [entry]);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -599,8 +618,8 @@ function SubagentDetail({
           </span>
           <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
             <span data-status-label={info.status} className="inline-flex shrink-0 items-center gap-1.5">
-              <StatusDot status={info.status} />
-              <span aria-hidden="true">{msg(STATUS_LABEL[info.status])}</span>
+              <StatusDot status={info.status} waiting={waiting} />
+              <span aria-hidden="true">{stateLabel(info.status, waiting)}</span>
             </span>
             {info.elapsedMs !== null && (
               <>

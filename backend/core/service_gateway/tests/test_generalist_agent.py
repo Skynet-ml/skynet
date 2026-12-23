@@ -3237,9 +3237,7 @@ async def test_a_cli_subagents_task_that_starts_with_a_slash_is_never_a_cli_comm
     assert "<task>\n/review the diff\n</task>" in session.prompts[0]
 
 
-async def test_a_cli_subagents_question_reaches_the_user(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+async def test_a_cli_subagents_question_reaches_the_user(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A CLI subagent's question shows a card in the chat, and the user's answer goes back to that CLI.
 
     Args:

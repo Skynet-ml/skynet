@@ -93,6 +93,8 @@ _THINKING_OFF = frozenset({"none", "off"})
 # The subagent call that a nested tool runs under. The turn's emitter reads
 # it, so the nested tool's row shows inside the subagent's row.
 _PARENT_CALL: ContextVar[str | None] = ContextVar("subagent_parent_call", default=None)
+# An approval and a question name their subagent too, so its row shows that it waits for the user.
+_NESTED_EVENTS = frozenset({"tool_start", "tool_end", "pending_approval", "user_input_request"})
 # The scratch shell's refusal (host_shell.SCRATCH_PATH_REFUSAL) ends with this step, and a subagent has no
 # use_folder, so its copy of exec_command gives the step back to the parent.
 _PARENT_FOLDER_STEP = f"Call {USE_FOLDER_TOOL} with the absolute path of the user's folder first."
@@ -924,24 +926,24 @@ def resolve_pick(catalog: SubagentCatalog, model: str | None, effort: str | None
 
 
 def tag_parent(emit: Callable[[dict[str, Any]], None]) -> Callable[[dict[str, Any]], None]:
-    """Wrap a turn's emitter so a subagent's tool rows name the subagent.
+    """Wrap a turn's emitter so a subagent's tool rows and requests to the user name the subagent.
 
     Args:
         emit: The turn's emitter.
 
     Returns:
-        An emitter that adds ``parent_id`` to a ``tool_start`` and a
-        ``tool_end`` sent from a subagent's tool call.
+        An emitter that adds ``parent_id`` to each event in ``_NESTED_EVENTS``
+        sent from a subagent's tool call.
     """
 
     def tagged(event: dict[str, Any]) -> None:
-        """Send one event, with the subagent's call id on a nested tool row.
+        """Send one event, with the subagent's call id on a nested one.
 
         Args:
             event: The stream event.
         """
         parent = _PARENT_CALL.get()
-        if parent and event.get("event") in ("tool_start", "tool_end") and isinstance(event.get("data"), dict):
+        if parent and event.get("event") in _NESTED_EVENTS and isinstance(event.get("data"), dict):
             event = {**event, "data": {**event["data"], "parent_id": parent}}
         emit(event)
 
@@ -1483,6 +1485,8 @@ def subagent_tool(
         Raises:
             SubagentPickError: When the subagent's earlier task gave no report to continue from.
         """
+        # This task has its own context, so a CLI's approvals and questions name the subagent too.
+        _PARENT_CALL.set(run.call_id)
         async with one_task_each.setdefault(run.helper, asyncio.Lock()), places:
             with lock:
                 earlier = threads.get(run.helper, ())
