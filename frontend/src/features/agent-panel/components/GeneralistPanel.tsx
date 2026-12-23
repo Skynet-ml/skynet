@@ -1385,12 +1385,16 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   );
 
   const lineComments = wizardCtx?.lineComments ?? NO_COMMENTS;
+  const readCommentFiles = wizardCtx?.readCommentFiles;
   // A comment with no line in its file now would name a wrong line, so nothing goes out with it.
   const commentsReady = React.useCallback(() => {
     const lost = lineComments.find((c) => c.lost);
-    if (lost) toast.info(formatMsg("agent.line_comments.lost", { file: lost.path }));
-    return !lost;
-  }, [lineComments]);
+    if (!lost) return true;
+    // The text says "Try again", so a file whose read failed is read for the next Send.
+    readCommentFiles?.();
+    toast.info(formatMsg("agent.line_comments.lost", { file: lost.path }));
+    return false;
+  }, [lineComments, readCommentFiles]);
   // A file card's id links its stored original, so a card that leaves the
   // draft takes its original out of the message (SKY-782).
   const draftFiles = React.useMemo(() => splitPastes(draft).files, [draft]);

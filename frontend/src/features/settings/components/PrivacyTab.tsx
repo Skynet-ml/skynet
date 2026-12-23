@@ -1,9 +1,10 @@
 "use client";
 
 import { clearAllDrafts } from "@/shared/lib/composer-draft-storage";
+import { endSession } from "@/shared/lib/end-session";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import * as React from "react";
-import { signOut, useSession } from "next-auth/react";
+import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
 import { Popover as PopoverPrimitive } from "radix-ui";
 import {
@@ -258,8 +259,9 @@ export function PrivacyTab() {
       await deleteAccount();
       // The account is gone; drop the local session and land on the sign-in page.
       setDeleteOpen(false);
+      // Its drafts go now: they must not stay when the sign-out fails.
       clearAllDrafts();
-      await signOut({ callbackUrl: "/" });
+      await endSession("/");
     } catch (err) {
       toast.error(describeError(err, msg("settings.privacy.delete.error")));
     } finally {

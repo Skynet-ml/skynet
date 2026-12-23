@@ -119,6 +119,7 @@ const { forgetChatDraft, patchDraft, saveDrafts, startDrafts } = await import(
 const { DRAFT_KEY_PREFIX } = await import("@/shared/lib/composer-draft-storage");
 const { AccountMenu } = await import("@/shared/layout/account-menu");
 const { GlobalSearch } = await import("@/shared/layout/global-search");
+const { AgenticIde } = await import("@/features/submit/agentic-ide/AgenticIde");
 const { announceAccountMissing } = await import("@/shared/lib/account-missing");
 const { PrivacyTab } = await import("@/features/settings/components/PrivacyTab");
 const { BalanceProvider, ByokKeysProvider } = await import("@/features/billing");
@@ -391,6 +392,10 @@ const storedDrafts = () =>
   Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)!).filter((key) =>
     key.startsWith(DRAFT_KEY_PREFIX),
   );
+const storedTexts = () =>
+  storedDrafts()
+    .map((key) => localStorage.getItem(key))
+    .join();
 const editor = (container: HTMLElement) =>
   container.querySelector<HTMLElement & { pmView: EditorView }>(".ProseMirror")!;
 const type = (container: HTMLElement, text: string) =>
@@ -560,6 +565,53 @@ void test("a new chat keeps its draft when its id comes while another chat is op
   }
 });
 
+void test("the next Send reads a commented file again whose read failed", async (t) => {
+  t.mock.method(toast, "info", () => "id");
+  const turns: string[] = [];
+  answer = (url, init) => {
+    if (url.endsWith("/optimizations/generalist-agent")) turns.push(String(init?.body));
+    return savedChat(url, init);
+  };
+  let reads = 0;
+  const repo = {
+    folder: "repo",
+    tree: Promise.resolve({ children: new Map(), files: new Set<string>() }),
+    read: async (path: string) => {
+      if (path !== "x.py") return { issue: "missing" as const };
+      reads++;
+      if (reads === 1) throw new TypeError("offline");
+      return { text: "import z\nx = 1\ny = 2\n" };
+    },
+  };
+  const { container, root } = await renderChat("chat=a", [
+    <Probe key="probe" />,
+    <AgenticIde key="ide" chat={null} texts={{}} repo={repo} busy={false} onWrite={() => {}} />,
+  ]);
+  try {
+    await wait(300);
+    await type(container, "please fix");
+    await React.act(async () =>
+      wizard.addLineComment({ path: "x.py", line: 2, text: "Rename", on: "x = 1\ny = 2\n" }),
+    );
+    await wait(50);
+    assert.equal(reads, 1);
+    assert.equal(wizard.lineComments[0]!.lost, true);
+    await send(container);
+    await wait(50);
+    assert.equal(turns.length, 0, "the first Send stops");
+    assert.equal(reads, 2, "and reads the file again");
+    assert.equal(wizard.lineComments[0]!.line, 3);
+    await send(container);
+    await wait(50);
+    assert.equal(turns.length, 1, "the next Send goes");
+    assert.match(turns[0]!, /Rename/);
+  } finally {
+    await React.act(async () => root.unmount());
+    localStorage.clear();
+    answer = () => undefined;
+  }
+});
+
 // A failed send does not refill the composer: the message stays in its chat with "Try again".
 void test("a send that fails after a chat change stays whole in the chat that sent it", async () => {
   storeDraft("from a");
@@ -627,6 +679,44 @@ void test("a send that fails after a chat change stays whole in the chat that se
   }
 });
 
+/** The answers of next-auth to a sign-out that does not work. */
+const failedSignOuts = {
+  "that finds no network": () => undefined,
+  "that the server refuses": () => ({ url: "https://example.test/login?error=MissingCSRF#out" }),
+};
+for (const [how, signOutAnswer] of Object.entries(failedSignOuts)) {
+  void test(`a sign-out ${how} keeps the drafts and the next ones`, async (t) => {
+    const failed = t.mock.method(toast, "error", () => "id");
+    storeDraft("before");
+    answer = (url, init) => {
+      if (url.includes("/api/auth/csrf")) return { csrfToken: "t" };
+      if (url.includes("/api/auth/signout")) return signOutAnswer();
+      if (url.includes("/api/auth/session"))
+        return { user: { name: "Test User", email: "t@example.test" }, expires: "2099-01-01" };
+      return savedChat(url, init);
+    };
+    const { container, root } = await renderChat("chat=a", <AccountMenu key="menu" />);
+    try {
+      await wait(300);
+      await press("Account menu");
+      await wait(50);
+      await press("Log out");
+      await wait(100);
+      assert.equal(editor(container).textContent, "before");
+      assert.match(storedTexts(), /before/);
+      await type(container, "typed after");
+      await wait(50);
+      assert.match(storedTexts(), /typed after/);
+      assert.equal(failed.mock.callCount(), 1, "the user hears that it failed");
+    } finally {
+      await React.act(async () => root.unmount());
+      pageErrors.length = 0;
+      localStorage.clear();
+      answer = () => undefined;
+    }
+  });
+}
+
 for (const [name, extra, signOut] of [
   [
     "the account menu",
@@ -669,11 +759,9 @@ for (const [name, extra, signOut] of [
   ],
   ["a missing account", null, async () => React.act(async () => announceAccountMissing())],
 ] as const) {
-  void test(`a sign-out by ${name} clears the drafts before the session ends`, async () => {
+  void test(`a sign-out by ${name} clears the drafts`, async () => {
     storeDraft("secret of a");
-    let storedAtSignOut: string[] | null = null;
     answer = (url, init) => {
-      if (url.includes("/api/auth/")) storedAtSignOut ??= storedDrafts();
       if (url.endsWith("/account/delete")) return {};
       if (url.includes("/api/auth/csrf")) return { csrfToken: "t" };
       if (url.includes("/api/auth/signout")) return { url: "https://example.test/chat#out" };
@@ -685,13 +773,14 @@ for (const [name, extra, signOut] of [
       assert.equal(editor(container).textContent, "secret of a");
       await React.act(async () => wizard.addLineComment({ path: "x.py", line: 1, text: "c" }));
       assert.equal(storedDrafts().length, 1);
-      storedAtSignOut = null;
       await signOut();
       await wait(100);
-      assert.deepEqual(storedAtSignOut, [], "the storage is empty when the sign-out request goes");
       assert.equal(editor(container).textContent, "", "the open page shows no draft");
       assert.deepEqual(wizard.lineComments, []);
-      assert.deepEqual(storedDrafts(), [], "nothing writes the draft back");
+      assert.deepEqual(storedDrafts(), []);
+      await type(container, "late");
+      await wait(50);
+      assert.deepEqual(storedDrafts(), [], "a late write stores nothing");
     } finally {
       await React.act(async () => root.unmount());
       pageErrors.length = 0;

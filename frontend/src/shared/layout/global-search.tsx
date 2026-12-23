@@ -1,10 +1,10 @@
 "use client";
 
-import { clearAllDrafts } from "@/shared/lib/composer-draft-storage";
+import { endSession } from "@/shared/lib/end-session";
 import { Kbd } from "@/shared/ui/kbd";
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { signOut, useSession } from "next-auth/react";
+import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
 import {
   ChatsCircle,
@@ -143,14 +143,9 @@ export function GlobalSearch() {
               keywords: splitKeywords(msg("app.shell.search.kw.sign_out")),
               icon: SignOut,
               run: () => {
-                if (isLocalMode()) {
-                  void unlinkHostedAccount().catch(() =>
-                    toast.error(msg("local_identity.sign_out_failed")),
-                  );
-                  return;
-                }
-                clearAllDrafts();
-                void signOut({ callbackUrl: "/login" });
+                (isLocalMode() ? unlinkHostedAccount() : endSession("/login")).catch(() =>
+                  toast.error(msg("local_identity.sign_out_failed")),
+                );
               },
             },
           ]

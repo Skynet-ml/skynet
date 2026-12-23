@@ -493,6 +493,10 @@ export function AgenticIde({
     },
     [loading, deleted, texts, reads],
   );
+  // Not from `lineComments`: the effect below changes them, so it would never settle.
+  const readFailed = React.useCallback(() => {
+    if ([...reads.values()].includes(null)) retry();
+  }, [reads, retry]);
   // Each comment stays on its line, whoever moves it, and the agent gets the
   // right number. A layout effect, so the browser never paints the old line.
   React.useLayoutEffect(() => {
@@ -500,9 +504,9 @@ export function AgenticIde({
     setCommentLine((c) => {
       const now = textNow(c.path);
       return now === undefined || c.on === undefined ? null : lineMap(c.on, now)(c.line);
-    });
+    }, readFailed);
     return () => setCommentLine(null);
-  }, [setCommentLine, textNow]);
+  }, [setCommentLine, textNow, readFailed]);
   // A file that was not in the draft before goes away when its change is
   // undone, and its comments go with it: no line is left for them.
   const write = React.useCallback(

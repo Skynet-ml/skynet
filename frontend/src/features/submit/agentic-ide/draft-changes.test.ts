@@ -25,6 +25,7 @@ const {
   replaceLine,
   turnChanges,
 } = await import("./draft-changes.ts");
+const { lineDiff } = await import("../../../shared/lib/line-diff.ts");
 
 const lines = (n: number, from = 1) => Array.from({ length: n }, (_, i) => `line ${i + from}`);
 
@@ -130,6 +131,53 @@ test("a comment keeps its line in a file too large for a full diff", () => {
   assert.equal(lineMap(text, replaceLine(text, 5, null))(1500), 1499);
   // A middle of one empty line is still a line.
   assert.equal(lineMap("a\n\nb\n", "a\nx\n\nb\n")(3), 4);
+});
+
+test("a comment on an unchanged line keeps it when far apart lines of a large file change", () => {
+  const text = `${lines(2100).join("\n")}\n`;
+  const to = lineMap(text, `import x\n${replaceLine(text, 2100, "last")}`);
+  assert.equal(to(1000), 1001);
+  assert.equal(to(2099), 2100);
+  assert.equal(to(2100), null);
+
+  // Lines that occur many times have no unique text to find them by.
+  const same = Array.from({ length: 6000 }, (_, i) => (i % 3 ? "" : "}"));
+  const moved = lineMap(same.join("\n"), ["import x", ...same.slice(0, -1), "last"].join("\n"));
+  assert.equal(moved(3001), 3002);
+  assert.equal(moved(3002), 3003);
+});
+
+test("a large file with thousands of changed lines is mapped, and fast", () => {
+  const old = lines(20_000);
+  // Every other line changes: more edits than the smallest diff looks for.
+  const next = ["import x", ...old.map((l, i) => (i % 2 ? `${l} changed` : l))];
+  const start = performance.now();
+  const to = lineMap(old.join("\n"), next.join("\n"));
+  assert.equal(to(9_999), 10_000);
+  assert.equal(to(10_000), null);
+  assert.equal(lineMap(old.join("\n"), lines(20_000, 50_000).join("\n"))(9_999), null);
+  // Comparing all line pairs of these files takes far longer.
+  assert.ok(performance.now() - start < 3000);
+});
+
+test("a line map pairs as many equal lines as a full diff, in order", () => {
+  let seed = 7;
+  const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+  const text = () => Array.from({ length: 1 + random(12) }, () => "abc"[random(3)]!);
+  for (let round = 0; round < 300; round++) {
+    const [a, b] = [text(), text()];
+    const to = lineMap(a.join("\n"), b.join("\n"));
+    const pairs = a.flatMap((line, i) => {
+      const at = to(i + 1);
+      return at === null ? [] : [{ line, at }];
+    });
+    for (const [i, { line, at }] of pairs.entries()) {
+      assert.equal(b[at - 1], line);
+      assert.ok(i === 0 || at > pairs[i - 1]!.at);
+    }
+    const kept = lineDiff(a.join("\n"), b.join("\n")).filter((l) => l.type === "same");
+    assert.equal(pairs.length, kept.length);
+  }
 });
 
 test("keepFiles keeps the object of each file whose texts did not change", () => {

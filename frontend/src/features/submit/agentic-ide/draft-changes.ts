@@ -4,7 +4,6 @@
  * so the pane and its tests share it.
  */
 
-import { lineDiff } from "@/shared/lib/line-diff";
 import {
   countChanges,
   fullDiffRows,
@@ -139,6 +138,111 @@ export function replaceLine(text: string, line: number, next: string | null): st
   return text.endsWith("\n") && (joined !== "" || next !== null) ? `${joined}\n` : joined;
 }
 
+// The search for equal lines costs at most this many steps for each line, so
+// it stays fast in a file of any size.
+const MAX_EDITS = 1000;
+
+/** Old lines from the first number up to the second, new lines from the third up to the fourth. */
+type Span = readonly [aStart: number, aEnd: number, bStart: number, bEnd: number];
+
+/**
+ * Pair the equal lines of two texts, in order. Few edits get the smallest
+ * diff. Past `MAX_EDITS` the lines that occur once in both texts split the
+ * span, and each part is paired alone.
+ */
+function pairLines(
+  a: readonly string[],
+  b: readonly string[],
+  [aStart, aEnd, bStart, bEnd]: Span,
+  pair: (i: number, j: number) => void,
+  split = true,
+): void {
+  while (aStart < aEnd && bStart < bEnd && a[aStart] === b[bStart]) pair(aStart++, bStart++);
+  while (aStart < aEnd && bStart < bEnd && a[aEnd - 1] === b[bEnd - 1]) pair(--aEnd, --bEnd);
+  if (aStart === aEnd || bStart === bEnd) return;
+  const span: Span = [aStart, aEnd, bStart, bEnd];
+  if (pairByEdits(a, b, span, pair) || !split) return;
+  let [i, j] = [aStart, bStart];
+  for (const [x, y] of [...uniquePairs(a, b, span), [aEnd, bEnd] as const]) {
+    pairLines(a, b, [i, x, j, y], pair, false);
+    if (x < aEnd) pair(x, y);
+    [i, j] = [x + 1, y + 1];
+  }
+}
+
+/** Pair the lines of the smallest diff (Myers); false, with no pair, past `MAX_EDITS`. */
+function pairByEdits(
+  a: readonly string[],
+  b: readonly string[],
+  [aStart, aEnd, bStart, bEnd]: Span,
+  pair: (i: number, j: number) => void,
+): boolean {
+  const n = aEnd - aStart;
+  const m = bEnd - bStart;
+  const max = Math.min(MAX_EDITS, n + m);
+  // The furthest old line on each diagonal (old minus new), and its state before each edit.
+  const far = new Int32Array(2 * max + 3);
+  const mid = max + 1;
+  const steps: Int32Array[] = [];
+  const fromAdd = (row: Int32Array, zero: number, k: number, d: number) =>
+    k === -d || (k !== d && row[zero + k - 1]! < row[zero + k + 1]!);
+  for (let d = 0; d <= max; d++) {
+    steps.push(far.slice(mid - d - 1, mid + d + 2));
+    for (let k = -d; k <= d; k += 2) {
+      let x = fromAdd(far, mid, k, d) ? far[mid + k + 1]! : far[mid + k - 1]! + 1;
+      while (x < n && x - k < m && a[aStart + x] === b[bStart + x - k]) x++;
+      far[mid + k] = x;
+      if (x < n || x - k < m) continue;
+      let diagonal = k;
+      for (let e = d; e >= 0; e--) {
+        const row = steps[e]!;
+        const add = fromAdd(row, e + 1, diagonal, e);
+        const start = add ? row[e + 1 + diagonal + 1]! : row[e + 1 + diagonal - 1]! + 1;
+        while (x > start) {
+          x--;
+          pair(aStart + x, bStart + x - diagonal);
+        }
+        x = add ? start : start - 1;
+        diagonal += add ? 1 : -1;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+/** The longest run, in order in both texts, of lines that occur once in each. */
+function uniquePairs(
+  a: readonly string[],
+  b: readonly string[],
+  [aStart, aEnd, bStart, bEnd]: Span,
+): Array<readonly [number, number]> {
+  const once = (lines: readonly string[], start: number, end: number) => {
+    const found = new Map<string, number>();
+    for (let i = start; i < end; i++) found.set(lines[i]!, found.has(lines[i]!) ? -1 : i);
+    return found;
+  };
+  const inNew = once(b, bStart, bEnd);
+  type Link = { i: number; j: number; prev: Link | undefined };
+  // The run of each length that ends at the lowest new line.
+  const ends: Link[] = [];
+  for (const [text, i] of once(a, aStart, aEnd)) {
+    const j = inNew.get(text) ?? -1;
+    if (i < 0 || j < 0) continue;
+    let low = 0;
+    let high = ends.length;
+    while (low < high) {
+      const half = (low + high) >> 1;
+      if (ends[half]!.j < j) low = half + 1;
+      else high = half;
+    }
+    ends[low] = { i, j, prev: ends[low - 1] };
+  }
+  const run: Array<readonly [number, number]> = [];
+  for (let link = ends.at(-1); link; link = link.prev) run.push([link.i, link.j]);
+  return run.reverse();
+}
+
 /**
  * Map each line number of a file's old text to the same line in its new
  * text, so a comment stays on its line when lines above it move.
@@ -154,33 +258,10 @@ export function lineMap(from: string, to: string): (line: number) => number | nu
   const split = (text: string) => (body(text) ? body(text).split("\n") : []);
   const a = split(from);
   const b = split(to);
-  // Only the changed middle is diffed: past the diff's size limit a diff of
-  // the whole file keeps no line, so every comment would go to line 1.
-  let head = 0;
-  while (head < a.length && head < b.length && a[head] === b[head]) head++;
-  let tail = 0;
-  while (
-    tail < a.length - head &&
-    tail < b.length - head &&
-    a[a.length - 1 - tail] === b[b.length - 1 - tail]
-  ) {
-    tail++;
-  }
-  // Each line takes a mark, so a middle of one empty line does not read as no lines.
-  const mark = (part: readonly string[]) => part.map((l) => `.${l}`).join("\n");
   const at: number[] = [];
-  for (let i = 1; i <= head; i++) at[i] = i;
-  let oldNo = head;
-  let newNo = head;
-  for (const line of lineDiff(
-    mark(a.slice(head, a.length - tail)),
-    mark(b.slice(head, b.length - tail)),
-  )) {
-    if (line.type === "add") newNo++;
-    else if (line.type === "same") at[++oldNo] = ++newNo;
-    else if (line.type === "del") oldNo++;
-  }
-  for (let i = 1; i <= tail; i++) at[oldNo + i] = newNo + i;
+  pairLines(a, b, [0, a.length, 0, b.length], (i, j) => {
+    at[i + 1] = j + 1;
+  });
   return (line) => at[line] ?? null;
 }
 

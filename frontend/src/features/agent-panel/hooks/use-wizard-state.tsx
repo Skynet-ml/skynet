@@ -147,7 +147,9 @@ interface WizardStateContextValue {
   /** Change a comment's text in place, so it keeps its place and its id. */
   updateLineComment: (comment: LineComment, text: string) => void;
   /** The Changes pane finds each comment's line in its file now; null while no pane is mounted. */
-  setCommentLine: (find: CommentLine | null) => void;
+  setCommentLine: (find: CommentLine | null, readAgain?: () => void) => void;
+  /** Read the files again whose read failed, so their comments can find their lines. */
+  readCommentFiles: () => void;
   /** Drop the comments of one composer draft; of the draft on screen when no id is given. */
   clearLineComments: (draftId?: string) => void;
   /** The chat panel names the composer draft on screen, whose comments show. */
@@ -325,10 +327,15 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
   const [commentsDraft, setLineCommentsDraft] = React.useState("");
   const queuedComments = commentsByDraft[commentsDraft] ?? NO_LINE_COMMENTS;
   const [commentLine, setCommentLineState] = React.useState<CommentLine | null>(null);
+  const readAgainRef = React.useRef<(() => void) | undefined>(undefined);
   const setCommentLine = React.useCallback(
-    (find: CommentLine | null) => setCommentLineState(() => find),
+    (find: CommentLine | null, readAgain?: () => void) => {
+      readAgainRef.current = readAgain;
+      setCommentLineState(() => find);
+    },
     [],
   );
+  const readCommentFiles = React.useCallback(() => readAgainRef.current?.(), []);
   // Always worked out from the text the user commented on, never stored: a file
   // can change while its chat is off screen, where nothing moves the line.
   const lineComments = React.useMemo(
@@ -592,6 +599,7 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       removeLineComment,
       updateLineComment,
       setCommentLine,
+      readCommentFiles,
       clearLineComments,
       setLineCommentsDraft,
     }),
@@ -645,6 +653,7 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       removeLineComment,
       updateLineComment,
       setCommentLine,
+      readCommentFiles,
       clearLineComments,
     ],
   );
