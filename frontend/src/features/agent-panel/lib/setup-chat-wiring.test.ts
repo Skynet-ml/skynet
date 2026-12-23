@@ -575,6 +575,10 @@ test("the panel starts a new setup chat through newSetupChatStart", () => {
   assert.ok(text.indexOf("kickedScreensRef.current = new Set(start.kicked);") < text.indexOf("void openSetupChat(null, start.kickoff ? shownScreen : null);"));
 });
 
+test("the panel tells the composer which chat it shows, so a waiting voice send never goes to another chat", () => {
+  assert.match(source(panel), /<Composer\n(?:(?!\/>)[\s\S])*?\bchatKey=\{chatView\.key\}/);
+});
+
 test("the wizard keeps its setup on the server only, under the chat's id", () => {
   const text = source(wizard);
   assert.doesNotMatch(text, /sessionStorage\.setItem\(\s*WIZARD_SESSION_KEY/);
