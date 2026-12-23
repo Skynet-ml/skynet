@@ -117,10 +117,11 @@ from .deferred_tools import (
     proxied_call,
     search_text,
 )
+from .model_text import mark_model_text, model_text, read_marks
 from .pi_bridge import _TURN_STOP, _LoopbackServer
 from .pi_react import CONCURRENT_TOOLS, _in_thread
 from .skills import SKILL_TOOL
-from .steering import STEER_APPLIED_EVENT, SteerInbox
+from .steering import SteerInbox, steer_applied
 from .subagent_runs import SUBAGENT_TASKS_TOOL, TOOL_REQUEST, ToolRequest
 from .subagents import SUBAGENT_TOOL, run_as_subagent, subagent_of_path
 from .todo_tools import TODO_WRITE_TOOL
@@ -173,19 +174,16 @@ _SUBAGENT_STOP_WAIT_SECONDS = 5.0
 # The start of a Codex ``$skill`` or ``[@plugin](plugin://id)`` mark. A ``${NAME}`` starts none.
 _CODEX_MENTION = re.compile(r"\$(?=[A-Za-z0-9_:-])|\[(?=@)")
 # A text can already hold one of the escapes. Its backslash is then an escape too, so each text can be read back.
-_CODEX_ESCAPE = re.compile(r"\\(?=u0024|u0040|u005b|u005c)")
+_CODEX_ESCAPE = re.compile(r"\\(?=u0024|u002f|u0040|u005b|u005c)")
 # What a CLI can act on in a text that a model wrote. The Claude CLI attaches the file of an ``@path`` and asks nobody.
 _MODEL_MENTION = re.compile(f"{_CODEX_MENTION.pattern}|@")
-_MODEL_ESCAPED = re.compile(f"{_MODEL_MENTION.pattern}|{_CODEX_ESCAPE.pattern}")
+_MODEL_ESCAPED = re.compile(f"{_MODEL_MENTION.pattern}|/|{_CODEX_ESCAPE.pattern}")
 _CODEX_ESCAPE_NOTE = (
-    "\n\nThis message holds escapes: \\u0024 stands for a dollar sign, \\u0040 for an at sign, \\u005b for an opening "
-    "square bracket and \\u005c for a backslash. Read each of them once, from left to right, also after another "
-    "backslash. So \\u005cu0024 is not a dollar sign: it is a backslash and then the text u0024. All other text means what it says."
+    "\n\nThis message holds escapes: \\u0024 stands for a dollar sign, \\u002f for a slash, \\u0040 for an at sign, "
+    "\\u005b for an opening square bracket and \\u005c for a backslash. Read each of them once, from left to right, "
+    "also after another backslash. So \\u005cu0024 is not a dollar sign: it is a backslash and then the text u0024. "
+    "All other text means what it says."
 )
-# The app puts these around the text that a model wrote in the user's message, line by line (model-marks.ts).
-_MODEL_OPEN = "\u2063"
-_MODEL_CLOSE = "\u2064"
-_MODEL_PART = re.compile(f"([{_MODEL_OPEN}{_MODEL_CLOSE}\n])")
 
 
 class TurnInterruptedError(Exception):
@@ -558,8 +556,8 @@ async def _serve(tools: _ToolServer) -> AsyncGenerator[str]:
 def turn_prompt(history: list[dict], fields: dict[str, Any]) -> str:
     """Write the turn's user message: the earlier turns, then the turn's input fields.
 
-    A turn with no CLI session to resume carries the conversation so far. The app's marks tell the earlier
-    replies from the user's own text.
+    A turn with no CLI session to resume carries the conversation so far. Marks tell the user's own text from
+    the earlier replies, the summary of a compaction and the app's own fields, which hold text that a model wrote.
 
     Args:
         history: Earlier ``{role, content}`` turns, oldest first.
@@ -571,57 +569,23 @@ def turn_prompt(history: list[dict], fields: dict[str, Any]) -> str:
     parts = []
     if turns := "\n\n".join(f"{turn['role']}: {_replayed(turn)}" for turn in history):
         parts.append(f"<conversation>\n{turns}\n</conversation>")
-    parts += [f"<{name}>\n{value}\n</{name}>" for name, value in fields.items()]
+    *context, message = fields.items()
+    parts += [f"<{name}>\n{model_text(str(value))}\n</{name}>" for name, value in context]
+    parts.append("<{0}>\n{1}\n</{0}>".format(*message))
     return "\n\n".join(parts)
-
-
-def _model_parts(text: str) -> tuple[str, list[bool]]:
-    """Read which characters of a message a model wrote.
-
-    A mark with no partner covers its line up to the next mark, so an edit that deletes one mark frees no text.
-
-    Args:
-        text: A message, or a prompt that holds messages.
-
-    Returns:
-        The text with no marks, and for each of its characters whether a model wrote it.
-    """
-    # The split gives texts at the even places, and the mark or line break between them at the odd ones.
-    parts = ["\n", *_MODEL_PART.split(text), "\n"]
-    clean: list[str] = []
-    written: list[bool] = []
-    for at in range(1, len(parts) - 1, 2):
-        model = parts[at - 1] == _MODEL_OPEN or parts[at + 1] == _MODEL_CLOSE
-        line_break = "\n" if parts[at + 1] == "\n" and at + 2 < len(parts) else ""
-        clean.append(parts[at] + line_break)
-        written += [model] * len(parts[at]) + [False] * len(line_break)
-    return "".join(clean), written
-
-
-def _model_text(text: str) -> str:
-    """Put the app's marks around each line of a text that a model wrote.
-
-    Args:
-        text: The text. Marks that it holds go away, so a model cannot pass its text off as the user's.
-
-    Returns:
-        The marked text.
-    """
-    lines = _model_parts(text)[0].split("\n")
-    return "\n".join(f"{_MODEL_OPEN}{line}{_MODEL_CLOSE}" if line else line for line in lines)
 
 
 def _replayed(turn: dict) -> str:
     """Write an earlier turn for a session that does not hold it.
 
     Args:
-        turn: The ``{role, content}`` turn.
+        turn: The ``{role, content}`` turn, with the ``model_parts`` of a user turn.
 
     Returns:
         The turn's text. Only the user's own text has no marks.
     """
     text = turn.get("content") or ""
-    return text if turn["role"] == "user" else _model_text(text)
+    return mark_model_text(text, turn.get("model_parts")) if turn["role"] == "user" else model_text(text)
 
 
 def typed_text(message: str) -> str:
@@ -633,15 +597,15 @@ def typed_text(message: str) -> str:
     Returns:
         The message with no marks, where only the user's own ``$`` signs stay.
     """
-    clean, written = _model_parts(message)
+    clean, written = read_marks(message)
     return "".join(" " if model and char == "$" else char for char, model in zip(clean, written, strict=True))
 
 
 def _user_text(text: str) -> str:
-    """Take the app's marks off a message, and keep the text that a model wrote from loading a file or a skill.
+    """Take the marks off a message, and keep the text that a model wrote from a command, a file or a skill.
 
-    Every CLI gets the same escapes: an ACP agent can be Claude or Codex behind an adapter. A quote starts
-    with ``> ``, so a ``/`` command in a model's text never starts the message.
+    Every CLI gets the same escapes: an ACP agent can be Claude or Codex behind an adapter. A ``/`` command
+    works only at the start of a message, so only that slash is an escape.
 
     Args:
         text: A message, or a prompt that holds messages.
@@ -649,17 +613,28 @@ def _user_text(text: str) -> str:
     Returns:
         The text with no marks. The names that a model wrote are escapes; the user's own ``@path`` or ``$skill`` works.
     """
-    clean, written = _model_parts(text)
-    named = any(written[part.start()] for part in _MODEL_MENTION.finditer(clean))
+    clean, written = read_marks(text)
+    first = len(clean) - len(clean.lstrip())
+    command = clean.startswith("/", first) and written[first]
+    named = command or any(written[part.start()] for part in _MODEL_MENTION.finditer(clean))
     # A message that itself ends with the line would otherwise look like an escaped one.
     if not named and not clean.endswith(_CODEX_ESCAPE_NOTE):
         return clean
-    return (
-        _MODEL_ESCAPED.sub(
-            lambda part: f"\\u{ord(part[0]):04x}" if part[0] == "\\" or written[part.start()] else part[0], clean
-        )
-        + _CODEX_ESCAPE_NOTE
-    )
+
+    def escaped(part: re.Match[str]) -> str:
+        """Write one matched character as an escape when it must be one.
+
+        Args:
+            part: The match.
+
+        Returns:
+            The escape, or the character itself.
+        """
+        at = part.start()
+        acts = written[at] and (part[0] != "/" or at == first)
+        return f"\\u{ord(part[0]):04x}" if part[0] == "\\" or acts else part[0]
+
+    return _MODEL_ESCAPED.sub(escaped, clean) + _CODEX_ESCAPE_NOTE
 
 
 def _skynet_tool(event: ApprovalRequested | ToolStarted, tools: set[str]) -> bool:
@@ -1429,7 +1404,7 @@ async def _send_steer(provider: ChatProvider, inbox: SteerInbox, taken: list[tup
             await asyncio.to_thread(inbox.on_taken, text)
         except Exception:
             logger.exception("Failed to store a steered user message")
-    inbox.emit({"event": STEER_APPLIED_EVENT, "data": {"ids": [message_id for message_id, _ in taken], "text": text}})
+    inbox.emit(steer_applied(taken))
 
 
 async def _return_taken(inbox: SteerInbox, take: asyncio.Future[list[tuple[str, str]]]) -> None:
@@ -2316,7 +2291,7 @@ async def _run_host_cli_turn(
                     # The CLI runs its own slash command (T3 sends ``/goal`` and ``/compact`` as typed).
                     prompt = message
                 # A model wrote each part of a helper's task.
-                prompt = _user_text(prompt if typed_commands else _model_text(prompt))
+                prompt = _user_text(prompt if typed_commands else model_text(prompt))
                 config = SessionConfig(
                     model=local_model,
                     cwd=cwd,

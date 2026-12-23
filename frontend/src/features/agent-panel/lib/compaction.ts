@@ -57,6 +57,7 @@ export function chatWindow(history: readonly AgentMessage[]): ChatWindow {
       content: m.content,
       ...(toolCalls ? { tool_calls: toolCalls } : {}),
       ...(m.id !== undefined ? { id: m.id } : {}),
+      ...(m.role === "user" && m.modelParts?.length ? { model_parts: m.modelParts } : {}),
       ...(media.length ? { media: media.map(({ name, kind }) => ({ name, kind })) } : {}),
     });
     indices.push(i);

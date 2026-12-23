@@ -10,7 +10,7 @@ import { Input } from "@/shared/ui/primitives/input";
 import { Textarea } from "@/shared/ui/primitives/textarea";
 import { Spinner } from "@/shared/ui/spinner";
 
-import { modelText } from "./model-marks";
+import { keepModelMarks, modelText, withoutMarks } from "./model-marks";
 import { uiText, type UiElement } from "./ui-block";
 import { flag, num, startValue, str, withDefaults, type UiValue } from "./ui-registry";
 import { BUTTON_SIZE, BUTTON_VARIANT } from "./ui-style";
@@ -38,6 +38,7 @@ export const OpenContext = React.createContext(false);
 interface FormField {
   label: string;
   element: React.RefObject<HTMLElement | null>;
+  /** The value, with marks around the text that a model wrote. */
   read: () => string;
 }
 
@@ -131,7 +132,7 @@ function formMessage(label: string, fields: FormFields): string {
   const lines = shown.map(
     ({ label: name, read }) => `${modelText(name)}: ${read().replace(LINE_BREAK, "\n  ")}`,
   );
-  return [label, ...lines].join("\n");
+  return [modelText(label), ...lines].join("\n");
 }
 
 const LINE_BREAK = /\r\n|[\r\n\u2028\u2029\u0085]/g;
@@ -349,7 +350,10 @@ export function UiTextField({ node }: { node: UiElement }) {
   const lines = React.useState(() =>
     value.split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 40)), 0),
   )[0];
-  useFormField(fieldLabel(props), ref, () => ref.current?.value ?? "");
+  const [written] = React.useState(() => modelText(value));
+  useFormField(fieldLabel(props), ref, () =>
+    keepModelMarks(written, withoutMarks(ref.current?.value ?? "")),
+  );
   const common = {
     id,
     ref,
@@ -439,7 +443,7 @@ export function UiChoice({ node }: { node: UiElement }) {
   });
   const shown = choices.find((choice) => choice.value === value)?.label ?? "";
   const ref = React.useRef<HTMLElement>(null);
-  useFormField(fieldLabel(props), ref, () => shown);
+  useFormField(fieldLabel(props), ref, () => modelText(shown));
   const label = shownLabel(props);
   const disabled = flag(props.disabled);
   if (node.tag === "select")

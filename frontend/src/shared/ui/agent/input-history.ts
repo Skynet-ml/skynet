@@ -1,3 +1,5 @@
+// @ts-expect-error TS5097: node --test loads this file and needs the extension.
+import { withMarks } from "./model-marks.ts";
 import type { AgentMessage } from "./types";
 
 /**
@@ -13,12 +15,13 @@ export interface HistoryNav {
 
 export const HISTORY_IDLE: HistoryNav = { index: null, draft: "" };
 
-/** The user's visible sent messages, oldest first, without repeats in a row. */
+/** The user's visible sent messages with their marks, oldest first, without repeats in a row. */
 export function sentHistory(messages: readonly AgentMessage[] | undefined): string[] {
   const out: string[] = [];
   for (const m of messages ?? []) {
     if (m.role !== "user" || m.hidden || !m.content.trim()) continue;
-    if (out[out.length - 1] !== m.content) out.push(m.content);
+    const marked = withMarks(m);
+    if (out[out.length - 1] !== marked) out.push(marked);
   }
   return out;
 }

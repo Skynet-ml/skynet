@@ -5,6 +5,8 @@ import ts from "typescript";
 
 import { registerHooks } from "node:module";
 
+import { withMarks } from "../../../shared/ui/agent/model-marks.ts";
+
 // screen-agent.ts imports its neighbours the way the app's bundler resolves
 // them; the plain node runner needs the file paths.
 const screenAgentUrl = new URL("./screen-agent.ts", import.meta.url).href;
@@ -187,7 +189,7 @@ function setupChat(options: {
     setupMessagesRef, keepSetupChat, newSetupChatId, openConversation,
   });
   const retryInNewSetupChat = expression(panel, "retryInNewSetupChat", {
-    unansweredTurn, restartSetupChat, SCREEN_KICKOFF, shownScreenRef, kickoffTurnRef,
+    unansweredTurn, restartSetupChat, SCREEN_KICKOFF, shownScreenRef, kickoffTurnRef, withMarks,
     sendToAgent: (text: string, _wizard: unknown, send: unknown) => log.push(["send", text, send]),
   });
   const settleSetupLoad = expression(panel, "settleSetupLoad", {
@@ -448,6 +450,13 @@ test("a turn refused as not found is sent again in the new chat, hidden if it wa
   const messages = [...tab, { role: "assistant", content: "reply" }];
   answered.retryInNewSetupChat(messages);
   assert.deepEqual(answered.log.slice(1), [["open", null, messages]]);
+});
+
+test("a turn sent again in the new chat keeps the text that the user did not write marked", () => {
+  const failed = { role: "user", content: "> $deploy?\nYes", modelParts: [[2, 10]] };
+  const chat = setupChat({ live: { id: "c1", messages: [...tab, failed] } });
+  chat.retryInNewSetupChat([...tab, failed]);
+  assert.deepEqual(chat.log.at(-1), ["send", "> \u2063$deploy?\u2064\nYes", { hidden: false }]);
 });
 
 test("the server copy replaces the tab copy only while nothing changed", () => {

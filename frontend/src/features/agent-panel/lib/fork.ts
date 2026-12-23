@@ -2,6 +2,7 @@
 // this one. The tests map its two `@/` imports, so `node --test` loads it.
 
 import { splitLineComments } from "@/shared/ui/agent/line-comments";
+import { withMarks } from "@/shared/ui/agent/model-marks";
 import type { MediaAttachment } from "@/shared/ui/agent/media-attachments";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
 import type { AgentMessage, ModelTag } from "@/shared/ui/agent/types";
@@ -27,7 +28,8 @@ export function forkSlice(messages: readonly AgentMessage[], index: number): For
   if (target.role === "user")
     return {
       history: messages.slice(0, index).map(withoutCost),
-      draft: splitLineComments(target.content).rest,
+      // The marks stay in the draft, so the model's text in it still cannot act.
+      draft: splitLineComments(withMarks(target)).rest,
       media: target.media ?? [],
       modelTags: target.modelTags ?? [],
     };

@@ -11,6 +11,7 @@ import { JSDOM } from "jsdom";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import { withoutMarks } from "./model-marks";
 import type { RunUserCode } from "./usercontent";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
@@ -319,7 +320,7 @@ void test("a ui block's form and copy buttons send or copy only their label, and
   const [send, copy] = container.querySelectorAll("button");
   await React.act(async () => send!.click());
   await React.act(async () => copy!.click());
-  assert.deepEqual(sent, ["Show details\n\u2063a\u2064: "]);
+  assert.deepEqual(sent, ["\u2063Show details\u2064\n\u2063a\u2064: "]);
   assert.equal(clipboard.text.at(-1), "0.82");
   await React.act(async () => root.unmount());
   container.remove();
@@ -400,9 +401,10 @@ function docsUiActions(context: { streaming: boolean; ask: (text: string) => voi
   const code = ts.transpileModule(`(${factory.getText(tree)})`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   });
-  return new Function("streaming", "ask", `return ${code.outputText}`)(
+  return new Function("streaming", "ask", "withoutMarks", `return ${code.outputText}`)(
     context.streaming,
     context.ask,
+    withoutMarks,
   )();
 }
 
@@ -429,7 +431,7 @@ void test("a docs answer's ui form button asks its trimmed label, and is off whi
   await draw(false);
   assert.equal(button().disabled, false, container.innerHTML);
   await React.act(async () => button().click());
-  assert.deepEqual(asked, ["Compare them\n\u2063a\u2064: "]);
+  assert.deepEqual(asked, ["Compare them\na: "]);
   await React.act(async () => root.unmount());
   container.remove();
 });

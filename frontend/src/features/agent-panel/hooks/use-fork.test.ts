@@ -26,6 +26,7 @@ registerHooks({
     }
     if (
       specifier === "@/shared/ui/agent/line-comments" ||
+      specifier === "@/shared/ui/agent/model-marks" ||
       specifier === "@/shared/ui/agent/pasted-text"
     ) {
       const file = `../../../shared/ui/agent/${specifier.split("/").pop()}.ts`;

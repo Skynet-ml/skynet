@@ -60,6 +60,8 @@ from core.local.chat_providers.base import (
 from core.models import ModelConfig
 from core.service_gateway.agents import cli_turn, generalist
 from core.service_gateway.agents.agent_program import SUBMIT_TOOL
+from core.service_gateway.agents.compaction import history_with_summary
+from core.service_gateway.agents.model_text import split_model_text
 from core.service_gateway.agents.steering import STEER_APPLIED_EVENT, SteerInbox, SteerStore
 
 Script = Callable[[SessionConfig, "_Provider"], AsyncIterator[ProviderEvent]]
@@ -842,6 +844,18 @@ _LATE_SENT = (
 _HOSTS = ["claude-code", "codex-cli", "acp:gemini", "fx", "opencode", "muse", "pi"]
 
 
+def _read(sent: str) -> str:
+    """Read a prompt as its note tells the model to.
+
+    Args:
+        sent: The text that a host gets.
+
+    Returns:
+        The text with each escape as its character.
+    """
+    return re.sub(r"\\u(0024|002f|0040|005b|005c)", lambda code: chr(int(code[1], 16)), sent)
+
+
 async def _late_prompt(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, late: str, in_history: bool) -> str:
     """Send a late answer to a host.
 
@@ -858,13 +872,15 @@ async def _late_prompt(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: st
     factory = _install(monkeypatch, _events(TurnCompleted("s1")))
     monkeypatch.setattr(factory, "provider_id", host)
     monkeypatch.setattr(registry, "PROVIDERS", {host: factory})
+    # A stored message is clean, and says which parts of it the user did not write.
+    clean, parts = split_model_text(late)
     await cli_turn.run_host_cli_turn(
         _program(),
         model=f"{host}/m",
         cwd=tmp_path,
         mode=ChatMode.AUTO,
         system_prompt="",
-        history=[{"role": "user", "content": late}] if in_history else [],
+        history=[{"role": "user", "content": clean, "model_parts": parts}] if in_history else [],
         fields={"user_message": "go on" if in_history else late},
         state_file=None,
         emit=lambda _event: None,
@@ -909,7 +925,7 @@ async def test_a_text_that_a_model_wrote_attaches_and_runs_nothing(
     assert re.search(r"(^|\s)@([^\s]+)\b|\$[\w:-]|\[@", prompt) is None
     assert not prompt.startswith(("/", "!"))
     # The model can still read the text.
-    assert text in re.sub(r"\\u(0024|0040|005b|005c)", lambda code: chr(int(code[1], 16)), prompt)
+    assert text in _read(prompt)
 
 
 async def test_a_quoted_question_steered_mid_turn_loads_no_skill() -> None:
@@ -920,13 +936,20 @@ async def test_a_quoted_question_steered_mid_turn_loads_no_skill() -> None:
     assert provider.steers == [_LATE_SENT + cli_turn._CODEX_ESCAPE_NOTE]
 
 
-# Each place that text can have in a message, as the app writes it (model-marks.test.ts checks the writers).
+# Each sender of text that the user did not type, as the app writes it (model-marks.test.ts checks the writers).
 _MODEL_PLACES = {
     "question": "> \u2063{}\u2064\nNo",
     "picked option": "> \u2063Which?\u2064\n\u2063{}\u2064",
     "picked option before typed text": "> \u2063Which?\u2064\n\u2063{}\u2064, and hurry",
     "asked question": 'User has answered your questions: "\u2063{}\u2064"="\u2063No\u2064".',
     "plan": "PLEASE IMPLEMENT THIS PLAN:\n\u2063{}\u2064",
+    "chart fix": "The chart did not render: \u2063{}\u2064. Fix it.",
+    "artifact fix, title": 'Fix the artifact "\u2063{}\u2064": \u2063TypeError\u2064',
+    "artifact fix, error": 'Fix the artifact "\u2063Sales\u2064": \u2063{}\u2064',
+    "form button": "\u2063{}\u2064\n\u2063Region\u2064: north",
+    "form field name": "\u2063Go\u2064\n\u2063{}\u2064: north",
+    "form option": "\u2063Go\u2064\n\u2063Region\u2064: \u2063{}\u2064",
+    "form default with typed text": "\u2063Go\u2064\n\u2063Region\u2064: \u2063{}\u2064 and more",
     "quote with typed text after it": "> \u2063Which?\u2064 No \u2063{}\u2064 is wrong",
     "quote whose first mark is gone": "> {}\u2064\nNo",
     "quote whose last mark is gone": "> \u2063{}\nNo",
@@ -936,6 +959,7 @@ _USER_PLACES = {
     "answer": "> \u2063Which?\u2064\n{}",
     "after a picked option": "> \u2063Which?\u2064\n\u2063Lint\u2064, {}",
     "in an edited quote": "> \u2063Which?\u2064 {}\nYes",
+    "form text field": "\u2063Go\u2064\n\u2063Region\u2064: {}",
 }
 _NAMES = ["keep @src/app.tsx", "$deploy", "[@ship](plugin://ship)"]
 _ACTS = re.compile(r"(^|\s)@([^\s]+)\b|\$[\w:-]|\[@")
@@ -972,11 +996,70 @@ async def test_only_a_name_from_the_user_works_on_each_path(
         sent = await _reaches(monkeypatch, tmp_path, host, path, message.format(name))
         assert _ACTS.search(sent) is None, place
         assert re.search("[\u2063\u2064]", sent) is None, place
-        assert name in re.sub(r"\\u(0024|0040|005b|005c)", lambda code: chr(int(code[1], 16)), sent), place
+        assert name in _read(sent), place
     for place, message in _USER_PLACES.items():
         sent = await _reaches(monkeypatch, tmp_path, host, path, message.format(name))
         assert name in sent, place
         assert re.search("[\u2063\u2064]", sent) is None, place
+
+
+@pytest.mark.parametrize("host", _HOSTS)
+@pytest.mark.parametrize("path", ["send", "replay", "steer"])
+async def test_a_command_in_a_model_text_never_starts_a_message(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, path: str
+) -> None:
+    """A form button that a model named ``/deploy`` starts no command. The user's own command stays as typed."""
+    for place, message in _MODEL_PLACES.items():
+        sent = await _reaches(monkeypatch, tmp_path, host, path, message.format("/deploy"))
+        assert not sent.lstrip().startswith("/"), place
+        assert "/deploy" in _read(sent), place
+    sent = await _reaches(monkeypatch, tmp_path, host, path, "/deploy now")
+    assert sent.startswith("/deploy now") if path != "replay" else "user: /deploy now\n" in sent
+
+
+@pytest.mark.parametrize("host", _HOSTS)
+@pytest.mark.parametrize("name", _NAMES)
+async def test_a_compaction_summary_attaches_and_loads_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, name: str
+) -> None:
+    """A summary replays as a user message, but a model wrote it. A message that the user typed after it works."""
+    for text in _MODEL_TEXTS:
+        summary = history_with_summary(text.format(name), [])
+        sent = await _model_turn(monkeypatch, tmp_path, host, summary, "go on", True)
+        assert _ACTS.search(sent) is None, text
+        assert re.search("[\u2063\u2064]", sent) is None, text
+        assert name in _read(sent), text
+        kept = history_with_summary(text.format(name), [{"role": "user", "content": f"mine: {name}"}])
+        sent = await _model_turn(monkeypatch, tmp_path, host, kept, "go on", True)
+        assert sent.count(name) == 1, text
+        assert f"user: mine: {name}\n" in sent, text
+
+
+@pytest.mark.parametrize("host", _HOSTS)
+@pytest.mark.parametrize("name", _NAMES)
+async def test_the_apps_own_fields_attach_and_load_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, name: str
+) -> None:
+    """The setup state holds values that a model wrote, so no name in it works. The message after it does."""
+    factory = _install(monkeypatch, _events(TurnCompleted("s1")))
+    monkeypatch.setattr(factory, "provider_id", host)
+    monkeypatch.setattr(registry, "PROVIDERS", {host: factory})
+    await cli_turn.run_host_cli_turn(
+        _program(),
+        model=f"{host}/m",
+        cwd=tmp_path,
+        mode=ChatMode.AUTO,
+        system_prompt="",
+        history=[],
+        fields={"wizard_state": f"state: {name}", "user_message": f"mine: {name}"},
+        state_file=None,
+        emit=lambda _event: None,
+        approve=_never,
+    )
+    sent = factory.sessions[0].prompts[0]
+    assert f"mine: {name}\n" in sent
+    assert sent.count(name) == 1
+    assert f"state: {name}\n" in _read(sent)
 
 
 async def _model_turn(
@@ -1031,7 +1114,7 @@ async def test_a_task_that_a_model_wrote_attaches_and_loads_nothing(
             sent = await _model_turn(monkeypatch, tmp_path, host, history, task, False)
             assert _ACTS.search(sent) is None, text
             assert re.search("[\u2063\u2064]", sent) is None, text
-            read = re.sub(r"\\u(0024|0040|005b|005c)", lambda code: chr(int(code[1], 16)), sent)
+            read = _read(sent)
             assert read.count(name) == 1 + len(history), text
 
 

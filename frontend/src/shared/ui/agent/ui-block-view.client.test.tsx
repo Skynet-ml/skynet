@@ -246,7 +246,31 @@ void test("a form lists fields in page order after a keyed field moves", async (
   await click(buttonByText(view.container, "Go"));
   assert.deepEqual(view.sent, ["Go\nA: \nB: "]);
   // The agent wrote the field names, so a skill or a file in one does not load.
-  assert.deepEqual(view.raw, ["Go\n\u2063A\u2064: \n\u2063B\u2064: "]);
+  assert.deepEqual(view.raw, ["\u2063Go\u2064\n\u2063A\u2064: \n\u2063B\u2064: "]);
+  await view.unmount();
+});
+
+void test("a form marks what the agent wrote, and not what the user typed", async () => {
+  const view = await mount(
+    `<form>
+      <input label="Name" defaultValue="$deploy it"/>
+      <input label="Note"/>
+      <select label="Plan" options={["@a.ts", "B"]} defaultValue="@a.ts"/>
+      <button>/deploy</button>
+    </form>`,
+  );
+  const [name, note] = view.container.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
+  await type(name!, "$deploy it with $mine");
+  await type(note!, "/mine @b.ts");
+  await click(buttonByText(view.container, "/deploy"));
+  assert.deepEqual(view.raw, [
+    [
+      "\u2063/deploy\u2064",
+      "\u2063Name\u2064: \u2063$deploy\u2064 it with $mine",
+      "\u2063Note\u2064: /mine @b.ts",
+      "\u2063Plan\u2064: \u2063@a.ts\u2064",
+    ].join("\n"),
+  ]);
   await view.unmount();
 });
 

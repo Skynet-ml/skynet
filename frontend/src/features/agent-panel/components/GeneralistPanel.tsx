@@ -46,7 +46,7 @@ import { UserMessageRail } from "@/shared/ui/agent/user-message-rail";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
 import { UiActionsContext, type UiActions } from "@/shared/ui/agent/ui-block-view";
 import { Composer } from "@/shared/ui/agent/composer";
-import { modelText } from "@/shared/ui/agent/model-marks";
+import { modelText, withMarks } from "@/shared/ui/agent/model-marks";
 import { splitPastes, withFilePaths } from "@/shared/ui/agent/pasted-text";
 import { LineCommentLinkContext } from "@/shared/ui/agent/user-bubble";
 import { MediaUrlContext } from "@/shared/ui/agent/media-attachments";
@@ -811,7 +811,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       if (turn.hidden && turn.content === SCREEN_KICKOFF && screen) {
         kickoffTurnRef.current = { screen, from: kept.length, started: false };
       }
-      sendToAgent(turn.content, undefined, { hidden: turn.hidden ?? false });
+      sendToAgent(withMarks(turn), undefined, { hidden: turn.hidden ?? false });
     },
     [restartSetupChat, sendToAgent],
   );

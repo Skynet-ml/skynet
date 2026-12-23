@@ -8,6 +8,7 @@ import { askBody, isQuestionTooLong, trimHistory, MAX_QUESTION_CHARS } from "../
 import { handleComposerEscape } from "./composer-keys.ts";
 import { midTurnOf, SteerQueue } from "./steer-queue.ts";
 import { visibleSuggestion } from "./next-prompt.ts";
+import { keepModelMarks, splitMarks, withMarks } from "./model-marks.ts";
 import { dispatchGeneralistEvent } from "../../../features/agent-panel/lib/stream-events.ts";
 import { editMode, editTarget, retryMode } from "../../../features/agent-panel/lib/edit-turn.ts";
 import { carriesPicks } from "../../../features/agent-panel/lib/user-input.ts";
@@ -259,7 +260,7 @@ test("R2 an idle next-prompt hint cannot block streaming Escape", () => {
     const messages = [{ role: "user", content: "previous" }];
     const callback = expression(file, action, {
       activeKeyRef: { current: "chat" }, sessionsRef: { current: new Map([["chat", { messages }]]) },
-      runtimesRef: { current: new Map() }, editMode, editTarget, retryMode, carriesPicks, BACKGROUND_WAKE,
+      runtimesRef: { current: new Map() }, editMode, editTarget, retryMode, carriesPicks, keepModelMarks, withMarks, BACKGROUND_WAKE,
       steerQueueFor: () => queue, steerStore: queue, messages, setMessages: () => {}, patchSession: () => {}, dropLateInputs: () => {},
       autoFixAttemptsRef: { current: 0 }, requestRun: () => {}, runAgent: () => {},
       rollbackRefused: () => false, hostCliCapabilities: () => null, modelRef: { current: null },
@@ -336,7 +337,7 @@ for (const owner of ["generalist"] as const) {
     const file = "src/features/agent-panel/hooks/use-generalist-agent.ts";
     const store = { applied: () => true };
     const callback = expression(file, "applySteer", {
-      controller, rt: { controller: new AbortController(), replyBuf: "new answer" },
+      splitMarks, withMarks, controller, rt: { controller: new AbortController(), replyBuf: "new answer" },
       abortRef: { current: new AbortController() }, steerAnchor: oldQuestion,
       steerQueue: store, key: "chat", patchMessages: (_key: string, update: Parameters<typeof patch>[0]) => patch(update),
       setMessages: patch, dropPendingRows: () => assert.fail("cleared replacement tools"),

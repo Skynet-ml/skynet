@@ -18,6 +18,7 @@ import {
   unansweredCount,
   withAnswersSoFar,
 } from "./ask-user.ts";
+import { splitMarks } from "../../../shared/ui/agent/model-marks.ts";
 
 const options = [
   { label: "Exact match", description: "Score 1 only for the same text." },
@@ -180,7 +181,7 @@ test("answeredQuestion reads several answers and the typed text after them", () 
   const answers = [{ picks: ["Exact match"], other: "" }, { picks: ["test.csv"], other: "a, b" }];
   const chat: AgentMessage[] = [
     asked("done", both),
-    { role: "user", content: withAnswersSoFar(both.questions, answers, "Also, hurry.") },
+    { role: "user", ...splitMarks(withAnswersSoFar(both.questions, answers, "Also, hurry.")) },
   ];
   assert.deepEqual(answeredQuestion(chat, 1), {
     answers: [
@@ -197,7 +198,7 @@ test("answeredQuestion reads several answers and the typed text after them", () 
   });
   const second: AgentMessage[] = [
     asked("done", both),
-    { role: "user", content: answersMessage(both.questions, [emptyAnswers(1)[0]!, answers[1]!]) },
+    { role: "user", ...splitMarks(answersMessage(both.questions, [emptyAnswers(1)[0]!, answers[1]!])) },
   ];
   assert.deepEqual(
     answeredQuestion(second, 1)?.answers.map(({ question, picks, other }) => ({ question, picks, other })),
@@ -215,7 +216,7 @@ test("answeredQuestion marks the whole label when one label plus a comma starts 
   assert.deepEqual([only!.picks, only!.other], [["Yes, add tests too"], ""]);
   const multi = { question: "Which?", multiSelect: true, options: overlap };
   const typed = [{ picks: ["Yes"], other: "later" }];
-  const message: AgentMessage = { role: "user", content: answersMessage([multi, multi], [typed[0]!, { picks: ["Yes", "Yes, add tests too"], other: "" }]) };
+  const message: AgentMessage = { role: "user", ...splitMarks(answersMessage([multi, multi], [typed[0]!, { picks: ["Yes", "Yes, add tests too"], other: "" }])) };
   const read = answeredQuestion([asked("done", { questions: [multi, multi] }), message], 1)!.answers;
   assert.deepEqual(
     read.map(({ picks, other }) => [picks, other]),
@@ -259,7 +260,7 @@ test("answeredQuestion splits an answer fast when many labels share a start", { 
   const question: AskedQuestion = { question: "Which?", header: "", options: many, multiSelect: true };
   const chat: AgentMessage[] = [
     asked("done", { questions: [question] }),
-    { role: "user", content: answersMessage([question], [{ picks: [], other: text }]) },
+    { role: "user", ...splitMarks(answersMessage([question], [{ picks: [], other: text }])) },
   ];
   const [item] = answeredQuestion(chat, 1)?.answers ?? [];
   assert.equal(item?.other, "y");

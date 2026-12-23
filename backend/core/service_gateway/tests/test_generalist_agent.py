@@ -3654,7 +3654,8 @@ async def test_a_cli_slash_command_leaves_the_job_notices_for_the_next_turn(
 
     assert bool(taken) is takes_notices
     assert sent[0].endswith(message)
-    assert sent[0].startswith("<job_notices>") is takes_notices
+    # The user did not write the notices, so the CLI boundary gets them with marks.
+    assert sent[0].startswith("\u2063<job_notices>\u2064") is takes_notices
 
 
 @pytest.mark.parametrize("path", ["managed", "byok", "cli"])

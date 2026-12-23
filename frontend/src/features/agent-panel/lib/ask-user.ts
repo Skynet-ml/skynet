@@ -8,7 +8,7 @@ import type {
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { answerValues, unansweredCount } from "../../../shared/ui/agent/types.ts";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-import { modelText, withoutMarks } from "../../../shared/ui/agent/model-marks.ts";
+import { modelText } from "../../../shared/ui/agent/model-marks.ts";
 
 // The picker's own rules live beside its types, where the shared picker reads them.
 export {
@@ -208,7 +208,7 @@ export function answeredQuestion(
   while (before >= 0 && messages[before]?.hidden) before--;
   const shown = shownQuestions(messages[before]);
   if (!shown) return null;
-  const text = withoutMarks(reply.content).trim();
+  const text = reply.content.trim();
   if (text === DECLINED_ANSWER) return { answers: [], note: "", declined: true };
   const parsed = parseAnswers(text, shown.questions);
   if (parsed) return parsed;

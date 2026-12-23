@@ -27,7 +27,7 @@ import { ComposerLoader } from "./composer-loader";
 import { handleComposerEscape } from "./composer-keys";
 import { MAX_ATTACHMENT_MB, describeAttachments, splitClaimed } from "./file-attachments";
 import { isUnsupportedImage, type MediaAttachment, mediaKind, TileRow } from "./media-attachments";
-import { keepModelMarks } from "./model-marks";
+import { keepModelMarks, withoutMarks } from "./model-marks";
 import { HISTORY_IDLE, historyKeyDirection, sentHistory, stepHistory } from "./input-history";
 import { PastedTextCard } from "./pasted-text-card";
 import { DraftAttachments } from "./file-tiles";
@@ -747,7 +747,7 @@ export function Composer({
     const text = await midTurn?.edit(id);
     if (text == null) return;
     recalled.current += `\n${text}`;
-    onChange(appendToDraft(valueRef.current, text));
+    onChange(appendToDraft(valueRef.current, withoutMarks(text)));
     refocus();
   };
 
@@ -864,7 +864,7 @@ export function Composer({
         if (text !== null) {
           e.preventDefault();
           recalled.current = text;
-          onChange(text);
+          onChange(withoutMarks(text));
           refocus();
         }
         return;
@@ -880,11 +880,11 @@ export function Composer({
     const inCode = Boolean(view.state.selection.$from.parent.type.spec.code);
     const direction = menuOpen || inCode ? null : historyKeyDirection(e, historyField(view));
     if (direction) {
-      const step = stepHistory(history, historyNav.current, value, direction);
+      const step = stepHistory(history.map(withoutMarks), historyNav.current, value, direction);
       if (step) {
         e.preventDefault();
         historyNav.current = step.nav;
-        recalled.current = step.nav.index === null ? "" : step.value;
+        recalled.current = step.nav.index === null ? "" : (history[step.nav.index] ?? "");
         onChange(step.value);
         refocus();
       }

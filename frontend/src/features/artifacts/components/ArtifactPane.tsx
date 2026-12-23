@@ -4,6 +4,7 @@ import * as React from "react";
 
 import { formatMsg, msg } from "@/shared/lib/messages";
 import type { EdgeCaseNode } from "@/shared/types/hardening";
+import { modelText } from "@/shared/ui/agent/model-marks";
 import { Warning } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 
@@ -263,7 +264,9 @@ export function ArtifactPane({
                 variant="outline"
                 size="xs"
                 onClick={() => {
-                  onSendError(formatMsg("artifacts.fix_prompt", { title, error: shownError }));
+                  onSendError(
+                    formatMsg("artifacts.fix_prompt", { title: modelText(title), error: modelText(shownError) }),
+                  );
                   // The sent message shows in the chat, so the send brings the chat on screen as "Show in chat" does.
                   onShowChat?.();
                 }}

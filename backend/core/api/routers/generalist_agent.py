@@ -27,7 +27,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -96,6 +96,7 @@ from ...service_gateway.agents.generalist import (
     get_user_input_registry,
     run_generalist_agent,
 )
+from ...service_gateway.agents.model_text import split_model_text
 from ...service_gateway.agents.next_prompt import suggest_next_prompt
 from ...service_gateway.agents.steering import (
     STEER_APPLIED_EVENT,
@@ -258,6 +259,10 @@ class ChatTurn(BaseModel):
         default_factory=list,
         description="User turns only: the ``{name, kind}`` of each file the turn attached.",
     )
+    model_parts: list[tuple[int, int]] = Field(
+        default_factory=list,
+        description="User turns only: the ``[start, end]`` places in the content that the user did not write.",
+    )
 
 
 def history_for_agent(turns: list[ChatTurn]) -> list[dict[str, Any]]:
@@ -278,7 +283,8 @@ def history_for_agent(turns: list[ChatTurn]) -> list[dict[str, Any]]:
 
     Returns:
         One ``{role, content}`` dict for each turn, each assistant turn that
-        called tools carrying a ``tools`` list.
+        called tools carrying a ``tools`` list, and each user turn with text
+        that the user did not write its ``model_parts``.
     """
     history: list[dict[str, Any]] = []
     for turn in turns:
@@ -288,6 +294,8 @@ def history_for_agent(turns: list[ChatTurn]) -> list[dict[str, Any]]:
             notes = " ".join(f"[{item.get('kind', 'file')}: {item.get('name', '')}]" for item in noted)
             content = f"{content}\n{notes}" if content else notes
         entry: dict[str, Any] = {"role": turn.role, "content": content}
+        if turn.role == "user" and turn.model_parts:
+            entry["model_parts"] = turn.model_parts
         if turn.role == "assistant" and turn.tool_calls:
             entry["tools"] = [
                 {
@@ -471,6 +479,14 @@ class GeneralistAgentRequest(BaseModel):
         description=(
             "The models the user tagged in this message. The chat's model gives each one its part as a "
             "subagent. The stored turn keeps them."
+        ),
+    )
+    model_parts: list[tuple[int, int]] = Field(
+        default_factory=list,
+        description=(
+            "The ``[start, end]`` places in ``user_message``, in code points, that the user did not write: a quoted "
+            "question, a plan, a form label. No name in them starts a command or loads a file or a skill. The stored "
+            "turn keeps them."
         ),
     )
 
@@ -1334,6 +1350,7 @@ def _persist_user_turn(
     replaced: bool = False,
     copy_bytes: int | None = None,
     model_tags: list[dict[str, str]] | None = None,
+    model_parts: Sequence[Sequence[int]] | None = None,
     session: Session | None = None,
 ) -> int:
     """Insert the user's message into ``agent_messages``.
@@ -1356,6 +1373,7 @@ def _persist_user_turn(
         copy_bytes: The file copy bytes that the caller already checked
             against the storage quota; None checks the quota here.
         model_tags: The models the user tagged in the message.
+        model_parts: The ``[start, end]`` places in ``content`` that the user did not write.
         session: The caller's open session; None opens one and commits it.
 
     Returns:
@@ -1372,6 +1390,9 @@ def _persist_user_turn(
         metadata["compaction"] = compaction
     if model_tags:
         metadata["model_tags"] = model_tags
+    if model_parts:
+        # A chat file's new id is as long as its old one, so the paths' new ids below move no place.
+        metadata["model_parts"] = [list(part) for part in model_parts]
     with _write_session(job_store, session) as session:
         if media:
             held = attach_media_to_chat(
@@ -3693,6 +3714,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     "chat_history": [],
                     "media_ids": [],
                     "model_tags": [],
+                    "model_parts": [],
                     "regenerate": False,
                     "edit_user_text": None,
                 }
@@ -3873,6 +3895,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         replaced=req.edit_user_text is not None or req.regenerate,
                         copy_bytes=copied,
                         model_tags=model_tags,
+                        model_parts=req.model_parts,
                         session=session,
                     )
                     # The turn names the chat's own copy of each file, in the
@@ -4110,14 +4133,15 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             ``send_feedback`` call about the steer keys its report on it.
 
             Args:
-                text: The steered text the agent receives.
+                text: The steered text, with the app's marks.
             """
             # Clear the target first: if the store fails, a complaint in the
             # steer must give "not sent", not land on the previous message.
             if feedback_target is not None:
                 feedback_target.user_message_id = None
-            message_id = _persist_user_turn(job_store, conversation_id, text, steer=True)
-            steer_ids[text] = message_id
+            clean, parts = split_model_text(text)
+            message_id = _persist_user_turn(job_store, conversation_id, clean, steer=True, model_parts=parts)
+            steer_ids[clean] = message_id
             if feedback_target is not None:
                 feedback_target.user_message_id = message_id
 
@@ -4280,6 +4304,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 turn_context=turn_context,
                 subagents=subagents,
                 model_tags=model_tags,
+                model_parts=req.model_parts,
                 custom_instructions=custom_instructions,
             ):
                 if event.get("event") == "context_usage":

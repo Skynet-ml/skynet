@@ -9,6 +9,7 @@ import { ChatErrorBanner } from "@/shared/ui/agent/chat-error-banner";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
 import { UiActionsContext, type UiActions } from "@/shared/ui/agent/ui-block-view";
 import { Composer } from "@/shared/ui/agent/composer";
+import { withoutMarks } from "@/shared/ui/agent/model-marks";
 import { CopyChatMenu } from "@/shared/ui/agent/copy-chat-menu";
 import { agentSteerChannel, newSteerKey, useSteerQueue } from "@/shared/ui/agent/use-steer-queue";
 import { AppMark } from "@/shared/ui/app-mark";
@@ -348,7 +349,8 @@ export function DocsAgentPanel({
   const uiActions = React.useMemo<UiActions>(
     () => ({
       send: (text) => {
-        if (!streaming) void ask(text);
+        // This chat has no commands, files or skills, so its messages need no marks.
+        if (!streaming) void ask(withoutMarks(text));
       },
       busy: streaming,
     }),

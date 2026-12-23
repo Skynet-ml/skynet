@@ -10,7 +10,6 @@ import { AgentBubble } from "./agent-bubble";
 import { compactionSlots, placeSlots, type SlotPlace } from "./compaction-slots";
 import { MessageActions } from "./message-actions";
 import { minuteClockNow, separatorTimes, subscribeMinuteClock } from "./message-time";
-import { keepModelMarks, withoutMarks } from "./model-marks";
 import { pairMessages, type Pair as TranscriptPair } from "./transcript-pairs";
 import { TimestampSeparator } from "./timestamp-separator";
 import { TtftIndicator } from "./ttft-indicator";
@@ -166,7 +165,7 @@ export function ChatTranscript({
 
   const startEdit = React.useCallback((index: number, content: string) => {
     setEditingIndex(index);
-    setEditDraft(withoutMarks(content));
+    setEditDraft(content);
   }, []);
 
   const cancelEdit = React.useCallback(() => {
@@ -178,11 +177,10 @@ export function ChatTranscript({
     if (editingIndex === null) return;
     const trimmed = editDraft.trim();
     if (!trimmed) return;
-    const marked = keepModelMarks(messages[editingIndex]?.content ?? "", trimmed);
-    if (editAndResend(editingIndex, marked) === false) return;
+    if (editAndResend(editingIndex, trimmed) === false) return;
     setEditingIndex(null);
     setEditDraft("");
-  }, [editingIndex, editDraft, editAndResend, messages]);
+  }, [editingIndex, editDraft, editAndResend]);
 
   const handleRegenerate = React.useCallback(
     (userIndex: number, userContent: string) => {

@@ -246,9 +246,8 @@ void test("Enter during a reply queues a normal message", async () => {
 });
 
 void test("a sent message taken back and edited keeps the model's names marked", async () => {
-  const quote = "> \u2063Run $deploy?\u2064";
   const messages = [
-    { role: "user" as const, content: `${quote}\nNo` },
+    { role: "user" as const, content: "> Run $deploy?\nNo", modelParts: [[2, 14]] as Array<[number, number]> },
     { role: "assistant" as const, content: "ok" },
   ];
   for (const streaming of [false, true]) {
@@ -267,7 +266,7 @@ void test("a sent message taken back and edited keeps the model's names marked",
   }
 });
 
-void test("an edited message in the chat keeps the model's names marked (LA-c-4)", async () => {
+void test("an edited message in the chat is sent as clean text, and the chat's owner marks it (LA-c-4)", async () => {
   const sent: string[] = [];
   const container = document.createElement("div");
   document.body.append(container);
@@ -277,7 +276,7 @@ void test("an edited message in the chat keeps the model's names marked (LA-c-4)
       <LocaleProvider initialLocale="en">
         <UserPrefsProvider>
           <ChatTranscript
-            messages={[{ role: "user", content: "> \u2063Run $deploy?\u2064\n\u2063Yes\u2064" }]}
+            messages={[{ role: "user", content: "> Run $deploy?\nYes", modelParts: [[2, 14], [15, 18]] }]}
             streaming={false}
             editAndResend={(_index, content) => void sent.push(content)}
           />
@@ -300,7 +299,7 @@ void test("an edited message in the chat keeps the model's names marked (LA-c-4)
   await React.act(async () => root.unmount());
   container.remove();
   assert.equal(sent.length, 1);
-  assert.match(sent[0]!, /^> Run \u2063\$deploy\?\u2064\n+The app, and @src\/app\.tsx$/);
+  assert.match(sent[0]!, /^> Run \$deploy\?\n+The app, and @src\/app\.tsx$/);
 });
 
 void test("Enter during a reply quietly refuses a message while files wait", async () => {

@@ -217,6 +217,8 @@ class ConversationMessage(BaseModel):
     media: list[dict[str, Any]] | None = None
     # The models tagged in a user turn (value, label), from router_metadata.
     model_tags: list[dict[str, Any]] | None = None
+    # The [start, end] places in a user turn's content that the user did not write, from router_metadata.
+    model_parts: list[list[int]] | None = None
     # The row id; a compaction names the user message it starts at by this id.
     id: int | None = None
     created_at: datetime
@@ -1022,6 +1024,7 @@ def conversation_detail(
                 side_cents=meta.get("side_cents"),
                 media=meta.get("media"),
                 model_tags=meta.get("model_tags"),
+                model_parts=meta.get("model_parts"),
                 id=cast(int, m.id),
                 created_at=cast(datetime, m.created_at),
             )

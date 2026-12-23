@@ -22,7 +22,7 @@ import pytest
 from core.config import settings
 from core.local import cli_busy
 from core.local.chat_providers.base import ChatMode, ProviderEvent, SessionConfig, TextDelta, TurnCompleted
-from core.service_gateway.agents import cli_turn, subagents
+from core.service_gateway.agents import cli_turn, model_text, subagents
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.generalist import ApprovalRegistry, WizardState
@@ -843,6 +843,7 @@ async def _tagged_turn(
     routing: SubagentRouting | None = None,
     custom_instructions: str = "",
     tagged: bool = True,
+    model_parts: list[list[int]] | None = None,
 ) -> dict[str, Any]:
     """Run a Mac app turn on Claude Code whose message tags a Codex model.
 
@@ -860,6 +861,7 @@ async def _tagged_turn(
         routing: The turn's subagent routing, or ``None`` for two host CLI models only.
         custom_instructions: What the user wrote for every chat.
         tagged: Whether the message tags the model.
+        model_parts: The places in the message that the user did not write.
 
     Returns:
         What the main CLI got.
@@ -926,6 +928,7 @@ async def _tagged_turn(
         subagents=routing or SubagentRouting(catalog, route=route, earlier=earlier, notices=notices),
         subagent_lm=lambda config: None,
         model_tags=[{"value": "codex-cli/gpt", "label": "GPT"}] if tagged else [],
+        model_parts=model_parts,
         custom_instructions=custom_instructions,
     )
     return seen
@@ -940,6 +943,19 @@ async def test_the_main_cli_gets_the_tags_in_front_of_the_message(
     assert '"codex-cli/gpt"' in message
     assert message.endswith("ask GPT to look")
     assert "codex-cli/gpt" not in seen["system_prompt"]
+    assert seen["command_note"] == ""
+
+
+async def test_the_main_cli_gets_marks_around_what_the_user_did_not_write(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The note of the app and the model's parts of the message get marks. Such a ``/`` starts no command."""
+    seen = await _tagged_turn(monkeypatch, tmp_path, "/deploy\nRegion: @mine", model_parts=[[0, 14]])
+    message = seen["fields"]["user_message"]
+    assert message.endswith("\u2063/deploy\u2064\n\u2063Region\u2064: @mine")
+    lead = message.removesuffix("\u2063/deploy\u2064\n\u2063Region\u2064: @mine")
+    assert '"codex-cli/gpt"' in lead
+    assert model_text.model_text(lead) == lead
     assert seen["command_note"] == ""
 
 
@@ -1069,7 +1085,7 @@ def _sent(text: str) -> str:
     Returns:
         The text with escapes.
     """
-    return cli_turn._user_text(cli_turn._model_text(text))
+    return cli_turn._user_text(model_text.model_text(text))
 
 
 def _read_back(sent: str) -> str:

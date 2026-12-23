@@ -1041,13 +1041,16 @@ void it("Send to agent sends the error and shows the chat", async () => {
         ? Response.json([])
         : Response.json({
             id: "a1",
-            title: "Page",
+            title: "Page @a.ts",
             kind: "html",
             content: "<p>x",
             latest_version: 1,
           }),
     );
   {
+    const messages = (window as unknown as { __APP_MESSAGES__: Record<string, string> })
+      .__APP_MESSAGES__;
+    messages["artifacts.fix_prompt"] = "Fix {title}: {error}";
     const sent: string[] = [];
     let shown = 0;
     const view = await mount(
@@ -1068,7 +1071,7 @@ void it("Send to agent sends the error and shows the chat", async () => {
     await act(async () => {
       window.dispatchEvent(
         new dom.window.MessageEvent("message", {
-          data: { type: FRAME_ERROR, token, message: "boom" },
+          data: { type: FRAME_ERROR, token, message: "boom $deploy" },
           source: iframe.contentWindow,
         }),
       );
@@ -1081,6 +1084,9 @@ void it("Send to agent sends the error and shows the chat", async () => {
     await flush();
     await flush();
     assert.equal(sent.length, 1, "the error goes to the agent");
+    // The user wrote neither the title nor the error, so a file or a skill in them does not load.
+    assert.equal(sent[0], "Fix \u2063Page @a.ts\u2064: \u2063boom $deploy\u2064");
+    delete messages["artifacts.fix_prompt"];
     assert.equal(shown, 1, "the chat comes on screen");
     opener.remove();
     await view.unmount();

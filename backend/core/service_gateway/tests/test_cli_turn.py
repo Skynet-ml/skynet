@@ -1025,7 +1025,7 @@ def test_the_turn_prompt_carries_the_history_and_fields() -> None:
     )
     assert prompt == (
         "<conversation>\nuser: a\n\nassistant: \u2063b\u2064\n</conversation>\n\n"
-        "<reply_language>\nEnglish\n</reply_language>\n\n<user_message>\nc\n</user_message>"
+        "<reply_language>\n\u2063English\u2064\n</reply_language>\n\n<user_message>\nc\n</user_message>"
     )
     assert cli_turn.turn_prompt([], {"user_message": "c"}) == "<user_message>\nc\n</user_message>"
 

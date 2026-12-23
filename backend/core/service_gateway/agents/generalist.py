@@ -44,7 +44,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -144,6 +144,7 @@ from .host_shell import (
     use_folder_tool,
 )
 from .mcp_connector_tools import ConnectorToolset, account_connector_tools
+from .model_text import mark_model_text
 from .pi_bridge import PI_CONTEXT_WINDOW, turn_stopped
 from .pi_react import run_react_turn_on_pi
 from .repo_browser import checkout_commit, checkout_fetcher
@@ -6121,6 +6122,7 @@ async def _drive_generalist_agent(
     subagent_lm: Callable[[ModelConfig], Any] | None = None,
     byok: bool = False,
     model_tags: list[dict[str, str]] | None = None,
+    model_parts: Sequence[Sequence[int]] | None = None,
     custom_instructions: str = "",
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
@@ -6179,6 +6181,8 @@ async def _drive_generalist_agent(
             then sends no cost.
         model_tags: The models the user tagged in this message, each with its
             ``value`` and ``label``.
+        model_parts: The ``[start, end]`` places in ``user_message`` that the user did not write.
+            Such text starts no command and loads no file or skill.
         custom_instructions: What the user wrote for every chat; a wizard
             screen's turn ignores it.
 
@@ -6720,7 +6724,8 @@ async def _drive_generalist_agent(
             if not own_skills:
                 signature = signature.with_instructions(f"{signature.instructions}\n\n{listing_text}")
             subagent_notes.append(listing_text)
-        picked = mentioned_skills(typed_text(user_message), found_skills)
+        marked_message = mark_model_text(user_message, model_parts)
+        picked = mentioned_skills(typed_text(marked_message), found_skills)
         if picked_text := mentions_prompt(picked, session_key or ""):
             signature = signature.with_instructions(f"{signature.instructions}\n\n{picked_text}")
         if screen is None and SCRATCH_TOOLS & turn_tools:
@@ -6745,7 +6750,7 @@ async def _drive_generalist_agent(
         )
         # A CLI slash command must start the text the CLI gets, and a screen turn must keep the automatic
         # message's prefix, so nothing goes in front of them. A CLI never gets the text of a turn it began itself.
-        slash = bool(cli_model) and user_message.startswith("/")
+        slash = bool(cli_model) and marked_message.startswith("/")
         wake = cli_settings is not None and cli_settings.wake
         bare = slash or wake or screen is not None
         if helpers and bare and not wake:
@@ -6785,10 +6790,11 @@ async def _drive_generalist_agent(
         # Reading the notices takes them, so a turn that cannot show them leaves them for the next chat turn.
         notices = "" if bare else await asyncio.to_thread(job_notices_block, feedback_target)
         ended = subagent_notices(subagents.notices) if subagents is not None and has_subagents else ""
+        lead = notices + ("" if bare else ended + helpers)
         inputs = {
             "wizard_state": json.dumps(screen_snapshot(wizard_state), ensure_ascii=False),
             "reply_language": reply_language,
-            "user_message": notices + ("" if bare else ended + helpers) + user_message,
+            "user_message": lead + user_message,
             "history": _history_from_chat(chat_history),
         }
         if images:
@@ -6803,7 +6809,12 @@ async def _drive_generalist_agent(
                     mode=ChatMode(trust_mode),
                     system_prompt=signature.instructions,
                     history=chat_history,
-                    fields={k: inputs[k] for k in ("wizard_state", "reply_language", "user_message")},
+                    # The notices in front of the message hold text of jobs and subagents, not of the user.
+                    fields={
+                        "wizard_state": inputs["wizard_state"],
+                        "reply_language": reply_language,
+                        "user_message": mark_model_text(lead, [[0, len(lead)]]) + marked_message,
+                    },
                     state_file=state_file,
                     emit=emit,
                     approve=cli_approve,
@@ -7111,6 +7122,7 @@ async def run_generalist_agent(
     turn_context: TurnContext | None = None,
     subagents: SubagentRouting | None = None,
     model_tags: list[dict[str, str]] | None = None,
+    model_parts: Sequence[Sequence[int]] | None = None,
     custom_instructions: str = "",
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
@@ -7198,6 +7210,8 @@ async def run_generalist_agent(
             ``None`` for no ``subagent`` tool.
         model_tags: The models the user tagged in this message, each with its
             ``value`` and ``label``.
+        model_parts: The ``[start, end]`` places in ``user_message`` that the user did not write.
+            Such text starts no command and loads no file or skill.
         custom_instructions: What the user wrote for every chat, or ``""``.
 
     Yields:
@@ -7286,6 +7300,7 @@ async def run_generalist_agent(
             context_state=context_state,
             subagents=subagents,
             model_tags=model_tags,
+            model_parts=model_parts,
             subagent_lm=subagent_lm,
             byok=model_config is not None and model_config.token_source == TOKEN_SOURCE_BYOK,
             custom_instructions=custom_instructions,

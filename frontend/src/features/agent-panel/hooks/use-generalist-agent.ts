@@ -34,6 +34,7 @@ import { isTodoTool } from "@/shared/lib/todo-tools";
 import type { AgentMessage, AgentStatus, AgentToolCall, ModelTag } from "@/shared/ui/agent/types";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
 import { keptOriginals } from "@/shared/ui/agent/file-originals";
+import { keepModelMarks, splitMarks, withMarks, type ModelParts } from "@/shared/ui/agent/model-marks";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
 import { withApprovalResolved, withAutoReviewDenied } from "@/shared/ui/agent/denied-count";
 import { parseTurnStats } from "@/shared/ui/agent/turn-stats";
@@ -49,6 +50,7 @@ import {
   stopCliSubagent,
   submitUserInput,
   type ReconnectProgress,
+  type SteerApplied,
 } from "../lib/stream";
 import {
   chatWindow,
@@ -313,6 +315,8 @@ interface PendingRun {
   mediaIds: string[];
   /** The models the message tags. */
   modelTags: readonly ModelTag[];
+  /** The places in the message that the user did not write. */
+  modelParts: ModelParts;
   /** For each sent original, the id of the file card it belongs to (SKY-782). */
   mediaCards: Record<string, string>;
   /** The binding the turn gives the chat when it creates it. */
@@ -972,11 +976,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       let titleWait: { id: string; cutTitle: string } | null = null;
       const steerKey = newSteerKey();
       const steerQueue = steerQueueFor(key);
-      const applySteer = ({ ids, text, message_id }: { ids: string[]; text: string; message_id?: number }) => {
+      const applySteer = ({ ids, text, model_parts, message_id }: SteerApplied) => {
         if (!steerQueue.applied(ids)) return;
         if (!text.trim()) return;
         const message: AgentMessage = {
-          role: "user", content: text, createdAt: Date.now(),
+          // A steer that the server stored but could not report comes back with the app's own marks.
+          role: "user", ...splitMarks(withMarks({ content: text, modelParts: model_parts })), createdAt: Date.now(),
           ...(message_id !== undefined ? { id: message_id } : {}),
         };
         const previousAnchor = steerAnchor;
@@ -1048,6 +1053,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             chat_allowed_tools: [...rt.chatAllowedTools],
             ...(run.mediaIds.length ? { media_ids: run.mediaIds } : {}),
             ...(run.modelTags.length ? { model_tags: [...run.modelTags] } : {}),
+            ...(run.modelParts.length ? { model_parts: run.modelParts } : {}),
             ...(Object.keys(run.mediaCards).length ? { media_cards: run.mediaCards } : {}),
             ...(!saved && run.workspace ? { workspace: rawWorkspace(run.workspace)! } : {}),
           },
@@ -1602,7 +1608,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   const requestRun = React.useCallback(
     (
       key: string,
-      userMessage: string,
+      /** The message, with marks around the text that the user did not write. */
+      marked: string,
       history: AgentMessage[],
       wizardStateOverride?: WizardState,
       regenerate = false,
@@ -1612,6 +1619,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       sentMedia: AgentMessage["media"] = undefined,
       modelTags: AgentMessage["modelTags"] = undefined,
     ) => {
+      const { content: userMessage, modelParts } = splitMarks(marked);
       // An edit may take a file out of the message; its original stays out too.
       const media = messageMedia(sentMedia, userMessage);
       // A resend within the same session replaces its own in-flight or queued
@@ -1631,6 +1639,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         ...(compaction ? { compaction } : {}),
         ...(media?.length ? { media } : {}),
         ...(modelTags?.length ? { modelTags } : {}),
+        ...(modelParts ? { modelParts } : {}),
       };
       // The window is read with the new message, so a compaction on it sends
       // its summary and none of the turns it summarized; then the message goes.
@@ -1659,6 +1668,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         editUserTurn,
         mediaIds: media?.map((m) => m.id) ?? [],
         modelTags: modelTags ?? [],
+        modelParts: modelParts ?? [],
         mediaCards: Object.fromEntries(
           (media ?? []).flatMap((m) => (m.kind === "document" && m.card ? [[m.id, m.card]] : [])),
         ),
@@ -1780,6 +1790,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         return false;
       }
       const current = sessionsRef.current.get(key)?.messages ?? [];
+      const old = current[messageIndex];
+      const marked = old ? keepModelMarks(withMarks(old), trimmed) : trimmed;
       const truncated = current.slice(0, messageIndex);
       const { regenerate, editUserTurn } = editMode(
         current,
@@ -1794,7 +1806,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const held = rt?.afterCompact ?? null;
       requestRun(
         key,
-        trimmed,
+        marked,
         truncated,
         undefined,
         regenerate,
@@ -1804,7 +1816,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         current[messageIndex]?.media,
         current[messageIndex]?.modelTags,
       );
-      if (carriesPicks(trimmed)) dropLateInputs(key);
+      if (carriesPicks(marked)) dropLateInputs(key);
       if (rt && held) rt.afterCompact = held;
     },
     [dropLateInputs, requestRun, steerQueueFor],
@@ -1830,12 +1842,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     const lastUser = current[lastUserIndex];
     if (!lastUser) return;
     const truncated = current.slice(0, lastUserIndex);
-    const carries = !lastUser.hidden && carriesPicks(lastUser.content);
-    const text = carries && compose ? compose(lastUser.content) : lastUser.content;
+    const sent = withMarks(lastUser);
+    const carries = !lastUser.hidden && carriesPicks(sent);
+    const text = carries && compose ? compose(sent) : sent;
     // The server finds the stored turn by its text, so a retry with added picks names the old text.
     const { regenerate, editUserTurn } = retryMode(
       runtimesRef.current.get(key)?.unsavedEdit ??
-        (text === lastUser.content ? null : editTarget(current, lastUserIndex)),
+        (text === sent ? null : editTarget(current, lastUserIndex)),
     );
     steerQueueFor(key).pause();
     requestRun(

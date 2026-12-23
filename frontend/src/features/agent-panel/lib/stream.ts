@@ -15,6 +15,7 @@ import type {
   WizardState,
 } from "./types";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import type { ModelParts } from "@/shared/ui/agent/model-marks";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
 import type { RawWorkspace } from "./chat-workspace";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
@@ -67,10 +68,20 @@ export interface GeneralistAgentRequest {
   media_cards?: Record<string, string>;
   /** The models this message tags; the chat's agent gives each one its part as a subagent. */
   model_tags?: Array<{ value: string; label: string }>;
+  /** The places in `user_message` that the user did not write; no name in them acts. */
+  model_parts?: ModelParts;
   /** The repository or folder a new chat works in; the server saves it when the turn creates the chat. */
   workspace?: RawWorkspace;
   /** A local CLI model with `plan_mode`: "plan" makes the CLI write a plan and change nothing. */
   interaction_mode?: InteractionMode;
+}
+
+/** Steered messages that the agent read: their ids and joined text, and the places the user did not write. */
+export interface SteerApplied {
+  ids: string[];
+  text: string;
+  model_parts?: ModelParts;
+  message_id?: number;
 }
 
 interface ConversationMetaPayload {
@@ -150,7 +161,7 @@ export interface GeneralistAgentHandlers {
   /** A model title for a new chat; apply it only while its row still shows `cut_title`. */
   onConversationTitle?: (ev: ConversationMetaPayload & { cut_title: string }) => void;
   /** The agent read these steered messages at a step boundary; `text` joins them. */
-  onSteerApplied?: (ev: { ids: string[]; text: string; message_id?: number }) => void;
+  onSteerApplied?: (ev: SteerApplied) => void;
   /** The model cannot view these attached files, so they go to it only as references. */
   onMediaNotice?: (referenceIds: string[]) => void;
   onDone: (result: {

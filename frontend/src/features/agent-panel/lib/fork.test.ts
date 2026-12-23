@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 import type { AgentMessage } from "@/shared/ui/agent/types";
 
-const agentUi = ["line-comments", "pasted-text"].map((name) => `@/shared/ui/agent/${name}`);
+const agentUi = ["line-comments", "model-marks", "pasted-text"].map((name) => `@/shared/ui/agent/${name}`);
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (agentUi.includes(specifier)) {
@@ -30,6 +30,11 @@ const chat = [user("first"), agent("one"), user("second"), agent("two")];
 
 test("a user message forks before itself and refills the composer", () => {
   assert.deepEqual(forkSlice(chat, 2), { history: chat.slice(0, 2), draft: "second", media: [], modelTags: [] });
+});
+
+test("a fork keeps the model's text in the draft marked, so it still cannot act", () => {
+  const marked = [user("/deploy now", { modelParts: [[0, 7]] })];
+  assert.equal(forkSlice(marked, 0)?.draft, "\u2063/deploy\u2064 now");
 });
 
 test("a user message with media puts its media back into the composer", () => {

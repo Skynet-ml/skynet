@@ -71,7 +71,7 @@ from .pi_bridge import (
     run_pi_turn,
     turn_stopped,
 )
-from .steering import STEER_APPLIED_EVENT, SteerInbox, claim_delivery
+from .steering import SteerInbox, claim_delivery, steer_applied
 from .tool_images import model_takes_images, result_images
 
 logger = logging.getLogger(__name__)
@@ -967,11 +967,10 @@ class ReactOnPi:
                 await asyncio.to_thread(inbox.on_taken, text)
             except Exception:
                 logger.exception("Failed to store a steered user message")
-        content = self._adapter.format_user_message_content(self._signature, {inbox.input_field: text})
+        event = steer_applied(taken)
+        content = self._adapter.format_user_message_content(self._signature, {inbox.input_field: event["data"]["text"]})
         self._steers.append((anchor, {"role": "user", "content": content}))
-        inbox.emit(
-            {"event": STEER_APPLIED_EVENT, "data": {"ids": [message_id for message_id, _ in taken], "text": text}}
-        )
+        inbox.emit(event)
 
     def _messages(self, tail: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Assemble the prompt: the rendered prefix, Pi's tail, and steers at their places.

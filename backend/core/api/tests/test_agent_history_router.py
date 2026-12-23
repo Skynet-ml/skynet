@@ -255,6 +255,22 @@ def test_reload_and_fork_return_the_model_tags_of_a_user_turn() -> None:
     assert _fork_metadata({"model_tags": tags}, {}) == {"model_tags": tags}
 
 
+def test_reload_and_fork_return_the_places_that_the_user_did_not_write() -> None:
+    """A quoted question stays the model's text after a reload and in a fork, so no name in it starts to work."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "> $deploy?\nYes"), ("assistant", "ok")])
+    with store._session_factory() as session:
+        row = session.query(AgentMessageModel).filter_by(conversation_id="c-1", role="user").one()
+        row.router_metadata = {"model_parts": [[2, 10]]}
+        session.commit()
+
+    messages = client.get("/agent/conversations/c-1").json()["messages"]
+
+    assert [message["model_parts"] for message in messages] == [[[2, 10]], None]
+    assert _fork_metadata({"model_parts": [[2, 10]]}, {}) == {"model_parts": [[2, 10]]}
+
+
 def test_a_subagent_of_a_turn_that_skynet_did_not_finish_shows_its_end(monkeypatch: pytest.MonkeyPatch) -> None:
     """After a crash the chat shows the subagent as ended and lost, but not while the turn may still run."""
     client, store = _client(_ALICE)

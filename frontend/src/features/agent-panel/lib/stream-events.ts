@@ -1,3 +1,5 @@
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { parseStoredModelParts } from "./stored-model-tags.ts";
 import type { GeneralistAgentHandlers } from "./stream";
 import type {
   ApprovalKind,
@@ -402,6 +404,7 @@ export function dispatchGeneralistEvent(
       handlers.onSteerApplied?.({
         ids: Array.isArray(data.ids) ? data.ids.map(String) : [],
         text: String(data.text ?? ""),
+        model_parts: parseStoredModelParts(data.model_parts),
         ...(typeof data.message_id === "number" ? { message_id: data.message_id } : {}),
       });
       break;

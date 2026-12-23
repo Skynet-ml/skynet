@@ -1,6 +1,7 @@
 import type { NarrationPart } from "@/shared/lib/narration";
 import type { ThinkingSegment } from "@/shared/lib/thinking-segments";
 import type { MediaAttachment } from "./media-attachments";
+import type { ModelParts } from "./model-marks";
 
 export type AgentStatus = "idle" | "streaming" | "queued" | "done" | "error";
 
@@ -40,6 +41,8 @@ export interface AgentMessage {
   media?: readonly MediaAttachment[];
   /** The models a user turn tags, as picked in the "@" menu. */
   modelTags?: readonly ModelTag[];
+  /** The places in a user turn's `content` that the user did not write; no name in them acts. */
+  modelParts?: ModelParts;
   /**
    * The turn's reasoning, one segment per stretch between tool calls or
    * prose, kept on the message so it streams live and earlier turns still show it.

@@ -1,5 +1,6 @@
 import type { WorkflowSpec } from "@/shared/types/api";
 import type { DataMode, OptimizerChoice } from "@/shared/types/unified-run";
+import type { ModelParts } from "@/shared/ui/agent/model-marks";
 import type { ProviderNotice, TodoList } from "@/shared/ui/agent/types";
 
 export type { ProviderNotice, TodoList };
@@ -20,6 +21,8 @@ export interface ChatTurn {
   id?: number;
   /** User turns only: the files the turn attached, so the model knows they existed. */
   media?: Array<{ name: string; kind: string }>;
+  /** User turns only: the places in `content` that the user did not write. */
+  model_parts?: ModelParts;
 }
 
 /**

@@ -2123,6 +2123,56 @@ def test_steer_is_stored_before_the_agent_reads_it_and_feedback_keys_on_it(
     assert seen["feedback_target"].user_message_id == ids["also the score is wrong"]
 
 
+def test_the_places_that_the_user_did_not_write_are_stored_and_reach_the_agent(
+    persistence_client: tuple[TestClient, Engine],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The message, the history and a steer keep clean text, with the places of the model's text beside it."""
+    client, engine = persistence_client
+    _fund(engine)
+    seen: dict[str, Any] = {}
+
+    async def steer_stream(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Take one steer with marks, then finish the turn.
+
+        Args:
+            **kwargs: The router's arguments for the turn.
+
+        Yields:
+            The terminal ``done`` event.
+        """
+        seen.update(kwargs)
+        await asyncio.to_thread(kwargs["on_steer"], "\u2063/deploy\u2064 now")
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", steer_stream)
+    resp = client.post(
+        "/optimizations/generalist-agent",
+        json={
+            "user_message": "> $deploy?\nYes",
+            "model_parts": [[2, 10]],
+            "chat_history": [
+                {"role": "user", "content": "Go", "model_parts": [[0, 2]]},
+                {"role": "assistant", "content": "ok"},
+            ],
+            "wizard_state": {},
+            "trust_mode": "ask",
+        },
+        headers={"Authorization": f"Bearer {_session_token()}"},
+    )
+
+    assert resp.status_code == 200
+    assert seen["user_message"] == "> $deploy?\nYes"
+    assert [list(part) for part in seen["model_parts"]] == [[2, 10]]
+    assert [list(part) for part in seen["chat_history"][0]["model_parts"]] == [[0, 2]]
+    with Session(engine) as session:
+        users = session.query(AgentMessageModel).filter_by(role="user").order_by(AgentMessageModel.id).all()
+        assert [(row.content, (row.router_metadata or {}).get("model_parts")) for row in users] == [
+            ("> $deploy?\nYes", [[2, 10]]),
+            ("/deploy now", [[0, 7]]),
+        ]
+
+
 def test_failed_steer_store_gives_feedback_not_sent(
     persistence_client: tuple[TestClient, Engine],
     monkeypatch: pytest.MonkeyPatch,

@@ -659,8 +659,10 @@ def history_with_summary(summary: str | None, kept: list[dict[str, Any]]) -> lis
     """
     if not summary:
         return kept
+    text = SUMMARY_PREFIX + summary + SUMMARY_SUFFIX
     return [
-        {"role": "user", "content": SUMMARY_PREFIX + summary + SUMMARY_SUFFIX},
+        # A model wrote the summary, so a name in it must not act as the user's own ``@file`` or ``$skill``.
+        {"role": "user", "content": text, "model_parts": [[0, len(text)]]},
         {"role": "assistant", "content": SUMMARY_ACK},
         *kept,
     ]
