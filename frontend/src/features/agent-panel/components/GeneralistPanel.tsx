@@ -125,9 +125,9 @@ import { useLocale } from "@/shared/providers/locale-provider";
 import { useColorTheme } from "@/shared/providers/theme-provider";
 
 import { isMarkedUnread, useConversationStore } from "../hooks/use-conversation-store";
+import { useDraftTags } from "../hooks/use-draft-tags";
 import { useFork } from "../hooks/use-fork";
 import { composeTurn } from "../hooks/compose-turn";
-import { useDraftTags } from "../hooks/use-draft-tags";
 import { useChatMedia } from "../hooks/use-chat-media";
 import { freeChatMediaUrls, resolveChatMediaUrl } from "../lib/chat-media";
 import { latestCompactionIndex } from "../lib/compaction";
@@ -1273,10 +1273,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [setupChat, localMenu.allModels, localMenu.models, localMenu.side, localMenu.signedOut, catalogModels, slashPick],
   );
   // The models the draft's text tags. A pasted text or a file tags nothing.
-  const { modelTags, unclearModel, composerModels, setPins: setDraftPins } = useDraftTags(
-    draft,
-    mentionModels,
-  );
+  const {
+    modelTags,
+    unclearModel,
+    composerModels,
+    setPins: setDraftPins,
+  } = useDraftTags(draft, mentionModels);
   const {
     open: sessionCardOpen,
     show: showSessionCard,
@@ -1419,6 +1421,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       }
     }
     setDraft("");
+    setDraftPins({});
     chatMedia.clear(files);
     clearLineComments?.();
   }, [
@@ -2507,6 +2510,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         mentions={wizardCtx?.repoPaths ?? undefined}
         skills={localSkills}
         models={composerModels}
+        onTagPins={setDraftPins}
         streaming={activeBusy}
         midTurn={midTurn}
         acceptsMidTurn={acceptsMidTurn}

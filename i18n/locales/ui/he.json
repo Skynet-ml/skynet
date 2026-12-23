@@ -83,7 +83,7 @@
   "agent.mention.no_match_models": "אין מודלים, מיומנויות או קבצים תואמים",
   "agent.mention.models": "מודלים",
   "agent.model_tags.limit": "אפשר לתייג עד {count} מודלים בהודעה.",
-  "agent.model_tags.unclear": "{tag} לא מתאים למודל ולרמת מאמץ זמינים. צריך לבחור אותו שוב מתפריט @ או למחוק את התיוג.",
+  "agent.model_tags.unclear": "{tag} לא מתאים למודל ולרמת מאמץ זמינים. צריך לבחור שוב את המודל או למחוק את התיוג.",
   "agent.model_tags.wait_compact": "צריך לחכות לסיום הדחיסה של השיחה, ואז לשלוח את ההודעה עם המודלים המתויגים.",
   "submit.agentic_ide.loading_file": "טוען את הקובץ…",
   "submit.agentic_ide.resize": "שינוי הגודל של הצ׳אט ושל חלונית השינויים",

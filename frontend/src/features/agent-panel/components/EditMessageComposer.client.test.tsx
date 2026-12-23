@@ -14,7 +14,7 @@ import { joinLineComments } from "@/shared/ui/agent/line-comments";
 import { attachedFile, joinPastes, splitPastes } from "@/shared/ui/agent/pasted-text";
 import { parseMarkdown, serializeMarkdown } from "@/shared/ui/agent/rich-markdown/markdown";
 import type { SlashCommand } from "@/shared/ui/agent/slash-commands";
-import type { AgentMessage } from "@/shared/ui/agent/types";
+import type { AgentMessage, ModelTag } from "@/shared/ui/agent/types";
 import type { EditOptions } from "../hooks/use-generalist-agent";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
@@ -95,6 +95,7 @@ const { ChatTranscript } = await import("@/shared/ui/agent/chat-transcript");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { UserPrefsProvider } = await import("@/features/settings/hooks/use-user-prefs");
 const { EditMessageComposer } = await import("./EditMessageComposer");
+const { useDraftTags } = await import("../hooks/use-draft-tags");
 
 after(() => dom.window.close());
 
@@ -151,16 +152,20 @@ async function mountChat(
   const saved: Saved[] = [];
   const ran: string[] = [];
   let mainDraft = "";
+  let mainTags: readonly ModelTag[] = [];
   let refuse = false;
   const messages = [
     { role: "user", content: "", ...message },
     { role: "user", content: "later" },
   ] as AgentMessage[];
+  const suggest = { messages };
   function Chat({ chat, busy }: { chat: string; busy: boolean }) {
     const [draft, setDraft] = React.useState("half written");
+    const tags = useDraftTags(draft, over.models ?? models);
     React.useEffect(() => {
       mainDraft = draft;
-    }, [draft]);
+      mainTags = tags.modelTags;
+    }, [draft, tags.modelTags]);
     return (
       <>
         <ChatTranscript
@@ -200,6 +205,9 @@ async function mountChat(
             onStop={() => {}}
             streaming={false}
             skills={skills}
+            models={tags.composerModels}
+            onTagPins={tags.setPins}
+            suggest={suggest}
           />
         </div>
       </>
@@ -239,6 +247,7 @@ async function mountChat(
     editor,
     refuse: (value: boolean) => (refuse = value),
     mainDraft: () => mainDraft,
+    mainTags: () => mainTags,
     text: () => serializeMarkdown(editor().pmView.state.doc),
     button: (label: string) =>
       [...form()!.querySelectorAll("button")].find(
@@ -458,6 +467,129 @@ void test("a command keeps the host of the message's tag, also after a file was 
   assert.equal(chat.text(), "ask @GPT\u00a0High now");
   await chat.press("Enter");
   assert.equal(chat.saved.length, 0, "the other host does not get the tag");
+  await chat.unmount();
+});
+
+const ANSWERS =
+  `User has answered your questions: "Should @Opus or @GPT\u00a0Max write it?"="@Opus". ` +
+  "You can now continue with the user's answers in mind.";
+
+void test("a model's question tags nothing in an edit or in the chat's composer; the user's text does", async () => {
+  const answered = { content: `${ANSWERS}\n\nThen run them.` };
+  const chat = await mountChat(answered);
+  assert.match(chat.text(), /@Opus or @GPT/);
+  assert.equal(chat.chips(), "");
+  await chat.type(`${ANSWERS}\n\nThen run them twice.`);
+  assert.equal(chat.chips(), "");
+  await chat.press("Enter");
+  assert.equal(chat.saved.length, 1, "the unknown effort in the question stops nothing");
+  assert.match(chat.saved[0]!.content, /twice/);
+  assert.equal(chat.saved[0]!.options.modelTags, undefined);
+
+  // Up in the chat's own composer brings the same text back.
+  const main = chat.container.querySelector("[data-main] .ProseMirror") as EditorElement;
+  await React.act(async () => {
+    main.focus();
+    main.pmView.dispatch(main.pmView.state.tr.delete(0, main.pmView.state.doc.content.size));
+  });
+  for (let i = 0; i < 2; i++) {
+    await React.act(async () => {
+      main.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", {
+          key: "ArrowUp",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+  }
+  assert.match(chat.mainDraft(), /@Opus or @GPT/);
+  assert.deepEqual(chat.mainTags(), []);
+  assert.equal(main.querySelectorAll("[data-skill-at^='model-']").length, 0);
+  await chat.unmount();
+
+  const own = await mountChat(answered);
+  await own.type(`${ANSWERS}\n\nask @Opus now`);
+  assert.match(own.chips(), /Opus/);
+  await own.press("Enter");
+  assert.deepEqual(own.saved[0]!.options.modelTags, [
+    { value: "claude-cli/opus", label: "Opus · Claude" },
+  ]);
+  await own.unmount();
+});
+
+void test("cut, paste and undo keep a tag's host in an edit; a new pick from its menu changes it", async () => {
+  const chat = await mountChat(
+    { content: "ask @GPT\u00a0High now", modelTags: [gptHigh] },
+    { models: [otherGpt] },
+  );
+  const clipboard = new Map<string, string>();
+  const clip = (type: "cut" | "paste") =>
+    React.act(async () => {
+      const event = new dom.window.Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", {
+        value: {
+          files: [],
+          items: [],
+          getData: (key: string) => clipboard.get(key) ?? "",
+          setData: (key: string, text: string) => clipboard.set(key, text),
+          clearData: () => clipboard.clear(),
+        },
+      });
+      chat.editor().dispatchEvent(event);
+    });
+  const select = (from: number, to: number) =>
+    React.act(async () => {
+      const view = chat.editor().pmView;
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, to)));
+    });
+  const stops = async () => {
+    notes.length = 0;
+    await chat.press("Enter");
+    assert.equal(chat.saved.length, 0, "the other host does not get the tag");
+    assert.match(notes.join(), /@GPT\u00a0High.*Choose the model again, or delete the tag/);
+  };
+  await select(5, 14);
+  await clip("cut");
+  assert.equal(clipboard.get("text/plain"), "@GPT\u00a0High");
+  assert.doesNotMatch(chat.text(), /@/);
+  await select(1, 1);
+  await clip("paste");
+  assert.match(chat.text(), /^@GPT\u00a0High/);
+  await stops();
+  for (let i = 0; i < 5 && !chat.text().startsWith("ask @GPT"); i++) {
+    await chat.press("z", { ctrlKey: true });
+  }
+  assert.equal(chat.text(), "ask @GPT\u00a0High now");
+  await chat.type("ask @GPT\u00a0High now again");
+  await stops();
+
+  await chat.type("ask @GP");
+  assert.match(chat.options()[0]!.textContent!, /GPT/, "the edit has the menu to choose again");
+  await chat.press("Enter");
+  await chat.press("ArrowDown");
+  await chat.press("Enter");
+  assert.match(chat.text(), /ask @GPT · Cursor\u00a0High/, "the old host keeps the short name");
+  await chat.press("Enter");
+  assert.deepEqual(chat.saved[0]!.options.modelTags, [
+    { value: "cursor-cli/gpt", label: "GPT · Cursor", effort: "high" },
+  ]);
+  await chat.unmount();
+});
+
+void test("the message that comes back after a command has its own host, not that of a pick", async () => {
+  const chat = await mountChat(
+    { content: "ask @GPT\u00a0High now", modelTags: [gptHigh] },
+    { models: [otherGpt] },
+  );
+  await chat.type("@GP");
+  await chat.press("Enter");
+  await chat.press("Enter");
+  await chat.type("/settings");
+  await chat.press("Enter");
+  assert.equal(chat.text(), "ask @GPT\u00a0High now");
+  await chat.press("Enter");
+  assert.deepEqual(chat.saved[0]!.options.modelTags, [gptHigh], "a plain resend keeps the tag");
   await chat.unmount();
 });
 

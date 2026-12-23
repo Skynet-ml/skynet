@@ -1032,7 +1032,7 @@ void test("a model whose default level is unknown first offers a tag without a l
   await React.act(async () => composer.editor.focus());
   await composer.type("@op");
   await composer.press("Enter");
-  assert.deepEqual(optionTexts(), ["Default", "Low", "Medium", "High"]);
+  assert.deepEqual(optionTexts(), ["Auto", "Low", "Medium", "High"]);
   await composer.press("Enter");
   assert.equal(composer.value(), "@Opus 5.5 ");
   await composer.unmount();
@@ -1116,6 +1116,94 @@ void test("a copied tag pastes as the same tag", async () => {
   });
   assert.deepEqual(tagPieces(), ["Opus 5.5", "\u00a0High"]);
   await composer.unmount();
+});
+
+async function paste(composer: Mounted, text: string) {
+  const event = new dom.window.Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", {
+    value: { getData: (type: string) => (type === "text/plain" ? text : ""), files: [] },
+  });
+  await React.act(async () => {
+    composer.editor.dispatchEvent(event);
+  });
+}
+
+void test("a pasted name is a tag only when it was copied from a composer", async () => {
+  const composer = await mount("", false, undefined, undefined, { models: EFFORT_MODELS });
+  await React.act(async () => composer.editor.focus());
+  await paste(composer, "the model says @Opus 5.5\u00a0High");
+  assert.match(composer.editor.textContent ?? "", /the model says @/);
+  assert.deepEqual(tagPieces(), []);
+  await composer.type("@Opus 5.5\u00a0High");
+  const view = composer.editor.pmView;
+  const { text } = view.serializeForClipboard(view.state.doc.slice(0, view.state.doc.content.size));
+  await composer.type("");
+  await paste(composer, text);
+  assert.deepEqual(tagPieces(), ["Opus 5.5", "\u00a0High"]);
+  await composer.unmount();
+});
+
+const ANSWERS =
+  `User has answered your questions: "Ask @Opus 5.5 or @GPT-6?"="@Opus 5.5". ` +
+  "You can now continue with the user's answers in mind.";
+
+void test("the answers part of a message shows no tag; the user's own text does", async () => {
+  const composer = await mount(ANSWERS, false, undefined, undefined, { models: TAG_MODELS });
+  assert.deepEqual(tagPieces(), []);
+  const view = composer.editor.pmView;
+  // A name copied out of the answers stays plain text.
+  const at = view.state.doc.textContent.indexOf("@Opus 5.5 or") + 1;
+  await React.act(async () => {
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at, at + 9)));
+  });
+  const { text } = view.serializeForClipboard(view.state.selection.content());
+  await composer.type("");
+  await paste(composer, text);
+  assert.match(composer.editor.textContent ?? "", /Opus 5\.5/);
+  assert.deepEqual(tagPieces(), []);
+  await composer.unmount();
+  const own = await mount(`${ANSWERS}\n\nask @GPT-6`, false, undefined, undefined, {
+    models: TAG_MODELS,
+  });
+  assert.deepEqual(tagPieces(), ["GPT-6"]);
+  await own.unmount();
+});
+
+void test("a pick in the @ menu gives the name its host", async () => {
+  const copilot = { ...TAG_MODELS[0]!, value: "copilot/opus", source: "Copilot", label: "Opus 5.5 · Copilot" };
+  const got: unknown[] = [];
+  const composer = await mount("", false, undefined, undefined, {
+    models: [copilot],
+    onTagPins: (pins) => got.push(pins),
+  });
+  await React.act(async () => composer.editor.focus());
+  await composer.type("@op");
+  await composer.press("Enter");
+  assert.equal(composer.value(), "@Opus 5.5 ");
+  assert.deepEqual(got.at(-1), { "Opus 5.5": "copilot/opus" });
+  await composer.unmount();
+});
+
+void test("an accepted suggestion makes no tag", async () => {
+  const messages = [
+    { role: "user" as const, content: "hi" },
+    { role: "assistant" as const, content: "hello" },
+  ];
+  saveSuggestion(localStorage, "chat-tag", {
+    signature: suggestSignature(messages),
+    text: "Ask @GPT-6 to check",
+    dismissed: false,
+  });
+  const fetcher = () => new Promise<string>(() => {});
+  const composer = await mount("", false, { messages, chatId: "chat-tag", fetcher }, undefined, {
+    models: TAG_MODELS,
+  });
+  await React.act(async () => composer.editor.focus());
+  await composer.press("Tab");
+  assert.match(composer.value(), /^Ask @.?GPT-6 to check/u);
+  assert.deepEqual(tagPieces(), []);
+  await composer.unmount();
+  localStorage.clear();
 });
 
 void test("a tag's hover card names the source and the effort", async () => {

@@ -60,6 +60,7 @@ import {
 } from "./markdown-media";
 import { MARKDOWN_CSS } from "./message-markdown-styles";
 import { ModelTagToken } from "./model-tag-token";
+import { ANSWERS_TAIL, answersEnd } from "./answers-text";
 import { modelTagCards, modelTokens, storedModels, type TaggableModel } from "./model-tags";
 import { useSkillHover } from "./skill-hover-card";
 import type { ModelTag } from "./types";
@@ -704,13 +705,15 @@ function rehypeSkillTokens(names: ReadonlySet<string>) {
   return () => (tree: HastNode) => splitTextNodes(tree, split);
 }
 
-/** Wrap each tag of a stored model in a `data-model-tag` span, outside code and links. */
-function rehypeModelTokens(models: readonly TaggableModel[]) {
-  const split = (text: HastNode): HastNode[] => {
+/** Wrap each tag of a stored model in a `data-model-tag` span, outside code, links and answers. */
+function rehypeModelTokens(models: readonly TaggableModel[], source: string) {
+  const answers = source.split(ANSWERS_TAIL).length - 1;
+  const split = (text: HastNode, own: number): HastNode[] => {
     const value = text.value ?? "";
     const out: HastNode[] = [];
     let last = 0;
     for (const { start, nameEnd, end, tag } of modelTokens(value, models)) {
+      if (start < own) continue;
       if (start > last) out.push({ type: "text", value: value.slice(last, start) });
       out.push({
         type: "element",
@@ -729,7 +732,15 @@ function rehypeModelTokens(models: readonly TaggableModel[]) {
     if (last < value.length) out.push({ type: "text", value: value.slice(last) });
     return out;
   };
-  return () => (tree: HastNode) => splitTextNodes(tree, split);
+  return () => (tree: HastNode) => {
+    // The user's own text starts after the last answers.
+    let left = answers || (answersEnd(source) ? Infinity : 0);
+    splitTextNodes(tree, (text) => {
+      const parts = (text.value ?? "").split(ANSWERS_TAIL);
+      left -= parts.length - 1;
+      return left > 0 ? [text] : split(text, (text.value ?? "").length - parts.at(-1)!.length);
+    });
+  };
 }
 
 /** A sent skill mention: the book icon in place of the `$`, then the name, on the bubble's fill. */
@@ -1116,7 +1127,7 @@ export function MessageMarkdown({
       ...(userTone && skills.length > 0
         ? [rehypeSkillTokens(new Set(skills.map((s) => s.name)))]
         : []),
-      ...(userTone && modelTags.length > 0 ? [rehypeModelTokens(storedModels(modelTags, taggedSource))] : []),
+      ...(userTone && modelTags.length > 0 ? [rehypeModelTokens(storedModels(modelTags, taggedSource), taggedSource)] : []),
     ],
     [userTone, skills, modelTags, taggedSource, galleryImages, allowLink],
   );

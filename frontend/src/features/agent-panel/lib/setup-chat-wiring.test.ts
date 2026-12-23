@@ -1072,6 +1072,7 @@ function datasetSubmit(options: {
   const toast = { info: (text: string) => calls.push(["toast", text]) };
   const submit = expression(panel, "handleSubmit", {
     draft: "use it <card>",
+    setDraftPins: () => {},
     modelTags: options.modelTags ?? [],
     unclearModel: options.unclearModel ?? null,
     lineComments: [],

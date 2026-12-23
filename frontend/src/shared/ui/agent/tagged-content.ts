@@ -42,13 +42,13 @@ export function unclearTag(
   return unclearTagIn(typedText(content), taggable(models, pins));
 }
 
-/** The pins of the typed text, from the pins of the text before it. */
+/** The pins of a draft: those from before, also when their text is gone, and the typed text's own. */
 export function contentPins(
   content: string,
   models: readonly TaggableModel[],
   pins: TagPins = NO_PINS,
 ): TagPins {
-  return tagPinsIn(typedText(content), taggable(models, pins));
+  return { ...pins, ...tagPinsIn(typedText(content), taggable(models, pins)) };
 }
 
 /** The pins of a sent message, for its text in a composer. */
@@ -58,8 +58,11 @@ export function sentPins(sent: Sent): TagPins {
   return tagPinsIn(text, storedModels(sent.modelTags, text));
 }
 
-// A plain resend keeps the stored tags, also of a message from before the tags were text.
-const isResend = (sent: Sent, content: string) => sent?.content.trim() === content.trim();
+// A plain resend keeps the stored tags, also of a message from before the tags were text. A new
+// pick can write the same text for another host.
+const isResend = (sent: Sent, content: string, pins: TagPins) =>
+  sent?.content.trim() === content.trim() &&
+  Object.entries(sentPins(sent)).every(([name, value]) => pins[name] === value);
 // An empty list says nothing about a model, so then the stored tags stand.
 const editModels = (sent: Sent, models: readonly TaggableModel[]) =>
   models.length || !sent?.modelTags
@@ -73,7 +76,7 @@ export function editedTags(
   models: readonly TaggableModel[] = [],
   pins: TagPins = sentPins(sent),
 ): readonly ModelTag[] {
-  if (isResend(sent, content)) return sent?.modelTags ?? [];
+  if (isResend(sent, content, pins)) return sent?.modelTags ?? [];
   return contentTags(content, editModels(sent, models), pins);
 }
 
@@ -84,7 +87,7 @@ export function unclearEditedTag(
   models: readonly TaggableModel[] = [],
   pins: TagPins = sentPins(sent),
 ): string | null {
-  if (isResend(sent, content)) return null;
+  if (isResend(sent, content, pins)) return null;
   return unclearTag(content, editModels(sent, models), pins);
 }
 

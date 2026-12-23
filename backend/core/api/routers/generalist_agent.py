@@ -240,7 +240,8 @@ class ModelTag(BaseModel):
     value: str = Field(..., min_length=1, max_length=200, description="The model id, as the model picker sends it.")
     label: str = Field(..., min_length=1, max_length=200, description="The model's name, as the message shows it.")
     effort: ReasoningEffort | None = Field(
-        default=None, description="The reasoning effort the user chose for the model, or null for the model's default."
+        default=None,
+        description="The reasoning effort the user chose for the model, or null when the chat's agent chooses.",
     )
 
 

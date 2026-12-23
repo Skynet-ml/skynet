@@ -103,7 +103,7 @@ export function EditMessageComposer({
   const [draft, setDraft] = React.useState(sent.draft);
   const [comments, setComments] = React.useState<readonly LineComment[]>(sent.comments);
   const [opened] = React.useState(() => ({ content: sent.draft, modelTags: message.modelTags }));
-  const { modelTags, unclearModel, composerModels } = useDraftTags(draft, models, opened);
+  const { modelTags, unclearModel, composerModels, setPins } = useDraftTags(draft, models, opened);
   const chatMedia = useChatMedia({ deleteOnClose: true });
   const { adopt, addOriginals, shownOriginals } = chatMedia;
   React.useEffect(() => adopt(sent.media), [adopt, sent]);
@@ -159,6 +159,7 @@ export function EditMessageComposer({
     <Composer
       {...lists}
       models={composerModels}
+      onTagPins={setPins}
       className="w-full border-t-0 px-0 pb-0 pt-0"
       value={draft}
       onChange={setDraft}
