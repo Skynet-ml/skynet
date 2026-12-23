@@ -480,3 +480,22 @@ async def test_a_paused_first_account_has_a_name_in_the_error(monkeypatch: pytes
     with pytest.raises(ServiceError) as error:
         await _send("codex-cli", tmp_path / "chat", tmp_path, account=FIRST)
     assert (error.value.code, error.value.params["name"]) == ("agent.cli.account_paused", "This Mac")
+
+
+@_BOTH
+async def test_a_turn_that_raises_names_the_signed_out_account(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str
+) -> None:
+    """A CLI that breaks because its account is signed out gives that reason."""
+
+    async def broken(*_: Any) -> Any:
+        """Fail before the first event."""
+        raise RuntimeError("cli died")
+        yield
+
+    _install(monkeypatch, provider, broken)
+    work = cli_accounts.add(provider, "Work").id
+    monkeypatch.setattr(cli_accounts, "signed_in", lambda _provider, _account: False)
+    with pytest.raises(ServiceError) as error:
+        await _send(provider, tmp_path / "chat", tmp_path, account=work)
+    assert (error.value.code, error.value.params["name"]) == ("agent.cli.account_signed_out", "Work")

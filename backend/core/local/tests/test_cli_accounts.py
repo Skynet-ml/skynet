@@ -127,6 +127,8 @@ def test_a_cli_with_unchecked_terms_keeps_one_account(calls: Path) -> None:
         "[]",
         '{"codex-cli": "x"}',
         '{"codex-cli": [{"id": "%s", "name": "Work"}, {"id": "../../home", "name": "x"}]}' % ("a" * 32),
+        '{"codex-cli": [{"id": "%s", "name": "Work", "default": "yes", "paused": false}]}' % ("a" * 32),
+        '{"codex-cli": [{"id": "%s", "name": "Work", "default": false, "paused": null}]}' % ("a" * 32),
         None,
     ],
 )

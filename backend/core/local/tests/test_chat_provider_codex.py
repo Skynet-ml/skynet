@@ -1214,3 +1214,14 @@ async def test_an_effort_codex_does_not_take_is_left_out(tmp_path: Path, fake_co
         await session.close()
     turn = _sent(tmp_path, "turn/start")
     assert "effort" not in turn
+
+
+async def test_the_model_list_of_a_paused_account_stays_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chat keeps a paused account, so its model list does not become the default's."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    work, team = (cli_accounts.add("codex-cli", name).id for name in ("Work", "Team"))
+    cli_accounts.update("codex-cli", team, default=True)
+    cli_accounts.update("codex-cli", work, paused=True)
+    assert Path(codex._listing_env(work)["CODEX_HOME"]).name == work

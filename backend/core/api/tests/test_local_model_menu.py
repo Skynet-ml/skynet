@@ -385,3 +385,16 @@ async def test_a_failed_background_listing_keeps_the_cache_and_never_reaches_the
     assert local_model_menu._last_cli_rows is None
     assert not [row for row in rows if row.provider == "codex-cli"]
     assert "Could not list the host CLIs" in caplog.text
+
+
+async def test_a_chats_account_list_leaves_the_default_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the default account's rows are kept for the next turn starts."""
+
+    async def models(account: str | None) -> list[dict[str, Any]]:
+        """Name the row after the account."""
+        return [{"id": account or "default"}]
+
+    monkeypatch.setattr(local_model_menu.registry, "host_cli_models", models)
+    await local_model_menu._list_host_clis()
+    assert await local_model_menu._list_host_clis("work") == [{"id": "work"}]
+    assert local_model_menu._last_cli_rows == [{"id": "default"}]

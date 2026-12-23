@@ -427,8 +427,8 @@ async def start(provider_id: str, kind: Literal["login", "install"] = "login") -
         await registry._refresh()
     provider = registry.PROVIDERS.get(vendor)
     commands = provider_choices.INSTALL_COMMANDS if kind == "install" else COMMANDS
-    if account_id:
-        if provider is None or kind != "login" or vendor not in VENDORS:
+    if "@" in provider_id:
+        if not account_id or provider is None or kind != "login" or vendor not in VENDORS:
             raise LoginError("unknown_provider")
         try:
             login_line(vendor, account_id, "")

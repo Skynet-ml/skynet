@@ -428,3 +428,17 @@ async def test_install_agent_uses_catalog_and_reports_in_terminal() -> None:
     with pytest.raises(host_login.LoginError, match="install_failed"):
         await host_login._install_agent(failed, provider)
     assert "no archive" in failed.raw
+
+
+@pytest.mark.parametrize("kind", ["login", "install"])
+async def test_an_empty_account_id_is_refused(monkeypatch: pytest.MonkeyPatch, kind: Any) -> None:
+    """A registry agent's id with a bare ``@`` starts no session."""
+    provider = host_login.RegistryProviderFactory.__new__(host_login.RegistryProviderFactory)
+    provider._catalog = cast(Any, _FakeCatalog(host_login.RegistryError("x", "fake")))
+    provider._agent_id, provider.label = "x", "X"
+    monkeypatch.setitem(host_login.registry.PROVIDERS, "acp:x", provider)
+    try:
+        with pytest.raises(host_login.LoginError, match="unknown_provider"):
+            await host_login.start("acp:x@", kind)
+    finally:
+        host_login._SESSIONS.pop("acp:x@", None)

@@ -172,13 +172,15 @@ def _rows(provider_id: str, rows: Any) -> list[CliAccount]:
     for row in rows:
         if not (isinstance(row, dict) and _valid_id(row.get("id")) and isinstance(row.get("name"), str)):
             raise AccountError("unreadable")
+        if not all(isinstance(row.get(flag), bool) for flag in ("default", "paused")):
+            raise AccountError("unreadable")
         found.append(
             CliAccount(
                 row["id"],
                 provider_id,
                 row["name"],
-                default=row.get("default") is True,
-                paused=row.get("paused") is True,
+                default=row["default"],
+                paused=row["paused"],
             )
         )
     return found

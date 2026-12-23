@@ -451,3 +451,15 @@ def test_a_late_request_with_an_adopted_draft_key_starts_no_shell(client: TestCl
     assert late["outcome"] == "shell_not_started"
     assert app_terminal.get(draft) is None
     assert app_terminal.get(app_terminal.key(draft, 1)) is None
+
+
+def test_agent_write_reports_an_unreadable_account_list(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``terminal_write`` answers with its error code when the shell has no usable account."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    cli_accounts.add("codex-cli", "Work")
+    (tmp_path / "state/cli-accounts/accounts.json").write_text("{damaged")
+    body = {"conversation_id": "chat-route", "data": "x", "wait_seconds": 0}
+    reply = client.post("/agent/terminal/write", json=body)
+    assert reply.json() == {"status": "error", "code": "shell_not_started"}

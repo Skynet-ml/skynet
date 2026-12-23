@@ -2238,11 +2238,9 @@ async def _run_host_cli_turn(
                         asyncio.to_thread(_write_stopped_turn, state_file, factory, cwd, start, resume, rollback)
                     )
                     raise
-                except Exception as error:
+                except Exception:
                     # The CLI may hold part of the turn, so the next turn replays the chat in a new session.
                     await asyncio.to_thread(_write_resume_id, state_file, factory.provider_id, cwd, None)
-                    if account.id != FIRST and await asyncio.to_thread(_signed_out, factory, account):
-                        raise _account_refusal(factory, AccountError("signed_out", account.name)) from error
                     raise
                 finally:
                     # A stop must still end the CLI's process group.

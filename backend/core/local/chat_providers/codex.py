@@ -61,7 +61,7 @@ from core.local.chat_providers.base import (
     UsageUpdated,
     UserInputRequested,
 )
-from core.local.cli_accounts import AccountError, account_env
+from core.local.cli_accounts import AccountError, account_env, find, folder_env
 from core.local.codex_cli import TOKEN_ENV, codex_env, find_codex
 
 PROVIDER_ID = "codex-cli"
@@ -791,7 +791,8 @@ def _listing_env(account: str | None) -> dict[str, str]:
     """
     if account:
         try:
-            return account_env(PROVIDER_ID, account)
+            # No pause check: a chat keeps an account that the user paused later.
+            return folder_env(PROVIDER_ID, find(PROVIDER_ID, account).id)
         except AccountError:
             # With no Codex rows the menu would move the chat's pick to another CLI. The list sends no
             # chat text, and the turn itself still refuses the account.
