@@ -58,6 +58,8 @@ _SHELL = "/bin/bash"
 STDIN_WAIT_SECONDS = 10
 # How often the runner looks for the processes that a command left after its shell ended.
 _LEFT_POLL_SECONDS = 1.0
+# How often a command that a web worker left running looks for a Stop that reached another worker.
+_STOP_POLL_SECONDS = 1.0
 # How long a stopped command's output may take to close.
 _END_GRACE_SECONDS = 2.0
 # How long a Stop waits for the end; it is longer than the grace above, after which every local command counts as ended.
@@ -179,6 +181,8 @@ class CommandSession:
         self.reason: str | None = None
         # Whether a result told the agent that the command still runs.
         self.left_running = False
+        # Whether a thread looks for a Stop that another web worker stored.
+        self.stop_watched = False
         # Whether a notice told the agent about the end.
         self.noticed = False
         # The shell's exit code while only the processes that it started run.
@@ -337,6 +341,8 @@ class SessionTable:
         self._lock = threading.RLock()
         # Stores the end of a command that outlived its tool call; the chat turn sets it.
         self.save_end: Callable[[str, dict[str, Any]], bool] | None = None
+        # Takes a Stop that another web worker stored for a call; None where one process runs everything.
+        self.stop_asked: Callable[[str], bool] | None = None
         # The ends that no stored reply has yet, by the id of the call that started the command.
         self._unsaved: dict[str, dict[str, Any]] = {}
 
@@ -368,6 +374,33 @@ class SessionTable:
             self._unsaved[session.call_id] = session.end()
         # A web command's end can come on the sandbox's event loop, which must not wait for the database.
         threading.Thread(target=self.save_ends, name="command-end", daemon=True).start()
+
+    def _watch_stop(self, session: CommandSession) -> None:
+        """Take a Stop for a command that a result left running, when it reached another web worker.
+
+        Args:
+            session: The running command.
+        """
+        with self._lock:
+            if self.stop_asked is None or session.call_id is None or session.stop_watched:
+                return
+            session.stop_watched = True
+        threading.Thread(
+            target=self._poll_stop, args=(session, session.call_id, self.stop_asked), name="command-stop", daemon=True
+        ).start()
+
+    def _poll_stop(self, session: CommandSession, call_id: str, asked: Callable[[str], bool]) -> None:
+        """Look for a stored Stop until the command ends.
+
+        Args:
+            session: The running command.
+            call_id: The call that started it.
+            asked: Takes a stored Stop of the call.
+        """
+        while not session.wait_end(_STOP_POLL_SECONDS):
+            if asked(call_id):
+                self.stop(session, STOPPED_BY_USER)
+                return
 
     def save_ends(self) -> None:
         """Store the ends that no stored reply has yet; an end stays while its reply is not stored."""
@@ -508,6 +541,8 @@ class SessionTable:
         if exit_code is not None:
             with self._lock:
                 self._sessions.pop(session.id, None)
+        else:
+            self._watch_stop(session)
         return format_result(
             wall_seconds=time.monotonic() - started,
             exit_code=exit_code,

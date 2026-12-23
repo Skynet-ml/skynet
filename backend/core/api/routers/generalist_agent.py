@@ -4522,7 +4522,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             HTTPException: 404 when no stoppable subagent runs under the id, 403
                 when another user's turn in this API task runs it (in another task, such a
                 stop never matches and gets 404), 409 when the CLI gave no outcome in time.
-            DomainError: 404 for an id that no remote Pi subagent has, outside local mode.
+            DomainError: 404 outside local mode, for an id that no remote Pi subagent and no command has.
         """
         # A remote Pi subagent runs in this process in every mode; host CLI turns only in the Mac app.
         pi_status = get_pi_subagent_stops().stop(req.call_id, current_user.username)
@@ -4540,7 +4540,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     raise HTTPException(status_code=409, detail="The command did not confirm the stop.")
                 ended = command.end()["backgroundEnd"]
                 return SubagentStopResponse(outcome="failed" if ended == "lost" else ended)
-        # Another API task may run the turn; it takes the stop from the shared store. The wait is async,
+        # Another API task may run the subagent or the command; it takes the stop from the shared store. The wait is async,
         # so stops for ended or unknown ids hold no worker thread.
         if not settings.local_mode and await get_pi_subagent_stops().stop_elsewhere(req.call_id, current_user.username):
             return SubagentStopResponse(outcome="cancelled")

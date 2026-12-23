@@ -163,7 +163,14 @@ from .skills import (
     skills_prompt,
 )
 from .steering import STEER_APPLIED_EVENT, SteerInbox, get_steer_store
-from .subagents import SUBAGENT_TOOL, SubagentRouting, subagent_instructions, subagent_tool, tag_parent
+from .subagents import (
+    SUBAGENT_TOOL,
+    SubagentRouting,
+    get_subagent_stops,
+    subagent_instructions,
+    subagent_tool,
+    tag_parent,
+)
 from .todo_tools import TODO_WRITE_TOOL, todo_tool
 from .tool_output import ToolOutputStream, tool_stream
 from .workspace_tools import (
@@ -6292,8 +6299,15 @@ async def _drive_generalist_agent(
                 files_prompt = f"{files_prompt}\n\n{REPO_CHECKOUT_PROMPT}" if files_prompt else REPO_CHECKOUT_PROMPT
         if feedback_target is not None:
             save_end = command_end_saver(feedback_target.engine, feedback_target.conversation_id, emit)
+            # On the web a Stop can reach another worker, which stores it for the one that runs the command.
+            stop_asked = (
+                None
+                if settings.local_mode
+                else partial(get_subagent_stops().take_stored_stop, owner=feedback_target.username)
+            )
             for table in command_tables(feedback_target.conversation_id):
                 table.save_end = save_end
+                table.stop_asked = stop_asked
         # A subagent gets no folder request tool, so it gets the files prompt without the request.
         subagent_files_prompt = files_prompt
         # A Mac plain chat with no picked folder asks for one only when the task needs the user's files.

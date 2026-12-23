@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
@@ -19,7 +20,14 @@ from sqlalchemy.orm import Session
 
 from core.config import settings
 from core.sandbox.environment import ExecResult
-from core.service_gateway.agents import attachment_sandbox, background_calls, cli_turn, command_groups, host_shell
+from core.service_gateway.agents import (
+    attachment_sandbox,
+    background_calls,
+    cli_turn,
+    command_groups,
+    host_shell,
+    subagents,
+)
 from core.service_gateway.agents import local_command_runner as runner_module
 from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner, _LocalFilesRunner, command_tools
 from core.service_gateway.agents.host_shell import HostCommandRunner, host_shell_tools
@@ -254,6 +262,33 @@ def test_a_stop_stores_who_ended_the_command(tmp_path: Path, reason: str, outcom
     wait(lambda: "call-1" in ends)
     assert (ends["call-1"]["backgroundEnd"], ends["call-1"]["backgroundReason"]) == (outcome, reason)
     assert runner.find_call("call-1") is None
+
+
+async def test_a_stop_through_another_web_worker_ends_the_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Stop that reaches another worker ends a web command, and only its owner can send it."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'stops.db'}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(runner_module, "_STOP_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(subagents, "_DURABLE_STOP_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(subagents, "_DURABLE_STOP_WAIT_SECONDS", 1.0)
+    this_worker, other_worker = subagents.SubagentStops(), subagents.SubagentStops()
+    this_worker.bind_engine(engine)
+    other_worker.bind_engine(engine)
+    box = Box()
+    runner = web_runner(box)
+    runner.stop_asked = partial(this_worker.take_stored_stop, owner="u")
+    ends = saved_ends(runner)
+    await asyncio.to_thread(called, runner, "call-1", lambda: runner.exec_command("serve", yield_time_ms=10))
+
+    assert await other_worker.stop_elsewhere("call-1", "someone-else") is False
+    assert "call-1" not in ends
+    assert await other_worker.stop_elsewhere("call-1", "u") is True
+    await asyncio.to_thread(wait, lambda: "call-1" in ends)
+    assert (ends["call-1"]["backgroundEnd"], ends["call-1"]["backgroundReason"]) == ("cancelled", STOPPED_BY_USER)
+    assert box.cancelled
+    assert await other_worker.stop_elsewhere("call-1", "u") is False
 
 
 def test_an_end_waits_until_its_reply_is_stored(tmp_path: Path) -> None:
