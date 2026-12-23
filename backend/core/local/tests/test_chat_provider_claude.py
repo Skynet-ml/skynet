@@ -3634,3 +3634,145 @@ async def test_a_deleted_chat_stops_its_cli_in_each_state(fed: _Fed, state: str)
     assert not claude._live
     assert await _gone(entry.proc.pid)
     assert fed.ends == ends
+
+
+_TWO_TASKS = (_task_line("task_started"), _task_line("task_started", "b"))
+
+
+def _lost(events: list[Any]) -> list[tuple[str, str | None]]:
+    """Return the lost calls among a turn's events.
+
+    Args:
+        events: The events.
+
+    Returns:
+        Each lost call with its reason.
+    """
+    return [(e.call_id, e.reason) for e in events if isinstance(e, BackgroundEnded) and e.outcome == "lost"]
+
+
+async def test_a_cancel_in_the_clis_own_turn_ends_the_other_open_tasks(fed: _Fed) -> None:
+    """The message joins the CLI's own turn, and Cancel on its approval stops the CLI with task b.
+
+    Args:
+        fed: The chat.
+    """
+    await fed.turn(_INIT, *_TWO_TASKS, _said("first"), _RESULT, _SUGGESTION)
+    fed.feed(_task_line("task_notification"), _INIT)
+    await _until(lambda: bool(fed.wakes))
+    tool = {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "ls"}, "tool_use_id": "tu_x"}
+    fed.feed({"type": "control_request", "request_id": "r1", "request": tool})
+    session = claude.PROVIDER.create()
+    events: list[Any] = []
+
+    async def run() -> None:
+        """Cancel the approval that the turn asks for."""
+        async for event in session.run_turn(replace(fed.config, resume_id="sess-1"), "next"):
+            events.append(event)
+            if isinstance(event, ApprovalRequested):
+                await session.respond(event.request_id, ApprovalDecision.CANCEL)
+                fed.feed({**_RESULT, "subtype": "error_during_execution", "is_error": True})
+
+    await asyncio.wait_for(run(), 10)
+    await session.close()
+    assert _lost(events) == [("tu_b", "turn_ended")]
+    assert events[-1].stop_reason == "interrupted"
+    assert await _gone(fed.pids()[0])
+
+
+async def test_a_stop_during_the_setup_ends_the_open_tasks(fed: _Fed, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The turn took the kept CLI and stops before its prompt, so the CLI's open task is lost.
+
+    Args:
+        fed: The chat.
+        monkeypatch: Stops the turn once it has the CLI.
+    """
+    await fed.reach("open")
+    session = claude.PROVIDER.create()
+    reuse = session._reuse
+
+    async def stopped(entry: claude._Live, config: SessionConfig) -> bool:
+        """Take the CLI, then stop the turn.
+
+        Args:
+            entry: The kept CLI.
+            config: The turn's config.
+
+        Returns:
+            Whether the turn has the CLI.
+        """
+        taken = await reuse(entry, config)
+        await session.interrupt()
+        return taken
+
+    monkeypatch.setattr(session, "_reuse", stopped)
+    events = await asyncio.wait_for(_collect(session, replace(fed.config, resume_id="sess-1")), 10)
+    await session.close()
+    assert events[-1].stop_reason == "interrupted"
+    assert _lost(events) == [("tu_a", "turn_ended")]
+
+
+async def test_a_wake_turn_that_finds_its_cli_gone_ends_the_open_tasks(fed: _Fed) -> None:
+    """The CLI ends after it began its own turn, so no watcher reads it and the wake turn tells of task b.
+
+    Args:
+        fed: The chat.
+    """
+    await fed.turn(_INIT, *_TWO_TASKS, _said("first"), _RESULT, _SUGGESTION)
+    entry = claude._live["sess-1"]
+    fed.feed(_task_line("task_notification"), _INIT)
+    await _until(lambda: bool(fed.wakes))
+    entry.proc.kill()
+    await asyncio.wait_for(entry.proc.wait(), 10)
+    session = claude.PROVIDER.create()
+    events = await asyncio.wait_for(_collect(session, replace(fed.config, resume_id="sess-1", wake=True)), 10)
+    await session.close()
+    assert events[-1].resume_failed
+    assert _lost(events) == [("tu_b", "cli_closed")]
+
+
+@pytest.mark.parametrize("late", [False, True])
+async def test_a_sign_out_during_a_turn_ends_its_open_tasks(
+    fed: _Fed, monkeypatch: pytest.MonkeyPatch, late: bool
+) -> None:
+    """The turn cannot keep its CLI, so its stream tells the end, and the chat's record does after the last event.
+
+    Args:
+        fed: The chat.
+        monkeypatch: Counts the sign-out.
+        late: Whether the sign-out comes after the turn's last event.
+    """
+    session = claude.PROVIDER.create()
+    events: list[Any] = []
+
+    async def run() -> None:
+        """Sign out when the text comes, or after the last event."""
+        async for event in session.run_turn(fed.config, "hi"):
+            events.append(event)
+            if isinstance(event, TextDelta) and not late:
+                monkeypatch.setattr(claude, "_generation", claude._generation + 1)
+        if late:
+            monkeypatch.setattr(claude, "_generation", claude._generation + 1)
+
+    turn = asyncio.create_task(run())
+    await _until(lambda: fed.prompts() == 1)
+    fed.feed(_INIT, _task_line("task_started"), _said("first"), _RESULT, _SUGGESTION)
+    await asyncio.wait_for(turn, 10)
+    await session.close()
+    assert not claude._live
+    told = [("tu_a", "cli_closed")]
+    assert _lost(events) == ([] if late else told)
+    assert _lost(fed.ends) == (told if late else [])
+
+
+async def test_a_cli_that_another_one_replaces_ends_its_open_tasks(fed: _Fed) -> None:
+    """A second CLI of the same session takes the place of the first one, whose task is lost.
+
+    Args:
+        fed: The chat.
+    """
+    entry = await fed.reach("open")
+    await fed.turn(_INIT, _said("second"), _RESULT, _SUGGESTION)
+    await _until(lambda: bool(fed.ends))
+    assert _lost(fed.ends) == [("tu_a", "cli_closed")]
+    assert await _gone(entry.proc.pid)

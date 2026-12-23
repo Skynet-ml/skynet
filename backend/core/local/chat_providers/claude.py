@@ -1695,6 +1695,9 @@ def _open_calls(calls: Mapping[str, str], tasks: set[str], reason: str) -> list[
 # time limit              2 h, calls lost   15 min                        2 h                         15 min
 #
 # Stop acts only on a turn that streams: it stops the CLI, and the open calls are lost.
+# Cancel on an approval does the same, also in a turn that the CLI began by itself.
+# No row stops a CLI without the ends of its open calls: ``ClaudeCodeSession.run_turn`` gives them in the turn,
+# and ``_tell_lost`` between turns. Only a deleted chat and an app close tell nobody.
 @dataclass
 class _Live:
     """A chat's ``claude`` that stays up after its turn, waiting on stdin for the next message.
@@ -2211,6 +2214,37 @@ class ClaudeCodeSession:
     async def run_turn(self, config: SessionConfig, prompt: str) -> AsyncIterator[ProviderEvent]:
         """Start ``claude``, send the prompt and stream the turn's events.
 
+        Each way out of the turn passes here, so a CLI that does not stay up ends its open calls in the turn.
+
+        Args:
+            config: The session config.
+            prompt: The user message.
+
+        Yields:
+            Provider events, ending with exactly one ``TurnCompleted``.
+        """
+        async for event in self._run_turn(config, prompt):
+            if isinstance(event, TurnCompleted) and not self._keep:
+                for lost in self._lose_tasks(LOST_CLI_CLOSED if event.stop_reason == "end_turn" else LOST_TURN_ENDED):
+                    yield lost
+            yield event
+
+    def _lose_tasks(self, reason: str) -> list[BackgroundEnded]:
+        """End the calls whose tasks stop with this turn's CLI, once.
+
+        Args:
+            reason: Why the CLI ends.
+
+        Returns:
+            One ``BackgroundEnded`` for each open call.
+        """
+        lost = _open_calls(self._task_calls, self._open_tasks, reason)
+        self._open_tasks.clear()
+        return lost
+
+    async def _run_turn(self, config: SessionConfig, prompt: str) -> AsyncIterator[ProviderEvent]:
+        """Run the turn for :meth:`run_turn`, which ends the calls that this leaves open.
+
         Args:
             config: The session config.
             prompt: The user message.
@@ -2243,8 +2277,12 @@ class ClaudeCodeSession:
             # keeps that CLI's own key: a later turn with other settings starts a new CLI.
             key = woken.key if woken is not None else key
             self._keep_key = key if config.keep_alive else None
-            live = await _take_live(resume_id, key) if woken is not None and woken.woke and resume_id else None
+            taken = woken if woken is not None and woken.woke else None
+            gone = _open_calls(taken.task_calls, taken.open_tasks, LOST_CLI_CLOSED) if taken is not None else []
+            live = await _take_live(resume_id, key) if taken is not None and resume_id else None
             if live is None or not await self._reuse(live, config):
+                for event in gone:
+                    yield event
                 yield TurnCompleted(
                     resume_id=resume_id, stop_reason="error", error="The background work ended.", resume_failed=True
                 )
@@ -2384,11 +2422,8 @@ class ClaudeCodeSession:
             # Claude Code keeps the CLI up while background tasks run, and their end starts a new turn.
             and (not self._open_tasks or self._on_wake is not None)
             and not self._stray
+            and self._can_park()
         )
-        if not self._keep:
-            reason = LOST_CLI_CLOSED if final.stop_reason == "end_turn" else LOST_TURN_ENDED
-            for event in _open_calls(self._task_calls, self._open_tasks, reason):
-                yield event
         yield final
 
     async def _stream_turn(self) -> AsyncIterator[ProviderEvent]:
@@ -2551,6 +2586,10 @@ class ClaudeCodeSession:
             return
         self._closed = True
         if not (self._keep and not self._interrupted and self._park()):
+            # The turn's last event said that the CLI stays, so its stream cannot tell this end.
+            lost = self._lose_tasks(LOST_CLI_CLOSED) if self._keep else []
+            if lost and self._on_background_end is not None:
+                self._on_background_end(lost)
             await self._stop_process()
 
     async def _claim(self, spare: _Spare, config: SessionConfig) -> bool:
@@ -2628,6 +2667,21 @@ class ClaudeCodeSession:
         self._texts |= entry.texts
         self._spent = self._spent_before = entry.spent
 
+    def _can_park(self) -> bool:
+        """Tell whether the CLI is up, and no sign-out or update came since the turn began.
+
+        Returns:
+            Whether :meth:`_park` can keep it.
+        """
+        proc = self._proc
+        return (
+            self._generation == _generation
+            and proc is not None
+            and proc.returncode is None
+            and proc.stdin is not None
+            and not proc.stdin.is_closing()
+        )
+
     def _park(self) -> bool:
         """Keep the CLI up for the chat's next turn, and close the oldest kept CLI over the cap.
 
@@ -2635,11 +2689,7 @@ class ClaudeCodeSession:
             Whether the CLI is kept; when not, the caller stops it.
         """
         proc, key, session_id = self._proc, self._keep_key, self._session_id
-        if key is None or not session_id or proc is None or proc.returncode is not None:
-            return False
-        if self._generation != _generation:
-            return False
-        if proc.stdin is None or proc.stdin.is_closing():
+        if key is None or not session_id or proc is None or not self._can_park():
             return False
         watched = self._on_wake is not None and bool(self._open_tasks or self._reply_due or self._early)
         others = [kept for sid, kept in _live.items() if sid != session_id]
@@ -2655,7 +2705,7 @@ class ClaudeCodeSession:
         old = _live.pop(session_id, None)
         _live[session_id] = entry
         if old is not None:
-            _end_live_soon(old)
+            _lose_live(old, LOST_CLI_CLOSED)
         if watched:
             entry.on_wake, entry.open_tasks = self._on_wake, set(self._open_tasks)
             entry.paused_tasks = set(self._paused_tasks)
