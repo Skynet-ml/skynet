@@ -138,15 +138,15 @@ void it("closing the selected tab selects its neighbor, then Changes", () => {
   assert.equal(paneReducer(state, { type: "select", key: "gone" }), state);
 });
 
-void it("with no tab open the host shows the New tab page alone", () => {
+void it("with no tab open the host shows one Overview tab with the choices", () => {
   const html = renderToStaticMarkup(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
   // Changes is a tab like the others, so it mounts only when it opens.
   assert.doesNotMatch(html, /changes-pane/);
-  // Only the page's seven choices: the row has no Overview tab, and the + button hides on the New tab page.
+  // The seven choices, the Overview tab with its close button, and the + button.
   assert.match(html, /data-new-tab/);
-  assert.equal(html.match(/<button/g)?.length, 7);
-  assert.equal(html.match(/aria-current/g), null);
-  assert.equal(html.match(/artifacts\.close_tab/g), null);
+  assert.equal(html.match(/<button/g)?.length, 10);
+  assert.equal(html.match(/aria-current/g)?.length, 1);
+  assert.equal(html.match(/data-chip="overview"/g)?.length, 1);
 });
 
 void it("an open event adds a selected tab and shows the pane; the last close hides the pane", async () => {
@@ -180,14 +180,14 @@ void it("an open event adds a selected tab and shows the pane; the last close hi
   const close = host.querySelector<HTMLButtonElement>('[role="group"] button[aria-label]');
   assert.ok(close);
   await act(async () => close.click());
-  // No tab stays in the row, and the host asks to hide the pane.
-  assert.equal(host.querySelectorAll('[role="group"] > div').length, 0);
+  // Only the Overview stays in the row, and the host asks to hide the pane.
+  assert.equal(host.querySelectorAll(OPEN_CHIP).length, 0);
   assert.equal(emptied, 1);
   await act(async () => root.unmount());
   host.remove();
 });
 
-void it("a tab close keeps focus: on the selected tab, then on the Overview page's first choice", async () => {
+void it("a tab close keeps focus: on the selected tab, then on the Overview tab", async () => {
   const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
   await act(async () => {
     openPaneTab({ kind: "changes", ref: null, preview: false });
@@ -219,40 +219,120 @@ void it("a tab close keeps focus: on the selected tab, then on the Overview page
 
   close = closeButton();
   await act(async () => close.click());
-  assert.equal(view.host.querySelectorAll('[role="group"] > div').length, 0);
-  // With no tab left, the Overview page's first choice keeps the focus in the pane.
-  assert.equal(document.activeElement, view.host.querySelector("[data-new-tab] button"));
+  assert.equal(view.host.querySelectorAll(OPEN_CHIP).length, 0);
+  // With no tab left, the Overview tab keeps the focus in the pane.
+  assert.ok(document.activeElement === view.host.querySelector('[data-chip="overview"] button'));
   await view.unmount();
 });
 
-void it("the + button opens a New tab page; a choice there takes the New tab's place", async () => {
-  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
-  const plusButton = () =>
-    view.host.querySelector<HTMLButtonElement>(
-      `button[aria-label="${msg("artifacts.new_tab")}"]:not([role="group"] *)`,
-    );
-  // The New tab page already offers every choice, so the + button shows only beside a tab.
-  assert.equal(plusButton(), null);
-  await act(async () => {
-    openArtifact({ id: "a1", title: "One", kind: "markdown" });
-  });
-  const plus = plusButton();
-  assert.ok(plus);
-  await act(async () => plus.click());
-  assert.equal(plusButton(), null);
-  const current = () => view.host.querySelector('[role="group"] [aria-current="true"]');
-  // The Overview page has no tab of its own, so no tab in the row is current; One stays open.
-  assert.equal(current(), null);
-  assert.deepEqual(artifactTabs(view.host), ["One"]);
-  assert.ok(view.host.querySelector("[data-new-tab]"));
-  const tile = [...view.host.querySelectorAll<HTMLButtonElement>("button")].find(
-    (b) => b.textContent === msg("artifacts.jobs_tab.label") && !b.closest('[role="group"]'),
+const plusButton = (host: HTMLElement) =>
+  host.querySelector<HTMLButtonElement>(
+    `button[aria-label="${msg("artifacts.new_tab")}"]:not([role="group"] *)`,
+  )!;
+const clickPlus = (host: HTMLElement) => act(async () => plusButton(host).click());
+const clickTile = (host: HTMLElement, label: string) =>
+  act(async () =>
+    [...host.querySelectorAll<HTMLButtonElement>("[data-new-tab] button")]
+      .find((b) => b.textContent === label)!
+      .click(),
   );
-  assert.ok(tile);
-  await act(async () => tile.click());
-  assert.equal(view.host.querySelector("[data-new-tab]"), null);
-  assert.equal(current()?.textContent, msg("artifacts.jobs_tab.label"));
+const chipIds = (host: HTMLElement) =>
+  [...host.querySelectorAll<HTMLElement>("[data-chip]")].map((c) => c.dataset.chip);
+const currentChip = (host: HTMLElement) =>
+  host.querySelector('[aria-current="true"]')?.closest<HTMLElement>("[data-chip]")?.dataset.chip;
+const clickChip = (host: HTMLElement, id: string, which: "select" | "close" = "select") =>
+  act(async () =>
+    [...host.querySelectorAll<HTMLButtonElement>(`[data-chip="${id}"] button`)]
+      .at(which === "select" ? 0 : -1)!
+      .click(),
+  );
+
+void it("the + button opens an Overview tab; a pick there takes its place in the row", async () => {
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await act(async () => openPaneTab({ kind: "subagents", ref: null, preview: false }));
+  assert.deepEqual(chipIds(view.host), ["subagents"], "the empty pane's Overview left");
+  await clickPlus(view.host);
+  assert.deepEqual(chipIds(view.host), ["subagents", "overview"]);
+  assert.equal(currentChip(view.host), "overview");
+  assert.equal(
+    view.host.querySelector('[data-chip="overview"]')?.textContent,
+    msg("artifacts.overview.tab"),
+  );
+  // A tab that opens after the Overview shows that each pick keeps the Overview's place.
+  await act(async () => openPaneTab({ kind: "setup", ref: null, preview: false }));
+  assert.deepEqual(chipIds(view.host), ["subagents", "overview", "setup"]);
+  await clickChip(view.host, "overview");
+  await clickTile(view.host, msg("artifacts.jobs_tab.label"));
+  assert.deepEqual(chipIds(view.host), ["subagents", "tasks", "setup"]);
+  assert.equal(currentChip(view.host), "tasks");
+  assert.ok(!view.host.querySelector("[data-new-tab]"));
+  // One more tab of a kind that is open takes the place too.
+  await clickPlus(view.host);
+  await act(async () => openArtifact({ id: "a1", title: "One", kind: "markdown" }));
+  await clickChip(view.host, "overview");
+  await clickTile(view.host, msg("agent.background.tab"));
+  assert.deepEqual(chipIds(view.host).slice(0, 4), ["subagents", "tasks", "setup", "subagents#2"]);
+  assert.equal(chipIds(view.host).length, 5);
+  assert.equal(currentChip(view.host), "subagents#2");
   await view.unmount();
+});
+
+void it("each + click does something: it selects the open Overview, or adds one more", async () => {
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  // The empty pane's own Overview is in front, so a click adds a second one.
+  await clickPlus(view.host);
+  assert.deepEqual(chipIds(view.host), ["overview", "overview#2"]);
+  assert.equal(currentChip(view.host), "overview#2");
+  // Both are open tabs, so a click on the first one selects it.
+  await clickChip(view.host, "overview");
+  assert.equal(currentChip(view.host), "overview");
+  await clickChip(view.host, "overview#2");
+  assert.equal(currentChip(view.host), "overview#2");
+  await clickTile(view.host, msg("artifacts.jobs_tab.label"));
+  assert.deepEqual(chipIds(view.host), ["overview", "tasks"]);
+  await clickPlus(view.host);
+  assert.deepEqual(chipIds(view.host), ["overview", "tasks"], "the open Overview comes to front");
+  assert.equal(currentChip(view.host), "overview");
+  await view.unmount();
+});
+
+void it("an Overview tab closes like the others, and the last close closes the pane", async () => {
+  let emptied = 0;
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} onEmpty={() => emptied++} />);
+  await clickPlus(view.host);
+  await clickChip(view.host, "overview#2", "close");
+  assert.deepEqual(chipIds(view.host), ["overview"]);
+  assert.equal(emptied, 0);
+  await clickChip(view.host, "overview", "close");
+  assert.equal(emptied, 1);
+  // The hidden pane is ready with a new Overview for the next open, which also closes.
+  assert.deepEqual(chipIds(view.host), ["overview"]);
+  await clickChip(view.host, "overview", "close");
+  assert.equal(emptied, 2);
+  await view.unmount();
+});
+
+void it("an Overview tab saves and restores; an empty pane's own one does not save", async () => {
+  const saves: Array<{ tabs: unknown[]; active: string | null }> = [];
+  const pane = (saved: PaneTabs) => (
+    <PaneHost
+      changes={<p>{CHANGES_TEXT}</p>}
+      chatKey="A"
+      conversationId="A"
+      saved={saved}
+      onTabsChange={(tabs) => saves.push(tabs)}
+    />
+  );
+  const first = await mount(pane(parsePaneTabs(null)));
+  assert.deepEqual(chipIds(first.host), ["overview"]);
+  assert.deepEqual(saves, []);
+  await clickTile(first.host, msg("artifacts.jobs_tab.label"));
+  await clickPlus(first.host);
+  await first.unmount();
+  const again = await mount(pane(parsePaneTabs(JSON.parse(JSON.stringify(saves.at(-1))))));
+  assert.deepEqual(chipIds(again.host), ["tasks", "overview"]);
+  assert.equal(currentChip(again.host), "overview");
+  await again.unmount();
 });
 
 void it("each pick opens one more tab, also for Setup", async () => {
@@ -357,17 +437,17 @@ void it("offers no Files tile without a connected repository or local folder", a
   await view.unmount();
 });
 
-void it("each new open of the pane shows the Overview page first, and the open tabs stay", async () => {
+void it("each new open of the pane shows an Overview tab first, and the open tabs stay", async () => {
   const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} overviewAsk={0} />);
   await act(async () => {
     openArtifact({ id: "a1", title: "One", kind: "markdown" });
   });
   assert.equal(view.host.querySelector("[data-new-tab]"), null);
-  // The toggle opens the pane again: the Overview page shows, and One stays in the row.
+  // The toggle opens the pane again: an Overview tab shows, and One stays in the row.
   await view.render(<PaneHost changes={<p>{CHANGES_TEXT}</p>} overviewAsk={1} />);
   assert.ok(view.host.querySelector("[data-new-tab]"));
   assert.deepEqual(artifactTabs(view.host), ["One"]);
-  assert.equal(view.host.querySelector('[role="group"] [aria-current="true"]'), null);
+  assert.equal(currentChip(view.host), "overview");
   // A pick of One shows it; a render with the same ask keeps it on screen.
   await act(async () => view.host.querySelector<HTMLButtonElement>(TAB)!.click());
   assert.equal(view.host.querySelector("[data-new-tab]"), null);
@@ -406,10 +486,36 @@ const call = (over: Record<string, unknown>) =>
     ...over,
   }) as never;
 
-// A chip of an open tab. The Overview page has no chip in the row.
-const OPEN_CHIP = '[role="group"] > div';
+// A chip of an open tab other than an Overview.
+const OPEN_CHIP = '[data-chip]:not([data-chip^="overview"])';
 const artifactTabs = (host: HTMLElement) =>
-  [...host.querySelectorAll(TAB)].map((t) => t.textContent);
+  [...host.querySelectorAll(TAB)]
+    .map((t) => t.textContent)
+    .filter((name) => name !== msg("artifacts.overview.tab"));
+
+void it("the Overview page's Subagents row shows a status while a subagent works", async () => {
+  const { publishSubagents } = await import("../tabs/subagents-tab");
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  const status = () => view.host.querySelector('[data-status="subagents"]');
+  const publish = (over: Record<string, unknown>) =>
+    act(async () =>
+      publishSubagents({
+        items: [{ call: call({ tool: "spawn_subagent", payload: {}, ...over }), children: [] }],
+        formatElapsed: () => "",
+        canStop: () => false,
+        stop() {},
+        stopAll() {},
+      } as never),
+    );
+  assert.equal(status(), null);
+  await publish({ status: "running" });
+  assert.ok(status()?.textContent?.includes(formatMsg("agent.background.running_count", { count: 1 })));
+  // An idle subagent needs no note on the row.
+  await publish({ status: "done", endedAt: 1 });
+  assert.equal(status(), null);
+  await act(async () => publishSubagents(null));
+  await view.unmount();
+});
 
 void it("a failed call ends its draft: a new artifact shows the failure, a rewrite reverts", () => {
   const draft = (artifactId: string | null) =>
@@ -2026,7 +2132,7 @@ void it("a built app shows its bundle in a srcdoc frame with scripts and no same
   }
 });
 
-const { openPaneTab, tabId } = await import("../tabs/registry");
+const { openPaneTab, parsePaneTabs, tabId } = await import("../tabs/registry");
 // Each opened tab's row, with its label text and whether it is a preview.
 const rows = (host: HTMLElement) =>
   [...host.querySelectorAll<HTMLElement>(OPEN_CHIP)].map((row) => ({

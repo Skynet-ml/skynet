@@ -239,7 +239,7 @@ export function AgenticIde({
   const [self] = React.useState(() => ({}));
   // Read in render: the swapped-out IDE is still mounted now, and unmounts in this commit.
   // An auto-opened pane with no reported tabs starts clean: the auto-open runs again. A pane opened
-  // by hand shows the New tab page, which reports no tabs, so its open state alone makes it kept.
+  // by hand shows an Overview tab, which it does not report, so its open state alone makes it kept.
   const [kept] = React.useState(() =>
     newChat &&
     (newChatPane?.tabs || (newChatPane?.open && !newChatPane.autoOpened)) &&
@@ -755,15 +755,15 @@ export function AgenticIde({
   // while the composer stays.
   React.useEffect(() => {
     setChatFloat?.(
-      floating ? { expanded: chatExpanded, onExpand: setChatExpanded, onDock: leaveFull } : null,
+      floating
+        ? { expanded: chatExpanded, onExpand: setChatExpanded, onDock: leaveFull }
+        : null,
     );
   }, [setChatFloat, floating, chatExpanded, leaveFull]);
   React.useEffect(() => () => setChatFloat?.(null), [setChatFloat]);
   // The chat's width in percent; null when the tabs or the full view set it.
   const pctAt = (s: number) =>
-    tabs || floating
-      ? null
-      : !showPane || snap === "end"
+    tabs || floating ? null : !showPane || snap === "end"
         ? 100
         : snap === "start" || fullMove === "enter" || fullMove === "leave"
           ? 0

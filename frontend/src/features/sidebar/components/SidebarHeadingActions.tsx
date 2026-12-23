@@ -33,7 +33,6 @@ import { sentenceCase } from "@/shared/lib/formatters";
 import { isGeneralistAgentEnabled, newRunHref } from "@/shared/lib/generalist-flag";
 import { msg } from "@/shared/lib/messages";
 import { TERMS } from "@/shared/lib/terms";
-import { Button } from "@/shared/ui/primitives/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -245,98 +244,71 @@ export function RunsSectionHeader({
   );
 }
 
-const NAV_ROW_CLASS =
-  "flex cursor-pointer items-center rounded-lg text-sm font-medium text-sidebar-foreground transition-colors duration-150 hover:bg-sidebar-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
-
 /**
- * The sidebar's first row, above the pages, as in the Claude app: "New chat"
- * and a plus. The label opens a new chat, where a new optimization also
- * starts. The plus opens a menu beside the row with New chat and New
- * optimization (the submit page). With the agent off the row is one button
- * that says New optimization and opens the submit page. The collapsed rail
- * shows only the plus, named by a tooltip.
+ * The sidebar's first row, above the pages: "New", with the look and the one
+ * hover surface of the page rows under it. The full row is one button that
+ * opens a menu beside it with New chat and New optimization (the submit page).
+ * With the agent off the row says New optimization and opens the submit page.
+ * The collapsed rail shows only the plus, named by a tooltip.
  */
 export function NewChatNavItem({
   collapsed,
   tooltipSide,
+  menuSide = tooltipSide,
 }: {
   collapsed: boolean;
   tooltipSide: "left" | "right";
+  /** "bottom" in the mobile drawer, which has no room beside the row. */
+  menuSide?: "left" | "right" | "bottom";
 }) {
   const router = useRouter();
   const agent = isGeneralistAgentEnabled();
-  const newChat = msg("auto.features.agent.panel.components.conversationdrawer.new_chat");
   const newOptimization = sentenceCase(TERMS.notificationNewOpt);
   // With the agent off the row opens the submit page, so it says so.
-  const label = agent ? newChat : newOptimization;
+  const label = agent ? msg("sidebar.new_menu.label") : newOptimization;
   const openNew = () => router.push(newRunHref());
-  const icon = (
-    <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center">
-      <Plus className="size-4" />
-    </span>
-  );
-  const rail = (
+  const button = (
     <button
       type="button"
-      aria-label={label}
+      aria-label={collapsed ? label : undefined}
       onClick={agent ? undefined : openNew}
       data-setup="new-chat"
-      className={cn(NAV_ROW_CLASS, "group sidebar-collapse-in justify-center p-2")}
-    >
-      {icon}
-    </button>
-  );
-  const railTip = <TooltipContent side={tooltipSide}>{label}</TooltipContent>;
-  const row = (
-    <button
-      type="button"
-      onClick={openNew}
-      data-setup="new-chat"
       className={cn(
-        NAV_ROW_CLASS,
-        "group min-h-[44px] min-w-0 flex-1 justify-between gap-2.5 ps-2.5 pe-1.5 lg:min-h-9",
+        "group flex cursor-pointer items-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        // The same idle and hover look as NavItem, so the row reads as one of the pages.
+        collapsed
+          ? "sidebar-collapse-in justify-center p-2.5 text-sidebar-foreground/60 duration-200 hover:bg-sidebar-accent/40 hover:text-sidebar-foreground aria-expanded:bg-sidebar-accent/40 aria-expanded:text-sidebar-foreground"
+          : "min-h-[44px] w-full ps-2.5 pe-1.5 text-sm text-sidebar-foreground/75 duration-150 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground aria-expanded:bg-sidebar-accent/50 aria-expanded:text-sidebar-foreground lg:min-h-9",
       )}
     >
-      <span className="sidebar-expand-in truncate">{label}</span>
-      {!agent && icon}
+      {collapsed ? (
+        <Plus className="size-5 shrink-0" aria-hidden="true" />
+      ) : (
+        <span className="sidebar-expand-in flex min-w-0 flex-1 items-center gap-2.5">
+          <span className="flex-1 truncate text-start">{label}</span>
+          <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center">
+            <Plus className="size-4" />
+          </span>
+        </span>
+      )}
     </button>
   );
-  if (!agent) {
-    if (!collapsed) return row;
-    return (
-      <Tooltip>
-        <TooltipTrigger asChild>{rail}</TooltipTrigger>
-        {railTip}
-      </Tooltip>
-    );
-  }
+  const trigger = agent ? <DropdownMenuTrigger asChild>{button}</DropdownMenuTrigger> : button;
+  const row = collapsed ? (
+    <Tooltip>
+      <TooltipTrigger asChild>{trigger}</TooltipTrigger>
+      <TooltipContent side={tooltipSide}>{label}</TooltipContent>
+    </Tooltip>
+  ) : (
+    trigger
+  );
+  if (!agent) return row;
   const P = DROPDOWN_MENU_PARTS;
+  const newChat = msg("auto.features.agent.panel.components.conversationdrawer.new_chat");
   return (
     <DropdownMenu>
-      {collapsed ? (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <DropdownMenuTrigger asChild>{rail}</DropdownMenuTrigger>
-          </TooltipTrigger>
-          {railTip}
-        </Tooltip>
-      ) : (
-        <div className="flex items-center gap-0.5">
-          {row}
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label={msg("sidebar.new_menu.more")}
-              className="sidebar-expand-in size-9 shrink-0 rounded-lg text-muted-foreground hover:bg-sidebar-accent/50 hover:text-foreground data-[state=open]:bg-sidebar-accent/50 data-[state=open]:text-foreground max-lg:size-11"
-            >
-              <Plus className="size-4" aria-hidden="true" />
-            </Button>
-          </DropdownMenuTrigger>
-        </div>
-      )}
-      <DropdownMenuContent side={tooltipSide} align="start" className={VIEW_MENU_CLASS}>
+      {row}
+      <DropdownMenuContent side={menuSide} align="start" className={VIEW_MENU_CLASS}>
         {menuAction(P, "chat", Plus, newChat, openNew)}
         {menuAction(P, "optimization", ChartLineUp, newOptimization, () => router.push("/submit"))}
       </DropdownMenuContent>

@@ -15,6 +15,7 @@ import type { ArtifactJobsState } from "../hooks/use-artifact-jobs";
 import type { PaneTab, UiLibrary } from "../hooks/use-artifacts";
 
 export type TabKind =
+  | "overview"
   | "changes"
   | "tasks"
   | "library"
@@ -28,6 +29,7 @@ export type TabKind =
   | "browser";
 
 export const TAB_KINDS: readonly TabKind[] = [
+  "overview",
   "changes",
   "tasks",
   "library",
@@ -157,14 +159,13 @@ function isTabKind(value: unknown): value is TabKind {
  *   The kind for a fixed tab and Setup, `<kind>:<ref>` for the others.
  */
 export function tabId(kind: TabKind, ref: string | null): string {
-  if (kind === "data" || kind === "artifact" || kind === "file")
-    return ref ? `${kind}:${ref}` : kind;
+  if (kind === "data" || kind === "artifact" || kind === "file") return ref ? `${kind}:${ref}` : kind;
   return kind;
 }
 
 // An extra tab's id is its kind's first id with a number: `tasks#2`.
 const INSTANCE =
-  /^(changes|tasks|library|data|setup|subagents|optimizations|terminal|browser)#[1-9]\d*$/;
+  /^(overview|changes|tasks|library|data|setup|subagents|optimizations|terminal|browser)#[1-9]\d*$/;
 
 /**
  * Check that an id names an extra tab of a kind, opened beside its first tab.
@@ -202,6 +203,44 @@ export function addInstance(state: PaneTabs, kind: TabKind, id?: string): PaneTa
 }
 
 /**
+ * Bring an Overview tab to the front: the one that is open, else a new one.
+ *
+ * Args:
+ *   state: The opened tabs and the selection.
+ *
+ * Returns:
+ *   The new state, with an Overview tab selected; the same state with no tab open,
+ *   as an empty pane shows the Overview by itself.
+ */
+export function showOverview(state: PaneTabs): PaneTabs {
+  if (state.tabs.length === 0) return state;
+  const open = state.tabs.find((t) => t.kind === "overview");
+  return open
+    ? { ...state, active: open.id }
+    : openTab(state, { kind: "overview", ref: null, preview: false });
+}
+
+/**
+ * Put a tab in the place of another, which leaves the row.
+ *
+ * Args:
+ *   state: The opened tabs and the selection.
+ *   id: The tab that leaves.
+ *   by: The open tab that takes its place.
+ *
+ * Returns:
+ *   The new state; the same state when one of the two is not open.
+ */
+export function replaceTab(state: PaneTabs, id: string, by: string): PaneTabs {
+  const tab = state.tabs.find((t) => t.id === by);
+  if (!tab || !state.tabs.some((t) => t.id === id)) return state;
+  return {
+    ...state,
+    tabs: state.tabs.filter((t) => t.id !== by).map((t) => (t.id === id ? tab : t)),
+  };
+}
+
+/**
  * Open a tab, or focus it when its id is open already.
  *
  * Args:
@@ -220,7 +259,7 @@ export function openTab(state: PaneTabs, request: TabRequest): PaneTabs {
       existing.preview && !request.preview
         ? state.tabs.map((t) => (t.id === id ? { ...t, preview: false } : t))
         : state.tabs;
-    // The Subagents tab has one id, so an open of another subagent selects it in that tab.
+    // An automatic open uses the first Subagents tab, so another subagent shows in that tab.
     if (request.kind === "subagents" && existing.ref !== request.ref)
       return setTabRef({ tabs, active: id }, id, request.ref);
     return { tabs, active: id };

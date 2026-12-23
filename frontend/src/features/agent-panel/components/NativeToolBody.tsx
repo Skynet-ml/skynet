@@ -1,36 +1,35 @@
 "use client";
 
 import * as React from "react";
-import { AgentRobot, Check, FileCode, Globe, MagnifyingGlass, Plug } from "@/shared/ui/icons";
+import { Check, FileCode, Globe, MagnifyingGlass, Plug } from "@/shared/ui/icons";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { AnsweredList } from "@/shared/ui/agent/answered-question";
 
 import type { NativeToolView, TodoItem, WebHit } from "../lib/native-tool-view";
 import { FileChangesList } from "./CliTurnParts";
+import { ShowMoreButton } from "./ShowMoreButton";
+import { ToolProse } from "./ToolProse";
 
 // Long text shows its first lines and long lists their first items until the
 // reader asks for more, as Claude Code folds a tool's output.
 const TEXT_LINES = 12;
 const LIST_ITEMS = 8;
 
-const SUBAGENT_STATUS = {
-  running: "agent.subagents.status.running",
-  done: "agent.subagents.status.done",
-  error: "agent.subagents.status.failed",
-  stopped: "agent.subagents.status.stopped",
-} as const;
+/** The views this file draws; an MCP call and the agents' tools have their own bodies. */
+type CardView = Exclude<NativeToolView, { type: "mcp" | "subagent" | "agents" | "message" }>;
 
 /**
  * The card a local CLI's own tool call opens to: a file read, an edit, a
- * search, a web lookup, a to-do list or a subagent, each drawn from its
+ * search, a web lookup, a to-do list or a question, each drawn from its
  * parsed arguments and result.
  */
 export function NativeToolBody({
   view,
   status,
 }: {
-  view: Exclude<NativeToolView, { type: "mcp" }>;
-  status: "running" | "done" | "error" | "stopped";
+  view: CardView;
+  status: "running" | "done" | "error";
 }) {
   // A failed call's result is its error, which the row shows on its own.
   const failed = status === "error";
@@ -55,7 +54,7 @@ export function NativeToolBody({
       return (
         <div className="flex min-w-0 flex-col gap-1.5" data-testid="tool-native-search">
           <QueryLine icon={MagnifyingGlass} query={view.query} scope={view.scope} />
-          {!failed && status === "done" && (
+          {!failed && status === "done" && view.results && (
             <FoldedList
               items={view.results}
               render={(line) => (
@@ -72,43 +71,17 @@ export function NativeToolBody({
         <div className="flex min-w-0 flex-col gap-1.5" data-testid="tool-native-web">
           <QueryLine icon={Globe} query={view.target} />
           {!failed && view.hits.length > 0 && <FoldedList items={view.hits} render={(hit) => <WebHitRow hit={hit} />} />}
-          {!failed && view.text && <FoldedText text={view.text} prose />}
+          {!failed && view.text && <ToolProse text={view.text} />}
         </div>
       );
     case "todo":
       return <Checklist items={view.items} />;
-    case "subagent":
+    case "questions":
       return (
-        <div
-          className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border/50 px-2.5 py-2"
-          data-testid="tool-native-subagent"
-        >
-          <div className="flex min-w-0 items-center gap-2 text-[0.75rem]">
-            <AgentRobot className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-            <span dir="auto" className="min-w-0 flex-1 truncate font-medium text-foreground/90">
-              {view.description || view.agentType}
-            </span>
-            {view.agentType && view.description && (
-              <span dir="ltr" className="shrink-0 rounded bg-muted/60 px-1.5 font-mono text-[0.6875rem] text-muted-foreground">
-                {view.agentType}
-              </span>
-            )}
-            <span
-              className={cn(
-                "shrink-0 text-[0.6875rem]",
-                status === "error"
-                  ? "text-[var(--status-failed)]"
-                  : status === "stopped"
-                    ? "text-[var(--status-cancelled)]"
-                    : status === "running"
-                    ? "text-[var(--status-running)]"
-                      : "text-[var(--status-success)]",
-              )}
-            >
-              {msg(SUBAGENT_STATUS[status])}
-            </span>
-          </div>
-          {view.prompt && <FoldedText text={view.prompt} prose />}
+        <div className="flex min-w-0 flex-col gap-2" data-testid="tool-native-questions">
+          {view.declined && <p>{msg("agent.choices.declined")}</p>}
+          <AnsweredList answers={view.items} pending={status === "running"} />
+          {view.note && <ToolProse text={view.note} />}
         </div>
       );
   }
@@ -230,21 +203,8 @@ function Checklist({ items }: { items: readonly TodoItem[] }) {
   );
 }
 
-export function ShowMoreButton({ expanded, label, onClick }: { expanded: boolean; label: string; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      aria-expanded={expanded}
-      onClick={onClick}
-      className="cursor-pointer self-start text-[0.6875rem] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-    >
-      {expanded ? msg("shared.agent.show_less") : label}
-    </button>
-  );
-}
-
 /** Text that shows its first lines, with a control for the rest. */
-function FoldedText({ text, prose = false }: { text: string; prose?: boolean }) {
+function FoldedText({ text }: { text: string }) {
   const [expanded, setExpanded] = React.useState(false);
   const all = text.replace(/\n+$/, "").split("\n");
   const hidden = all.length - TEXT_LINES;
@@ -252,11 +212,8 @@ function FoldedText({ text, prose = false }: { text: string; prose?: boolean }) 
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <pre
-        dir={prose ? "auto" : "ltr"}
-        className={cn(
-          "max-h-96 overflow-auto rounded-md border border-border/40 bg-background/70 px-2.5 py-1.5 text-[0.6875rem]/[1.55] text-foreground/85",
-          prose ? "whitespace-pre-wrap font-sans" : "whitespace-pre font-mono",
-        )}
+        dir="ltr"
+        className="max-h-96 overflow-auto whitespace-pre rounded-md border border-border/40 bg-background/70 px-2.5 py-1.5 font-mono text-[0.6875rem]/[1.55] text-foreground/85"
       >
         {shown.join("\n")}
       </pre>

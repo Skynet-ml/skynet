@@ -4,7 +4,6 @@ import { describe, it } from "node:test";
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 
 import {
-  backgroundReasonLabel,
   elapsedMs,
   listBackgroundShells,
   runningCount,
@@ -12,6 +11,8 @@ import {
   stableShellLister,
   worksInBackground,
 } from "./background-tasks.ts";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { backgroundReasonLabel } from "../../../shared/lib/subagent-transcript.ts";
 
 const T0 = 1_700_000_000_000;
 

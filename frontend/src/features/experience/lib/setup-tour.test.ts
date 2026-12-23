@@ -60,7 +60,7 @@ test("the theme comes first and every settings question is asked once", () => {
   assert.deepEqual([...asked].sort(), ["theme", ...INTAKE_LLM_PHASES].sort());
 });
 
-test("the last stop is the New chat button finishing opens", () => {
+test("the last stop is the New row", () => {
   assert.equal(SETUP_STOPS[SETUP_STOPS.length - 1]!.anchor, "new-chat");
 });
 
@@ -82,7 +82,7 @@ test("with the agent off, the tour skips the chats and ends on a new optimizatio
   for (const local of [false, true]) {
     const stops = setupStops("platform", local, false);
     assert.ok(!stops.some((s) => s.id === "chats" || s.sidebar === "chats"), `local=${local}`);
-    // The same New chat button is there without the agent; it opens the submit page.
+    // The same New row is there without the agent; finishing opens the submit page.
     const last = stops[stops.length - 1]!;
     assert.equal(last.anchor, "new-chat");
     assert.equal(last.title, "experience.setup.start.no_agent_title");
@@ -90,7 +90,7 @@ test("with the agent off, the tour skips the chats and ends on a new optimizatio
   }
 });
 
-test("the New chat anchor does not depend on the agent flag", () => {
+test("the New row's anchor does not depend on the agent flag", () => {
   const actions = readFileSync(
     join(SRC, "features/sidebar/components/SidebarHeadingActions.tsx"),
     "utf8",
@@ -98,7 +98,7 @@ test("the New chat anchor does not depend on the agent flag", () => {
   const sidebar = readFileSync(join(SRC, "features/sidebar/components/Sidebar.tsx"), "utf8");
   assert.ok(actions.includes('data-setup="new-chat"'));
   // The nav renders it first, with no flag guard.
-  assert.match(sidebar, /aria-label=\{msg\([^)]*\)\}\s*>\s*<NewChatNavItem /);
+  assert.match(sidebar, /aria-label=\{msg\([^)]*\)\}\s*>\s*<NewChatNavItem\s/);
 });
 
 test("every stop's anchor is on a real part of the app", () => {

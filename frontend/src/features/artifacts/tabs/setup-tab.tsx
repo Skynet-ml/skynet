@@ -33,7 +33,7 @@ function SetupBody({ ctx }: TabProps) {
 }
 
 /**
- * The Setup tab, one per chat (id `setup`): the wizard of the chat's draft.
+ * A Setup tab: the wizard of the chat's draft, which all Setup tabs of the chat share.
  * Only the selected tab's body mounts, so the pane holds the agent's queued
  * launch in `ctx.setupLaunch`. The body starts the run when the count is above
  * 0, on mount or on a change, and then calls `ctx.takeSetupLaunch`.

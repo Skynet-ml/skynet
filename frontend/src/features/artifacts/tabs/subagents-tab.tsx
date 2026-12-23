@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
+import { BACKGROUND_STATES, BackgroundStateLabel, FactDot } from "@/shared/ui/agent/background-state";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
 import {
   hasSubagentModel,
@@ -12,7 +13,7 @@ import {
   type SubagentFallback,
 } from "@/shared/ui/agent/subagent-model";
 import type { ActivityKind } from "@/shared/lib/activity-summary";
-import { transcriptOf, type SubagentItem } from "@/shared/lib/subagent-transcript";
+import { backgroundOf, subagentEnd, transcriptOf, type SubagentItem } from "@/shared/lib/subagent-transcript";
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 import { cancelJob } from "@/shared/lib/api";
 import { parseSourceKey, type ApiSource } from "@/shared/lib/api-route";
@@ -24,8 +25,6 @@ import { isActiveRun } from "../hooks/use-artifact-jobs";
 import { refreshHostedChatRuns, useHostedChatRuns } from "../hooks/use-hosted-chat-runs";
 import type { ChatRun } from "../lib/api";
 import {
-  backgroundOf,
-  backgroundReasonLabel,
   elapsedMs,
   runState,
   runningCount,
@@ -139,24 +138,6 @@ function firstLine(text: string): string {
 const NAME_CHARS = 60;
 
 /**
- * Read a subagent's status and end time.
- *
- * Args:
- *   call: The subagent call. A background subagent's call ends at its launch.
- *
- * Returns:
- *   The status, and the end in epoch ms, or null.
- */
-function subagentEnd(call: AgentToolCall): { status: SubagentStatus; endedAt: number | null } {
-  if (call.payload?.stopped === true) return { status: "stopped", endedAt: call.endedAt };
-  if (call.status === "running") return { status: "running", endedAt: null };
-  if (call.status === "error") return { status: "failed", endedAt: call.endedAt };
-  if (call.payload?.background !== true) return { status: "done", endedAt: call.endedAt };
-  const { state, endedAt } = backgroundOf(call);
-  return { status: state, endedAt };
-}
-
-/**
  * Read what a subagent's row and header show.
  *
  * Args:
@@ -263,40 +244,16 @@ function useNow(running: boolean): number {
   return now;
 }
 
-const STATUS_LABEL: Record<SubagentStatus, MessageKey> = {
-  running: "agent.subagents.status.running",
-  done: "agent.subagents.status.done",
-  failed: "agent.subagents.status.failed",
-  stopped: "agent.subagents.status.stopped",
-  lost: "agent.subagents.status.lost",
-};
-
 // The same status colors as optimization and chat rows: a running subagent shows the
 // working arc, an ended one a plain dot in its status color.
-const STATUS_COLOR: Record<Exclude<SubagentStatus, "running">, string> = {
-  done: "var(--status-success)",
-  failed: "var(--status-failed)",
-  stopped: "var(--status-cancelled)",
-  lost: "var(--status-cancelled)",
-};
-
 function StatusDot({ status }: { status: SubagentStatus }) {
   return (
     <span data-status={status} className="inline-flex shrink-0">
       <SidebarRowStatusMark
         status={status === "running" ? "working" : null}
-        label={msg(STATUS_LABEL[status])}
-        color={status === "running" ? undefined : STATUS_COLOR[status]}
+        label={msg(BACKGROUND_STATES[status].label)}
+        color={status === "running" ? undefined : BACKGROUND_STATES[status].color}
       />
-    </span>
-  );
-}
-
-/** A quiet middle dot between a row's facts. */
-function Dot() {
-  return (
-    <span aria-hidden="true" className="shrink-0 text-muted-foreground/50">
-      ·
     </span>
   );
 }
@@ -350,19 +307,12 @@ function RowFacts({
   format: (ms: number) => string;
   reason?: string | null;
 }) {
-  const why = state === "running" ? null : backgroundReasonLabel(reason);
   return (
     <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-      <span data-state-label={state}>{msg(STATUS_LABEL[state])}</span>
-      {why && (
-        <>
-          <Dot />
-          <span data-reason>{msg(why)}</span>
-        </>
-      )}
+      <BackgroundStateLabel state={state} reason={reason} />
       {elapsed !== null && (
         <>
-          <Dot />
+          <FactDot />
           <span data-elapsed className="tabular-nums">
             {format(elapsed)}
           </span>
@@ -674,17 +624,17 @@ function SubagentDetail({
           <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
             <span data-status-label={info.status} className="inline-flex shrink-0 items-center gap-1.5">
               <StatusDot status={info.status} />
-              <span aria-hidden="true">{msg(STATUS_LABEL[info.status])}</span>
+              <span aria-hidden="true">{msg(BACKGROUND_STATES[info.status].label)}</span>
             </span>
             {info.elapsedMs !== null && (
               <>
-                <Dot />
+                <FactDot />
                 <span className="shrink-0 tabular-nums">{source.formatElapsed(info.elapsedMs)}</span>
               </>
             )}
             {hasSubagentModel(info, source.defaults?.(entry.call.id)) && (
               <>
-                <Dot />
+                <FactDot />
                 <SubagentModelChip model={info} fallback={source.defaults?.(entry.call.id)} />
               </>
             )}
@@ -707,6 +657,7 @@ function SubagentDetail({
               isStepCall={source.isStepCall}
               stepKind={source.stepKind}
               stepLabel={source.stepLabel}
+              showTodoCalls
             />
           </SubagentDefaultsContext.Provider>
         </div>

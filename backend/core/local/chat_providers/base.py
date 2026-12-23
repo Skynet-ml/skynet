@@ -466,12 +466,15 @@ class TurnCompleted:
     ``resume_failed`` marks an error before the prompt was sent: the provider
     could not resume, fork or roll back ``SessionConfig.resume_id``. The caller
     can then run the turn again in a new session with the whole history.
+    ``joined`` marks a turn that also holds a turn the CLI began by itself, so
+    the session has more prompts than the caller sent.
     """
 
     resume_id: str | None
     stop_reason: Literal["end_turn", "interrupted", "error"] = "end_turn"
     error: str | None = None
     resume_failed: bool = False
+    joined: bool = False
     type: Literal["turn_completed"] = "turn_completed"
 
 

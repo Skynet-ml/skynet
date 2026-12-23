@@ -26,7 +26,7 @@ function PickedLine({ children }: { children: React.ReactNode }) {
 /**
  * One answered question's options as compact rows. The picked rows carry the
  * picker's pressed look; the other rows are muted and hidden from screen
- * readers, so those read only the answer.
+ * readers, so those read only the answer; with no answer they read them all.
  */
 function AnsweredOptions({ item }: { item: AnsweredItem }) {
   return (
@@ -36,7 +36,7 @@ function AnsweredOptions({ item }: { item: AnsweredItem }) {
         return (
           <li
             key={option.label}
-            aria-hidden={picked ? undefined : true}
+            aria-hidden={picked || !item.answer ? undefined : true}
             data-picked={picked ? "" : undefined}
             className={cn(
               "flex items-start gap-2 rounded-md border px-2.5 py-1.5",
@@ -68,6 +68,40 @@ function AnsweredOptions({ item }: { item: AnsweredItem }) {
         );
       })}
     </ul>
+  );
+}
+
+/**
+ * Each question with its options and its answer.
+ *
+ * Args:
+ *   answers: The questions; an empty answer reads as "No answer".
+ *   pending: The questions still wait for the user, so a missing answer is not said.
+ */
+export function AnsweredList({ answers, pending = false }: { answers: AnsweredItem[]; pending?: boolean }) {
+  return (
+    <dl className="flex flex-col gap-3">
+      {answers.map((item, index) => (
+        <div key={index}>
+          <dt dir="auto" className="text-xs leading-snug text-balance text-muted-foreground">
+            {item.question}
+          </dt>
+          <dd className="mt-2 flex flex-col gap-1.5">
+            {item.options.length > 0 ? (
+              <>
+                <AnsweredOptions item={item} />
+                {item.other && <PickedLine>{item.other}</PickedLine>}
+              </>
+            ) : (
+              item.answer && <PickedLine>{item.answer}</PickedLine>
+            )}
+            {!item.answer && !pending && (
+              <p className="text-xs text-muted-foreground">{msg("agent.choices.no_answer")}</p>
+            )}
+          </dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
@@ -115,27 +149,7 @@ export function AnsweredQuestion({
             {msg("agent.choices.declined")}
           </p>
         )}
-        {answers.length > 0 && (
-          <dl className="flex flex-col gap-3">
-            {answers.map((item, index) => (
-              <div key={index}>
-                <dt dir="auto" className="text-xs leading-snug text-balance text-muted-foreground">
-                  {item.question}
-                </dt>
-                <dd className="mt-2 flex flex-col gap-1.5">
-                  {item.options.length > 0 ? (
-                    <>
-                      <AnsweredOptions item={item} />
-                      {item.other && <PickedLine>{item.other}</PickedLine>}
-                    </>
-                  ) : (
-                    <PickedLine>{item.answer}</PickedLine>
-                  )}
-                </dd>
-              </div>
-            ))}
-          </dl>
-        )}
+        {answers.length > 0 && <AnsweredList answers={answers} />}
         {note && (
           <p dir="auto" className="whitespace-pre-wrap text-sm leading-snug text-foreground">
             {note}

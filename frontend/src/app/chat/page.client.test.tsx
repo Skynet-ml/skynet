@@ -189,7 +189,7 @@ void test("/chat renders for a new account without an update loop", async () => 
     [],
     "no uncaught page errors",
   );
-  // A new chat's pane opens on the New tab page, as in Codex.
+  // A new chat's pane opens on the Overview tab, as in Codex.
   assert.ok(container.querySelector("[data-new-tab]"), "the pane shows");
   await React.act(async () => root.unmount());
 });
@@ -248,6 +248,83 @@ void test("a chat's Setup tab keeps the chat and its messages on view", async ()
     );
   } finally {
     await React.act(async () => root.unmount());
+    answer = () => undefined;
+  }
+});
+
+// A computer access card waits only 4 minutes, so it must not stay hidden in a
+// chat that full view minimized.
+void test("a computer access card opens the minimized chat", async () => {
+  const at = "2026-12-06T10:00:00Z";
+  const chat = {
+    id: "chat-1",
+    title: "Tidy my notes",
+    pinned: false,
+    archived_at: null,
+    created_at: at,
+    updated_at: at,
+  };
+  let emit: (state: unknown) => void = () => {};
+  const desktop = dom.window as unknown as { skynetDesktop?: unknown };
+  desktop.skynetDesktop = {
+    computer: {
+      state: async () => ({ pending: [], using: null }),
+      onChanged: (listener: (state: unknown) => void) => {
+        emit = listener;
+        return () => {};
+      },
+      respond: async () => true,
+      stop: async () => true,
+    },
+  };
+  answer = (url, init) => {
+    const { pathname } = new URL(url);
+    if ((init?.method ?? "GET") !== "GET") return undefined;
+    if (pathname.endsWith("/agent/conversations/chat-1"))
+      return {
+        ...chat,
+        messages: [
+          { role: "user", content: "hello", created_at: at },
+          { role: "assistant", content: "ready", created_at: at },
+        ],
+        pane_tabs: { tabs: [{ id: "changes", kind: "changes" }], active: "changes" },
+      };
+    if (pathname.endsWith("/agent/conversations")) return [chat];
+    if (pathname.endsWith("/wizard/setup-draft"))
+      return { revision: 1, changed: true, draft: null };
+    return undefined;
+  };
+  const wait = (ms: number) => React.act(async () => new Promise((r) => setTimeout(r, ms)));
+  const { container, root } = await renderChat("chat=chat-1");
+  const click = (label: string) =>
+    React.act(async () => container.querySelector<HTMLElement>(`[aria-label="${label}"]`)?.click());
+  const hidden = () => !!container.querySelector("[data-agent-chat] .invisible.h-0");
+  try {
+    await wait(800);
+    await click("Show workspace");
+    await wait(500);
+    await click("Enter full view");
+    await React.act(async () => {
+      container
+        .querySelector('section[aria-label="Chat"]')!
+        .dispatchEvent(new dom.window.Event("transitionend", { bubbles: true }));
+    });
+    await wait(50);
+    assert.equal(hidden(), true, "full view minimizes the chat");
+    await React.act(async () =>
+      emit({
+        pending: [
+          { id: "r", chat: "chat-1", reason: "why", apps: [{ name: "Notes", tier: "full" }] },
+        ],
+        using: null,
+      }),
+    );
+    await wait(50);
+    assert.match(container.textContent ?? "", /Allow for this chat/, "the card shows");
+    assert.equal(hidden(), false, "the card opens the chat");
+  } finally {
+    await React.act(async () => root.unmount());
+    delete desktop.skynetDesktop;
     answer = () => undefined;
   }
 });

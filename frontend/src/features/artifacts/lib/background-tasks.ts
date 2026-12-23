@@ -1,27 +1,16 @@
 // The pure logic of the Background tasks tab: which shell commands of a chat
 // still run, the state of each kind of task, and the running count.
-// Type imports only, so `node --test` loads it without the `@/` path alias.
+// No runtime `@/` import, so `node --test` loads it without the path alias.
 
-import type { MessageKey } from "@/shared/lib/messages";
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
+import type { BackgroundState, BackgroundWork } from "@/shared/lib/subagent-transcript";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { backgroundOf } from "../../../shared/lib/subagent-transcript.ts";
+
+export type { BackgroundState } from "@/shared/lib/subagent-transcript";
 
 /** The three kinds of background work that the tab lists. */
 export type BackgroundKind = "shell" | "optimization" | "subagent";
-
-/** The state of a row; `running` rows show a live time and Stop. `lost`: its owner ended first, so nobody knows the result. */
-export type BackgroundState = "running" | "done" | "failed" | "stopped" | "lost";
-
-/** What a call's payload says about the background work that it started. */
-export interface BackgroundWork {
-  state: BackgroundState;
-  /** When it ended, in epoch ms; null while it runs, or when nothing gave the end time. */
-  endedAt: number | null;
-  /** Why it ended, as the backend names it. */
-  reason: string | null;
-  exitCode: number | null;
-  /** The last output that the backend saved. */
-  output: string | null;
-}
 
 /** A shell command that the agent sent to the background. */
 export interface BackgroundShell extends BackgroundWork {
@@ -81,62 +70,6 @@ function claudeEnd(status: string): BackgroundState | null {
   if (status === "completed") return "done";
   if (status === "killed" || status === "stopped") return "stopped";
   return "failed";
-}
-
-// The end of background work, as the backend saves it on the call that started it.
-const BACKGROUND_ENDS: Record<string, BackgroundState> = {
-  completed: "done",
-  cancelled: "stopped",
-  failed: "failed",
-  lost: "lost",
-};
-
-// The reasons that the state label does not already say.
-const REASON_LABEL: Record<string, MessageKey> = {
-  app_closed: "agent.background.reason.app_closed",
-  chat_rewound: "agent.background.reason.chat_rewound",
-  cli_closed: "agent.background.reason.cli_closed",
-  folder_changed: "agent.background.reason.folder_changed",
-  settings_changed: "agent.background.reason.settings_changed",
-  signed_out: "agent.background.reason.signed_out",
-  time_limit: "agent.background.reason.time_limit",
-  too_many: "agent.background.reason.too_many",
-  turn_ended: "agent.background.reason.turn_ended",
-};
-
-/**
- * Name why background work ended.
- *
- * Args:
- *   reason: The reason as the backend names it, or null.
- *
- * Returns:
- *   The reason's message key; null when the state label says enough.
- */
-export function backgroundReasonLabel(reason: string | null): MessageKey | null {
-  return (reason && REASON_LABEL[reason]) || null;
-}
-
-/**
- * Read the state of the background work that a call started.
- *
- * Args:
- *   call: The call. Its own end is only the end of the launch.
- *
- * Returns:
- *   The work's state, and what the backend saved about its end.
- */
-export function backgroundOf(call: AgentToolCall): BackgroundWork {
-  const { backgroundEnd, backgroundEndedAt, backgroundReason, backgroundExitCode, backgroundOutput } =
-    call.payload ?? {};
-  const state = (typeof backgroundEnd === "string" && BACKGROUND_ENDS[backgroundEnd]) || "running";
-  return {
-    state,
-    endedAt: state !== "running" && typeof backgroundEndedAt === "number" ? backgroundEndedAt : null,
-    reason: str(backgroundReason),
-    exitCode: typeof backgroundExitCode === "number" ? backgroundExitCode : null,
-    output: typeof backgroundOutput === "string" && backgroundOutput ? backgroundOutput : null,
-  };
 }
 
 /**

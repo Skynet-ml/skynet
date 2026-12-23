@@ -145,13 +145,6 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
 }) {
   const { data: session } = useSession();
   const hostedItem = isLocalMode() && target.source === "hosted";
-  const linkLoad = useLinkedAccountLoad();
-  const linked = linkLoad.account;
-  // The Mac app session is a local placeholder, so a hosted item compares
-  // against the linked hosted account.
-  const me = hostedItem
-    ? (linked?.linked ? (linked.email ?? linked.name ?? "") : "").trim().toLowerCase()
-    : sessionIdentity(session);
   // Open state is uncontrolled by default (the built-in trigger drives it), but a
   // parent can drive it — a row menu opens this same dialog without rendering
   // the trigger (hideTrigger). Every setOpen() call also notifies that parent.
@@ -162,6 +155,14 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
     if (!isControlled) setInternalOpen(next);
     onOpenChange?.(next);
   };
+  // Each sidebar row mounts a closed dialog, so only an open one reads the link.
+  const linkLoad = useLinkedAccountLoad(0, open);
+  const linked = linkLoad.account;
+  // The Mac app session is a local placeholder, so a hosted item compares
+  // against the linked hosted account.
+  const me = hostedItem
+    ? (linked?.linked ? (linked.email ?? linked.name ?? "") : "").trim().toLowerCase()
+    : sessionIdentity(session);
   const [state, setState] = useState<S | null>(null);
   // Set when the load fails. Clearing it (the retry button, or closing the
   // dialog) runs the load effect again.
@@ -217,8 +218,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
     setSavingAccess(true);
     try {
       setState(await target.put({ general_access: value }));
-      if (value !== "restricted")
-        track(TelemetryEvent.ShareCreated, { kind: target.kind, mode: "link" });
+      if (value !== "restricted") track(TelemetryEvent.ShareCreated, { kind: target.kind, mode: "link" });
       toast.success(msg("share.access_updated"));
     } catch (err) {
       toast.error(userErrorMessage(err, msg("share.save_failed")));
@@ -332,15 +332,19 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                 // An item that is only on this Mac cannot be shared, so a run keeps only its Explore row.
                 <div className="shrink-0 px-4 py-4 sm:px-6">
                   {extra || (
-                    <LocalVisibilityStatus
-                      failed={loadFailed}
-                      onRetry={() => setLoadFailed(false)}
-                    />
+                    <LocalVisibilityStatus failed={loadFailed} onRetry={() => setLoadFailed(false)} />
                   )}
                 </div>
               ) : (
-                <LocalShareNotice link={linkState(linked, linkLoad.failed)} />
+                <LocalShareNotice kind={target.kind} link={linkState(linked, linkLoad.failed)} />
               )
+            ) : state === null && loadFailed ? (
+              <div className="flex flex-col items-center gap-3 px-6 py-10 text-sm text-muted-foreground">
+                <p role="alert">{msg("share.error")}</p>
+                <Button variant="outline" size="sm" onClick={() => setLoadFailed(false)}>
+                  {msg("share.visibility.retry")}
+                </Button>
+              </div>
             ) : state === null ? (
               <div className="flex items-center justify-center gap-2 px-6 py-10 text-sm text-muted-foreground">
                 <Spinner className="size-4" />
@@ -739,7 +743,11 @@ function InvitePeople({
             aria-label={msg("share.invite")}
             className="shrink-0 text-muted-foreground hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground focus-visible:ring-0"
           >
-            {inviting ? <Spinner /> : <UserPlus className="size-4" />}
+            {inviting ? (
+              <Spinner />
+            ) : (
+              <UserPlus className="size-4" />
+            )}
           </Button>
         </div>
         {open && query.trim().length > 0 && (

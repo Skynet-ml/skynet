@@ -216,3 +216,85 @@ export function answeredQuestion(
   if (!only.options.some((o) => o.label === text)) return null;
   return { answers: [answeredItem(only, text)], note: "" };
 }
+
+/** The answer to one question out of an `answers` record: a text, a list, or Codex's `{answers: [...]}`. */
+function recordedAnswer(answers: unknown, keys: readonly unknown[]): string {
+  if (!answers || typeof answers !== "object") return "";
+  for (const key of keys) {
+    if (typeof key !== "string" || !Object.hasOwn(answers, key)) continue;
+    const value = (answers as Record<string, unknown>)[key];
+    const list = value && typeof value === "object" && "answers" in value ? value.answers : value;
+    if (typeof list === "string") return list.trim();
+    if (Array.isArray(list)) return list.filter((v) => typeof v === "string").join(", ");
+  }
+  return "";
+}
+
+/** The answer to one question out of a CLI's `"question"="answer"` text. */
+function writtenAnswer(body: string, question: string, others: readonly string[]): string {
+  const start = body.indexOf(`"${question}"="`);
+  if (start < 0) return "";
+  const rest = body.slice(start + question.length + 4);
+  // An answer ends at the next question, at the notes Claude Code adds, or at the closing sentence.
+  const ends = [
+    ...others.map((q) => rest.indexOf(`", "${q}"="`)),
+    rest.indexOf('" selected preview:'),
+    rest.indexOf('" user notes:'),
+    rest.indexOf('". You can now continue'),
+  ].filter((at) => at >= 0);
+  return rest.slice(0, ends.length ? Math.min(...ends) : Math.max(rest.lastIndexOf('"'), 0)).trim();
+}
+
+/**
+ * Read a CLI's own question call with the answers it got.
+ *
+ * Args:
+ *   args: The call's arguments: `questions`, or one `question` with its `options`.
+ *   result: The call's result: Claude Code's answer text, or a record with `answers`.
+ *
+ * Returns:
+ *   Each question with its answer ("" for none), whether the user declined, and any
+ *   result text that gives no answer; null when the call asks no question.
+ */
+export function endedQuestions(
+  args: Record<string, unknown>,
+  result: unknown,
+): { items: AnsweredItem[]; declined: boolean; note: string } | null {
+  const raw: unknown[] = Array.isArray(args.questions) ? args.questions : [args];
+  const asked = raw.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const { question, options, id, header } = item as Record<string, unknown>;
+    if (typeof question !== "string" || !question.trim()) return [];
+    // Some CLIs give an option as its bare label.
+    const labelled = Array.isArray(options)
+      ? options.map((o: unknown) => (typeof o === "string" ? { label: o } : o))
+      : [];
+    return [{ raw: question, options: readOptions(labelled), keys: [question, id, header] }];
+  });
+  if (!asked.length) return null;
+  const body = typeof result === "string" ? result.trim() : "";
+  const record = result && typeof result === "object" ? (result as Record<string, unknown>).answers : undefined;
+  const items = asked.map(({ raw: question, options, keys }) => {
+    const answer =
+      recordedAnswer(record, keys) ||
+      recordedAnswer(args.answers, keys) ||
+      writtenAnswer(
+        body,
+        question,
+        asked.map((q) => q.raw).filter((q) => q !== question),
+      );
+    return answeredItem({ question: question.trim(), header: "", options, multiSelect: false }, answer);
+  });
+  const declined = body.startsWith(DECLINED_ANSWER);
+  const answered = items.some((item) => item.answer);
+  // A single question's plain result is its answer.
+  if (!answered && !declined && body && items.length === 1 && !body.includes('"="')) {
+    const only = asked[0]!;
+    return {
+      items: [answeredItem({ question: only.raw.trim(), header: "", options: only.options, multiSelect: false }, body)],
+      declined,
+      note: "",
+    };
+  }
+  return { items, declined, note: answered || declined ? "" : body };
+}

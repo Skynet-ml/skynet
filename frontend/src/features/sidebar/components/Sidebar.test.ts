@@ -41,7 +41,7 @@ void it("offers Cancel on an active or paused run the user can edit (SKY-827)", 
 });
 
 void it("the row menu gates its Cancel item on canCancelRun (SKY-827)", () => {
-  // JobRow is not exported and needs the whole sidebar context, so check the call site.
+  // JobRow needs the whole sidebar context, so check the call site.
   const source = readFileSync(new URL("./Sidebar.tsx", import.meta.url), "utf8").replace(
     /\s+/g,
     " ",
@@ -82,10 +82,10 @@ void it("the row menu gates its Pause item on canPauseRun (SKY-827)", () => {
   assert.deepEqual(guards, ["canPauseRun(canEdit, job.status, job.pausable)"]);
 });
 
-void it("the New chat row shows in every agent flag state, expanded or collapsed", () => {
+void it("the New row shows in every agent flag state, expanded or collapsed", () => {
   const source = readFileSync(new URL("./Sidebar.tsx", import.meta.url), "utf8");
   // The row decides by the collapsed state alone; it picks its own label.
-  assert.match(source, /\n\s*<NewChatNavItem collapsed=\{isCollapsed\} tooltipSide=\{tooltipSide\} \/>\n/);
+  assert.match(source, /\n\s*<NewChatNavItem\s+collapsed=\{isCollapsed\}/);
   assert.doesNotMatch(source, /chatsEnabled && \(?\s*<NewChatNavItem/);
 });
 

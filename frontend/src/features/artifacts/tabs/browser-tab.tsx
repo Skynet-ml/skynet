@@ -160,7 +160,7 @@ export const closing = new Set<string>();
 /** Browser tabs that the user just opened, by tab id. Such a tab asks for a new page and takes no open one. */
 const fresh = new Set<string>();
 
-/** Note that the user opened this Browser tab from the New tab page. */
+/** Note that the user opened this Browser tab from an Overview tab. */
 export const markFreshBrowserTab = (id: string) => void fresh.add(id);
 
 /**
@@ -412,6 +412,8 @@ function BrowserPane({
   };
   // Chrome's tab keys work while the pane has focus; the page itself sends them from the desktop app.
   const onKeyDown = (event: React.KeyboardEvent) => {
+    // React also sends the keys of the pane's dialogs and menus here, which are not in its DOM.
+    if (!event.currentTarget.contains(event.target as Node)) return;
     const mac = /Mac/.test(navigator.platform);
     const command = tabShortcut({
       key: event.key,

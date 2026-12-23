@@ -390,7 +390,7 @@ export function runHeaderActions({
   // it via sharing. Mutations gate on this so a viewer can't cancel/delete/manage.
   const effectiveRole = job.effective_role ?? null;
   const canEditRun = effectiveRole == null || effectiveRole === "editor";
-  // Delete and share call local-only routes, so a hosted run hides them.
+  // Delete calls a local-only route, so a hosted run hides it.
   const canDeleteRun = effectiveRole == null && source === "local";
   // Clone and Retry open the local submit form, which cannot read a hosted run.
   // Resume calls the run's own source, so it stays for hosted runs.
@@ -400,7 +400,7 @@ export function runHeaderActions({
   // Never on the public /share/<token> route: there the job is seeded from
   // shareData and carries no effective_role, so it would read as owner-level
   // and leak the management controls to viewers (even anonymous visitors).
-  const canManageShare = !isShare && effectiveRole == null && source === "local";
+  const canManageShare = !isShare && effectiveRole == null;
   const canRestart =
     canEditRun &&
     (job.status === "failed" || job.status === "cancelled" || job.status === "paused") &&
@@ -1009,7 +1009,9 @@ export function OptimizationDetailView({
             </div>
             {!isShare && (
               <div className="flex w-full flex-wrap items-center justify-end gap-1 sm:w-auto sm:shrink-0 sm:flex-nowrap sm:gap-2">
-                {canManageShare && <ShareDialog optimizationId={job.optimization_id} />}
+                {canManageShare && (
+                  <ShareDialog optimizationId={job.optimization_id} source={source} />
+                )}
                 {!isPhone && canClone && (
                   <TooltipButton tooltip={msg("auto.app.optimizations.id.page.4")}>
                     <Button

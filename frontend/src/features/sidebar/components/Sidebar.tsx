@@ -207,10 +207,7 @@ export function Sidebar() {
   const armSnap = React.useCallback(() => setSnapping(true), []);
   // Collapse is a desktop-only affordance: the mobile drawer always shows the
   // full rail, so the hook gates the icon-rail on the breakpoint.
-  const { collapsed, isCollapsed, setCollapsed, setCollapsedPersist } = useSidebarCollapsed(
-    isDesktop,
-    armSnap,
-  );
+  const { collapsed, isCollapsed, setCollapsed, setCollapsedPersist } = useSidebarCollapsed(isDesktop, armSnap);
   const effectiveWidth = isCollapsed ? SIDEBAR_COLLAPSED_WIDTH : width;
   useChatsOnExpand(isCollapsed, pathname, chatsEnabled, setMode);
   // Collapsed tooltips read toward the content area: right in LTR, left in RTL.
@@ -337,74 +334,55 @@ export function Sidebar() {
   // The polls read only the lists the owner filter shows.
   const ownerRef = React.useRef(view.owner);
   const ownActiveRef = React.useRef(false);
-  const fetchData = React.useCallback(
-    async (read: { mine: boolean; shared: boolean } = BOTH_LISTS) => {
-      const started = { ...pageSeqRef.current };
-      try {
-        // A linked Mac lists the side picked in the header. A failed or
-        // skipped list keeps the rows already shown.
-        const [mineRead, sharedRead] = await Promise.all([
-          read.mine
-            ? loadRuns(
-                (source) =>
-                  listPage(
-                    "mine",
-                    source,
-                    refreshLimit(loadedItemsRef.current.mine, source, PAGE_SIZE, 200),
-                    0,
-                  ),
-                web,
-                !web,
-              )
-            : null,
-          read.shared
-            ? loadRuns(
-                (source) =>
-                  listPage(
-                    "shared",
-                    source,
-                    refreshLimit(loadedItemsRef.current.shared, source, PAGE_SIZE, 200),
-                    0,
-                  ),
-                web,
-                !web,
-              ).catch((err: unknown) => {
-                console.warn("sidebar shared fetch failed:", err);
-                return null;
-              })
-            : null,
-        ]);
-        // Drop the response if the user has since switched sides: applying it
-        // would replace the newer list with stale rows.
-        if (!isCurrentSide(web)) return;
-        if (mineRead || sharedRead) {
-          hostedRetry.failed(
-            (mineRead?.hostedFailed ?? false) || (sharedRead?.hostedFailed ?? false),
-          );
-        }
-        const { mine, shared } = freshPolls(
-          { mine: mineRead, shared: sharedRead },
-          started,
-          pageSeqRef.current,
-        );
-        const next = {
-          mine: mine?.items ?? loadedItemsRef.current.mine,
-          shared: shared?.items ?? loadedItemsRef.current.shared,
-        };
-        loadedItemsRef.current = next;
-        setLists(next);
-        setJobsSide(web);
-        setListsDone((prev) => ({
-          mine: mine ? allLoaded(mine.items, mine.totals) : prev.mine,
-          shared: shared ? allLoaded(shared.items, shared.totals) : prev.shared,
-        }));
-      } catch (err) {
-        console.warn("sidebar fetch failed:", err);
-        if (isCurrentSide(web)) setJobsSide(web);
+  const fetchData = React.useCallback(async (read: { mine: boolean; shared: boolean } = BOTH_LISTS) => {
+    const started = { ...pageSeqRef.current };
+    try {
+      // A linked Mac lists the side picked in the header. A failed or
+      // skipped list keeps the rows already shown.
+      const [mineRead, sharedRead] = await Promise.all([
+        read.mine
+          ? loadRuns(
+              (source) =>
+                listPage("mine", source, refreshLimit(loadedItemsRef.current.mine, source, PAGE_SIZE, 200), 0),
+              web,
+              !web,
+            )
+          : null,
+        read.shared
+          ? loadRuns(
+              (source) =>
+                listPage("shared", source, refreshLimit(loadedItemsRef.current.shared, source, PAGE_SIZE, 200), 0),
+              web,
+              !web,
+            ).catch((err: unknown) => {
+              console.warn("sidebar shared fetch failed:", err);
+              return null;
+            })
+          : null,
+      ]);
+      // Drop the response if the user has since switched sides: applying it
+      // would replace the newer list with stale rows.
+      if (!isCurrentSide(web)) return;
+      if (mineRead || sharedRead) {
+        hostedRetry.failed((mineRead?.hostedFailed ?? false) || (sharedRead?.hostedFailed ?? false));
       }
-    },
-    [listPage, hostedRetry.failed, web, isCurrentSide],
-  );
+      const { mine, shared } = freshPolls({ mine: mineRead, shared: sharedRead }, started, pageSeqRef.current);
+      const next = {
+        mine: mine?.items ?? loadedItemsRef.current.mine,
+        shared: shared?.items ?? loadedItemsRef.current.shared,
+      };
+      loadedItemsRef.current = next;
+      setLists(next);
+      setJobsSide(web);
+      setListsDone((prev) => ({
+        mine: mine ? allLoaded(mine.items, mine.totals) : prev.mine,
+        shared: shared ? allLoaded(shared.items, shared.totals) : prev.shared,
+      }));
+    } catch (err) {
+      console.warn("sidebar fetch failed:", err);
+      if (isCurrentSide(web)) setJobsSide(web);
+    }
+  }, [listPage, hostedRetry.failed, web, isCurrentSide]);
 
   React.useEffect(() => {
     const read = newlyShownLists(ownerRef.current, view.owner, ownActiveRef.current);
@@ -418,8 +396,7 @@ export function Sidebar() {
     loadedItemsRef.current = NO_RUNS;
     void fetchData();
     const tick = () => {
-      if (document.visibilityState === "visible")
-        void fetchData(pollLists(ownerRef.current, ownActiveRef.current));
+      if (document.visibilityState === "visible") void fetchData(pollLists(ownerRef.current, ownActiveRef.current));
     };
     const interval = setInterval(tick, 30000);
     // Catch up immediately when the tab becomes visible after being hidden.
@@ -481,7 +458,10 @@ export function Sidebar() {
     }
   }, [loadedAll, paged, lists, listPage, web, isCurrentSide]);
 
-  const { jobs, sharedKeys } = React.useMemo(() => mergeRunLists(lists, paged), [lists, paged]);
+  const { jobs, sharedKeys } = React.useMemo(
+    () => mergeRunLists(lists, paged),
+    [lists, paged],
+  );
   // The Dashboard badge counts the caller's own active runs; the live stream
   // also runs for an active shared run while the polls read the shared list.
   const activeCount = React.useMemo(
@@ -668,9 +648,7 @@ export function Sidebar() {
     <aside
       className={cn(
         "app-sidebar-rail relative flex h-full shrink-0 flex-col overflow-hidden border-e transition-colors duration-200",
-        isCollapsed
-          ? "border-sidebar-border/40 bg-background"
-          : "border-sidebar-border/60 bg-sidebar",
+        isCollapsed ? "border-sidebar-border/40 bg-background" : "border-sidebar-border/60 bg-sidebar",
       )}
       style={{ width: isDesktop ? `${effectiveWidth}px` : `min(${width}px, 88vw)` }}
       onTransitionEnd={(e) => {
@@ -706,7 +684,11 @@ export function Sidebar() {
           role="navigation"
           aria-label={msg("auto.features.sidebar.components.sidebar.literal.7")}
         >
-          <NewChatNavItem collapsed={isCollapsed} tooltipSide={tooltipSide} />
+          <NewChatNavItem
+            collapsed={isCollapsed}
+            tooltipSide={tooltipSide}
+            menuSide={isDesktop ? tooltipSide : "bottom"}
+          />
           {NAV_ITEMS.map((item) => (
             <NavItem
               key={item.href}
@@ -883,9 +865,7 @@ export function Sidebar() {
           <div
             className={cn(
               "py-2",
-              isCollapsed
-                ? "flex flex-col items-center gap-2 px-2"
-                : "flex items-center gap-1 px-2",
+              isCollapsed ? "flex flex-col items-center gap-2 px-2" : "flex items-center gap-1 px-2",
             )}
             data-setup="account"
           >
@@ -1006,7 +986,7 @@ function NavItem({
             {badge}
           </CountPill>
         )}
-        {/* A 24px slot at the row end keeps the page icons on the New chat plus's axis. */}
+        {/* A 24px slot at the row end keeps the page icons on the New row's plus axis. */}
         <span className="flex size-6 shrink-0 items-center justify-center">
           <Icon
             className={cn(
@@ -1429,7 +1409,10 @@ export function JobRow({
                         onClick={handleRetry}
                         className={COMPACT_POPOVER_ITEM_CLASS}
                       >
-                        <ArrowClockwise className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                        <ArrowClockwise
+                          className={COMPACT_POPOVER_ICON_CLASS}
+                          aria-hidden="true"
+                        />
                         <span className="flex-1 text-start">{msg("sidebar.rerun")}</span>
                       </button>
                     </PopoverPrimitive.Close>

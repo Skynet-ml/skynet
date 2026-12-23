@@ -9,6 +9,7 @@ import * as React from "react";
 import { JSDOM } from "jsdom";
 
 import type { CliProvider } from "@/shared/lib/cli-providers";
+import { setCodeAppearance } from "@/shared/lib/code-appearance";
 import { setClientLocale } from "@/shared/lib/runtime-locale";
 import { SETUP_POLL_MS, resetSetupsForTests } from "../hooks/use-local-cli-usage";
 
@@ -867,6 +868,20 @@ void describe("CliTerminal in the Usage panel", () => {
       assert.equal(container.querySelector('[role="radiogroup"]'), null);
       assert.equal(progressbars(container), 0);
       assert.deepEqual(backend.calls, ["login claude"]);
+    });
+  });
+
+  void it("keeps a monospace font with the default code font and with a picked one", async () => {
+    await withSetup(<LocalCliUsagePanel />, {}, async ({ container }) => {
+      const frame = terminal(container) as HTMLElement;
+      assert.ok(frame.classList.contains("font-mono"));
+      assert.equal(frame.style.fontFamily, "", "an empty setting leaves the class in charge");
+      try {
+        await React.act(async () => setCodeAppearance({ font: "Fira Code" }));
+        assert.match(frame.style.fontFamily, /Fira Code.*, var\(--font-mono\)$/);
+      } finally {
+        await React.act(async () => setCodeAppearance({ font: "" }));
+      }
     });
   });
 });

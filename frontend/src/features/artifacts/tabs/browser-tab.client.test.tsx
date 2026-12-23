@@ -547,6 +547,27 @@ void it("Chrome's tab keys work while the pane has focus", async () => {
   ]);
 });
 
+void it("a tab key in a dialog of the pane leaves the pages alone", async () => {
+  const fake = installBridge(STATE, { records: [{ site: "docs.test", importedAt: 0 }] });
+  const { host } = await render();
+  await settle();
+  await openMore(host);
+  await act(async () =>
+    byText(document, '[role="menuitem"]', msg("agent.browser.menu_import")).click(),
+  );
+  await act(async () => {
+    document.querySelector('[role="dialog"]')!.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", {
+        key: "w",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  assert.deepEqual(fake.commands, []);
+});
+
 void it("each other page opens in its own app tab", async () => {
   const fake = installBridge();
   const { log } = await render();
@@ -623,20 +644,6 @@ void it("an app tab with no page asks the desktop for a new one", async () => {
   const fake = installBridge({ ...STATE, tabs: [] });
   await render(true, { tabRefs: () => ["tab_1"] });
   assert.deepEqual(fake.commands, [{ type: "new" }]);
-});
-
-void it("a tab that the user just opened asks for a new page and leaves the open one", async () => {
-  const fake = installBridge(STATE);
-  markFreshBrowserTab("browser");
-  const refs: string[] = [];
-  await render(true, { setTabRef: (_id: string, ref: string | null) => void refs.push(ref ?? "") });
-  assert.deepEqual(fake.commands[0], { type: "new" });
-  assert.deepEqual(refs, []);
-  const own = page("tab_new", "New", { active: true });
-  await act(async () =>
-    fake.emit({ ...STATE, tabs: [...STATE.tabs.map((t) => ({ ...t, active: false })), own] }),
-  );
-  assert.deepEqual(refs, ["tab_new"]);
 });
 
 void it("closing the app tab closes its page, and a page closed elsewhere closes the app tab", async () => {
@@ -1049,4 +1056,40 @@ void it("a chat change shows the new chat's page, also when both tabs have the s
   const url = (id: string) => w.pages().find((p: BrowserPage) => p.tabId === id)?.url;
   assert.equal(url(second!), "https://typed.test/");
   assert.equal(url(first!), "https://mine.test/");
+});
+
+void it("a tab that the user just opened asks for a new page and leaves the open one", async () => {
+  const fake = installBridge(STATE);
+  markFreshBrowserTab("t");
+  const refs: string[] = [];
+  await render(true, { setTabRef: (_id: string, ref: string | null) => void refs.push(ref ?? "") });
+  assert.deepEqual(fake.commands[0], { type: "new" });
+  assert.deepEqual(refs, []);
+  const own = page("tab_new", "New", { active: true });
+  await act(async () =>
+    fake.emit({ ...STATE, tabs: [...STATE.tabs.map((t) => ({ ...t, active: false })), own] }),
+  );
+  assert.deepEqual(refs, ["tab_new"]);
+});
+
+void it("the Overview tab offers no Browser while each page the desktop app keeps has a tab", async () => {
+  const w = await renderSynced();
+  const newTab = () => act(async () => button(document.body, msg("artifacts.new_tab")).click());
+  const offered = () => {
+    const rows = [...document.querySelectorAll("[data-new-tab] button")];
+    assert.ok(rows.length > 0);
+    return rows.some((row) => row.textContent === msg("agent.browser.tab"));
+  };
+  while (w.pages().length < 11) await w.command({ type: "new" });
+  await newTab();
+  assert.equal(offered(), true);
+  await w.click(0);
+  await w.command({ type: "new" });
+  await assert.rejects(w.command({ type: "new" }), /12 tabs/);
+  // The Overview tab is in the strip too.
+  assert.equal(w.pane.chips().length, 13);
+  await newTab();
+  assert.equal(offered(), false);
+  await w.menu(0, "close");
+  assert.equal(offered(), true);
 });
