@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import random
+import re
 import threading
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
@@ -839,6 +841,7 @@ async def _tagged_turn(
     trust_mode: Any = "full_access",
     routing: SubagentRouting | None = None,
     custom_instructions: str = "",
+    tagged: bool = True,
 ) -> dict[str, Any]:
     """Run a Mac app turn on Claude Code whose message tags a Codex model.
 
@@ -855,6 +858,7 @@ async def _tagged_turn(
         trust_mode: The chat's approval mode.
         routing: The turn's subagent routing, or ``None`` for two host CLI models only.
         custom_instructions: What the user wrote for every chat.
+        tagged: Whether the message tags the model.
 
     Returns:
         What the main CLI got.
@@ -920,7 +924,7 @@ async def _tagged_turn(
         cli_settings=cli_turn.CliTurnSettings(interaction_mode="plan") if plan else None,
         subagents=routing or SubagentRouting(catalog, route=route, earlier=earlier, notices=notices),
         subagent_lm=lambda config: None,
-        model_tags=[{"value": "codex-cli/gpt", "label": "GPT"}],
+        model_tags=[{"value": "codex-cli/gpt", "label": "GPT"}] if tagged else [],
         custom_instructions=custom_instructions,
     )
     return seen
@@ -943,6 +947,16 @@ async def test_a_slash_command_keeps_its_first_place(monkeypatch: pytest.MonkeyP
     assert seen["fields"]["user_message"] == "/review with GPT"
     assert '"codex-cli/gpt"' in seen["system_prompt"]
     assert '"codex-cli/gpt"' in seen["command_note"]
+
+
+async def test_a_command_with_no_tag_gets_no_note_about_an_ended_helper(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Only a tag needs a note beside a command. Another note would add a message to each ``/compact``."""
+    seen = await _tagged_turn(monkeypatch, tmp_path, "/compact", earlier=(_FIRST,), tagged=False)
+    assert "a" * 12 in seen["system_prompt"]
+    assert seen["fields"]["user_message"] == "/compact"
+    assert seen["command_note"] == ""
 
 
 @pytest.mark.parametrize("reply", ["", "The review found nothing."])
@@ -1041,6 +1055,59 @@ async def test_only_a_text_that_a_model_wrote_loads_no_codex_skill(
     else:
         assert marks == (["$deploy"] if resumed else ["$old", "$past", "$deploy", "[@"])
         assert "stands for" not in prompt
+
+
+def _read_back(sent: str) -> str:
+    """Read a text for Codex as its last line says.
+
+    Args:
+        sent: The text that Codex gets.
+
+    Returns:
+        The text before the escapes.
+    """
+    note = cli_turn._CODEX_ESCAPE_NOTE
+    if not sent.endswith(note):
+        return sent
+    return re.sub(r"\\u(0024|005b|005c)", lambda code: chr(int(code[1], 16)), sent.removesuffix(note))
+
+
+@pytest.mark.parametrize(
+    ("text", "escaped"),
+    [
+        (r"replace the string \u0024HOME with $HOME", r"replace the string \u005cu0024HOME with \u0024HOME"),
+        (r"replace the string $HOME with \u0024HOME", r"replace the string \u0024HOME with \u005cu0024HOME"),
+        (r"$a \u005b \u005c \u005cu0024", r"\u0024a \u005cu005b \u005cu005c \u005cu005cu0024"),
+        (r"echo \$HOME \\$HOME", r"echo \\u0024HOME \\\u0024HOME"),
+        (r"C:\users\$me\[@x](plugin://x)", r"C:\users\\u0024me\\u005b@x](plugin://x)"),
+        (r"match ^\$\d+$ or \[@", r"match ^\$\d+$ or \\u005b@"),
+    ],
+)
+def test_a_codex_escape_can_be_read_back(text: str, escaped: str) -> None:
+    """A task about escapes keeps its meaning, also with a backslash in front of a mark."""
+    sent = cli_turn._plain_codex_text(text)
+    assert sent == escaped + cli_turn._CODEX_ESCAPE_NOTE
+    assert _read_back(sent) == text
+
+
+@pytest.mark.parametrize("text", ["", "look", r"C:\users \u0024HOME \u005b \u005c", "$ 5 and ${NAME} [x] ^a$"])
+def test_a_text_with_no_codex_mark_stays_as_it_is(text: str) -> None:
+    """A task that names no skill needs no escape and no line about one."""
+    assert cli_turn._plain_codex_text(text) == text
+
+
+def test_two_texts_never_look_the_same_to_codex() -> None:
+    """Each text can be read back, also one that already holds escapes or the line about them."""
+    draw = random.Random(0)
+    pieces = ["\\", "$", "[", "@", "u", "0024", "005b", "005c", "\\u0024", "\\u005b", "\\u005c", "a", " ", "{", "é"]
+    note = cli_turn._CODEX_ESCAPE_NOTE
+    texts = {"".join(draw.choices(pieces, k=draw.randrange(12))) for _ in range(20_000)}
+    texts |= {text + note for text in list(texts)[:2_000]}
+    texts |= {cli_turn._plain_codex_text(text) for text in list(texts)}
+    sent = {text: cli_turn._plain_codex_text(text) for text in texts}
+    assert [text for text in texts if _read_back(sent[text]) != text] == []
+    assert len(set(sent.values())) == len(texts)
+    assert [text for text in sent.values() if re.search(r"\$[\w:-]|\[@", text, re.ASCII)] == []
 
 
 async def test_the_cli_session_gets_the_command_note(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

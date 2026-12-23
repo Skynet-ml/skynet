@@ -173,6 +173,13 @@ _STEER_POLL_SECONDS = 0.5
 _SUBAGENT_STOP_WAIT_SECONDS = 5.0
 # The start of a Codex ``$skill`` or ``[@plugin](plugin://id)`` mark. A ``${NAME}`` starts none.
 _CODEX_MENTION = re.compile(r"\$(?=[A-Za-z0-9_:-])|\[(?=@)")
+# A text can already hold one of the escapes. Its backslash is then an escape too, so each text can be read back.
+_CODEX_ESCAPED = re.compile(_CODEX_MENTION.pattern + r"|\\(?=u0024|u005b|u005c)")
+_CODEX_ESCAPE_NOTE = (
+    "\n\nThis message holds escapes: \\u0024 stands for a dollar sign, \\u005b for an opening square bracket and "
+    "\\u005c for a backslash. Read each of them once, from left to right, also after another backslash. So "
+    "\\u005cu0024 is not a dollar sign: it is a backslash and then the text u0024. All other text means what it says."
+)
 
 
 class TurnInterruptedError(Exception):
@@ -570,12 +577,13 @@ def _plain_codex_text(prompt: str) -> str:
         prompt: The message.
 
     Returns:
-        The message with those marks as escapes, and a line that tells what they stand for.
+        The message with those marks as escapes, and a line that tells how to read them. A message with no
+        mark stays as it is. Two different messages never give the same text.
     """
-    plain = _CODEX_MENTION.sub(lambda mark: "\\u0024" if mark[0] == "$" else "\\u005b", prompt)
-    if plain == prompt:
+    # A message that itself ends with the line would otherwise look like an escaped one.
+    if not _CODEX_MENTION.search(prompt) and not prompt.endswith(_CODEX_ESCAPE_NOTE):
         return prompt
-    return f"{plain}\n\nIn this message, \\u0024 stands for a dollar sign and \\u005b for an opening square bracket."
+    return _CODEX_ESCAPED.sub(lambda part: f"\\u{ord(part[0]):04x}", prompt) + _CODEX_ESCAPE_NOTE
 
 
 def _skynet_tool(event: ApprovalRequested | ToolStarted, tools: set[str]) -> bool:
