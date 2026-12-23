@@ -5061,6 +5061,7 @@
   "agent.background.reason.time_limit": "انتهت المهلة",
   "agent.background.reason.too_many": "أوامر كثيرة جدًا",
   "agent.background.reason.turn_ended": "انتهى الرد أولًا",
+  "agent.background.reason.workspace_closed": "فُقدت مساحة العمل",
   "sidebar.chats.background_indicator": "مهام تعمل في الخلفية",
   "agent.tool.stop_command.title": "إيقاف أمر في الخلفية",
   "agent.browser.tab": "المتصفح",

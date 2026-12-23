@@ -519,10 +519,11 @@ def _bind_runner(conversation_id: str, path: Path, scratch: bool = False) -> Hos
         runner = _RUNNERS.get(conversation_id)
         if runner is not None and runner.workspace == path and runner.scratch == scratch:
             return runner
+        new = _RUNNERS[conversation_id] = HostCommandRunner(path, scratch)
         if runner is not None:
             runner.stop_all(LOST_FOLDER_CHANGED)
-        runner = _RUNNERS[conversation_id] = HostCommandRunner(path, scratch)
-        return runner
+            new.take_over(runner)
+        return new
 
 
 def host_runner(conversation_id: str, folder: str) -> HostCommandRunner | None:

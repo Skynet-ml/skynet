@@ -77,6 +77,7 @@ const REASON_LABEL: Record<string, MessageKey> = {
   time_limit: "agent.background.reason.time_limit",
   too_many: "agent.background.reason.too_many",
   turn_ended: "agent.background.reason.turn_ended",
+  workspace_closed: "agent.background.reason.workspace_closed",
 };
 
 /**

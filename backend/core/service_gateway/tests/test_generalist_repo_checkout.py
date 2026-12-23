@@ -272,6 +272,7 @@ async def test_a_web_turn_lets_its_commands_take_a_stop_from_another_worker(monk
         return True
 
     monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(get_subagent_stops(), "see_stored_stop", take)
     monkeypatch.setattr(get_subagent_stops(), "take_stored_stop", take)
     monkeypatch.setattr(generalist_module, "command_tables", lambda _cid: [table])
     monkeypatch.setattr(generalist_module, "held_chat_runner", lambda _cid: None)
@@ -279,5 +280,7 @@ async def test_a_web_turn_lets_its_commands_take_a_stop_from_another_worker(monk
     await _drive(monkeypatch, _METRIC)
 
     assert table.stop_asked is not None
+    assert table.stop_taken is not None
     assert table.stop_asked("call-1") is True
-    assert asked == [("call-1", "alice")]
+    assert table.stop_taken("call-1") is True
+    assert asked == [("call-1", "alice")] * 2

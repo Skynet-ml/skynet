@@ -5061,6 +5061,7 @@
   "agent.background.reason.time_limit": "límite de tiempo alcanzado",
   "agent.background.reason.too_many": "demasiados comandos",
   "agent.background.reason.turn_ended": "la respuesta terminó antes",
+  "agent.background.reason.workspace_closed": "se perdió el espacio de trabajo",
   "sidebar.chats.background_indicator": "Tareas en segundo plano en ejecución",
   "agent.tool.stop_command.title": "Detener un comando en segundo plano",
   "agent.browser.tab": "Navegador",

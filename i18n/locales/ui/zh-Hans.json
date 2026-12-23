@@ -5061,6 +5061,7 @@
   "agent.background.reason.time_limit": "已达时间限制",
   "agent.background.reason.too_many": "命令过多",
   "agent.background.reason.turn_ended": "回复先结束",
+  "agent.background.reason.workspace_closed": "工作区已丢失",
   "sidebar.chats.background_indicator": "后台任务正在运行",
   "agent.tool.stop_command.title": "停止后台命令",
   "agent.browser.tab": "浏览器",

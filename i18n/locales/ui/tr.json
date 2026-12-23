@@ -5061,6 +5061,7 @@
   "agent.background.reason.time_limit": "süre sınırına ulaşıldı",
   "agent.background.reason.too_many": "çok fazla komut",
   "agent.background.reason.turn_ended": "yanıt önce bitti",
+  "agent.background.reason.workspace_closed": "çalışma alanı kayboldu",
   "sidebar.chats.background_indicator": "Arka plan görevleri çalışıyor",
   "agent.tool.stop_command.title": "Arka plan komutunu durdur",
   "agent.browser.tab": "Tarayıcı",

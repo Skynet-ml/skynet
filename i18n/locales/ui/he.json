@@ -5061,6 +5061,7 @@
   "agent.background.reason.time_limit": "הסתיים הזמן המוקצב",
   "agent.background.reason.too_many": "יותר מדי פקודות",
   "agent.background.reason.turn_ended": "התשובה הסתיימה קודם",
+  "agent.background.reason.workspace_closed": "סביבת העבודה אבדה",
   "sidebar.chats.background_indicator": "משימות פועלות ברקע",
   "agent.tool.stop_command.title": "עצירת פקודה ברקע",
   "agent.browser.tab": "דפדפן",

@@ -5061,6 +5061,7 @@
   "agent.background.reason.time_limit": "مهلت زمانی تمام شد",
   "agent.background.reason.too_many": "تعداد فرمان‌ها زیاد بود",
   "agent.background.reason.turn_ended": "پاسخ زودتر تمام شد",
+  "agent.background.reason.workspace_closed": "فضای کار از دست رفت",
   "sidebar.chats.background_indicator": "کارهای پس‌زمینه در حال اجرا",
   "agent.tool.stop_command.title": "توقف یک فرمان پس‌زمینه",
   "agent.browser.tab": "مرورگر",

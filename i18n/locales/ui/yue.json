@@ -5061,6 +5061,7 @@
   "agent.background.reason.time_limit": "已到時間限制",
   "agent.background.reason.too_many": "指令太多",
   "agent.background.reason.turn_ended": "回覆先完結",
+  "agent.background.reason.workspace_closed": "工作區已經冇咗",
   "sidebar.chats.background_indicator": "背景工作執行緊",
   "agent.tool.stop_command.title": "停止背景指令",
   "agent.browser.tab": "瀏覽器",

@@ -5061,6 +5061,7 @@
   "agent.background.reason.time_limit": "Zeitlimit erreicht",
   "agent.background.reason.too_many": "zu viele Befehle",
   "agent.background.reason.turn_ended": "die Antwort endete zuerst",
+  "agent.background.reason.workspace_closed": "der Arbeitsbereich ging verloren",
   "sidebar.chats.background_indicator": "Hintergrundaufgaben laufen",
   "agent.tool.stop_command.title": "Hintergrundbefehl stoppen",
   "agent.browser.tab": "Browser",

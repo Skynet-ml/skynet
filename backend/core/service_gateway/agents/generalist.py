@@ -6300,14 +6300,11 @@ async def _drive_generalist_agent(
         if feedback_target is not None:
             save_end = command_end_saver(feedback_target.engine, feedback_target.conversation_id, emit)
             # On the web a Stop can reach another worker, which stores it for the one that runs the command.
-            stop_asked = (
-                None
-                if settings.local_mode
-                else partial(get_subagent_stops().take_stored_stop, owner=feedback_target.username)
-            )
+            stops, owner = None if settings.local_mode else get_subagent_stops(), feedback_target.username
             for table in command_tables(feedback_target.conversation_id):
                 table.save_end = save_end
-                table.stop_asked = stop_asked
+                table.stop_asked = stops and partial(stops.see_stored_stop, owner=owner)
+                table.stop_taken = stops and partial(stops.take_stored_stop, owner=owner)
         # A subagent gets no folder request tool, so it gets the files prompt without the request.
         subagent_files_prompt = files_prompt
         # A Mac plain chat with no picked folder asks for one only when the task needs the user's files.

@@ -29,6 +29,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -75,6 +76,7 @@ LOST_CHAT_CLOSED = "chat_closed"
 LOST_FOLDER_CHANGED = "folder_changed"
 LOST_TOO_MANY = "too_many"
 LOST_TIME_LIMIT = "time_limit"
+LOST_WORKSPACE_CLOSED = "workspace_closed"
 
 # Set while the app quits, so a command that starts then ends at once.
 _quitting = threading.Event()
@@ -330,6 +332,18 @@ class CommandSession:
             return text, self.exit_code if self._done.is_set() else None
 
 
+def _untold(session: CommandSession) -> bool:
+    """Tell whether the agent still has to learn the end of a command.
+
+    Args:
+        session: The command.
+
+    Returns:
+        False when its call returned the end, or a notice told it.
+    """
+    return not session.noticed and (session.left_running or not session.done)
+
+
 class SessionTable:
     """Keep a chat's command sessions and their ids, as Codex does."""
 
@@ -341,10 +355,14 @@ class SessionTable:
         self._lock = threading.RLock()
         # Stores the end of a command that outlived its tool call; the chat turn sets it.
         self.save_end: Callable[[str, dict[str, Any]], bool] | None = None
-        # Takes a Stop that another web worker stored for a call; None where one process runs everything.
+        # Tells a new Stop that another web worker stored for a call; None where one process runs everything.
         self.stop_asked: Callable[[str], bool] | None = None
+        # Tells that worker that the Stop ended the command.
+        self.stop_taken: Callable[[str], bool] | None = None
         # The ends that no stored reply has yet, by the id of the call that started the command.
         self._unsaved: dict[str, dict[str, Any]] = {}
+        # Commands that left the table, or the chat's old folder, before the agent knew their end.
+        self._past: deque[CommandSession] = deque(maxlen=MAX_SESSIONS)
 
     def open(self) -> CommandSession:
         """Make a new session, ending an old one when the table is full.
@@ -376,7 +394,7 @@ class SessionTable:
         threading.Thread(target=self.save_ends, name="command-end", daemon=True).start()
 
     def _watch_stop(self, session: CommandSession) -> None:
-        """Take a Stop for a command that a result left running, when it reached another web worker.
+        """Watch for a Stop of a command that a result left running, when it reached another web worker.
 
         Args:
             session: The running command.
@@ -386,21 +404,32 @@ class SessionTable:
                 return
             session.stop_watched = True
         threading.Thread(
-            target=self._poll_stop, args=(session, session.call_id, self.stop_asked), name="command-stop", daemon=True
+            target=self._poll_stop,
+            args=(session, session.call_id, self.stop_asked, self.stop_taken),
+            name="command-stop",
+            daemon=True,
         ).start()
 
-    def _poll_stop(self, session: CommandSession, call_id: str, asked: Callable[[str], bool]) -> None:
-        """Look for a stored Stop until the command ends.
+    def _poll_stop(
+        self,
+        session: CommandSession,
+        call_id: str,
+        asked: Callable[[str], bool],
+        taken: Callable[[str], bool] | None,
+    ) -> None:
+        """Look for stored Stops until the command ends, and take one only when it ended the command.
 
         Args:
             session: The running command.
             call_id: The call that started it.
-            asked: Takes a stored Stop of the call.
+            asked: Tells a new stored Stop of the call.
+            taken: Takes the stored Stop.
         """
         while not session.wait_end(_STOP_POLL_SECONDS):
             if asked(call_id):
                 self.stop(session, STOPPED_BY_USER)
-                return
+        if taken is not None and session.end()["backgroundEnd"] == "cancelled":
+            taken(call_id)
 
     def save_ends(self) -> None:
         """Store the ends that no stored reply has yet; an end stays while its reply is not stored."""
@@ -417,13 +446,24 @@ class SessionTable:
                     self._unsaved.pop(call_id, None)
 
     def held(self) -> list[CommandSession]:
-        """List the sessions without a use of them.
+        """List the sessions without a use of them, with those that left the table.
 
         Returns:
             The sessions, oldest first.
         """
         with self._lock:
-            return list(self._sessions.values())
+            return [*self._past, *self._sessions.values()]
+
+    def take_over(self, old: SessionTable) -> None:
+        """Take the commands whose end the agent does not know yet from the table that this one replaces.
+
+        Args:
+            old: The replaced table; its commands got their stop.
+        """
+        with old._lock:
+            # One shared record, so an end that the old table still gets is stored with the reply too.
+            self._unsaved = old._unsaved
+            self._past.extend(session for session in old.held() if _untold(session))
 
     def find_call(self, call_id: str) -> CommandSession | None:
         """Find the running command that a tool call started.
@@ -476,14 +516,11 @@ class SessionTable:
             The sessions, oldest first; each one comes once.
         """
         with self._lock:
-            ended = [
-                session
-                for session in self._sessions.values()
-                if session.done and session.left_running and not session.noticed
-            ]
+            ended = [session for session in self.held() if session.done and _untold(session)]
             for session in ended:
                 # The session stays, so ``write_stdin`` can still read the rest of its output.
                 session.noticed = True
+            self._past = deque((session for session in self._past if _untold(session)), maxlen=MAX_SESSIONS)
         return ended
 
     def get(self, session_id: int) -> CommandSession | None:
@@ -559,8 +596,9 @@ class SessionTable:
             The sessions.
         """
         with self._lock:
-            sessions = list(self._sessions.values())
+            sessions = self.held()
             self._sessions.clear()
+            self._past.clear()
             return sessions
 
     def _prune(self) -> None:
@@ -572,6 +610,8 @@ class SessionTable:
         finished = [session for session in by_use if session.done and session.id not in protected]
         victim = (finished or [session for session in by_use if session.id not in protected])[0]
         self._sessions.pop(victim.id, None)
+        if _untold(victim):
+            self._past.append(victim)
         self.stop(victim, LOST_TOO_MANY)
 
     def _end(self, session: CommandSession) -> None:

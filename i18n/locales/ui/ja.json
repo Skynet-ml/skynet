@@ -5061,6 +5061,7 @@
   "agent.background.reason.time_limit": "制限時間に到達",
   "agent.background.reason.too_many": "コマンドが多すぎる",
   "agent.background.reason.turn_ended": "返信が先に終了",
+  "agent.background.reason.workspace_closed": "ワークスペースが失われました",
   "sidebar.chats.background_indicator": "バックグラウンドタスクを実行中",
   "agent.tool.stop_command.title": "バックグラウンドコマンドを停止",
   "agent.browser.tab": "ブラウザ",

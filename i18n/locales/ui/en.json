@@ -5061,6 +5061,7 @@
   "agent.background.reason.time_limit": "time limit reached",
   "agent.background.reason.too_many": "too many commands",
   "agent.background.reason.turn_ended": "the reply ended first",
+  "agent.background.reason.workspace_closed": "the workspace was lost",
   "sidebar.chats.background_indicator": "Background tasks running",
   "agent.tool.stop_command.title": "Stop a background command",
   "agent.browser.tab": "Browser",

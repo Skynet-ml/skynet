@@ -5061,6 +5061,7 @@
   "agent.background.reason.time_limit": "समय सीमा पूरी हुई",
   "agent.background.reason.too_many": "बहुत ज़्यादा कमांड",
   "agent.background.reason.turn_ended": "जवाब पहले समाप्त हुआ",
+  "agent.background.reason.workspace_closed": "वर्कस्पेस खो गया",
   "sidebar.chats.background_indicator": "बैकग्राउंड कार्य चल रहे हैं",
   "agent.tool.stop_command.title": "बैकग्राउंड कमांड रोकें",
   "agent.browser.tab": "ब्राउज़र",

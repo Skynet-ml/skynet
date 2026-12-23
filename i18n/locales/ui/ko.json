@@ -5061,6 +5061,7 @@
   "agent.background.reason.time_limit": "시간 제한 도달",
   "agent.background.reason.too_many": "명령이 너무 많음",
   "agent.background.reason.turn_ended": "답변이 먼저 끝남",
+  "agent.background.reason.workspace_closed": "작업 공간이 사라졌습니다",
   "sidebar.chats.background_indicator": "백그라운드 작업 실행 중",
   "agent.tool.stop_command.title": "백그라운드 명령 중지",
   "agent.browser.tab": "브라우저",

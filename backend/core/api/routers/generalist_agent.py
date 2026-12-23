@@ -114,6 +114,7 @@ from ...service_gateway.agents.steering import (
     get_steer_store,
 )
 from ...service_gateway.agents.subagents import (
+    StopUnconfirmedError,
     SubagentCatalog,
     SubagentHeadroom,
     SubagentPickError,
@@ -4542,8 +4543,13 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 return SubagentStopResponse(outcome="failed" if ended == "lost" else ended)
         # Another API task may run the subagent or the command; it takes the stop from the shared store. The wait is async,
         # so stops for ended or unknown ids hold no worker thread.
-        if not settings.local_mode and await get_pi_subagent_stops().stop_elsewhere(req.call_id, current_user.username):
-            return SubagentStopResponse(outcome="cancelled")
+        if not settings.local_mode:
+            try:
+                taken = await get_pi_subagent_stops().stop_elsewhere(req.call_id, current_user.username)
+            except StopUnconfirmedError as exc:
+                raise HTTPException(status_code=409, detail="The command did not confirm the stop.") from exc
+            if taken:
+                return SubagentStopResponse(outcome="cancelled")
         require_local_mode()
         with _STOPPED_LOCK:
             _PENDING_STOPS[req.call_id] = _PENDING_STOPS.get(req.call_id, 0) + 1

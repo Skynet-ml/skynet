@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from core.config import settings
 from core.sandbox.environment import ExecResult
+from core.sandbox.errors import KillUnconfirmedError
 from core.service_gateway.agents import (
     attachment_sandbox,
     background_calls,
@@ -43,7 +44,7 @@ from core.service_gateway.agents.local_command_runner import (
 )
 from core.service_gateway.agents.stop_command import stop_command_tool
 from core.service_gateway.agents.tool_output import ToolOutputStream, tool_stream
-from core.storage.models import AgentConversationModel, AgentMessageModel, Base
+from core.storage.models import AgentApprovalModel, AgentConversationModel, AgentMessageModel, Base
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="the local shells run in the Mac app only")
 
@@ -266,6 +267,214 @@ def test_a_stop_stores_who_ended_the_command(tmp_path: Path, reason: str, outcom
     assert runner.find_call("call-1") is None
 
 
+def _share_stops(runner: SessionTable, worker: subagents.SubagentStops) -> None:
+    """Let a runner see and take the stops that reach another web worker.
+
+    Args:
+        runner: The runner.
+        worker: The stops of the runner's own worker.
+    """
+    runner.stop_asked = partial(worker.see_stored_stop, owner="u")
+    runner.stop_taken = partial(worker.take_stored_stop, owner="u")
+
+
+class SlowBox(Box):
+    """A web box whose kill needs time, and may stay unconfirmed."""
+
+    def __init__(self, *, confirms: bool = True, stops: bool = True) -> None:
+        """Keep how the box answers.
+
+        Args:
+            confirms: Whether the kill of a command is confirmed.
+            stops: Whether the box itself can stop.
+        """
+        super().__init__()
+        self.confirms = confirms
+        self.stops = stops
+        self.release = threading.Event()
+        self.killed = threading.Event()
+        self.stopped = False
+
+    async def stop(self) -> None:
+        """Stop the box, or fail."""
+        if not self.stops:
+            raise RuntimeError("the provider did not answer")
+        self.stopped = True
+
+    async def exec(self, command: str, *, on_output: Any = None, **_: Any) -> ExecResult:
+        """Run a command until a cancel, and end only after the release.
+
+        Args:
+            command: The shell command.
+            on_output: Takes the streamed output.
+
+        Returns:
+            Never.
+        """
+        on_output("stdout", "listening\n")
+        try:
+            await asyncio.sleep(300)
+        except asyncio.CancelledError as cancelled:
+            await asyncio.to_thread(self.release.wait, 20)
+            self.killed.set()
+            if not self.confirms:
+                raise cancelled from KillUnconfirmedError("no answer")
+            raise
+        raise AssertionError("the command ran out")
+
+
+class LostBox(Box):
+    """A web box that disappears under its command."""
+
+    async def exec(self, command: str, *, on_output: Any = None, **_: Any) -> ExecResult:
+        """Fail a running command.
+
+        Args:
+            command: The shell command.
+            on_output: Takes the streamed output.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        await asyncio.sleep(0.3)
+        raise RuntimeError("session stopped")
+
+
+def _left_running(runner: SandboxCommandRunner) -> runner_module.CommandSession:
+    """Start a web command that outlives its call.
+
+    Args:
+        runner: The runner.
+
+    Returns:
+        The command's session.
+    """
+    called(runner, "call-1", lambda: runner.exec_command("serve", yield_time_ms=50))
+    session = runner.find_call("call-1")
+    assert session is not None
+    return session
+
+
+def test_a_web_stop_says_stopped_only_after_the_kill(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A web command keeps running until its kill is over, and only then its row says stopped."""
+    monkeypatch.setattr(runner_module, "_STOP_WAIT_SECONDS", 0.3)
+    box = SlowBox()
+    runner = web_runner(box)
+    ends = saved_ends(runner)
+    session = _left_running(runner)
+    text = asyncio.run(cast(Any, stop_command_tool(runner).func)(session_id=session.id))
+    assert "not confirmed yet" in text
+    assert not runner.stop_and_wait(session, STOPPED_BY_USER)
+    assert (ends, session.done) == ({}, False)
+    box.release.set()
+    wait(lambda: "call-1" in ends)
+    assert (ends["call-1"]["backgroundEnd"], ends["call-1"]["backgroundReason"]) == ("cancelled", STOPPED_BY_AGENT)
+
+
+@pytest.mark.parametrize(("stops", "outcome"), [(True, "cancelled"), (False, "lost")])
+def test_an_unconfirmed_web_stop_keeps_the_row_running_until_the_box_stops(
+    monkeypatch: pytest.MonkeyPatch, stops: bool, outcome: str
+) -> None:
+    """A kill without an answer leaves the row running with a message; the next stop closes the box."""
+    monkeypatch.setattr(runner_module, "_STOP_WAIT_SECONDS", 0.5)
+    box = SlowBox(confirms=False, stops=stops)
+    box.release.set()
+    runner = web_runner(box)
+    ends = saved_ends(runner)
+    session = _left_running(runner)
+    assert not runner.stop_and_wait(session, STOPPED_BY_USER)
+    assert box.killed.is_set()
+    assert (ends, session.done, box.stopped) == ({}, False, False)
+    assert "may still run" in session.last_output()
+    assert runner.stop_and_wait(session, STOPPED_BY_USER)
+    wait(lambda: "call-1" in ends)
+    assert ends["call-1"]["backgroundEnd"] == outcome
+    assert box.stopped is stops
+
+
+def test_a_web_command_that_loses_its_box_is_lost() -> None:
+    """A command whose box failed has no exit code, so its row says why the result is not known."""
+    runner = web_runner(LostBox())
+    ends = saved_ends(runner)
+    _left_running(runner)
+    wait(lambda: "call-1" in ends)
+    assert (ends["call-1"]["backgroundEnd"], ends["call-1"]["backgroundReason"]) == ("lost", "workspace_closed")
+    assert "backgroundExitCode" not in ends["call-1"]
+    assert "session stopped" in ends["call-1"]["backgroundOutput"]
+
+
+async def test_another_worker_says_stopped_only_after_the_kill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Stop through another worker waits for a slow kill, and never says stopped for an unconfirmed one."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'stops.db'}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(runner_module, "_STOP_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(subagents, "_DURABLE_STOP_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(subagents, "_DURABLE_STOP_WAIT_SECONDS", 0.5)
+    monkeypatch.setattr(subagents, "_DURABLE_STOP_CONFIRM_SECONDS", 1.0)
+    this_worker, other_worker = subagents.SubagentStops(), subagents.SubagentStops()
+    this_worker.bind_engine(engine)
+    other_worker.bind_engine(engine)
+    box = SlowBox()
+    runner = web_runner(box)
+    _share_stops(runner, this_worker)
+    ends = saved_ends(runner)
+    await asyncio.to_thread(_left_running, runner)
+
+    with pytest.raises(subagents.StopUnconfirmedError):
+        await other_worker.stop_elsewhere("call-1", "u")
+    assert ends == {}
+    second = asyncio.create_task(other_worker.stop_elsewhere("call-1", "u"))
+    await asyncio.sleep(0.6)
+    assert not second.done()
+    box.release.set()
+    assert await second is True
+    await asyncio.to_thread(wait, lambda: "call-1" in ends)
+    assert ends["call-1"]["backgroundEnd"] == "cancelled"
+    with Session(engine) as session:
+        assert session.query(AgentApprovalModel).count() == 0
+
+
+def test_a_folder_change_tells_the_agent_and_stores_the_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The new folder's runner reports the old folder's ends once, also when the reply is stored later."""
+    monkeypatch.setattr(background_calls, "held_chat_runner", lambda _chat: None)
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+    old = host_shell._bind_runner("c-1", tmp_path / "one")
+    tries: list[str] = []
+    old.save_end = lambda _call_id, _end: False
+    called(old, "call-0", lambda: old.exec_command("sleep 0.2; exit 3", yield_time_ms=10))
+    wait(lambda: "call-0" in old._unsaved)
+    called(old, "call-1", lambda: old.exec_command("sleep 300", yield_time_ms=10))
+    new = host_shell._bind_runner("c-1", tmp_path / "two")
+    new.save_end = lambda call_id, end: bool(tries.append(f"{call_id} {end['backgroundEnd']}")) or True
+    wait(lambda: "call-1" in old._unsaved)
+    background_calls.save_command_ends("c-1")
+    assert sorted(tries) == ["call-0 failed", "call-1 lost"]
+    block = background_calls.command_notices_block("c-1")
+    assert block.count('"session_id"') == 2
+    assert "sleep 300" in block
+    assert "folder_changed" in block
+    assert background_calls.command_notices_block("c-1") == ""
+
+
+def test_a_full_table_keeps_the_ends_that_nobody_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A command that leaves a full table still tells the agent how it ended, once."""
+    monkeypatch.setattr(runner_module, "MAX_SESSIONS", 2)
+    monkeypatch.setattr(runner_module, "PROTECTED_SESSIONS", 1)
+    runner = HostCommandRunner(tmp_path)
+    ends = saved_ends(runner)
+    called(runner, "call-1", lambda: runner.exec_command("sleep 0.2; exit 3", yield_time_ms=10))
+    wait(lambda: "call-1" in ends)
+    for call_id in ("call-2", "call-3", "call-4"):
+        called(runner, call_id, lambda: runner.exec_command("sleep 300", yield_time_ms=10))
+    wait(lambda: "call-2" in ends)
+    assert [(end.call_id, end.end()["backgroundEnd"]) for end in runner.take_ended()] == [
+        ("call-1", "failed"),
+        ("call-2", "lost"),
+    ]
+    assert runner.take_ended() == []
+
+
 async def test_a_stop_through_another_web_worker_ends_the_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -280,7 +489,7 @@ async def test_a_stop_through_another_web_worker_ends_the_command(
     other_worker.bind_engine(engine)
     box = Box()
     runner = web_runner(box)
-    runner.stop_asked = partial(this_worker.take_stored_stop, owner="u")
+    _share_stops(runner, this_worker)
     ends = saved_ends(runner)
     await asyncio.to_thread(called, runner, "call-1", lambda: runner.exec_command("serve", yield_time_ms=10))
 

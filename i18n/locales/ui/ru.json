@@ -5061,6 +5061,7 @@
   "agent.background.reason.time_limit": "достигнут лимит времени",
   "agent.background.reason.too_many": "слишком много команд",
   "agent.background.reason.turn_ended": "ответ завершился раньше",
+  "agent.background.reason.workspace_closed": "рабочее пространство потеряно",
   "sidebar.chats.background_indicator": "Выполняются фоновые задачи",
   "agent.tool.stop_command.title": "Остановить фоновую команду",
   "agent.browser.tab": "Браузер",

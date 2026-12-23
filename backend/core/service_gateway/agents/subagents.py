@@ -59,6 +59,8 @@ _STOP_POLL_SECONDS = 0.5
 # task waits for the subagent to take it before it says no subagent runs under the id.
 _DURABLE_STOP_POLL_SECONDS = 1.0
 _DURABLE_STOP_WAIT_SECONDS = 3.0
+# How long that task waits for the end of a command whose worker saw the stop: longer than a kill takes.
+_DURABLE_STOP_CONFIRM_SECONDS = 8.0
 # Thinking off: ``none`` in a remote chat, ``off`` in a Mac app Pi chat. No
 # effort ladder lists it, yet a subagent on the parent's model keeps it.
 _THINKING_OFF = frozenset({"none", "off"})
@@ -84,6 +86,10 @@ _TRANSCRIPT_EVENTS = frozenset({"message_patch", "reasoning_patch"})
 # The events of a child CLI turn that show inside the subagent's row; the tagged ones name the row.
 _TAGGED_ROW_EVENTS = frozenset({"tool_start", "tool_end"})
 _CLI_ROW_EVENTS = _TAGGED_ROW_EVENTS | {"tool_output", "background_end", "approval_expired", "provider_notice"}
+
+
+class StopUnconfirmedError(Exception):
+    """The API task that runs a command saw its stop, but did not confirm the command's end in time."""
 
 
 class SubagentStops:
@@ -165,27 +171,38 @@ class SubagentStops:
             owner: The username of the caller.
 
         Returns:
-            True when the running subagent took the stop; False when no shared store is bound or no
-            subagent of the caller took it in time, so none runs under the id.
+            True when the running subagent took the stop, or a command ended by it; False when no shared
+            store is bound or nobody took it in time, so nothing of the caller runs under the id.
+
+        Raises:
+            StopUnconfirmedError: When a command's worker saw the stop but the command did not end in time.
         """
         if self._engine is None:
             return False
-        key = _durable_stop_key(call_id, owner)
+        key, seen_key = _durable_stop_key(call_id, owner), _seen_stop_key(call_id, owner)
+        seen = False
         try:
             state = await asyncio.to_thread(self._store_stop, key)
             deadline = time.monotonic() + _DURABLE_STOP_WAIT_SECONDS
             while state == "waiting" and time.monotonic() < deadline:
                 await asyncio.sleep(_DURABLE_STOP_POLL_SECONDS / 2)
                 state = await asyncio.to_thread(self._stop_state, key)
+                if not seen and await asyncio.to_thread(self._stop_state, seen_key) != "gone":
+                    seen = True
+                    deadline = time.monotonic() + _DURABLE_STOP_CONFIRM_SECONDS
             if state == "waiting":
                 # Deleting the waiting row decides the race: if it is not there, the subagent took it.
                 removed = await asyncio.to_thread(self._delete_stop, key, waiting_only=True)
                 state = "gone" if removed else await asyncio.to_thread(self._stop_state, key)
             if state == "taken":
                 await asyncio.to_thread(self._delete_stop, key)
+            if seen:
+                await asyncio.to_thread(self._delete_stop, seen_key)
         except SQLAlchemyError:
             logger.warning("Could not store a subagent stop for another API task", exc_info=True)
             return False
+        if seen and state != "taken":
+            raise StopUnconfirmedError
         return state == "taken"
 
     def _store_stop(self, key: str) -> Literal["waiting", "taken"]:
@@ -244,11 +261,40 @@ class SubagentStops:
             session.commit()
         return removed
 
-    def take_stored_stop(self, call_id: str, owner: str) -> bool:
-        """Take a stop that another API task stored for a subagent that runs here.
+    def see_stored_stop(self, call_id: str, owner: str) -> bool:
+        """Look for a new stop that another API task stored for a command that runs here, and mark it seen.
+
+        A command's end needs time, so its worker takes the stop only later, with
+        :meth:`take_stored_stop`. The mark makes the requester wait for that.
 
         Args:
-            call_id: The subagent's ``tool_start`` id.
+            call_id: The id of the call that started the command.
+            owner: The username of the turn's owner.
+
+        Returns:
+            True once for each waiting stop.
+        """
+        if self._engine is None:
+            return False
+        try:
+            if self._stop_state(_durable_stop_key(call_id, owner)) != "waiting":
+                return False
+            with Session(self._engine) as session:
+                seen_key = _seen_stop_key(call_id, owner)
+                if session.get(AgentApprovalModel, seen_key) is not None:
+                    return False
+                session.add(AgentApprovalModel(call_id=seen_key, approved=True, created_at=datetime.now(UTC)))
+                session.commit()
+        except SQLAlchemyError:
+            logger.warning("Could not read a stored command stop", exc_info=True)
+            return False
+        return True
+
+    def take_stored_stop(self, call_id: str, owner: str) -> bool:
+        """Take a stop that another API task stored for a subagent or a command that runs here.
+
+        Args:
+            call_id: The ``tool_start`` id of the subagent or of the command's call.
             owner: The username of the turn's owner.
 
         Returns:
@@ -289,6 +335,19 @@ def _durable_stop_key(call_id: str, owner: str) -> str:
     """
     digest = hashlib.sha256(f"{owner}\0{call_id}".encode()).hexdigest()[:40]
     return f"subagent-stop:{digest}"
+
+
+def _seen_stop_key(call_id: str, owner: str) -> str:
+    """Return the ``agent_approvals`` key that marks a stored stop as seen by the command's worker.
+
+    Args:
+        call_id: The id of the call that started the command.
+        owner: The username of the turn's owner.
+
+    Returns:
+        A key that fits the table's 64-character id.
+    """
+    return _durable_stop_key(call_id, owner).replace("subagent-stop:", "command-stop-seen:")
 
 
 _STOPS = SubagentStops()
