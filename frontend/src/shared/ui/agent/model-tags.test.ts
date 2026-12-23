@@ -9,12 +9,24 @@ registerHooks({
       const source = `export const effortLabel = (level) => (${words})[level] ?? level;`;
       return { shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(source)}` };
     }
+    if (specifier === "@/shared/lib/messages")
+      return {
+        shortCircuit: true,
+        url: `data:text/javascript,${encodeURIComponent('export const msg = () => "Effort";')}`,
+      };
     return nextResolve(specifier, context);
   },
 });
 
-const { modelTagsIn, modelTokenText, modelTokens, withStoredModels, withStoredTags } =
-  await import("./model-tags.ts");
+const {
+  modelTagCards,
+  modelTagKey,
+  modelTagsIn,
+  modelTokenText,
+  modelTokens,
+  withStoredModels,
+  withStoredTags,
+} = await import("./model-tags.ts");
 
 const OPUS = {
   value: "claude-code/opus",
@@ -82,4 +94,13 @@ test("a message from before the tags were text gets them in its text", () => {
   assert.equal(withStoredTags("`Opus 5.5` go", [tagOf(OPUS)]), "@Opus 5.5 `Opus 5.5` go");
   assert.equal(withStoredTags("ask @Opus 5.5 now", [tagOf(OPUS)]), "ask @Opus 5.5 now");
   assert.equal(withStoredTags("hi", undefined), "hi");
+});
+
+test("a hover card names the source and the effort, and each effort has its own card", () => {
+  const tags = [tagOf(OPUS, "high"), tagOf(OPUS)];
+  assert.deepEqual(modelTagCards(tags), [
+    { name: "model:claude-code/opus:high", description: "Opus 5.5 · Claude Code · Effort: High" },
+    { name: "model:claude-code/opus:", description: "Opus 5.5 · Claude Code" },
+  ]);
+  assert.notEqual(modelTagKey(tags[0]!), modelTagKey(tags[1]!));
 });

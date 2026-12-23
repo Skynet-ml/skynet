@@ -5,10 +5,15 @@
  */
 
 import { effortLabel } from "@/shared/lib/model-efforts";
+import { msg } from "@/shared/lib/messages";
 
+import type { SkillMention } from "./file-mentions";
 import type { ModelTag } from "./types";
 
 const NBSP = "\u00a0";
+
+/** The most models one message can tag; the server refuses more. */
+export const MAX_MODEL_TAGS = 8;
 
 /** A model that the text can tag. */
 export interface TaggableModel {
@@ -20,6 +25,8 @@ export interface TaggableModel {
   efforts?: readonly string[];
   /** The effort of a word that names no level, as a level saved in another language. */
   savedEffort?: string;
+  /** A CLI that is signed out: nothing can tag it. */
+  signedOut?: boolean;
 }
 
 /** One tag in a text: `nameEnd` is the end of "@name", `end` the end of the effort. */
@@ -57,7 +64,8 @@ export function modelTokens(text: string, models: readonly TaggableModel[]): Mod
     .sort((a, b) => b.name.length - a.name.length);
   const lower = text.toLowerCase();
   const out: ModelToken[] = [];
-  for (const m of text.matchAll(/(?<=^|\s)@/g)) {
+  // Markdown marks can touch a tag: "**@Opus 5.5**" is one, and so is "(@Opus 5.5)".
+  for (const m of text.matchAll(/(?<=^|[\s*_~(["'])@/g)) {
     const start = m.index;
     if (start < (out.at(-1)?.end ?? 0)) continue;
     const hit = known.find(
@@ -105,6 +113,19 @@ export function modelTagsIn(markdown: string, models: readonly TaggableModel[]):
     seen.add(key);
     return [tag];
   });
+}
+
+/** Ties a tag in the text to its hover card. */
+export const modelTagKey = ({ value, effort }: ModelTag) => `model:${value}:${effort ?? ""}`;
+
+/** The hover cards of tags, in the form a skill's card has: the name, the source and the effort. */
+export function modelTagCards(tags: readonly ModelTag[]): SkillMention[] {
+  return tags.map((tag) => ({
+    name: modelTagKey(tag),
+    description: tag.effort
+      ? `${tag.label} · ${msg("agent.model_menu.effort_label")}: ${effortLabel(tag.effort)}`
+      : tag.label,
+  }));
 }
 
 /** The models that a sent message's own tags name, then the other models. */
