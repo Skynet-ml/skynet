@@ -414,6 +414,7 @@ export function parseSnapshot(result: DriverResult, windowId: number, role = "")
   return { snapshot, lines, truncated: structured.truncated === true };
 }
 
+const MODIFIERS = new Set(["cmd", "shift", "option", "ctrl", "fn"]);
 const KEY_ALIASES: Record<string, string> = { command: "cmd", meta: "cmd", super: "cmd", control: "ctrl", alt: "option", opt: "option", enter: "return", esc: "escape" };
 
 /**
@@ -433,8 +434,7 @@ export function parseCombo(combo: string): { modifiers: string[]; key: string } 
     .map((p) => KEY_ALIASES[p] ?? p);
   const key = parts.pop();
   if (!key) throw new ToolError("combo is empty. Send a key such as 'return' or 'cmd+s'.");
-  const known = new Set(["cmd", "shift", "option", "ctrl", "fn"]);
-  const bad = parts.find((p) => !known.has(p));
+  const bad = parts.find((p) => !MODIFIERS.has(p));
   if (bad) throw new ToolError(`${bad} is not a modifier. Use cmd, shift, option, ctrl or fn.`);
   return { modifiers: parts, key };
 }
@@ -983,7 +983,7 @@ export class AgentComputer {
     let session = sessions.get(key);
     if (!session || session.pid !== pid) {
       // A new pid means that the app restarted, so the old window is gone too.
-      session = { pid, windowId: null, snapshot: null, closed: session !== undefined && session.windowId !== null };
+      session = { pid, windowId: null, snapshot: null, closed: session !== undefined && (session.closed || session.windowId !== null) };
       sessions.set(key, session);
     }
     const asked = num(input, "window_id");
@@ -1005,10 +1005,10 @@ export class AgentComputer {
           const visible = windows.filter((w) => w.onScreen);
           const pool = visible.length ? visible : windows;
           const front = pool.reduce<WindowInfo | null>((best, w) => (!best || (w.z ?? -1) > (best.z ?? -1) ? w : best), null);
-          if (!front) throw new ToolError(`${app.name} has no window. Open one, for example with app_key cmd+n, or call open_application.`);
+          if (!front) throw new ToolError(`${app.name} has no window. Call open_application to open one.`);
           session.windowId = front.windowId;
         }
-        if (session.closed && !read) throw new ToolError(`The last window of ${app.name} closed, so nothing was sent. Call app_screenshot to see the window that is open now.`);
+        if (session.closed && !read) throw new ToolError(`The window of your last screenshot of ${app.name} closed or is not in use now, so nothing was sent. Call app_screenshot to see the current window.`);
       }
     }
     if (asked !== undefined) session.closed = false;
@@ -1018,7 +1018,13 @@ export class AgentComputer {
   private async openApplication(input: Input, call: Call): Promise<ToolResult> {
     const app = this.grant(input, call, "read");
     const result = await this.driverCall(call, "launch_app", app.bundleId ? { bundle_id: app.bundleId, session: DRIVER_SESSION } : { name: app.name, session: DRIVER_SESSION });
-    this.sessions.get(call.chat)?.delete(app.bundleId || app.name);
+    const session = this.sessions.get(call.chat)?.get(app.bundleId || app.name);
+    if (session) {
+      // Another window can be in front now, so the points of the last image are not valid.
+      session.closed ||= session.windowId !== null;
+      session.windowId = null;
+      session.snapshot = null;
+    }
     this.markUsing(app, call);
     const windows = parseWindows(result);
     return ok(text(`Opened ${app.name} in the background${windows.length ? ` with ${windows.length} window${windows.length === 1 ? "" : "s"}` : ""}. Call app_screenshot to see it.`));
@@ -1141,6 +1147,7 @@ export class AgentComputer {
     const session = await this.target(app, input, call);
     this.markUsing(app, call);
     const { modifiers, key } = parseCombo(combo);
+    if (MODIFIERS.has(key)) throw new ToolError(`${combo} has no key after the modifiers. For the plus key, send shift+=, for example cmd+shift+=.`);
     const wantsAim = input.element_index !== undefined || input.coordinate !== undefined;
     const aim = wantsAim ? await this.aim(input, session, call) : { pid: session.pid, window_id: session.windowId };
     const repeat = Math.min(Math.max(Math.floor(num(input, "repeat") ?? 1), 1), 50);
@@ -1154,7 +1161,7 @@ export class AgentComputer {
   private async scroll(input: Input, call: Call): Promise<ToolResult> {
     const dy = num(input, "dy") ?? 0;
     const dx = num(input, "dx") ?? 0;
-    if (dy === 0 && dx === 0) throw new ToolError("Give dy (positive scrolls down) or dx (positive scrolls right).");
+    if ((dy === 0) === (dx === 0)) throw new ToolError("Give dy (positive scrolls down) or dx (positive scrolls right), not both.");
     const app = this.grant(input, call, "click");
     const session = await this.target(app, input, call);
     this.markUsing(app, call);
@@ -1215,7 +1222,7 @@ export class AgentComputer {
     if (!parsed) return ok(...result.content.filter((p) => p.type === "text"));
     session.snapshot = parsed.snapshot;
     const lines = parsed.lines.length ? parsed.lines : ["No element matches."];
-    if (session.closed) lines.unshift(`The last window closed. This is window ${session.windowId}. Call app_screenshot before you act on it.`);
+    if (session.closed) lines.unshift(`The window of your last screenshot closed or is not in use now. This is window ${session.windowId}. Call app_screenshot before you act on it.`);
     if (parsed.truncated) lines.push("… The search did not reach the end of the window, so an element can be missing here.");
     return ok(text(lines.join("\n")));
   }
@@ -1409,7 +1416,7 @@ export class AgentComputer {
   private async screenScroll(input: Input, call: Call): Promise<ToolResult> {
     const dy = num(input, "dy") ?? 0;
     const dx = num(input, "dx") ?? 0;
-    if (dy === 0 && dx === 0) throw new ToolError("Give dy (positive scrolls down) or dx (positive scrolls right).");
+    if ((dy === 0) === (dx === 0)) throw new ToolError("Give dy (positive scrolls down) or dx (positive scrolls right), not both.");
     const at = this.screenPoint(input);
     const app = await this.screenApp(call, "click", [at]);
     const [direction, amount] = dy !== 0 ? [dy > 0 ? "down" : "up", Math.abs(dy)] : [dx > 0 ? "right" : "left", Math.abs(dx)];
