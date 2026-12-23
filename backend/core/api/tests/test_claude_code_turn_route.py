@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator, Iterator
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from fastapi import FastAPI
@@ -1463,7 +1463,12 @@ async def test_a_cli_message_waits_until_a_hosted_turn_forgets_the_cli_session(
 
 
 def _early_end_turn(
-    chat: _WakingChat, monkeypatch: pytest.MonkeyPatch, outcome: str, finish: Any, *, after_close: bool = False
+    chat: _WakingChat,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: Literal["lost", "completed"],
+    finish: Any,
+    *,
+    after_close: bool = False,
 ) -> None:
     """Answer the next turns with one that leaves work running, whose end comes before the reply is stored.
 
@@ -1535,7 +1540,7 @@ async def _done() -> dict[str, Any]:
 
 @pytest.mark.parametrize("outcome", ["lost", "completed"])
 async def test_an_end_before_the_reply_is_stored_reaches_the_open_chat_and_the_reply(
-    waking_chat: _WakingChat, monkeypatch: pytest.MonkeyPatch, outcome: str
+    waking_chat: _WakingChat, monkeypatch: pytest.MonkeyPatch, outcome: Literal["lost", "completed"]
 ) -> None:
     """The open chat learns of the end before ``done``, after which it reads nothing.
 
