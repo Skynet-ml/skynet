@@ -10,6 +10,9 @@ import { ReplyLoop } from "./reply-loop";
 import { isNearBottom, THREAD_JUMP_EVENT } from "./scroll-position";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
+// A jump ends when the thread stops scrolling for this long.
+const JUMP_IDLE_MS = 150;
+
 interface AgentThreadProps {
   children: React.ReactNode;
   scrollDeps?: readonly unknown[];
@@ -23,9 +26,6 @@ interface AgentThreadProps {
   /** What floats over the thread, such as the user message rail; given the scroll box. */
   overlay?: (scrollBox: HTMLDivElement | null) => React.ReactNode;
 }
-
-// A jump ends when the thread stops scrolling for this long.
-const JUMP_IDLE_MS = 150;
 
 /**
  * Claude's desktop composer column: at most 48rem of content plus a 1.25rem gutter on
