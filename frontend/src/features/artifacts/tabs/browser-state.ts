@@ -15,6 +15,8 @@ export interface BrowserPage {
   loading: boolean;
   /** The page is in the agent's "Skynet" tab group: the agent opened or used it. */
   agent: boolean;
+  /** The tab opened for one address, such as a link or a popup. Always false from an older desktop app. */
+  addressed: boolean;
 }
 
 /** The desktop app sends at most 128 KB of image, which is about 175,000 characters. */
@@ -199,6 +201,7 @@ export function parseBrowserState(raw: unknown): BrowserState {
       active: tab.active === true,
       loading: tab.loading === true,
       agent: tab.agent === true,
+      addressed: tab.addressed === true,
     });
   }
   const driving = tabs.some((t) => t.tabId === value.driving) ? (value.driving as string) : null;

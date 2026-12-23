@@ -36,6 +36,7 @@ test("the desktop state is read and malformed parts are dropped", () => {
         active: true,
         loading: false,
         agent: false,
+        addressed: false,
       },
       {
         tabId: "tab_2",
@@ -45,6 +46,7 @@ test("the desktop state is read and malformed parts are dropped", () => {
         active: false,
         loading: false,
         agent: false,
+        addressed: false,
       },
     ],
     canGoBack: true,
@@ -66,8 +68,8 @@ test("the page that waits for an address is read, and an older desktop app names
 
 test("the agent's pages and the page it drives are read", () => {
   const tabs = [
-    { tabId: "tab_1", url: "https://a.test/", agent: true },
-    { tabId: "tab_2", url: "https://b.test/", agent: "yes" },
+    { tabId: "tab_1", url: "https://a.test/", agent: true, addressed: true },
+    { tabId: "tab_2", url: "https://b.test/", agent: "yes", addressed: "yes" },
   ];
   const state = parseBrowserState({ tabs, driving: "tab_1" });
   assert.deepEqual(

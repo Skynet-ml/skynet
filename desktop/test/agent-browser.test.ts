@@ -789,6 +789,21 @@ describe("Chrome tab strip", () => {
     expect(tabShortcut("w", { ...mods, primary: true, shift: true })).toBeNull();
   });
 
+  it("names the tabs that open for one address, and not the user's own new tab", async () => {
+    const { browser } = makeBrowser();
+    const last = () => browser.state().tabs.at(-1)?.addressed;
+    await browser.command({ type: "home", url: "https://home.example/" });
+    await browser.command({ type: "new" });
+    expect(last()).toBe(false);
+    await browser.command({ type: "new", url: "https://link.example/" });
+    expect(last()).toBe(true);
+    await browser.openPopup(browser.activeTab()?.id ?? "", "https://popup.example/");
+    expect(last()).toBe(true);
+    await browser.command({ type: "close", tabId: activeId(browser) });
+    await browser.command({ type: "reopen" });
+    expect(last()).toBe(true);
+  });
+
   it("opens no tab for a popup to a refused address", async () => {
     const { browser } = makeBrowser();
     const [a] = await open(browser, 1);

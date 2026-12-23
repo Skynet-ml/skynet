@@ -249,7 +249,23 @@ describe("setupAgentBrowser", () => {
     await vi.waitFor(() => expect(abort).toHaveBeenCalled());
     expect(fake.request.mock.lastCall?.[0]).toMatchObject({ url: "https://docs.test/favicon.ico" });
     expect(await icons()).toEqual([null]);
-  });
+  }, 2_000);
+
+  it("stops the icon request of a tab that closes, and asks for no other icon", async () => {
+    const abort = vi.fn();
+    // This server never answers.
+    fake.request.mockReset().mockImplementation(() => Object.assign(new EventEmitter(), { abort, end: () => undefined }));
+    await tool("navigate", { url: "https://docs.test/" });
+    const page = fake.views[0].webContents;
+    page.emit("did-navigate", {}, "https://docs.test/");
+    page.emit("page-favicon-updated", {}, ["https://docs.test/a.png", "https://docs.test/b.png"]);
+    await vi.waitFor(() => expect(fake.request).toHaveBeenCalledTimes(1));
+    const { tabs } = (await call("browser:state")) as { tabs: { tabId: string }[] };
+    await call("browser:command", { type: "close", tabId: tabs[0]?.tabId });
+    expect(abort).toHaveBeenCalledTimes(1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(fake.request).toHaveBeenCalledTimes(1);
+  }, 2_000);
 
   it("asks another server for an icon with the user agent of the browser's own session", async () => {
     const seen: unknown[] = [];
