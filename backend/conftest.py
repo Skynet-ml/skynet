@@ -7,8 +7,26 @@ from collections.abc import Iterator
 import pytest
 
 from core.local import app_terminal, git_access
+from core.local.tests import real_cli_guard
 from core.service_gateway.agents import local_command_runner
 from core.service_gateway.agents.local_command_runner import allow_commands
+
+
+def pytest_configure() -> None:
+    """Hide this Mac's vendor CLIs before the first test module loads."""
+    real_cli_guard.install()
+
+
+@pytest.fixture(autouse=True)
+def _no_real_cli() -> Iterator[None]:
+    """Fail a test that tried to start a real vendor CLI or a browser, even when the code hid the error.
+
+    Yields:
+        Nothing.
+    """
+    real_cli_guard.blocked.clear()
+    yield
+    assert not real_cli_guard.blocked, f"this test tried to start {real_cli_guard.blocked}"
 
 
 @pytest.fixture(autouse=True)

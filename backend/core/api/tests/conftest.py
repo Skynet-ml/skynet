@@ -6,6 +6,8 @@ LLM key.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -36,7 +38,14 @@ def _offline_zero_retention(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _no_host_cli_listing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Give each test an empty host CLI cache and no background listing."""
+    """Give each test an empty host CLI cache and a listing that starts no CLI."""
+
+    async def no_models(_codex_account: str | None = None) -> list[dict[str, Any]]:
+        """List no model."""
+        return []
+
+    # A tagged Codex model that the cache misses starts a fresh listing of every CLI.
+    monkeypatch.setattr(local_model_menu.registry, "host_cli_models", no_models)
     # A turn start with no cache lists this Mac's real CLIs in the background (SKY-1373).
     monkeypatch.setattr(local_model_menu, "_last_cli_rows", [])
     monkeypatch.setattr(local_model_menu, "_cli_warmup", None)
