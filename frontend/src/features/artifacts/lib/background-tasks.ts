@@ -8,8 +8,6 @@ import type { BackgroundState } from "@/shared/lib/subagent-transcript";
 import { backgroundOf } from "../../../shared/lib/subagent-transcript.ts";
 
 export type { BackgroundState } from "@/shared/lib/subagent-transcript";
-// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-export { backgroundOf } from "../../../shared/lib/subagent-transcript.ts";
 
 /** The three kinds of background work that the tab lists. */
 export type BackgroundKind = "shell" | "optimization" | "subagent";

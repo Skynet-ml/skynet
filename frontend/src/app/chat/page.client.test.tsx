@@ -189,7 +189,7 @@ void test("/chat renders for a new account without an update loop", async () => 
     [],
     "no uncaught page errors",
   );
-  // A new chat's pane opens on the New tab page, as in Codex.
+  // A new chat's pane opens on the Overview tab, as in Codex.
   assert.ok(container.querySelector("[data-new-tab]"), "the pane shows");
   await React.act(async () => root.unmount());
 });

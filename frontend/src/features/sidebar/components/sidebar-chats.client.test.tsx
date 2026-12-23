@@ -1,7 +1,7 @@
 /*
  * Mounts the sidebar Chats view in jsdom: its heading, and the Fork item of
  * a chat row's menu (the copy opens), and rows that show no repository name.
- * Also mounts the nav row's New chat button and its plus menu, the collapsed
+ * Also mounts the New row and its menu, the collapsed
  * rail's plus, the "Group by" choice and a group heading's right-click menu.
  * Also mounts the Optimizations section heading, an optimization row and its
  * menu, the shared empty state, and
@@ -127,7 +127,7 @@ async function mount(active = false, stored?: object, groupOrder?: string[]) {
   };
 }
 
-void test("the Chats heading has no New chat button; the nav row holds it", async () => {
+void test("the Chats heading has no New button; the nav row holds it", async () => {
   const view = await mount();
   try {
     assert.equal(view.container.querySelector('button[aria-label="New chat"]'), null);
@@ -171,7 +171,7 @@ void test("the nav row is New with a menu, and New optimization that opens /subm
   }
 });
 
-void test("the collapsed rail shows the New chat plus, named by its aria-label", async (t) => {
+void test("the collapsed rail shows the New plus, named by its aria-label", async (t) => {
   t.after(() => delete process.env.NEXT_PUBLIC_FEATURE_GENERALIST_AGENT);
   process.env.NEXT_PUBLIC_FEATURE_GENERALIST_AGENT = "0";
   const container = document.createElement("div");

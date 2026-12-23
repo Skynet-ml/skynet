@@ -173,7 +173,7 @@ async function mount(node: React.ReactNode) {
   await act(async () => root.render(node));
   await flush();
   await flush();
-  // Tabs open on request, as in Codex: open the Tasks tab, then go back to the New tab page.
+  // Tabs open on request, as in Codex: open the Tasks tab, then open an Overview tab.
   if (openPaneTab({ kind: "tasks", ref: null, preview: false })) {
     await flush();
     await act(async () => host.querySelector<HTMLButtonElement>(`[aria-label="${msg("artifacts.new_tab")}"]`)?.click());
@@ -193,7 +193,7 @@ const tabButton = (host: HTMLElement) =>
     b.textContent?.startsWith(msg("artifacts.jobs_tab.label")),
   );
 
-// Open or focus a tab, as the New tab page or the agent does.
+// Open or focus a tab, as the Overview tab or the agent does.
 // Hidden tabs stay mounted in <Activity>, as in Codex: React hides them with display none.
 const onScreen = (host: ParentNode, selector: string) =>
   [...host.querySelectorAll<HTMLElement>(selector)].find((el) => !el.closest("[style*=\"display: none\"]")) ?? null;
