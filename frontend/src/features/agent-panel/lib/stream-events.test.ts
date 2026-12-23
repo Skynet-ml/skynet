@@ -177,6 +177,20 @@ test("a CLI approval passes its kind, title and detail; an unknown kind drops", 
   );
 });
 
+test("an approval says whether a note with a yes reaches the agent", () => {
+  const call = { id: "c5", tool: "run_code", arguments: {} };
+  assert.deepEqual(
+    dispatch([
+      ["pending_approval", { ...call, comment: true }],
+      ["pending_approval", { ...call, comment: "yes" }],
+    ]),
+    [
+      ["pendingApproval", { ...call, comment: true }],
+      ["pendingApproval", call],
+    ],
+  );
+});
+
 test("conversation metadata reaches its handler", () => {
   assert.deepEqual(dispatch([["conversation_meta", { conversation_id: "k", title: "T" }]]), [
     ["conversationMeta", { conversation_id: "k", title: "T" }],

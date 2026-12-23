@@ -5216,7 +5216,16 @@
   "agent.code_run.limit": "Il codice ha raggiunto il limite di chiamate a strumenti e si è fermato.",
   "agent.code_run.cut": "L’output è più lungo di quanto mostrato qui.",
   "settings.agent.code_mode.label": "Modalità codice",
-  "settings.agent.code_mode.description": "L’agente esegue più strumenti insieme dal codice e solo l’output entra nel contesto della chat. Non si applica ai modelli CLI.",
+  "settings.agent.code_mode.description": "L’agente esegue più strumenti insieme dal codice e solo l’output entra nel contesto della chat. Non si applica ai modelli CLI. Si applica alle nuove chat.",
+  "agent.approval.allow_with_note": "Sì, e aggiungi una nota per l’agente",
+  "agent.approval.allow_note_label": "Nota per l’agente",
+  "agent.code_run.title": "Esegui codice",
+  "agent.code_run.more_changes": "{count, plural, one {e # altra modifica} other {e altre # modifiche}}",
+  "agent.code_run.more_reads": "{count, plural, one {e # altra chiamata di sola lettura} other {e altre # chiamate di sola lettura}}",
+  "agent.code_run.unavailable": "La modalità codice non si è avviata, quindi l’agente risponde senza.",
+  "settings.agent.code_mode.confirm_title": "Attivare la modalità codice?",
+  "settings.agent.code_mode.confirm_body": "L’agente scrive codice che esegue più strumenti insieme. Ogni strumento chiede comunque la tua approvazione quando le impostazioni lo richiedono. La modalità si applica alle nuove chat.",
+  "settings.agent.code_mode.confirm": "Attiva",
   "settings.agent.early_calls.label": "Avvia prima gli strumenti",
   "settings.agent.early_calls.description": "L’agente avvia letture sicure mentre il modello sta ancora scrivendo, quindi la risposta può arrivare un po’ prima. Tra i modelli CLI, solo Claude Code e Pi lo supportano."
 }

@@ -5216,7 +5216,16 @@
   "agent.code_run.limit": "הקוד הגיע למגבלת הקריאות לכלים ונעצר.",
   "agent.code_run.cut": "הפלט ארוך יותר ממה שמוצג כאן.",
   "settings.agent.code_mode.label": "מצב קוד",
-  "settings.agent.code_mode.description": "הסוכן מפעיל כמה כלים יחד מתוך קוד, ורק הפלט נכנס להקשר של השיחה. לא חל על מודלים של CLI.",
+  "settings.agent.code_mode.description": "הסוכן מפעיל כמה כלים יחד מתוך קוד, ורק הפלט נכנס להקשר של השיחה. לא חל על מודלים של CLI. חל על שיחות חדשות.",
+  "agent.approval.allow_with_note": "כן, ולהוסיף הערה לסוכן",
+  "agent.approval.allow_note_label": "הערה לסוכן",
+  "agent.code_run.title": "הרצת קוד",
+  "agent.code_run.more_changes": "{count, plural, one {ועוד שינוי אחד} other {ועוד # שינויים}}",
+  "agent.code_run.more_reads": "{count, plural, one {ועוד קריאה אחת שרק קראה מידע} other {ועוד # קריאות שרק קראו מידע}}",
+  "agent.code_run.unavailable": "מצב קוד לא הופעל, ולכן הסוכן עונה בלעדיו.",
+  "settings.agent.code_mode.confirm_title": "להפעיל מצב קוד?",
+  "settings.agent.code_mode.confirm_body": "הסוכן כותב קוד שמפעיל כמה כלים יחד. כל כלי עדיין מבקש את האישור שלך כשההגדרות דורשות זאת. המצב חל על שיחות חדשות.",
+  "settings.agent.code_mode.confirm": "הפעלה",
   "settings.agent.early_calls.label": "הפעלת כלים מוקדמת",
   "settings.agent.early_calls.description": "הסוכן מתחיל חיפושים וקריאות בטוחים עוד בזמן שהמודל כותב, כך שהתשובה עשויה להגיע מעט מהר יותר. מבין מודלי ה-CLI, רק Claude Code ו-Pi תומכים בכך."
 }

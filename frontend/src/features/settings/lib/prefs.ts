@@ -13,6 +13,8 @@ export interface UserPrefs {
   agentCodeMode: boolean;
   // Whether safe tool calls may start while the model still writes them.
   agentEarlyCalls: boolean;
+  /** Whether the user confirmed code mode once; later switches need no dialog. */
+  agentCodeModeConfirmed: boolean;
   // The Mac app's last composer pick that a message used (agent panel):
   // a model id, or null for the catalog's default. New
   // conversations start on it; see composerSeed.
@@ -76,6 +78,7 @@ export const PREF_KEYS: Record<keyof UserPrefs, string> = {
   agentTrustMode: "app.prefs.agent.trust-mode",
   agentCodeMode: "app.prefs.agent.code-mode",
   agentEarlyCalls: "app.prefs.agent.early-calls",
+  agentCodeModeConfirmed: "app.prefs.agent.code-mode-confirmed",
   composerModel: "app.prefs.composer.model",
   composerEffort: "app.prefs.composer.effort",
   optimizerEngine: "app.prefs.optimizer.engine",
@@ -89,6 +92,7 @@ export const DEFAULT_PREFS: UserPrefs = {
   agentTrustMode: "supervised",
   agentCodeMode: false,
   agentEarlyCalls: false,
+  agentCodeModeConfirmed: false,
   // The backend runs the catalog's best-value default, which moves with
   // live prices and benchmarks.
   composerModel: null,

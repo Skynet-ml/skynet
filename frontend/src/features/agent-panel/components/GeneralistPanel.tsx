@@ -124,6 +124,7 @@ import { isMarkedUnread, useConversationStore } from "../hooks/use-conversation-
 import { useFork } from "../hooks/use-fork";
 import { useChatMedia } from "../hooks/use-chat-media";
 import { freeChatMediaUrls, resolveChatMediaUrl } from "../lib/chat-media";
+import { isCodeRun } from "../lib/code-run";
 import { latestCompactionIndex } from "../lib/compaction";
 import { rollbackRefused } from "../lib/edit-turn";
 import { chatNeedsUser, expandOnAttention } from "../lib/float-attention";
@@ -1554,8 +1555,29 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       lastTurnCalls.has(call.id),
     [lastTurnCalls],
   );
-  const renderCall = React.useCallback(
+  // Every call is a step in the turn's activity group except the ones the
+  // user acts on: the request cards and the submit summary, which links to the
+  // new run. A wizard write is a step row that opens to its old and new values,
+  // except a finished write that changed nothing, which renders nothing.
+  const isPlainStep = React.useCallback(
     (call: AgentToolCall) => {
+      if (RICH_CARD_TOOLS.has(call.tool) || call.tool === ASK_USER_TOOL) return false;
+      // An artifact's card stands apart, so the user can open it from the chat.
+      if (isArtifactTool(call.tool)) return false;
+      // The setup's card stands apart too; a start that failed stays a step (SKY-1164).
+      if (call.tool === "start_optimization") return !isSetupCardCall(call);
+      if (isWizardWrite(call.tool)) return isWizardWriteStep(call, writeBefore?.[call.id]);
+      return !(SUBMIT_TOOLS.has(call.tool) && call.status !== "running");
+    },
+    [writeBefore],
+  );
+  // A card that a script made is for the user as much as any other card.
+  const isScriptCard = React.useCallback(
+    (call: AgentToolCall) => !isWizardWrite(call.tool) && !isPlainStep(call),
+    [isPlainStep],
+  );
+  const renderCall = React.useCallback(
+    function draw(call: AgentToolCall): React.ReactNode {
       // The turn's last write of an artifact shows its one card.
       if (replacedArtifacts.has(call.id)) return null;
       if (call.tool === REQUEST_DATASET_TOOL) {
@@ -1608,10 +1630,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           summaryOf={(c) => getToolRenderer(c.tool)?.summary?.(c) ?? null}
           onStopOf={(c) => (subagentStoppable(c) ? () => void agentStopSubagent(c.id) : undefined)}
           onOpenOf={(c) => (c.payload?.kind === "subagent" ? () => openSubagents(c.id) : undefined)}
+          renderScriptCall={draw}
+          stands={(c) => isScriptCard(c) || ["edit", "run"].includes(getToolKind(c.tool))}
         />
       );
     },
     [
+      isScriptCard,
       pendingApprovalIds,
       replacedArtifacts,
       subagentCalls,
@@ -1690,21 +1715,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   );
   const rollbackBlocked = rollbackRefused(cliCaps);
 
-  // Every call is a step in the turn's activity group except the ones the
-  // user acts on: the request cards and the submit summary, which links to the
-  // new run. A wizard write is a step row that opens to its old and new values,
-  // except a finished write that changed nothing, which renders nothing.
+  // A script with a card in it stands apart with that card, so the group cannot fold it away.
   const isStepCall = React.useCallback(
-    (call: AgentToolCall) => {
-      if (RICH_CARD_TOOLS.has(call.tool) || call.tool === ASK_USER_TOOL) return false;
-      // An artifact's card stands apart, so the user can open it from the chat.
-      if (isArtifactTool(call.tool)) return false;
-      // The setup's card stands apart too; a start that failed stays a step (SKY-1164).
-      if (call.tool === "start_optimization") return !isSetupCardCall(call);
-      if (isWizardWrite(call.tool)) return isWizardWriteStep(call, writeBefore?.[call.id]);
-      return !(SUBMIT_TOOLS.has(call.tool) && call.status !== "running");
-    },
-    [writeBefore],
+    (call: AgentToolCall) =>
+      isPlainStep(call) && !(isCodeRun(call) && subagentCalls.get(call.id)?.some(isScriptCard)),
+    [isPlainStep, isScriptCard, subagentCalls],
   );
   const stepKind = React.useCallback((call: AgentToolCall) => getToolKind(call.tool), []);
   const stepLabel = React.useCallback(

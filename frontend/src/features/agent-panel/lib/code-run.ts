@@ -5,6 +5,9 @@ import { parseJsonText } from "./native-tool-view.ts";
 /** How many finished calls stay next to the running ones below a script's line. */
 const RECENT_CALLS = 6;
 
+/** How many changes and cards of a script stay below its line, also after it ends. */
+const STANDING_CALLS = 20;
+
 /** Whether a call is a script of code mode; its own calls name it as their parent. */
 export function isCodeRun(call: Pick<AgentToolCall, "payload">): boolean {
   return call.payload?.kind === "code";
@@ -32,7 +35,14 @@ export interface CodeRunOutcome {
   error: string;
   /** Whether a part of the output is missing here. */
   cut: boolean;
+  /** How many tool calls the script made; null when the saved row does not say. */
+  calls: number | null;
+  /** The calls that have no row, because the script made very many. */
+  more: { changes: number; reads: number };
 }
+
+const count = (value: unknown): number =>
+  typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
 
 const STATES: readonly unknown[] = ["ok", "declined", "time", "limit", "stopped", "error"];
 
@@ -76,6 +86,7 @@ export function printedParts(text: string): unknown[] {
 export function codeRunOutcome(call: Pick<AgentToolCall, "payload" | "status">): CodeRunOutcome {
   const raw = call.payload?.outcome;
   const saved = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+  const more = (saved?.more ?? {}) as Record<string, unknown>;
   const stopped = call.payload?.stopped === true;
   const ok = call.status !== "error" && !stopped;
   const result = call.payload?.result;
@@ -97,18 +108,29 @@ export function codeRunOutcome(call: Pick<AgentToolCall, "payload" | "status">):
     output: parts.flatMap((part) => (typeof part === "string" ? printedParts(part) : [part])),
     error: typeof saved?.error === "string" ? saved.error : "",
     cut: saved?.cut === true,
+    calls: count(saved?.calls) || null,
+    more: { changes: count(more.changes), reads: count(more.reads) },
   };
 }
 
-/** The code of a script; empty when the saved row has none. */
-export function codeOf(call: Pick<AgentToolCall, "payload">): string {
-  const args = call.payload?.arguments;
+/** The code in a script's arguments; empty when the saved row has none. */
+export function codeOf(args: unknown): string {
   const code = args && typeof args === "object" ? (args as Record<string, unknown>).code : null;
   return typeof code === "string" ? code.trim() : "";
 }
 
-/** The calls to show while a script runs: each one that still runs, and the latest others. */
-export function liveCalls(calls: readonly AgentToolCall[]): AgentToolCall[] {
-  const recent = new Set(calls.filter((c) => c.status !== "running").slice(-RECENT_CALLS));
-  return calls.filter((c) => c.status === "running" || recent.has(c));
+/**
+ * The calls that show below a script's line with no click: the latest of those that `stands` keeps
+ * there, such as changes and cards, and while the script runs each running call and the latest others.
+ */
+export function openCalls(
+  calls: readonly AgentToolCall[],
+  running: boolean,
+  stands: (call: AgentToolCall) => boolean = () => false,
+): AgentToolCall[] {
+  const shown = new Set(calls.filter(stands).slice(-STANDING_CALLS));
+  if (running) {
+    for (const c of calls.filter((c) => c.status !== "running").slice(-RECENT_CALLS)) shown.add(c);
+  }
+  return calls.filter((c) => shown.has(c) || (running && c.status === "running"));
 }

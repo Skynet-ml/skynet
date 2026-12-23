@@ -43,6 +43,7 @@ const RENAMED_KEYS = [
   "intake.resume",
   "prefs.agent.code-mode",
   "prefs.agent.early-calls",
+  "prefs.agent.code-mode-confirmed",
   "prefs.agent.trust-mode",
   "prefs.color-theme",
   "prefs.composer.effort",

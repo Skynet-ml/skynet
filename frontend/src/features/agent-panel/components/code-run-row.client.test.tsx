@@ -265,3 +265,52 @@ void test("Stop during a script leaves the script and its open call stopped, wit
   assert.equal(errorMark(container), null);
   await unmount();
 });
+
+void test("a script's changes stay below its line after it ends; its reads fold away", async () => {
+  const edits = Array.from({ length: 22 }, (_, i) => nested(`edit${i}.`, "done"));
+  const { container, unmount } = await mount(
+    <CodeRunRow
+      call={script()}
+      calls={[nested("read0", "done"), ...edits]}
+      renderCall={(c) => <ToolCallRow key={c.id} call={c} summary={c.id} />}
+      stands={(c) => c.id.startsWith("edit")}
+    />,
+  );
+  const open = container.querySelector('[role="group"]')!.textContent!;
+  assert.match(open, /edit21\./);
+  assert.match(open, /edit2\./);
+  assert.doesNotMatch(open, /edit1\.|read0/, "only the latest twenty stay");
+  await click(buttons(container)[0]!);
+  assert.match(container.textContent!, /read0/);
+  assert.match(container.textContent!, /edit1\./);
+  await unmount();
+});
+
+void test("the panel draws a script's call as it draws the same call outside a script", async () => {
+  const { container, unmount } = await mount(
+    <CallRow
+      call={script()}
+      childCalls={subagentChildren([
+        { role: "assistant", content: "", toolCalls: [script(), nested("card1", "done")] },
+      ])}
+      pendingApprovalIds={new Set()}
+      summaryOf={(c) => c.id}
+      renderScriptCall={(c) => <div key={c.id} data-card={c.id} />}
+      stands={() => true}
+    />,
+  );
+  assert.ok(container.querySelector('[data-card="card1"]'), container.innerHTML);
+  await unmount();
+});
+
+void test("a script with very many calls shows the exact total and one line for the rest", async () => {
+  const outcome = { state: "ok", calls: 1_250, more: { changes: 1_000, reads: 1 } };
+  const { container, unmount } = await mount(
+    row(script({}, { outcome }), [nested("f1", "done")]),
+  );
+  assert.match(container.textContent!, /1250 tool calls/);
+  assert.doesNotMatch(container.textContent!, /more/);
+  await click(buttons(container)[0]!);
+  assert.match(container.textContent!, /and 1000 more changes · and 1 more call that only read(?!s)/);
+  await unmount();
+});

@@ -5216,7 +5216,16 @@
   "agent.code_run.limit": "代码达到工具调用上限，已停止。",
   "agent.code_run.cut": "输出比此处显示的更长。",
   "settings.agent.code_mode.label": "代码模式",
-  "settings.agent.code_mode.description": "智能体从代码中同时运行多个工具，只有输出会进入对话的上下文。不适用于 CLI 模型。",
+  "settings.agent.code_mode.description": "智能体从代码中同时运行多个工具，只有输出会进入对话的上下文。不适用于 CLI 模型。适用于新聊天。",
+  "agent.approval.allow_with_note": "是，并为代理添加备注",
+  "agent.approval.allow_note_label": "给代理的备注",
+  "agent.code_run.title": "运行代码",
+  "agent.code_run.more_changes": "{count, plural, other {以及另外 # 项更改}}",
+  "agent.code_run.more_reads": "{count, plural, other {以及另外 # 次只读调用}}",
+  "agent.code_run.unavailable": "代码模式未能启动，因此代理在不使用它的情况下回答。",
+  "settings.agent.code_mode.confirm_title": "要开启代码模式吗？",
+  "settings.agent.code_mode.confirm_body": "代理会编写代码来同时运行多个工具。当您的设置需要时，每个工具仍会请求您的批准。此模式适用于新聊天。",
+  "settings.agent.code_mode.confirm": "开启",
   "settings.agent.early_calls.label": "提前启动工具",
   "settings.agent.early_calls.description": "模型还在书写时，智能体就会开始安全的读取，因此回答可能会稍快一些。在 CLI 模型中，只有 Claude Code 和 Pi 支持此功能。"
 }

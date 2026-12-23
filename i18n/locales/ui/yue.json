@@ -5216,7 +5216,16 @@
   "agent.code_run.limit": "程式碼到咗工具調用上限，已經停咗。",
   "agent.code_run.cut": "輸出比呢度顯示嘅更長。",
   "settings.agent.code_mode.label": "程式碼模式",
-  "settings.agent.code_mode.description": "代理會喺程式碼入面一齊執行多個工具，只有輸出會進入對話嘅上下文。唔適用於 CLI 模型。",
+  "settings.agent.code_mode.description": "代理會喺程式碼入面一齊執行多個工具，只有輸出會進入對話嘅上下文。唔適用於 CLI 模型。適用於新對話。",
+  "agent.approval.allow_with_note": "係，並且加一個備註畀代理",
+  "agent.approval.allow_note_label": "畀代理嘅備註",
+  "agent.code_run.title": "執行程式碼",
+  "agent.code_run.more_changes": "{count, plural, other {仲有 # 個改動}}",
+  "agent.code_run.more_reads": "{count, plural, other {仲有 # 次淨係讀取嘅調用}}",
+  "agent.code_run.unavailable": "程式碼模式開唔到，所以代理會唔用佢嚟回答。",
+  "settings.agent.code_mode.confirm_title": "開啟程式碼模式？",
+  "settings.agent.code_mode.confirm_body": "代理會寫程式碼，一齊執行多個工具。你嘅設定需要批准嗰陣，每個工具依然會問你。呢個模式適用於新對話。",
+  "settings.agent.code_mode.confirm": "開啟",
   "settings.agent.early_calls.label": "提早開始工具",
   "settings.agent.early_calls.description": "模型仲寫緊嘅時候，代理就會開始安全嘅讀取，所以答案可能會快少少。CLI 模型入面，只有 Claude Code 同 Pi 支援。"
 }

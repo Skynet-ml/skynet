@@ -68,8 +68,11 @@ _SEARCH_ROW = "search_tools"
 _SUBAGENT = "subagent"
 
 # Both limits hold twice: the extension gets them from here and keeps a call past them from becoming
-# a request, and this module refuses what still arrives. Searches count too.
-MAX_CALLS = 50_000
+# a request, and this module refuses what still arrives. Searches count too. One call costs the
+# backend about 2 ms of processor time, so a full script holds one core for about 20 seconds on a
+# server that others share, and for about 100 seconds in the Mac app.
+_HOSTED_CALLS = 10_000
+_LOCAL_CALLS = 50_000
 MAX_CONCURRENT_CALLS = 10
 # The time that a script waits for the user does not count.
 SCRIPT_SECONDS = 600.0
@@ -538,6 +541,7 @@ class CodeMode:
         self._store = store or _TurnStore()
         self._journal = journal
         self._memory = _LOCAL_MEMORY if local else _HOSTED_MEMORY
+        self._max_calls = _LOCAL_CALLS if local else _HOSTED_CALLS
         self._specs: dict[str, dict[str, Any]] = {}
         # What the extension made of each tool: ``{name, js, text, input}``.
         self._tools: dict[str, dict[str, str]] = {}
@@ -611,8 +615,8 @@ class CodeMode:
             return await self._watch(script)
         if name in ("search", "describe", "output"):
             script.searches += 1
-            if script.searches > MAX_CALLS:
-                return _throw(_limit_text())
+            if script.searches > self._max_calls:
+                return _throw(_limit_text(self._max_calls))
             if name == "output":
                 return await self._read_output(str(body.get("path")))
             return self._look_up(script, name, body)
@@ -674,7 +678,7 @@ class CodeMode:
             self._notice = _LOST.replace("{why}", why)
         shown = [tool["text"] for tool in known if tool["name"] not in self._connectors]
         numbers = {
-            "calls": MAX_CALLS,
+            "calls": self._max_calls,
             "open": MAX_CONCURRENT_CALLS,
             "minutes": int(SCRIPT_SECONDS // 60),
             "compute": COMPUTE_MS // 1000,
@@ -688,9 +692,9 @@ class CodeMode:
         }
         self._offer(spec, frozenset(self._tools))
         limits = {
-            "calls": MAX_CALLS,
+            "calls": self._max_calls,
             "open": MAX_CONCURRENT_CALLS,
-            "error": _limit_text(),
+            "error": _limit_text(self._max_calls),
             "compute_ms": COMPUTE_MS,
             "compute_max_ms": COMPUTE_MAX_MS,
         }
@@ -861,8 +865,8 @@ class CodeMode:
             ``{ok, value}``, ``{ok, error}`` for a failure that the script gets as a value, or the
             same with ``throws``.
         """
-        if seq >= MAX_CALLS:
-            return _throw(_limit_text())
+        if seq >= self._max_calls:
+            return _throw(_limit_text(self._max_calls))
         call = script.calls[seq] = _Call(script=script, seq=seq, name=name, outer=_CURRENT.get())
         try:
             if script.reason or script.ended:
@@ -1116,7 +1120,7 @@ class CodeMode:
             else "time"
             if report.get("stopped")
             else "limit"
-            if _limit_text() in error
+            if _limit_text(self._max_calls) in error
             else "error"
         )
         if state == "declined":
@@ -1270,13 +1274,16 @@ def _time_text() -> str:
     return f"The script ran longer than {SCRIPT_SECONDS:.0f} seconds."
 
 
-def _limit_text() -> str:
+def _limit_text(limit: int) -> str:
     """Say that a script used up its calls.
+
+    Args:
+        limit: The most calls of one script.
 
     Returns:
         The error that the script gets.
     """
-    return f"The script reached its limit of {MAX_CALLS} calls. Do the rest in another script."
+    return f"The script reached its limit of {limit} calls. Do the rest in another script."
 
 
 __all__ = [

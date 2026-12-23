@@ -5216,7 +5216,16 @@
   "agent.code_run.limit": "بلغ الكود الحد الأقصى لاستدعاءات الأدوات وتوقّف.",
   "agent.code_run.cut": "الناتج أطول مما يظهر هنا.",
   "settings.agent.code_mode.label": "وضع الكود",
-  "settings.agent.code_mode.description": "يشغّل الوكيل عدة أدوات معًا من الكود، ولا يدخل سياق المحادثة سوى الناتج. لا ينطبق على نماذج CLI.",
+  "settings.agent.code_mode.description": "يشغّل الوكيل عدة أدوات معًا من الكود، ولا يدخل سياق المحادثة سوى الناتج. لا ينطبق على نماذج CLI. ينطبق على المحادثات الجديدة.",
+  "agent.approval.allow_with_note": "نعم، وأضف ملاحظة للوكيل",
+  "agent.approval.allow_note_label": "ملاحظة للوكيل",
+  "agent.code_run.title": "تشغيل كود",
+  "agent.code_run.more_changes": "{count, plural, zero {و# تغييرات أخرى} one {وتغيير واحد آخر} two {وتغييران آخران} few {و# تغييرات أخرى} many {و# تغييرًا آخر} other {و# تغيير آخر}}",
+  "agent.code_run.more_reads": "{count, plural, zero {و# استدعاءات أخرى للقراءة فقط} one {واستدعاء واحد آخر للقراءة فقط} two {واستدعاءان آخران للقراءة فقط} few {و# استدعاءات أخرى للقراءة فقط} many {و# استدعاءً آخر للقراءة فقط} other {و# استدعاء آخر للقراءة فقط}}",
+  "agent.code_run.unavailable": "لم يبدأ وضع الكود، لذلك يجيب الوكيل بدونه.",
+  "settings.agent.code_mode.confirm_title": "هل تريد تفعيل وضع الكود؟",
+  "settings.agent.code_mode.confirm_body": "يكتب الوكيل كودًا يشغّل عدة أدوات معًا. تظل كل أداة تطلب موافقتك عندما تتطلب إعداداتك ذلك. ينطبق الوضع على المحادثات الجديدة.",
+  "settings.agent.code_mode.confirm": "تفعيل",
   "settings.agent.early_calls.label": "بدء الأدوات مبكرًا",
   "settings.agent.early_calls.description": "يبدأ الوكيل عمليات القراءة الآمنة بينما لا يزال النموذج يكتب، فقد تصل الإجابة أسرع قليلًا. من بين نماذج CLI، لا يدعم ذلك سوى Claude Code وPi."
 }

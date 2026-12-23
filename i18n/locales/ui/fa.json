@@ -5216,7 +5216,16 @@
   "agent.code_run.limit": "کد به سقف فراخوانی‌های ابزار رسید و متوقف شد.",
   "agent.code_run.cut": "خروجی طولانی‌تر از چیزی است که اینجا نمایش داده می‌شود.",
   "settings.agent.code_mode.label": "حالت کد",
-  "settings.agent.code_mode.description": "عامل چند ابزار را با هم از درون کد اجرا می‌کند و فقط خروجی وارد زمینهٔ گفتگو می‌شود. برای مدل‌های CLI اعمال نمی‌شود.",
+  "settings.agent.code_mode.description": "عامل چند ابزار را با هم از درون کد اجرا می‌کند و فقط خروجی وارد زمینهٔ گفتگو می‌شود. برای مدل‌های CLI اعمال نمی‌شود. برای گفتگوهای جدید اعمال می‌شود.",
+  "agent.approval.allow_with_note": "بله، و یک یادداشت برای عامل اضافه کن",
+  "agent.approval.allow_note_label": "یادداشت برای عامل",
+  "agent.code_run.title": "اجرای کد",
+  "agent.code_run.more_changes": "{count, plural, one {و # تغییر دیگر} other {و # تغییر دیگر}}",
+  "agent.code_run.more_reads": "{count, plural, one {و # فراخوانی دیگر که فقط خواند} other {و # فراخوانی دیگر که فقط خواندند}}",
+  "agent.code_run.unavailable": "حالت کد شروع نشد، بنابراین عامل بدون آن پاسخ می‌دهد.",
+  "settings.agent.code_mode.confirm_title": "حالت کد روشن شود؟",
+  "settings.agent.code_mode.confirm_body": "عامل کدی می‌نویسد که چند ابزار را با هم اجرا می‌کند. هر ابزار همچنان هر وقت تنظیمات شما لازم بداند تأیید شما را می‌خواهد. این حالت برای گفتگوهای جدید اعمال می‌شود.",
+  "settings.agent.code_mode.confirm": "روشن کردن",
   "settings.agent.early_calls.label": "شروع زودتر ابزارها",
   "settings.agent.early_calls.description": "عامل خواندن‌های امن را در حالی شروع می‌کند که مدل هنوز می‌نویسد، پس پاسخ ممکن است کمی زودتر برسد. از میان مدل‌های CLI، فقط Claude Code و Pi از این پشتیبانی می‌کنند."
 }

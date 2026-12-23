@@ -188,11 +188,11 @@ export type InteractionMode = "default" | "plan";
 /** How long an approval lasts: this call only, or this tool for the rest of the chat. */
 export type ApprovalScope = "once" | "conversation";
 
-/** What the user picked besides yes or no: the scope, and a note with a decline. */
+/** What the user picked besides yes or no: the scope, and a note with the decision. */
 export interface ApprovalChoice {
   /** `cancel` declines a local CLI's request and ends its turn on the server too. */
   scope?: ApprovalScope | "cancel";
-  /** Tells the agent what to do instead; the backend keeps at most 500 characters. */
+  /** The agent reads it as the user's words; the backend keeps at most 500 characters. */
   note?: string;
 }
 
@@ -202,6 +202,8 @@ export interface PendingApprovalPayload {
   arguments: Record<string, unknown>;
   /** True when "Allow for this chat" may cover this tool. */
   chat_rule?: boolean;
+  /** True when a note with a yes reaches the agent. */
+  comment?: boolean;
   /** The auto-review stopped this call; the user can approve it anyway. */
   auto_review?: { denied: true };
   /** A local CLI's own approval: what it asks for, its one-line title and its detail. */
@@ -226,7 +228,7 @@ export interface ApprovalResolvedPayload {
   tool: string;
   approved: boolean;
   scope?: ApprovalScope;
-  /** The note the user sent with a decline. */
+  /** The note the user sent with the decision. */
   note?: string;
   /** The auto-review denied this call before the user decided. */
   auto_review_denied?: boolean;

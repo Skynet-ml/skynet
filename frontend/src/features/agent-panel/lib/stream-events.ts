@@ -287,6 +287,7 @@ export function dispatchGeneralistEvent(
         tool: String(data.tool ?? ""),
         arguments: (data.arguments as Record<string, unknown>) ?? {},
         ...(data.chat_rule === true ? { chat_rule: true } : {}),
+        ...(data.comment === true ? { comment: true } : {}),
         ...(isDenial(data.auto_review)
           ? { auto_review: { denied: true as const } }
           : {}),
