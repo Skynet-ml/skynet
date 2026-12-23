@@ -116,6 +116,26 @@ def test_the_note_names_the_tagged_models_and_the_ones_that_cannot_run() -> None
     assert note.endswith("</subagent_note>\n\n")
 
 
+def test_the_note_gives_each_tag_its_effort() -> None:
+    """Two efforts of one model are two parts, and a tag without an effort reads as before."""
+    note = helpers_note([{**_WIDE, "effort": "high"}, {**_WIDE, "effort": "low"}], (), _CATALOG)
+    assert '- "Wide": model "openrouter/b/wide", effort "high"\n' in note
+    assert '- "Wide": model "openrouter/b/wide", effort "low"\n' in note
+    assert "set `effort`" in note
+    plain = helpers_note([_WIDE], (), _CATALOG)
+    assert '- "Wide": model "openrouter/b/wide"\n' in plain
+    assert "effort" not in plain
+
+
+def test_a_tag_with_an_effort_that_its_model_does_not_accept_cannot_run() -> None:
+    """The model's levels can change after the message was written; the user hears it, and no other level runs."""
+    tag = {"value": "openrouter/a/parent", "label": "Parent", "effort": "max"}
+    note = helpers_note([tag], (), _CATALOG)
+    assert "cannot run in this chat now" in note
+    assert 'effort "max"' in note
+    assert "low, medium, high" in note
+
+
 def test_every_tag_is_missing_when_the_turn_has_no_subagent_tool() -> None:
     """Without the tool the model must say so, not act as the tagged model."""
     note = helpers_note([_WIDE], (_FIRST,), None)
@@ -148,7 +168,11 @@ class _Helpers:
     """The ``subagent`` tool over a fake nested Pi turn and a fake child CLI turn."""
 
     def __init__(
-        self, monkeypatch: pytest.MonkeyPatch, earlier: tuple[HelperTask, ...] = (), plan: bool = False
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        earlier: tuple[HelperTask, ...] = (),
+        plan: bool = False,
+        tags: tuple[dict[str, str], ...] = (),
     ) -> None:
         """Build the tool.
 
@@ -156,8 +180,10 @@ class _Helpers:
             monkeypatch: Replaces the nested Pi turn.
             earlier: The stored chat's finished tasks.
             plan: Whether the chat is in plan mode.
+            tags: The tagged models of the message.
         """
         self.turn = _Turn()
+        self.cli_efforts: list[str | None] = []
         self.marks: list[dict[str, Any]] = []
         self.runs = SubagentRuns(self.marks.append)
         self.inputs: list[dict[str, Any]] = []
@@ -187,6 +213,7 @@ class _Helpers:
             runs=self.runs,
             owner="ada",
             plan=PlanLimits(lambda model: True, frozenset()) if plan else None,
+            tags=tags,
         )
 
     async def _work(self, emit: Any) -> None:
@@ -236,13 +263,14 @@ class _Helpers:
             program: The child's program, unused.
             task: The task.
             model: The model, unused.
-            effort: The effort, unused.
+            effort: The effort, recorded.
             emit: The transcript emitter.
             thread: The helper's thread.
 
         Returns:
             The report.
         """
+        self.cli_efforts.append(effort)
         self.threads.append(thread)
         if thread.earlier and not self.resumes:
             thread.on_restart()
@@ -295,6 +323,55 @@ async def test_a_cli_helper_of_this_turn_continues_in_the_same_turn(monkeypatch:
         HelperThread(helper),
         HelperThread(helper, (HelperTask(helper, "codex-cli/gpt", "high", "look", "cli did look"),)),
     ]
+
+
+@pytest.mark.parametrize("model", ["codex-cli/gpt", "openrouter/b/wide"])
+async def test_a_tagged_effort_runs_when_the_call_leaves_it_out(monkeypatch: pytest.MonkeyPatch, model: str) -> None:
+    """The user chose the level, so it holds on a host CLI and on the chat's own route."""
+    helpers = _Helpers(monkeypatch, tags=({"value": model, "label": "M", "effort": "high"},))
+    await helpers.run("look", model=model)
+    assert helpers.cli_efforts + [effort for _, effort in helpers.turn.routed] == ["high"]
+
+
+async def test_a_call_cannot_change_the_tagged_effort(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The main agent gets the tagged level back and starts nothing."""
+    helpers = _Helpers(monkeypatch, tags=({"value": "codex-cli/gpt", "label": "GPT", "effort": "high"},))
+    with pytest.raises(SubagentPickError, match="'high'"):
+        await helpers.run("look", model="codex-cli/gpt", effort="low")
+    assert helpers.cli_efforts == []
+
+
+async def test_one_model_tagged_at_two_efforts_is_two_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each call names its level, and each gets its own helper."""
+    tags = tuple({"value": "codex-cli/gpt", "label": "GPT", "effort": effort} for effort in ("low", "high"))
+    helpers = _Helpers(monkeypatch, tags=tags)
+    with pytest.raises(SubagentPickError, match="'low', 'high'"):
+        await helpers.run("look", model="codex-cli/gpt")
+    low = await helpers.run("look", model="codex-cli/gpt", effort="low")
+    high = await helpers.run("look", model="codex-cli/gpt", effort="high")
+    assert helpers.cli_efforts == ["low", "high"]
+    assert low.rsplit(" ", 1)[1] != high.rsplit(" ", 1)[1]
+
+
+async def test_a_follow_up_keeps_the_helpers_effort_until_a_tag_names_another(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A new tag on the same model sets the level of the next task of the same helper."""
+    done = HelperTask("b" * 12, "codex-cli/gpt", "low", "look", "looked")
+    for tags, expected in (
+        ((), "low"),
+        (({"value": "codex-cli/gpt", "label": "GPT"},), "low"),
+        (({"value": "codex-cli/gpt", "label": "GPT", "effort": "high"},), "high"),
+    ):
+        helpers = _Helpers(monkeypatch, (done,), tags=tags)
+        await helpers.run("go on", helper=done.helper)
+        assert helpers.cli_efforts == [expected]
+
+
+async def test_a_tag_without_an_effort_leaves_the_call_free(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An old stored tag has no level, so the main agent picks as before."""
+    helpers = _Helpers(monkeypatch, tags=({"value": "codex-cli/gpt", "label": "GPT"},))
+    await helpers.run("look", model="codex-cli/gpt")
+    await helpers.run("look", model="codex-cli/gpt", effort="low")
+    assert helpers.cli_efforts == [None, "low"]
 
 
 async def _until_true(check: Any) -> None:

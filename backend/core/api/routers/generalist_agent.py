@@ -239,6 +239,9 @@ class ChatToolCall(BaseModel):
 class ModelTag(BaseModel):
     value: str = Field(..., min_length=1, max_length=200, description="The model id, as the model picker sends it.")
     label: str = Field(..., min_length=1, max_length=200, description="The model's name, as the message shows it.")
+    effort: ReasoningEffort | None = Field(
+        default=None, description="The reasoning effort the user chose for the model, or null for the model's default."
+    )
 
 
 class ChatTurn(BaseModel):
@@ -3991,7 +3994,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     ) from error
                 return subagent_routing(catalog)
 
-            model_tags = [tag.model_dump() for tag in req.model_tags]
+            model_tags = [tag.model_dump(exclude_none=True) for tag in req.model_tags]
             subagents = None
             if subagent_catalog is not None:
                 subagents = subagent_routing(subagent_catalog)

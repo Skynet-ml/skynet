@@ -352,11 +352,14 @@ def test_model_tags_are_stored_and_reach_the_agent_with_the_chats_finished_helpe
 
     async def catalogue(*_args: Any) -> SubagentCatalog:
         """List one model a subagent may use."""
-        return SubagentCatalog({"openai/gpt-test": ()}, "openai/gpt-test", None)
+        return SubagentCatalog({"openai/gpt-test": ("low", "high")}, "openai/gpt-test", None)
 
     monkeypatch.setattr(agent_mod, "run_generalist_agent", capture_stream)
     monkeypatch.setattr(agent_mod, "_turn_subagent_catalog", catalogue)
-    tags = [{"value": "openai/gpt-test", "label": "GPT Test"}]
+    tags = [
+        {"value": "openai/gpt-test", "label": "GPT Test"},
+        {"value": "openai/gpt-test", "label": "GPT Test", "effort": "high"},
+    ]
     body = {
         "user_message": "ask it again",
         "chat_history": [],
