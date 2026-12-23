@@ -182,7 +182,7 @@ void describe("ChatTranscript proposed plan", () => {
       />,
     );
 
-  const answer = 'class="text-sm leading-relaxed text-foreground"';
+  const answer = 'class="text-(length:--chat-font-size,0.875rem) leading-relaxed text-foreground"';
 
   // The plan card shows the plan; a reply that only repeats it does not show it again.
   void it("hides a reply that only repeats the proposed plan", () => {

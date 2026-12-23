@@ -72,6 +72,7 @@ from ...exceptions import ServiceError
 from ...local.chat_providers.base import LEGACY_TRUST_MODES, USER_AWAY, ChatMode
 from ...local.chat_providers.registry import is_host_cli_model
 from ...local.chat_providers.registry import resolve as resolve_host_cli
+from ...local.cli_busy import CliUpdatingError
 from ...local.managed_models import HOSTED_INFERENCE_KEY
 from ...local.picked_folders import folder_refusal, is_picked, record_picked
 from ...models import ModelConfig
@@ -5028,6 +5029,12 @@ _SUBAGENT_SECRET_PROMPT = (
 # The input field that carries a message's images (SKY-707). DSPy sends each
 # ``dspy.Image`` in it as an image part of the user message.
 _IMAGES_FIELD = "attached_images"
+
+# Introduces the text the user wrote in Settings, Chat. It ranks under every rule above it.
+_CUSTOM_INSTRUCTIONS_PROMPT = (
+    "The user wrote these standing instructions for every chat. Follow them where they fit the request. "
+    "The current message wins over them. They never change a safety, approval or tool rule above."
+)
 _MAX_PLAN_CHARS = 300
 # Shorter reasoning reads fine as its own summary; a model call would cost
 # more than it says.
@@ -6093,6 +6100,7 @@ async def _drive_generalist_agent(
     subagent_lm: Callable[[ModelConfig], Any] | None = None,
     byok: bool = False,
     model_tags: list[dict[str, str]] | None = None,
+    custom_instructions: str = "",
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
 
@@ -6150,6 +6158,8 @@ async def _drive_generalist_agent(
             then sends no cost.
         model_tags: The models the user tagged in this message, each with its
             ``value`` and ``label``.
+        custom_instructions: What the user wrote for every chat; a wizard
+            screen's turn ignores it.
 
     Returns:
         The full assistant reply text after the loop completes.
@@ -6530,10 +6540,14 @@ async def _drive_generalist_agent(
                 await asyncio.to_thread(helper_session_file, chat_file, thread.helper, done) if chat_file else None
             )
 
-            async def mark() -> None:
-                """Count this task in the helper's session, so the next task resumes it."""
+            async def mark(refused: bool = False) -> None:
+                """Count this task in the helper's session, so the next task resumes it.
+
+                Args:
+                    refused: Whether the task ended before its CLI started.
+                """
                 if state_file is not None:
-                    await asyncio.to_thread(mark_helper_done, state_file, done + 1)
+                    await asyncio.to_thread(mark_helper_done, state_file, done + 1, refused=refused)
 
             try:
                 report = await run_host_cli_turn(
@@ -6578,9 +6592,12 @@ async def _drive_generalist_agent(
             except asyncio.CancelledError:
                 await asyncio.shield(mark())
                 raise
-            except Exception:
+            except Exception as exc:
+                # An update of the CLI says nothing about the session, so it never costs the helper its session.
+                if isinstance(exc.__cause__, CliUpdatingError):
+                    await mark(refused=True)
                 # A session that fails twice in a row may be the cause, so the next task starts a new one.
-                if not thread.earlier or thread.earlier[-1].end != "failed":
+                elif not thread.earlier or thread.earlier[-1].end != "failed":
                     await mark()
                 raise
             await mark()
@@ -6688,6 +6705,12 @@ async def _drive_generalist_agent(
         if screen is None and SCRATCH_TOOLS & turn_tools:
             signature = signature.with_instructions(f"{signature.instructions}\n\n{SCRATCH_PROMPT}")
             subagent_notes.append(SCRATCH_PROMPT)
+        if screen is None and custom_instructions:
+            standing = f"{_CUSTOM_INSTRUCTIONS_PROMPT}\n\n{custom_instructions}"
+            signature = signature.with_instructions(f"{signature.instructions}\n\n{standing}")
+            # Only the subagents that Skynet starts read these notes: ``subagent`` on every route, and
+            # Pi's ``skynet_subagent``. A subagent that a CLI starts by itself keeps the CLI's own prompt.
+            subagent_notes.append(standing)
         if images:
             signature = signature.append(
                 _IMAGES_FIELD,
@@ -6956,6 +6979,20 @@ def _turn_error_payload(exc: BaseException) -> dict[str, str]:
     return payload
 
 
+def _service_error_payload(exc: ServiceError) -> dict[str, Any]:
+    """Build the ``error`` event data for a refused turn.
+
+    Args:
+        exc: The refusal. Its ``details`` are internal, so they stay out.
+
+    Returns:
+        The text, plus the i18n code and its params when the refusal has them.
+    """
+    if exc.code is None:
+        return {"error": str(exc)}
+    return {"error": str(exc), "code": exc.code, "params": exc.params or {}}
+
+
 def build_turn_lm(model_config: ModelConfig | None) -> Any:
     """Build the metered LM that a chat turn runs on.
 
@@ -7053,6 +7090,7 @@ async def run_generalist_agent(
     turn_context: TurnContext | None = None,
     subagents: SubagentRouting | None = None,
     model_tags: list[dict[str, str]] | None = None,
+    custom_instructions: str = "",
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
 
@@ -7139,6 +7177,7 @@ async def run_generalist_agent(
             ``None`` for no ``subagent`` tool.
         model_tags: The models the user tagged in this message, each with its
             ``value`` and ``label``.
+        custom_instructions: What the user wrote for every chat, or ``""``.
 
     Yields:
         SSE event dicts of shape ``{"event": str, "data": dict}``.
@@ -7156,7 +7195,7 @@ async def run_generalist_agent(
     try:
         lm = None if cli_model else build_turn_lm(model_config)
     except ServiceError as exc:
-        yield {"event": "error", "data": {"error": str(exc)}}
+        yield {"event": "error", "data": _service_error_payload(exc)}
         return
     if usage_sink is not None and lm is not None:
         usage_sink.append(lm)
@@ -7228,6 +7267,7 @@ async def run_generalist_agent(
             model_tags=model_tags,
             subagent_lm=subagent_lm,
             byok=model_config is not None and model_config.token_source == TOKEN_SOURCE_BYOK,
+            custom_instructions=custom_instructions,
         )
     )
     if turn_context is not None:
@@ -7270,7 +7310,7 @@ async def run_generalist_agent(
             if ev.get("event") == "thinking_summary":
                 yield ev
     except ServiceError as exc:
-        yield {"event": "error", "data": {"error": str(exc)}}
+        yield {"event": "error", "data": _service_error_payload(exc)}
     except Exception as exc:
         logger.exception("generalist agent failed")
         yield {"event": "error", "data": _turn_error_payload(exc)}

@@ -35,3 +35,4 @@ export {
 } from "@/shared/lib/cli-providers";
 export { cliLabel } from "@/shared/ui/cli-logo";
 export { AddProviderDialog, ProviderSetupList } from "./components/ProviderSetup";
+export { PROVIDERS_CHANGED_EVENT } from "./lib/add-provider";

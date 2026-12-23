@@ -5,6 +5,8 @@
  * or check the user just clicked) and notify when it ends.
  */
 
+import { readDevicePrefs } from "./device-prefs";
+
 function supported(): boolean {
   return typeof window !== "undefined" && "Notification" in window;
 }
@@ -27,13 +29,20 @@ function tabInForeground(): boolean {
   );
 }
 
-/** Notify only when the user is away; alerting the tab they are already reading is pure noise. */
+/**
+ * Notify when a chat reply ends. By default only a user who is away gets it: alerting the tab
+ * they already read is noise. Settings > Notifications can change that and mute the sound.
+ */
 export function notifyUser(title: string): void {
   if (!supported() || Notification.permission !== "granted") return;
-  if (tabInForeground()) return;
+  const { notifyChat, notifySound } = readDevicePrefs();
+  if (notifyChat === "never" || (notifyChat === "away" && tabInForeground())) return;
   try {
     // The OS shows the browser as the sender; the site's mark rides along as the image.
-    const notification = new Notification(title, { icon: "/notification-icon.png" });
+    const notification = new Notification(title, {
+      icon: "/notification-icon.png",
+      silent: !notifySound,
+    });
     notification.onclick = () => {
       window.focus();
       notification.close();

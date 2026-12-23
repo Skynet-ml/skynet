@@ -14,7 +14,9 @@ import type { CliProvider } from "@/shared/lib/cli-providers";
 import { FULL_TRANSLATION_LOCALES } from "@/shared/lib/locale";
 import { getActiveIntlLocale, setClientLocale } from "@/shared/lib/runtime-locale";
 import { clampSpan, spanBounds } from "@/shared/ui/range-picker";
+import type { CliUpdate, CliUpdateProgress } from "../lib/cli-update";
 import { resetLogoutsForTests } from "../lib/logout-store";
+import { resetUpdatesForTests } from "../lib/update-store";
 import { resetSetupsForTests } from "../hooks/use-local-cli-usage";
 import { enumerateHourStarts, providerUsage, type TokenReport } from "../lib/token-usage";
 import { useCliTokenUsage } from "../hooks/use-cli-token-usage";
@@ -35,6 +37,7 @@ import {
 // dialog could never open in the DOM tests below. Show it a document for the import only.
 (globalThis as { document?: unknown }).document = new JSDOM("").window.document;
 const { LocalCliUsagePanel, LocalCliUsageView } = await import("./LocalCliUsagePanel");
+const { CliUpdateButton, CliUpdateNote } = await import("./CliUpdate");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 delete (globalThis as { document?: unknown }).document;
 
@@ -177,6 +180,72 @@ void describe("LocalCliUsageView", () => {
     assert.doesNotMatch(html, /localUsage\.page\.refresh/);
     // Codex has limits but no record in the period.
     assert.match(render({ report, tokens: tokens(), defaultCli: "codex" }), /localUsage\.empty/);
+  });
+
+  void it("offers an update only when Skynet can run it, and says what else it knows", () => {
+    const base: CliUpdate = {
+      id: "fx",
+      current: "1.0.0",
+      latest: "1.1.0",
+      status: "available",
+      automatic: true,
+      manual: null,
+    };
+    const ended = (status: CliUpdateProgress["status"], reason: string | null = null) => ({
+      status,
+      bytes: null,
+      total: null,
+      version: "1.0.0",
+      reason,
+    });
+    const show = (update: CliUpdate, progress?: CliUpdateProgress) => {
+      const html = renderToStaticMarkup(
+        <TooltipProvider>
+          <CliUpdateButton name="fx" update={update} progress={progress} onUpdate={() => {}} />
+          <CliUpdateNote name="fx" update={update} progress={progress} />
+        </TooltipProvider>,
+      );
+      const page = new JSDOM(html).window.document;
+      return {
+        button: page.querySelector("button")?.getAttribute("aria-label") ?? null,
+        note: page.querySelector("[role=status] p")?.textContent ?? null,
+        code: page.querySelector('code[dir="ltr"]')?.textContent ?? null,
+      };
+    };
+    const button = "localUsage.update";
+    assert.deepEqual(show(base), { button, note: null, code: null });
+    assert.deepEqual(show({ ...base, status: "current" }), { button: null, note: null, code: null });
+    assert.deepEqual(show({ ...base, latest: null, status: "unknown" }), {
+      button: null,
+      note: "localUsage.updateUnknown",
+      code: null,
+    });
+    const manual = { ...base, automatic: false, manual: "pnpm add -g fx" };
+    assert.deepEqual(show(manual), {
+      button: null,
+      note: "localUsage.updateManual",
+      code: "pnpm add -g fx",
+    });
+    assert.deepEqual(show({ ...manual, manual: null }), {
+      button: null,
+      note: "localUsage.updateOther",
+      code: null,
+    });
+    assert.deepEqual(show(base, ended("running")), {
+      button: "localUsage.updating",
+      note: null,
+      code: null,
+    });
+    // After a failure the button stays, for one more try.
+    for (const [status, note] of [
+      ["busy", "localUsage.updateBusy"],
+      ["unchanged", "localUsage.updateUnchanged"],
+      ["timeout", "localUsage.updateTimeout"],
+      ["error", "localUsage.updateFailed"],
+    ] as const) {
+      assert.deepEqual(show(base, ended(status)), { button, note, code: null });
+    }
+    assert.equal(show(base, ended("error", "no space")).code, "no space");
   });
 
   // The share titles sit beside "Totals" under the level-2 tab title, so all are level 3.
@@ -942,7 +1011,11 @@ void describe("LocalCliUsagePanel sign-out", () => {
   };
 
   /** Mount the panel on `cli`'s tab against a fake backend whose logout answers only when the test says so. */
-  const withPanel = async (cli: CliProvider, steps: (page: Page) => Promise<void>) => {
+  const withPanel = async (
+    cli: CliProvider,
+    steps: (page: Page) => Promise<void>,
+    onUpdate: (method: string, path: string) => unknown = () => ({ updates: [] }),
+  ) => {
     const realFetch = globalThis.fetch;
     // Every CLI starts signed in, so each one shows a sign-out button.
     let usage: CliUsageReport = {
@@ -956,7 +1029,11 @@ void describe("LocalCliUsagePanel sign-out", () => {
     };
     const answers = new Map<string, (value: Response) => void>();
     let held: Array<() => void> | null = null;
-    globalThis.fetch = (input: RequestInfo | URL) => {
+    globalThis.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+      if (/\/updates?$/.test(String(input))) {
+        const answer = onUpdate(init?.method ?? "GET", new URL(String(input)).pathname);
+        return Promise.resolve(new Response(JSON.stringify(answer), { status: 200 }));
+      }
       const logout = /\/([a-z]+)\/logout$/.exec(String(input));
       if (logout) {
         return new Promise<Response>((resolve) => {
@@ -1033,9 +1110,52 @@ void describe("LocalCliUsagePanel sign-out", () => {
     } finally {
       globalThis.fetch = realFetch;
       resetLogoutsForTests();
+      resetUpdatesForTests();
       resetSetupsForTests();
     }
   };
+
+  void it("updates a CLI on the click, keeps the progress over a remount and shows the result", async () => {
+    const offered: CliUpdate = {
+      id: "codex-cli",
+      current: "1.0.0",
+      latest: "1.1.0",
+      status: "available",
+      automatic: true,
+      manual: null,
+    };
+    let update: CliUpdateProgress = { status: "running", bytes: 1, total: 4, version: null, reason: null };
+    const calls: string[] = [];
+    let changed = 0;
+    await withPanel(
+      "codex",
+      async ({ click, container, remount }) => {
+        const { act } = await import("react");
+        window.addEventListener("skynet:host-cli-providers-changed", () => (changed += 1));
+        assert.deepEqual(calls, ["GET /local/cli-usage/updates"], "an update starts only on a click");
+        await click("localUsage.update");
+        await act(async () => {});
+        assert.ok(container.querySelector('[aria-label="localUsage.updateProgress"][aria-disabled]'));
+        await remount();
+        assert.ok(container.querySelector('[aria-label="localUsage.updateProgress"][aria-disabled]'));
+        update = { ...update, status: "updated", version: "1.1.0" };
+        offered.status = "current";
+        await act(() => new Promise((resolve) => setTimeout(resolve, 1_200)));
+        assert.equal(container.querySelector('[role="status"]')?.textContent, "localUsage.updated");
+        assert.equal(container.querySelector('[aria-label^="localUsage.update"]'), null);
+        assert.equal(calls.filter((each) => each.startsWith("POST")).length, 1);
+        assert.equal(changed, 1, "the model list reads again");
+        // The result belongs to its tab, and goes when the user leaves it.
+        await click("subscription.cli.claude");
+        await click("subscription.cli.codex");
+        assert.doesNotMatch(container.innerHTML, /localUsage\.updated/);
+      },
+      (method, path) => {
+        calls.push(`${method} ${path}`);
+        return path.endsWith("/updates") ? { updates: [offered] } : update;
+      },
+    );
+  });
 
   for (const cli of ["claude", "codex", "antigravity"] as const) {
     void it(`shows the ${cli} sign-out from the click until the read after the logout`, async () => {

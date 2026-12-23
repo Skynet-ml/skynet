@@ -17,6 +17,7 @@ import dspy
 import pytest
 
 from core.config import settings
+from core.local import cli_busy
 from core.local.chat_providers.base import ChatMode, ProviderEvent, SessionConfig, TextDelta, TurnCompleted
 from core.service_gateway.agents import cli_turn, subagents
 from core.service_gateway.agents import generalist as generalist_module
@@ -455,6 +456,60 @@ async def test_stop_of_the_turn_keeps_the_session_of_a_queued_follow_up(
     assert seen[-1] == ("three", True, 2)
 
 
+async def test_an_update_of_the_cli_refuses_a_follow_up_and_keeps_the_helpers_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The refusal shows, and the task after the update resumes the session, on the user's instructions."""
+    first = HelperTask("a" * 12, "codex-cli/gpt", None, "one", "did one")
+    seen: list[tuple[str, bool, int]] = []
+
+    async def child(react: Any, **kwargs: Any) -> str:
+        """Run the refused task on the real host, and record the session of the other one.
+
+        Args:
+            react: The helper's program.
+            **kwargs: The turn's options.
+
+        Returns:
+            The report.
+        """
+        assert kwargs["system_prompt"].count("Always answer in haiku.") == 1
+        if cli_busy.is_updating("codex-cli"):
+            return await cli_turn.run_host_cli_turn(react, **kwargs)
+        seen.append((kwargs["fields"]["task"], kwargs["state_file"].exists(), len(kwargs["history"])))
+        return "looked"
+
+    async def follow_ups(react: Any) -> str:
+        """Send the helper on during the update, and again after it.
+
+        Args:
+            react: The main turn's program.
+
+        Returns:
+            The text of the task after the update.
+        """
+        tool = react.tools[SUBAGENT_TOOL]
+        assert cli_busy.begin_update("codex-cli")
+        try:
+            with pytest.raises(RuntimeError, match="is updating now"):
+                await asyncio.to_thread(tool, task="two", helper=first.helper)
+        finally:
+            cli_busy.end_update("codex-cli")
+        return str(await asyncio.to_thread(tool, task="three", helper=first.helper))
+
+    chat_file = tmp_path / "chat" / cli_turn.CLI_SESSION_FILE
+    session = cli_turn.helper_session_file(chat_file, first.helper, 0)
+    _write_state(session, provider="codex-cli", cwd=str(tmp_path), resume_id="s1")
+    cli_turn.mark_helper_done(session, 1)
+
+    turn = await _tagged_turn(
+        monkeypatch, tmp_path, "go on", follow_ups, child, (first,), custom_instructions="Always answer in haiku."
+    )
+
+    assert "looked" in turn["reply"]
+    assert seen == [("three", True, 4)]
+
+
 async def test_a_helper_whose_only_task_never_started_can_still_get_one(monkeypatch: pytest.MonkeyPatch) -> None:
     """The next task runs on the same model and effort, and it is the first in the helper's session."""
     call = _stored("a" * 12, "codex-cli/gpt", status="error", effort="high", result="The user stopped it.")
@@ -783,6 +838,7 @@ async def _tagged_turn(
     plan: bool = False,
     trust_mode: Any = "full_access",
     routing: SubagentRouting | None = None,
+    custom_instructions: str = "",
 ) -> dict[str, Any]:
     """Run a Mac app turn on Claude Code whose message tags a Codex model.
 
@@ -798,6 +854,7 @@ async def _tagged_turn(
         plan: Whether the chat is in plan mode.
         trust_mode: The chat's approval mode.
         routing: The turn's subagent routing, or ``None`` for two host CLI models only.
+        custom_instructions: What the user wrote for every chat.
 
     Returns:
         What the main CLI got.
@@ -864,6 +921,7 @@ async def _tagged_turn(
         subagents=routing or SubagentRouting(catalog, route=route, earlier=earlier, notices=notices),
         subagent_lm=lambda config: None,
         model_tags=[{"value": "codex-cli/gpt", "label": "GPT"}],
+        custom_instructions=custom_instructions,
     )
     return seen
 

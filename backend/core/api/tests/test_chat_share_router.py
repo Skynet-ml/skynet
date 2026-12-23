@@ -707,6 +707,23 @@ def test_editor_turn_gets_none_of_the_owner_tools(agent_turns: list[dict[str, An
     assert owner["wizard_state"]["repository"] == "alice/private"
 
 
+def test_editor_turn_gets_no_custom_instructions(
+    monkeypatch: pytest.MonkeyPatch, agent_turns: list[dict[str, Any]]
+) -> None:
+    """The owner's turn uses the owner's own instructions; an editor's turn in the owner's chat uses none."""
+    monkeypatch.setattr(agent_mod, "load_agent_instructions", lambda engine, username: f"for {username}")
+    store = _MemStore()
+    chat_id = _chat(store)
+    _client(store, _ALICE).post(
+        f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "editor"}
+    )
+    body = {"user_message": "next", "chat_history": [], "wizard_state": {}, "conversation_id": chat_id}
+    for user in (_BOB, _ALICE):
+        resp = _agent_client(store, user).post("/optimizations/generalist-agent", json=body)
+        assert resp.status_code == 200, resp.text
+    assert [turn["custom_instructions"] for turn in agent_turns] == ["", "for alice"]
+
+
 def test_editor_setup_turn_opens_no_checkout_box(agent_turns: list[dict[str, Any]]) -> None:
     """An editor's setup-screen turn with a repository opens no box, since the chat's box is the owner's."""
     store = _MemStore()
@@ -901,10 +918,12 @@ async def test_a_running_turn_takes_its_mark_back_after_a_failed_later_claim(mon
     monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
     # SQLite ignores the claim's row lock, which on Postgres orders the claim
     # after any heartbeat write in flight; this lock stands in for it. It also
-    # covers every read: the threads share one SQLite connection, so a read's
-    # rollback could undo a heartbeat write that has not committed yet.
+    # covers every read and the reply save: the threads share one SQLite
+    # connection, so one thread's rollback could undo a write that another
+    # thread has not committed yet.
     row_lock = threading.Lock()
     write_activity = agent_mod._write_activity
+    persist_turn = agent_mod._persist_assistant_turn
 
     def locked_write(*args: Any) -> bool:
         """Write a heartbeat under the stand-in row lock.
@@ -917,6 +936,19 @@ async def test_a_running_turn_takes_its_mark_back_after_a_failed_later_claim(mon
         """
         with row_lock:
             return write_activity(*args)
+
+    def locked_persist(*args: Any, **kwargs: Any) -> int:
+        """Save the reply under the stand-in row lock.
+
+        Args:
+            *args: The ``_persist_assistant_turn`` arguments.
+            **kwargs: The ``_persist_assistant_turn`` keyword arguments.
+
+        Returns:
+            The new message's id.
+        """
+        with row_lock:
+            return persist_turn(*args, **kwargs)
 
     def locked_claim() -> agent_mod.TurnClaim:
         """Claim the turn under the stand-in row lock.
@@ -946,6 +978,7 @@ async def test_a_running_turn_takes_its_mark_back_after_a_failed_later_claim(mon
             agent_mod._release_turn_claim(store, chat_id, claim)
 
     monkeypatch.setattr(agent_mod, "_write_activity", locked_write)
+    monkeypatch.setattr(agent_mod, "_persist_assistant_turn", locked_persist)
     store = _MemStore()
     chat_id = _chat(store)
     first = _turn_owner(store, chat_id, "alice", False)
@@ -1019,6 +1052,25 @@ class _Overlap:
                 return write_activity(*args)
 
         monkeypatch.setattr(agent_mod, "_write_activity", locked_write)
+        persist_turn = agent_mod._persist_assistant_turn
+
+        def locked_persist(*args: Any, **kwargs: Any) -> int:
+            """Save the reply under the stand-in row lock.
+
+            Without it, another thread's rollback on the shared connection can
+            drop the reply before its commit.
+
+            Args:
+                *args: The ``_persist_assistant_turn`` arguments.
+                **kwargs: The ``_persist_assistant_turn`` keyword arguments.
+
+            Returns:
+                The new message's id.
+            """
+            with self.lock:
+                return persist_turn(*args, **kwargs)
+
+        monkeypatch.setattr(agent_mod, "_persist_assistant_turn", locked_persist)
         monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
         self.store = _MemStore()
         self.chat_id = _chat(self.store)

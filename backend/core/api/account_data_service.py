@@ -230,6 +230,7 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
             "job_role": user.job_role,
             "intake_completed_at": _iso(user.intake_completed_at),
             "intake_profile": user.intake_profile,
+            "agent_instructions": user.agent_instructions,
             "two_factor": {
                 "totp_enabled": user.totp_secret is not None,
                 "email_codes_enabled": bool(user.email_2fa_enabled),

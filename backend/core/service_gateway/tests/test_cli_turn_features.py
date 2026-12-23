@@ -22,6 +22,7 @@ import dspy
 import pytest
 
 from core.exceptions import ServiceError
+from core.local import cli_busy
 from core.local.chat_providers import claude, registry
 from core.local.chat_providers.base import (
     ApprovalDecision,
@@ -2290,3 +2291,41 @@ async def test_a_claude_turn_and_prewarm_read_the_sign_out_count_before_the_toke
     await _turn(tmp_path, [])
     [config] = factory.sessions[0].configs
     assert (config.login_generation, config.env) == (before, {"CLAUDE_CODE_OAUTH_TOKEN": "old-token"})
+
+
+async def test_a_turn_and_an_update_of_one_cli_never_overlap(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """An update refuses the turn before the CLI starts, and a running turn refuses the update.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    claims: list[bool] = []
+
+    async def script(_config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Try to start an update in the middle of the turn.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The end of the turn.
+        """
+        claims.append(cli_busy.begin_update("fake"))
+        yield TurnCompleted(resume_id="s-1")
+
+    factory = _install(monkeypatch, script)
+    assert cli_busy.begin_update("fake")
+    try:
+        with pytest.raises(ServiceError, match="is updating now") as caught:
+            await _turn(tmp_path, [])
+        assert (caught.value.code, caught.value.params) == ("agent.cli.updating", {"cli": factory.label})
+        assert not await cli_turn.prewarm_host_cli("fake/m1", ChatMode.AUTO, cli_turn.CliTurnSettings())
+    finally:
+        cli_busy.end_update("fake")
+    assert factory.sessions == []
+    await _turn(tmp_path, [])
+    assert claims == [False]
+    assert cli_busy.begin_update("fake")
+    cli_busy.end_update("fake")
