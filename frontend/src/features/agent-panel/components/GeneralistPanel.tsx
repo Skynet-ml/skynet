@@ -1209,6 +1209,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     },
     [reloadLiveChat, noteMissedReply],
   );
+  const refusedForRun = agent.errorCode === SCHEDULE_RUNNING_CODE;
   useReloadOnServerTurn(
     shownChatId,
     activeBusy,
@@ -1216,10 +1217,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     store.conversations,
     agent.savedAt,
     reloadShownChat,
+    refusedForRun,
   );
   // An error stays on view with its Retry, so the read waits for a turn that ends well. After a
   // refusal for a scheduled run, Retry needs the run's reply first.
-  const turnFailed = Boolean(agent.error) && agent.errorCode !== SCHEDULE_RUNNING_CODE;
+  const turnFailed = Boolean(agent.error) && !refusedForRun;
   React.useEffect(() => {
     if (!shownChatId || activeBusy || compacting || turnFailed) return;
     if (missedRepliesRef.current.delete(shownChatId)) void reloadShownChat(shownChatId);

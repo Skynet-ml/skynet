@@ -42,6 +42,8 @@ export interface GeneralistAgentRequest {
   edit_user_text?: string;
   /** How many earlier chat user turns have the same text as the edited one. */
   edit_user_occurrence?: number;
+  /** The newest saved message id that the chat showed at the send; the server refuses a view older than a scheduled run. */
+  seen_message_id?: number;
   locale?: string;
   /** LiteLLM id of the catalog model to run the turn on; absent = default. */
   model?: string;

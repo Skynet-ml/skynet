@@ -22,7 +22,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from pydantic import SecretStr
-from sqlalchemy import create_engine, select, update
+from sqlalchemy import create_engine, func, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -1715,6 +1715,101 @@ async def test_one_turn_at_a_time_and_the_next_one_sees_the_run(
     if how != "edit":
         assert world.messages(chat)[:-2] == after_run
         assert "Run report." in json.dumps(world.models[-1].requests[0]["messages"])
+
+
+@pytest.mark.parametrize("client", ["current", "older"])
+@pytest.mark.parametrize("compacted", [False, True])
+@pytest.mark.parametrize("run", ["none", "before", "seen", "unseen"])
+@pytest.mark.parametrize("how", ["send", "retry", "edit", "edit an earlier one"])
+async def test_only_a_view_older_than_the_run_is_refused(
+    world: _World, how: str, run: str, compacted: bool, client: str
+) -> None:
+    """A turn gets 409 only when the client did not show the chat's latest run (SCH-h-2)."""
+    chat = await _loop_chat(world)
+
+    async def scheduled() -> None:
+        """Run the schedule once."""
+        world.now += timedelta(minutes=10)
+        assert await world.sweep("Run report.") == 1
+
+    if run == "before":
+        await scheduled()
+    assert (await world.say("Ask.", "Answer.", chat=chat)).status_code == 200
+    if compacted:
+        with Session(world.engine) as session:
+            asked = session.scalars(select(AgentMessageModel).where(AgentMessageModel.content == "Ask.")).one()
+            asked.router_metadata = {
+                **(asked.router_metadata or {}),
+                "compaction": {"summary": "Sum.", "kept_turns": 1},
+            }
+            session.commit()
+    if run == "seen":
+        await scheduled()
+    with Session(world.engine) as session:
+        shown, summary = stored_window(session, chat)
+        newest = session.scalar(select(func.max(AgentMessageModel.id)).where(AgentMessageModel.conversation_id == chat))
+        fields: dict[str, Any] = {"seen_message_id": newest} if client == "current" else {}
+    if run == "unseen":
+        await scheduled()
+    texts = [turn["content"] for turn in shown]
+    text = "Ask." if how == "retry" else "Changed."
+    if how == "edit an earlier one":
+        # It also deletes the messages after it.
+        shown, summary = [], None
+        fields["edit_user_text"] = "Check the build every 10 minutes"
+    elif how != "send":
+        shown = shown[: texts.index("Ask.")]
+        # The client edits a message that is not the last one, also for a retry.
+        fields |= {"regenerate": True} if how == "retry" and run != "seen" else {"edit_user_text": "Ask."}
+    fields |= {"chat_history": shown, "compaction_summary": summary}
+    before = world.messages(chat)
+    # An older client names only the messages before its edit, so it cannot show that it missed the run.
+    if run == "unseen" and not (client == "older" and "edit_user_text" in fields):
+        refused = await world.say(text, chat=chat, **fields)
+        assert (refused.status_code, refused.json()) == (409, {"code": "agent.schedule.running"})
+        assert world.messages(chat) == before
+        with Session(world.engine) as session:
+            shown, summary = stored_window(session, chat)
+        fields = {"compaction_summary": summary}
+        if client == "current":
+            fields["seen_message_id"] = shown[-1]["id"]
+        how = "send"
+    answer = await world.say(text, "New answer.", chat=chat, **fields)
+    assert answer.status_code == 200, answer.text
+    kept = {"send": len(before), "edit an earlier one": 0}.get(how, [row[1] for row in before].index("Ask."))
+    assert world.messages(chat) == [*before[:kept], ("user", text, None), ("assistant", "New answer.", None)]
+
+
+async def test_a_second_tab_must_see_the_run_too(world: _World) -> None:
+    """One tab reloads and writes after the run; the other tab still gets 409 until it reloads."""
+    chat = await _loop_chat(world)
+    with Session(world.engine) as session:
+        old = stored_window(session, chat)[0]
+    world.now += timedelta(minutes=10)
+    await world.sweep("Run report.")
+    with Session(world.engine) as session:
+        reloaded = stored_window(session, chat)[0][-1]["id"]
+    assert (await world.say("First tab.", "Yes.", chat=chat, seen_message_id=reloaded)).status_code == 200
+    # The second tab's view is older than the run, although a user's turn now follows the run.
+    refused = await world.say("Second tab.", chat=chat, chat_history=old, seen_message_id=old[-1]["id"])
+    assert (refused.status_code, refused.json()) == (409, {"code": "agent.schedule.running"})
+
+
+async def test_a_fork_keeps_the_run_and_takes_a_send(world: _World) -> None:
+    """A fork that shows its saved messages can send; one that shows no ids has not seen the run (SCH-h-3)."""
+    chat = await _loop_chat(world)
+    world.now += timedelta(minutes=10)
+    await world.sweep("Run report.")
+    made = await world.call("POST", f"/agent/conversations/{chat}/fork", json={"user_turns": 2})
+    assert made.status_code in (200, 201), made.text
+    fork = made.json()["id"]
+    with Session(world.engine) as session:
+        saved = stored_window(session, fork)[0]
+    assert [turn["content"] for turn in saved][-2:] == ["Check the build.", "Run report."]
+    bare = [{"role": turn["role"], "content": turn["content"]} for turn in saved]
+    assert (await world.say("Go on.", chat=fork, chat_history=bare)).status_code == 409
+    answer = await world.say("Go on.", "Sure.", chat=fork, seen_message_id=saved[-1]["id"])
+    assert answer.status_code == 200, answer.text
 
 
 async def test_a_scheduled_turn_waits_when_a_turn_was_stored_after_it_read_the_chat(

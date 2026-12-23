@@ -73,16 +73,19 @@ def stored_window(session: Session, conversation_id: str) -> tuple[list[dict[str
     return turns, summary
 
 
-def misses_scheduled_turn(session: Session, conversation_id: str, known: set[int | None]) -> bool:
-    """Tell whether a history lacks the chat's latest scheduled turn, which a client may not show yet.
+def misses_scheduled_turn(session: Session, conversation_id: str, seen: int) -> bool:
+    """Tell whether the chat's latest scheduled turn is newer than what a client showed.
+
+    Message ids only grow, so one id says what the client saw. The part of the chat that its
+    history sends does not matter.
 
     Args:
         session: The open session.
         conversation_id: The chat.
-        known: The message ids that the history names.
+        seen: The newest saved message id that the client showed, or 0.
 
     Returns:
-        True when the scheduled prompt or its stored reply is not in the history and no later summary covers it.
+        True when the scheduled prompt or its stored reply is newer than ``seen``.
     """
     in_chat = AgentMessageModel.conversation_id == conversation_id
     prompt = session.scalar(
@@ -99,13 +102,11 @@ def misses_scheduled_turn(session: Session, conversation_id: str, known: set[int
         .where(in_chat, AgentMessageModel.id >= prompt)
         .order_by(AgentMessageModel.id)
     ).all()
-    if any((row.router_metadata or {}).get("compaction") for row in rows[1:]):
-        return False
     for row in rows:
         if row.role == "user" and row.id != prompt and not (row.router_metadata or {}).get("steer"):
             return False
-        # The window sends no empty turn, so its id cannot be known. A steer may still show without its id.
-        if row.id not in known and row.content.strip() and (row.role == "assistant" or row.id == prompt):
+        # A client gets no id for an empty reply. A steer may still show without its id.
+        if row.id > seen and row.content.strip() and (row.role == "assistant" or row.id == prompt):
             return True
     return False
 

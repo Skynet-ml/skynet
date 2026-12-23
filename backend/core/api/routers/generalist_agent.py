@@ -367,6 +367,13 @@ class GeneralistAgentRequest(BaseModel):
             "the edited turn when several stored turns share its text."
         ),
     )
+    seen_message_id: int | None = Field(
+        default=None,
+        description=(
+            "The newest saved message id that the client showed when the user sent this message. The server "
+            "refuses the turn with 409 when a scheduled run stored a newer message in the chat."
+        ),
+    )
     locale: str | None = Field(
         default=None,
         description=(
@@ -4084,6 +4091,12 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
                         schedule_title=schedule.run.title if schedule else None,
                     )
                     carried = None
+                    # A wake turn sends no history: its CLI session holds the chat.
+                    guarded = schedule is None and req.user_message != _WAKE_MARK
+                    seen = req.seen_message_id
+                    # Before the discard, so an edit never deletes a run that the user did not see.
+                    if guarded and seen is not None and misses_scheduled_turn(session, cid, seen):
+                        raise DomainError("agent.schedule.running", status=409)
                     # The discard deletes the rows, so the steers are read first.
                     steers = (
                         {
@@ -4125,13 +4138,12 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
                     known = {turn.id for turn in req.chat_history}
                     if schedule is not None and misses_newest_turn(session, cid, known):
                         raise DomainError(BUSY_CODE, status=409)
-                    # A wake turn sends no history: its CLI session holds the chat.
-                    if (
-                        schedule is None
-                        and req.user_message != _WAKE_MARK
-                        and misses_scheduled_turn(session, cid, known)
-                    ):
-                        raise DomainError("agent.schedule.running", status=409)
+                    # An older client sends only its cut history, so its check follows the discard. The
+                    # summary of a replaced message covers every run before that message.
+                    if guarded and seen is None and carried is None:
+                        shown = max((turn.id or 0 for turn in req.chat_history), default=0)
+                        if misses_scheduled_turn(session, cid, shown):
+                            raise DomainError("agent.schedule.running", status=409)
                     keep = None
                     if _rewinds(req):
                         # T3 counts provider turns: the CLI drops what came after the last kept

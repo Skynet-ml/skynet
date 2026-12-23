@@ -38,6 +38,8 @@ export interface AgentMessage {
   hidden?: boolean;
   /** A user turn that a loop or a schedule started: the transcript labels it, and it is not the user's message. */
   scheduled?: { title: string };
+  /** A user turn that the server refused for a scheduled run. It is the last message, and the next send takes it along. */
+  unsent?: boolean;
   /** Images, video and audio sent with a user turn; each id is the stored file's id. */
   media?: readonly MediaAttachment[];
   /**

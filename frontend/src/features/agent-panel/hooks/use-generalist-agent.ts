@@ -321,6 +321,8 @@ interface PendingRun {
   regenerate: boolean;
   /** User turn this message edits; the backend drops its stored copy and every later row. */
   editUserTurn: { text: string; occurrence: number } | null;
+  /** The newest saved message id on view at the send, or 0. */
+  seen: number;
   /** Ids of the stored images, video and audio sent with the message. */
   mediaIds: string[];
   /** For each sent original, the id of the file card it belongs to (SKY-782). */
@@ -346,6 +348,8 @@ interface SessionRuntime {
   turnStart: number;
   /** Edit target of the latest run until the server confirms it saved the turn. */
   unsavedEdit: { text: string; occurrence: number } | null;
+  /** The newest saved message id that the chat showed so far; an edit takes messages off the view. */
+  seen: number;
   /** Where the latest turn runs; its approval confirm goes to the same place. */
   source: ApiSource;
   /** A hidden send that came during a manual /compact; it runs when the compaction ends. */
@@ -408,17 +412,45 @@ function turnFastMode(fast: boolean, sent: string | null): boolean {
 /** The server's refusal of a turn while a scheduled run works, or whose history lacks that run's reply. */
 export const SCHEDULE_RUNNING_CODE = "agent.schedule.running";
 
+/** One message with the words and files of `turns`, oldest first, for the next send. */
+function joinUnsent(turns: readonly AgentMessage[]): AgentMessage {
+  const media = turns.flatMap((m) => m.media ?? []);
+  return {
+    role: "user",
+    content: turns.flatMap((m) => m.content || []).join("\n\n"),
+    createdAt: turns.at(-1)?.createdAt,
+    ...(turns.every((m) => m.hidden) ? { hidden: true } : {}),
+    ...(media.length ? { media } : {}),
+    unsent: true,
+  };
+}
+
 /**
- * The saved messages, plus the chat's last user turn when the user stopped it before the server
- * saved it, or the server refused it. Only such a turn has no reply text and is once more in the
- * shown chat than in the saved one.
+ * The saved messages, plus the user turns at the chat's end that the server did not save: the user
+ * stopped them early, or the server refused them for a scheduled run. Such a turn has no id and no
+ * reply. One without the `unsent` mark can be saved all the same, so it counts only when the shown
+ * chat has it once more than the saved one. After a refusal they become one message, so a Retry
+ * sends all of them.
  */
-function withUnsentTurn(shown: AgentMessage[], saved: AgentMessage[], refused: boolean): AgentMessage[] {
-  const at = shown.findLastIndex((m) => m.role === "user" && !m.scheduled && (refused || !m.hidden));
-  if (at < 0 || shown.slice(at + 1).some((m) => m.content || m.toolCalls?.length)) return saved;
-  const turns = (list: AgentMessage[]) =>
-    list.filter((m) => m.role === "user" && !m.scheduled && m.content === shown[at]!.content).length;
-  return turns(shown) > turns(saved) ? [...saved, ...shown.slice(at)] : saved;
+function withUnsentTurns(shown: AgentMessage[], saved: AgentMessage[], refused: boolean): AgentMessage[] {
+  const same = (list: AgentMessage[], content: string) =>
+    list.filter((m) => m.role === "user" && !m.scheduled && !m.unsent && m.content === content).length;
+  const kept: AgentMessage[] = [];
+  // A stopped turn keeps its empty reply.
+  let reply: AgentMessage[] = [];
+  for (let at = shown.length - 1; at >= 0; at--) {
+    const m = shown[at]!;
+    if (m.role === "assistant" && !m.content && !m.toolCalls?.length) {
+      reply = refused ? [] : [m];
+      continue;
+    }
+    if (m.role !== "user" || m.scheduled || m.id !== undefined) break;
+    const once = same(shown.slice(0, at + 1), m.content) > same(saved, m.content);
+    if ((refused || !m.hidden) && (m.unsent || once)) kept.unshift(m, ...reply);
+    reply = [];
+  }
+  if (!kept.length) return saved;
+  return [...saved, ...(refused ? [joinUnsent(kept)] : kept)];
 }
 
 /**
@@ -467,6 +499,7 @@ function blankRuntime(): SessionRuntime {
     pendingRun: null,
     turnStart: 0,
     unsavedEdit: null,
+    seen: 0,
     source: "local",
     chatAllowedTools: new Set(),
   };
@@ -1026,6 +1059,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             regenerate: run.regenerate,
             edit_user_text: run.editUserTurn?.text,
             edit_user_occurrence: run.editUserTurn?.occurrence,
+            seen_message_id: run.seen || undefined,
             locale: getActiveLocale(),
             timezone: browserTimeZone(),
             model: sentModel ?? undefined,
@@ -1462,6 +1496,14 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 pendingInputs: [],
                 compacting: null,
               });
+              // A retry of a saved message stays that message. Any other refused turn is only here.
+              if (code === SCHEDULE_RUNNING_CODE && (!run.regenerate || run.editUserTurn)) {
+                // The chat changed, so the next send adds the edited text and deletes no saved message.
+                rt.unsavedEdit = null;
+                patchMessages(key, (prev) =>
+                  prev.map((m, i) => (i === run.userIndex ? { ...m, unsent: true } : m)),
+                );
+              }
               patchThinking(key, (segments) => closeThinking(segments, Date.now()));
               patchMessages(key, (prev) => {
                 const last = prev[prev.length - 1];
@@ -1597,6 +1639,14 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       compaction: AgentMessage["compaction"] = undefined,
       sentMedia: AgentMessage["media"] = undefined,
     ) => {
+      const waiting = history.at(-1);
+      if (waiting?.unsent && !regenerate && !editUserTurn) {
+        const both = joinUnsent([waiting, { role: "user", content: userMessage, hidden, media: sentMedia }]);
+        history = history.slice(0, -1);
+        userMessage = both.content;
+        hidden = both.hidden ?? false;
+        sentMedia = both.media;
+      }
       // An edit may take a file out of the message; its original stays out too.
       const media = messageMedia(sentMedia, userMessage);
       // A resend within the same session replaces its own in-flight or queued
@@ -1605,6 +1655,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const rt = getRuntime(key);
       rt.replyBuf = "";
       rt.unsavedEdit = editUserTurn;
+      for (const m of sessionsRef.current.get(key)?.messages ?? []) rt.seen = Math.max(rt.seen, m.id ?? 0);
 
       const userTurn: AgentMessage = {
         role: "user",
@@ -1641,6 +1692,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         trustMode: tm,
         regenerate,
         editUserTurn,
+        seen: rt.seen,
         mediaIds: media?.map((m) => m.id) ?? [],
         mediaCards: Object.fromEntries(
           (media ?? []).flatMap((m) => (m.kind === "document" && m.card ? [[m.id, m.card]] : [])),
@@ -1758,11 +1810,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       }
       const current = sessionsRef.current.get(key)?.messages ?? [];
       const truncated = current.slice(0, messageIndex);
-      const { regenerate, editUserTurn } = editMode(
-        current,
-        messageIndex,
-        runtimesRef.current.get(key)?.unsavedEdit ?? null,
-      );
+      // The server has no copy of an unsent message, so it goes as a new one.
+      const { regenerate, editUserTurn } = current[messageIndex]?.unsent
+        ? { regenerate: false, editUserTurn: null }
+        : editMode(current, messageIndex, runtimesRef.current.get(key)?.unsavedEdit ?? null);
       steerQueueFor(key).pause();
       const rt = runtimesRef.current.get(key);
       if (rt && sessionsRef.current.get(key)?.compacting?.reason === "manual") rt.syncCostAfterTurn = "due";
@@ -1805,9 +1856,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     const lastUser = current[lastUserIndex];
     if (!lastUser) return;
     const truncated = current.slice(0, lastUserIndex);
-    const { regenerate, editUserTurn } = retryMode(
-      runtimesRef.current.get(key)?.unsavedEdit ?? null,
-    );
+    // The server has no copy of an unsent message, so it goes as a new one.
+    const { regenerate, editUserTurn } = lastUser.unsent
+      ? { regenerate: false, editUserTurn: null }
+      : retryMode(runtimesRef.current.get(key)?.unsavedEdit ?? null);
     steerQueueFor(key).pause();
     requestRun(
       key,
@@ -2141,7 +2193,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         // A turn that began and ended during the read is not in this answer, so read again.
         if (now.messages !== before.messages) continue;
         const refused = now.status === "error";
-        const messages = withUnsentTurn(now.messages, loaded.messages, refused);
+        const messages = withUnsentTurns(now.messages, loaded.messages, refused);
         patchMessages(now.key, () => messages);
         patchSession(now.key, {
           savedAt: loaded.updatedAt,
