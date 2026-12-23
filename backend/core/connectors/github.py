@@ -457,6 +457,16 @@ def file_at(token: str | None, full_name: str, ref: str, path: str, max_bytes: i
     size = body.get("size") if isinstance(body.get("size"), int) else None
     if size is not None and size > max_bytes:
         return {"content": None, "size": size, "missing": False, "too_large": True}
+    # GitHub leaves the content out of this reply for a file above 1 MB; only the raw media type has it.
+    if body.get("encoding") == "none":
+        content, cut = download(
+            _contents_url(owner, name, path.strip("/")),
+            provider=PROVIDER,
+            headers=_headers(token, accept="application/vnd.github.raw+json"),
+            max_bytes=max_bytes,
+            params={"ref": ref} if ref else None,
+        )
+        return {"content": None if cut else content, "size": size, "missing": False, "too_large": cut}
     encoded = body.get("content")
     if body.get("encoding") != "base64" or not isinstance(encoded, str):
         raise DomainError("connectors.provider_error", status=502, provider=label(PROVIDER), status_code=200)

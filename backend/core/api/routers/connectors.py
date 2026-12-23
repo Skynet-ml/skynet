@@ -27,10 +27,10 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypeVar
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 from ...billing.mcp_broker import McpEndpointAuthError, McpToolRefusalError, McpToolsBroker
@@ -73,6 +73,8 @@ from .mcp_connections import end_sign_in
 
 SEARCH_LIMIT_MAX = 100
 GITHUB_FILE_MAX_BYTES = 1024 * 1024
+# A download or a file copy from a chat. FILE_BYTES_MAX in file-source.ts and COPY_FILE_MAX_BYTES in copy-file.ts match it.
+RAW_FILE_MAX_BYTES = 25 * 1024 * 1024
 # GitHub's own rule for a repository name: letters, digits, ``.``, ``-`` and ``_``, at most 100.
 # GitHub itself refuses ``.`` and ``..``; the route maps that refusal to 422.
 GITHUB_REPO_NAME_PATTERN = r"^[A-Za-z0-9._-]{1,100}$"
@@ -327,6 +329,39 @@ class GithubCreatedRepository(BaseModel):
     full_name: str
     default_branch: str
     commit: str
+
+
+def _raw_file(provider: str, path: str, content: bytes | None, too_large: bool) -> Response:
+    """Answer one file's bytes as a plain download that no browser can run.
+
+    Args:
+        provider: Where the file came from, for the error message.
+        path: The file path; its last part names the download.
+        content: The file's bytes, or ``None`` when they were not read.
+        too_large: Whether the file is over ``RAW_FILE_MAX_BYTES``.
+
+    Returns:
+        The bytes, always as ``application/octet-stream``.
+
+    Raises:
+        DomainError: 413 for a file over the limit; 404 for a missing one.
+    """
+    if too_large:
+        raise DomainError(
+            "connectors.import_too_large", status=413, max_mb=round(RAW_FILE_MAX_BYTES / (1024 * 1024), 1)
+        )
+    if content is None:
+        raise DomainError("connectors.not_found", status=404, provider=label(provider))
+    return Response(
+        content=content,
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(path.rsplit('/', 1)[-1], safe='')}",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+            "Cache-Control": "private, no-store",
+        },
+    )
 
 
 def local_folder(path: str) -> Path:
@@ -1405,6 +1440,35 @@ def create_connectors_router(*, job_store) -> APIRouter:
         token = _optional_github_token(user.username)
         return GithubFileResponse(**github.read_repo_file(token, repo, ref, path, GITHUB_FILE_MAX_BYTES))
 
+    @router.get(
+        "/connectors/github/raw",
+        response_class=Response,
+        summary="Download one file of a GitHub repository at a branch or commit",
+    )
+    def github_repository_raw_file(
+        user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
+        repo: str = Query(min_length=3, max_length=201),
+        path: str = Query(min_length=1, max_length=github.FILE_PATH_MAX),
+        ref: str = Query(default="", max_length=255),
+    ) -> Response:
+        """Send one repository file's bytes, for a download, a file copy or an image preview.
+
+        Args:
+            user: Authenticated caller.
+            repo: The repository as ``owner/name``.
+            path: File path inside the repository.
+            ref: Branch name or commit id; empty for the default branch.
+
+        Returns:
+            The file's bytes.
+
+        Raises:
+            DomainError: As :func:`github_repository_file` for a bad path; see also :func:`_raw_file`.
+        """
+        clean = github.clean_file_path(path)
+        found = github.file_at(_optional_github_token(user.username), repo, ref.strip(), clean, RAW_FILE_MAX_BYTES)
+        return _raw_file("github", clean, found["content"], found["too_large"])
+
     # Declared before the ``{provider}`` routes, so ``/connectors/local/...`` keeps its own handlers.
     @router.get(
         "/connectors/local/tree",
@@ -1480,6 +1544,40 @@ def create_connectors_router(*, job_store) -> APIRouter:
         except UnicodeDecodeError:
             return GithubFileResponse(path=file, binary=True)
         return GithubFileResponse(path=file, text=text)
+
+    @router.get(
+        "/connectors/local/raw",
+        response_class=Response,
+        summary="Download one file of a local folder (desktop app only)",
+    )
+    def local_folder_raw_file(
+        user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
+        path: str = Query(min_length=1, max_length=LOCAL_FOLDER_PATH_MAX),
+        file: str = Query(min_length=1, max_length=github.FILE_PATH_MAX),
+    ) -> Response:
+        """Send one local folder file's bytes, under the same rules as :func:`local_folder_file`.
+
+        Args:
+            user: Authenticated caller.
+            path: The folder's absolute path.
+            file: The file path from the folder root.
+
+        Returns:
+            The file's bytes.
+
+        Raises:
+            DomainError: As :func:`local_folder_file` for a refused path; see also :func:`_raw_file`.
+        """
+        base = local_folder(path)
+        try:
+            content, cut = read_folder_bytes(base, file, RAW_FILE_MAX_BYTES)
+        except DomainError as error:
+            if error.code != "connectors.not_found":
+                raise
+            return _raw_file("local", file, None, False)
+        except (FolderTreeError, OSError):
+            raise DomainError("connectors.invalid_ref", status=400) from None
+        return _raw_file("local", file, content, cut)
 
     # Declared after the GitHub routes, so ``/connectors/github/...`` keeps its own handlers.
     @router.get(
@@ -1612,6 +1710,38 @@ def create_connectors_router(*, job_store) -> APIRouter:
         module = repo_hosts.host(provider)
         secret = _secret(user.username, provider)
         return GithubFileResponse(**module.read_repo_file(secret.access_token, repo, ref, path, GITHUB_FILE_MAX_BYTES))
+
+    @router.get(
+        "/connectors/{provider}/raw",
+        response_class=Response,
+        summary="Download one file of a GitLab repository at a branch or commit",
+    )
+    def host_repository_raw_file(
+        provider: OtherRepoHost,
+        user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
+        repo: str = Query(min_length=3, max_length=REPO_PATH_MAX),
+        path: str = Query(min_length=1, max_length=github.FILE_PATH_MAX),
+        ref: str = Query(default="", max_length=255),
+    ) -> Response:
+        """Send one repository file's bytes, for a download, a file copy or an image preview.
+
+        Args:
+            provider: ``gitlab``.
+            user: Authenticated caller.
+            repo: The repository path.
+            path: File path inside the repository.
+            ref: Branch name or commit id; empty for the default branch.
+
+        Returns:
+            The file's bytes.
+
+        Raises:
+            DomainError: As :func:`host_repository_file` for a bad path; see also :func:`_raw_file`.
+        """
+        clean = github.clean_file_path(path)
+        token = _secret(user.username, provider).access_token
+        found = repo_hosts.host(provider).file_at(token, repo, ref.strip(), clean, RAW_FILE_MAX_BYTES)
+        return _raw_file(provider, clean, found["content"], found["too_large"])
 
     @router.put(
         "/connectors/{provider}/credentials",

@@ -1062,6 +1062,62 @@ def test_local_folder_file_reads_text_and_flags_the_rest(local_folder: Path, mon
     assert read(".git/config") == {**flags, "path": ".git/config", "missing": True}
 
 
+def test_local_folder_raw_file_sends_bytes_under_the_same_path_rules(
+    local_folder: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A raw read sends the exact bytes, and refuses links, folders, secrets and paths out of the folder."""
+    client, _ = _make_client()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret")
+    (local_folder / "escape.txt").symlink_to(outside)
+    (local_folder / "big.bin").write_bytes(b"x" * 65)
+    monkeypatch.setattr("core.api.routers.connectors.RAW_FILE_MAX_BYTES", 64)
+
+    def read(file: str) -> httpx.Response:
+        """Read one file of the folder through the raw route."""
+        return client.get("/connectors/local/raw", params={"path": str(local_folder), "file": file})
+
+    image = read("logo.png")
+    assert image.status_code == 200, image.text
+    assert image.content == (local_folder / "logo.png").read_bytes()
+    assert image.headers["content-type"] == "application/octet-stream"
+    assert image.headers["content-disposition"] == "attachment; filename*=UTF-8''logo.png"
+    assert image.headers["x-content-type-options"] == "nosniff"
+    assert "sandbox" in image.headers["content-security-policy"]
+    assert read("big.bin").status_code == 413
+    assert read("gone.py").status_code == 404
+    assert read("ignored.txt").status_code == 404
+    for bad in ("escape.txt", "../outside.txt", str(outside), ".env", "src"):
+        refused = read(bad)
+        assert refused.status_code in (400, 404), bad
+        assert b"secret" not in refused.content
+
+
+@pytest.mark.usefixtures("vault_key", "generic_oauth_off")
+def test_github_raw_file_reads_a_file_above_one_megabyte() -> None:
+    """GitHub leaves a large file out of its JSON reply, so the route streams the raw file up to the limit."""
+    client, _ = _make_client()
+    data = b"\x00" * (5 * 1024 * 1024)
+    with (
+        patch("core.connectors.transport.CLIENT.request", side_effect=_github_picker_api),
+        patch("core.connectors.github.download", return_value=(data, False)) as download,
+    ):
+        client.put("/connectors/github/credentials", json={"fields": {"token": "ghp_secret"}})
+        small = client.get("/connectors/github/raw", params={"repo": "octo/app", "path": "logo.png"})
+        large = client.get("/connectors/github/raw", params={"repo": "octo/app", "path": "data.bin"})
+        download.return_value = (data, True)
+        cut = client.get("/connectors/github/raw", params={"repo": "octo/app", "path": "data.bin"})
+        missing = client.get("/connectors/github/raw", params={"repo": "octo/app", "path": "gone.py"})
+        bad = client.get("/connectors/github/raw", params={"repo": "octo/app", "path": "../etc/passwd"})
+    assert small.content == b"\x89PNG\x00"
+    assert large.status_code == 200
+    assert large.content == data
+    assert download.call_args.kwargs["headers"]["Accept"] == "application/vnd.github.raw+json"
+    assert cut.status_code == 413
+    assert missing.status_code == 404
+    assert bad.status_code == 400
+
+
 def test_local_folder_file_keeps_a_real_replacement_char_as_text(local_folder: Path) -> None:
     """Valid UTF-8 that holds a real U+FFFD reads as text, as the GitHub route decodes strictly (SKY-1001)."""
     client, _ = _make_client()
