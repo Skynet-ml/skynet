@@ -10,6 +10,7 @@ import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 import { parseMessageTime } from "@/shared/ui/agent/message-time";
 import { parseTurnStats } from "@/shared/ui/agent/turn-stats";
 import type { NarrationPart } from "@/shared/lib/narration";
+import { storedTags } from "@/shared/ui/agent/tagged-content";
 import { parseThinkingRows } from "@/shared/lib/thinking-segments";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { msg } from "@/shared/lib/messages";
@@ -18,6 +19,7 @@ import { parseSourceKey, sourceKey } from "@/shared/lib/api-route";
 import type { ApiSource } from "@/shared/lib/api-route";
 import { parseWorkspace, rawWorkspace, type ChatWorkspace } from "./chat-workspace";
 import { parseCompaction } from "./compaction";
+import { forgetChatDraft } from "./composer-drafts";
 import { endComputerChat } from "./computer-state";
 import { beginPaneTabsSave, notePaneTabs, paneTabsLoadMark } from "./pane-tabs-api";
 import { hideKickoffs } from "./screen-agent";
@@ -122,7 +124,8 @@ function toMessage(raw: RawMessage): AgentMessage {
   const role: AgentMessage["role"] = raw.role === "assistant" ? "assistant" : "user";
   const compaction = parseCompaction(raw.compaction);
   const media = role === "user" ? parseStoredMedia(raw.media) : undefined;
-  const modelTags = role === "user" ? parseStoredModelTags(raw.model_tags) : undefined;
+  const modelTags =
+    role === "user" ? storedTags(raw.content, parseStoredModelTags(raw.model_tags)) : [];
   const modelParts = role === "user" ? parseStoredModelParts(raw.model_parts) : undefined;
   const notices = storedNotices(raw.notices, msg("agent.cli.compacted"));
   const todos = storedTodos(raw.todos);
@@ -149,7 +152,7 @@ function toMessage(raw: RawMessage): AgentMessage {
     createdAt: parseMessageTime(raw.created_at),
     ...(compaction ? { compaction } : {}),
     ...(media ? { media } : {}),
-    ...(modelTags ? { modelTags } : {}),
+    ...(modelTags.length ? { modelTags } : {}),
     ...(modelParts ? { modelParts } : {}),
     ...(typeof raw.id === "number" ? { id: raw.id } : {}),
     ...(typeof raw.side_cents === "number" && raw.side_cents > 0 ? { sideCents: raw.side_cents } : {}),
@@ -355,7 +358,10 @@ export async function deleteConversation(conversationId: string): Promise<boolea
   if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return false;
   try {
     const res = await fetchWithAuthRetry(conversationUrl(conversationId), { method: "DELETE" });
-    if (res.ok) endComputerChat(conversationId);
+    if (res.ok) {
+      endComputerChat(conversationId);
+      forgetChatDraft(conversationId);
+    }
     return res.ok;
   } catch {
     return false;

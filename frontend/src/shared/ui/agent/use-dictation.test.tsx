@@ -687,12 +687,16 @@ void it("puts Stop in the Send slot while a take records", async () => {
 });
 
 type HostProps = Partial<
-  Pick<React.ComponentProps<typeof Composer>, "chatKey" | "disabled" | "sendBlocked" | "streaming">
+  Pick<React.ComponentProps<typeof Composer>, "chatKey" | "onUpdate" | "disabled" | "sendBlocked" | "streaming">
 >;
 type MidTurnQueue = NonNullable<React.ComponentProps<typeof Composer>["midTurn"]>;
 
 /** Mount a composer that keeps its draft, as a chat does, and count its sends. */
-async function mountDraftComposer(initial: string, midTurn?: MidTurnQueue) {
+async function mountDraftComposer(
+  initial: string,
+  midTurn?: MidTurnQueue,
+  first: HostProps = {},
+) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -700,7 +704,7 @@ async function mountDraftComposer(initial: string, midTurn?: MidTurnQueue) {
   const state = { value: initial, set: (_props: HostProps) => {} };
   function Host() {
     const [value, setValue] = React.useState(initial);
-    const [props, setProps] = React.useState<HostProps>({ chatKey: 1 });
+    const [props, setProps] = React.useState<HostProps>({ chatKey: 1, ...first });
     state.value = value;
     state.set = (next) => setProps((current) => ({ ...current, ...next }));
     return (
@@ -796,6 +800,21 @@ void it("a chat change after Send keeps the words in the draft and sends nothing
   await composer.unmount();
   assert.deepEqual(sent, []);
   assert.equal(draft, "hello there");
+});
+
+void it("a chat change ends a running take, and its words go to the chat it started in", async () => {
+  const words: Record<string, string> = { a: "hello", b: "" };
+  const onUpdate = (chat: string) => (update: (text: string) => string) => {
+    words[chat] = update(words[chat]!);
+  };
+  const composer = await mountDraftComposer("hello", undefined, { onUpdate: onUpdate("a") });
+  await React.act(async () => composer.state.set({ chatKey: 2, onUpdate: onUpdate("b") }));
+  const stopped = recorders[0]!.state;
+  await React.act(async () => calls.at(-1)?.reply.resolve(ok("there")));
+  await settle();
+  await composer.unmount();
+  assert.equal(stopped, "inactive", "the microphone does not stay on in the other chat");
+  assert.deepEqual(words, { a: "hello there", b: "" });
 });
 
 for (const [name, props] of [

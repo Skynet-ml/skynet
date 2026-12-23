@@ -1,9 +1,10 @@
 "use client";
 
+import { endSession } from "@/shared/lib/end-session";
 import { Kbd } from "@/shared/ui/kbd";
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { signOut, useSession } from "next-auth/react";
+import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
 import {
   ChatsCircle,
@@ -141,12 +142,11 @@ export function GlobalSearch() {
               label: msg("app.shell.logout"),
               keywords: splitKeywords(msg("app.shell.search.kw.sign_out")),
               icon: SignOut,
-              run: () =>
-                isLocalMode()
-                  ? void unlinkHostedAccount().catch(() =>
-                      toast.error(msg("local_identity.sign_out_failed")),
-                    )
-                  : void signOut({ callbackUrl: "/login" }),
+              run: () => {
+                (isLocalMode() ? unlinkHostedAccount() : endSession("/login")).catch(() =>
+                  toast.error(msg("local_identity.sign_out_failed")),
+                );
+              },
             },
           ]
         : []),

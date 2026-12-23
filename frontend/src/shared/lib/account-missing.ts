@@ -30,13 +30,15 @@ export function announceAccountMissing(): void {
 
 /**
  * Wrap `signOut` so a burst of missing-account 401s (every open request fails
- * at once) signs out only once.
+ * at once) signs out only once. After a failed sign-out the next 401 tries again.
  */
-export function signOutOnce(signOut: () => unknown): () => void {
+export function signOutOnce(signOut: () => Promise<unknown>): () => void {
   let started = false;
   return () => {
     if (started) return;
     started = true;
-    void signOut();
+    signOut().catch(() => {
+      started = false;
+    });
   };
 }

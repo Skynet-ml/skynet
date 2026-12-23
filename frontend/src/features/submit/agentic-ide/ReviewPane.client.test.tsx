@@ -630,6 +630,120 @@ void test("a queued comment opens the pane at its line", async () => {
   await ide.unmount();
 });
 
+void test("ten comments on a file match its lines once, and only when that file changes", async (t) => {
+  let state: ReturnType<typeof useWizardStateOptional>;
+  function Probe() {
+    state = useWizardStateOptional();
+    return null;
+  }
+  const chat = (data: string, other: string) => (
+    <Session>
+      <WizardStateProvider>
+        <AgenticIde
+          chat={<div />}
+          texts={{ "d.json": data, "z.py": other }}
+          repo={null}
+          busy={false}
+          onWrite={noop}
+        />
+        <Probe />
+      </WizardStateProvider>
+    </Session>
+  );
+  const on = Array.from({ length: 12 }, (_, i) => `counted line ${i}`).join("\n");
+  const ide = await mount(chat(`start\n${on}\nend`, "x"));
+  // Only a line map reads the text the user commented on, and it splits it once.
+  const split = String.prototype.split;
+  let maps = 0;
+  t.mock.method(String.prototype, "split", function (this: string, ...args: [string]) {
+    if (String(this) === on) maps++;
+    return Reflect.apply(split, this, args) as string[];
+  });
+  const mapsFor = async (change: () => Promise<void>) => {
+    maps = 0;
+    await change();
+    return maps;
+  };
+  assert.equal(await mapsFor(() => ide.render(chat(`start\n${on}\nend!`, "x"))), 0, "no comment");
+  const add = async () =>
+    React.act(async () => {
+      for (let line = 1; line <= 10; line++)
+        state!.addLineComment({ path: "d.json", line, text: "c", on });
+    });
+  assert.equal(await mapsFor(add), 1, "ten new comments");
+  assert.equal(await mapsFor(() => ide.render(chat(`start\n${on}\nend!`, "xy"))), 0, "other file");
+  assert.equal(await mapsFor(() => ide.render(chat(`new\nstart\n${on}\nend!`, "xy"))), 1, "its file");
+  assert.deepEqual(
+    state!.lineComments.map((c) => c.line),
+    Array.from({ length: 10 }, (_, i) => i + 3),
+  );
+  await ide.unmount();
+});
+
+void test("a comment stays on its line when the file changes with no IDE on screen", async () => {
+  let state: ReturnType<typeof useWizardStateOptional>;
+  function Probe() {
+    state = useWizardStateOptional();
+    return null;
+  }
+  // A new key is a chat switch: the page mounts a new IDE for each chat.
+  const chat = (
+    key: string | null,
+    text: string,
+    more: { loading?: boolean; deleted?: string[] } = {},
+  ) => (
+    <Session>
+      <WizardStateProvider>
+        {key !== null && (
+          <AgenticIde
+            key={key}
+            chat={<div />}
+            texts={{ "a.py": text }}
+            repo={null}
+            busy={false}
+            onWrite={noop}
+            {...more}
+          />
+        )}
+        <Probe />
+      </WizardStateProvider>
+    </Session>
+  );
+  const seen = () => state!.lineComments.map(({ line, lost }) => (lost ? "lost" : line));
+  const view = await mount(chat("one", "x = 1\ny = 2\n"));
+  await click(byLabel(view.container, "Comment on line 2")[0]!);
+  await typeInto(view.container.querySelector("textarea")!, "Rename y");
+  await click(byLabel(view.container, "Add comment")[0]!);
+  assert.deepEqual(seen(), [2]);
+  const id = lineCommentId(state!.lineComments[0]!);
+
+  await view.render(chat("two", "a = 0\nx = 1\ny = 2\n"));
+  assert.deepEqual(seen(), [3], "it moves with a line added while the chat was closed");
+  await view.render(chat("two", "a = 0\nb = 0\nx = 1\ny = 2\n"));
+  assert.deepEqual(seen(), [4], "it moves with a write on screen");
+  await view.render(chat("two", "a = 0\nx = 1\nz = 3\n"));
+  assert.deepEqual(seen(), ["lost"], "its line is gone");
+  assert.equal(view.container.querySelector("[data-comment-id]"), null, "no other line shows it");
+  await view.render(chat("three", "y = 2\n", { loading: true }));
+  assert.deepEqual(seen(), ["lost"], "the chat's files are not here yet");
+  await view.render(chat("three", "y = 2\n", { deleted: ["a.py"] }));
+  assert.deepEqual(seen(), ["lost"], "the run deletes the file");
+  await view.render(chat("three", "y = 2\n"));
+  assert.deepEqual(seen(), [1], "a line that comes back is found again");
+  assert.equal(lineCommentId(state!.lineComments[0]!), id, "it keeps its id");
+  await view.render(chat(null, ""));
+  assert.deepEqual(seen(), ["lost"], "with no IDE nothing knows the file");
+
+  await React.act(async () => state!.updateLineComment(state!.lineComments[0]!, "Drop y"));
+  assert.deepEqual(
+    state!.lineComments.map((c) => c.text),
+    ["Drop y"],
+  );
+  await React.act(async () => state!.removeLineComment(state!.lineComments[0]!));
+  assert.equal(state!.lineComments.length, 0);
+  await view.unmount();
+});
+
 void test("the chat floats only while the IDE docks it", async () => {
   let state: ReturnType<typeof useWizardStateOptional>;
   function Probe() {

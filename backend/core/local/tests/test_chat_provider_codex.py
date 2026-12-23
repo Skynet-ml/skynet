@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from core.api.model_catalog import REASONING_EFFORTS
 from core.local.chat_providers import codex
 from core.local.chat_providers.base import (
     PROVIDER_CAPABILITIES,
@@ -1185,6 +1186,25 @@ def test_a_codex_elicitation_names_the_mcp_tool_only_from_codex_metadata(
         identity: The expected server and tool.
     """
     assert codex._elicitation_tool(params) == identity
+
+
+@pytest.mark.parametrize("effort", [level for level in REASONING_EFFORTS if level != "none"])
+async def test_codex_gets_each_effort_that_the_menu_can_offer(tmp_path: Path, fake_codex: Path, effort: str) -> None:
+    """Each level of the request schema reaches the turn, also ``max``.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        effort: The picked effort.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        await _run(session, _config(tmp_path, "text", options=TurnOptions(effort=effort)))
+    finally:
+        await session.close()
+    turn = _sent(tmp_path, "turn/start")
+    assert turn["effort"] == effort
+    assert turn["collaborationMode"]["settings"]["reasoning_effort"] == effort
 
 
 async def test_an_effort_codex_does_not_take_is_left_out(tmp_path: Path, fake_codex: Path) -> None:

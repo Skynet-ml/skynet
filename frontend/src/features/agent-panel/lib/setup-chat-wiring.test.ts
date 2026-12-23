@@ -53,6 +53,7 @@ type UserInputRequestPayload = import("./types").UserInputRequestPayload;
 
 const hook = "src/features/agent-panel/hooks/use-generalist-agent.ts";
 const panel = "src/features/agent-panel/components/GeneralistPanel.tsx";
+const composeTurnFile = "src/features/agent-panel/hooks/compose-turn.ts";
 const wizard = "src/features/submit/hooks/use-unified-wizard.tsx";
 const conversationApi = "src/features/agent-panel/lib/conversation-api.ts";
 
@@ -134,15 +135,19 @@ test("the setup chat takes the server's id from its first saved turn", () => {
   const kept: (string | null)[] = [];
   const seen: string[] = [];
   const adopted: string[] = [];
+  const drafts: string[][] = [];
   const shownChatRef = { current: null as string | null };
   const meta = expression(panel, "handleConversationMeta", {
     store: { upsertFromMeta: () => {}, setActiveId: () => {}, markSeen: (id: string) => seen.push(id) },
     setupChatRef: { current: "setup-1" }, adoptedSetupChatId, keepSetupChat: (id: string | null) => kept.push(id),
     draftWorkspaceRef: { current: null }, setDraftWorkspace: () => {}, setWorkspaceOverride: () => {},
     shownChatRef, adoptPaneTabs: (id: string) => adopted.push(id),
+    draftOpsRef: { current: { adoptChat: (key: string, id: string) => drafts.push([key, id]) } },
   });
-  meta("c1", "Title", { isActive: true, conversationId: "c1" });
-  meta("c2", "Other", { isActive: false, conversationId: "c2" });
+  meta("c1", "Title", { isActive: true, conversationId: "c1", sessionKey: "k1" });
+  meta("c2", "Other", { isActive: false, conversationId: "c2", sessionKey: "k2" });
+  // The draft of a chat that is off screen moves to its id too.
+  assert.deepEqual(drafts, [["k1", "c1"], ["k2", "c2"]]);
   assert.deepEqual(kept, ["c1"]);
   assert.deepEqual(seen, ["c1"]);
   // Only a blank chat on screen hands its pane tabs to the new chat (SKY-1150).
@@ -169,6 +174,10 @@ function setupChat(options: {
 } = {}) {
   const log: unknown[][] = [];
   const moves: unknown[] = [];
+  const drafts: string[] = [];
+  const draftOpsRef = {
+    current: { dropSetup: () => drafts.push("drop"), restartSetup: () => drafts.push("restart") },
+  };
   const kickedScreensRef = { current: new Set(options.kicked ?? []) };
   const kickoffTurnRef = { current: null as unknown };
   const setupChatRef = { current: options.setupId === undefined ? "c1" : options.setupId };
@@ -186,7 +195,7 @@ function setupChat(options: {
     moves.push(open);
   };
   const restartSetupChat = expression(panel, "restartSetupChat", {
-    setupMessagesRef, keepSetupChat, newSetupChatId, openConversation,
+    setupMessagesRef, keepSetupChat, newSetupChatId, openConversation, draftOpsRef,
   });
   const retryInNewSetupChat = expression(panel, "retryInNewSetupChat", {
     unansweredTurn, restartSetupChat, SCREEN_KICKOFF, shownScreenRef, kickoffTurnRef, withMarks,
@@ -197,7 +206,7 @@ function setupChat(options: {
   });
   const openSetupChat = expression(panel, "openSetupChat", {
     keepSetupChat, newSetupChatId, isSavedSetupChat, openConversation, settleSetupLoad, setupChatRef,
-    shownScreenRef, setupRunRef, kickedScreensRef,
+    shownScreenRef, setupRunRef, kickedScreensRef, draftOpsRef,
     newSession: () => log.push(["new"]),
     noteMissedReply: (id: string) => log.push(["missed", id]),
     activateConversation: (id: string) => (log.push(["activate", id]), options.active ?? false),
@@ -205,7 +214,7 @@ function setupChat(options: {
     loadConversation: (id: string) => (log.push(["load", id]), (options.load ?? (async () => ({ detail: null, missing: false })))(id)),
   });
   return {
-    log, moves, setupChatRef, liveChatRef, setupMessagesRef, shownScreenRef, kickedScreensRef, kickoffTurnRef,
+    log, moves, drafts, setupChatRef, liveChatRef, setupMessagesRef, shownScreenRef, kickedScreensRef, kickoffTurnRef,
     settleSetupLoad, openSetupChat, restartSetupChat, retryInNewSetupChat,
   };
 }
@@ -225,12 +234,16 @@ test("a new setup chat starts with no server id and its kickoff, so its first tu
   assert.equal(chat.log.length, 3);
   assert.match(String(chat.log[0][1]), /^setup-/);
   assert.deepEqual(chat.log.slice(1), [["new"], ["kickoff", "brief"]]);
+  // The text of a setup that ended with no server id does not show here.
+  assert.deepEqual(chat.drafts, ["drop"]);
 });
 
 test("a tab-only setup chat from an older build opens with no server id", async () => {
   const chat = setupChat({ setupId: "setup-1" });
   await chat.openSetupChat({ id: "setup-1", messages: tab }, "brief");
   assert.deepEqual(chat.log, [["open", null, tab], ["kickoff", "brief"]]);
+  // It is the same setup, so its text stays.
+  assert.deepEqual(chat.drafts, []);
 });
 
 test("a reopened setup chat shows the tab copy, loads the server copy, then sends its kickoff", async () => {
@@ -305,6 +318,7 @@ test("a restarted setup chat takes the old chat's queued follow-ups", () => {
   const chat = setupChat({ live: { id: "c1", messages: tab } });
   chat.restartSetupChat(tab);
   assert.deepEqual(chat.moves, [{ moveQueue: true }]);
+  assert.deepEqual(chat.drafts, ["restart"]);
 });
 
 test("openConversation moves the shown chat's queued follow-ups when asked, and holds them", async () => {
@@ -616,7 +630,7 @@ test("the panel starts a new setup chat through newSetupChatStart", () => {
 });
 
 test("the panel tells the composer which chat it shows, so a waiting voice send never goes to another chat", () => {
-  assert.match(source(panel), /<Composer\n(?:(?!\/>)[\s\S])*?\bchatKey=\{chatView\.key\}/);
+  assert.match(source(panel), /<Composer\n(?:(?!\/>)[\s\S])*?\bchatKey=\{draftId\}/);
 });
 
 test("the wizard keeps its setup on the server only, under the chat's id", () => {
@@ -1013,13 +1027,18 @@ test("Send reads the ready media and the wait reason for the draft's own file ca
   const submit = expression(panel, "handleSubmit", {
     draft: "see report.pdf",
     lineComments: [],
-    splitPastes: () => ({ files: [{ name: "report.pdf", id: "c-1" }] }),
+    composeTurn: expression(composeTurnFile, "composeTurn", {
+      splitPastes: () => ({ files: [{ name: "report.pdf", id: "c-1" }] }),
+      toast: { info: (text: string) => calls.push(`toast ${text}`) },
+      msg: (key: string) => key,
+    }),
+    datasetDraft: {},
+    modelTags: [],
+    compacting: false,
     chatMedia: {
       ready: (files: { id: string }[]) => (calls.push(`ready ${cards(files)}`), null),
       blocked: (files: { id: string }[]) => (calls.push(`blocked ${cards(files)}`), "wait"),
     },
-    toast: { info: (text: string) => calls.push(`toast ${text}`) },
-    msg: (key: string) => key,
   });
   submit();
   assert.deepEqual(calls, ["ready c-1", "blocked c-1", "toast wait"]);
@@ -1034,8 +1053,9 @@ test("a confirmed dataset card stores its file's original under the card's id (S
       webChat,
       setConfirmedUploadCalls: (update: (c: ReadonlySet<string>) => ReadonlySet<string>) =>
         (uploads = update(uploads)),
+      draftId: "d-1",
       datasetDraft: { attach: (...args: unknown[]) => (calls.push(["attach", ...args]), "card-1") },
-      addOriginals: (files: unknown) => calls.push(["addOriginals", files]),
+      addOriginals: (...args: unknown[]) => calls.push(["addOriginals", ...args]),
     });
     confirm("call-1", { fileName: "qa.xlsx" }, file);
     assert.deepEqual(
@@ -1043,19 +1063,24 @@ test("a confirmed dataset card stores its file's original under the card's id (S
       webChat
         ? []
         : [
-            ["attach", { fileName: "qa.xlsx" }, "call-1"],
-            ["addOriginals", [{ file, card: "card-1" }]],
+            ["attach", { fileName: "qa.xlsx" }, "call-1", "d-1"],
+            ["addOriginals", [{ file, card: "card-1" }], "d-1"],
           ],
     );
     // The turn drops a confirmed upload card, so it does not split the steps (SKY-783).
     assert.deepEqual([...uploads], webChat ? [] : ["call-1"]);
+    // A file that another chat read goes to that chat, also while a web chat shows.
+    calls.length = 0;
+    confirm(undefined, { fileName: "qa.xlsx" }, file, "d-2");
+    assert.deepEqual(calls, [
+      ["attach", { fileName: "qa.xlsx" }, undefined, "d-2"],
+      ["addOriginals", [{ file, card: "card-1" }], "d-2"],
+    ]);
   }
   assert.match(source(panel), /if \(confirmedUploadCalls\.has\(call\.id\)\) return null;/);
-  // A switch to a hosted chat drops a composer read under way, as a chat switch does.
-  assert.match(
-    source(panel),
-    /useComposerDatasetAttach\(\s*`\$\{agent\.sessionKey\}:\$\{webChat\}`/,
-  );
+  // A read belongs to the draft it started in, and a deleted chat gets none.
+  assert.match(source(panel), /useComposerDatasetAttach\(\s*draftId,/);
+  assert.match(source(panel), /if \(hasDraft\(chat\)\) handleDatasetConfirm\(/);
   // The composer reads a dataset file itself, except in a hosted chat, where it
   // stays a plain file card (SKY-783).
   assert.match(source(panel), /claimsFile=\{webChat \? undefined : isDatasetFile\}/);
@@ -1067,28 +1092,50 @@ function datasetSubmit(options: {
   staging?: boolean;
   compacting?: boolean;
   media?: { kind: string }[];
-  modelTags?: { value: string; label: string }[];
+  draft?: string;
+  answers?: string;
+  modelTags?: { value: string; label: string; at?: [number, number][] }[];
   noCard?: boolean;
   sendFails?: boolean;
   late?: UserInputRequestPayload[];
 }) {
   const calls: unknown[][] = [];
+  const toast = { info: (text: string) => calls.push(["toast", text]) };
+  const moveTags = (
+    text: string,
+    tags: { at?: [number, number][] }[],
+    change: (text: string) => string,
+  ) => {
+    const by = change(text).lastIndexOf(text.trim()) - text.indexOf(text.trim());
+    return tags.map((tag) =>
+      tag.at ? { ...tag, at: tag.at.map(([a, b]) => [a + by, b + by]) } : tag,
+    );
+  };
   const submit = expression(panel, "handleSubmit", {
-    draft: "use it <card>",
+    draft: options.draft ?? "use it <card>",
     modelTags: options.modelTags ?? [],
-    setModelTags: (tags: unknown[]) => tags.length && calls.push(["setModelTags", tags]),
+    moveTags,
     lineComments: [],
-    splitPastes: () => ({ files: [] }),
     chatMedia: {
       ready: () => options.media ?? [],
       filePaths: () => [],
       blocked: () => null,
       clear: () => calls.push(["clear media"]),
     },
-    withFilePaths: (text: string) => text,
-    toast: { info: (text: string) => calls.push(["toast", text]) },
+    composeTurn: expression(composeTurnFile, "composeTurn", {
+      splitPastes: () => ({ files: [] }),
+      withFilePaths: (text: string) => text,
+      joinLineComments: (text: string) => text,
+      toast,
+      MAX_MODEL_TAGS: 8,
+      moveTags,
+      formatMsg: (key: string, params: { count?: number; tag?: string }) =>
+        `${key}:${params.count ?? params.tag}`,
+      msg: (key: string) => key,
+    }),
+    toast,
     msg: (key: string) => key,
-    joinLineComments: (text: string) => text,
+    commentsReady: () => true,
     compacting: options.compacting ?? false,
     datasetDraft: {
       staging: () => options.staging ?? false,
@@ -1098,10 +1145,11 @@ function datasetSubmit(options: {
     agent: { lateInputs: options.late ?? [], pendingInputs: [], send: (...args: unknown[]) => (calls.push(["send", ...args]), !options.sendFails) },
     setDraft: (text: string) => calls.push(["setDraft", text]),
     clearLineComments: () => {},
-    asked: null,
+    asked: options.answers ? { questions: [] } : null,
     askAnswers: [],
     streaming: false,
-    withAnswersSoFar: (_questions: unknown, _answers: unknown, typed: string) => typed,
+    withAnswersSoFar: (_questions: unknown, _answers: unknown, typed: string) =>
+      `${options.answers}\n\n${typed}`,
     inputStates: {},
     editingTurn: false,
     withLatePicks,
@@ -1253,9 +1301,28 @@ test("Send passes the tagged models, and a /compact or a refused Send keeps them
   ]);
 });
 
+test("Send moves each tag with its text: the space before it goes, picked answers come first", () => {
+  const tag = { value: "codex-cli/gpt", label: "GPT-6" };
+  const sent = (answers?: string) =>
+    datasetSubmit({
+      noCard: true,
+      answers,
+      draft: "  ask @GPT-6 ",
+      modelTags: [{ ...tag, at: [[6, 12]] }],
+    }).find(([name]) => name === "send");
+  for (const answers of [undefined, "Asked: @GPT-6"]) {
+    const [, message, , options] = sent(answers) as [string, string, unknown, { modelTags: { at: [number, number][] }[] }];
+    const [start, end] = options.modelTags[0]!.at[0]!;
+    assert.equal(message.slice(start, end), "@GPT-6");
+    assert.equal(start, message.lastIndexOf("@GPT-6"));
+  }
+});
+
 test("a mid-turn Send with the dataset card goes through handleSubmit, not the queue (SKY-780)", () => {
   const submitted: string[] = [];
+  let ready = true;
   const accepts = expression(panel, "acceptsMidTurn", {
+    commentsReady: () => ready,
     datasetDraft: { holds: (text: string) => text.includes("<card>") },
     handleSubmit: () => submitted.push("submit"),
     pendingInput: null,
@@ -1264,6 +1331,9 @@ test("a mid-turn Send with the dataset card goes through handleSubmit, not the q
   assert.equal(accepts("plain text"), true);
   assert.equal(accepts("use it <card>"), false);
   assert.deepEqual(submitted, ["submit"]);
+  // Steer, queue and interrupt all ask here, so none takes a comment whose line is gone.
+  ready = false;
+  assert.equal(accepts("plain text"), false);
   assert.match(source(panel), /acceptsMidTurn=\{acceptsMidTurn\}/);
 });
 
@@ -1720,12 +1790,13 @@ test("a start's kickoff waits for its turn to end and stays with its own chat", 
 });
 
 // A ui block's button in an answer (SKY-1315).
-function uiButton(options: { uiBusy?: boolean; asked?: boolean; refused?: boolean } = {}) {
+function uiButton(options: { uiBusy?: boolean; asked?: boolean; refused?: boolean; lost?: boolean } = {}) {
   const calls: unknown[][] = [];
   const make = expression(panel, "uiActions", {
     uiBusy: options.uiBusy ?? false,
     joinLineComments: (text: string, comments: string[]) => [text, ...comments].join(" + "),
     lineComments: ["comment"],
+    commentsReady: () => !options.lost,
     asked: options.asked ? { questions: ["q"] } : null,
     askAnswers: ["a"],
     withAnswersSoFar: (_q: unknown, answers: string[], typed: string) => `${answers.join()} | ${typed}`,
@@ -1749,6 +1820,8 @@ test("a ui button sends like Send: with the line comments and the answers picked
   assert.deepEqual(uiButton({ asked: true }).calls, [["send", "a | Compare them + comment"], ["clear comments"]]);
   // A refused turn keeps the comments, as Send keeps its draft.
   assert.deepEqual(uiButton({ refused: true }).calls, [["send", "Compare them + comment"]]);
+  // A comment whose line is gone holds the message.
+  assert.deepEqual(uiButton({ lost: true }).calls, []);
 });
 
 test("a ui button is off while the chat shows the agent working, also while a setup kickoff follows", () => {
@@ -1777,26 +1850,12 @@ test("a tagged model holds a message during a reply, but not the answer to a CLI
   assert.equal(waits({ draftFiles: ["a.csv"], pendingInput: { requestId: "r" } }), true);
 });
 
-test("a message takes eight tagged models, each one time, and says why it takes no ninth", () => {
-  const limit = Number(source(panel).match(/const MAX_MODEL_TAGS = (\d+);/)?.[1]);
-  let modelTags: { value: string; label: string }[] = [];
-  const notes: string[] = [];
-  const tag = (value: string) =>
-    expression(panel, "tagModel", {
-      MAX_MODEL_TAGS: limit,
-      modelTags,
-      setModelTags: (next: typeof modelTags) => (modelTags = next),
-      toast: { info: (text: string) => notes.push(text) },
-      formatMsg: (key: string, params: { count: number }) => `${key}:${params.count}`,
-    })({ value, label: value, group: "g" });
-  for (let i = 1; i <= 8; i += 1) tag(`m${i}`);
-  tag("m1");
-  assert.equal(modelTags.length, 8);
-  assert.deepEqual(modelTags[0], { value: "m1", label: "m1" });
-  assert.deepEqual(notes, []);
-  tag("m9");
-  assert.equal(modelTags.length, 8);
-  assert.deepEqual(notes, ["agent.model_tags.limit:8"]);
+test("Send refuses a message with nine tagged models and keeps the draft", () => {
+  const modelTags = Array.from({ length: 9 }, (_, i) => ({ value: `m${i}`, label: `m${i}` }));
+  assert.deepEqual(datasetSubmit({ noCard: true, modelTags }), [
+    ["toast", "agent.model_tags.limit:8"],
+  ]);
+  assert.equal(datasetSubmit({ noCard: true, modelTags: modelTags.slice(1) })[1]?.[0], "send");
 });
 
 test("the @ list has models in a normal chat and none in the setup chat", () => {

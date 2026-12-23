@@ -77,8 +77,15 @@ export interface AgentMessage {
 export interface ModelTag {
   /** The model id a request sends. */
   value: string;
-  /** The name the chip shows, with its CLI or key when it has one. */
+  /** The model's name, with its CLI or key when it has one. */
   label: string;
+  /** The reasoning effort the user chose; without it the chat's agent chooses. */
+  effort?: string;
+  /**
+   * Where the tag stands in the message's Markdown text: the start and the end of each place. The
+   * user's pick or typing makes it. Without it, as in an older message, the text shows no tag.
+   */
+  at?: ReadonlyArray<readonly [number, number]>;
 }
 
 /** One step of a local CLI's to-do list. */

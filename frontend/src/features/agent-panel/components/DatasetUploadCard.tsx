@@ -228,6 +228,9 @@ function handOffDataset(detail: unknown): void {
   window.dispatchEvent(new CustomEvent("wizard:dataset-staged", { detail }));
 }
 
+/** The dataset that waits in each chat's draft, by draft id. */
+type PendingDatasets = Readonly<Record<string, DraftDataset | null>>;
+
 /**
  * Hold a confirmed dataset in the composer draft until Send, as a PDF waits (SKY-780).
  *
@@ -236,8 +239,9 @@ function handOffDataset(detail: unknown): void {
  * user removes before Send changes nothing.
  *
  * Args:
+ *   draftId: The id of the chat draft on screen. Each chat holds its own dataset.
  *   draft: The composer draft.
- *   setDraft: Sets the composer draft; it takes an update function.
+ *   setDraft: Changes one draft, by its id, with an update function.
  *   stage: Stages the rows on the backend; resolves to the staged id, or
  *     undefined when staging failed.
  *   wizard: The shared wizard context, or null when no wizard is mounted.
@@ -250,33 +254,46 @@ function handOffDataset(detail: unknown): void {
  *   tells if a draft has the pending card. ``staging``
  *   tells if Send must wait for the rows. ``take`` applies the dataset of a
  *   draft on Send and returns its turn override, or null for no dataset.
+ *   ``discard`` forgets the dataset of a deleted chat's draft.
  */
 export function useDatasetDraft({
+  draftId,
   draft,
   setDraft,
   stage,
   wizard,
   onRelease,
 }: {
+  draftId: string;
   draft: string;
-  setDraft: (update: (draft: string) => string) => void;
+  setDraft: (draftId: string, update: (draft: string) => string) => void;
   stage: (dataset: ConfirmedDataset) => Promise<string | undefined>;
   wizard: DatasetUploadWizard | null;
   onRelease?: (owner: string) => void;
 }): {
-  attach: (dataset: ConfirmedDataset, owner?: string) => string;
+  attach: (dataset: ConfirmedDataset, owner?: string, chat?: string) => string;
   attachLibrary: (picked: ConfirmedLibraryDataset, owner?: string) => void;
   holds: (draft: string) => boolean;
   staging: (draft: string) => boolean;
+  /** The turn override of the draft's upload. It changes nothing; ``take`` applies the upload. */
+  uploadOverride: (draft: string) => WizardState | undefined;
   take: (draft: string) => { override: WizardState | undefined } | null;
+  discard: (chat: string) => void;
 } {
-  const [pending, setPending] = React.useState<DraftDataset | null>(null);
+  const [allPending, setPending] = React.useState<PendingDatasets>({});
   // Send reads the latest dataset in the same tick as a confirm or a staging end.
-  const pendingRef = React.useRef<DraftDataset | null>(null);
-  const update = React.useCallback((next: DraftDataset | null) => {
-    pendingRef.current = next;
-    setPending(next);
+  const pendingRef = React.useRef<PendingDatasets>({});
+  const update = React.useCallback((chat: string, next: DraftDataset | null) => {
+    pendingRef.current = { ...pendingRef.current, [chat]: next };
+    setPending(pendingRef.current);
   }, []);
+  const discard = React.useCallback((chat: string) => {
+    const { [chat]: gone, ...rest } = pendingRef.current;
+    if (gone === undefined) return;
+    pendingRef.current = rest;
+    setPending(rest);
+  }, []);
+  const pending = allPending[draftId] ?? null;
 
   const onReleaseRef = React.useRef(onRelease);
   React.useEffect(() => {
@@ -284,10 +301,10 @@ export function useDatasetDraft({
   }, [onRelease]);
 
   const putCard = React.useCallback(
-    (next: DraftDataset) => {
-      const earlier = pendingRef.current;
-      update(next);
-      setDraft((draft) => putDatasetChip(draft, next.chip, earlier?.chip ?? null));
+    (next: DraftDataset, chat: string) => {
+      const earlier = pendingRef.current[chat];
+      update(chat, next);
+      setDraft(chat, (draft) => putDatasetChip(draft, next.chip, earlier?.chip ?? null));
       if (earlier?.owner) onReleaseRef.current?.(earlier.owner);
     },
     [setDraft, update],
@@ -295,14 +312,14 @@ export function useDatasetDraft({
 
   // A card the user removed from the draft drops its dataset.
   React.useEffect(() => {
-    const current = pendingRef.current;
+    const current = pendingRef.current[draftId];
     if (!current || draftHasChip(draft, current.chip)) return;
-    update(null);
+    update(draftId, null);
     if (current.owner) onReleaseRef.current?.(current.owner);
-  }, [draft, pending, update]);
+  }, [draftId, draft, pending, update]);
 
   const attach = React.useCallback(
-    (dataset: ConfirmedDataset, owner?: string) => {
+    (dataset: ConfirmedDataset, owner?: string, chat = draftId) => {
       const chip = attachedFile(dataset.fileName, datasetAttachedNote(dataset));
       const next: DraftDataset = {
         kind: "upload",
@@ -311,34 +328,38 @@ export function useDatasetDraft({
         dataset,
         staging: true,
       };
-      putCard(next);
+      putCard(next, chat);
       // Staging is best-effort: with no staged id the agent gets a clear
       // 422 on submit, and the user can attach the file again.
       void stage(dataset)
         .catch(() => undefined)
         .then((stagedId) => {
-          if (pendingRef.current === next) update({ ...next, staging: false, stagedId });
+          if (pendingRef.current[chat] === next)
+            update(chat, { ...next, staging: false, stagedId });
         });
       return chip.id;
     },
-    [putCard, stage, update],
+    [draftId, putCard, stage, update],
   );
 
   const attachLibrary = React.useCallback(
     (picked: ConfirmedLibraryDataset, owner?: string) =>
-      putCard({
-        kind: "library",
-        chip: attachedFile(picked.name, libraryPickNote(picked)),
-        owner,
-        picked,
-      }),
-    [putCard],
+      putCard(
+        {
+          kind: "library",
+          chip: attachedFile(picked.name, libraryPickNote(picked)),
+          owner,
+          picked,
+        },
+        draftId,
+      ),
+    [draftId, putCard],
   );
 
   const holds = React.useCallback((draft: string) => {
-    const current = pendingRef.current;
+    const current = pendingRef.current[draftId];
     return Boolean(current && draftHasChip(draft, current.chip));
-  }, []);
+  }, [draftId]);
 
   const staging = React.useCallback(
     (draft: string) =>
@@ -346,11 +367,24 @@ export function useDatasetDraft({
     [pending],
   );
 
+  // The turn override of the draft's upload; nothing changes until ``take``.
+  // The wizard still holds the earlier file's roles then, so the override drops them (SKY-742).
+  const uploadOverride = React.useCallback((draft: string): WizardState | undefined => {
+    const current = pendingRef.current[draftId];
+    if (current?.kind !== "upload" || !draftHasChip(draft, current.chip)) return undefined;
+    return {
+      ...applyDatasetUpload(null, current.dataset, current.stagedId).override,
+      input_fields: undefined,
+      expected_field: undefined,
+      columns_configured: undefined,
+    };
+  }, [draftId]);
+
   const take = React.useCallback(
     (draft: string): { override: WizardState | undefined } | null => {
-      const current = pendingRef.current;
+      const current = pendingRef.current[draftId];
       if (!current || !draftHasChip(draft, current.chip)) return null;
-      update(null);
+      update(draftId, null);
       if (current.kind === "library") {
         const { picked } = current;
         // By reference: the run reads the rows from ``source_dataset_id`` on
@@ -389,12 +423,12 @@ export function useDatasetDraft({
       handOffDataset(detail);
       return { override };
     },
-    [update, wizard],
+    [draftId, update, wizard],
   );
 
   return React.useMemo(
-    () => ({ attach, attachLibrary, holds, staging, take }),
-    [attach, attachLibrary, holds, staging, take],
+    () => ({ attach, attachLibrary, holds, staging, uploadOverride, take, discard }),
+    [attach, attachLibrary, holds, staging, uploadOverride, take, discard],
   );
 }
 
@@ -410,48 +444,6 @@ export async function readDatasetFile(file: File): Promise<ConfirmedDataset> {
   };
 }
 
-/**
- * Read composer-attached dataset files, and keep only the newest read.
- *
- * Args:
- *   resetKey: A key for the open chat and its mode. A new key drops reads still under way.
- *   onRead: Gets the read dataset and its file.
- *   onError: Runs when the newest file cannot be read.
- *
- * Returns:
- *   The attach handler.
- */
-export function useLatestDatasetRead(
-  resetKey: unknown,
-  onRead: (confirmed: ConfirmedDataset, file: File) => void,
-  onError: () => void,
-): (file: File) => void {
-  // A slow file picked first must not replace a later pick, and a read that
-  // ends after a chat switch or unmount must not reach the next draft.
-  const readRef = React.useRef(0);
-  const handlersRef = React.useRef({ onRead, onError });
-  React.useEffect(() => {
-    handlersRef.current = { onRead, onError };
-  }, [onRead, onError]);
-  React.useEffect(
-    () => () => {
-      readRef.current += 1;
-    },
-    [resetKey],
-  );
-  return React.useCallback((file: File) => {
-    const readId = ++readRef.current;
-    readDatasetFile(file).then(
-      (confirmed) => {
-        if (readId === readRef.current) handlersRef.current.onRead(confirmed, file);
-      },
-      () => {
-        if (readId === readRef.current) handlersRef.current.onError();
-      },
-    );
-  }, []);
-}
-
 // A dismissed toast stays in the container until its exit ends, and
 // react-toastify drops a new toast with the same id meanwhile. So each loading
 // toast gets its own id. The counter is module-level so a remounted panel
@@ -462,50 +454,67 @@ let composerToastCount = 0;
  * Read dataset files attached from the composer, with a toast while they read.
  *
  * A large XLSX can take seconds to read, so a loading toast shows until the
- * newest read ends. A read that fails shows the parse error instead.
+ * chat's newest read ends. A read that ends after a chat change goes to the
+ * chat it started in. A read that fails shows the parse error instead.
  *
  * Args:
- *   resetKey: A key for the open chat and its mode. A new key drops the read and its toast.
- *   onRead: Gets the read dataset and its file.
+ *   chat: The draft id of the open chat.
+ *   onRead: Gets the read dataset, its file, and the chat it started in.
+ *   hold: Called when a chat's read starts; the call it returns ends with the read.
  *
  * Returns:
  *   The attach handler.
  */
 export function useComposerDatasetAttach(
-  resetKey: unknown,
-  onRead: (confirmed: ConfirmedDataset, file: File) => void,
+  chat: string,
+  onRead: (confirmed: ConfirmedDataset, file: File, chat: string) => void,
+  hold?: (chat: string) => () => void,
 ): (file: File) => void {
-  const toastId = React.useRef<string | null>(null);
-  const dismiss = React.useCallback(() => {
-    if (toastId.current) toast.dismiss(toastId.current);
-    toastId.current = null;
+  // The toast of each chat's newest read. An older read of that chat has
+  // another number, so it drops its result.
+  const readsRef = React.useRef(new Map<string, { read: number; toastId: string }>());
+  const onReadRef = React.useRef(onRead);
+  React.useEffect(() => {
+    onReadRef.current = onRead;
+  }, [onRead]);
+  React.useEffect(() => {
+    const reads = readsRef.current;
+    return () => {
+      for (const { toastId } of reads.values()) toast.dismiss(toastId);
+      reads.clear();
+    };
   }, []);
-  const read = useLatestDatasetRead(
-    resetKey,
-    React.useCallback(
-      (confirmed: ConfirmedDataset, file: File) => {
-        dismiss();
-        onRead(confirmed, file);
-      },
-      [dismiss, onRead],
-    ),
-    React.useCallback(() => {
-      dismiss();
-      toast.error(msg("auto.features.agent.panel.components.datasetuploadcard.parse_error"));
-    }, [dismiss]),
-  );
-  React.useEffect(() => dismiss, [resetKey, dismiss]);
   return React.useCallback(
     (file: File) => {
-      if (!toastId.current) {
-        toastId.current = `composer-dataset-read-${++composerToastCount}`;
+      const reads = readsRef.current;
+      const earlier = reads.get(chat);
+      const read = (earlier?.read ?? 0) + 1;
+      const toastId = earlier?.toastId ?? `composer-dataset-read-${++composerToastCount}`;
+      if (!earlier) {
         toast.loading(msg("auto.features.agent.panel.components.datasetuploadcard.parsing"), {
-          toastId: toastId.current,
+          toastId,
         });
       }
-      read(file);
+      const current = { read, toastId };
+      reads.set(chat, current);
+      const end = () => {
+        if (reads.get(chat) !== current) return false;
+        reads.delete(chat);
+        toast.dismiss(toastId);
+        return true;
+      };
+      const release = hold?.(chat);
+      void readDatasetFile(file).then(
+        (confirmed) => {
+          if (end()) onReadRef.current(confirmed, file, chat);
+        },
+        () => {
+          if (end())
+            toast.error(msg("auto.features.agent.panel.components.datasetuploadcard.parse_error"));
+        },
+      ).finally(release);
     },
-    [read],
+    [chat, hold],
   );
 }
 

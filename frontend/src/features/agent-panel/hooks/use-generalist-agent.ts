@@ -32,6 +32,7 @@ import { appendNarration } from "@/shared/lib/narration";
 import { isTodoTool } from "@/shared/lib/todo-tools";
 
 import type { AgentMessage, AgentStatus, AgentToolCall, ModelTag } from "@/shared/ui/agent/types";
+import { MAX_MODEL_TAGS, moveTags } from "@/shared/ui/agent/model-tags";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
 import { keptOriginals } from "@/shared/ui/agent/file-originals";
 import { keepModelMarks, splitMarks, withMarks, type ModelParts } from "@/shared/ui/agent/model-marks";
@@ -95,9 +96,14 @@ import { addTranscriptChunk, listSubagents, transcriptOf } from "../lib/subagent
 export interface SessionEventContext {
   /** True when the event's session is the one currently displayed. */
   isActive: boolean;
+  /** The session's local key, which stays when the chat gets its id. */
+  sessionKey: string;
   /** The session's conversation id at event time (null before meta arrives). */
   conversationId: string | null;
 }
+
+/** What an edited message sends with its text, in place of what it had. */
+export type EditOptions = Pick<AgentMessage, "media"> & { override?: WizardState };
 
 export interface GeneralistAgentState {
   status: AgentStatus;
@@ -160,8 +166,15 @@ export interface GeneralistAgentState {
   /** The displayed chat's messages sent mid-turn: steered into the running
    *  turn or queued to run after it. */
   midTurn: MidTurnQueue;
-  /** Returns false when the edit was refused; the editor then stays open. */
-  editAndResend: (messageIndex: number, content: string) => boolean | void;
+  /** Returns false when the edit was refused; the editor then stays open. `modelTags` are the
+   *  models that `content` tags, with their places in it. With `options` the edit sends their
+   *  files. Without, it keeps the message's files. */
+  editAndResend: (
+    messageIndex: number,
+    content: string,
+    modelTags?: readonly ModelTag[],
+    options?: EditOptions,
+  ) => boolean | void;
   /** Send the last user message again; `compose` adds the picks of late questions to it. */
   retry: (compose?: (text: string) => string) => void;
   stop: () => void;
@@ -466,6 +479,17 @@ function endInputs(inputs: InputEntry[], drop = false): InputEntry[] {
 
 const requestsIn = (inputs: InputEntry[], state: InputEntry["state"]) =>
   inputs.filter((entry) => entry.state === state).map((entry) => entry.request);
+
+/** Hold the fields a turn overrides, so every later turn of the chat sends them too. */
+function keepExtras(rt: SessionRuntime, override: WizardState): void {
+  const extras: Partial<WizardState> = { ...rt.persistentExtras, ...override };
+  // An undefined key drops an older sticky value for this turn only; kept,
+  // it would hide every later value the wizard snapshot holds for it.
+  for (const [field, value] of Object.entries(override)) {
+    if (value === undefined) delete extras[field as keyof WizardState];
+  }
+  rt.persistentExtras = extras;
+}
 
 // A manual /compact counts as busy: its chat must not be pruned mid-call,
 // and the busy badges and counts must include it.
@@ -867,6 +891,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   const eventContext = React.useCallback((key: string): SessionEventContext => {
     return {
       isActive: activeKeyRef.current === key,
+      sessionKey: key,
       conversationId: sessionsRef.current.get(key)?.conversationId ?? null,
     };
   }, []);
@@ -1722,16 +1747,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const trimmed = message.trim();
       if (!trimmed && !options?.media?.length) return false;
       const key = activeKeyRef.current;
-      if (wizardStateOverride) {
-        const rt = getRuntime(key);
-        const extras: Partial<WizardState> = { ...rt.persistentExtras, ...wizardStateOverride };
-        // An undefined key drops an older sticky value for this turn only; kept,
-        // it would hide every later value the wizard snapshot holds for it.
-        for (const [field, value] of Object.entries(wizardStateOverride)) {
-          if (value === undefined) delete extras[field as keyof WizardState];
-        }
-        rt.persistentExtras = extras;
-      }
+      if (wizardStateOverride) keepExtras(getRuntime(key), wizardStateOverride);
       // A message sent during a manual /compact waits in the chat's queue and
       // runs as the next turn when the compaction ends (Gilad, 2026-11-12).
       if (sessionsRef.current.get(key)?.compacting?.reason === "manual") {
@@ -1765,7 +1781,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         null,
         undefined,
         options?.media,
-        options?.modelTags,
+        moveTags(message, options?.modelTags, (text) => text.trim()),
       );
       // The user went on without the late questions; the panel puts their picks in this message.
       // A slash command goes without them, so the cards stay.
@@ -1776,9 +1792,14 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   );
 
   const editAndResend = React.useCallback(
-    (messageIndex: number, content: string) => {
+    (
+      messageIndex: number,
+      content: string,
+      modelTags: readonly ModelTag[] = [],
+      options?: EditOptions,
+    ) => {
       const trimmed = content.trim();
-      if (!trimmed) return;
+      if (!trimmed && !options?.media?.length) return;
       const key = activeKeyRef.current;
       // T3's rewind refuses a provider with no rollback before it sends anything. The turn runs the
       // model the chip shows, on the chat's side.
@@ -1790,6 +1811,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         return false;
       }
       const current = sessionsRef.current.get(key)?.messages ?? [];
+      if (modelTags.length > MAX_MODEL_TAGS) {
+        toast.info(formatMsg("agent.model_tags.limit", { count: MAX_MODEL_TAGS }));
+        return false;
+      }
       const old = current[messageIndex];
       const marked = old ? keepModelMarks(withMarks(old), trimmed) : trimmed;
       const truncated = current.slice(0, messageIndex);
@@ -1800,6 +1825,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       );
       steerQueueFor(key).pause();
       const rt = runtimesRef.current.get(key);
+      if (rt && options?.override) keepExtras(rt, options.override);
       if (rt && sessionsRef.current.get(key)?.compacting?.reason === "manual") rt.syncCostAfterTurn = "due";
       // The edit replaces the history, not a hidden request (a wizard Back)
       // that waited for the /compact: it runs when the edited turn ends.
@@ -1808,13 +1834,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         key,
         marked,
         truncated,
-        undefined,
+        options?.override,
         regenerate,
         false,
         editUserTurn,
         current[messageIndex]?.compaction,
-        current[messageIndex]?.media,
-        current[messageIndex]?.modelTags,
+        (options ?? current[messageIndex])?.media,
+        moveTags(content, modelTags, (text) => text.trim()),
       );
       if (carriesPicks(marked)) dropLateInputs(key);
       if (rt && held) rt.afterCompact = held;

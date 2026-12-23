@@ -37,7 +37,15 @@ from uuid import uuid4
 
 import anyio
 from fastapi import APIRouter, Depends, Header, HTTPException
-from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    Field,
+    NonNegativeInt,
+    StringConstraints,
+    ValidationError,
+    model_validator,
+)
 from sqlalchemy import Engine, delete, select, update
 from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
@@ -240,6 +248,18 @@ class ChatToolCall(BaseModel):
 class ModelTag(BaseModel):
     value: str = Field(..., min_length=1, max_length=200, description="The model id, as the model picker sends it.")
     label: str = Field(..., min_length=1, max_length=200, description="The model's name, as the message shows it.")
+    effort: ReasoningEffort | None = Field(
+        default=None,
+        description="The reasoning effort the user chose for the model, or null when the chat's agent chooses.",
+    )
+    at: list[tuple[NonNegativeInt, NonNegativeInt]] | None = Field(
+        default=None,
+        max_length=1000,
+        description=(
+            "The start and end of each place of the tag in the message, in UTF-16 units. Only the chat view reads "
+            "it. The server does not compare it with the message: the view ignores a place that does not hold the tag."
+        ),
+    )
 
 
 class ChatTurn(BaseModel):
@@ -1349,7 +1369,7 @@ def _persist_user_turn(
     cards: dict[str, str] | None = None,
     replaced: bool = False,
     copy_bytes: int | None = None,
-    model_tags: list[dict[str, str]] | None = None,
+    model_tags: list[dict[str, Any]] | None = None,
     model_parts: Sequence[Sequence[int]] | None = None,
     session: Session | None = None,
 ) -> int:
@@ -4014,7 +4034,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     ) from error
                 return subagent_routing(catalog)
 
-            model_tags = [tag.model_dump() for tag in req.model_tags]
+            model_tags = [tag.model_dump(mode="json", exclude_none=True) for tag in req.model_tags]
             subagents = None
             if subagent_catalog is not None:
                 subagents = subagent_routing(subagent_catalog)
@@ -4303,7 +4323,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 context_state=context_state,
                 turn_context=turn_context,
                 subagents=subagents,
-                model_tags=model_tags,
+                model_tags=[tag.model_dump(exclude={"at"}, exclude_none=True) for tag in req.model_tags],
                 model_parts=req.model_parts,
                 custom_instructions=custom_instructions,
             ):

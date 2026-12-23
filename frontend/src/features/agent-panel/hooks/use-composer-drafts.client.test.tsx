@@ -1,0 +1,461 @@
+/*
+ * Mounts useComposerDrafts with the real composer in jsdom, as the chat panel does.
+ * use-composer-drafts.render.test.ts runs this file through jiti inside
+ * `npm run test:unit`. To run it by hand from frontend/:
+ * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
+ */
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import * as React from "react";
+import { JSDOM } from "jsdom";
+import { undo } from "prosemirror-history";
+import type { EditorView } from "prosemirror-view";
+import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import type { ModelTag } from "@/shared/ui/agent/types";
+import type { DraftView } from "../lib/composer-drafts";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "https://example.test/",
+  pretendToBeVisual: true,
+});
+Object.assign(globalThis, {
+  React,
+  window: dom.window,
+  self: dom.window,
+  document: dom.window.document,
+  HTMLElement: dom.window.HTMLElement,
+  HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
+  Element: dom.window.Element,
+  Node: dom.window.Node,
+  Event: dom.window.Event,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  MouseEvent: dom.window.MouseEvent,
+  // The media tiles and the viewer need these.
+  MutationObserver: dom.window.MutationObserver,
+  CustomEvent: dom.window.CustomEvent,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+  cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+  localStorage: dom.window.localStorage,
+  IS_REACT_ACT_ENVIRONMENT: true,
+  ResizeObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+});
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
+dom.window.matchMedia = (query: string) =>
+  ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as never;
+dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+// ProseMirror measures the caret; jsdom has no layout, so every box is empty.
+const emptyRect = () => ({ x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 });
+for (const proto of [dom.window.Range.prototype, dom.window.Element.prototype] as never[]) {
+  Object.assign(proto, { getClientRects: () => [], getBoundingClientRect: emptyRect });
+}
+dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
+
+const { createRoot } = await import("react-dom/client");
+const { Composer } = await import("@/shared/ui/agent/composer");
+const { LocaleProvider } = await import("@/shared/providers/locale-provider");
+const { UserPrefsProvider } = await import("@/features/settings/hooks/use-user-prefs");
+const { clearAllDrafts } = await import("@/shared/lib/composer-draft-storage");
+const { forgetChatDraft } = await import("../lib/composer-drafts");
+const { useComposerDrafts } = await import("./use-composer-drafts");
+const { putDatasetChip } = await import("../lib/dataset-chip");
+const { attachedFile, joinPastes } = await import("@/shared/ui/agent/pasted-text");
+
+after(() => dom.window.close());
+
+const chat = (id: string | null): DraftView => ({
+  owner: "ann",
+  conversationId: id,
+  sessionKey: id ?? "new",
+  blank: id === null,
+  setup: false,
+});
+
+type Extra = Partial<React.ComponentProps<typeof Composer>>;
+
+async function mountPanel(first: DraftView, extra: Extra = {}, keepStorage = false) {
+  if (!keepStorage) window.localStorage.clear();
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const dropped: string[] = [];
+  let drafts!: ReturnType<typeof useComposerDrafts>;
+  function Panel({ view }: { view: DraftView }) {
+    drafts = useComposerDrafts(view, (id) => dropped.push(id));
+    return (
+      <Composer
+        chatKey={drafts.draftId}
+        value={drafts.draft}
+        modelTags={drafts.modelTags}
+        onChange={drafts.changeDraft}
+        onUpdate={drafts.setDraft}
+        onHold={() => drafts.holdDraft(drafts.draftId)}
+        onSubmit={() => {}}
+        sendAriaLabel="send"
+        {...extra}
+      />
+    );
+  }
+  const show = (view: DraftView) =>
+    React.act(async () =>
+      root.render(
+        <LocaleProvider initialLocale="en">
+          <UserPrefsProvider>
+            <Panel view={view} />
+          </UserPrefsProvider>
+        </LocaleProvider>,
+      ),
+    );
+  await show(first);
+  const view = () =>
+    (container.querySelector(".ProseMirror") as HTMLElement & { pmView: EditorView }).pmView;
+  return {
+    show,
+    container,
+    dropped,
+    view,
+    drafts: () => drafts,
+    type: (text: string) =>
+      React.act(async () => view().dispatch(view().state.tr.insertText(text))),
+    unmount: async () => {
+      await React.act(async () => root.unmount());
+      container.remove();
+    },
+  };
+}
+
+void test("the composer shows each chat's own text, and Undo does not cross chats", async () => {
+  const p = await mountPanel(chat("a"));
+  await p.type("alpha");
+  assert.equal(p.drafts().draft, "alpha");
+  await p.show(chat("b"));
+  assert.equal(p.view().state.doc.textContent, "");
+  await React.act(async () => void undo(p.view().state, p.view().dispatch));
+  assert.equal(p.drafts().draft, "", "Undo brings no text from the other chat");
+  await p.type("beta");
+  await p.show(chat("a"));
+  assert.equal(p.view().state.doc.textContent, "alpha");
+  await React.act(async () => void undo(p.view().state, p.view().dispatch));
+  assert.equal(p.drafts().draft, "alpha");
+  await p.show(chat("b"));
+  assert.equal(p.view().state.doc.textContent, "beta");
+  await p.unmount();
+});
+
+void test("a new chat keeps its editor and its text when it gets its id", async () => {
+  const p = await mountPanel(chat(null));
+  const editor = p.view();
+  await p.show({ ...chat(null), blank: false });
+  await p.type("typed during the reply");
+  await React.act(async () => p.drafts().adoptChat("new", "a"));
+  await p.show({ ...chat("a"), sessionKey: "new" });
+  assert.equal(p.view(), editor, "the editor does not remount");
+  assert.equal(p.drafts().draft, "typed during the reply");
+  await p.show({ ...chat(null), sessionKey: "next" });
+  assert.equal(p.drafts().draft, "");
+  await p.unmount();
+});
+
+void test("a chat change in an open option picker clears only the filter of the chat before", async () => {
+  const p = await mountPanel(chat("b"), {
+    slash: {
+      commands: [
+        { name: "model", description: "Model", options: [{ value: "a/one", label: "One" }] },
+      ],
+      onRun: () => {},
+    } as unknown as Extra["slash"],
+  });
+  await p.type("beta");
+  await p.show(chat("a"));
+  await React.act(async () => p.view().focus());
+  await p.type("/model");
+  await React.act(async () => {
+    p.view().dom.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+    );
+  });
+  await p.type("on");
+  assert.equal(p.drafts().draft, "on", "the picker filters by the draft");
+  await p.show(chat("b"));
+  assert.equal(p.drafts().draft, "beta");
+  await p.show(chat("a"));
+  assert.equal(p.drafts().draft, "");
+  await p.unmount();
+});
+
+void test("a deleted chat drops its draft in the panel and in the storage", async () => {
+  const p = await mountPanel(chat("a"));
+  await p.type("gone soon");
+  const id = p.drafts().draftId;
+  await p.show(chat("b"));
+  assert.equal(window.localStorage.length, 1);
+  await React.act(async () => forgetChatDraft("a"));
+  assert.deepEqual(p.dropped, [id]);
+  assert.equal(p.drafts().hasDraft(id), false);
+  assert.equal(window.localStorage.length, 0);
+  await p.unmount();
+});
+
+void test("a fork fills the draft of the chat it opens, and keeps text that is there", async () => {
+  const p = await mountPanel(chat("a"));
+  await p.type("mine");
+  let filled: string | null = null;
+  await React.act(async () => {
+    filled = p.drafts().fillChat("f", { text: "forked", modelTags: [] });
+  });
+  assert.equal(p.drafts().draft, "mine");
+  assert.match(
+    [...Array(window.localStorage.length).keys()]
+      .map((i) => window.localStorage.getItem(window.localStorage.key(i)!))
+      .join(),
+    /forked/,
+  );
+  await p.show(chat("f"));
+  assert.equal(p.drafts().draftId, filled);
+  assert.equal(p.drafts().draft, "forked");
+  await React.act(async () => {
+    assert.equal(p.drafts().fillChat("a", { text: "no", modelTags: [] }), null);
+  });
+  await p.show(chat("a"));
+  assert.equal(p.drafts().draft, "mine");
+  await p.unmount();
+});
+
+void test("a queued message taken back after a chat change goes to its own chat", async () => {
+  let give: (text: string) => void = () => {};
+  const p = await mountPanel(chat("a"), {
+    streaming: true,
+    midTurn: {
+      steering: [],
+      queued: [{ id: "q1", text: "queued words" }],
+      queue: () => {},
+      steer: () => {},
+      remove: () => {},
+      edit: () => new Promise<string>((resolve) => (give = resolve)),
+    } as unknown as Extra["midTurn"],
+  });
+  const edit = [...p.container.querySelectorAll("button")].find((b) =>
+    /edit/i.test(b.getAttribute("aria-label") ?? b.textContent ?? ""),
+  );
+  assert.ok(edit, "the queued message has an Edit button");
+  await React.act(async () => edit.click());
+  await p.show(chat("b"));
+  await React.act(async () => {
+    const fork = p.drafts().fillChat("a", { text: "forked", modelTags: [] });
+    assert.equal(fork, null, "the text on its way counts as the draft's");
+  });
+  await React.act(async () => give("queued words"));
+  assert.equal(p.drafts().draft, "");
+  await p.show(chat("a"));
+  assert.equal(p.drafts().draft, "queued words");
+  await p.unmount();
+});
+
+const stored = () =>
+  Array.from({ length: window.localStorage.length }, (_, i) =>
+    window.localStorage.getItem(window.localStorage.key(i)!),
+  ).join();
+
+void test("the draft of a chat that gets its id off screen is stored under that id", async () => {
+  const p = await mountPanel(chat(null));
+  await p.show({ ...chat(null), blank: false });
+  await p.type("waits");
+  await p.show(chat("b"));
+  assert.equal(stored(), "", "no id, no record");
+  await React.act(async () => p.drafts().adoptChat("new", "a"));
+  assert.match(stored(), /waits/);
+  await p.show({ ...chat("a"), sessionKey: "reopened" });
+  assert.equal(p.drafts().draft, "waits");
+  await p.unmount();
+});
+
+const setupChat = (sessionKey: string, id: string | null = null): DraftView => ({
+  ...chat(id),
+  sessionKey,
+  setup: true,
+});
+
+void test("a setup that ended leaves no text for the next setup", async () => {
+  const p = await mountPanel(setupChat("s1"));
+  await p.type("setup one text");
+  const id = p.drafts().draftId;
+  await p.show(chat(null));
+  await React.act(async () => p.drafts().dropSetup());
+  await p.show(setupChat("s2"));
+  assert.equal(p.drafts().draft, "");
+  assert.deepEqual(p.dropped, [id]);
+  await p.unmount();
+});
+
+void test("a setup chat that restarts with no id keeps the typed text, and its next id too", async () => {
+  const p = await mountPanel(setupChat("s1", "x"));
+  await p.type("typed meanwhile");
+  await React.act(async () => p.drafts().restartSetup());
+  await p.show(setupChat("s2"));
+  assert.equal(p.drafts().draft, "typed meanwhile");
+  assert.equal(stored(), "", "the gone chat has no record");
+  await React.act(async () => p.drafts().adoptChat("s2", "y"));
+  await p.show(setupChat("s2", "y"));
+  assert.equal(p.drafts().draft, "typed meanwhile");
+  await p.unmount();
+});
+
+void test("no late work writes a draft after the sign-out, and the next sign-in saves again", async () => {
+  const p = await mountPanel(chat(null));
+  await p.show({ ...chat(null), blank: false });
+  await p.type("private");
+  await p.show(chat("a"));
+  await p.type("private too");
+  const { draftId, fillChat, setDraftOf } = p.drafts();
+  await React.act(async () => clearAllDrafts());
+  assert.equal(stored(), "");
+  await React.act(async () => {
+    assert.equal(fillChat("f", { text: "late fork", modelTags: [] }), null);
+    setDraftOf(draftId, "late voice text");
+    p.drafts().adoptChat("new", "n");
+  });
+  assert.equal(p.drafts().hasDraft(draftId), false, "a late upload or read finds no draft");
+  await p.type("typed while the sign-out runs");
+  assert.equal(stored(), "");
+  await p.show({ ...chat("a"), owner: null });
+  await p.show({ ...chat("a"), owner: "bob" });
+  assert.equal(p.drafts().draft, "");
+  assert.equal(stored(), "");
+  await React.act(async () => {
+    assert.equal(fillChat("f", { text: "late fork", modelTags: [] }), null);
+  });
+  await p.type("bob's");
+  assert.match(stored(), /bob's/);
+  assert.doesNotMatch(stored(), /late|private|typed/);
+  await p.unmount();
+});
+
+void test("the Mac app's user keeps new drafts after an unlink, and a late fork writes none", async () => {
+  const local = (id: string) => ({ ...chat(id), owner: "local" });
+  const p = await mountPanel(local("a"));
+  await p.type("before");
+  const { fillChat } = p.drafts();
+  await React.act(async () => clearAllDrafts());
+  await React.act(async () => {
+    assert.equal(fillChat("f", { text: "late fork", modelTags: [] }), null);
+  });
+  assert.equal(stored(), "");
+  await p.type("after");
+  assert.match(stored(), /after/);
+  await p.unmount();
+});
+
+const models = [{ value: "openai/one", label: "Model One" }] as unknown as Extra["models"];
+const TAG: ModelTag = {
+  value: "codex-cli/gpt",
+  label: "GPT-6 · Codex",
+  effort: "high",
+  at: [[4, 15]],
+};
+const TAGGED = "ask @GPT-6\u00a0High";
+const chips = (root: HTMLElement) =>
+  [...root.querySelectorAll("[data-skill-at^='model-']:not([data-model-icon])")]
+    .map((e) => e.textContent)
+    .join("");
+const fillTagged = (p: Awaited<ReturnType<typeof mountPanel>>, id: string) =>
+  React.act(async () => {
+    assert.ok(p.drafts().fillChat(id, { text: TAGGED, modelTags: [TAG] }));
+  });
+
+void test("each chat keeps its own tag records, also over a reload", async () => {
+  const p = await mountPanel(chat("b"), { models });
+  await fillTagged(p, "a");
+  assert.deepEqual(p.drafts().modelTags, []);
+  assert.equal(chips(p.container), "");
+  await p.show(chat("a"));
+  assert.match(chips(p.container), /GPT-6.*High/s);
+  await p.type("please ");
+  const moved = [{ ...TAG, at: [[11, 22]] }];
+  assert.deepEqual(p.drafts().modelTags, moved, "the place moves with the text");
+  await p.show(chat("b"));
+  await p.type("plain");
+  assert.deepEqual(p.drafts().modelTags, []);
+  await p.show(chat("a"));
+  assert.deepEqual(p.drafts().modelTags, moved);
+  await p.unmount();
+
+  const reloaded = await mountPanel(chat("a"), { models }, true);
+  assert.equal(reloaded.drafts().draft, `please ${TAGGED}`);
+  assert.deepEqual(reloaded.drafts().modelTags, moved);
+  assert.match(chips(reloaded.container), /GPT-6.*High/s, "the host is not in the list, but stays");
+  await reloaded.show(chat("b"));
+  assert.equal(reloaded.drafts().draft, "plain");
+  assert.equal(chips(reloaded.container), "");
+  await reloaded.unmount();
+});
+
+void test("Undo brings a deleted tag back with its record, in its own chat only", async () => {
+  const p = await mountPanel(chat("b"), { models });
+  await fillTagged(p, "a");
+  await p.show(chat("a"));
+  await React.act(async () => p.view().dispatch(p.view().state.tr.delete(5, 16)));
+  assert.equal(chips(p.container), "");
+  assert.deepEqual(p.drafts().modelTags, []);
+  await React.act(async () => void undo(p.view().state, p.view().dispatch));
+  assert.equal(p.drafts().draft, TAGGED);
+  assert.deepEqual(p.drafts().modelTags, [TAG]);
+  await p.show(chat("b"));
+  await React.act(async () => void undo(p.view().state, p.view().dispatch));
+  assert.deepEqual([p.drafts().draft, p.drafts().modelTags], ["", []]);
+  await p.unmount();
+});
+
+void test("late text added to a tagged draft keeps the tag, on and off screen", async () => {
+  const p = await mountPanel(chat("b"), { models });
+  await fillTagged(p, "a");
+  await p.show(chat("a"));
+  const { draftId } = p.drafts();
+  await React.act(async () => p.drafts().setDraft((text) => `${text} spoken`));
+  assert.match(chips(p.container), /GPT-6.*High/s);
+  await p.show(chat("b"));
+  await React.act(async () => p.drafts().setDraftOf(draftId, (text) => `${text} late`));
+  assert.deepEqual(p.drafts().modelTags, []);
+  await p.show(chat("a"));
+  assert.equal(p.drafts().draft, `${TAGGED} spoken late`);
+  assert.deepEqual(p.drafts().modelTags, [TAG]);
+  assert.match(chips(p.container), /GPT-6.*High/s);
+  await p.unmount();
+});
+
+void test("a queued message taken back off screen joins the typed text before a card, and the tag stays", async () => {
+  let give: (text: string) => void = () => {};
+  const p = await mountPanel(chat("a"), {
+    models,
+    streaming: true,
+    midTurn: {
+      steering: [],
+      queued: [{ id: "q1", text: "queued words" }],
+      queue: () => {},
+      steer: () => {},
+      remove: () => {},
+      edit: () => new Promise<string>((resolve) => (give = resolve)),
+    } as unknown as Extra["midTurn"],
+  });
+  const at = TAG.at!.map(([start, end]) => [start + 2, end + 2] as const);
+  await React.act(async () => p.drafts().changeDraft(`  ${TAGGED}`, [{ ...TAG, at }]));
+  const card = attachedFile("rows.csv", "a,b");
+  await React.act(async () => p.drafts().setDraft((text) => putDatasetChip(text, card, null)));
+  assert.match(chips(p.container), /GPT-6.*High/s, "the card does not remove the tag");
+  const edit = [...p.container.querySelectorAll("button")].find((b) =>
+    /edit/i.test(b.getAttribute("aria-label") ?? b.textContent ?? ""),
+  );
+  await React.act(async () => edit!.click());
+  await p.show(chat("b"));
+  await React.act(async () => give("queued words"));
+  assert.equal(p.drafts().draft, "");
+  await p.show(chat("a"));
+  assert.deepEqual(
+    [p.drafts().draft, p.drafts().modelTags],
+    [joinPastes({ text: `${TAGGED}\nqueued words`, files: [card], pastes: [] }), [TAG]],
+  );
+  await p.unmount();
+});
