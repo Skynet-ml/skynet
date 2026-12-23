@@ -16,9 +16,10 @@ import logging
 import re
 import unicodedata
 from collections.abc import AsyncIterator
+from functools import partial
 from typing import Any
 
-from ...async_tasks import cancel_and_wait
+from ...async_tasks import cancel_and_wait, log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -294,12 +295,12 @@ async def with_title_event(
             waits = {next_event} if pending is None or not started else {next_event, pending}
             done, _ = await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
             if next_event in done:
+                # The reader gets a failed step's error, so the ``finally`` must not log it too.
+                step, next_event = next_event, None
                 try:
-                    item = next_event.result()
+                    item = step.result()
                 except StopAsyncIteration:
-                    next_event = None
                     break
-                next_event = None
                 started = True
                 yield item
             if started and pending is not None and pending.done():
@@ -312,7 +313,12 @@ async def with_title_event(
             yield {"event": "turn_billed", "data": {}}
             await asyncio.wait({pending}, timeout=TAIL_WAIT_SECONDS)
             if pending.done():
-                yield _title_event(pending)
+                event = _title_event(pending)
+                pending = None
+                yield event
     finally:
+        if pending is not None:
+            # The stream ends before the title, and nobody else reads its failure.
+            pending.add_done_callback(partial(log_failure, level=logging.WARNING))
         if next_event is not None:
             await cancel_and_wait(next_event)

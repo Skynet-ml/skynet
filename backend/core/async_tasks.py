@@ -15,18 +15,21 @@ logger = logging.getLogger(__name__)
 CANCEL_WAIT_SECONDS = 5.0
 
 
-def _log_failure(task: asyncio.Future[Any]) -> None:
-    """Log the error of a cancelled task, which nobody reads any more.
+def log_failure(task: asyncio.Future[Any], level: int = logging.ERROR) -> None:
+    """Log the error of a task that nobody reads any more, as its done callback.
+
+    Without it, asyncio logs "Task exception was never retrieved" at a random later time.
 
     Args:
         task: The ended task.
+        level: The log level.
     """
     if task.cancelled():
         return
     error = task.exception()
-    # The task can end by itself just before the cancel: then the stream was over.
+    # A stream's step that catches its cancel and returns, or that ends just before it: then the stream was over.
     if error is not None and not isinstance(error, StopAsyncIteration):
-        logger.error("A stopped stream failed while it ended", exc_info=error)
+        logger.log(level, "A task that nobody waits for any more failed", exc_info=error)
 
 
 async def cancel_and_wait(task: asyncio.Future[Any]) -> None:
@@ -40,7 +43,7 @@ async def cancel_and_wait(task: asyncio.Future[Any]) -> None:
     Args:
         task: The task to stop.
     """
-    task.add_done_callback(_log_failure)
+    task.add_done_callback(log_failure)
     task.cancel()
     # A client that leaves cancels its anyio scope again at every await, so without the shield the wait ends at once.
     with anyio.CancelScope(shield=True):

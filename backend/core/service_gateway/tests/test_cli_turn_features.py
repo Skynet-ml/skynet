@@ -21,6 +21,7 @@ from typing import Any
 import dspy
 import pytest
 
+from core.api.tests.turn_ends import quiet_background
 from core.exceptions import ServiceError
 from core.local.chat_providers import claude, registry
 from core.local.chat_providers.base import (
@@ -896,6 +897,24 @@ async def test_a_steer_read_that_a_stopped_turn_cuts_off_goes_back(monkeypatch: 
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(loop, 5)
     assert [text for _, text in take("alice", "k1")] == ["use tabs"]
+
+
+async def test_a_steer_read_that_fails_after_the_turn_is_not_lost(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A stopped turn waits a short time for its store read; a read that fails later still has a reader.
+
+    Args:
+        monkeypatch: Sets a short wait.
+        caplog: Records the logs.
+    """
+    monkeypatch.setattr(cli_turn, "_INTERRUPT_GRACE_SECONDS", 0.01)
+    async with quiet_background(caplog):
+        take: asyncio.Future[list[tuple[str, str]]] = asyncio.get_running_loop().create_future()
+        await cli_turn._return_taken(_inbox([], []), take)
+        take.set_exception(RuntimeError("store down"))
+        del take
+    assert [record.levelname for record in caplog.records] == ["WARNING"]
 
 
 async def test_a_provider_without_steer_gets_no_steer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

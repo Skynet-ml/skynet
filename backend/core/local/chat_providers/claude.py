@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from core.async_tasks import log_failure
 from core.local.chat_providers.base import (
     USER_AWAY,
     ApprovalDecision,
@@ -1839,6 +1840,7 @@ def _end_live_soon(entry: _Live) -> None:
     task = entry.loop.create_task(_end_live(entry))
     _live_ends.add(task)
     task.add_done_callback(_live_ends.discard)
+    task.add_done_callback(log_failure)
 
 
 def _tell_lost(entry: _Live, reason: str) -> None:
@@ -2511,6 +2513,7 @@ class ClaudeCodeSession:
                 loop.call_soon(entry.on_wake)
             else:
                 entry.watcher = loop.create_task(_watch_live(session_id, entry))
+                entry.watcher.add_done_callback(log_failure)
         while len(_live) > _LIVE_LIMIT:
             # A CLI whose background tasks still run goes last, so its tasks are not cut off.
             idle = [sid for sid, kept in _live.items() if not kept.open_tasks and not kept.woke]

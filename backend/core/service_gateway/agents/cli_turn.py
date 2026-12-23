@@ -65,6 +65,7 @@ from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from starlette.types import Receive, Scope, Send
 
+from ...async_tasks import log_failure
 from ...config import settings
 from ...exceptions import ServiceError
 from ...local.chat_providers import registry
@@ -1239,6 +1240,8 @@ async def _return_taken(inbox: SteerInbox, take: asyncio.Future[list[tuple[str, 
         inbox: The turn's steer inbox.
         take: The store read that was running when the turn ended.
     """
+    # The shield drops the read of a store that fails later than this wait.
+    take.add_done_callback(functools.partial(log_failure, level=logging.WARNING))
     await asyncio.wait({take}, timeout=_INTERRUPT_GRACE_SECONDS)
     if not take.done() or take.cancelled() or take.exception() is not None or not take.result():
         return

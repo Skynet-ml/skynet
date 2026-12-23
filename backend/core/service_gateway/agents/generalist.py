@@ -63,6 +63,7 @@ from sqlalchemy.orm import Session
 from ...api.interview_model import interview_model_id
 from ...api.model_catalog import agent_model_id, catalog_snapshot
 from ...api.suggest_model import byok_suggest_model
+from ...async_tasks import log_failure
 from ...billing.model_dispatch import BYOK_FUNDS_EXHAUSTED
 from ...brand import APP_NAME
 from ...config import settings
@@ -7106,6 +7107,7 @@ async def run_generalist_agent(
     )
     if turn_context is not None:
         turn_context.task = drive_task
+    getter: asyncio.Task[dict] | None = None
     try:
         while not drive_task.done() or not out_queue.empty():
             getter = asyncio.create_task(out_queue.get())
@@ -7143,6 +7145,10 @@ async def run_generalist_agent(
             ev = out_queue.get_nowait()
             if ev.get("event") == "thinking_summary":
                 yield ev
+    except (asyncio.CancelledError, GeneratorExit):
+        # The stream ends first, so nobody awaits the loop's own end.
+        drive_task.add_done_callback(log_failure)
+        raise
     except ServiceError as exc:
         yield {"event": "error", "data": {"error": str(exc)}}
     except Exception as exc:
@@ -7156,4 +7162,6 @@ async def run_generalist_agent(
             turn_context.stop()
         else:
             drive_task.cancel()
+        if getter is not None:
+            getter.cancel()
         summaries.cancel()

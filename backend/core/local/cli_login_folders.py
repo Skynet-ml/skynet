@@ -57,6 +57,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from ..async_tasks import log_failure
 from ..config import Settings
 from ..sandbox import sync_bridge
 from ..sandbox.capabilities import SandboxSpecError
@@ -694,6 +695,7 @@ async def _exec_once(
         task = asyncio.get_running_loop().create_task(environment.stop())
         _stopping.add(task)
         task.add_done_callback(_stopping.discard)
+        task.add_done_callback(log_failure)
     else:
         await environment.stop()
     return result

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -36,6 +37,7 @@ from sqlalchemy import event as sa_event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
+from starlette.requests import ClientDisconnect
 
 from ...constants import TOKEN_SOURCE_MANAGED
 from ...models import ModelConfig
@@ -64,6 +66,7 @@ from ..routers.generalist_agent import (
     create_generalist_agent_router,
     history_for_agent,
 )
+from .turn_ends import TURN_ERROR, TURN_KINDS, install_waiting_turn, quiet_background
 
 _SECRET = "test-secret"
 
@@ -2849,7 +2852,9 @@ class _RunningChat:
         body = {"chat_history": turns, "conversation_id": self.conversation_id}
         return await self.request("POST", "/optimizations/generalist-agent/compact", json=body)
 
-    async def send_until_client_leaves(self, text: str, conversation_id: str | None) -> None:
+    async def send_until_client_leaves(
+        self, text: str, conversation_id: str | None, *, broken_send: bool = False
+    ) -> None:
         """Send one user message, and close the connection when the turn is at work, as the Stop button does.
 
         ``httpx.ASGITransport`` never reports a closed connection, so this calls the app itself.
@@ -2857,6 +2862,8 @@ class _RunningChat:
         Args:
             text: The message.
             conversation_id: The chat, or None for a new one.
+            broken_send: Whether the server learns of the closed connection from a failed send, as Uvicorn
+                reports it to an app of ASGI 2.4, and not from a message.
         """
         body = {"user_message": text, "chat_history": [], "wizard_state": {}, "conversation_id": conversation_id}
         messages = [{"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}]
@@ -2869,7 +2876,7 @@ class _RunningChat:
             """
             if messages:
                 return messages.pop()
-            await self.started.wait()
+            await (asyncio.Event() if broken_send else self.started).wait()
             return {"type": "http.disconnect"}
 
         async def send(_message: Any) -> None:
@@ -2877,13 +2884,18 @@ class _RunningChat:
 
             Args:
                 _message: The ASGI message.
+
+            Raises:
+                OSError: When the connection is closed.
             """
+            if broken_send and self.started.is_set():
+                raise OSError("the connection is closed")
 
         path = "/optimizations/generalist-agent"
         token = f"Bearer {_session_token('alice@example.com')}"
         scope = {
             "type": "http",
-            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "asgi": {"version": "3.0", "spec_version": "2.4" if broken_send else "2.3"},
             "http_version": "1.1",
             "method": "POST",
             "path": path,
@@ -3054,6 +3066,54 @@ async def test_every_end_of_a_turn_charges_once_and_logs_no_error(
     await asyncio.sleep(0.1)
     assert chat.charged == ["alice@example.com"]
     assert _errors(caplog) == []
+
+
+@pytest.mark.parametrize("kind", TURN_KINDS)
+@pytest.mark.parametrize("end", ["normal", "error", "stop", "delete", "disconnect"])
+async def test_no_end_of_a_real_turn_leaves_a_lost_task(
+    running_chat: _RunningChat,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    kind: str,
+    end: str,
+) -> None:
+    """Every task of a first turn is awaited, cancelled or read, whatever ends the turn (BG-l).
+
+    Args:
+        running_chat: The chat's server.
+        monkeypatch: Fakes the model side of the turn.
+        tmp_path: Holds the fake's files.
+        caplog: Records the logs.
+        kind: Whose model runs the turn.
+        end: What ends the turn.
+    """
+    chat = running_chat
+    known = chat.conversation_id
+    chat.conversation_id = ""
+    run, finish = install_waiting_turn(monkeypatch, tmp_path, kind, chat.started.set, talks=end == "disconnect")
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", run)
+    async with quiet_background(caplog) as expected:
+        if end in ("stop", "disconnect"):
+            with contextlib.suppress(ClientDisconnect):
+                await asyncio.wait_for(chat.send_until_client_leaves("slow", None, broken_send=end == "disconnect"), 10)
+        else:
+            sent = asyncio.create_task(chat.send("slow"))
+            await asyncio.wait_for(chat.started.wait(), 10)
+            if end == "delete":
+                with Session(chat.engine) as session:
+                    ids = [row.id for row in session.query(AgentConversationModel).all()]
+                chat.conversation_id = next(i for i in ids if i != known)
+                assert (await chat.delete("single")).is_success
+            else:
+                finish(end)
+            text = (await asyncio.wait_for(sent, 10)).text
+            assert ("event: done" in text) == (end == "normal")
+            assert (TURN_ERROR in text) == (end == "error")
+        assert chat.started.is_set()
+        if end == "error" and kind != "cli":
+            # The one real failure gives one ERROR. A CLI's own error is for the user only.
+            expected.append("generalist agent failed")
 
 
 @pytest.mark.parametrize("how", ["single", "bulk", "account"])

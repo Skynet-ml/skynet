@@ -293,12 +293,12 @@ async def sse_from_events(
             if not done:
                 yield ": keep-alive\n\n"
                 continue
+            # The reader gets a failed step's error, so the ``finally`` must not log it too.
+            step, next_event = next_event, None
             try:
-                event = next_event.result()
+                event = step.result()
             except StopAsyncIteration:
-                next_event = None
                 return
-            next_event = None
             name = event["event"]
             payload = json.dumps(event["data"], ensure_ascii=False, default=str)
             event_id = event.get("id")

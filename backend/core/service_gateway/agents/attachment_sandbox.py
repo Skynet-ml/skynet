@@ -44,6 +44,7 @@ import dspy
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ...async_tasks import log_failure
 from ...billing.pricing import CENT_USD_VALUE, ModelUsage, usage_markup
 from ...billing.service import StripeBillingService
 from ...billing.vercel_usage import sandbox_hold_cents
@@ -431,6 +432,7 @@ class _BoxCall:
         with self._lock:
             self._loop = asyncio.get_running_loop()
             self._task = task = asyncio.create_task(work())
+            task.add_done_callback(log_failure)
             if self._stopped:
                 task.cancel()
         try:

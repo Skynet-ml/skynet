@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from types import SimpleNamespace
 from typing import Any
 
 import anyio
@@ -13,6 +15,8 @@ import pytest
 from core import async_tasks
 from core.api.routers._helpers import sse_from_events
 from core.api.routers.generalist_agent import _ChatStreamingResponse
+from core.api.tests.turn_ends import quiet_background
+from core.service_gateway.agents import generalist
 from core.service_gateway.agents.chat_title import with_title_event
 
 _Wrap = Callable[[AsyncIterator[dict[str, Any]]], Any]
@@ -177,3 +181,132 @@ async def test_a_stage_that_fails_to_close_is_logged(caplog: pytest.LogCaptureFi
     await anext(stage)
     await _ChatStreamingResponse(sse_from_events(stage), "c1", (stage,)).close()
     assert [record.levelno for record in caplog.records] == [logging.ERROR]
+
+
+async def _broken() -> AsyncIterator[dict[str, Any]]:
+    """Yield one event, then fail.
+
+    Yields:
+        One event.
+
+    Raises:
+        RuntimeError: Always.
+    """
+    yield {"event": "one", "data": {}}
+    raise RuntimeError("the turn failed")
+
+
+@pytest.mark.parametrize("wrap", [sse_from_events, _titled, lambda source: sse_from_events(_titled(source))])
+async def test_a_source_that_fails_by_itself_is_not_logged_too(wrap: _Wrap, caplog: pytest.LogCaptureFixture) -> None:
+    """The reader gets the error and reports it, so a log here would report one failure twice.
+
+    Args:
+        wrap: The wrapper, or both as in a chat's first turn.
+        caplog: Records the logs.
+    """
+    async with quiet_background(caplog):
+        with pytest.raises(RuntimeError, match="the turn failed"):
+            await _read(wrap(_broken()))
+
+
+@_wrappers
+async def test_a_source_that_ends_at_its_cancel_is_not_logged(wrap: _Wrap, caplog: pytest.LogCaptureFixture) -> None:
+    """A source may catch its cancel and return: the stopped step then holds only the end of the stream.
+
+    Args:
+        wrap: The wrapper.
+        caplog: Records the logs.
+    """
+    waiting = asyncio.Event()
+
+    async def events() -> AsyncGenerator[dict[str, Any]]:
+        """Wait, and end without an error at the cancel.
+
+        Yields:
+            One event.
+        """
+        yield {"event": "one", "data": {}}
+        waiting.set()
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.Event().wait()
+
+    async with quiet_background(caplog):
+        reader = asyncio.create_task(_read(wrap(events())))
+        await waiting.wait()
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+
+
+async def test_a_title_that_fails_after_the_stream_is_a_warning(caplog: pytest.LogCaptureFixture) -> None:
+    """A stopped stream leaves the title task, so its later failure still needs a reader.
+
+    Args:
+        caplog: Records the logs.
+    """
+    source = _Source()
+    fail = asyncio.Event()
+
+    async def title() -> str:
+        """Fail when the test says so.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        await fail.wait()
+        raise RuntimeError("no title")
+
+    async with quiet_background(caplog):
+        task = asyncio.create_task(title())
+        await _cancelled(source, with_title_event(source.events(), task, "c1", "cut"))
+        fail.set()
+        await asyncio.wait({task})
+        del task
+    assert [record.levelno for record in caplog.records] == [logging.WARNING]
+
+
+@pytest.mark.parametrize("error", [False, True])
+async def test_a_stopped_agent_stream_leaves_no_lost_task(
+    error: bool, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The stream stops while it waits for an event, and the loop sends no more events.
+
+    Args:
+        error: Whether the loop's own stop fails.
+        monkeypatch: Replaces the agent loop.
+        caplog: Records the logs.
+    """
+
+    async def drive(*, emit: Callable[[dict[str, Any]], None], **_kwargs: Any) -> str:
+        """Send one event, then wait for the stop.
+
+        Args:
+            emit: The SSE emitter.
+            **_kwargs: Unused.
+
+        Returns:
+            Never.
+
+        Raises:
+            RuntimeError: At the stop, when ``error`` is set.
+        """
+        emit({"event": "one", "data": {}})
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            if error:
+                raise RuntimeError("the stop failed") from None
+            raise
+        return ""
+
+    monkeypatch.setattr(generalist, "_drive_generalist_agent", drive)
+    monkeypatch.setattr(generalist, "build_turn_lm", lambda _config: SimpleNamespace(token_source="managed"))
+    async with quiet_background(caplog) as errors:
+        stream = generalist.run_generalist_agent(wizard_state={}, chat_history=[], user_message="hi")
+        reader = asyncio.create_task(_read(stream))
+        await asyncio.sleep(0.05)
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+        del reader, stream
+        errors.extend(["A task that nobody waits for any more failed"] * error)

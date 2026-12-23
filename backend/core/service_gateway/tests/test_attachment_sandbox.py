@@ -21,6 +21,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from core.api.tests.turn_ends import quiet_background
 from core.billing.pricing import cents_for_usage
 from core.billing.vercel_usage import sandbox_hold_cents
 from core.sandbox.environment import ExecResult
@@ -1567,3 +1568,16 @@ def test_an_older_python_checks_each_mac_entry_by_hand(
         module._put_local_repo(workspace, out.getvalue())
     assert (workspace / "repo" / "a" / "b.txt").read_bytes() == b"x"
     assert not [p.name for p in tmp_path.iterdir() if p.name.startswith(".skynet-repo")]
+
+
+async def test_a_box_command_that_fails_is_logged_once(caplog: pytest.LogCaptureFixture) -> None:
+    """The bridge waits for the command's task but does not read its error."""
+
+    async def work() -> None:
+        """Fail outside the command's own error handling."""
+        raise RuntimeError("the sink failed")
+
+    env: Any = None
+    async with quiet_background(caplog) as errors:
+        await module._BoxCall(env, module.CommandSession(1)).run(work)
+        errors.append("A task that nobody waits for any more failed")
