@@ -67,7 +67,8 @@ from ..agents.generalist import (
 )
 from ..agents.pi_react import run_react_turn_on_pi
 from ..agents.read_only_tools import READ_ONLY_TOOLS
-from ..agents.subagents import SubagentRouting, build_catalog, get_subagent_stops, subagent_tool
+from ..agents.subagent_runs import SubagentRuns
+from ..agents.subagents import SubagentRouting, build_catalog, get_subagent_stops, subagent_tool, tag_parent
 from .test_generalist_agent import _FakeSession, _make_fake_tool
 from .test_pi_react import _handlers, _ScriptedLM
 
@@ -2962,6 +2963,89 @@ async def test_an_approval_holds_a_nested_write(approved: bool, note: str | None
         assert not (await driver.start("code-2"))["ok"]
 
 
+@pytest.mark.parametrize("stopped", [False, True], ids=["script ends", "script stops"])
+@pytest.mark.parametrize("ending", ["approved", "stopped"])
+async def test_a_background_subagent_outlives_its_script(
+    monkeypatch: pytest.MonkeyPatch, stopped: bool, ending: str
+) -> None:
+    """Its row stays under the script, its change still asks the user, and its own Stop and end still work.
+
+    Args:
+        monkeypatch: Replaces the subagent's harness.
+        stopped: Whether the script stops; else it ends by itself.
+        ending: Whether the user approves the subagent's change, or stops the subagent.
+    """
+    log, registry, script_over = _Log(seconds=0), ApprovalRegistry(), asyncio.Event()
+    events: list[dict[str, Any]] = []
+    emit = observe_calls(tag_parent(events.append))
+
+    async def child(program: AgentProgram, *_: Any, **__: Any) -> dict[str, str]:
+        """Change a file after the script is over.
+
+        Args:
+            program: The subagent's program.
+            *_: Ignored.
+            **__: Ignored.
+
+        Returns:
+            The report.
+        """
+        await script_over.wait()
+        return {"report": await asyncio.to_thread(program.tools[_WRITE], path="late")}
+
+    async def route(model: str, _effort: str | None) -> ModelConfig:
+        """Route each pick to its own model.
+
+        Args:
+            model: The model.
+            _effort: Not used.
+
+        Returns:
+            The model's configuration.
+        """
+        return ModelConfig(name=model)
+
+    monkeypatch.setattr(subagents_module, "run_react_program_on_pi", child)
+    runs = SubagentRuns(events.append)
+    subagent = subagent_tool(
+        routing=SubagentRouting(catalog=build_catalog([], "openai/scripted", None), route=route),
+        tools=_gated(log, registry, emit),
+        build_lm=lambda _config: cast(Any, _ScriptedLM([])),
+        emit=emit,
+        outer_loop=asyncio.get_running_loop(),
+        binary="pi",
+        runs=runs,
+        owner="user",
+    )
+    driver = _Driver([subagent], events)
+    await driver.start()
+    body = {"step": "call", "run": "code-1", "seq": 0, "name": "subagent", "args": {"task": "x", "wait": False}}
+    assert (await driver.handlers.code_step(body))["ok"]
+    if stopped:
+        driver.code_mode._scripts["code-1"].halt("Stop.", "stopped")
+        await driver.end(stopped="stopped")
+    else:
+        await driver.end(value=1)
+    [run] = runs.working()
+    assert not [event for event in events if event["event"] == "tool_end" and event["data"]["id"] == run.call_id]
+    script_over.set()
+    card = await _until_pending(events)
+    assert log.steps == []
+    if ending == "approved":
+        registry.resolve(approval_key(card, "user"), True)
+    else:
+        assert get_subagent_stops().stop(run.call_id, "user") == "stopped"
+    assert await asyncio.to_thread(run.ended.wait, 10)
+    assert run.state == ("done" if ending == "approved" else "stopped")
+    assert log.steps == (["+late", "-late"] if ending == "approved" else [])
+    parents = {
+        event["data"]["id"]: event["data"].get("parent_id") for event in events if event["event"] == "tool_start"
+    }
+    assert parents == {"code-1": None, run.call_id: "code-1", card: run.call_id}
+    [end] = [event["data"] for event in events if event["event"] == "tool_end" and event["data"]["id"] == run.call_id]
+    assert end["status"] == ("ok" if ending == "approved" else "stopped")
+
+
 async def test_an_approval_that_nobody_answers_is_no_decline(monkeypatch: pytest.MonkeyPatch) -> None:
     """The time of the card ends while the user is away: the script stops, and no text says that they declined.
 
@@ -3020,16 +3104,19 @@ async def test_a_wait_for_the_user_stops_the_clock(monkeypatch: pytest.MonkeyPat
     await watch
 
 
-async def _drive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, **kwargs: Any) -> dict[str, Any]:
+async def _drive(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, subagent_task: str | None = None, **kwargs: Any
+) -> dict[str, Any]:
     """Run one chat turn up to the harness and record what the harness gets.
 
     Args:
         monkeypatch: Replaces the MCP session and both harnesses.
         tmp_path: A CLI turn's folder.
+        subagent_task: The task that the harness gives a subagent during the turn, or ``None``.
         **kwargs: More arguments of the turn.
 
     Returns:
-        The program's tools, its prompt and the harness options.
+        The program's tools, its prompt, the harness options and the subagent's report.
     """
     seen: dict[str, Any] = {}
 
@@ -3057,6 +3144,8 @@ async def _drive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, **kwargs: Any)
         seen["tools"] = {name: tool.args for name, tool in react.tools.items()}
         seen["prompt"] = react.signature.instructions
         seen["options"] = options
+        if subagent_task is not None:
+            seen["report"] = await asyncio.to_thread(react.tools["subagent"], task=subagent_task)
         return "Done."
 
     monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
@@ -3172,9 +3261,10 @@ async def test_a_subagent_of_a_cli_chat_follows_the_setting(
                 code_mode=on,
                 subagents=SubagentRouting(catalog=build_catalog([], model, None), route=route),
                 subagent_lm=lambda _config: cast(Any, _ScriptedLM([])),
+                subagent_task="x",
             )
         )
-        assert "Report." in str(await asyncio.to_thread(built[-1].func, task="x"))
+        assert "Report." in str(turns[-1]["report"])
     off, on_ = turns
     assert [options.get("code_mode") is not None for options in children] == [False, True]
     assert "subagent" in off["tools"]

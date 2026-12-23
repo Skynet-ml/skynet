@@ -18,6 +18,8 @@ import {
   type CodePalette,
 } from "@/shared/lib/code-appearance";
 import { setCodeWrap, useCodeWrap } from "@/shared/lib/code-wrap";
+import { readDevicePrefs } from "@/shared/lib/device-prefs";
+import { parseFileHref } from "@/shared/lib/file-links";
 import { openInApp } from "@/shared/lib/in-app-links";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
@@ -25,6 +27,7 @@ import { CopyButton, CopyGlyph } from "@/shared/ui/copy-button";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
 import { Spinner } from "@/shared/ui/spinner";
+import { FileLinkMenu } from "./file-actions";
 import type { CodeToken } from "./markdown-highlight";
 import {
   DISPLAY_MATH_LANG,
@@ -712,6 +715,52 @@ function SkillToken({ name }: { name: string }) {
   );
 }
 
+/** A Markdown link; one whose target is a project file opens that file where the chat can. */
+function MarkdownLink({ children, href, ...rest }: React.ComponentProps<"a">) {
+  const links = React.useContext(FileLinkContext);
+  const file = links && href ? parseFileHref(href) : null;
+  if (links && file && links.canOpen(file.path))
+    return (
+      <FileLinkMenu target={() => links.target(file.path)}>
+        <a
+          {...rest}
+          href={href}
+          target="_blank"
+          rel="noreferrer noopener"
+          title={links.local ? msg("shared.agent.open_file_local_hint") : rest.title}
+          onClick={(e) => {
+            // File code inside the link opened the file already.
+            if (e.defaultPrevented) return;
+            // On the web a modifier click stays the browser's own.
+            if (!links.local && (e.metaKey || e.ctrlKey || e.shiftKey)) return;
+            e.preventDefault();
+            links.open(file.path, file.line, links.local && (e.metaKey || e.ctrlKey));
+          }}
+        >
+          {children}
+        </a>
+      </FileLinkMenu>
+    );
+  return (
+    <a
+      {...rest}
+      href={href}
+      onClick={(e) => openInApp(e, href)}
+      // A footnote's `#` link moves within this message; every other link opens a new tab.
+      {...(href?.startsWith("#") ? {} : { target: "_blank", rel: "noreferrer noopener" })}
+    >
+      {children}
+    </a>
+  );
+}
+
+/** Settings > Chat: a double-click on inline code selects the whole snippet, not one word. */
+function selectSnippet(e: React.MouseEvent) {
+  const code = (e.target as Element).closest?.("code");
+  if (!code || code.closest("pre, .md-file-link") || !readDevicePrefs().selectInlineCode) return;
+  window.getSelection()?.selectAllChildren(code);
+}
+
 /** Inline code that names a file: a link when the chat can open it, else plain code. */
 function FileCode({
   text,
@@ -732,8 +781,15 @@ function FileCode({
   );
 }
 
-const urlTransform: UrlTransform = (url, key, node) =>
-  key === "src" && node.tagName === "img" && isInlineImageSrc(url) ? url : defaultUrlTransform(url);
+/** A file name with a line, such as `setup.py:12`. Only digits follow its colon, and a scheme has no file ending. */
+const FILE_LINE_HREF = /^[^/?#:]*[^/?#:]\.[a-z]\w*:\d+(?:[-:]\d+)?(?:#.*)?$/i;
+
+const urlTransform: UrlTransform = (url, key, node) => {
+  if (key === "src" && node.tagName === "img" && isInlineImageSrc(url)) return url;
+  // `setup.py:` reads as an unknown scheme, which the default blocks; `./` makes it a path.
+  if (key === "href" && FILE_LINE_HREF.test(url)) return `./${url}`;
+  return defaultUrlTransform(url);
+};
 
 function VisualizationNote({ text }: { text: string }) {
   return (
@@ -884,17 +940,7 @@ const COMPONENTS: Components = {
       );
     return <span {...props} />;
   },
-  a: ({ node: _node, children, href, ...rest }) => (
-    <a
-      {...rest}
-      href={href}
-      onClick={(e) => openInApp(e, href)}
-      // A footnote's `#` link moves within this message; every other link opens a new tab.
-      {...(href?.startsWith("#") ? {} : { target: "_blank", rel: "noreferrer noopener" })}
-    >
-      {children}
-    </a>
-  ),
+  a: ({ node: _node, ...props }) => <MarkdownLink {...props} />,
   code: ({ node: _node, children, ...rest }) => {
     const text = typeof children === "string" ? children : "";
     if (text.startsWith(INLINE_MATH_MARK))
@@ -1077,6 +1123,7 @@ export function MessageMarkdown({
           style={codeStyle}
           onPointerOver={skillHover.onPointerOver}
           onPointerOut={skillHover.onPointerOut}
+          onDoubleClick={selectSnippet}
         >
           <ReactMarkdown
             remarkPlugins={REMARK_PLUGINS}

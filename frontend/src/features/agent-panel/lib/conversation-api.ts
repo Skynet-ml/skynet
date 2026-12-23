@@ -22,6 +22,7 @@ import { endComputerChat } from "./computer-state";
 import { beginPaneTabsSave, notePaneTabs, paneTabsLoadMark } from "./pane-tabs-api";
 import { hideKickoffs } from "./screen-agent";
 import { parseStoredMedia } from "./stored-media";
+import { parseStoredModelTags } from "./stored-model-tags";
 import { storedNotices, storedTodos } from "./stream-events";
 
 // Resolve lazily — a module-load const races the injected window.__APP_ENV__
@@ -88,6 +89,7 @@ interface RawMessage {
   compaction?: unknown;
   side_cents?: number | null;
   media?: unknown;
+  model_tags?: unknown;
   id?: number | null;
   created_at: string;
 }
@@ -123,6 +125,7 @@ function toMessage(raw: RawMessage): AgentMessage {
   const role: AgentMessage["role"] = raw.role === "assistant" ? "assistant" : "user";
   const compaction = parseCompaction(raw.compaction);
   const media = role === "user" ? parseStoredMedia(raw.media) : undefined;
+  const modelTags = role === "user" ? parseStoredModelTags(raw.model_tags) : undefined;
   const notices = storedNotices(raw.notices, msg("agent.cli.compacted"));
   const todos = storedTodos(raw.todos);
   const narration = Array.isArray(raw.narration)
@@ -148,6 +151,7 @@ function toMessage(raw: RawMessage): AgentMessage {
     createdAt: parseMessageTime(raw.created_at),
     ...(compaction ? { compaction } : {}),
     ...(media ? { media } : {}),
+    ...(modelTags ? { modelTags } : {}),
     ...(typeof raw.id === "number" ? { id: raw.id } : {}),
     ...(typeof raw.side_cents === "number" && raw.side_cents > 0 ? { sideCents: raw.side_cents } : {}),
   };

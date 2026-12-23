@@ -56,6 +56,22 @@ function source(file: string): string {
   return readFileSync(new URL(`../../../../${file}`, import.meta.url), "utf8");
 }
 
+// Evaluate the value that a file gives to a JSX prop.
+function jsxProp(file: string, name: string, context: Record<string, unknown>): any {
+  const tree = ts.createSourceFile(file, source(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const values: string[] = [];
+  const visit = (node: ts.Node) => {
+    if (ts.isJsxAttribute(node) && node.name.getText(tree) === name) {
+      const value = node.initializer;
+      if (value && ts.isJsxExpression(value) && value.expression) values.push(value.expression.getText(tree));
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  assert.equal(values.length, 1, `${file}: ${name}`);
+  return new Function(...Object.keys(context), `return ${values[0]}`)(...Object.values(context));
+}
+
 // Run a file's own callback body without mounting the component or hook around it.
 function expression(file: string, name: string, context: Record<string, unknown>): any {
   const tree = ts.createSourceFile(file, source(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -70,7 +86,10 @@ function expression(file: string, name: string, context: Record<string, unknown>
   visit(tree);
   assert.ok(found, `${file}: ${name}`);
   const text = found.getText(tree).replace(/^export /, "");
-  const code = ts.transpileModule(`(${text})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const code = ts.transpileModule(`(${text})`, {
+    fileName: file,
+    compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
+  }).outputText;
   return new Function(...Object.keys(context), `return ${code}`)(...Object.values(context));
 }
 
@@ -1037,12 +1056,15 @@ function datasetSubmit(options: {
   staging?: boolean;
   compacting?: boolean;
   media?: { kind: string }[];
+  modelTags?: { value: string; label: string }[];
   noCard?: boolean;
   sendFails?: boolean;
 }) {
   const calls: unknown[][] = [];
   const submit = expression(panel, "handleSubmit", {
     draft: "use it <card>",
+    modelTags: options.modelTags ?? [],
+    setModelTags: (tags: unknown[]) => tags.length && calls.push(["setModelTags", tags]),
     lineComments: [],
     splitPastes: () => ({ files: [] }),
     chatMedia: {
@@ -1108,6 +1130,23 @@ test("Send waits while the dataset rows stage and keeps the draft (SKY-780)", ()
 test("a /compact with an image keeps the dataset card for a later Send (SKY-780)", () => {
   assert.deepEqual(datasetSubmit({ compacting: true, media: [{ kind: "image" }] }), [
     ["toast", "agent.media.wait_compact"],
+  ]);
+});
+
+test("Send passes the tagged models, and a /compact or a refused Send keeps them", () => {
+  const modelTags = [{ value: "codex-cli/gpt", label: "GPT-6" }];
+  assert.deepEqual(datasetSubmit({ noCard: true, modelTags })[1], [
+    "send",
+    "use it <card>",
+    undefined,
+    { modelTags },
+  ]);
+  assert.deepEqual(datasetSubmit({ compacting: true, modelTags }), [
+    ["toast", "agent.model_tags.wait_compact"],
+  ]);
+  assert.deepEqual(datasetSubmit({ noCard: true, sendFails: true, modelTags }).at(-1), [
+    "toast",
+    "agent.model_tags.wait_compact",
   ]);
 });
 
@@ -1632,4 +1671,57 @@ test("a ui button is off while the chat shows the agent working, also while a se
   const decl = source(panel).match(/const uiBusy = (.+);/)?.[1];
   assert.equal(decl, "activeBusy || shownStreaming");
   assert.match(source(panel), /const shownStreaming = streaming \|\| turnFollows;/);
+});
+
+test("a tagged model holds a message during a reply, but not the answer to a CLI's question", () => {
+  const waits = (over: Record<string, unknown>) =>
+    jsxProp(panel, "mediaWaiting", {
+      chatMedia: { tiles: [] },
+      draftFiles: [],
+      modelTags: [],
+      pendingInput: undefined,
+      ...over,
+    });
+  const modelTags = [{ value: "codex-cli/gpt", label: "GPT" }];
+  assert.equal(waits({}), false);
+  assert.equal(waits({ modelTags }), true);
+  assert.equal(waits({ modelTags, pendingInput: { requestId: "r" } }), false);
+  assert.equal(waits({ draftFiles: ["a.csv"], pendingInput: { requestId: "r" } }), true);
+});
+
+test("a message takes eight tagged models, each one time, and says why it takes no ninth", () => {
+  const limit = Number(source(panel).match(/const MAX_MODEL_TAGS = (\d+);/)?.[1]);
+  let modelTags: { value: string; label: string }[] = [];
+  const notes: string[] = [];
+  const tag = (value: string) =>
+    expression(panel, "tagModel", {
+      MAX_MODEL_TAGS: limit,
+      modelTags,
+      setModelTags: (next: typeof modelTags) => (modelTags = next),
+      toast: { info: (text: string) => notes.push(text) },
+      formatMsg: (key: string, params: { count: number }) => `${key}:${params.count}`,
+    })({ value, label: value, group: "g" });
+  for (let i = 1; i <= 8; i += 1) tag(`m${i}`);
+  tag("m1");
+  assert.equal(modelTags.length, 8);
+  assert.deepEqual(modelTags[0], { value: "m1", label: "m1" });
+  assert.deepEqual(notes, []);
+  tag("m9");
+  assert.equal(modelTags.length, 8);
+  assert.deepEqual(notes, ["agent.model_tags.limit:8"]);
+});
+
+test("the @ list has models in a normal chat and none in the setup chat", () => {
+  const models = (setupChat: boolean) =>
+    expression(panel, "mentionModels", {
+      setupChat,
+      modelMentions: () => [],
+      localMenu: { side: "local", models: [] },
+      catalogModels: [],
+      slashPick: undefined,
+      msg: (key: string) => key,
+      MENU_GROUP_LABELS: { credits: "credits" },
+    })();
+  assert.deepEqual(models(false), []);
+  assert.equal(models(true), undefined);
 });

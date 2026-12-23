@@ -66,13 +66,23 @@ export interface GeneralistAgentRequest {
   media_ids?: string[];
   /** For each sent document original, the id of its file card (SKY-782). */
   media_cards?: Record<string, string>;
+  /** The models this message tags; the chat's agent gives each one its part as a subagent. */
+  model_tags?: Array<{ value: string; label: string }>;
   /** The repository or folder a new chat works in; the server saves it when the turn creates the chat. */
   workspace?: RawWorkspace;
   /** A local CLI model with `plan_mode`: "plan" makes the CLI write a plan and change nothing. */
   interaction_mode?: InteractionMode;
 }
 
-interface ConversationMetaPayload {
+/** One write of the chat by this turn, so the tab knows which saved state it shows. */
+export interface SavedTimes {
+  /** The chat's saved time that the write replaced; null for a new chat. */
+  updated_from?: string | null;
+  /** The chat's saved time after the write. */
+  updated_at?: string;
+}
+
+interface ConversationMetaPayload extends SavedTimes {
   conversation_id: string;
   title: string;
   /** The saved row of the turn's user message. */
@@ -159,7 +169,7 @@ export interface GeneralistAgentHandlers {
     served_model: string | null;
     /** Raw `stats` block; read it with `parseTurnStats`. */
     stats: unknown;
-  }) => void;
+  } & SavedTimes) => void;
   /** The backend started to condense older turns before the reply. */
   onCompactionStart?: (ev: { reason: string; summarizedTurns: number | null }) => void;
   /** The compaction entry: read it with `parseCompaction`. */
@@ -403,6 +413,22 @@ export async function stopCliSubagent(
     return body?.outcome === "cancelled" ? "cancelled" : "ended";
   } catch {
     return "failed";
+  }
+}
+
+/**
+ * Tell the server that the user stopped the turn. A stream that only closes looks like a closed
+ * app or a lost network, so the turn's open work would be saved as lost and not as stopped.
+ */
+export async function stopTurn(steerKey: string, source: ApiSource = "local"): Promise<void> {
+  try {
+    await fetchWithAuthRetry(agentUrl("/optimizations/generalist-agent/stop", source), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ steer_key: steerKey }),
+    });
+  } catch {
+    // The caller closes the stream next, which ends the turn too.
   }
 }
 

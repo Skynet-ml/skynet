@@ -239,7 +239,7 @@ _SPECS: dict[str, tuple[str, dict[str, dict[str, Any]], list[str]]] = {
 
 BROWSER_TOOLS = frozenset(_SPECS)
 # These only read the page, so they never ask.
-_READ_TOOLS = frozenset({"read_page", "find", "get_page_text", "read_console_messages"})
+READ_TOOLS = frozenset({"read_page", "find", "get_page_text", "read_console_messages"})
 _TAB_TOOLS = frozenset({"tabs_context", "tabs_create", "tabs_select", "tabs_close", "resize_window"})
 # They can reach the user's signed-in data past what the page shows: with the model's code, or in a response body.
 _CODE_TOOLS = frozenset({"javascript_tool", "browser_batch", "read_network_requests"})
@@ -288,7 +288,7 @@ def browser_needs_approval(tool_name: str, trust_mode: str) -> bool:
     Returns:
         True when the call waits for the user's approval.
     """
-    if tool_name in _READ_TOOLS or tool_name in _TAB_TOOLS:
+    if tool_name in READ_TOOLS or tool_name in _TAB_TOOLS:
         return False
     mode = ChatMode(trust_mode)
     if mode == ChatMode.SUPERVISED:

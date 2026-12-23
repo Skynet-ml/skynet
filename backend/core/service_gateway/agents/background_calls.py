@@ -26,7 +26,7 @@ from ...config import settings
 from ...local.chat_providers.base import BackgroundEnded
 from ...storage.models import AgentConversationModel, AgentMessageModel
 from .attachment_sandbox import EXEC_COMMAND_TOOL, held_chat_runner
-from .cli_turn import running_cli_calls, runs_in_background
+from .cli_turn import _CODEX_MENTION, running_cli_calls, runs_in_background
 from .host_shell import held_host_runner
 from .local_command_runner import STOPPED_BY_AGENT, SessionTable
 
@@ -146,8 +146,12 @@ def end_background_call(engine: Engine, conversation_id: str, call_id: str, end:
             ),
             None,
         )
+        if found is None:
+            return False
+        # Locked like a turn's write, chat first, so the change time never falls behind a reply stored now.
+        row = session.get(AgentConversationModel, conversation_id, with_for_update={"key_share": True})
         # Several ends of one reply come at the same time, so the row is locked before it is read again.
-        reply = session.get(AgentMessageModel, found, with_for_update=True) if found is not None else None
+        reply = session.get(AgentMessageModel, found, with_for_update=True)
         if reply is None:
             return False
         calls = list(reply.tool_calls or [])
@@ -162,7 +166,6 @@ def end_background_call(engine: Engine, conversation_id: str, call_id: str, end:
             ):
                 calls[index] = {**call, "payload": ended_payload(payload, end, tools)}
                 reply.tool_calls = cast(Any, calls)
-                row = session.get(AgentConversationModel, conversation_id)
                 if row is not None:
                     mark_changed(row)
         session.commit()
@@ -304,4 +307,6 @@ def command_notices_block(conversation_id: str | None) -> str:
     if not notices:
         return ""
     lines = [json.dumps(notice, ensure_ascii=False).translate(_NOTICE_ESCAPES) for notice in notices]
+    # A model wrote the commands, so a name in them must load no Codex skill or plugin. JSON reads the escapes back.
+    lines = [_CODEX_MENTION.sub(lambda mark: f"\\u{ord(mark[0]):04x}", line) for line in lines]
     return "<command_notices>\n" + "\n".join(lines) + "\n</command_notices>\n\n"

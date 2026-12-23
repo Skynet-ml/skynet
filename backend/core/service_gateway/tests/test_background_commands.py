@@ -36,6 +36,7 @@ from core.service_gateway.agents import (
 )
 from core.service_gateway.agents import local_command_runner as runner_module
 from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner, _LocalFilesRunner, command_tools
+from core.service_gateway.agents.cli_turn import _plain_codex_text
 from core.service_gateway.agents.host_shell import HostCommandRunner, host_shell_tools
 from core.service_gateway.agents.local_command_runner import (
     LOST_APP_CLOSED,
@@ -682,6 +683,15 @@ def test_the_end_of_a_cli_command_reaches_the_agent_once() -> None:
     }
     assert block.count("</command_notices>") == 1
     assert background_calls.command_notices_block("c-cli") == ""
+
+
+def test_a_command_notice_names_no_codex_skill_or_plugin() -> None:
+    """A model wrote the command, so its marks reach Codex as JSON escapes that read back as the same text."""
+    command = r"echo $deploy \$deploy '[@x](plugin://x)' \u0024HOME ${HOME}"
+    background_calls.note_cli_ends("c-cli", [BackgroundEnded("c1", "lost", reason="time_limit", title=command)])
+    block = background_calls.command_notices_block("c-cli")
+    assert _plain_codex_text(block) == block
+    assert json.loads(block.strip().split("\n")[1])["command"] == command
 
 
 class _SlowStops(HostCommandRunner):

@@ -35,6 +35,7 @@ from core.local.chat_providers.base import (
     ProposedPlan,
     ReasoningDelta,
     SessionConfig,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolOutputDelta,
@@ -228,9 +229,11 @@ _FAKE = textwrap.dedent(
                 note("item/completed", item={**spawn, "status": "completed", "receiverThreadIds": ["thr_child"]})
                 if scenario == "background_agent_no_process":
                     child_command(processId=None)
-                elif scenario == "background_agent_resumed":
+                elif scenario.startswith("background_agent_resumed"):
                     child_answer("first answer")
-                    child_input()
+                    # Codex reads the state just after the input, so it can still be the one of the first task.
+                    child_input({"background_agent_resumed_old_state": "completed",
+                                 "background_agent_resumed_closed": "shutdown"}.get(scenario, "running"))
             elif scenario == "background_known_agent":
                 child_input()
             elif scenario != "background_late":
@@ -285,12 +288,12 @@ _FAKE = textwrap.dedent(
              item={"id": "cm", "type": "agentMessage", "text": text})
         done(thread="thr_child", turn=turn)
 
-    def child_input():
+    def child_input(state="running"):
         item = {"id": "i1", "type": "collabAgentToolCall", "tool": "sendInput", "prompt": "now fix it",
                 "status": "inProgress", "receiverThreadIds": ["thr_child"]}
         note("item/started", item=item)
         child_turn("ct2")
-        note("item/completed", item={**item, "status": "completed", "agentsStates": {"thr_child": {"status": "running"}}})
+        note("item/completed", item={**item, "status": "completed", "agentsStates": {"thr_child": {"status": state}}})
 
     TERMINAL = {"id": "c1", "type": "commandExecution", "command": "npm run dev", "cwd": "/w", "commandActions": [],
                 "status": "inProgress", "processId": "7"}
@@ -329,6 +332,10 @@ _FAKE = textwrap.dedent(
         method, rpc_id = message.get("method"), message.get("id")
         if method == "initialize":
             send({"id": rpc_id, "result": {"userAgent": "fake/0.177.4", "platformOs": "macos"}})
+        elif method == "account/read" and "FAKE_CODEX_ACCOUNT" in os.environ:
+            send({"id": rpc_id, "result": json.loads(os.environ["FAKE_CODEX_ACCOUNT"])})
+        elif method == "account/read":
+            send({"id": rpc_id, "error": {"code": -32601, "message": "unknown method"}})
         elif method == "model/list":
             if message["params"].get("cursor"):
                 send({"id": rpc_id, "result": {"data": [
@@ -863,6 +870,36 @@ async def test_list_models_pages(fake_codex: Path, tmp_path: Path, monkeypatch: 
     assert codex.PROVIDER.provider_id == "codex-cli"
 
 
+@pytest.mark.parametrize(
+    ("account", "signed_out"),
+    [
+        ({"account": None, "requiresOpenaiAuth": True}, True),
+        ({"account": None, "requiresOpenaiAuth": False}, False),
+        ({"account": {"type": "apiKey"}, "requiresOpenaiAuth": True}, False),
+        (None, False),
+    ],
+)
+async def test_list_models_says_when_nobody_is_signed_in(
+    account: dict[str, Any] | None, signed_out: bool, fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``account/read`` tells it; a CLI too old for that request keeps its models and is not called signed out.
+
+    Args:
+        account: The fake's answer, or ``None`` for an error.
+        signed_out: Whether the models say that nobody is signed in.
+        fake_codex: The fake ``codex`` executable.
+        tmp_path: The test's temporary folder.
+        monkeypatch: Replaces ``codex_env``.
+    """
+    env = {"FAKE_CODEX_LOG": str(tmp_path / "log.jsonl")}
+    if account is not None:
+        env["FAKE_CODEX_ACCOUNT"] = json.dumps(account)
+    monkeypatch.setattr(codex, "codex_env", lambda: env)
+    models = await codex.CodexChatSession(str(fake_codex)).list_models()
+    assert isinstance(models, SignedOutModels) is signed_out
+    assert len(models) == 2
+
+
 def test_capabilities() -> None:
     """The factory declares every optional feature this module implements, and only known ones."""
     assert codex.PROVIDER.capabilities == {
@@ -1180,6 +1217,18 @@ async def test_goal_commands(tmp_path: Path, fake_codex: Path) -> None:
     assert cleared == [GoalUpdated("Ship it", "paused"), GoalUpdated("", "cleared"), TurnCompleted("thr_1")]
     assert none == [TextDelta("No goal is set.", "final"), TurnCompleted("thr_1")]
     assert codex.goal_command("/goal x", (Attachment(tmp_path, "a", "text/plain"),)) is None
+
+
+async def test_a_goal_turn_carries_the_command_note(tmp_path: Path, fake_codex: Path) -> None:
+    """The model starts to work on a new goal, so it must know the tagged models."""
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        await _run(session, _config(tmp_path, "text", command_note="ask GPT"), prompt="/goal Ship it with GPT")
+    finally:
+        await session.close()
+    texts = [item["text"] for item in _sent(tmp_path, "turn/start")["input"]]
+    assert "Ship it with GPT" in texts[0]
+    assert texts[-1] == "ask GPT"
 
 
 async def test_fork_and_rollback(tmp_path: Path, fake_codex: Path) -> None:
@@ -1699,10 +1748,11 @@ async def test_a_command_that_a_kept_subagent_waits_for_is_not_told(
 
 
 @pytest.mark.parametrize(
-    ("scenario", "rows", "title"),
+    ("scenario", "rows"),
     [
-        ("background_agent_resumed", ["s1", "ct2"], "check tests"),
-        ("background_known_agent", ["ct2"], "now fix it"),
+        ("background_agent_resumed", [("s1", "check tests"), ("ct2", "now fix it")]),
+        ("background_agent_resumed_old_state", [("s1", "check tests"), ("ct2", "now fix it")]),
+        ("background_known_agent", [("ct2", "now fix it")]),
     ],
 )
 @pytest.mark.parametrize("stops", [False, True])
@@ -1711,8 +1761,7 @@ async def test_a_subagent_that_got_more_input_goes_on_after_the_reply(
     fake_codex: Path,
     ends: list[BackgroundEnded],
     scenario: str,
-    rows: list[str],
-    title: str,
+    rows: list[tuple[str, str]],
     stops: bool,
 ) -> None:
     """New input to an ended subagent, also one of an earlier process, opens a row that has its own end and Stop.
@@ -1722,12 +1771,13 @@ async def test_a_subagent_that_got_more_input_goes_on_after_the_reply(
         fake_codex: The fake ``codex`` executable.
         ends: The ends after the turn.
         scenario: Whether this turn spawned the subagent.
-        rows: The subagent rows, in order.
-        title: The title of the new row.
+        rows: The call and the task of each subagent row, in order.
         stops: Whether the user stops it.
     """
     events = await _keep(tmp_path, fake_codex, ends, scenario)
-    assert [event.call_id for event in events if isinstance(event, ToolStarted)] == rows
+    started = [event for event in events if isinstance(event, ToolStarted)]
+    assert [(event.call_id, event.title) for event in started] == rows
+    assert [event.input["prompt"] for event in started] == [task for _, task in rows]
     assert events[-2] == ToolFinished("ct2", "", False, background=True)
     assert kept_clis.running_background_calls("thr_1") == {"ct2"}
     if stops:
@@ -1737,7 +1787,19 @@ async def test_a_subagent_that_got_more_input_goes_on_after_the_reply(
         _next(tmp_path, "0")
     await _until(lambda: bool(ends))
     outcome, report = ("cancelled", "") if stops else ("completed", "all green")
-    assert ends == [BackgroundEnded("ct2", outcome, report=report, title=title)]
+    assert ends == [BackgroundEnded("ct2", outcome, report=report, title="now fix it")]
+
+
+async def test_a_closed_subagent_ends_its_newest_task(tmp_path: Path, fake_codex: Path) -> None:
+    """A closed thread runs no turn, so that state ends the row although no turn end came.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    events = await _run(codex.CodexChatSession(str(fake_codex)), _config(tmp_path, "background_agent_resumed_closed"))
+    ended = [event for event in events if isinstance(event, ToolFinished) and event.call_id == "ct2"]
+    assert ended == [ToolFinished("ct2", "", False)]
 
 
 async def test_a_command_with_no_process_id_shows_no_stop(

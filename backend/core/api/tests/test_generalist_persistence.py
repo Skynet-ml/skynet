@@ -39,11 +39,14 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 from starlette.requests import ClientDisconnect
 
+from ...config import settings
 from ...constants import TOKEN_SOURCE_MANAGED
 from ...models import ModelConfig
+from ...service_gateway.agents.chat_stop import TurnCause, TurnEnd, stoppable_turn
 from ...service_gateway.agents.code_mode_text import OLD_VARIABLES
 from ...service_gateway.agents.feedback import FEEDBACK_NOT_SENT, send_feedback_tool
 from ...service_gateway.agents.generalist import ApprovalRegistry, TurnContext, approval_key
+from ...service_gateway.agents.subagents import HelperTask, SubagentCatalog
 from ...service_gateway.tests.test_code_mode import _Driver, _Log, _script, _tools
 from ...storage.code_state import CodeState
 from ...storage.models import (
@@ -72,6 +75,7 @@ from ..routers.generalist_agent import (
     create_generalist_agent_router,
     history_for_agent,
 )
+from .conftest import TEST_USER, bypass_auth
 from .turn_ends import TURN_ERROR, TURN_KINDS, install_waiting_turn, quiet_background
 
 _SECRET = "test-secret"
@@ -370,6 +374,308 @@ def test_the_first_message_fixes_the_code_mode_of_a_chat(
         send(not first, chat)
 
     assert seen == [True, True, False, False]
+
+
+def test_model_tags_are_stored_and_reach_the_agent_with_the_chats_finished_helpers(
+    persistence_client: tuple[TestClient, Engine],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tags are data of the message, and a later message can continue a helper that finished before."""
+    client, engine = persistence_client
+    _fund(engine)
+    token = _session_token()
+    conversation_id = _start_conversation(client, engine, token, ["first"])
+    call = {
+        "id": "a" * 12,
+        "tool": "subagent",
+        "status": "done",
+        "payload": {
+            "kind": "subagent",
+            "result": "looked",
+            "arguments": {"task": "look", "model": "openai/gpt-test"},
+        },
+    }
+    with Session(engine) as session:
+        session.query(AgentMessageModel).filter_by(role="assistant").one().tool_calls = [call]
+        session.commit()
+    seen: dict[str, Any] = {}
+
+    async def capture_stream(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record the forwarded kwargs and finish in one turn."""
+        seen.update(kwargs)
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
+
+    async def catalogue(*_args: Any) -> SubagentCatalog:
+        """List one model a subagent may use."""
+        return SubagentCatalog({"openai/gpt-test": ()}, "openai/gpt-test", None)
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", capture_stream)
+    monkeypatch.setattr(agent_mod, "_turn_subagent_catalog", catalogue)
+    tags = [{"value": "openai/gpt-test", "label": "GPT Test"}]
+    body = {
+        "user_message": "ask it again",
+        "chat_history": [],
+        "wizard_state": {},
+        "trust_mode": "ask",
+        "conversation_id": conversation_id,
+        "model_tags": tags,
+    }
+
+    resp = client.post("/optimizations/generalist-agent", json=body, headers={"Authorization": f"Bearer {token}"})
+
+    assert resp.status_code == 200
+    assert seen["model_tags"] == tags
+    assert seen["subagents"].earlier == (HelperTask("a" * 12, "openai/gpt-test", None, "look", "looked"),)
+    with Session(engine) as session:
+        users = session.query(AgentMessageModel).filter_by(role="user").order_by(AgentMessageModel.id).all()
+        assert [(row.router_metadata or {}).get("model_tags") for row in users] == [None, tags]
+
+
+def _helper_call(call_id: str, status: str, **payload: Any) -> dict[str, Any]:
+    """Build a stored subagent call.
+
+    Args:
+        call_id: The call's id.
+        status: Its row state.
+        **payload: More payload keys.
+
+    Returns:
+        The call.
+    """
+    arguments = {"task": "look", "model": "openai/gpt-test"}
+    return {
+        "id": call_id,
+        "tool": "subagent",
+        "status": status,
+        "payload": {"kind": "subagent", "arguments": arguments, **payload},
+    }
+
+
+def test_the_chat_gives_each_missed_subagent_end_once(wrapper_engine: Engine) -> None:
+    """A stopped turn and a crashed turn both leave an end for the next message; a told one does not come again."""
+    stopped = _helper_call("a" * 12, "error", uncollected=True)
+    crashed = _helper_call("b" * 12, "running", uncollected=True)
+    known = _helper_call("c" * 12, "done", result="looked")
+    told = _helper_call("d" * 12, "done", result="told", uncollected=True)
+    rows = [
+        ("user", None, None),
+        ("assistant", [stopped, known, told], None),
+        ("user", None, {"helpers": [crashed], "helper_notices": ["d" * 12]}),
+        ("user", None, None),
+    ]
+    with Session(wrapper_engine) as session:
+        for role, calls, meta in rows:
+            session.add(
+                AgentMessageModel(
+                    conversation_id=_CONV_ID, role=role, content="x", tool_calls=calls, router_metadata=meta
+                )
+            )
+        session.commit()
+    earlier, notices = agent_mod._chat_helpers(wrapper_engine, _CONV_ID)
+    assert [(task.helper, task.end) for task in earlier] == [
+        ("a" * 12, "failed"),
+        ("c" * 12, "done"),
+        ("d" * 12, "done"),
+        ("b" * 12, "failed"),
+    ]
+    assert [notice.call_id for notice in notices] == ["a" * 12, "b" * 12]
+    assert "done" not in [notice.state for notice in notices]
+
+
+async def _helper_turn(
+    engine: Engine, source: AsyncIterator[dict[str, Any]], turn_end: TurnEnd | None = None
+) -> tuple[Any, int]:
+    """Wrap a turn that has a stored user row.
+
+    Args:
+        engine: The database.
+        source: The turn's events.
+        turn_end: Why the turn ended.
+
+    Returns:
+        The wrapped stream and the user row's id.
+    """
+    with Session(engine) as session:
+        row = AgentMessageModel(conversation_id=_CONV_ID, role="user", content="ask GPT")
+        session.add(row)
+        session.commit()
+        user_id = row.id
+    wrapped = agent_mod._wrap_with_persistence(
+        source,
+        job_store=_StubStore(engine),
+        conversation_id=_CONV_ID,
+        title="hi",
+        user_message_id=user_id,
+        turn_end=turn_end,
+    )
+    return wrapped, user_id
+
+
+def _user_meta(engine: Engine, message_id: int) -> dict[str, Any]:
+    """Read the metadata of a user row.
+
+    Args:
+        engine: The database.
+        message_id: The row's id.
+
+    Returns:
+        The metadata.
+    """
+    with Session(engine) as session:
+        return session.get_one(AgentMessageModel, message_id).router_metadata or {}
+
+
+def _helper_start(call_id: str) -> dict[str, Any]:
+    """Build the start event of a subagent.
+
+    Args:
+        call_id: The call's id.
+
+    Returns:
+        The event.
+    """
+    data = {"id": call_id, "tool": "subagent", "kind": "subagent", "arguments": {"task": "x"}, "uncollected": True}
+    return {"event": "tool_start", "data": data}
+
+
+async def test_a_running_subagent_is_stored_before_the_reply(wrapper_engine: Engine) -> None:
+    """A crash loses no subagent: the user row has it until the reply's row does."""
+    first, second = "a" * 12, "b" * 12
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Start two subagents, collect one, and reply."""
+        yield _helper_start(first)
+        yield _helper_start(second)
+        yield {"event": "tool_end", "data": {"id": first, "tool": "subagent", "status": "ok", "result": "looked"}}
+        yield {"event": "tool_end", "data": {"id": second, "tool": "subagent", "status": "ok", "result": "late"}}
+        yield {"event": "subagent_collected", "data": {"id": first}}
+        yield {"event": "subagent_notices", "data": {"ids": ["d" * 12]}}
+        yield {"event": "message_patch", "data": {"chunk": "ok"}}
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
+
+    wrapped, user_id = await _helper_turn(wrapper_engine, turn())
+    names, during = [], []
+    async for event in wrapped:
+        names.append(event["event"])
+        if event["event"] == "tool_start":
+            during.append([call["status"] for call in _user_meta(wrapper_engine, user_id)["helpers"]])
+    assert during == [["running"], ["running", "running"]]
+    assert not {"subagent_collected", "subagent_notices"} & set(names)
+    meta = _user_meta(wrapper_engine, user_id)
+    assert (meta["helpers"], meta["helper_notices"]) == (None, ["d" * 12])
+    calls = _assistant_rows(wrapper_engine)[0].tool_calls or []
+    assert [call["payload"].get("uncollected") for call in calls] == [None, True]
+
+
+async def test_a_stopped_turn_stores_which_subagent_never_started(wrapper_engine: Engine) -> None:
+    """The next message must know that a queued task did nothing, so the row keeps its mark until the task begins."""
+    began, queued = "a" * 12, "b" * 12
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Start one subagent, queue another, then work on."""
+        for call_id in (began, queued):
+            start = _helper_start(call_id)
+            start["data"]["not_started"] = True
+            start["data"]["arguments"] = {"task": "x", "model": "codex-cli/gpt"}
+            yield start
+        yield {"event": "subagent_began", "data": {"id": began}}
+        yield {"event": "message_patch", "data": {"chunk": "ok"}}
+        await asyncio.sleep(3600)
+
+    wrapped, user_id = await _helper_turn(wrapper_engine, turn())
+    names = []
+    async for event in wrapped:
+        names.append(event["event"])
+        if event["event"] == "message_patch":
+            break
+    assert "subagent_began" not in names
+    during = _user_meta(wrapper_engine, user_id)["helpers"]
+    assert [call["payload"].get("not_started") for call in during] == [None, True]
+    await wrapped.aclose()
+    earlier, _ = agent_mod._chat_helpers(wrapper_engine, _CONV_ID)
+    assert [(task.helper, task.began) for task in earlier] == [(began, True), (queued, False)]
+
+
+@pytest.mark.parametrize(
+    ("cause", "status"), [("stopped", "done"), ("failed", "error"), ("lost", "error"), ("closed", "error")]
+)
+async def test_a_cut_off_turn_keeps_the_subagent_that_still_worked(
+    wrapper_engine: Engine, cause: TurnCause, status: str
+) -> None:
+    """Each cut-off turn stores the subagent's row with an end, although the turn wrote no text."""
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Start a subagent, then work on."""
+        yield _helper_start("a" * 12)
+        await asyncio.sleep(3600)
+
+    wrapped, user_id = await _helper_turn(wrapper_engine, turn(), TurnEnd(cause=cause))
+    async for event in wrapped:
+        if event["event"] == "tool_start":
+            break
+    await wrapped.aclose()
+    calls = _assistant_rows(wrapper_engine)[0].tool_calls or []
+    assert [(call["status"], call["payload"]["uncollected"]) for call in calls] == [(status, True)]
+    assert _user_meta(wrapper_engine, user_id)["helpers"] is None
+
+
+@pytest.mark.parametrize(("owner", "status"), [(TEST_USER.username, "done"), ("someone-else", "error")])
+@pytest.mark.parametrize("here", [True, False])
+async def test_the_stop_route_stops_only_the_callers_turn(
+    wrapper_engine: Engine, monkeypatch: pytest.MonkeyPatch, owner: str, status: str, here: bool
+) -> None:
+    """The user's Stop marks the open subagent as stopped, also when another API task streams the turn.
+
+    Args:
+        wrapper_engine: The database.
+        monkeypatch: Sets the mode and binds the shared table.
+        owner: The turn's owner.
+        status: The state of the subagent.
+        here: Whether the task that gets the stop streams the turn.
+    """
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(agent_mod.get_pi_subagent_stops(), "_engine", wrapper_engine)
+    app = FastAPI()
+    app.include_router(create_generalist_agent_router(job_store=_StubStore(wrapper_engine)))
+    bypass_auth(app)
+    end = TurnEnd(owner=owner, steer_key="k")
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Start a subagent, then work on."""
+        yield _helper_start("a" * 12)
+        await asyncio.sleep(3600)
+
+    wrapped, _ = await _helper_turn(wrapper_engine, turn(), end)
+    async for event in wrapped:
+        if event["event"] == "tool_start":
+            break
+    client, path = TestClient(app), "/optimizations/generalist-agent/stop"
+    with stoppable_turn(_CONV_ID, end) if here else contextlib.nullcontext() as scope:
+        posting = asyncio.create_task(asyncio.to_thread(client.post, path, json={"steer_key": "k"}))
+        # Neither wait cancels the request when the stop cancels this block.
+        await asyncio.wait([posting])
+        await asyncio.sleep(0.2)
+    response = await posting
+    assert response.status_code == 204
+    assert scope is None or scope.cancelled_caught is (owner == TEST_USER.username)
+    await wrapped.aclose()
+    (helper,) = _assistant_rows(wrapper_engine)[0].tool_calls or []
+    assert (helper["status"], helper["payload"].get("stopped")) == (status, True if status == "done" else None)
+
+
+def test_a_message_takes_at_most_eight_model_tags(persistence_client: tuple[TestClient, Engine]) -> None:
+    """Each tag can start a paid helper, so the list has a limit."""
+    client, engine = persistence_client
+    _fund(engine)
+    body = {
+        "user_message": "hi",
+        "chat_history": [],
+        "wizard_state": {},
+        "trust_mode": "ask",
+        "model_tags": [{"value": f"m/{index}", "label": "M"} for index in range(9)],
+    }
+    headers = {"Authorization": f"Bearer {_session_token()}"}
+    assert client.post("/optimizations/generalist-agent", json=body, headers=headers).status_code == 422
 
 
 def test_turn_rejects_unknown_model(
@@ -948,17 +1254,20 @@ _CONV_ID = "conv-1"
 
 
 @pytest.fixture
-def wrapper_engine(monkeypatch: pytest.MonkeyPatch) -> Engine:
+def wrapper_engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Engine:
     """Create a SQLite engine with agent tables and a seeded conversation row.
 
     Args:
         monkeypatch: Pytest fixture used to no-op the embedding hook so the
             persistence path can run without a live engine background thread.
+        tmp_path: The test's own folder for the database file.
 
     Returns:
         The bound ``Engine`` holding one ``agent_conversations`` row.
     """
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    # A stopped turn writes from two threads at the same time. A file gives each session its own
+    # connection; on one shared in-memory connection, one session's rollback drops the other's write.
+    engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}")
     Base.metadata.create_all(engine)
     monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
     with Session(engine) as session:
@@ -1514,7 +1823,8 @@ async def test_a_cli_call_keeps_its_card_fields_and_a_plan_turn_its_proposal(wra
         Yields:
             The turn's stream events.
         """
-        yield {"event": "tool_start", "data": {"id": "s1", "tool": "Task", "arguments": {}, "kind": "subagent"}}
+        start = {"id": "s1", "tool": "Task", "arguments": {}, "kind": "subagent", "stoppable": True}
+        yield {"event": "tool_start", "data": start}
         yield {"event": "tool_start", "data": {"id": "c1", "tool": "Bash", "kind": "command", "parent_id": "s1"}}
         change = {"path": "b.py", "change": "move", "diff": "@@", "old_path": "a.py"}
         yield {"event": "tool_end", "data": {"id": "c1", "status": "ok", "result": "", "changes": [change]}}
@@ -1534,7 +1844,7 @@ async def test_a_cli_call_keeps_its_card_fields_and_a_plan_turn_its_proposal(wra
 
     row = _assistant_rows(wrapper_engine)[0]
     payloads = {c["id"]: c["payload"] for c in row.tool_calls or []}
-    assert payloads["s1"] == {"arguments": {}, "kind": "subagent", "result": "", "exitCode": 2}
+    assert payloads["s1"] == {"arguments": {}, "kind": "subagent", "stoppable": True, "result": "", "exitCode": 2}
     assert payloads["c1"] == {
         "arguments": {},
         "kind": "command",
@@ -1630,11 +1940,15 @@ async def test_the_stored_turn_takes_the_record_of_its_own_script(wrapper_engine
         assert session.scalars(select(AgentCodeCallModel.run_id)).all() == ["other"]
 
 
-async def test_a_stop_during_a_script_reloads_as_stopped(wrapper_engine: Engine) -> None:
+@pytest.mark.parametrize("cause", ["stopped", "lost"])
+async def test_a_stop_during_a_script_reloads_as_stopped(wrapper_engine: Engine, cause: TurnCause) -> None:
     """The script and its open call are stopped, another open call failed, and the outcome is stored.
+
+    A subagent and a command that the script started tell their own true end, under the script.
 
     Args:
         wrapper_engine: The SQLite engine with the seeded conversation.
+        cause: Why the turn ended.
     """
 
     async def _turn() -> AsyncIterator[dict[str, Any]]:
@@ -1648,6 +1962,8 @@ async def test_a_stop_during_a_script_reloads_as_stopped(wrapper_engine: Engine)
         yield {"event": "tool_start", "data": {"id": "c0", "tool": "list_jobs"}}
         yield {"event": "tool_start", "data": {"id": "r1", "tool": "run_code", "kind": "code"}}
         yield {"event": "tool_start", "data": {"id": "c1", "tool": "read_repo_file", "parent_id": "r1"}}
+        yield {"event": "tool_start", "data": {"id": "s1", "tool": "subagent", "kind": "subagent", "parent_id": "r1"}}
+        yield {"event": "tool_start", "data": {"id": "x1", "tool": "exec_command", "parent_id": "r1"}}
         yield {"event": "tool_start", "data": {"id": "last", "tool": "list_jobs"}}
 
     wrapped = agent_mod._wrap_with_persistence(
@@ -1656,6 +1972,7 @@ async def test_a_stop_during_a_script_reloads_as_stopped(wrapper_engine: Engine)
         conversation_id=_CONV_ID,
         title="hi",
         wizard_state_before={},
+        turn_end=TurnEnd(cause=cause),
     )
     async for event in wrapped:
         if event["data"].get("id") == "last":
@@ -1670,8 +1987,14 @@ async def test_a_stop_during_a_script_reloads_as_stopped(wrapper_engine: Engine)
         "c0": ("error", None),
         "r1": ("done", True),
         "c1": ("done", True),
+        "s1": ("done", True) if cause == "stopped" else ("error", None),
+        "x1": ("done", None),
         "last": ("error", None),
     }
+    ends = {key: calls[key]["payload"].get("backgroundEnd") for key in ("s1", "x1")}
+    stopped = {"s1": None, "x1": "cancelled"}
+    assert ends == (stopped if cause == "stopped" else {"s1": "lost", "x1": "lost"})
+    assert {calls[key]["payload"]["parentId"] for key in ("c1", "s1", "x1")} == {"r1"}
 
 
 async def test_a_cli_turn_keeps_its_commentary_todo_list_and_compaction_for_a_reload(wrapper_engine: Engine) -> None:

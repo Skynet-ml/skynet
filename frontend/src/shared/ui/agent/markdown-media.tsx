@@ -13,6 +13,7 @@ import { msg } from "@/shared/lib/messages";
 import { CaretLeft, CaretRight, Image as ImageIcon } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
+import { FileLinkMenu, type FileTarget } from "./file-actions";
 import { isInlineImageSrc, remoteImageHost } from "./markdown-source";
 
 // The image URLs the reader chose to load, for this page load. The choice is
@@ -203,6 +204,8 @@ export interface FileLinks {
   open: (path: string, line: number | null, reveal: boolean) => void;
   /** The path opens on this computer, so Cmd-click can show it in Finder. */
   local: boolean;
+  /** The file behind a path, for the link's right-click menu. */
+  target: (path: string) => FileTarget;
 }
 
 export const FileLinkContext = React.createContext<FileLinks | null>(null);
@@ -229,18 +232,20 @@ export function FileLinkCode({
 }) {
   return (
     <code dir="ltr" className="md-file-link">
-      <button
-        type="button"
-        title={links.local ? msg("shared.agent.open_file_local_hint") : undefined}
-        aria-label={msg("shared.agent.open_file", { path })}
-        onClick={(e) => {
-          // The path may sit in a Markdown link; one click must not also follow it.
-          e.preventDefault();
-          links.open(path, line, links.local && (e.metaKey || e.ctrlKey));
-        }}
-      >
-        {text}
-      </button>
+      <FileLinkMenu target={() => links.target(path)}>
+        <button
+          type="button"
+          title={links.local ? msg("shared.agent.open_file_local_hint") : undefined}
+          aria-label={msg("shared.agent.open_file", { path })}
+          onClick={(e) => {
+            // The path may sit in a Markdown link; one click must not also follow it.
+            e.preventDefault();
+            links.open(path, line, links.local && (e.metaKey || e.ctrlKey));
+          }}
+        >
+          {text}
+        </button>
+      </FileLinkMenu>
     </code>
   );
 }

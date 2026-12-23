@@ -42,6 +42,7 @@ from core.local.chat_providers.base import (
     ReasoningDelta,
     SessionConfig,
     SessionTitled,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolOutputDelta,
@@ -1134,13 +1135,52 @@ async def test_missing_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> N
     assert events[0].stop_reason == "error"
 
 
-async def test_list_models_match_host_cli_ids() -> None:
-    """Models use the Claude Code CLI ids that a ``claude-code/<model>`` composer pick names."""
+async def test_list_models_match_host_cli_ids(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Models use the Claude Code CLI ids that a ``claude-code/<model>`` composer pick names.
+
+    Args:
+        monkeypatch: Replaces ``find_claude`` so that no CLI is asked for its sign-in.
+    """
+    monkeypatch.setattr(claude, "find_claude", lambda: None)
     models = await claude.PROVIDER.list_models()
     assert models[0].id == "claude-opus-5-5"
     assert models[0].label == "Opus 5.5"
     assert models[0].efforts == ("low", "medium", "high", "xhigh", "max")
     assert claude.PROVIDER.provider_id == "claude-code"
+
+
+@pytest.mark.parametrize(
+    ("body", "token", "signed_out"),
+    [
+        ("echo '{\"loggedIn\": false}'; exit 1", None, True),
+        ("echo '{\"loggedIn\": true}'", None, False),
+        ("echo '{\"loggedIn\": false}'; exit 1", "skynet-account", False),
+        ("echo 'unknown command' >&2; exit 1", None, False),
+        ("sleep 60", None, False),
+    ],
+)
+async def test_list_models_says_when_nobody_is_signed_in(
+    body: str, token: str | None, signed_out: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the CLI's clear answer counts, and only when Skynet has no account of its own for chats.
+
+    Args:
+        body: What the fake ``claude auth status`` does.
+        token: The token of the account signed in to Skynet, if any.
+        signed_out: Whether the models say that nobody is signed in.
+        tmp_path: The test's temporary folder.
+        monkeypatch: Installs the fake CLI and the account.
+    """
+    fake = tmp_path / "claude"
+    fake.write_text(f'#!/bin/sh\n[ "$*" = "auth status --json" ] || exit 9\n{body}\n')
+    fake.chmod(0o755)
+    monkeypatch.setattr(claude, "find_claude", lambda: str(fake))
+    monkeypatch.setattr(claude, "claude_login_token", lambda settings: token)
+    # A slow shell start under load must not read as a silent CLI.
+    monkeypatch.setattr(claude, "_AUTH_STATUS_SECONDS", 0.5 if "sleep" in body else 30.0)
+    models = await claude.PROVIDER.list_models()
+    assert isinstance(models, SignedOutModels) is signed_out
+    assert models[0].id == "claude-opus-5-5"
 
 
 def test_claude_env_offers_todo_write() -> None:

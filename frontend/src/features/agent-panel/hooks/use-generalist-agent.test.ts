@@ -44,8 +44,11 @@ const stubs: Record<string, string> = {
     " if (chat) (globalThis.backgroundStops ??= []).push([id, chat]);" +
     " (globalThis.subagentStops ??= []).push(id); await globalThis.subagentGate;" +
     " return globalThis.subagentStopOutcome ?? 'cancelled'; };" +
+    "export const stopTurn = async (...args) => {" +
+    " (globalThis.turnStops ??= []).push(args); await globalThis.turnStopGate; };" +
     "export const prewarmHostCli = async (body) => { (globalThis.prewarmed ??= []).push(body); };",
-  "../lib/conversation-api": "export const loadConversation = async () => ({ detail: null });",
+  "../lib/conversation-api":
+    "export const loadConversation = async () => ({ detail: globalThis.savedDetail ?? null });",
   "../lib/chat-media": "export const deleteChatMedia = async () => {};",
 };
 const src = new URL("../../../", import.meta.url);
@@ -85,6 +88,7 @@ interface Call {
   close: () => void;
 }
 type Agent = ReturnType<typeof useGeneralistAgent>;
+type SavedMessages = import("./use-generalist-agent.ts").SavedMessages;
 
 /** Render the hook; ``titles`` records each ``onConversationTitle`` call. */
 async function mount() {
@@ -414,6 +418,57 @@ test("a stream that ends in an error but stays open counts against the cap", asy
     assert.equal(calls.length, 5);
     assert.equal(calls[0]!.handlers.signal.aborted, true);
   } finally {
+    await unmount();
+  }
+});
+
+test("a user's stop reaches the server before the stream closes, and an unmount sends none", async () => {
+  const g = globalThis as { turnStops?: unknown[][]; turnStopGate?: Promise<void> };
+  g.turnStops = [];
+  let answer = () => {};
+  g.turnStopGate = new Promise((resolve) => (answer = resolve));
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("one"));
+    await act(() => calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "one" }));
+    await act(() => calls[0]!.handlers.onToolStart!({ id: "t1", tool: "exec_command", arguments: {} }));
+    await act(() => agent().stop());
+    assert.equal(agent().status, "idle", "the chat does not wait for the server");
+    assert.deepEqual(g.turnStops, [[calls[0]!.req.steer_key, "local"]]);
+    assert.equal(calls[0]!.handlers.signal.aborted, false, "a close before the stop would read as a lost connection");
+    await act(() => answer());
+    assert.equal(calls[0]!.handlers.signal.aborted, true);
+
+    // A turn that the server did not start has nothing to stop, and must not start later.
+    await act(() => agent().send("two"));
+    await act(() => agent().stop());
+    assert.equal(calls[1]!.handlers.signal.aborted, true);
+
+    await act(() => agent().send("three"));
+    await act(() => calls[2]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "one" }));
+  } finally {
+    await unmount();
+    delete g.turnStopGate;
+  }
+  assert.equal(calls[2]!.handlers.signal.aborted, true);
+  assert.equal(g.turnStops.length, 1);
+});
+
+test("a stop that gets no answer still closes the stream", async (t) => {
+  const g = globalThis as { turnStopGate?: Promise<void> };
+  g.turnStopGate = new Promise(() => {});
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("one"));
+    await act(() => calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "one" }));
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    agent().stop();
+    assert.equal(calls[0]!.handlers.signal.aborted, false);
+    t.mock.timers.tick(2_000);
+    assert.equal(calls[0]!.handlers.signal.aborted, true);
+  } finally {
+    t.mock.timers.reset();
+    delete g.turnStopGate;
     await unmount();
   }
 });
@@ -1190,6 +1245,9 @@ function panelReload(): (context: Record<string, unknown>) => (id: string) => Pr
   return (context) => new Function(...Object.keys(context), `return ${code}`)(...Object.values(context));
 }
 
+/** The server's saved time ``n``. */
+const time = (n: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, n)).toISOString();
+
 for (const end of ["error", "stop"] as const) {
   const reply = end === "error" ? "waits behind the error" : "still shows";
   test(`a pin of the open chat after a turn ends by ${end} keeps its session, and a server reply ${reply}`, async () => {
@@ -1211,16 +1269,16 @@ for (const end of ["error", "stop"] as const) {
         reloadLiveChat: reloadConversation,
         openShownChat: openConversation,
         liveChatRef: { current: { id, messages, busy } },
-        getConversation: async () => (reads++, { messages: saved }),
+        getConversation: async () => (reads++, { messages: saved, updatedAt: at }),
         hideKickoffs: (m: unknown) => m,
         noteMissedReply: (chat: string) => missed.push(chat),
       });
       const rows = React.useMemo(() => [{ id: "c1", updatedAt: at }], [at]);
-      useReloadOnServerTurn(id, busy, idle, rows, reload);
+      useReloadOnServerTurn(id, busy, idle, rows, agent.savedAt, reload);
       return null;
     }
     const root = createRoot(document.getElementById("root")!);
-    const savedAt = (at: string) => React.act(async () => root.render(React.createElement(Probe, { at })));
+    const savedAt = (n: number) => React.act(async () => root.render(React.createElement(Probe, { at: time(n) })));
     const session = () => ({
       key: agent.sessionKey,
       error: agent.error,
@@ -1230,17 +1288,18 @@ for (const end of ["error", "stop"] as const) {
       usage: agent.contextUsage,
     });
     try {
-      await savedAt("1");
+      await savedAt(1);
       await React.act(async () => agent.send("one"));
       const h = calls[0]!.handlers;
       await React.act(async () => {
-        h.onConversationMeta!({ conversation_id: "c1", title: "one" });
+        h.onConversationMeta!({ conversation_id: "c1", title: "one", updated_from: null, updated_at: time(1) });
         h.onGoalUpdate!({ objective: "Ship it", status: "active" });
         h.onContextUsage!({ used_tokens: 10, max_tokens: 100 });
       });
       await React.act(async () => agent.midTurn.queue("later"));
       await React.act(async () => (end === "error" ? h.onError!("model failed") : agent.stop()));
-      await savedAt("2");
+      // The server saves what the ended turn wrote.
+      await savedAt(2);
       const before = session();
       assert.equal(Boolean(before.error), end === "error");
       assert.equal(before.goal, "Ship it");
@@ -1249,18 +1308,18 @@ for (const end of ["error", "stop"] as const) {
 
       // A pin moves the saved time and adds no message.
       saved = [{ role: "user", content: "one" }];
-      await savedAt("3");
+      await savedAt(3);
       assert.deepEqual(session(), before);
 
       saved = [...saved, { role: "assistant", content: "server reply" }];
-      await savedAt("4");
+      await savedAt(4);
       assert.deepEqual(session(), before);
       if (end === "stop") {
-        assert.equal(reads, 2);
+        assert.equal(reads, 3);
         assert.equal(agent.messages.at(-1)?.content, "server reply");
       } else {
         // The error and its Retry stay on view, so the panel notes the chat for a later read.
-        assert.deepEqual(missed, ["c1", "c1"]);
+        assert.deepEqual(missed, ["c1", "c1", "c1"]);
       }
     } finally {
       await React.act(async () => root.unmount());
@@ -1439,6 +1498,9 @@ test("Stop ends work that an earlier turn left running, and never the turn that 
           toolCalls: [
             left("sh", shell, "exec_command"),
             left("ag", agentWork),
+            // A chat from before the field was stored.
+            left("old", { kind: "subagent", background: true }),
+            left("bound", { ...agentWork, stoppable: false }),
             left("over", { ...agentWork, backgroundEnd: "completed" }),
           ],
         },
@@ -1455,8 +1517,8 @@ test("Stop ends work that an earlier turn left running, and never the turn that 
     g.subagentStopOutcome = "cancelled";
     g.backgroundStops = [];
     await act(() => agent().stopAllSubagents());
-    assert.deepEqual(g.backgroundStops, [["ag", "c1"], ["sh", "c1"]], "the ended agent gets no stop");
-    for (const id of ["sh", "ag"]) {
+    assert.deepEqual(g.backgroundStops, [["old", "c1"], ["ag", "c1"], ["sh", "c1"]], "only work that a stop can reach");
+    for (const id of ["sh", "ag", "old"]) {
       assert.equal(payloadOf(id)?.backgroundEnd, "cancelled");
       assert.equal(payloadOf(id)?.backgroundReason, "user");
     }
@@ -1563,6 +1625,9 @@ async function firstTurn({ agent, calls, act }: Awaited<ReturnType<typeof mount>
   });
 }
 
+/** Saved messages as a chat read gives them. */
+const at = (messages: Agent["messages"]): SavedMessages => ({ messages, updatedAt: "2026-01-01T00:00:00Z" });
+
 test("a reload after the server's own turn keeps the queue that Stop holds, the goal and the context use", async () => {
   const hook = await mount();
   const { agent, calls, act, unmount } = hook;
@@ -1576,7 +1641,7 @@ test("a reload after the server's own turn keeps the queue that Stop holds, the 
     assert.ok(usage);
     const saved = said("one", "hi", "two", "", "woke", "it ended");
     await React.act(async () => {
-      assert.equal(await agent().reloadConversation("c1", async () => saved), true);
+      assert.equal(await agent().reloadConversation("c1", async () => at(saved)), true);
     });
     assert.deepEqual(texts(agent()), saved.map((m) => m.content));
     assert.equal(agent().sessionKey, key);
@@ -1596,7 +1661,7 @@ test("a reloaded chat shows the new reply after a switch to another chat and bac
   try {
     await firstTurn(hook, true);
     await React.act(async () => {
-      await agent().reloadConversation("c1", async () => said("one", "hi", "woke", "it ended"));
+      await agent().reloadConversation("c1", async () => at(said("one", "hi", "woke", "it ended")));
     });
     await act(() => agent().openConversation("c2", []));
     await act(() => assert.equal(agent().activateConversation("c1"), true));
@@ -1612,12 +1677,12 @@ test("a reload that answers after a new turn started leaves that turn alone", as
   const { agent, calls, act, unmount } = hook;
   try {
     await firstTurn(hook);
-    let answer!: (saved: ReturnType<typeof said>) => void;
+    let answer!: (saved: SavedMessages) => void;
     const reload = agent().reloadConversation("c1", () => new Promise((resolve) => (answer = resolve)));
     await act(() => agent().send("two"));
     let taken = true;
     await React.act(async () => {
-      answer(said("one", "hi", "woke", "it ended"));
+      answer(at(said("one", "hi", "woke", "it ended")));
       taken = await reload;
     });
     assert.equal(taken, false);
@@ -1634,18 +1699,18 @@ test("a reload that answers after a whole new turn reads the chat again", async 
   const { agent, calls, act, unmount } = hook;
   try {
     await firstTurn(hook);
-    const answers: Array<(saved: ReturnType<typeof said>) => void> = [];
+    const answers: Array<(saved: SavedMessages) => void> = [];
     const reload = agent().reloadConversation("c1", () => new Promise((resolve) => answers.push(resolve)));
     await act(() => agent().send("two"));
     await act(() => {
       calls[1]!.handlers.onDone!(done);
       calls[1]!.close();
     });
-    await act(() => answers[0]!(said("one", "hi", "woke", "it ended")));
+    await act(() => answers[0]!(at(said("one", "hi", "woke", "it ended"))));
     assert.deepEqual(texts(agent()).slice(0, 3), ["one", "hi", "two"]);
     const saved = said("one", "hi", "woke", "it ended", "two", "hi");
     await React.act(async () => {
-      answers[1]!(saved);
+      answers[1]!(at(saved));
       assert.equal(await reload, true);
     });
     assert.deepEqual(texts(agent()), saved.map((m) => m.content));
@@ -1665,11 +1730,11 @@ test("a reload keeps a message that Stop cut off before the server saved it", as
       m.content === BACKGROUND_WAKE ? { ...m, hidden: true } : m,
     );
     await React.act(async () => {
-      await agent().reloadConversation("c1", async () => wake);
+      await agent().reloadConversation("c1", async () => at(wake));
     });
     assert.deepEqual(texts(agent()), ["one", "hi", BACKGROUND_WAKE, "it ended", "unsent", ""]);
     await React.act(async () => {
-      await agent().reloadConversation("c1", async () => [...wake, ...said("unsent")]);
+      await agent().reloadConversation("c1", async () => at([...wake, ...said("unsent")]));
     });
     assert.deepEqual(texts(agent()), ["one", "hi", BACKGROUND_WAKE, "it ended", "unsent"]);
   } finally {
@@ -1704,7 +1769,7 @@ test("a reload leaves a failed turn on view with its error", async () => {
     await act(() => calls[1]!.handlers.onError!("socket closed"));
     let taken = true;
     await React.act(async () => {
-      taken = await agent().reloadConversation("c1", async () => said("one", "hi"));
+      taken = await agent().reloadConversation("c1", async () => at(said("one", "hi")));
     });
     assert.equal(taken, false);
     assert.ok(agent().error);
@@ -1748,6 +1813,304 @@ test("a lost connection ends a script and its calls as stopped, and another call
         ["nested", "done", true],
       ],
     );
+  } finally {
+    await unmount();
+  }
+});
+
+/**
+ * One tab on one saved chat: the real hooks and the panel's own reload, with a server that keeps
+ * the messages and their saved time. ``poll`` is the tab's next list read.
+ */
+async function savedChat() {
+  const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  const calls: Call[] = [];
+  Object.assign(globalThis, { agentTestCalls: calls });
+  const reloadWith = panelReload();
+  const command = (payload: object) => ({
+    id: "sh",
+    tool: "exec_command",
+    status: "done",
+    startedAt: 1,
+    payload: { arguments: { cmd: "npm start" }, result: "Process running with session ID 7", ...payload },
+  });
+  const server = { now: 0, reads: 0, missed: 0, offline: false, messages: [] as Agent["messages"] };
+  const write = (messages: Agent["messages"]) => {
+    const updated_from = server.now ? time(server.now) : null;
+    server.messages = messages;
+    return { updated_from, updated_at: time(++server.now) };
+  };
+  const idle = new Set<string>();
+  let agent!: Agent;
+  let setRows!: (rows: { id: string; updatedAt: string }[]) => void;
+  function Probe() {
+    const [rows, set] = React.useState<{ id: string; updatedAt: string }[]>([]);
+    setRows = set;
+    agent = useGeneralistAgent({
+      wizardState: {} as never,
+      trustMode: "supervised",
+      onConversationMeta: (id, _title, _ctx, updatedAt) =>
+        set([{ id, updatedAt: updatedAt ?? new Date().toISOString() }]),
+    });
+    const reload = reloadWith({
+      reloadLiveChat: agent.reloadConversation,
+      getConversation: async () => {
+        server.reads++;
+        return server.offline ? null : { messages: server.messages, updatedAt: time(server.now) };
+      },
+      hideKickoffs: (m: unknown) => m,
+      noteMissedReply: () => server.missed++,
+    });
+    const latest = React.useRef(reload);
+    latest.current = reload;
+    const stable = React.useCallback((id: string) => void latest.current(id), []);
+    const busy = agent.status === "streaming" || agent.status === "queued";
+    useReloadOnServerTurn(agent.conversationId, busy, idle, rows, agent.savedAt, stable);
+    return null;
+  }
+  const root = createRoot(document.getElementById("root")!);
+  const act = (work: () => unknown) => React.act(async () => void (await work()));
+  await act(() => root.render(React.createElement(Probe)));
+  const user = (content: string) => [...server.messages, { role: "user", content }] as Agent["messages"];
+  const send = async (text: string) => {
+    await act(() => agent.send(text));
+    const call = calls.at(-1)!;
+    await act(() => call.handlers.onConversationMeta!({ conversation_id: "c1", title: "t", ...write(user(text)) }));
+    return call;
+  };
+  /** Save a reply that leaves a command running. */
+  const reply = () =>
+    write([
+      ...server.messages,
+      { role: "assistant", content: "hi", toolCalls: [command({})] } as never,
+    ]);
+  return {
+    server,
+    send,
+    reply,
+    /** Save a reply with no command. */
+    plainReply: () => write([...server.messages, { role: "assistant", content: "hi" }] as Agent["messages"]),
+    act,
+    agent: () => agent,
+    finish: (call: Call, times: object) =>
+      act(() => {
+        call.handlers.onDone!({ ...done, ...times });
+        call.close();
+      }),
+    /** The server stores the command's end, and this tab gets no event. */
+    end: () =>
+      write(
+        server.messages.map((m) =>
+          m.toolCalls ? { ...m, toolCalls: [command({ backgroundEnd: "completed" })] as never } : m,
+        ),
+      ),
+    open: () => act(() => agent.openConversation("c1", server.messages, { savedAt: time(server.now) })),
+    poll: () => act(() => setRows([{ id: "c1", updatedAt: time(server.now) }])),
+    shownEnd: () =>
+      agent.messages.flatMap((m) => m.toolCalls ?? []).find((c) => c.id === "sh")?.payload?.backgroundEnd,
+    unmount: () => act(() => root.unmount()),
+  };
+}
+
+type SavedChat = Awaited<ReturnType<typeof savedChat>>;
+/** How each case gets a chat whose saved end this tab did not get. */
+const MISSED_ENDS: Record<string, (chat: SavedChat) => Promise<void>> = {
+  "after the first turn of a new chat": async (chat) => {
+    await chat.finish(await chat.send("one"), chat.reply());
+    chat.end();
+  },
+  "after a turn of a chat opened from the list": async (chat) => {
+    chat.server.messages = said("old", "reply") as never;
+    chat.server.now = 1;
+    await chat.open();
+    await chat.finish(await chat.send("one"), chat.reply());
+    chat.end();
+  },
+  "after a turn that Stop ended": async (chat) => {
+    await chat.send("one");
+    await chat.act(() => chat.agent().stop());
+    chat.reply();
+    chat.end();
+  },
+  "between the chat's load and the first list read": async (chat) => {
+    chat.reply();
+    await chat.open();
+    chat.end();
+  },
+  "before this tab's next message": async (chat) => {
+    await chat.finish(await chat.send("one"), chat.reply());
+    chat.end();
+    const next = await chat.send("two");
+    await chat.finish(next, chat.plainReply());
+  },
+  "while another chat showed": async (chat) => {
+    const call = await chat.send("one");
+    // The tab keeps a chat with a goal, so the switch back loads nothing.
+    await chat.act(() => call.handlers.onGoalUpdate!({ objective: "Ship it", status: "active" } as never));
+    await chat.finish(call, chat.reply());
+    await chat.act(() => chat.agent().openConversation("c2", []));
+    chat.end();
+    await chat.poll();
+    await chat.act(() => assert.equal(chat.agent().activateConversation("c1"), true));
+  },
+};
+for (const [when, arrange] of Object.entries(MISSED_ENDS)) {
+  test(`an end that the server saved ${when} shows after one read`, async () => {
+    const chat = await savedChat();
+    try {
+      await arrange(chat);
+      for (let i = 0; i < 4; i++) await chat.poll();
+      assert.equal(chat.shownEnd(), "completed");
+      assert.equal(chat.server.reads, 1);
+    } finally {
+      await chat.unmount();
+    }
+  });
+}
+
+test("a chat that nothing else changed is never read again, after a load and after its own turns", async () => {
+  const chat = await savedChat();
+  try {
+    await chat.finish(await chat.send("one"), chat.reply());
+    await chat.poll();
+    await chat.finish(await chat.send("two"), chat.plainReply());
+    await chat.poll();
+    await chat.open();
+    await chat.poll();
+    await chat.poll();
+    assert.equal(chat.server.reads, 0);
+  } finally {
+    await chat.unmount();
+  }
+});
+
+test("a chat whose read fails, or whose turn failed, is read once for each saved time", async () => {
+  const chat = await savedChat();
+  try {
+    await chat.finish(await chat.send("one"), chat.reply());
+    chat.server.offline = true;
+    chat.end();
+    for (let i = 0; i < 4; i++) await chat.poll();
+    assert.deepEqual([chat.server.reads, chat.server.missed], [1, 1]);
+    chat.server.offline = false;
+    const failed = await chat.send("two");
+    await chat.act(() => failed.handlers.onError!("model failed"));
+    // The error stays on view, so each saved time is noted once for later and nothing is read.
+    chat.plainReply();
+    for (let i = 0; i < 4; i++) await chat.poll();
+    assert.deepEqual([chat.server.reads, chat.server.missed], [1, 3]);
+    assert.ok(chat.agent().error);
+  } finally {
+    await chat.unmount();
+  }
+});
+
+test("a turn on a copy whose saved time is not known is followed by one read", async () => {
+  const chat = await savedChat();
+  try {
+    chat.reply();
+    chat.end();
+    await chat.act(() => chat.agent().openConversation("c1", said("one", "hi") as never));
+    await chat.finish(await chat.send("two"), chat.plainReply());
+    for (let i = 0; i < 4; i++) await chat.poll();
+    assert.equal(chat.shownEnd(), "completed");
+    assert.equal(chat.server.reads, 1);
+  } finally {
+    await chat.unmount();
+  }
+});
+
+test("Stop all after a reload shows the saved end of each subagent that is over", async () => {
+  const g = globalThis as Record<string, unknown>;
+  const { agent, act, unmount } = await mount();
+  const chat = (end: Record<string, unknown>) =>
+    [
+      { role: "user", content: "one" },
+      {
+        role: "assistant",
+        content: "",
+        // The second row is from before the server stored `stoppable`.
+        toolCalls: [{ stoppable: true }, {}].map((payload, i) => ({
+          id: `a${i}`,
+          tool: "Agent",
+          reason: "",
+          status: "done",
+          startedAt: 1,
+          endedAt: 2,
+          payload: { kind: "subagent", background: true, ...payload, ...end },
+        })),
+      },
+    ] as Agent["messages"];
+  try {
+    g.toastErrors = [];
+    g.subagentStopOutcome = "ended";
+    g.savedDetail = { messages: chat({ backgroundEnd: "lost", backgroundReason: "cli_closed" }) };
+    await act(() => agent().openConversation("c1", chat({})));
+    await act(() => agent().stopAllSubagents());
+    const rows = agent().messages.at(-1)!.toolCalls!;
+    assert.deepEqual(rows.map((c) => c.payload?.backgroundEnd), ["lost", "lost"]);
+    assert.deepEqual(g.toastErrors, []);
+  } finally {
+    delete g.toastErrors;
+    delete g.subagentStopOutcome;
+    delete g.savedDetail;
+    await unmount();
+  }
+});
+
+for (const outcome of ["ended", "unknown"]) {
+  test(`Stop on a command that is over (${outcome}) shows its saved end`, async () => {
+    const g = globalThis as Record<string, unknown>;
+    const chat = await savedChat();
+    try {
+      chat.reply();
+      await chat.open();
+      g.toastErrors = [];
+      g.subagentStopOutcome = outcome;
+      // The server has no end yet: the row stays, and only an unknown command is an error.
+      g.savedDetail = { messages: chat.server.messages };
+      await chat.act(() => chat.agent().stopSubagent("sh"));
+      assert.equal(chat.shownEnd(), undefined);
+      assert.equal((g.toastErrors as unknown[]).length, outcome === "ended" ? 0 : 1);
+      chat.end();
+      g.savedDetail = { messages: chat.server.messages };
+      await chat.act(() => chat.agent().stopSubagent("sh"));
+      assert.equal(chat.shownEnd(), "completed");
+      assert.equal((g.toastErrors as unknown[]).length, outcome === "ended" ? 0 : 1);
+    } finally {
+      delete g.toastErrors;
+      delete g.subagentStopOutcome;
+      delete g.savedDetail;
+      await chat.unmount();
+    }
+  });
+}
+test("a turn sends its tagged models, and an edit and a retry send them again", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const modelTags = [{ value: "codex-cli/gpt", label: "GPT-6 · Codex" }];
+  try {
+    await act(() => agent().send("ask GPT-6", undefined, { modelTags }));
+    assert.deepEqual(calls[0]!.req.model_tags, modelTags);
+    assert.deepEqual(agent().messages[0]?.modelTags, modelTags);
+    await act(() => {
+      calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "ask" });
+      calls[0]!.handlers.onDone!(done);
+    });
+    await act(() => agent().editAndResend(0, "ask GPT-6 again"));
+    assert.deepEqual(calls[1]!.req.model_tags, modelTags);
+    await act(() => agent().retry());
+    assert.deepEqual(calls[2]!.req.model_tags, modelTags);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a turn with no tagged models sends none, whatever its text says", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("ask @GPT-6"));
+    assert.equal("model_tags" in calls[0]!.req, false);
   } finally {
     await unmount();
   }

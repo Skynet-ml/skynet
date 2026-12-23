@@ -65,9 +65,11 @@ from ..connectors.registry import oauth_config_problems
 from ..error_reporting import capture_exception
 from ..exceptions import AppError
 from ..local import app_terminal, cli_update
+from ..local.chat_providers import kept_clis
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
 from ..notifications import configure_notification_preferences, start_notification_hold_sweeper
 from ..registry import ServiceRegistry
+from ..service_gateway.agents.chat_stop import lose_turns
 from ..service_gateway.agents.command_groups import sweep_crashed
 from ..service_gateway.agents.folder_workspace import sweep_stale_copies
 from ..service_gateway.agents.local_command_runner import allow_commands, quit_commands
@@ -137,7 +139,7 @@ from .routers.docs_agent import create_docs_agent_router
 from .routers.execution_budgets import create_execution_budgets_router
 from .routers.execution_runtimes import create_execution_runtimes_router
 from .routers.experience import create_experience_router
-from .routers.generalist_agent import create_generalist_agent_router
+from .routers.generalist_agent import create_generalist_agent_router, finish_end_saves
 from .routers.hardening import create_hardening_router
 from .routers.local_cli_usage import create_local_cli_usage_router
 from .routers.local_hosted_link import create_local_hosted_link_router
@@ -531,7 +533,7 @@ html[data-app-sidebar="hidden"] .app-sidebar-header {
 """
 
 # The Mac app kills a backend that still runs 15 s after the stop signal. Uvicorn may wait 5 s
-# (``main.run_server``), so the judge scores and the worker get this long each, in local mode only.
+# (``main.run_server``), so each step that can wait gets this long in local mode.
 _LOCAL_STOP_STEP_SECONDS = 3.0
 
 _OPENAPI_TAGS = [
@@ -567,6 +569,7 @@ def _graceful_shutdown_handler(
         signum: The signal number forwarded by the runtime.
         frame: The current stack frame at signal delivery, or ``None``.
     """
+    lose_turns()
     logger.info("SIGTERM received, stopping worker gracefully")
     if worker:
         worker.stop()
@@ -593,6 +596,7 @@ def _local_stop_handler(
         signum: The signal number forwarded by the runtime.
         frame: The current stack frame at signal delivery, or ``None``.
     """
+    lose_turns()
     for end in (app_terminal.close_all, quit_commands):
         loop.call_soon_threadsafe(threading.Thread(target=end, daemon=True).start)
     if callable(original_handler):
@@ -970,6 +974,8 @@ def create_app(
             # First, because the Mac app kills a backend that takes too long to stop.
             await asyncio.to_thread(app_terminal.close_all)
             await asyncio.to_thread(quit_commands)
+            kept_clis.quit_all()
+            await finish_end_saves(_LOCAL_STOP_STEP_SECONDS)
             await asyncio.to_thread(cli_update.stop_updates)
             # A background judge score needs the app's database to store its outcome, so it ends first.
             with contextlib.suppress(TimeoutError):

@@ -225,8 +225,13 @@ _FAKE = textwrap.dedent(
             if path.endswith("/inbox"):
                 return self.answer({"data": state["inbox"]})
             if path.endswith("/message"):
-                limit = int(parse_qs(url.query)["limit"][0])
-                return self.answer({"data": [{"id": "msg_u2"}, {"id": "msg_u1"}][:limit]})
+                # Newest first, in two pages: the second page starts with the note of the older command.
+                if "cursor" in parse_qs(url.query):
+                    note = {"id": "msg_note", "type": "synthetic", "metadata": {"skynetCommandNote": True}}
+                    return self.answer({"data": [note, {"id": "msg_wake", "type": "synthetic"}], "cursor": {}})
+                newest = [{"id": "msg_a2", "type": "assistant"}, {"id": "msg_u2", "type": "user"},
+                          {"id": "msg_a1", "type": "assistant"}, {"id": "msg_u1", "type": "user"}]
+                return self.answer({"data": newest, "cursor": {"next": "older"}})
             if path.endswith("/fork"):
                 return self.answer({"data": {"id": "ses_fork"}})
             if path.endswith(("/prompt", "/command")):
@@ -562,6 +567,25 @@ async def test_a_command_runs_as_an_opencode_command(session: opencode.OpenCodeS
     assert _sent(tmp_path, "POST", "/api/session/ses_new/command") == [command]
 
 
+async def test_a_command_note_is_a_message_of_its_own(session: opencode.OpenCodeSession, tmp_path: Path) -> None:
+    """OpenCode expands a command's text, so the note goes before it and does not start the agent.
+
+    Args:
+        session: The session on the fake OpenCode 2.
+        tmp_path: The test's folder.
+    """
+    note = "Use the `subagent` tool. First task: !`touch a` $(touch b); $1"
+    events = await _collect(session, _config(tmp_path, "text", command_note=note), "/review main")
+    assert events[-1] == TurnCompleted("ses_new", "end_turn")
+    [stored] = _sent(tmp_path, "POST", "/api/session/ses_new/synthetic")
+    assert note in stored["text"]
+    assert stored["resume"] is False
+    [command] = _sent(tmp_path, "POST", "/api/session/ses_new/command")
+    assert command == {"name": "review", "text": "main", "files": []}
+    paths = [json.loads(line)["path"] for line in (tmp_path / "log.jsonl").read_text().splitlines()]
+    assert paths.index("/api/session/ses_new/synthetic") < paths.index("/api/session/ses_new/command")
+
+
 @pytest.mark.parametrize(
     ("plan", "kept", "sent"), [(True, None, ["plan"]), (False, "plan", ["build"]), (False, None, [])]
 )
@@ -588,15 +612,20 @@ async def test_the_agent_follows_the_turns_mode(
     assert [body["agent"] for body in _sent(tmp_path, "POST", "/api/session/ses_new/agent")] == sent
 
 
-async def test_a_rewind_forks_before_the_last_user_messages(session: opencode.OpenCodeSession, tmp_path: Path) -> None:
-    """A rewind copies the session up to the boundary message.
+@pytest.mark.parametrize(("turns", "before"), [(1, "msg_u2"), (2, "msg_note")])
+async def test_a_rewind_forks_before_the_last_user_messages(
+    session: opencode.OpenCodeSession, tmp_path: Path, turns: int, before: str
+) -> None:
+    """A rewind copies the session up to the boundary message, and a command's note goes with its command.
 
     Args:
         session: The session on the fake OpenCode 2.
         tmp_path: The test's folder.
+        turns: How many turns to take back.
+        before: The first message that the copy leaves out.
     """
-    await _collect(session, _config(tmp_path, "error", resume_id="ses_old", rollback_turns=2))
-    assert _sent(tmp_path, "POST", "/api/session/ses_old/fork") == [{"before": "msg_u1"}]
+    await _collect(session, _config(tmp_path, "error", resume_id="ses_old", rollback_turns=turns))
+    assert _sent(tmp_path, "POST", "/api/session/ses_old/fork") == [{"before": before}]
     assert len(_sent(tmp_path, "POST", "/api/session/ses_fork/prompt")) == 1
 
 

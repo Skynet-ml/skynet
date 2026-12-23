@@ -25,6 +25,7 @@ import {
   webAgentModel,
   webMenuModels,
   type MenuSide,
+  type SignedOutCli,
 } from "../lib/local-models";
 import { PROVIDERS_CHANGED_EVENT } from "../lib/add-provider";
 
@@ -32,6 +33,7 @@ import { PROVIDERS_CHANGED_EVENT } from "../lib/add-provider";
 // so that it resolves a pick against the rows the menu shows.
 let hostCliRows: CatalogModel[] | null = null;
 let hostCliCaps = new Map<string, ReadonlySet<string>>();
+let hostCliSignedOut: SignedOutCli[] = [];
 // The last rows of the keys saved on this Mac (custom endpoints, then the
 // OpenRouter key) the local backend gave, for the same reason.
 let customRows: CatalogModel[] | null = null;
@@ -52,11 +54,15 @@ async function loadHostCliModels(): Promise<CatalogModel[]> {
     method: "GET",
   });
   if (!res.ok) throw new Error(`host CLI models: ${res.status}`);
-  const body = (await res.json()) as { models: HostCliModel[] };
+  const body = (await res.json()) as {
+    models: HostCliModel[];
+    signed_out?: SignedOutCli[];
+  };
   if (hostCliRows && load < hostCliRowsLoad) return hostCliRows;
   hostCliRowsLoad = load;
   hostCliRows = hostCliCatalog(body.models);
   hostCliCaps = hostCliCapabilityMap(body.models);
+  hostCliSignedOut = body.signed_out ?? [];
   return hostCliRows;
 }
 
@@ -142,6 +148,7 @@ export function localAgentEffort(
  * get undefined and keep the catalog. `capabilities` maps each host CLI model
  * to what its CLI can do in a chat turn; only the Local side gets it, and it
  * changes when the list loads, so the gates it drives render again.
+ * `signedOut` lists the signed-out host CLIs, whose models "@" leaves out.
  */
 export function useLocalAgentMenuModels(
   pick: string | null,
@@ -152,6 +159,7 @@ export function useLocalAgentMenuModels(
   allModels: CatalogModel[] | undefined;
   side: MenuSide | undefined;
   capabilities?: ReadonlyMap<string, ReadonlySet<string>>;
+  signedOut?: readonly SignedOutCli[];
 } {
   const local = isLocalMode();
   const [hostedModels, setHostedModels] = React.useState<CatalogModel[] | null>(
@@ -160,6 +168,7 @@ export function useLocalAgentMenuModels(
   const [hostedTries, setHostedTries] = React.useState(0);
   const [cliModels, setCliModels] = React.useState<CatalogModel[] | null>(() => hostCliRows);
   const [cliCaps, setCliCaps] = React.useState(() => hostCliCaps);
+  const [signedOut, setSignedOut] = React.useState(() => hostCliSignedOut);
   const [providerChanges, setProviderChanges] = React.useState(0);
   React.useEffect(() => {
     if (!local) return;
@@ -177,6 +186,7 @@ export function useLocalAgentMenuModels(
         if (!active) return;
         setCliModels(rows);
         setCliCaps(hostCliCaps);
+        setSignedOut(hostCliSignedOut);
       })
       .catch(() => undefined);
     // After a key change a failed load leaves no rows, so a deleted key's models go.
@@ -214,8 +224,8 @@ export function useLocalAgentMenuModels(
     if (!local) return { models: undefined, allModels: undefined, side: undefined };
     if (web) return { ...webMenuModels(hostedModels, pick, openRouterOnly), side: "web" };
     const rows = localMenuModels(cliModels, customModels, hostedModels, pick);
-    return { models: rows, allModels: rows, side: "local", capabilities: cliCaps };
-  }, [local, web, hostedModels, cliModels, cliCaps, customModels, pick, openRouterOnly]);
+    return { models: rows, allModels: rows, side: "local", capabilities: cliCaps, signedOut };
+  }, [local, web, hostedModels, cliModels, cliCaps, signedOut, customModels, pick, openRouterOnly]);
 }
 
 /**

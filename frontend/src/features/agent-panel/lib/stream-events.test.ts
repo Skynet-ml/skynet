@@ -210,6 +210,17 @@ test("conversation metadata passes that the server ran a turn just before", () =
   ]);
 });
 
+test("the saved times of a turn's writes reach the meta and done handlers", () => {
+  const times = { updated_from: "2026-01-01T00:00:00+00:00", updated_at: "2026-01-01T00:00:01+00:00" };
+  const first = { updated_from: null, updated_at: times.updated_from };
+  const [meta, end] = dispatch([
+    ["conversation_meta", { conversation_id: "k", title: "T", ...first }],
+    ["done", { assistant_message: "hi", ...times }],
+  ]);
+  assert.deepEqual(meta, ["conversationMeta", { conversation_id: "k", title: "T", ...first }]);
+  assert.deepEqual(end, ["done", { assistant_message: "hi", model: null, served_model: null, stats: null, ...times }]);
+});
+
 test("the end of background work reaches its handler, one with no call or outcome never", () => {
   const end = { id: "a1", backgroundEnd: "completed", backgroundEndedAt: 5 };
   assert.deepEqual(dispatch([["background_end", end], ["background_end", { id: "a1" }], ["background_end", {}]]), [
@@ -391,6 +402,19 @@ test("tool_end says when work that goes on has no stop of its own", () => {
   );
 });
 
+test("tool_start says whether a stop reaches the subagent", () => {
+  const start = { tool: "Agent", kind: "subagent" };
+  const calls = dispatch([
+    ["tool_start", { ...start, id: "a1", stoppable: true }],
+    ["tool_start", { ...start, id: "a2", stoppable: false }],
+    ["tool_start", { tool: "bash", kind: "command", id: "c1" }],
+  ]);
+  assert.deepEqual(
+    calls.map(([, data]) => (data as { stoppable?: boolean }).stoppable),
+    [true, false, undefined],
+  );
+});
+
 test("tool_start and tool_end carry kind, parent, changes and exit code", () => {
   const calls = dispatch([
     [
@@ -466,6 +490,15 @@ test("pending_approval keeps the CLI's known options and drops an empty list", (
     ["pendingApproval", { id: "a", tool: "x", arguments: {}, options: ["accept", "cancel"] }],
     ["pendingApproval", { id: "b", tool: "x", arguments: {} }],
   ]);
+});
+
+test("a subagent's approval and question name the subagent call", () => {
+  const calls = dispatch([
+    ["pending_approval", { id: "a", tool: "Bash", parent_id: "sa-1" }],
+    ["user_input_request", { request_id: "r", questions: [{ id: "q", question: "Which?" }], parent_id: "sa-1" }],
+    ["pending_approval", { id: "b", tool: "Bash" }],
+  ]) as Array<[string, { parentId?: string }]>;
+  assert.deepEqual(calls.map(([, data]) => data.parentId), ["sa-1", "sa-1", undefined]);
 });
 
 test("user_input_request keeps a question with no text, so the panel words it", () => {

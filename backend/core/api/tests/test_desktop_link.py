@@ -683,6 +683,7 @@ _POLICY_CASES: list[tuple[str, bool]] = [
     ("/connectors/{provider}/credentials", False),
     ("/connectors/{provider}/oauth/start", False),
     ("/connectors/github/file", True),
+    ("/connectors/github/raw", True),
     ("/connectors/huggingface/token", False),
     ("/connectors/huggingface/oauth/start", False),
     ("/notifications/slack/oauth/start", False),

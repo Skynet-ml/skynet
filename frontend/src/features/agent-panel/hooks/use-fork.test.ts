@@ -96,6 +96,9 @@ async function mountFork(typed: string, messages: unknown[] = chat): Promise<Har
       draft,
       setDraft,
       restoreMedia: (media) => void calls.push(`media:${media.map((m) => m.id).join(",")}`),
+      restoreModelTags: (tags) => {
+        if (tags.length) calls.push(`tags:${tags.map((tag) => tag.value).join(",")}`);
+      },
     });
     return null;
   }
@@ -233,6 +236,25 @@ test("a fork at a message with media puts its media back into the composer", asy
     assert.equal(h.draft(), "two");
   } finally {
     await h.unmount();
+  }
+});
+
+test("a fork at a tagged message puts its models back into the composer, unless the user typed", async () => {
+  const tagged = [
+    ...chat.slice(0, 2),
+    { ...chat[2], modelTags: [{ value: "codex-cli/gpt", label: "GPT" }] },
+  ];
+  for (const [typed, last] of [
+    ["", "tags:codex-cli/gpt"],
+    ["my own words", "seen:forked"],
+  ] as const) {
+    const h = await mountFork(typed, tagged);
+    try {
+      await forkAt(h, 2, { id: "forked", title: "Fork" });
+      assert.equal(h.calls.at(-1), last);
+    } finally {
+      await h.unmount();
+    }
   }
 });
 

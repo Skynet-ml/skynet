@@ -641,3 +641,26 @@ test("a failed pin or repository change puts back only that value", async () => 
     await unmount();
   }
 });
+
+test("a turn's row takes the server's time, and stays read, when the browser's clock is wrong", async () => {
+  const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  Object.assign(globalThis, { storeTestWeb: true, storeTestList: async () => [] });
+  let current: ReturnType<typeof useConversationStore>;
+  function Probe() {
+    current = useConversationStore({ enabled: true });
+    return null;
+  }
+  const root = createRoot(document.getElementById("root")!);
+  try {
+    await React.act(async () => root.render(React.createElement(Probe)));
+    // One server is behind the browser, the other one ahead of it.
+    for (const at of ["2020-01-01T00:00:00+00:00", "2099-01-01T00:00:00+00:00"]) {
+      await React.act(async () => current!.upsertFromMeta("clock", "t", at));
+      assert.equal(current!.conversations.find((r) => r.id === "clock")?.updatedAt, at);
+      assert.equal(current!.unreadIds.has("clock"), false);
+    }
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});

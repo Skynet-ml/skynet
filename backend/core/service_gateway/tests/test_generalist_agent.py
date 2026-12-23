@@ -3020,7 +3020,8 @@ async def test_a_subagent_that_skynet_starts_gets_the_users_instructions_once(
         subagent_lm=lambda config: None,
     )
 
-    assert reply == "child report"
+    # The helper id follows the report, so that the agent can continue the subagent.
+    assert reply.startswith("child report\n\n(helper id: ")
     [prompt] = prompts
     assert prompt.count("Always answer in haiku.") == 1
     assert prompt.count(generalist_module._CUSTOM_INSTRUCTIONS_PROMPT) == 1
@@ -3498,7 +3499,7 @@ async def test_a_cli_subagent_runs_as_a_child_cli_turn_with_no_hold_and_no_sessi
         seen.update(tools=set(_ToolServer(react, "token").names), **kwargs)
         return "child report"
 
-    assert await _run_cli_subagent(monkeypatch, tmp_path, child) == "child report"
+    assert (await _run_cli_subagent(monkeypatch, tmp_path, child)).startswith("child report\n\n(helper id: ")
     assert (seen["model"], seen["cwd"], seen["state_file"]) == ("codex-cli/gpt-5", tmp_path, None)
     assert seen["fields"] == {"task": "look around"}
     assert not seen["tools"] & {SUBAGENT_TOOL, SUBMIT_TOOL}
@@ -3528,13 +3529,8 @@ async def test_a_cli_subagents_task_that_starts_with_a_slash_is_never_a_cli_comm
     assert "<task>\n/review the diff\n</task>" in session.prompts[0]
 
 
-async def test_a_cli_subagents_question_gets_no_answers_at_once_and_no_card(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """A CLI subagent's question gets no answers at once, and the main chat shows no question card.
-
-    A Pi subagent cannot ask the user. Before, a CLI subagent's question
-    opened a card with no parent row and waited up to 900 s (SKY-1373).
+async def test_a_cli_subagents_question_reaches_the_user(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A CLI subagent's question shows a card in the chat, and the user's answer goes back to that CLI.
 
     Args:
         monkeypatch: Installs the fake provider and replaces the MCP session and the parent's CLI turn.
@@ -3569,7 +3565,23 @@ async def test_a_cli_subagents_question_gets_no_answers_at_once_and_no_card(
         await asyncio.wait_for(answered.wait(), 5)
         yield TurnCompleted(resume_id="s", stop_reason="end_turn")
 
+    async def ask(registry: Any, emit: Any, owner: str | None, questions: list[dict[str, Any]]) -> dict[str, list[str]]:
+        """Show the card, then answer as the user.
+
+        Args:
+            registry: Ignored.
+            emit: The turn's emitter.
+            owner: Ignored.
+            questions: The questions.
+
+        Returns:
+            The user's answers.
+        """
+        emit({"event": "user_input_request", "data": {"request_id": "card", "questions": questions}})
+        return {"q1": ["this one"]}
+
     _install_fake_cli(monkeypatch, script)
+    monkeypatch.setattr(generalist_module, "_ask_user_input", ask)
     events: list[dict[str, Any]] = []
 
     await asyncio.wait_for(
@@ -3577,8 +3589,9 @@ async def test_a_cli_subagents_question_gets_no_answers_at_once_and_no_card(
         10,
     )
 
-    assert answers == [("q", {})]
-    assert not [event for event in events if event.get("event") == "user_input_request"]
+    assert answers == [("q", {"q1": ["this one"]})]
+    (card,) = [event for event in events if event.get("event") == "user_input_request"]
+    assert card["data"]["questions"][0]["question"] == "Which?"
 
 
 async def test_a_cli_subagent_that_the_user_cancels_reports_its_reply_so_far(
@@ -3604,7 +3617,8 @@ async def test_a_cli_subagent_that_the_user_cancels_reports_its_reply_so_far(
         """
         raise TurnInterruptedError("found two files")
 
-    assert await _run_cli_subagent(monkeypatch, tmp_path, child, events=events) == "found two files"
+    report = await _run_cli_subagent(monkeypatch, tmp_path, child, events=events)
+    assert report.startswith("found two files\n\n(helper id: ")
     end = next(e for e in events if e["event"] == "tool_end" and e["data"]["tool"] == SUBAGENT_TOOL)
     assert (end["data"]["status"], end["data"]["result"]) == ("ok", "found two files")
 

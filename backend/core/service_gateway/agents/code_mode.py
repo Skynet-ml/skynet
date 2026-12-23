@@ -646,7 +646,8 @@ async def one_decision() -> AsyncGenerator[None]:
     call.asking.add("queue")
     try:
         async with call.script.decision:
-            if call.script.stop.is_set():
+            # Not the script's own signal: a background subagent asks here after its script stopped.
+            if turn_stopped():
                 raise asyncio.CancelledError
             yield
     finally:

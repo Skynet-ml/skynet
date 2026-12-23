@@ -283,6 +283,46 @@ def test_opening_a_chat_restores_the_changes_of_a_lost_script() -> None:
         assert len((stored.tool_calls or [])[0]["payload"]["outcome"]["record"]) == 150
 
 
+def test_reload_and_fork_return_the_model_tags_of_a_user_turn() -> None:
+    """The models a user tagged come back on reload, and a fork of the chat keeps them."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "ask GPT"), ("assistant", "ok")])
+    tags = [{"value": "codex-cli/gpt", "label": "GPT"}]
+    with store._session_factory() as session:
+        row = session.query(AgentMessageModel).filter_by(conversation_id="c-1", role="user").one()
+        row.router_metadata = {"model_tags": tags}
+        session.commit()
+
+    messages = client.get("/agent/conversations/c-1").json()["messages"]
+
+    assert [message["model_tags"] for message in messages] == [tags, None]
+    assert _fork_metadata({"model_tags": tags}, {}) == {"model_tags": tags}
+
+
+def test_a_subagent_of_a_turn_that_skynet_did_not_finish_shows_its_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After a crash the chat shows the subagent as ended and lost, but not while the turn may still run."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "ask GPT"), ("user", "and now?"), ("assistant", "ok"), ("user", "again")])
+    call = {"id": "a" * 12, "tool": "subagent", "status": "running", "payload": {"arguments": {"task": "look"}}}
+    with store._session_factory() as session:
+        for row in session.query(AgentMessageModel).filter(AgentMessageModel.content.in_(["ask GPT", "again"])):
+            row.router_metadata = {"helpers": [call]}
+        session.commit()
+
+    def read() -> list[tuple[str, str, list[str]]]:
+        """Read the chat's rows: role, text and the states of the calls."""
+        messages = client.get("/agent/conversations/c-1").json()["messages"]
+        return [(m["role"], m["content"], [c["status"] for c in m["tool_calls"] or []]) for m in messages]
+
+    first = [("user", "ask GPT", []), ("assistant", "", ["error"]), ("user", "and now?", []), ("assistant", "ok", [])]
+    assert read() == [*first, ("user", "again", []), ("assistant", "", ["error"])]
+    monkeypatch.setattr(agent_history, "turn_may_run", lambda _row: True)
+    assert read() == [*first, ("user", "again", [])]
+    assert _fork_metadata({"helpers": [call]}, {}) == {}
+
+
 def test_fork_saves_a_copy_that_loads_again() -> None:
     """A fork saves the turns before the chosen user turn in a new owned chat."""
     client, store = _client(_ALICE)

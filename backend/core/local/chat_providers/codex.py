@@ -55,6 +55,7 @@ from core.local.chat_providers.base import (
     ProviderModel,
     ReasoningDelta,
     SessionConfig,
+    SignedOutModels,
     SubagentOutcome,
     TextDelta,
     ToolFinished,
@@ -73,6 +74,7 @@ _REQUEST_TIMEOUT_SECONDS = 60.0
 # T3: "Initialize normally answers in under a second; leave room for a slow first launch."
 _INITIALIZE_TIMEOUT_SECONDS = 30.0
 _STOP_GRACE_SECONDS = 3.0
+_ACCOUNT_READ_SECONDS = 5.0
 # How long one stop of a command or a subagent may take, first for Codex's answer and then for the end.
 _STOP_CALL_SECONDS = 2.0
 _EXIT_POLL_SECONDS = 1.0
@@ -133,7 +135,8 @@ _PLAN_STATUSES: dict[str, Literal["pending", "in_progress", "completed"]] = {
     "inProgress": "in_progress",
     "completed": "completed",
 }
-_SUBAGENT_DONE = {"interrupted", "completed", "errored", "shutdown", "notFound"}
+_SUBAGENT_GONE = {"shutdown", "notFound"}
+_SUBAGENT_DONE = {"interrupted", "completed", "errored", *_SUBAGENT_GONE}
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 # T3's quoteGitPatchPath escapes.
 _PATCH_ESCAPES = {
@@ -835,6 +838,8 @@ class CodexChatSession:
         self._open_subagents: set[str] = set()
         # Each working child thread's turn, which ``turn/interrupt`` must name; empty until a new child begins it.
         self._child_turns: dict[str, str] = {}
+        # The row of the newest task that ``sendInput`` gave each known child; its next turn opens it.
+        self._next_tasks: dict[str, ToolStarted] = {}
         # Each subagent call's last message.
         self._reports: dict[str, str] = {}
         # Each open command's thread and Codex process id, and the tail of its output.
@@ -1083,7 +1088,7 @@ class CodexChatSession:
         if call_id not in self._open_subagents:
             self._children[thread] = turn_id
             self._open_subagents.add(turn_id)
-            self._emit(replace(self._rows[call_id], call_id=turn_id))
+            self._emit(replace(self._next_tasks.get(thread, self._rows[call_id]), call_id=turn_id))
 
     def _on_root_notification(self, method: str, params: dict[str, Any]) -> None:
         """Handle a root-thread notification that is not about one item.
@@ -1220,7 +1225,10 @@ class CodexChatSession:
                 self._emit(row)
                 return
             for thread in item.get("receiverThreadIds") or []:
-                if thread not in self._children:
+                if thread in self._children:
+                    known = self._rows[self._children[thread]]
+                    self._next_tasks[thread] = replace(known, title=title, input={**known.input, "prompt": prompt})
+                else:
                     # A subagent of an earlier process; the turn that this input starts opens its row.
                     self._rows[item_id] = row
                     self._add_child(str(thread), item_id, starts=False)
@@ -1318,6 +1326,10 @@ class CodexChatSession:
         for thread, state in states.items() if isinstance(states, dict) else ():
             call_id = self._children.get(thread)
             status = (state or {}).get("status")
+            # Codex reads the state before the child must begin the new input, and each thread sends its events
+            # alone. So the state can be the one of the task before; the end of the open turn ends this row.
+            if call_id == self._child_turns.get(thread) and status not in _SUBAGENT_GONE:
+                continue
             if call_id is not None and status in _SUBAGENT_DONE:
                 message = str((state or {}).get("message") or "")
                 failed = status in ("errored", "notFound")
@@ -1734,6 +1746,8 @@ class CodexChatSession:
             self._mode = config.mode
             self._final_items.clear()
             self._final_texts.clear()
+            # A resumed thread can keep its older instructions, so the note also goes with the turn.
+            note = turn_input(config.command_note)
             goal = goal_command(prompt, config.attachments)
             if goal is not None:
                 goal_events, reply, items = await self._goal_turn(*goal)
@@ -1744,7 +1758,7 @@ class CodexChatSession:
                         yield TextDelta(reply, "final")
                     yield TurnCompleted(self._thread_id)
                     return
-                await self._start_turn(config, items)
+                await self._start_turn(config, items + note)
                 result = await self._request("thread/goal/set", {"threadId": self._thread_id, "status": "active"})
                 for event in goal_events + self._goal_change(_goal_of((result or {}).get("goal"))):
                     yield event
@@ -1752,7 +1766,7 @@ class CodexChatSession:
                 self._compacting = True
                 await self._request("thread/compact/start", {"threadId": self._thread_id})
             else:
-                await self._start_turn(config, turn_input(prompt, config.attachments))
+                await self._start_turn(config, turn_input(prompt, config.attachments) + note)
         except (CodexRpcError, OSError, KeyError, TypeError) as exc:
             failed = isinstance(exc, CodexResumeError)
             resume_id = None if failed else self._thread_id or config.resume_id
@@ -2082,6 +2096,7 @@ class CodexChatSession:
             The models, or ``[]`` when the CLI is missing or fails.
         """
         models: list[ProviderModel] = []
+        signed_out = False
         try:
             with tempfile.TemporaryDirectory(prefix="skynet-codex-") as folder:
                 await self._start(Path(folder), codex_env())
@@ -2099,11 +2114,15 @@ class CodexChatSession:
                     cursor = result.get("nextCursor")
                     if not cursor:
                         break
+                # An older codex answers with an error, which must not lose the models.
+                with contextlib.suppress(CodexRpcError):
+                    read = await self._request("account/read", {}, _ACCOUNT_READ_SECONDS)
+                    signed_out = read.get("account") is None and read.get("requiresOpenaiAuth") is True
         except (CodexRpcError, OSError, KeyError, TypeError, AttributeError):
             return []
         finally:
             await self.close()
-        return models
+        return SignedOutModels(models) if signed_out else models
 
 
 @dataclass(kw_only=True, eq=False)

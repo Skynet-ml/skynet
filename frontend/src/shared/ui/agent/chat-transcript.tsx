@@ -15,6 +15,7 @@ import { TimestampSeparator } from "./timestamp-separator";
 import { TtftIndicator } from "./ttft-indicator";
 import { UserBubble, UserBubbleEditor } from "./user-bubble";
 import { AnsweredQuestion } from "./answered-question";
+import { ModelTagChips } from "./model-tag-chips";
 import type {
   AgentMessage,
   AgentThinking,
@@ -249,21 +250,29 @@ export function ChatTranscript({
               disabled={streaming}
             />
           ) : answered ? (
-            <AnsweredQuestion
-              answers={answered.answers}
-              note={answered.note}
-              declined={answered.declined}
-              text={pair.user.msg.content}
-              editable={editable && !streaming}
-              onEdit={() => pair.user && startEdit(pair.user.index, pair.user.msg.content)}
-              onFork={onFork && (() => pair.user && onFork(pair.user.index))}
-              createdAt={pair.user.msg.createdAt}
-            />
+            <>
+              <AnsweredQuestion
+                answers={answered.answers}
+                note={answered.note}
+                declined={answered.declined}
+                text={pair.user.msg.content}
+                editable={editable && !streaming}
+                onEdit={() => pair.user && startEdit(pair.user.index, pair.user.msg.content)}
+                onFork={onFork && (() => pair.user && onFork(pair.user.index))}
+                createdAt={pair.user.msg.createdAt}
+              />
+              {Boolean(pair.user.msg.modelTags?.length) && (
+                <div className="flex justify-end">
+                  <ModelTagChips tags={pair.user.msg.modelTags!} />
+                </div>
+              )}
+            </>
           ) : (
             <UserBubble
               content={pair.user.msg.content}
               createdAt={pair.user.msg.createdAt}
               media={pair.user.msg.media}
+              modelTags={pair.user.msg.modelTags}
               editable={editable && !streaming}
               onEdit={() => pair.user && startEdit(pair.user.index, pair.user.msg.content)}
               onFork={onFork && (() => pair.user && onFork(pair.user.index))}

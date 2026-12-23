@@ -36,6 +36,7 @@ const stubs: Record<string, string> = {
     "export const confirmGeneralistApproval = async () => true;" +
     "export const submitUserInput = async () => true;" +
     "export const stopCliSubagent = async () => 'cancelled';" +
+    "export const stopTurn = async () => {};" +
     "export const prewarmHostCli = async () => {};",
   "../lib/chat-media":
     "export const deleteChatMedia = async (id) => void globalThis.deletedTestMedia?.push(id);",

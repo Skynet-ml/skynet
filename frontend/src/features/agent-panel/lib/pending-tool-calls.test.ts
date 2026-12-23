@@ -6,6 +6,7 @@ import test from "node:test";
 import type { AgentToolCall } from "../../../shared/ui/agent/types.ts";
 import {
   dropPendingToolCalls,
+  failToolCalls,
   isPendingToolCall,
   pendingToolCall,
   placeToolCall,
@@ -113,6 +114,60 @@ test("a stop ends a script and its calls as stopped, and the other rows as befor
       ["n3", "done", 9, true],
       ["other", "error", 9, undefined],
       ["c1", "error", 9, undefined],
+    ],
+  );
+});
+
+test("a stopped turn says that the user stopped its subagents and commands", () => {
+  const agent = { ...started("a", "spawn_agent", 1), payload: { kind: "subagent", model: "m" } };
+  const command = { ...started("b", "Bash", 1), payload: { kind: "command" } };
+  const own = started("c", "exec_command", 1);
+  const end = { background: true, backgroundEnd: "cancelled", backgroundEndedAt: 9, backgroundReason: "user" };
+  assert.deepEqual(
+    stopToolCalls([agent, command, own], 9).map((row) => [row.status, row.endedAt, row.payload]),
+    [
+      ["done", 9, { kind: "subagent", model: "m", stopped: true }],
+      ["done", 9, { kind: "command", ...end }],
+      ["done", 9, end],
+    ],
+  );
+});
+
+test("a stop gives a script's subagents and commands their own end", () => {
+  const calls: AgentToolCall[] = [
+    { ...started("s", "run_code", 1), payload: { kind: "code" } },
+    { ...started("a", "subagent", 2), payload: { parentId: "s", kind: "subagent" } },
+    { ...started("b", "bash", 3), payload: { parentId: "s", kind: "command" } },
+  ];
+  const end = { background: true, backgroundEnd: "cancelled", backgroundEndedAt: 9, backgroundReason: "user" };
+  assert.deepEqual(
+    stopToolCalls(calls, 9).map((row) => [row.status, row.payload]),
+    [
+      ["done", { kind: "code", stopped: true }],
+      ["done", { parentId: "s", kind: "subagent", stopped: true }],
+      ["done", { parentId: "s", kind: "command", ...end }],
+    ],
+  );
+});
+
+test("a failed stream ends a script as stopped, and never says that the user stopped its work", () => {
+  const calls: AgentToolCall[] = [
+    { ...started("s", "run_code", 1), payload: { kind: "code" } },
+    { ...started("n", "read_file", 2), payload: { parentId: "s" } },
+    { ...started("a", "subagent", 2), payload: { parentId: "s", kind: "subagent" } },
+    { ...started("b", "bash", 3), payload: { parentId: "s", kind: "command" } },
+    started("c", "exec_command", 4),
+    started("d", "search", 5),
+  ];
+  assert.deepEqual(
+    failToolCalls(calls, 9).map((row) => [row.status, row.endedAt, row.payload]),
+    [
+      ["done", 9, { kind: "code", stopped: true }],
+      ["done", 9, { parentId: "s", stopped: true }],
+      ["error", 9, { parentId: "s", kind: "subagent" }],
+      ["error", 9, { parentId: "s", kind: "command" }],
+      ["error", 9, undefined],
+      ["error", 9, undefined],
     ],
   );
 });

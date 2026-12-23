@@ -127,7 +127,7 @@ export interface ToolStartPayload {
   kind?: string;
   /** The subagent call that ran this item. */
   parentId?: string;
-  /** A subagent that a stop can reach; the server sets it only when it registered the stop. */
+  /** Whether a stop can reach this subagent; the server sends it for subagents only. */
   stoppable?: boolean;
 }
 
@@ -176,6 +176,8 @@ export interface UserInputQuestion {
 export interface UserInputRequestPayload {
   requestId: string;
   questions: UserInputQuestion[];
+  /** The subagent call that asks; the chat's own turn has none. */
+  parentId?: string;
 }
 
 /** A Codex goal and its state. */
@@ -220,6 +222,8 @@ export interface PendingApprovalPayload {
   session_warning?: string;
   /** The answers the CLI offers; a missing list offers all four. */
   options?: ApprovalOffer[];
+  /** The subagent call that asks; the chat's own turn has none. */
+  parentId?: string;
 }
 
 /** A local CLI's approval answer, as the backend names T3 Code's decisions. */

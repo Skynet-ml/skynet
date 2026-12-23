@@ -82,21 +82,25 @@ if resumed and os.path.exists(f"code-{resumed}") and not code_mode:
 session = resumed if resumed and "--fork-session" not in args else f"new-{starts}"
 if (code_mode and not resumed) or (resumed and os.path.exists(f"code-{resumed}")):
     open(f"code-{session}", "w").close()
+way = kind
 for line in sys.stdin:
     message = json.loads(line)
     if message.get("type") == "control_request":
         reply = {"subtype": "success", "request_id": message["request_id"], "response": {}}
         out({"type": "control_response", "response": reply})
+        if way == "pause" and message["request"]["subtype"] == "interrupt":
+            failed = {"subtype": "error_during_execution", "is_error": True, "result": ""}
+            out({"type": "result", "session_id": session, **failed})
     elif message.get("type") == "user":
         out({"type": "system", "subtype": "init", "session_id": session})
         text = json.dumps(message["message"]["content"])
         log("prompt", message["message"]["content"])
-        ways = {"FAIL": "before", "HALF": "after", "HANG": "stop", "TALK": "talk"}
+        ways = {"FAIL": "before", "HALF": "after", "HANG": "stop", "TALK": "talk", "PAUSE": "pause"}
         way = next((way for word, way in ways.items() if word in text), kind)
         if "TASK" in text:
             task = {"task_id": "t1", "task_type": "local_bash", "tool_use_id": "tu1"}
             out({"type": "system", "subtype": "task_started", "session_id": session, **task})
-        if way in ("after", "answer", "talk"):
+        if way in ("after", "answer", "talk", "pause"):
             say("model answer")
         if way == "answer":
             end()
@@ -155,7 +159,7 @@ def _save_state(chat: Path, **more: Any) -> dict[str, Any]:
     Returns:
         The file's content.
     """
-    state = {"provider": claude.PROVIDER.provider_id, "cwd": str(chat), "resume_id": "old-sess", **more}
+    state = {**cli_turn.cli_session_key(claude.PROVIDER.provider_id, chat), "resume_id": "old-sess", **more}
     (chat / "cli-session.json").write_text(json.dumps(state))
     return state
 
@@ -198,6 +202,7 @@ async def _turn(
     files: tuple[cli_turn.AttachedFile, ...] = (),
     model: str = "claude-opus-5-5",
     emit: Callable[[dict[str, Any]], None] = lambda _event: None,
+    helper: bool = False,
     **settings: Any,
 ) -> str:
     """Run one turn of the chat.
@@ -211,6 +216,7 @@ async def _turn(
         files: The attached files.
         model: The CLI's model.
         emit: Gets the stream events.
+        helper: Whether it is a turn of a background helper, which also resumes after a stop or an error.
         **settings: More settings of the turn.
 
     Returns:
@@ -247,6 +253,8 @@ async def _turn(
         ask_input=None,
         steer_inbox=None,
         turn_settings=cli_turn.CliTurnSettings(files=files, **switch, **settings),
+        keep_session=helper,
+        keep_alive=not helper,
     )
 
 
@@ -531,6 +539,45 @@ async def test_the_left_session_goes_when_the_new_one_answers(
     assert _ran(chat)[0] == session
 
 
+@pytest.mark.parametrize("message", ["HALF", "PAUSE"], ids=["failed", "stopped"])
+@pytest.mark.parametrize(
+    ("started", "switch"), [(True, True), (True, False), (False, True), (None, True), (None, False)]
+)
+async def test_a_helper_resumes_a_task_that_ended_early_under_the_same_rule(
+    monkeypatch: pytest.MonkeyPatch, chat: Path, message: str, started: bool | None, switch: bool
+) -> None:
+    """The kept session has the mark of its own start, so a helper's next task resumes or leaves it as a chat does.
+
+    Args:
+        monkeypatch: Makes the CLI answer.
+        chat: The helper's folder.
+        message: How the task goes.
+        started: The switch at the start of the helper's session, or ``None`` when this is its first task.
+        switch: The switch now.
+    """
+    monkeypatch.setenv("FAKE_KIND", "answer")
+    if started is not None:
+        await asyncio.wait_for(_turn(chat, "one", code_mode=started, helper=True), 20)
+    shown = asyncio.Event()
+    task = asyncio.create_task(
+        _turn(chat, message, code_mode=switch, helper=True, history=_HISTORY, emit=lambda _event: shown.set())
+    )
+    if message == "HALF":
+        with pytest.raises(ServiceError, match="It failed"):
+            await asyncio.wait_for(task, 20)
+    else:
+        await asyncio.wait_for(shown.wait(), 20)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    leaves = started is True and not switch
+    session, mark = "new-1" if leaves else "new-0", switch if started is None or leaves else started
+    assert _ran(chat) == (session, mark)
+    assert await asyncio.wait_for(_turn(chat, "go on", code_mode=False, helper=True, history=_HISTORY), 20)
+    assert _log(chat, "start")[-1] == (None if mark else session)
+    assert _ran(chat)[1] is False
+
+
 async def test_the_switch_never_marks_a_session_that_started_without_it(
     monkeypatch: pytest.MonkeyPatch, chat: Path
 ) -> None:
@@ -613,6 +660,7 @@ async def test_the_message_after_a_reply_of_the_left_cli_reaches_the_new_session
             await asyncio.wait_for(turn, 20)
         assert _state(chat) == {
             "provider": claude.PROVIDER.provider_id,
+            "account": "default",
             "cwd": str(chat),
             "resume_id": "new-0",
             "code_mode": True,
