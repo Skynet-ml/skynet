@@ -54,6 +54,7 @@ from core.storage.models import (
     SetupBillingPreferenceModel,
 )
 from core.worker import continuous
+from core.worker.schedule_core import start_lease, take_lease
 
 # The same local server as the chat schedule tests; the races below also run there.
 _PG = os.environ.get("SKYNET_SCHEDULE_TEST_DB_URL")
@@ -2775,6 +2776,100 @@ def test_one_claim_that_runs_twice_at_once_submits_once(env: _Env) -> None:
 
     assert submitted == [f"continuous:{claimed}"]
     assert [cycle.status for cycle in env.cycles()] == ["optimizing"]
+
+
+def test_a_worker_with_an_old_lease_changes_nothing(env: _Env) -> None:
+    """A worker that wakes up after its check was taken over leaves the check to the new worker.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env))
+    now = _due(env)
+    [(claimed, stale)] = continuous._claim_due(env.store.engine, now)
+    [(_, fresh)] = continuous._reclaim_stale(env.store, now + continuous.CYCLE_LEASE)
+
+    continuous.process_cycle(env.store, claimed, stale)
+    assert [(cycle.status, cycle.lease_token) for cycle in env.cycles()] == [("checking", fresh)]
+
+
+def test_a_slow_worker_cannot_take_over_a_start_it_did_not_see(env: _Env) -> None:
+    """A take-over needs the lease its worker read, even when a newer lease ran out too.
+
+    Without it, the slow worker would treat a started and maybe paid run as
+    one that never started.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env))
+    now, length = _due(env), continuous.CYCLE_LEASE
+    [(claimed, seen)] = continuous._claim_due(env.store.engine, now)
+    second, third = now + length, now + 2 * length
+    with Session(env.store.engine) as session, session.begin():
+        lease = take_lease(session, ContinuousCycleModel, claimed, seen, length, second)
+        assert start_lease(session, ContinuousCycleModel, claimed, lease, length, second)
+        assert take_lease(session, ContinuousCycleModel, claimed, seen, length, third) is None
+        # A worker that read the newer lease decides on it, and its own start is open again.
+        newest = take_lease(session, ContinuousCycleModel, claimed, lease, length, third)
+        assert start_lease(session, ContinuousCycleModel, claimed, newest, length, third)
+
+
+def test_a_pause_during_the_claim_stops_the_check(env: _Env) -> None:
+    """A plan paused after a worker read it as due is not claimed, and stays without a next check.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env))
+    now, following = _due(env), continuous.next_check_after
+
+    def paused_meanwhile(plan: ContinuousPlanModel, at: datetime) -> datetime:
+        """Pause the plan while the worker works out its next check.
+
+        Args:
+            plan: The plan the worker read.
+            at: The worker's time.
+
+        Returns:
+            The next check the worker works out.
+        """
+        env.edit_plan(status="paused", pause_reason="user", next_check_at=None)
+        return following(plan, at)
+
+    env.monkeypatch.setattr(continuous, "next_check_after", paused_meanwhile)
+    assert continuous._claim_due(env.store.engine, now) == []
+    assert (env.cycles(), env.plan().next_check_at) == ([], None)
+
+
+def test_a_check_without_a_token_is_not_taken_from_an_older_worker(env: _Env) -> None:
+    """During a deploy, a worker of the old version renews a lease by its time only, and keeps it.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env))
+    now, locked = _due(env), continuous._locked_check
+    [(claimed, _)] = continuous._claim_due(env.store.engine, now)
+    env.edit_cycle(claimed, lease_token=None)
+    later = now + continuous.CYCLE_LEASE
+
+    def renewed_meanwhile(session: Session, cycle_id: str) -> Any:
+        """Let the old worker take the check before this one locks it.
+
+        Args:
+            session: The new worker's session.
+            cycle_id: The check.
+
+        Returns:
+            The locked plan and check.
+        """
+        env.edit_cycle(cycle_id, lease_until=later + continuous.CYCLE_LEASE)
+        return locked(session, cycle_id)
+
+    env.monkeypatch.setattr(continuous, "_locked_check", renewed_meanwhile)
+    assert continuous._reclaim_stale(env.store, later) == []
+    assert [cycle.lease_token for cycle in env.cycles()] == [None]
 
 
 @_both_databases
