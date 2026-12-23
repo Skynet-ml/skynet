@@ -26,7 +26,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -105,6 +105,7 @@ from ...service_gateway.agents.generalist import (
 )
 from ...service_gateway.agents.local_command_runner import STOPPED_BY_USER
 from ...service_gateway.agents.next_prompt import suggest_next_prompt
+from ...service_gateway.agents.schedule_tools import ScheduleTarget
 from ...service_gateway.agents.steering import (
     STEER_APPLIED_EVENT,
     STEER_KEY_MAX_CHARS,
@@ -126,6 +127,8 @@ from ...service_gateway.agents.workspace_tools import DRAFT_BASE_FIELD, DRAFT_DE
 from ...service_gateway.embedding_pipeline import queue_conversation_embed
 from ...service_gateway.language_models import usage_by_model_from_history
 from ...storage.models import AgentConversationModel, AgentMessageModel, ChatMediaModel, SetupDraftModel
+from ...worker.chat_schedule_runner import BUSY_CODE, ChatScheduleRunner, OnEvent
+from ...worker.chat_schedules import ClaimedRun, chat_has_run, note_user_turn, valid_timezone
 from ..agent_engine import engine_agent_model
 from ..auth import AuthenticatedUser, get_authenticated_user, is_api_token
 from ..chat_access import may_continue
@@ -136,6 +139,7 @@ from ..model_fast_mode import with_fast_mode
 from ..model_router import effective_reasoning_effort, metering_token_source, route_agent_model, route_local_byok_model
 from ..remote_mcp_routes import session_token
 from ..suggest_model import hosted_suggest_model
+from ._chat_window import stored_window
 from ._helpers import enforce_llm_balance, enforce_storage_quota, sse_from_events, stream_with_llm_metering
 from .agent_history import (
     ACTIVITY_APPROVAL,
@@ -150,6 +154,7 @@ from .agent_history import (
     is_steer,
     kept_session_index,
     row_activity,
+    row_workspace,
     turn_may_run,
 )
 from .billing import byok_catalog_for_user
@@ -396,6 +401,11 @@ class GeneralistAgentRequest(BaseModel):
             "``plan`` asks a host CLI that supports plan mode to propose a plan and change nothing. "
             "Other models ignore it."
         ),
+    )
+    timezone: str | None = Field(
+        default=None,
+        max_length=64,
+        description="IANA time zone of the client. The chat's schedules run in it; missing or unknown means UTC.",
     )
     steer_key: str | None = Field(
         default=None,
@@ -869,8 +879,22 @@ class TurnClaim(NamedTuple):
     overlaps: bool = False
 
 
+# Not a request model: a scheduled turn comes from the runner, never from a client.
+@dataclasses.dataclass(frozen=True)
+class ScheduledTurn:
+    """The claimed run that starts a turn, and who follows its events."""
+
+    run: ClaimedRun
+    on_event: OnEvent
+
+
 def _turn_owner(
-    job_store, conversation_id: str | None, username: str, attaches_media: bool, replaces_turns: bool = False
+    job_store,
+    conversation_id: str | None,
+    username: str,
+    attaches_media: bool,
+    replaces_turns: bool = False,
+    trust_mode: str | None = None,
 ) -> TurnClaim:
     """Return the owner of the chat a turn goes to, and refuse what an editor may not do.
 
@@ -889,6 +913,8 @@ def _turn_owner(
         attaches_media: True when the turn attaches files.
         replaces_turns: True when the turn edits a user message or
             regenerates a reply, which deletes stored turns.
+        trust_mode: The permission mode of a user's own turn, which the
+            chat's schedules may not exceed; ``None`` for a scheduled turn.
 
     Returns:
         The chat owner's username, with the mark's heartbeat and the activity
@@ -898,7 +924,8 @@ def _turn_owner(
     Raises:
         DomainError: 403 when the caller is neither the owner nor an editor,
             or when an editor attaches files, edits or regenerates a turn, or
-            sends a turn to a chat bound to the owner's local folder.
+            sends a turn to a chat bound to the owner's local folder; 409 when
+            a scheduled turn meets another turn, or a user's turn a scheduled one.
     """
     if job_store is None or not conversation_id:
         return TurnClaim(username)
@@ -919,6 +946,13 @@ def _turn_owner(
         # local folder is on the owner's computer.
         if row.username != username and (attaches_media or replaces_turns or row.repo_provider == LOCAL_PROVIDER):
             raise DomainError("agent.conversation.forbidden", status=403)
+        if turn_may_run(row):
+            if trust_mode is None:
+                raise DomainError(BUSY_CODE, status=409)
+            if chat_has_run(session, conversation_id, datetime.now(UTC)):
+                raise DomainError("agent.schedule.running", status=409)
+        if trust_mode is not None:
+            note_user_turn(session, username, conversation_id, trust_mode)
         claim = TurnClaim(row.username, datetime.now(UTC), row.activity, row.activity_at, turn_may_run(row))
         row.activity = ACTIVITY_WORKING
         row.activity_at = claim.beat
@@ -1067,6 +1101,7 @@ def _ensure_conversation(
     media_name: str = "",
     session: Session | None = None,
     workspace: ConversationWorkspace | None = None,
+    schedule_title: str | None = None,
 ) -> tuple[str, str]:
     """Create a new conversation row when one isn't supplied; touch existing rows.
 
@@ -1083,6 +1118,8 @@ def _ensure_conversation(
         session: The caller's open session; None opens one and commits it.
         workspace: The repository or local folder binding a new conversation
             gets; an existing conversation keeps its own.
+        schedule_title: The schedule's title on a scheduled turn. It names a
+            new chat, and the chat stays unread: the user did not write.
 
     Returns:
         ``(conversation_id, title)`` — the id is freshly generated when input
@@ -1102,12 +1139,12 @@ def _ensure_conversation(
             if not may_continue(session, row, username):
                 raise DomainError("agent.conversation.forbidden", status=403)
             row.updated_at = cast(Any, now)
-            if row.username == username:
+            if row.username == username and schedule_title is None:
                 # The owner's own message: they read the chat to write it.
                 row.last_seen_at = cast(Any, now)
             return cast(str, row.id), cast(str, row.title)
         new_id = str(uuid4())
-        title = _derive_title(user_message, media_name)
+        title = schedule_title or _derive_title(user_message, media_name)
         row = AgentConversationModel(
             id=new_id,
             username=username,
@@ -1116,7 +1153,7 @@ def _ensure_conversation(
             archived_at=None,
             created_at=now,
             updated_at=now,
-            last_seen_at=now,
+            last_seen_at=now if schedule_title is None else None,
         )
         bind_workspace(row, workspace)
         session.add(row)
@@ -1315,6 +1352,7 @@ def _persist_user_turn(
     cards: dict[str, str] | None = None,
     replaced: bool = False,
     copy_bytes: int | None = None,
+    scheduled: dict[str, str] | None = None,
     session: Session | None = None,
 ) -> int:
     """Insert the user's message into ``agent_messages``.
@@ -1336,6 +1374,7 @@ def _persist_user_turn(
             regenerate). The files that only those turns named are deleted.
         copy_bytes: The file copy bytes that the caller already checked
             against the storage quota; None checks the quota here.
+        scheduled: The ``{id, title}`` of the schedule that sent the message, not the user.
         session: The caller's open session; None opens one and commits it.
 
     Returns:
@@ -1350,6 +1389,8 @@ def _persist_user_turn(
     metadata: dict[str, Any] = {"steer": True} if steer else {}
     if compaction:
         metadata["compaction"] = compaction
+    if scheduled:
+        metadata["scheduled"] = scheduled
     with _write_session(job_store, session) as session:
         if media:
             held = attach_media_to_chat(
@@ -3364,13 +3405,37 @@ def _wake_authorization(username: str, authorization: str | None) -> str | None:
     return f"Bearer {session_token(username, secret, seconds=_WAKE_TOKEN_SECONDS)}"
 
 
-def create_generalist_agent_router(*, job_store=None) -> APIRouter:
+async def _followed_by_schedule(
+    events: AsyncIterator[dict[str, Any]], on_event: OnEvent, usage_sink: list
+) -> AsyncIterator[dict[str, Any]]:
+    """Show a scheduled turn's events to its run, and its cost also when the turn stops early.
+
+    Args:
+        events: The turn's events.
+        on_event: Gets each event.
+        usage_sink: The turn's LM objects.
+
+    Yields:
+        The same events.
+    """
+    try:
+        async with contextlib.aclosing(cast(AsyncGenerator[dict[str, Any]], events)) as stream:
+            async for event in stream:
+                on_event(event)
+                yield event
+    finally:
+        # The list price also for the user's own key: the daily limit guards that spend too, which Skynet never bills.
+        on_event({"event": "turn_stats", "data": {"stats": {"cents": estimate_run_cents(usage_sink)}}})
+
+
+def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatScheduleRunner | None = None) -> APIRouter:
     """Mount the ``/optimizations/generalist-agent`` SSE + confirm endpoints.
 
     Args:
         job_store: Optional job-store whose engine backs conversation
             persistence. When ``None``, the SSE endpoint streams without
             writing anything (legacy behavior).
+        schedule_runner: Gets this router's turn start, so a scheduled turn runs as a user's turn does.
 
     Returns:
         A configured :class:`APIRouter` with the generalist-agent endpoints attached.
@@ -3564,6 +3629,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         current_user: AuthenticatedUser,
         authorization: str | None,
         held: list[asyncio.Lock],
+        schedule: ScheduledTurn | None = None,
     ) -> _TurnStreamingResponse:
         """Store a turn's user row and build the response that streams the turn.
 
@@ -3573,6 +3639,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             authorization: The caller's bearer token.
             held: The turn-order locks that the caller frees when the turn ends. A CLI turn that
                 creates its chat adds the new chat's lock.
+            schedule: The scheduled run that starts the turn, when no user message does.
 
         Returns:
             The response. The turn runs while its body is read.
@@ -3719,6 +3786,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         media[0].filename if media else "",
                         session=session,
                         workspace=req.workspace,
+                        schedule_title=schedule.run.title if schedule else None,
                     )
                     carried = None
                     # The discard deletes the rows, so the steers are read first.
@@ -3786,6 +3854,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         cards=req.media_cards,
                         replaced=req.edit_user_text is not None or req.regenerate,
                         copy_bytes=copied,
+                        scheduled={"id": schedule.run.schedule_id, "title": schedule.run.title} if schedule else None,
                         session=session,
                     )
                     # The turn names the chat's own copy of each file, in the
@@ -3811,6 +3880,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             current_user.username,
             bool(req.media_ids),
             req.edit_user_text is not None or req.regenerate,
+            None if schedule else req.trust_mode,
         )
         owner = claim.owner
         # The claim's ``working`` mark keeps an ownership transfer out until the
@@ -3974,7 +4044,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         # wizard kickoff has no cut title and gets no model title either.
         title_task: asyncio.Future[str] | None = None
         cli_title = False
-        if conversation_id and title and not req.conversation_id:
+        if conversation_id and title and not req.conversation_id and schedule is None:
             # A message with only media files gives the model the file name to title.
             first_message = req.user_message if req.user_message.strip() else title
             if cli_settings is not None:
@@ -4002,6 +4072,28 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 user_message_id=user_message_id,
             )
             if engine is not None and conversation_id and user_message_id is not None and not guest
+            else None
+        )
+
+        # The setup screens' chat is not saved, a guest never spends the owner's money, and a host CLI
+        # has its own schedules.
+        schedule_target = (
+            ScheduleTarget(
+                engine=engine,
+                username=current_user.username,
+                conversation_id=conversation_id,
+                model=req.model,
+                reasoning_effort=req.reasoning_effort,
+                trust_mode=req.trust_mode,
+                locale=req.locale,
+                timezone=valid_timezone(schedule.run.timezone if schedule else req.timezone),
+                run=schedule.run if schedule else None,
+            )
+            if engine is not None
+            and conversation_id
+            and not guest
+            and not cli_turn
+            and wizard_state.get("wizard_screen") is None
             else None
         )
 
@@ -4181,6 +4273,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 context_state=context_state,
                 turn_context=turn_context,
                 subagents=subagents,
+                schedule=schedule_target,
             ):
                 if event.get("event") == "context_usage":
                     reported = _ring_total(event.get("data"))
@@ -4300,6 +4393,9 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 wrapped = _end_title_task(wrapped, title_task)
             wrapped = with_title_event(wrapped, title_task, conversation_id, title or "")
 
+        if schedule is not None:
+            wrapped = _followed_by_schedule(wrapped, schedule.on_event, usage_sink)
+
         async def _release_unstarted() -> None:
             """Put back the claim when the stream never started, so its wrapper never took the claim over."""
             if claim.beat is not None and not stream_started.is_set():
@@ -4315,6 +4411,68 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 "X-Accel-Buffering": "no",
             },
         )
+
+    async def _start_scheduled_turn(run: ClaimedRun, on_event: OnEvent) -> _TurnStreamingResponse:
+        """Start a claimed run as the chat's next turn, or as the first turn of a new chat.
+
+        Args:
+            run: The claimed run.
+            on_event: Gets each event of the turn.
+
+        Returns:
+            The response. The turn runs while its body is read.
+
+        Raises:
+            DomainError: 409 ``agent.schedule.busy`` when another turn of the chat runs, and what a user's turn raises.
+        """
+
+        def read_chat() -> tuple[list[dict[str, Any]], str | None, ConversationWorkspace | None]:
+            """Read the history the turn continues, or the workspace its new chat gets.
+
+            Returns:
+                The turns, the compaction summary and the new chat's workspace.
+            """
+            with Session(engine) as session:
+                if run.conversation_id is not None:
+                    return *stored_window(session, run.conversation_id), None
+                home = session.get(AgentConversationModel, run.home_conversation_id)
+                return [], None, row_workspace(home) if home is not None else None
+
+        async def start() -> _TurnStreamingResponse:
+            """Build the request from the stored chat and start it.
+
+            Returns:
+                The response.
+            """
+            history, summary, workspace = await asyncio.to_thread(read_chat)
+            req = GeneralistAgentRequest(
+                user_message=run.prompt,
+                chat_history=history,
+                trust_mode=cast(TrustMode, run.trust_mode),
+                conversation_id=run.conversation_id,
+                locale=run.locale,
+                model=run.model,
+                reasoning_effort=cast(ReasoningEffort | None, run.reasoning_effort),
+                compaction_summary=summary,
+                timezone=run.timezone,
+                workspace=workspace,
+            )
+            user = AuthenticatedUser(run.username, "user", ())
+            return await _start_turn(
+                req, user, _wake_authorization(run.username, None), [], schedule=ScheduledTurn(run, on_event)
+            )
+
+        if not settings.local_mode or run.conversation_id is None:
+            return await start()
+        order = _turn_order_lock(run.conversation_id)
+        # A CLI turn holds the lock until it ends, and its rows come first.
+        if order.locked() or _cli_began_a_turn(run.conversation_id):
+            raise DomainError(BUSY_CODE, status=409)
+        async with order:
+            return await start()
+
+    if schedule_runner is not None:
+        schedule_runner.start_turn = _start_scheduled_turn
 
     @router.post(
         "/optimizations/generalist-agent/compact",

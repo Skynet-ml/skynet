@@ -71,6 +71,7 @@ from ...storage.models import (
     JobModel,
 )
 from ...storage.scratch_files import carry_scratch_files
+from ...worker.chat_schedules import delete_chat_schedules, schedule_marks
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..chat_access import may_continue
 from ..errors import DomainError
@@ -151,6 +152,9 @@ class ConversationSummary(BaseModel):
     background_running: int = Field(
         default=0, description="Commands and CLI tasks that still run after their tool call; the Mac app only."
     )
+    schedule: Literal["active", "needs_user"] | None = Field(
+        default=None, description="Whether a loop or a scheduled run is set up on the chat, and whether it needs the user."
+    )
 
 
 class PaneTab(BaseModel):
@@ -203,6 +207,8 @@ class ConversationMessage(BaseModel):
     proposed_plan: bool | None = None
     # A host CLI's progress text and its last to-do list, from router_metadata.
     commentary: str | None = None
+    # The schedule that sent this user turn by itself, ``{"id", "title"}``, from router_metadata.
+    scheduled: dict[str, str] | None = None
     # The same text cut at the tool calls: ``{text, toolsBefore}`` per part, from router_metadata.
     narration: list[dict[str, Any]] | None = None
     todos: dict[str, Any] | None = None
@@ -237,12 +243,15 @@ class ConversationForkRequest(BaseModel):
     user_turns: int = Field(ge=0)
 
 
-def _row_to_summary(row: AgentConversationModel, preview: str | None) -> ConversationSummary:
+def _row_to_summary(
+    row: AgentConversationModel, preview: str | None, schedule: Literal["active", "needs_user"] | None = None
+) -> ConversationSummary:
     """Project an ORM row + optional preview text into the list-response shape.
 
     Args:
         row: Loaded ``AgentConversationModel``.
         preview: First user message text (already truncated), or ``None``.
+        schedule: The mark of the chat's schedules, or ``None``.
 
     Returns:
         The serializable summary the route returns.
@@ -259,6 +268,7 @@ def _row_to_summary(row: AgentConversationModel, preview: str | None) -> Convers
         activity=row_activity(row),
         background_running=running_background_count(row.id),
         last_seen_at=row.last_seen_at,
+        schedule=schedule,
     )
 
 
@@ -476,7 +486,10 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                     }
                     ordered = [rows_by_id[i] for i in page_ids if i in rows_by_id]
                     previews = _fetch_previews(session, list(rows_by_id.keys()))
-                    return [_row_to_summary(r, previews.get(cast(str, r.id))) for r in ordered]
+                    marks = schedule_marks(session, page_ids)
+                    return [
+                        _row_to_summary(r, previews.get(r.id), marks.get(r.id)) for r in ordered
+                    ]
             query = session.query(AgentConversationModel).filter(AgentConversationModel.username == user.username)
             if pinned is not None:
                 query = query.filter(AgentConversationModel.pinned == pinned)
@@ -507,7 +520,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 return []
             ids = [cast(str, r.id) for r in rows]
             previews = _fetch_previews(session, ids)
-            return [_row_to_summary(r, previews.get(cast(str, r.id))) for r in rows]
+            marks = schedule_marks(session, [r.id for r in rows])
+            return [_row_to_summary(r, previews.get(cast(str, r.id)), marks.get(r.id)) for r in rows]
 
     @router.get(
         "/agent/conversations/{conversation_id}",
@@ -678,6 +692,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             if row.username != user.username:
                 raise DomainError("agent.conversation.forbidden", status=403)
             release_conversation_artifacts(session, [conversation_id])
+            delete_chat_schedules(session, [conversation_id])
             session.delete(row)
             session.commit()
         _stop_chat(conversation_id)
@@ -837,6 +852,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 )
             }
             release_conversation_artifacts(session, list(owned))
+            delete_chat_schedules(session, list(owned))
             for conversation_id in ordered_unique:
                 row = owned.get(conversation_id)
                 if row is None:
@@ -968,6 +984,7 @@ def conversation_detail(
                 plan=meta.get("plan"),
                 proposed_plan=meta.get("proposed_plan"),
                 commentary=meta.get("commentary"),
+                scheduled=meta.get("scheduled"),
                 narration=meta.get("narration"),
                 todos=meta.get("todos"),
                 thinking=meta.get("thinking"),

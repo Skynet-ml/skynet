@@ -136,6 +136,17 @@ from .mcp_connector_tools import ConnectorToolset, account_connector_tools
 from .pi_bridge import PI_CONTEXT_WINDOW, turn_stopped
 from .pi_react import run_react_turn_on_pi
 from .repo_browser import checkout_commit, checkout_fetcher
+from .schedule_tools import (
+    CREATE_SCHEDULE_TOOL,
+    DELETE_SCHEDULE_TOOL,
+    PAUSE_SCHEDULE_TOOL,
+    RESUME_SCHEDULE_TOOL,
+    SCHEDULE_TOOLS,
+    UPDATE_SCHEDULE_TOOL,
+    ScheduleTarget,
+    schedule_tools,
+    scheduled_run_note,
+)
 from .scratch_tools import EDIT_SCRATCH_TOOL, SCRATCH_PROMPT, SCRATCH_TOOLS, WRITE_SCRATCH_TOOL, scratch_tools
 from .secret_import import (
     SAVE_SECRET_FROM_COMMAND_TOOL,
@@ -288,6 +299,10 @@ def chat_mode_of(value: str) -> ChatMode:
 # change who can see a run. Always require confirmation except in Full access mode.
 _DESTRUCTIVE_TOOLS: frozenset[str] = frozenset(
     {
+        # A schedule spends money later with nobody there, so it asks like a paid run.
+        CREATE_SCHEDULE_TOOL,
+        UPDATE_SCHEDULE_TOOL,
+        RESUME_SCHEDULE_TOOL,
         "delete_job_optimizations",
         "bulk_delete_jobs_optimizations_bulk_delete_post",
         "submit_unified_run_optimize_post",
@@ -328,6 +343,8 @@ _ALWAYS_CONFIRM_TOOLS: frozenset[str] = frozenset({"change_protected_setting", S
 # Confirm in Supervised mode; auto-approve in the other modes.
 _SAFE_MUTATIONS: frozenset[str] = frozenset(
     {
+        PAUSE_SCHEDULE_TOOL,
+        DELETE_SCHEDULE_TOOL,
         "rename_job_optimizations",
         "toggle_pin_job_optimizations",
         "validate_code_validate_code_post",
@@ -427,6 +444,9 @@ _ASK_WITHOUT_REVIEW_TOOLS: frozenset[str] = frozenset(
 # metered per turn, so a rule may cover ``exec_command`` (SKY-781).
 _NO_CHAT_RULE_TOOLS: frozenset[str] = frozenset(
     {
+        CREATE_SCHEDULE_TOOL,
+        UPDATE_SCHEDULE_TOOL,
+        RESUME_SCHEDULE_TOOL,
         "submit_unified_run_optimize_post",
         "clone_job_optimizations",
         "retry_job_optimizations",
@@ -1217,7 +1237,9 @@ _CHAT_ENVIRONMENT_PROMPT = (
 )
 # These tools report a failure as ``{"error": ...}`` data, not as an exception.
 # API tools stay out: a field named "error" in their result is not a failure.
-_ERROR_RESULT_TOOLS = frozenset({LIST_REPO_TOOL, READ_REPO_TOOL, WRITE_FILE_TOOL, EDIT_FILE_TOOL, *SCRATCH_TOOLS})
+_ERROR_RESULT_TOOLS = frozenset(
+    {LIST_REPO_TOOL, READ_REPO_TOOL, WRITE_FILE_TOOL, EDIT_FILE_TOOL, *SCRATCH_TOOLS, *SCHEDULE_TOOLS}
+)
 
 # These dataset routes return a wizard patch that the page applies. The turn
 # records it, so a later write compares against it. The file tools stay out:
@@ -4962,8 +4984,10 @@ _PENDING_SKIP = frozenset({"submit", "finish", SHARE_PLAN_TOOL, TODO_WRITE_TOOL,
 # parent's, and a subagent must not move the parent's chat. The folder and secret tools
 # ask the user through a card, and ``use_folder`` would also move the parent's chat.
 # A subagent's to-do list would replace the parent's list in the card.
+# Only the user's own message may set up a schedule, and a subagent never reads one.
 SUBAGENT_EXCLUDED_TOOLS = frozenset(
     {
+        *SCHEDULE_TOOLS,
         SHARE_PLAN_TOOL,
         TODO_WRITE_TOOL,
         ASK_USER_TOOL,
@@ -6036,6 +6060,7 @@ async def _drive_generalist_agent(
     steer_key: str | None = None,
     github_token: Callable[[], str | None] | None = None,
     feedback_target: FeedbackTarget | None = None,
+    schedule: ScheduleTarget | None = None,
     on_steer: Callable[[str], None] | None = None,
     images: list[str] | None = None,
     chat_allowed_tools: list[str] | None = None,
@@ -6081,6 +6106,8 @@ async def _drive_generalist_agent(
             Metric screen's workspace tools read a repository run with it.
         feedback_target: The stored chat the ``send_feedback`` tool reports
             on; ``None`` (a chat that is not stored) leaves the tool out.
+        schedule: The chat for the schedule tools, with the running schedule when one
+            started this turn; ``None`` leaves the tools out.
         on_steer: Runs in a worker thread with each steered text before the
             agent reads it; the router stores the steer message there.
         images: Data URIs of the images attached to this message, which the
@@ -6129,7 +6156,9 @@ async def _drive_generalist_agent(
         # One per turn, shared across every wrapper, so a later call sees the
         # wizard fields an earlier call wrote this turn.
         authoring_flag = _TurnAuthoringFlag()
-        authoring_flag.away = cli_settings is not None and cli_settings.wake
+        authoring_flag.away = (cli_settings is not None and cli_settings.wake) or (
+            schedule is not None and schedule.run is not None
+        )
         cli_approve = (
             _decline_away if authoring_flag.away else partial(_ask_native_approval, registry, emit, approval_owner)
         )
@@ -6381,6 +6410,20 @@ async def _drive_generalist_agent(
             # An import opens the Data tab, so only a chat with no wizard screen gets it (SKY-1151).
             if screen is None or tool.name not in DATASET_IMPORT_TOOLS
         ]
+        if schedule is not None:
+            dspy_tools += [
+                _wrap_tool_with_approval(
+                    tool,
+                    trust_mode=trust_mode,
+                    registry=registry,
+                    emit=emit,
+                    outer_loop=outer_loop,
+                    wizard_state=wizard_state,
+                    authoring_flag=authoring_flag,
+                    approval_owner=approval_owner,
+                )
+                for tool in schedule_tools(schedule)
+            ]
         if feedback_target is not None:
             dspy_tools.append(
                 _wrap_tool_with_approval(
@@ -6625,9 +6668,9 @@ async def _drive_generalist_agent(
         # prefix, so the notices wait for the next chat turn. A CLI slash command
         # must start the text the CLI gets, so its notices wait too.
         slash = bool(cli_model) and user_message.startswith("/")
-        notices = ""
+        notices = scheduled_run_note(schedule)
         if screen is None and not slash:
-            notices = await asyncio.to_thread(job_notices_block, feedback_target)
+            notices += await asyncio.to_thread(job_notices_block, feedback_target)
             notices += command_notices_block(feedback_target.conversation_id if feedback_target else None)
         inputs = {
             "wizard_state": json.dumps(screen_snapshot(wizard_state), ensure_ascii=False),
@@ -6909,6 +6952,7 @@ async def run_generalist_agent(
     steer_key: str | None = None,
     github_token: Callable[[], str | None] | None = None,
     feedback_target: FeedbackTarget | None = None,
+    schedule: ScheduleTarget | None = None,
     on_steer: Callable[[str], None] | None = None,
     images: list[str] | None = None,
     chat_allowed_tools: list[str] | None = None,
@@ -6984,6 +7028,8 @@ async def run_generalist_agent(
             Metric screen's workspace tools read a repository run with it.
         feedback_target: The stored chat the ``send_feedback`` tool reports
             on, or ``None`` when the chat is not stored.
+        schedule: The chat for the schedule tools, with the running schedule when one
+            started this turn; ``None`` leaves the tools out.
         on_steer: Runs in a worker thread with each steered text before the
             agent reads it, or ``None``.
         images: Data URIs of the images attached to this message. Pass them
@@ -7079,6 +7125,7 @@ async def run_generalist_agent(
             steer_key=steer_key,
             github_token=github_token,
             feedback_target=feedback_target,
+            schedule=schedule,
             on_steer=on_steer,
             images=images,
             chat_allowed_tools=chat_allowed_tools,

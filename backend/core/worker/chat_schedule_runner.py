@@ -1,0 +1,284 @@
+"""Run the due schedules of agent chats on the API's event loop.
+
+Every API process sweeps; the conditional write of
+:func:`core.worker.chat_schedules.claim_run` decides which one starts a run.
+The turn itself is the chat router's own: the router puts its start in
+:attr:`ChatScheduleRunner.start_turn`, so a scheduled turn takes the same path
+as a message the user sends.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import AsyncIterable, Awaitable, Callable
+from datetime import UTC, datetime
+from functools import partial
+from typing import Any, Protocol
+
+from sqlalchemy.orm import Session
+
+from ..api.errors import DomainError
+from ..api.routers.agent_history import turn_may_run
+from ..local.chat_providers.base import USER_AWAY
+from .chat_schedules import LEASE, ClaimedRun, RunResult, claim_run, due_schedules, keep_run, settle_run
+
+logger = logging.getLogger(__name__)
+
+SWEEP_SECONDS = 5.0
+# Stop reaches a turn on another worker through the row, so this is also Stop's longest delay.
+BEAT_SECONDS = 2.0
+MAX_RUN_SECONDS = 60 * 60
+MAX_RUNS_AT_ONCE = 10
+BUSY_CODE = "agent.schedule.busy"
+_BALANCE_CODE = "billing.insufficient_funds"
+_LIMIT_CODES = frozenset({"provider_quota", "capacity"})
+
+
+class TurnResponse(Protocol):
+    """The part of the chat router's response that a run reads."""
+
+    body_iterator: AsyncIterable[Any]
+
+    async def close(self) -> None:
+        """Free what the turn holds."""
+
+
+OnEvent = Callable[[dict[str, Any]], None]
+StartTurn = Callable[[ClaimedRun, OnEvent], Awaitable[TurnResponse]]
+
+
+def _utc_now() -> datetime:
+    """Return the current time.
+
+    Returns:
+        An aware UTC time.
+    """
+    return datetime.now(UTC)
+
+
+def observe(result: RunResult, event: dict[str, Any]) -> None:
+    """Read a run's result from one of its turn's events.
+
+    Args:
+        result: The result to fill.
+        event: The event.
+    """
+    name, data = event.get("event"), event.get("data")
+    if not isinstance(data, dict):
+        return
+    if name == "conversation_meta" and isinstance(data.get("conversation_id"), str):
+        result.conversation_id = data["conversation_id"]
+    elif name == "tool_end" and data.get("result") == USER_AWAY:
+        result.needs_user = True
+    elif name == "error":
+        result.outcome = "usage_limit" if data.get("code") in _LIMIT_CODES else "failed"
+        result.error = str(data.get("error") or data.get("code") or "")
+    elif name in ("done", "turn_stats"):
+        stats = data.get("stats")
+        if isinstance(stats, dict) and isinstance(stats.get("cents"), int | float):
+            result.cents = max(result.cents, float(stats["cents"]))
+        if name == "done" and result.error is None:
+            result.outcome = "ok"
+
+
+class ChatScheduleRunner:
+    """Sweep for due schedules and run their turns."""
+
+    def __init__(
+        self,
+        job_store: Any,
+        *,
+        now: Callable[[], datetime] = _utc_now,
+        beat_seconds: float = BEAT_SECONDS,
+    ) -> None:
+        """Bind the runner to its store.
+
+        Args:
+            job_store: The store whose engine holds the schedules.
+            now: The clock.
+            beat_seconds: Seconds between two lease renewals of a run.
+        """
+        self.start_turn: StartTurn | None = None
+        self._engine = getattr(job_store, "engine", None)
+        self._now = now
+        self._beat_seconds = beat_seconds
+        self._loop_task: asyncio.Task[None] | None = None
+        self._runs: dict[str, asyncio.Task[None]] = {}
+
+    def start(self) -> None:
+        """Start the sweep on the running event loop, when there is a database."""
+        if self._engine is not None:
+            self._loop_task = asyncio.get_running_loop().create_task(self._sweep_forever())
+
+    async def stop(self) -> None:
+        """Stop the sweep, then stop the running turns; each stores what it has."""
+        tasks = [task for task in (self._loop_task, *self._runs.values()) if task is not None]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _sweep_forever(self) -> None:
+        """Sweep until cancelled."""
+        while True:
+            await asyncio.sleep(SWEEP_SECONDS)
+            try:
+                await self.sweep()
+            except Exception:
+                logger.warning("The chat schedule sweep failed", exc_info=True)
+
+    async def sweep(self) -> list[asyncio.Task[None]]:
+        """Claim what is due now and start it.
+
+        Returns:
+            The tasks of the started runs.
+        """
+        room = MAX_RUNS_AT_ONCE - len(self._runs)
+        if room <= 0 or self.start_turn is None:
+            return []
+        started = []
+        # This process may have slept with its runs, so it never takes its own lease for a lost one.
+        for run in await asyncio.to_thread(self._claim, room, frozenset(self._runs)):
+            task = asyncio.get_running_loop().create_task(self._run(run))
+            self._runs[run.schedule_id] = task
+            task.add_done_callback(partial(self._forget, run.schedule_id))
+            started.append(task)
+        return started
+
+    def _forget(self, schedule_id: str, task: asyncio.Task[None]) -> None:
+        """Drop a finished run.
+
+        Args:
+            schedule_id: The run's schedule.
+            task: The finished task.
+        """
+        self._runs.pop(schedule_id, None)
+        if not task.cancelled() and task.exception() is not None:
+            logger.error("A scheduled chat run failed", exc_info=task.exception())
+
+    def _claim(self, room: int, own: frozenset[str]) -> list[ClaimedRun]:
+        """Claim due runs, each in its own transaction.
+
+        Args:
+            room: The most runs to claim.
+            own: The schedules that run in this process.
+
+        Returns:
+            The claimed runs.
+        """
+        now = self._now()
+        with Session(self._engine) as session:
+            due = due_schedules(session, now, room + len(own))
+        runs = []
+        for schedule_id in due:
+            if schedule_id in own or len(runs) >= room:
+                continue
+            try:
+                with Session(self._engine) as session:
+                    run = claim_run(session, schedule_id, now, turn_may_run)
+                    session.commit()
+            except Exception:
+                # One bad row must not hold back the others.
+                logger.exception("Could not claim chat schedule %s", schedule_id)
+                continue
+            if run is not None:
+                runs.append(run)
+        return runs
+
+    def _keep(self, run: ClaimedRun) -> bool:
+        """Renew the run's lease.
+
+        Args:
+            run: The run.
+
+        Returns:
+            Whether the run may go on.
+        """
+        with Session(self._engine) as session:
+            kept = keep_run(session, run.schedule_id, run.token, self._now())
+            session.commit()
+        return kept
+
+    def _settle(self, run: ClaimedRun, result: RunResult) -> None:
+        """Store the run's result.
+
+        Args:
+            run: The run.
+            result: Its result.
+        """
+        with Session(self._engine) as session:
+            settle_run(session, run.schedule_id, run.token, result, self._now())
+            session.commit()
+
+    async def _run(self, run: ClaimedRun) -> None:
+        """Run one turn under its lease and store its result.
+
+        Args:
+            run: The claimed run.
+        """
+        result = RunResult()
+        turn = asyncio.create_task(self._drain(run, result))
+        try:
+            await self._watch(run, turn, result)
+        except asyncio.CancelledError:
+            turn.cancel()
+            await asyncio.gather(turn, return_exceptions=True)
+            result.outcome = "interrupted"
+            await asyncio.shield(asyncio.to_thread(self._settle, run, result))
+            raise
+        await asyncio.to_thread(self._settle, run, result)
+
+    async def _watch(self, run: ClaimedRun, turn: asyncio.Task[None], result: RunResult) -> None:
+        """Renew the lease until the turn ends, and stop the turn when the run may not go on.
+
+        Args:
+            run: The run.
+            turn: Its turn.
+            result: Its result.
+        """
+        started = kept_at = time.monotonic()
+        while not turn.done():
+            await asyncio.wait({turn}, timeout=self._beat_seconds)
+            if turn.done():
+                break
+            try:
+                go_on = await asyncio.to_thread(self._keep, run)
+                kept_at = time.monotonic()
+            except Exception:
+                logger.warning("Could not renew the lease of a scheduled run", exc_info=True)
+                # Past the lease another worker may count this run as lost.
+                go_on = time.monotonic() - kept_at < LEASE.total_seconds() / 2
+            timed_out = time.monotonic() - started > MAX_RUN_SECONDS
+            if go_on and not timed_out:
+                continue
+            turn.cancel()
+            await asyncio.gather(turn, return_exceptions=True)
+            result.outcome = "failed" if timed_out else "stopped"
+            result.error = "timeout" if timed_out else None
+
+    async def _drain(self, run: ClaimedRun, result: RunResult) -> None:
+        """Start the turn and read it to its end.
+
+        Args:
+            run: The run.
+            result: The result to fill.
+        """
+        assert self.start_turn is not None
+        try:
+            response = await self.start_turn(run, partial(observe, result))
+            try:
+                async for _ in response.body_iterator:
+                    pass
+            finally:
+                await response.close()
+        except DomainError as error:
+            code = str(error.code)
+            result.outcome = (
+                "busy" if code == BUSY_CODE else "balance" if code == _BALANCE_CODE else "failed"
+            )
+            result.error = str(error.detail)
+        except Exception as error:
+            logger.exception("Scheduled chat run %s failed", run.schedule_id)
+            result.outcome = "failed"
+            result.error = str(error)

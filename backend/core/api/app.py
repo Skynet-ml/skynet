@@ -81,6 +81,7 @@ from ..service_gateway.language_models import install_openrouter_served_model_pa
 from ..service_gateway.service_builder import wire_registry_aliases
 from ..storage import get_job_store
 from ..storage.tree_compactor import start_tree_compactor
+from ..worker.chat_schedule_runner import ChatScheduleRunner
 from ..worker.continuous import start_continuous_sweeper
 from ..worker.engine import BackgroundWorker, get_worker
 from .directory_client import build_directory_client
@@ -122,6 +123,7 @@ from .routers.artifact_runtime import FramePreflightMiddleware, create_artifact_
 from .routers.artifacts import create_artifacts_router
 from .routers.billing import create_billing_router
 from .routers.chat_media import create_chat_media_router
+from .routers.chat_schedules import create_chat_schedules_router
 from .routers.chat_share import create_chat_share_router
 from .routers.code_validation import create_code_validation_router
 from .routers.connectors import create_connectors_router
@@ -811,6 +813,7 @@ def create_app(
     embedding_sweeper = None
     notification_hold_sweeper = None
     continuous_sweeper = None
+    schedule_runner = ChatScheduleRunner(job_store)
     tree_compactor = None
     loop_lag_monitor = None
 
@@ -888,6 +891,7 @@ def create_app(
         notification_hold_sweeper = start_notification_hold_sweeper(getattr(job_store, "engine", None))
         # Runs due continuous-optimization checks; one replica per tick holds its lock.
         continuous_sweeper = start_continuous_sweeper(job_store)
+        schedule_runner.start()
         warn_if_local_key_uncapped()
         if settings.event_loop_lag_monitor_enabled:
             loop_lag_monitor = start_event_loop_lag_monitor()
@@ -999,6 +1003,7 @@ def create_app(
                 notification_hold_sweeper.stop()
             if continuous_sweeper:
                 continuous_sweeper.stop()
+            await schedule_runner.stop()
             if tree_compactor:
                 tree_compactor.stop()
             if loop_lag_monitor:
@@ -1457,7 +1462,10 @@ def create_app(
     app.include_router(create_transcription_router(job_store=job_store), tags=["Transcription"])
     app.include_router(create_docs_agent_router(), tags=["Docs"])
     app.include_router(create_chat_media_router(job_store=job_store), tags=["Optimizations"])
-    app.include_router(create_generalist_agent_router(job_store=job_store), tags=["Optimizations"])
+    app.include_router(
+        create_generalist_agent_router(job_store=job_store, schedule_runner=schedule_runner), tags=["Optimizations"]
+    )
+    app.include_router(create_chat_schedules_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_agent_history_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_artifacts_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_artifact_bridge_router(job_store=job_store), tags=["Optimizations"])
