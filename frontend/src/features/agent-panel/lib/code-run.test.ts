@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-import { printedParts } from "./code-run.ts";
+import { openCalls, printedParts } from "./code-run.ts";
 
 void test("printed prose and code with brackets stay whole", () => {
   for (const text of [
@@ -39,4 +39,14 @@ void test("code mode and the agent have one name in each language", () => {
     assert.match(zh[key]!, /智能体/);
     assert.doesNotMatch(zh[key]!, /代理|您/);
   }
+});
+
+void test("a running call shows in addition to the six latest finished calls, and only while the script runs", () => {
+  const call = (id: string, status: "running" | "done") =>
+    ({ id, tool: "Read", status }) as Parameters<typeof openCalls>[0][number];
+  const done = Array.from({ length: 8 }, (_, i) => call(`d${i}`, "done"));
+  const live = [call("r0", "running"), call("r1", "running")];
+  const ids = (running: boolean) => openCalls([...done, ...live], running).map((c) => c.id);
+  assert.deepEqual(ids(true), ["d2", "d3", "d4", "d5", "d6", "d7", "r0", "r1"]);
+  assert.deepEqual(ids(false), []);
 });

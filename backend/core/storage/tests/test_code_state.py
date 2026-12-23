@@ -12,8 +12,14 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from .. import code_state as code_state_module
-from ..code_state import OUTPUTS_MAX, CodeState, SavedMachine, fold_calls
-from ..models import AgentCodeCallModel, AgentCodeStateModel, AgentConversationModel, Base
+from ..code_state import OUTPUTS_MAX, CodeState, SavedMachine, fold_calls, restore_lost_calls
+from ..models import (
+    AgentCodeCallModel,
+    AgentCodeStateModel,
+    AgentConversationModel,
+    AgentMessageModel,
+    Base,
+)
 
 
 @pytest.fixture
@@ -29,6 +35,27 @@ def engine() -> Engine:
         session.add_all(AgentConversationModel(id=chat, username="alice", title="t") for chat in ("a", "b"))
         session.commit()
     return engine
+
+
+def _change(seq: int) -> AgentCodeCallModel:
+    """Build the journal entry of one change of the script ``r``.
+
+    Args:
+        seq: The number of the change.
+
+    Returns:
+        The entry.
+    """
+    return AgentCodeCallModel(
+        conversation_id="a",
+        run_id="r",
+        seq=seq,
+        title="t",
+        tool="write_workspace_file",
+        arguments={"path": str(seq)},
+        status="ok",
+        created_at=datetime.now(UTC),
+    )
 
 
 def _make_old(engine: Engine, chat: str) -> None:
@@ -188,6 +215,8 @@ def test_the_journal_holds_no_text_that_postgresql_refuses(engine: Engine) -> No
         (100, 3, {"changes": 50}, None),
         (150, 2, None, None),
         (150, 100, None, None),
+        # A refused change has a row and is not in the journal.
+        (153, 0, None, None),
     ],
 )
 def test_a_cut_script_stores_its_hidden_changes_and_no_count(
@@ -207,21 +236,11 @@ def test_a_cut_script_stores_its_hidden_changes_and_no_count(
         {"id": "r", "tool": "run_code", "status": "done", "payload": script},
         *({"id": f"w{i}", "tool": "write_workspace_file", "payload": {"parentId": "r"}} for i in range(shown)),
         *({"id": f"q{i}", "tool": "read_repo_file", "payload": {"parentId": "r"}} for i in range(reads)),
+        # The chat made these changes with no script.
+        *({"id": f"d{i}", "tool": "write_workspace_file", "payload": {}} for i in range(5)),
     ]
     with Session(engine) as session:
-        session.add_all(
-            AgentCodeCallModel(
-                conversation_id="a",
-                run_id="r",
-                seq=seq,
-                title="t",
-                tool="write_workspace_file",
-                arguments={"path": str(seq)},
-                status="ok",
-                created_at=datetime.now(UTC),
-            )
-            for seq in range(150)
-        )
+        session.add_all(_change(seq) for seq in range(150))
         session.flush()
         payload = fold_calls(session, "a", rows)[0]["payload"]
     outcome = payload["outcome"]
@@ -230,3 +249,66 @@ def test_a_cut_script_stores_its_hidden_changes_and_no_count(
     assert "calls" not in outcome
     assert ("150 calls" in payload.get("result", "")) is (more is not None)
     assert ("of a subagent" in payload.get("result", "")) is (parent is not None)
+
+
+@pytest.mark.parametrize(
+    ("payload", "recorded", "result"),
+    [
+        # The script named the changes that have no row.
+        ({"outcome": {"state": "ok", "calls": 2, "more": {"changes": 1}}, "result": "r"}, True, "r"),
+        # Each change has its row, so the rows are the record.
+        ({"outcome": {"state": "ok", "calls": 1}, "result": "r"}, False, "r"),
+        ({"outcome": {"state": "ok", "calls": 2, "more": {"reads": 1}}, "result": "r"}, False, "r"),
+        # A script with no report keeps the text that it has.
+        ({"stopped": True, "result": "r"}, True, "r"),
+    ],
+)
+def test_a_script_gets_the_record_only_for_changes_with_no_row(
+    engine: Engine, payload: dict[str, Any], recorded: bool, result: str
+) -> None:
+    """The record is for the changes that the chat cannot show, and it replaces nothing that the script reported.
+
+    Args:
+        engine: The database.
+        payload: The script's stored payload.
+        recorded: Whether the outcome gets the record.
+        result: The text of the stored row.
+    """
+    with Session(engine) as session:
+        session.add(_change(0))
+        session.flush()
+        [row] = fold_calls(session, "a", [{"id": "r", "tool": "run_code", "payload": payload}])
+    stored = row["payload"]
+    assert ("record" in stored.get("outcome", {})) is recorded
+    assert {k: v for k, v in stored["outcome"].items() if k != "record"} == payload.get(
+        "outcome", {"state": "stopped", "more": {"changes": 1}}
+    )
+    assert stored["result"] == result
+
+
+@pytest.mark.parametrize(("made", "hidden"), [(3, None), (4, {"changes": 1})])
+def test_a_lost_script_shows_its_last_changes(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch, made: int, hidden: dict[str, int] | None
+) -> None:
+    """The chat has rows for the last changes, and the script names the number of the others.
+
+    Args:
+        engine: The database.
+        monkeypatch: Lowers the limit.
+        made: How many changes the script made.
+        hidden: The count of the changes with no row.
+    """
+    monkeypatch.setattr(code_state_module, "LOST_ROWS", 3)
+    with Session(engine) as session:
+        session.add_all(_change(seq) for seq in range(made))
+        session.flush()
+        assert restore_lost_calls(session, "a")
+        session.flush()
+        [message] = session.scalars(select(AgentMessageModel))
+        script, *rows = message.tool_calls
+    last = [str(seq) for seq in range(made)][-3:]
+    assert [row["payload"]["arguments"]["path"] for row in rows] == last
+    assert [row["id"] for row in rows] == [f"r:lost:{seq}" for seq in last]
+    outcome = script["payload"]["outcome"]
+    assert outcome.get("more") == hidden
+    assert len(outcome.get("record", [])) == (made if hidden else 0)

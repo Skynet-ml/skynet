@@ -278,6 +278,108 @@ void test("a script counts only the calls that the chat shows, while it runs and
   }
 });
 
+const errorMark = (root: Element) => root.querySelector('[role="img"][aria-label]');
+const open = (root: Element) =>
+  React.act(async () => root.querySelector<HTMLButtonElement>("button")!.click());
+/** A write that changed nothing, which the chat draws nothing for. */
+const nothing = (id: string) => inside(id, "update_wizard_state", {}, { wizard_state: {} });
+const reads = (count: number) =>
+  Array.from({ length: count }, (_, i) => inside(`q${i}`, "read_repo_file", { path: `f${i}` }));
+
+void test("a running script at the limit shows no count, also when the chat draws fewer calls", async () => {
+  // The backend can hide the next call from here on, whatever this chat draws.
+  for (const [count, shown] of [
+    [98, true],
+    [99, false],
+  ] as const) {
+    const calls = [run("running"), nothing("w1"), ...reads(count)];
+    const { container, unmount } = await mount(panel(calls).draw(calls[0]!));
+    assert.equal(/98 tool calls/.test(container.textContent!), shown);
+    assert.equal(/tool call/.test(container.textContent!), shown);
+    await unmount();
+  }
+});
+
+void test("a call that draws nothing takes no place among the latest calls", async () => {
+  const calls = [run("running"), ...reads(7), nothing("w1"), nothing("w2")];
+  const { container, unmount } = await mount(panel(calls).draw(calls[0]!));
+  const group = standing(container)!;
+  assert.equal(group.children.length, 6);
+  assert.doesNotMatch(group.textContent!, /f0/);
+  await unmount();
+});
+
+void test("calls that draw nothing leave no empty group, while the script runs and when it is open", async () => {
+  for (const status of ["running", "done"] as const) {
+    const script = run(status);
+    script.payload!.outcome = { state: "ok", calls: 1, output: ["printed"] };
+    const { container, unmount } = await mount(panel([script, nothing("w1")]).draw(script));
+    assert.equal(standing(container), null, status);
+    await open(container);
+    assert.equal(standing(container), null, `${status}, open`);
+    await unmount();
+  }
+});
+
+void test("an ended script shows each call once and names only the kinds of calls that have no row", async () => {
+  const calls = [inside("e1", "Edit", { file_path: "edited.py" }), ...reads(1)];
+  for (const [more, text] of [
+    [undefined, null],
+    [{ changes: 2 }, "and 2 more changes"],
+    [{ reads: 2 }, "and 2 more calls that only read"],
+  ] as const) {
+    const script = run();
+    script.payload!.outcome = { state: "ok", calls: 4, more };
+    const { container, unmount } = await mount(panel([script, ...calls]).draw(script));
+    await open(container);
+    const line = [...container.querySelectorAll("div.opacity-70")].map((el) => el.textContent);
+    assert.deepEqual(line, text ? [text] : []);
+    const groups = [...container.querySelectorAll('[role="group"]')];
+    assert.deepEqual(groups.map((el) => el.children.length), [1, 1]);
+    await unmount();
+  }
+});
+
+/** A note that the agent kept itself, with no script around it. */
+function note(result: unknown, status: AgentToolCall["status"] = "done") {
+  const call = inside("n1", "remember_for_later", { note: "sent" }, result);
+  delete call.payload!.parentId;
+  return { ...call, status, endedAt: status === "running" ? null : 2 } as AgentToolCall;
+}
+const kept = { wizard_state: { screen_notes: [{ note: "older" }, { note: "Use the small model" }] } };
+
+void test("a note outside a script has its row while it runs", async () => {
+  const call = note(undefined, "running");
+  const { container, unmount } = await mount(panel([call]).draw(call));
+  assert.notEqual(container.textContent, "");
+  assert.equal(errorMark(container), null);
+  await unmount();
+});
+
+void test("a note outside a script shows what was kept, or why it was refused", async () => {
+  const refusal = "The note is empty.";
+  for (const [call, text, failed] of [
+    [note(kept), "Use the small model", false],
+    [note(refusal), refusal, true],
+    [note(refusal, "error"), refusal, true],
+    [note(kept, "error"), "Use the small model", true],
+  ] as const) {
+    const { container, unmount } = await mount(panel([call]).draw(call));
+    assert.ok(container.textContent!.includes(text), container.innerHTML);
+    assert.doesNotMatch(container.textContent!, /older|sent/);
+    const label = errorMark(container)?.getAttribute("aria-label") ?? "";
+    assert.equal(label !== "", failed, `${text}, ${call.status}`);
+    await unmount();
+  }
+});
+
+void test("a finished note outside a script with nothing to say has no row", async () => {
+  for (const result of [{ error: "x" }, " ", undefined]) {
+    const call = note(result);
+    assert.equal(panel([call]).draw(call), null);
+  }
+});
+
 void test("a card stays open before very many later changes", async () => {
   const edits = Array.from({ length: 25 }, (_, i) => inside(`e${i}`, "Edit", { file_path: `f${i}` }));
   const calls = [run(), artifact("a", "create_artifact"), ...edits];

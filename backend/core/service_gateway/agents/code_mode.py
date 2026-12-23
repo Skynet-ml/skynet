@@ -1261,6 +1261,10 @@ class CodeMode:
             script.held_back[reads] -= 1
             for event in events:
                 self._emit(event)
+            for call in script.calls.values():
+                if call.hidden is events:
+                    # The chat has its row now, so it needs the row's end too.
+                    call.hidden = None
         more = {
             name: script.held_back[reads]
             for name, reads in (("changes", False), ("reads", True))

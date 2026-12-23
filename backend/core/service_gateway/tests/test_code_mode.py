@@ -14,6 +14,7 @@ import re
 import shutil
 import threading
 import time
+from collections import Counter
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -602,6 +603,258 @@ async def test_the_count_is_the_rows_and_the_named_hidden_calls(
     outcome = events[-1]["data"]["outcome"]
     rows = [e for e in events if e["event"] == "tool_start" and e["data"].get("parent_id") == "code-1"]
     assert outcome["calls"] == len(rows) + sum(outcome.get("more", {}).values()) == total
+
+
+def _script_rows(events: list[dict[str, Any]], kind: str = "tool_start") -> list[str]:
+    """List the ids of the rows that the chat has below the script.
+
+    Args:
+        events: The stream events.
+        kind: The event that a row must have.
+
+    Returns:
+        The ids, in the order of the events.
+    """
+    return [e["data"]["id"] for e in events if e["event"] == kind and e["data"].get("parent_id") == "code-1"]
+
+
+def _sending(name: str, emit: Callable[[dict[str, Any]], None], *sent: tuple[str, dict[str, Any]]) -> dspy.Tool:
+    """Build a tool that sends the given events while it runs.
+
+    Args:
+        name: The tool.
+        emit: The turn's emitter.
+        *sent: ``(event, data)`` pairs. ``{path}`` in an id becomes the call's argument.
+
+    Returns:
+        The tool.
+    """
+
+    def run(path: str) -> str:
+        """Send the events.
+
+        Args:
+            path: The call's argument.
+
+        Returns:
+            A short note.
+        """
+        for event, data in sent:
+            filled = {k: v.replace("{path}", path) if isinstance(v, str) else v for k, v in data.items()}
+            emit({"event": event, "data": filled})
+        return "done"
+
+    return dspy.Tool(run, name=name)
+
+
+@pytest.mark.parametrize(
+    ("steps", "live", "more"),
+    [
+        # The last call inside the limit still has its row.
+        (["search"] * 3, 3, None),
+        (["describe"] * 3, 3, None),
+        ([_READ] * 3, 3, None),
+        ([_WRITE] * 3, 3, None),
+        # The first call past it has none.
+        (["search"] * 4, 3, {"reads": 1}),
+        (["describe"] * 4, 3, {"reads": 1}),
+        # A read of an old output takes no row from a search.
+        (["output"] * 3 + ["search"] * 3, 3, None),
+        # Searches, reads and changes each have their own rows, so many of one kind never hide another.
+        (["search"] * 4 + [_READ] * 3 + [_WRITE] * 3, 9, {"reads": 1}),
+        ([_READ] * 3 + [_WRITE] * 3 + ["search"] * 3, 9, None),
+    ],
+)
+async def test_each_kind_of_call_has_its_own_rows_while_the_script_runs(
+    monkeypatch: pytest.MonkeyPatch, steps: list[str], live: int, more: dict[str, int] | None
+) -> None:
+    """The running script shows the first calls of each kind, and the chat counts them before the end.
+
+    Args:
+        monkeypatch: Lowers the limit.
+        steps: What the script does.
+        live: How many rows the chat has before the script ends.
+        more: The hidden calls that the end names.
+    """
+    monkeypatch.setattr(code_mode_module, "SHOWN_CALLS", 3)
+    events: list[dict[str, Any]] = []
+    tools = _gated(_Log(seconds=0), ApprovalRegistry(), observe_calls(events.append), asks=False)
+    driver = _Driver(tools, events)
+    await driver.start()
+    seq = 0
+    for step in steps:
+        if step in (_READ, _WRITE):
+            await driver.call(seq, step, "a")
+            seq += 1
+        else:
+            body = {"step": step, "run": "code-1", "query": _READ, "name": _READ, "path": "code-output/x.txt"}
+            await driver.handlers.code_step(body)
+    assert len(_script_rows(events)) == live
+    assert _script_rows(events, "tool_end") == _script_rows(events)
+    await driver.end(value=1)
+    outcome = events[-1]["data"]["outcome"]
+    assert outcome.get("more") == more
+    assert outcome["calls"] == live + sum((more or {}).values())
+
+
+async def test_a_subagent_past_the_limit_keeps_its_row_and_its_own_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The user can always see and stop a subagent, and its calls and decisions are not the script's.
+
+    Args:
+        monkeypatch: Lowers the limit.
+    """
+    monkeypatch.setattr(code_mode_module, "SHOWN_CALLS", 1)
+    events: list[dict[str, Any]] = []
+    own, inner = {"id": "{path}", "tool": "subagent"}, {"id": "{path}-read", "parent_id": "{path}"}
+    asked = {"id": "{path}-write"}
+    tool = _sending(
+        "subagent",
+        observe_calls(events.append),
+        ("tool_start", own),
+        ("tool_start", inner),
+        ("tool_end", inner),
+        ("pending_approval", asked),
+        ("approval_resolved", {**asked, "approved": False}),
+        ("tool_end", own),
+    )
+    driver = _Driver([tool], events)
+    await driver.start()
+    for seq, name in enumerate(("s1", "s2", "s3")):
+        assert (await driver.call(seq, "subagent", name))["ok"]
+    assert _script_rows(events) == _script_rows(events, "tool_end") == ["s1", "s2", "s3"]
+    nested = [e["data"]["parent_id"] for e in events if str(e["data"].get("id")).endswith("-read")]
+    assert nested == ["s1", "s1", "s2", "s2", "s3", "s3"]
+    await driver.end(value=1)
+    assert events[-1]["data"]["outcome"] == {"state": "ok", "output": [1], "calls": 3}
+
+
+async def test_a_row_of_a_nested_call_is_never_the_row_of_the_script_call() -> None:
+    """A nested row can arrive first. It keeps its parent, and the count has only the call's own row."""
+    events: list[dict[str, Any]] = []
+    own, inner = {"id": "own", "tool": _READ}, {"id": "inner", "parent_id": "elsewhere"}
+    sent = [("tool_start", inner), ("tool_end", inner), ("tool_start", own), ("tool_end", own)]
+    driver = _Driver([_sending(_READ, observe_calls(events.append), *sent)], events)
+    await driver.start()
+    await driver.call(0, _READ, "a")
+    assert _script_rows(events) == _script_rows(events, "tool_end") == ["own"]
+    await driver.end(value=1)
+    assert events[-1]["data"]["outcome"]["calls"] == 1
+
+
+async def test_only_an_approval_brings_a_hidden_row_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The approval card of a call past the limit has its row, once, and the call is then not hidden.
+
+    Args:
+        monkeypatch: Lowers the limits.
+    """
+    monkeypatch.setattr(code_mode_module, "SHOWN_CALLS", 0)
+    events: list[dict[str, Any]] = []
+    own = {"id": "{path}", "tool": _READ}
+    asks = [("pending_approval", {"id": "{path}"}), ("approval_resolved", {"id": "{path}", "approved": True})]
+    observed = observe_calls(events.append)
+    reads = _sending(_READ, observed, ("tool_start", own), ("tool_note", {"id": "{path}"}), ("tool_end", own))
+    writes = _sending(_WRITE, observed, ("tool_start", own), *asks, ("tool_end", own))
+    driver = _Driver([reads, writes], events)
+    await driver.start()
+    await driver.call(0, _READ, "r")
+    assert _script_rows(events) == []
+    await driver.call(1, _WRITE, "w")
+    kinds = [e["event"] for e in events if e["data"].get("id") == "w"]
+    assert kinds == ["tool_start", "pending_approval", "approval_resolved", "tool_end"]
+    assert _script_rows(events) == _script_rows(events, "tool_end") == ["w"]
+    monkeypatch.setattr(code_mode_module, "LAST_CALLS", 20)
+    await driver.end(value=1)
+    assert _script_rows(events) == ["w", "r"]
+    outcome = events[-1]["data"]["outcome"]
+    assert outcome["calls"] == 2
+    assert "more" not in outcome
+
+
+async def test_a_hidden_call_that_still_runs_at_the_end_is_in_the_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stop cannot wait for each tool. The chat gets such a call's row, and later also the row's end.
+
+    Args:
+        monkeypatch: Lowers the limits.
+    """
+    monkeypatch.setattr(code_mode_module, "SHOWN_CALLS", 0)
+    monkeypatch.setattr(code_mode_module, "LAST_CALLS", 1)
+    events: list[dict[str, Any]] = []
+    observed = observe_calls(events.append)
+    begun: list[str] = []
+    go_on = threading.Event()
+
+    def slow(path: str) -> str:
+        """Open a row, and close it only after the script's end.
+
+        Args:
+            path: The row's id.
+
+        Returns:
+            A short note.
+        """
+        observed({"event": "tool_start", "data": {"id": path, "tool": _WRITE}})
+        begun.append(path)
+        go_on.wait(10)
+        observed({"event": "tool_end", "data": {"id": path, "tool": _WRITE, "status": "ok"}})
+        return "done"
+
+    driver = _Driver([dspy.Tool(slow, name=_WRITE)], events)
+    await driver.start()
+    calls = []
+    for seq in range(2):
+        calls.append(asyncio.create_task(driver.call(seq, _WRITE, f"w{seq}")))
+        await _until(lambda: len(begun) == len(calls))
+    await driver.code_mode.close()
+    outcome = events[-1]["data"]["outcome"]
+    assert _script_rows(events) == ["w1"]
+    assert outcome["more"] == {"changes": 1}
+    assert outcome["calls"] == 2
+    go_on.set()
+    await asyncio.gather(*calls)
+    await _until(lambda: _script_rows(events, "tool_end") == ["w1"])
+
+
+async def _until(done: Callable[[], bool]) -> None:
+    """Wait for something that another thread does.
+
+    Args:
+        done: Whether it happened.
+    """
+    for _ in range(400):
+        if done():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("it did not happen")
+
+
+class _SlowCounter(Counter[bool]):
+    """A counter that lets another thread in between its read and its write."""
+
+    def __getitem__(self, key: bool) -> int:
+        """Read a number slowly.
+
+        Args:
+            key: Its name.
+
+        Returns:
+            The number.
+        """
+        value = super().__getitem__(key)
+        time.sleep(0.05)
+        return value
+
+
+async def test_calls_that_open_their_rows_together_are_all_counted() -> None:
+    """Tools open their rows in their own threads, and no thread may lose the count of another."""
+    events: list[dict[str, Any]] = []
+    own = {"id": "{path}", "tool": _READ}
+    driver = _Driver([_sending(_READ, observe_calls(events.append), ("tool_start", own), ("tool_end", own))], events)
+    await driver.start()
+    driver.code_mode._scripts["code-1"].rows = _SlowCounter()
+    await asyncio.gather(*(driver.call(seq, _READ, f"r{seq}") for seq in range(4)))
+    await driver.end(value=1)
+    assert len(_script_rows(events)) == 4
+    assert events[-1]["data"]["outcome"]["calls"] == 4
 
 
 def _chat_db() -> Engine:
