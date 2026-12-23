@@ -254,6 +254,8 @@ class _Call:
     result: str = ""
     # The row's events while the chat does not show the call; ``None`` when it does.
     hidden: list[dict[str, Any]] | None = None
+    # A thread sends the hidden events now, so new events wait behind them.
+    showing: bool = False
     # Whether the journal has the call, so that it needs the call's end too.
     recorded: bool = False
     work: asyncio.Future[Any] | None = None
@@ -275,6 +277,47 @@ class _Call:
             ``True`` for a read-only tool.
         """
         return self.name in READ_ONLY_TOOLS
+
+    def hold(self, event: dict[str, Any], row: bool) -> bool:
+        """Keep back an event of a call that the chat does not show.
+
+        Args:
+            event: The stream event.
+            row: Whether it opens or ends the call's row.
+
+        Returns:
+            Whether the event waits. If not, the caller sends it.
+        """
+        with self.script.rows_lock:
+            if self.hidden is None or not (row or self.showing):
+                return False
+            self.hidden.append(event)
+            return True
+
+    def show(self, emit: Callable[[dict[str, Any]], None], *more: dict[str, Any]) -> None:
+        """Send the events that were kept back, and let the later ones pass.
+
+        The tool's thread and the script's end can both do this. The first one
+        sends the events of both, in order, and holds no lock while it sends.
+
+        Args:
+            emit: Receives the events.
+            *more: Events to send after them.
+        """
+        with self.script.rows_lock:
+            self.hidden = [*(self.hidden or []), *more]
+            if self.showing:
+                return
+            self.showing = True
+        while True:
+            with self.script.rows_lock:
+                events, self.hidden = self.hidden, []
+                if not events:
+                    self.hidden = None
+                    self.showing = False
+                    return
+            for event in events:
+                emit(event)
 
     def interrupt(self) -> None:
         """Set the end state of a call that a stop kept from its own end."""
@@ -320,10 +363,10 @@ class _Script:
     # The calls whose tool opened a row, also a kept back one, by whether they only read. A call that
     # was refused before that is not in the count that the chat shows, as nothing there names it.
     rows: Counter[bool] = field(default_factory=Counter)
-    # Tools open their rows in their own threads.
+    # Tools open and end their rows in their own threads. It guards ``rows`` and the calls' hidden events.
     rows_lock: threading.Lock = field(default_factory=threading.Lock)
-    # The last calls that the chat does not show yet: whether each only reads, and its row's events.
-    last: deque[tuple[bool, list[dict[str, Any]]]] = field(default_factory=lambda: deque(maxlen=LAST_CALLS))
+    # The last calls that the chat does not show yet.
+    last: deque[_Call] = field(default_factory=lambda: deque(maxlen=LAST_CALLS))
     # All calls that got no row when they ran, by whether they only read.
     held_back: Counter[bool] = field(default_factory=Counter)
     title: str = ""
@@ -457,15 +500,11 @@ def observe_calls(emit: Callable[[dict[str, Any]], None]) -> Callable[[dict[str,
             call.failed = data.get("status") == "error"
         if kind == "approval_resolved" and data.get("approved"):
             call.held = False
-        if call.hidden is not None and row:
-            call.hidden.append(event)
-            return
-        if call.hidden is not None and kind == "pending_approval":
+        if kind == "pending_approval":
             # The card needs its row, however many rows the chat shows.
-            for held in call.hidden:
-                emit(held)
-            call.hidden = None
-        emit(event)
+            call.show(emit, event)
+        elif not call.hold(event, row):
+            emit(event)
         if kind == "approval_resolved" and data.get("expired"):
             call.script.refuse(call.name, "nobody answered the approval in time")
             # The next question would wait just as long for the same absent user.
@@ -906,7 +945,8 @@ class CodeMode:
             call.interrupt()
             del script.calls[seq]
             script.ended_calls.append((call.report(), call.result))
-            self._note_end(call)
+            with script.rows_lock:
+                self._note_end(call)
 
     async def _invoke(self, call: _Call, args: dict[str, Any]) -> dict[str, Any]:
         """Wait for the call's turn and run its tool.
@@ -1052,12 +1092,14 @@ class CodeMode:
     def _note_end(self, call: _Call) -> None:
         """Keep what the chat and the journal still need of a call that ended.
 
+        The caller holds the script's ``rows_lock``.
+
         Args:
             call: The call.
         """
-        if call.hidden is not None:
+        if call.hidden is not None and not call.showing:
             call.script.held_back[call.reads] += 1
-            call.script.last.append((call.reads, call.hidden))
+            call.script.last.append(call)
         if call.recorded:
             call.script.ends[call.seq] = call.state
 
@@ -1255,23 +1297,20 @@ class CodeMode:
         script.ended = True
         if self._scripts.pop(script.id, None) is None:
             return
-        for call in script.calls.values():
-            self._note_end(call)
-        for reads, events in script.last:
-            script.held_back[reads] -= 1
-            for event in events:
-                self._emit(event)
+        with script.rows_lock:
             for call in script.calls.values():
-                if call.hidden is events:
-                    # The chat has its row now, so it needs the row's end too.
-                    call.hidden = None
+                self._note_end(call)
+            # The rows that the chat has plus the calls in ``more``, and nothing else.
+            total = sum(script.rows.values()) + script.finds
+        for call in script.last:
+            script.held_back[call.reads] -= 1
+            # Its tool can still run, and then the chat also needs the row's end.
+            call.show(self._emit)
         more = {
             name: script.held_back[reads]
             for name, reads in (("changes", False), ("reads", True))
             if script.held_back[reads]
         }
-        # The rows that the chat has plus the calls in ``more``, and nothing else.
-        total = sum(script.rows.values()) + script.finds
         self._emit(
             {
                 "event": "tool_end",

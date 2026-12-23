@@ -35,6 +35,7 @@ from ...storage.models import AgentCodeCallModel, AgentConversationModel, AgentM
 from ..agents import code_mode as code_mode_module
 from ..agents import deferred_tools
 from ..agents import generalist as generalist_module
+from ..agents import pi_react as pi_react_module
 from ..agents.agent_program import AgentProgram
 from ..agents.approval_choices import post_approval_choice
 from ..agents.auto_review import AutoReviewVerdict
@@ -822,6 +823,180 @@ async def test_a_hidden_call_that_still_runs_at_the_end_is_in_the_count(monkeypa
     go_on.set()
     await asyncio.gather(*calls)
     await _until(lambda: _script_rows(events, "tool_end") == ["w1"])
+
+
+class _PausedEvents(list[dict[str, Any]]):
+    """Hidden events that stop a thread just before it adds one more."""
+
+    def __init__(self, events: list[dict[str, Any]], reached: threading.Event, go_on: threading.Event) -> None:
+        """Take over the events so far.
+
+        Args:
+            events: The events.
+            reached: Set when a thread is about to add an event.
+            go_on: Lets that thread go on.
+        """
+        super().__init__(events)
+        self.reached = reached
+        self.go_on = go_on
+
+    def append(self, event: dict[str, Any]) -> None:
+        """Add an event when the test lets the thread go on.
+
+        Args:
+            event: The event.
+        """
+        self.reached.set()
+        assert self.go_on.wait(10)
+        super().append(event)
+
+
+class _WatchedLock:
+    """A lock that tells when a second thread has to wait for it."""
+
+    def __init__(self, wanted: threading.Event) -> None:
+        """Start open.
+
+        Args:
+            wanted: Set when a thread finds the lock taken.
+        """
+        self.lock = threading.Lock()
+        self.wanted = wanted
+
+    def __enter__(self) -> None:
+        """Take the lock."""
+        if not self.lock.acquire(blocking=False):
+            self.wanted.set()
+            assert self.lock.acquire(timeout=10)
+
+    def __exit__(self, *_: object) -> None:
+        """Open the lock."""
+        self.lock.release()
+
+
+async def test_a_row_that_ends_at_the_same_moment_as_the_script_keeps_its_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The script's end shows a hidden row while the tool's thread adds the row's end, and the chat gets both.
+
+    Args:
+        monkeypatch: Lowers the limit, so the row starts hidden.
+    """
+    monkeypatch.setattr(code_mode_module, "SHOWN_CALLS", 0)
+    events: list[dict[str, Any]] = []
+    observed = observe_calls(events.append)
+    begun, end_row, reached, go_on = (threading.Event() for _ in range(4))
+
+    def slow(path: str) -> str:
+        """Open a row, and end it when the test says so.
+
+        Args:
+            path: The row's id.
+
+        Returns:
+            A short note.
+        """
+        observed({"event": "tool_start", "data": {"id": path, "tool": _WRITE}})
+        begun.set()
+        assert end_row.wait(10)
+        observed({"event": "tool_end", "data": {"id": path, "tool": _WRITE, "status": "ok"}})
+        return "done"
+
+    driver = _Driver([dspy.Tool(slow, name=_WRITE)], events)
+    await driver.start()
+    script = driver.code_mode._scripts["code-1"]
+    work = asyncio.create_task(driver.call(0, _WRITE, "w"))
+    assert await asyncio.to_thread(begun.wait, 10)
+    [call] = script.calls.values()
+    call.hidden = _PausedEvents(call.hidden or [], reached, go_on)
+    script.rows_lock = cast(threading.Lock, _WatchedLock(go_on))
+    end_row.set()
+    assert await asyncio.to_thread(reached.wait, 10)
+    await driver.code_mode.close()
+    go_on.set()
+    await work
+    assert [e["event"] for e in events if e["data"].get("id") == "w"] == ["tool_start", "tool_end"]
+    [end] = [e for e in events if e["event"] == "tool_end" and e["data"]["id"] == "code-1"]
+    assert end["data"]["outcome"]["calls"] == 1
+
+
+async def test_an_approval_and_the_end_of_the_script_show_a_hidden_row_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The script ends while an approval shows a hidden row. No lock is held then, and the row comes once.
+
+    Args:
+        monkeypatch: Lowers the limit, so the row starts hidden.
+    """
+    monkeypatch.setattr(code_mode_module, "SHOWN_CALLS", 0)
+    events: list[dict[str, Any]] = []
+    sending, go_on = threading.Event(), threading.Event()
+
+    def emit(event: dict[str, Any]) -> None:
+        """Take an event, and stop the tool's thread at the row's start.
+
+        Args:
+            event: The event.
+        """
+        if event["event"] == "tool_start":
+            sending.set()
+            assert go_on.wait(10)
+        events.append(event)
+
+    own = {"id": "{path}", "tool": _WRITE}
+    sent = [("tool_start", own), ("pending_approval", {"id": "{path}"}), ("tool_end", own)]
+    driver = _Driver([_sending(_WRITE, observe_calls(emit), *sent)], events)
+    await driver.start()
+    work = asyncio.create_task(driver.call(0, _WRITE, "w"))
+    assert await asyncio.to_thread(sending.wait, 10)
+    await driver.code_mode.close()
+    outcome = events[-1]["data"]["outcome"]
+    go_on.set()
+    await work
+    assert [e["event"] for e in events if e["data"].get("id") == "w"] == ["tool_start", "pending_approval", "tool_end"]
+    assert outcome["calls"] == 1
+    assert "more" not in outcome
+
+
+async def test_a_cancelled_call_that_still_runs_gets_its_row_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stop gives up on a tool whose thread goes on. The script's end shows the row, and later its end comes.
+
+    Args:
+        monkeypatch: Lowers the limit, so the row starts hidden, and gives up on the thread at once.
+    """
+    monkeypatch.setattr(pi_react_module, "_TOOL_STOP_WAIT_SECONDS", 0)
+    monkeypatch.setattr(code_mode_module, "SHOWN_CALLS", 0)
+    events: list[dict[str, Any]] = []
+    observed = observe_calls(events.append)
+    begun, end_row, ended = (threading.Event() for _ in range(3))
+
+    def slow(path: str) -> str:
+        """Open a row, and end it when the test says so.
+
+        Args:
+            path: The row's id.
+
+        Returns:
+            A short note.
+        """
+        observed({"event": "tool_start", "data": {"id": path, "tool": _WRITE}})
+        begun.set()
+        assert end_row.wait(10)
+        observed({"event": "tool_end", "data": {"id": path, "tool": _WRITE, "status": "ok"}})
+        ended.set()
+        return "done"
+
+    driver = _Driver([dspy.Tool(slow, name=_WRITE)], events)
+    await driver.start()
+    script = driver.code_mode._scripts["code-1"]
+    work = asyncio.create_task(driver.call(0, _WRITE, "w"))
+    assert await asyncio.to_thread(begun.wait, 10)
+    [call] = script.calls.values()
+    assert call.work is not None
+    call.work.cancel()
+    await work
+    assert script.calls == {}
+    await driver.code_mode.close()
+    assert _script_rows(events) == ["w"]
+    end_row.set()
+    assert await asyncio.to_thread(ended.wait, 10)
+    assert _script_rows(events, "tool_end") == ["w"]
 
 
 async def _until(done: Callable[[], bool]) -> None:
