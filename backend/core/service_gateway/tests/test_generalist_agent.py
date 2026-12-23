@@ -2858,6 +2858,72 @@ async def test_a_cli_turn_offers_the_subagent_tool_and_the_clis_own_subagents_do
     assert SUBAGENT_TOOL in seen["excluded"]
 
 
+@pytest.mark.parametrize(
+    ("screen", "text", "sent"),
+    [(None, "Always answer in haiku.", True), ("brief", "Always answer in haiku.", False), (None, "", False)],
+)
+async def test_the_users_instructions_reach_the_chat_and_no_setup_screen(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, screen: str | None, text: str, sent: bool
+) -> None:
+    """The text from Settings joins the chat's prompt; a setup screen and an empty text add nothing.
+
+    Args:
+        monkeypatch: Replaces the MCP session and the CLI turn.
+        tmp_path: The CLI turn's folder.
+        screen: The setup screen of the turn, or ``None`` for a chat.
+        text: What the user wrote in Settings.
+        sent: Whether the prompt has the text.
+    """
+    prompts: list[str] = []
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield the fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession(["list_models_for_agent"])
+
+    async def cli_turn(react: Any, **kwargs: Any) -> str:
+        """Record the prompt.
+
+        Args:
+            react: The turn's program.
+            **kwargs: The turn's options.
+
+        Returns:
+            The CLI's reply.
+        """
+        prompts.append(kwargs["system_prompt"])
+        return "Done."
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name)))
+    monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, None))
+    monkeypatch.setattr(generalist_module, "run_host_cli_turn", cli_turn)
+
+    await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=WizardState(wizard_screen=screen) if screen else WizardState(),
+        chat_history=[],
+        user_message="hi",
+        trust_mode="supervised",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        lm=None,
+        reply_language="English",
+        cli_model="claude-code/sonnet",
+        custom_instructions=text,
+    )
+
+    [prompt] = prompts
+    assert ("Always answer in haiku." in prompt) is sent
+    assert (generalist_module._CUSTOM_INSTRUCTIONS_PROMPT in prompt) is sent
+
+
 @pytest.mark.parametrize(("cli_model", "listed"), [("claude-code/sonnet", False), ("codex-cli/gpt-5", True)])
 async def test_a_cli_that_loads_the_users_skills_gets_no_second_listing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cli_model: str, listed: bool

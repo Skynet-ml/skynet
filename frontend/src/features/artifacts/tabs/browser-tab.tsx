@@ -10,6 +10,7 @@
 
 import * as React from "react";
 
+import { useDevicePrefs } from "@/shared/lib/device-prefs";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { CopyButton } from "@/shared/ui/copy-button";
@@ -357,6 +358,15 @@ function BrowserPane({
   ctx: TabContext;
 }) {
   const { state, loaded } = useBrowserState(bridge);
+  const { browserHome } = useDevicePrefs();
+  // Before the binding asks for a new page. The desktop app keeps it, because Cmd+T inside a
+  // page never reaches this window.
+  const homeSent = React.useRef("");
+  React.useEffect(() => {
+    if (homeSent.current === browserHome) return;
+    homeSent.current = browserHome;
+    void bridge.command({ type: "home", url: browserHome }).catch(() => undefined);
+  }, [bridge, browserHome]);
   usePageBinding(bridge, state, loaded, shown, tab, ctx);
   const box = React.useRef<HTMLDivElement>(null);
   const [menuOpen, setMenuOpen] = React.useState(false);

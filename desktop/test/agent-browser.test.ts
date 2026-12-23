@@ -749,6 +749,26 @@ describe("Chrome tab strip", () => {
     await expect(browser.command({ type: "nope" })).rejects.toThrow("unknown command");
   });
 
+  it("opens a new tab on the user's home page, and on a blank page without one", async () => {
+    const { browser, tabs } = makeBrowser();
+    const next = async (command: { type: string; url?: string }) => {
+      await browser.command(command);
+      return tabs.at(-1)!.url();
+    };
+    const blank = await next({ type: "new" });
+    expect(blank).not.toContain("example.com");
+    await browser.command({ type: "home", url: "https://example.com/start" });
+    expect(await next({ type: "new" })).toBe("https://example.com/start");
+    expect(await next({ type: "new", url: "https://example.com/link" })).toBe("https://example.com/link");
+    const count = tabs.length;
+    await expect(browser.command({ type: "new", url: "file:///etc/hosts" })).rejects.toThrow();
+    expect(tabs.length).toBe(count);
+    for (const url of ["file:///etc/hosts", ""]) {
+      await browser.command({ type: "home", url });
+      expect(await next({ type: "new" })).toBe(blank);
+    }
+  });
+
   it("maps Chrome's tab keys", () => {
     const mods = { primary: false, control: false, shift: false, alt: false };
     expect(tabShortcut("t", { ...mods, primary: true })).toEqual({ type: "new" });

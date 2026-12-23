@@ -707,6 +707,23 @@ def test_editor_turn_gets_none_of_the_owner_tools(agent_turns: list[dict[str, An
     assert owner["wizard_state"]["repository"] == "alice/private"
 
 
+def test_editor_turn_gets_no_custom_instructions(
+    monkeypatch: pytest.MonkeyPatch, agent_turns: list[dict[str, Any]]
+) -> None:
+    """The owner's turn uses the owner's own instructions; an editor's turn in the owner's chat uses none."""
+    monkeypatch.setattr(agent_mod, "load_agent_instructions", lambda engine, username: f"for {username}")
+    store = _MemStore()
+    chat_id = _chat(store)
+    _client(store, _ALICE).post(
+        f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "editor"}
+    )
+    body = {"user_message": "next", "chat_history": [], "wizard_state": {}, "conversation_id": chat_id}
+    for user in (_BOB, _ALICE):
+        resp = _agent_client(store, user).post("/optimizations/generalist-agent", json=body)
+        assert resp.status_code == 200, resp.text
+    assert [turn["custom_instructions"] for turn in agent_turns] == ["", "for alice"]
+
+
 def test_editor_setup_turn_opens_no_checkout_box(agent_turns: list[dict[str, Any]]) -> None:
     """An editor's setup-screen turn with a repository opens no box, since the chat's box is the owner's."""
     store = _MemStore()

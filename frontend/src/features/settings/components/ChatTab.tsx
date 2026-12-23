@@ -1,0 +1,319 @@
+"use client";
+
+import * as React from "react";
+import { useSession } from "next-auth/react";
+import { toast } from "react-toastify";
+
+import { getAgentInstructions, updateAgentInstructions } from "@/shared/lib/api";
+import {
+  CHAT_SIZE_MAX,
+  CHAT_SIZE_MIN,
+  homePageUrl,
+  setDevicePrefs,
+  useDevicePrefs,
+  type DevicePrefs,
+} from "@/shared/lib/device-prefs";
+import { hasBuiltInBrowser } from "@/shared/lib/in-app-links";
+import { formatMsg, msg } from "@/shared/lib/messages";
+import { listMicrophones } from "@/shared/lib/microphones";
+import { cn } from "@/shared/lib/utils";
+import {
+  ArrowSquareOut,
+  Brain,
+  ChatsCircle,
+  Globe,
+  House,
+  Keyboard,
+  Lightbulb,
+  Lightning,
+  ListChecks,
+  Microphone,
+  PaperPlaneTilt,
+  PencilSimple,
+  Stack,
+  TextT,
+} from "@/shared/ui/icons";
+import { NumberInput } from "@/shared/ui/number-input";
+import { Button } from "@/shared/ui/primitives/button";
+import { Input } from "@/shared/ui/primitives/input";
+import { Textarea } from "@/shared/ui/primitives/textarea";
+import { SETTINGS_DESCRIPTION_CLASS, SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
+import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
+
+import { PrefSelect, PrefSwitch } from "./PrefRows";
+
+// The server refuses a longer text; AGENT_INSTRUCTIONS_MAX in agent_instructions.py.
+const INSTRUCTIONS_MAX = 4000;
+const SYSTEM_MICROPHONE = "system";
+
+/** The microphone for dictation. A browser shows the names only after the user allows the microphone. */
+function MicrophoneRow({ value }: { value: string }) {
+  const [names, setNames] = React.useState<string[]>([]);
+  const load = React.useCallback(() => {
+    void listMicrophones().then((found) => setNames([...new Set(found.map((d) => d.label))]));
+  }, []);
+  React.useEffect(load, [load]);
+  // An unplugged microphone stays in the menu, so the row shows the real choice.
+  const listed = value && !names.includes(value) ? [...names, value] : names;
+  return (
+    <PrefSelect
+      icon={Microphone}
+      label={msg("settings.chat.microphone")}
+      description={msg(
+        listed.length ? "settings.chat.microphone.description" : "settings.chat.microphone.hidden",
+      )}
+      value={value ? `mic:${value}` : SYSTEM_MICROPHONE}
+      options={[
+        {
+          value: SYSTEM_MICROPHONE,
+          label: msg("settings.chat.microphone.system"),
+          icon: Microphone,
+        },
+        ...listed.map((name) => ({ value: `mic:${name}`, label: name, icon: Microphone })),
+      ]}
+      onChange={(next) =>
+        setDevicePrefs({ microphone: next === SYSTEM_MICROPHONE ? "" : next.slice("mic:".length) })
+      }
+      onOpenChange={(open) => open && load()}
+    />
+  );
+}
+
+/** What the user wants the agent to know in every chat. Saved on the account. */
+function InstructionsSection({ owner }: { owner: string }) {
+  // Null until the server answers, so an unread text is never saved over.
+  const [saved, setSaved] = React.useState<string | null>(null);
+  const [draft, setDraft] = React.useState("");
+  const [saving, setSaving] = React.useState(false);
+  const [failed, setFailed] = React.useState(false);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    if (!owner) return;
+    getAgentInstructions()
+      .then(({ instructions }) => {
+        if (cancelled) return;
+        setSaved(instructions);
+        setDraft(instructions);
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [owner]);
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const { instructions } = await updateAgentInstructions(draft);
+      setSaved(instructions);
+      setDraft(instructions);
+      toast.success(msg("settings.saved"));
+    } catch {
+      toast.error(msg("settings.chat.instructions.save_error"));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section
+      aria-labelledby="settings-chat-instructions"
+      className="space-y-3 border-t border-border/40 pt-4"
+    >
+      <div className="space-y-0.5">
+        <SettingsHeading icon={PencilSimple} id="settings-chat-instructions">
+          {msg("settings.chat.instructions")}
+        </SettingsHeading>
+        <p
+          id="settings-chat-instructions-hint"
+          className={cn(SETTINGS_DESCRIPTION_CLASS, "ps-7")}
+        >
+          {msg("settings.chat.instructions.description")}
+        </p>
+      </div>
+      <Textarea
+        dir="auto"
+        rows={5}
+        className="resize-y"
+        maxLength={INSTRUCTIONS_MAX}
+        value={draft}
+        disabled={saved === null || saving}
+        placeholder={msg("settings.chat.instructions.placeholder")}
+        aria-labelledby="settings-chat-instructions"
+        aria-describedby="settings-chat-instructions-hint"
+        onChange={(e) => setDraft(e.target.value)}
+      />
+      <div className="flex items-center justify-between gap-3 pb-3">
+        <span
+          role={failed ? "alert" : undefined}
+          className={failed ? "text-xs text-destructive" : SETTINGS_DESCRIPTION_CLASS}
+        >
+          {failed
+            ? msg("settings.chat.instructions.load_error")
+            : formatMsg("settings.chat.instructions.count", {
+                count: draft.length,
+                max: INSTRUCTIONS_MAX,
+              })}
+        </span>
+        <Button
+          size="sm"
+          disabled={saved === null || saving || draft.trim() === saved}
+          onClick={() => void save()}
+        >
+          {msg("billing.payment_methods.save")}
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+/** The page that a new tab of the built-in browser opens. Enter or leaving the field saves it. */
+function HomePageRow({ value }: { value: string }) {
+  const [draft, setDraft] = React.useState(value);
+  const [invalid, setInvalid] = React.useState(false);
+  React.useEffect(() => setDraft(value), [value]);
+  const commit = () => {
+    const url = homePageUrl(draft);
+    setInvalid(url === null);
+    if (url === null) return;
+    setDraft(url);
+    setDevicePrefs({ browserHome: url });
+  };
+  return (
+    <SettingsRow
+      icon={House}
+      label={msg("settings.chat.browser_home")}
+      description={
+        <span id="settings-browser-home-hint" className={invalid ? "text-destructive" : undefined}>
+          {msg(
+            invalid ? "settings.chat.browser_home.invalid" : "settings.chat.browser_home.description",
+          )}
+        </span>
+      }
+    >
+      <Input
+        dir="ltr"
+        inputMode="url"
+        spellCheck={false}
+        autoComplete="off"
+        value={draft}
+        placeholder={msg("settings.chat.browser_home.placeholder")}
+        aria-label={msg("settings.chat.browser_home")}
+        aria-describedby="settings-browser-home-hint"
+        aria-invalid={invalid || undefined}
+        className={cn(TOUCH_FIELD_SM, "w-full sm:w-64")}
+        onChange={(e) => {
+          setDraft(e.target.value);
+          setInvalid(false);
+        }}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") commit();
+        }}
+      />
+    </SettingsRow>
+  );
+}
+
+/** Settings > Chat: how to write to the agent, how its replies look and what it always knows. */
+export function ChatTab() {
+  const prefs = useDevicePrefs();
+  const { data: session } = useSession();
+  const owner = session?.user?.email ?? "";
+  const mod = /Mac|iPhone|iPad/.test(navigator.userAgent) ? "⌘" : "Ctrl";
+
+  return (
+    <div className="flex flex-col">
+      <section>
+        <PrefSelect<DevicePrefs["sendKey"]>
+          icon={PaperPlaneTilt}
+          label={msg("settings.chat.send_key")}
+          description={msg("settings.chat.send_key.description")}
+          value={prefs.sendKey}
+          options={[
+            { value: "enter", label: "Enter", icon: Keyboard },
+            { value: "mod-enter", label: `${mod} + Enter`, icon: Keyboard },
+          ]}
+          onChange={(sendKey) => setDevicePrefs({ sendKey })}
+        />
+        <PrefSelect<DevicePrefs["followUp"]>
+          icon={ChatsCircle}
+          label={msg("settings.chat.follow_up")}
+          description={msg("settings.chat.follow_up.description")}
+          value={prefs.followUp}
+          options={[
+            { value: "queue", label: msg("agent.composer.queue"), icon: Stack },
+            { value: "steer", label: msg("agent.pending.steer"), icon: Lightning },
+          ]}
+          onChange={(followUp) => setDevicePrefs({ followUp })}
+        />
+        <PrefSwitch
+          icon={Lightbulb}
+          label={msg("settings.chat.suggestions")}
+          description={msg("settings.chat.suggestions.description")}
+          checked={prefs.suggestions}
+          onChange={(suggestions) => setDevicePrefs({ suggestions })}
+        />
+        <MicrophoneRow value={prefs.microphone} />
+      </section>
+
+      <section className="border-t border-border/40">
+        <SettingsRow
+          icon={TextT}
+          label={msg("settings.chat.size")}
+          description={msg("settings.chat.size.description")}
+        >
+          <span className="flex items-center gap-2">
+            <NumberInput
+              size="sm"
+              min={CHAT_SIZE_MIN}
+              max={CHAT_SIZE_MAX}
+              step={1}
+              value={prefs.chatSize}
+              aria-label={msg("settings.chat.size")}
+              onChange={(chatSize) => setDevicePrefs({ chatSize })}
+              className="w-28"
+            />
+            <span className="text-xs text-muted-foreground">{msg("settings.code.size.px")}</span>
+          </span>
+        </SettingsRow>
+        <PrefSwitch
+          icon={ListChecks}
+          label={msg("settings.chat.steps")}
+          description={msg("settings.chat.steps.description")}
+          checked={prefs.keepStepsOpen}
+          onChange={(keepStepsOpen) => setDevicePrefs({ keepStepsOpen })}
+        />
+        <PrefSwitch
+          icon={Brain}
+          label={msg("settings.chat.thinking")}
+          description={msg("settings.chat.thinking.description")}
+          checked={prefs.showThinking}
+          onChange={(showThinking) => setDevicePrefs({ showThinking })}
+        />
+      </section>
+
+      <InstructionsSection key={owner} owner={owner} />
+
+      {hasBuiltInBrowser() && (
+        <section className="border-t border-border/40">
+          <PrefSelect<DevicePrefs["linkTarget"]>
+            icon={ArrowSquareOut}
+            label={msg("settings.chat.links")}
+            description={msg("settings.chat.links.description")}
+            value={prefs.linkTarget}
+            options={[
+              { value: "system", label: msg("settings.chat.links.system"), icon: ArrowSquareOut },
+              { value: "app", label: msg("settings.chat.links.app"), icon: Globe },
+            ]}
+            onChange={(linkTarget) => setDevicePrefs({ linkTarget })}
+          />
+          <HomePageRow value={prefs.browserHome} />
+        </section>
+      )}
+    </div>
+  );
+}

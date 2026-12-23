@@ -1,0 +1,249 @@
+/** The device choices: how they are read and stored, and the shared code that obeys them. */
+
+import assert from "node:assert/strict";
+import path from "node:path";
+import test, { beforeEach } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { createJiti } from "jiti";
+import { JSDOM } from "jsdom";
+
+import { DEVICE_PREFS_INIT_SCRIPT } from "./device-prefs-script.ts";
+
+const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const jiti = createJiti(import.meta.url, { alias: { "@/": `${src}/` } });
+
+const dom = new JSDOM("<!doctype html><p>chat</p>", { url: "http://127.0.0.1:4000/" });
+const page = dom.window as unknown as Window & Record<string, unknown>;
+for (const name of ["window", "document", "localStorage", "Event"]) {
+  Object.defineProperty(globalThis, name, {
+    configurable: true,
+    value: name === "window" ? page : page[name],
+  });
+}
+
+const prefs = await jiti.import<typeof import("./device-prefs")>("./device-prefs");
+const { notifyUser } = await jiti.import<typeof import("./os-notifications")>("./os-notifications");
+const { chosenMicrophone, listMicrophones } =
+  await jiti.import<typeof import("./microphones")>("./microphones");
+const { openInApp, registerLinkOpener } =
+  await jiti.import<typeof import("./in-app-links")>("./in-app-links");
+
+const KEY = "app.prefs.device";
+const { DEFAULT_DEVICE_PREFS, homePageUrl, parseDevicePrefs, setDevicePrefs } = prefs;
+
+beforeEach(() => {
+  delete page.__APP_ENV__;
+  document.cookie = "app_device_prefs=;path=/;max-age=0";
+  setDevicePrefs(DEFAULT_DEVICE_PREFS);
+});
+
+test("a missing, broken or old saved value gives the defaults", () => {
+  for (const raw of [null, "", "{", "null", "3", "[]", '{"gone":true}']) {
+    assert.deepEqual(parseDevicePrefs(raw), DEFAULT_DEVICE_PREFS, String(raw));
+  }
+});
+
+test("one invalid field gets its default and the others stay", () => {
+  const bad: Record<string, unknown> = {
+    sendKey: "space",
+    followUp: 1,
+    suggestions: "no",
+    microphone: "x".repeat(501),
+    chatSize: 90,
+    keepStepsOpen: "yes",
+    showThinking: null,
+    reduceMotion: "off",
+    cursorStyle: "beam",
+    cursorBlink: 0,
+    scrollback: 7,
+    copyOnSelect: "true",
+    notifyChat: "sometimes",
+    notifySound: "loud",
+    browserHome: "javascript:alert(1)",
+    linkTarget: "tab",
+  };
+  assert.deepEqual(Object.keys(bad).sort(), Object.keys(DEFAULT_DEVICE_PREFS).sort());
+  assert.deepEqual(parseDevicePrefs(JSON.stringify(bad)), DEFAULT_DEVICE_PREFS);
+  assert.deepEqual(parseDevicePrefs(JSON.stringify({ ...bad, chatSize: 16 })), {
+    ...DEFAULT_DEVICE_PREFS,
+    chatSize: 16,
+  });
+});
+
+test("only choices that differ from the default are stored, and an invalid one changes nothing", () => {
+  setDevicePrefs({ sendKey: "mod-enter", chatSize: 14 });
+  assert.equal(localStorage.getItem(KEY), '{"sendKey":"mod-enter"}');
+  setDevicePrefs({ chatSize: 200, browserHome: "file:///etc/hosts" });
+  assert.equal(localStorage.getItem(KEY), '{"sendKey":"mod-enter"}');
+  setDevicePrefs({ sendKey: "enter" });
+  assert.equal(localStorage.getItem(KEY), "{}");
+});
+
+test("a website visit writes no cookie; the Mac app does", () => {
+  setDevicePrefs({ showThinking: true });
+  assert.equal(document.cookie, "");
+  page.__APP_ENV__ = { apiUrl: "http://127.0.0.1:4000", localMode: true };
+  setDevicePrefs({ showThinking: true });
+  assert.match(decodeURIComponent(document.cookie), /^app_device_prefs=\{"showThinking":true\}$/);
+});
+
+test("the home page accepts web addresses only", () => {
+  assert.equal(homePageUrl("  "), "");
+  assert.equal(homePageUrl("example.com"), "https://example.com/");
+  assert.equal(homePageUrl("localhost:5173/app"), "http://localhost:5173/app");
+  assert.equal(homePageUrl("http://example.com/a?b=1"), "http://example.com/a?b=1");
+  for (const bad of [
+    "file:///etc/hosts",
+    "javascript:alert(1)",
+    "https://user:pass@example.com",
+    "two words",
+    `https://example.com/${"a".repeat(500)}`,
+  ]) {
+    assert.equal(homePageUrl(bad), null, bad);
+  }
+});
+
+test("the chat text size and reduced motion reach the page", () => {
+  const root = document.documentElement;
+  assert.equal(root.style.getPropertyValue("--chat-font-size"), "");
+  assert.equal(root.hasAttribute("data-reduce-motion"), false);
+  setDevicePrefs({ chatSize: 18, reduceMotion: "on" });
+  assert.equal(root.style.getPropertyValue("--chat-font-size"), "1.125rem");
+  assert.equal(root.hasAttribute("data-reduce-motion"), true);
+  setDevicePrefs({ chatSize: 14, reduceMotion: "system" });
+  assert.equal(root.style.getPropertyValue("--chat-font-size"), "");
+  assert.equal(root.hasAttribute("data-reduce-motion"), false);
+});
+
+/** Load a page that ran the init script with a saved value and a system motion choice. */
+function firstPaint(saved: string | null, cookie?: string, systemReduces = false) {
+  const next = new JSDOM("<!doctype html>", {
+    url: "http://127.0.0.1:4000/",
+    runScripts: "outside-only",
+  });
+  const w = next.window;
+  w.matchMedia = ((media: string) =>
+    Object.assign(new w.EventTarget(), {
+      media,
+      matches: systemReduces,
+    })) as unknown as typeof w.matchMedia;
+  if (saved !== null) w.localStorage.setItem(KEY, saved);
+  if (cookie) w.document.cookie = `app_device_prefs=${encodeURIComponent(cookie)};path=/`;
+  w.eval(DEVICE_PREFS_INIT_SCRIPT);
+  return w;
+}
+
+test("the first paint has the saved size and motion; a broken value changes nothing", () => {
+  const size = (w: ReturnType<typeof firstPaint>) =>
+    w.document.documentElement.style.getPropertyValue("--chat-font-size");
+  const saved = firstPaint('{"chatSize":20,"reduceMotion":"on"}');
+  assert.equal(size(saved), "1.25rem");
+  assert.equal(saved.document.documentElement.hasAttribute("data-reduce-motion"), true);
+  assert.equal(size(firstPaint('{"chatSize":20}', '{"chatSize":12}')), "0.75rem");
+  for (const raw of [null, "{", "null", '{"chatSize":900}', '{"chatSize":"20px"}']) {
+    const w = firstPaint(raw);
+    assert.equal(size(w), "", String(raw));
+    assert.equal(w.document.documentElement.hasAttribute("data-reduce-motion"), false);
+  }
+});
+
+test("motion queries follow the choice at once, and other queries stay as they are", () => {
+  const w = firstPaint(null);
+  const query = w.matchMedia("(prefers-reduced-motion: reduce)");
+  const seen: boolean[] = [];
+  const listen = (e: Event) => seen.push((e as MediaQueryListEvent).matches);
+  query.addEventListener("change", listen);
+  const choose = (on: boolean) => {
+    w.document.documentElement.toggleAttribute("data-reduce-motion", on);
+    w.dispatchEvent(new w.Event("skynet:reduce-motion"));
+  };
+  assert.equal(query.matches, false);
+  choose(true);
+  assert.equal(query.matches, true);
+  assert.equal(w.matchMedia("(min-width: 1px)").matches, false);
+  choose(false);
+  query.removeEventListener("change", listen);
+  choose(true);
+  assert.deepEqual(seen, [true, false]);
+  assert.equal(firstPaint(null, undefined, true).matchMedia("(prefers-reduced-motion)").matches, true);
+});
+
+test("a finished reply alerts by the chosen rule, with or without a sound", () => {
+  const sent: Array<{ title: string; silent?: boolean | null }> = [];
+  class FakeNotification {
+    static permission = "granted";
+    constructor(title: string, options: NotificationOptions) {
+      sent.push({ title, silent: options.silent });
+    }
+  }
+  page.Notification = FakeNotification;
+  Object.defineProperty(globalThis, "Notification", {
+    configurable: true,
+    value: FakeNotification,
+  });
+  let focused = true;
+  document.hasFocus = () => focused;
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+  const count = (choice: Parameters<typeof setDevicePrefs>[0]) => {
+    setDevicePrefs(choice);
+    sent.length = 0;
+    focused = true;
+    notifyUser("Done");
+    const here = sent.length;
+    focused = false;
+    notifyUser("Done");
+    return [here, sent.length - here];
+  };
+  assert.deepEqual(count({}), [0, 1], "default: only while away");
+  assert.equal(sent[0]?.silent, false);
+  assert.deepEqual(count({ notifyChat: "always" }), [1, 1]);
+  assert.deepEqual(count({ notifyChat: "never" }), [0, 0]);
+  assert.deepEqual(count({ notifyChat: "away", notifySound: false }), [0, 1]);
+  assert.equal(sent[0]?.silent, true);
+});
+
+test("dictation asks for the chosen microphone and falls back when it is gone", async () => {
+  let devices = [
+    { kind: "audioinput", label: "Default - Desk mic", deviceId: "default" },
+    { kind: "audioinput", label: "Desk mic", deviceId: "id-1" },
+    { kind: "audioinput", label: "", deviceId: "id-2" },
+    { kind: "videoinput", label: "Camera", deviceId: "id-3" },
+  ];
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: { mediaDevices: { enumerateDevices: async () => devices } },
+  });
+  assert.deepEqual((await listMicrophones()).map((d) => d.label), ["Desk mic"]);
+  assert.equal(await chosenMicrophone(), true);
+  setDevicePrefs({ microphone: "Desk mic" });
+  assert.deepEqual(await chosenMicrophone(), { deviceId: { ideal: "id-1" } });
+  devices = [];
+  assert.equal(await chosenMicrophone(), true);
+});
+
+test("a chat link opens in the app only when the user chose that and a browser pane is ready", () => {
+  const opened: string[] = [];
+  let onScreen = true;
+  const click = (href: string | undefined, keys = {}) => {
+    let stopped = false;
+    openInApp(
+      { defaultPrevented: false, preventDefault: () => (stopped = true), ...keys } as never,
+      href,
+    );
+    return stopped;
+  };
+  const unregister = registerLinkOpener((url) => onScreen && opened.push(url) > 0);
+  assert.equal(click("https://example.com/"), false, "default: the normal way");
+  setDevicePrefs({ linkTarget: "app" });
+  assert.equal(click("https://example.com/"), true);
+  assert.equal(click("https://example.com/", { metaKey: true }), false);
+  assert.equal(click("mailto:a@example.test"), false);
+  assert.equal(click(undefined), false);
+  onScreen = false;
+  assert.equal(click("https://example.com/"), false);
+  onScreen = true;
+  unregister();
+  assert.equal(click("https://example.com/"), false);
+  assert.deepEqual(opened, ["https://example.com/"]);
+});

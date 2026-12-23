@@ -83,6 +83,7 @@ Object.assign(globalThis, {
     unobserve() {}
     disconnect() {}
   },
+  localStorage: dom.window.localStorage,
   // The pane host and the views it loads read these.
   customElements: dom.window.customElements,
   matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
@@ -1092,4 +1093,66 @@ void it("the Overview tab offers no Browser while each page the desktop app keep
   assert.equal(offered(), false);
   await w.menu(0, "close");
   assert.equal(offered(), true);
+});
+
+void it("tells the Mac app the home page that Settings names, and nothing by default", async () => {
+  const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
+  const homes = (fake: Fake) => fake.commands.filter((c) => c.type === "home");
+  try {
+    const usual = installBridge();
+    await render();
+    assert.deepEqual(homes(usual), []);
+    await act(async () => setDevicePrefs({ browserHome: "https://start.test/" }));
+    assert.deepEqual(homes(usual), [{ type: "home", url: "https://start.test/" }]);
+
+    const empty = installBridge({ ...STATE, tabs: [] });
+    markFreshBrowserTab("t");
+    await render();
+    const order = empty.commands.map((c) => c.type);
+    assert.ok(order.includes("new"), order.join());
+    assert.ok(order.indexOf("home") < order.indexOf("new"), "the first tab has the home page too");
+    await act(async () => setDevicePrefs({ browserHome: "" }));
+    assert.deepEqual(homes(empty).at(-1), { type: "home", url: "" });
+  } finally {
+    setDevicePrefs(DEFAULT_DEVICE_PREFS);
+  }
+});
+
+void it("a chat link opens in the pane when Settings says so, else outside", async () => {
+  const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
+  const { openInApp } = await import("@/shared/lib/in-app-links");
+  const click = async () => {
+    let stopped = false;
+    const event = { defaultPrevented: false, preventDefault: () => (stopped = true) };
+    await act(async () => openInApp(event as never, "https://docs.test/link"));
+    await settle();
+    return stopped;
+  };
+  const outside: string[] = [];
+  const realOpen = dom.window.open;
+  dom.window.open = ((url: string) => outside.push(url)) as never;
+  let answer: { ok?: boolean; error?: string } = { ok: true };
+  const commands: BrowserCommand[] = [];
+  installBridge(STATE, {}, {
+    command: async (command: BrowserCommand) => {
+      commands.push(command);
+      return answer;
+    },
+  });
+  try {
+    await renderPane();
+    const links = () => commands.filter((c) => c.type === "new" && c.url).length;
+    assert.equal(await click(), false, "default: the system browser");
+    assert.equal(links(), 0);
+    setDevicePrefs({ linkTarget: "app" });
+    assert.equal(await click(), true);
+    assert.equal(links(), 1);
+    assert.deepEqual(outside, []);
+    answer = { error: "too many tabs" };
+    await click();
+    assert.deepEqual(outside, ["https://docs.test/link"], "a refused link still opens");
+  } finally {
+    dom.window.open = realOpen;
+    setDevicePrefs(DEFAULT_DEVICE_PREFS);
+  }
 });

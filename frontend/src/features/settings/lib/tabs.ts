@@ -10,6 +10,7 @@ import {
   Bell,
   BracketsCurly,
   ChartBar,
+  ChatText,
   Code,
   CreditCard,
   HardDrive,
@@ -23,7 +24,9 @@ import {
   User,
 } from "@/shared/ui/icons";
 import type { Icon } from "@/shared/ui/icons";
-import type { msg } from "@/shared/lib/messages";
+import { splitKeywords } from "@/shared/lib/app-pages";
+import { fuzzyScoreEntry } from "@/shared/lib/fuzzy-score";
+import { msg } from "@/shared/lib/messages";
 import { withoutHostedOnlyTabs } from "@/shared/lib/hosted-features";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 
@@ -38,6 +41,7 @@ const SETTINGS_TAB_ORDER = [
   "notifications",
   "mods",
   "wizard",
+  "chat",
   "code",
   "providers",
   "connectors",
@@ -55,6 +59,10 @@ export type SettingsTabMeta = {
   labelKey: MessageKey;
   /** Space/comma separated terms for what the tab contains, localized. */
   keywordsKey: MessageKey;
+  /** Row titles that the search also matches, so a row is found by the words on it. */
+  rowKeys?: readonly MessageKey[];
+  /** The same, for the rows that only the Mac app shows. */
+  macRowKeys?: readonly MessageKey[];
   group: "account" | "workflows" | "integrations" | "billing" | "system";
   adminOnly?: boolean;
 };
@@ -70,18 +78,45 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     icon: User,
     labelKey: "settings.tab.account",
     keywordsKey: "app.shell.search.kw.account",
+    rowKeys: ["settings.motion.label"],
     group: "account",
   },
   notifications: {
     icon: Bell,
     labelKey: "settings.tab.notifications",
     keywordsKey: "app.shell.search.kw.notifications",
+    rowKeys: ["settings.notifications.chat", "settings.notifications.sound"],
     group: "account",
+  },
+  chat: {
+    icon: ChatText,
+    labelKey: "settings.tab.chat",
+    keywordsKey: "app.shell.search.kw.chat",
+    rowKeys: [
+      "settings.chat.send_key",
+      "settings.chat.follow_up",
+      "settings.chat.suggestions",
+      "settings.chat.microphone",
+      "settings.chat.size",
+      "settings.chat.steps",
+      "settings.chat.thinking",
+      "settings.chat.instructions",
+    ],
+    macRowKeys: ["settings.chat.links", "settings.chat.browser_home"],
+    group: "workflows",
   },
   code: {
     icon: BracketsCurly,
     labelKey: "settings.tab.code",
     keywordsKey: "app.shell.search.kw.code",
+    rowKeys: ["settings.code.wrap"],
+    macRowKeys: [
+      "settings.terminal.title",
+      "settings.terminal.cursor",
+      "settings.terminal.blink",
+      "settings.terminal.scrollback",
+      "settings.terminal.copy",
+    ],
     group: "workflows",
   },
   mods: {
@@ -157,6 +192,22 @@ export function visibleSettingsTabs(isAdmin: boolean, hostedAvailable = true): S
     SETTINGS_TAB_ORDER.filter((tab) => isAdmin || !SETTINGS_TABS[tab].adminOnly),
     isLocalMode(),
     hostedAvailable,
+  );
+}
+
+/** The localized words a search matches a tab by, next to its name. */
+export function settingsTabKeywords(tab: SettingsTab): string[] {
+  const { keywordsKey, rowKeys = [], macRowKeys = [] } = SETTINGS_TABS[tab];
+  const rows = isLocalMode() ? [...rowKeys, ...macRowKeys] : rowKeys;
+  return [...splitKeywords(msg(keywordsKey)), ...rows.flatMap((key) => splitKeywords(msg(key)))];
+}
+
+/** The tabs that a rail search keeps, in rail order. An empty search keeps them all. */
+export function searchSettingsTabs(tabs: readonly SettingsTab[], query: string): SettingsTab[] {
+  const text = query.trim();
+  if (!text) return [...tabs];
+  return tabs.filter(
+    (tab) => fuzzyScoreEntry(text, msg(SETTINGS_TABS[tab].labelKey), settingsTabKeywords(tab)) > 0,
   );
 }
 
