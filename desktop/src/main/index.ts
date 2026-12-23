@@ -51,6 +51,7 @@ import {
   removeUpdateDownload,
   startUpdater,
 } from "./updater";
+import { closeAbout, readBuildInfo, showAbout } from "./about";
 
 const dataDir = process.env.SKYNET_DESKTOP_DATA_DIR || app.getPath("userData");
 const logsDir = path.join(dataDir, "logs");
@@ -847,7 +848,10 @@ async function stopStack(): Promise<void> {
  * ends its open requests, so the web server does not wait for them to stop.
  */
 function hideForQuit(): void {
-  for (const w of BrowserWindow.getAllWindows()) w.destroy();
+  for (const w of BrowserWindow.getAllWindows()) {
+    // The main window takes the About window with it, and a second destroy() throws.
+    if (!w.isDestroyed()) w.destroy();
+  }
   win = null;
   app.dock?.hide();
 }
@@ -941,6 +945,8 @@ function createWindow(): void {
   });
   win.on("closed", () => {
     win = null;
+    // An open About window would keep the app running without its main window.
+    closeAbout();
   });
   showOnboarding();
 }
@@ -1158,7 +1164,8 @@ if (!app.requestSingleInstanceLock()) {
     nativeTheme.on("updated", applyTheme);
     if (process.env.SKYNET_DESKTOP_DEV === "1" && !app.isPackaged) watchOwnBuild();
     win?.webContents.once("did-finish-load", () => void check());
-    void startUpdater(log, resourcesDir);
+    const build = readBuildInfo(path.join(resourcesDir, "bundle-id.txt"), app.getVersion());
+    void startUpdater(log, resourcesDir, () => showAbout(build, `${hostedAppOrigin(buildStamp)}/docs`));
   });
   app.on("window-all-closed", () => app.quit());
   app.on(
