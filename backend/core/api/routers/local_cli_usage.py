@@ -46,6 +46,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
+from ...async_tasks import log_failure
 from ...config import settings
 from ...local import cli_update, provider_usage
 from ...local.chat_providers import kept_clis
@@ -255,7 +256,8 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
 
         def stop_kept() -> None:
             """Stop the provider's kept CLIs on the API loop, which owns their timers and locks."""
-            asyncio.run_coroutine_threadsafe(kept_clis.stop_provider(CLI_PROVIDER_IDS[cli]), loop)
+            stop = asyncio.run_coroutine_threadsafe(kept_clis.stop_provider(CLI_PROVIDER_IDS[cli]), loop)
+            stop.add_done_callback(log_failure)
 
         return await asyncio.to_thread(start_cli_login, cli, settings, on_signed_in=stop_kept)
 

@@ -1935,6 +1935,7 @@ class CodexChatSession:
             session=self,
         )
         entry.watcher = asyncio.create_task(self._watch(thread, entry))
+        entry.watcher.add_done_callback(log_failure)
         self._parked = True
         kept_clis.park(thread, entry, kept_clis.TASK_SECONDS)
         return True

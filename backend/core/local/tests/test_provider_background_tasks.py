@@ -200,6 +200,45 @@ async def test_a_failed_watch_of_a_kept_claude_is_logged_once(
         timer.cancel()
 
 
+async def test_a_failed_watch_of_a_kept_codex_is_logged_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Nobody awaits the watch of a kept Codex whose background work still runs.
+
+    Args:
+        monkeypatch: Makes the watch fail.
+        caplog: Records the logs.
+    """
+    monkeypatch.setattr(kept_clis, "kept", OrderedDict())
+    chat = codex.CodexChatSession()
+    proc: Any = SimpleNamespace(returncode=None)
+    chat._proc, chat._thread_id, chat._handed = proc, "t1", ["c1"]
+    chat._sign_outs = kept_clis.sign_outs[codex.PROVIDER_ID]
+    monkeypatch.setattr(chat, "_watch", _fail)
+    async with quiet_background(caplog) as errors:
+        assert chat._park()
+        errors.append(_FAILED)
+        timer = kept_clis.kept["t1"].timer
+        assert timer is not None
+        timer.cancel()
+
+
+async def test_a_failed_wait_for_the_exit_of_a_cli_is_logged_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Nobody awaits the task that removes an ended CLI from the crash record.
+
+    Args:
+        monkeypatch: Replaces the crash record.
+        caplog: Records the logs.
+    """
+    monkeypatch.setattr(kept_clis, "remember", lambda _pid: None)
+    proc: Any = SimpleNamespace(pid=1, wait=_fail)
+    async with quiet_background(caplog) as errors:
+        kept_clis.record_cli(proc)
+        errors.append(_FAILED)
+
+
 @pytest.mark.parametrize(
     ("session", "setup"),
     [

@@ -111,6 +111,7 @@ def record_cli(proc: asyncio.subprocess.Process) -> None:
     task = asyncio.get_running_loop().create_task(gone())
     _exits.add(task)
     task.add_done_callback(_exits.discard)
+    task.add_done_callback(log_failure)
 
 
 def open_calls(

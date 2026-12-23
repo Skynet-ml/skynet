@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import logging
 from typing import Any
 
@@ -15,13 +16,13 @@ logger = logging.getLogger(__name__)
 CANCEL_WAIT_SECONDS = 5.0
 
 
-def log_failure(task: asyncio.Future[Any], level: int = logging.ERROR) -> None:
+def log_failure(task: asyncio.Future[Any] | concurrent.futures.Future[Any], level: int = logging.ERROR) -> None:
     """Log the error of a task that nobody reads any more, as its done callback.
 
     Without it, asyncio logs "Task exception was never retrieved" at a random later time.
 
     Args:
-        task: The ended task.
+        task: The ended task, or the future of a coroutine that another thread started.
         level: The log level.
     """
     if task.cancelled():

@@ -7,7 +7,7 @@ import json
 import os
 import signal
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +21,7 @@ from fastapi import FastAPI
 from core.api.auth import AuthenticatedUser, get_authenticated_user
 from core.api.routers import agent_history, generalist_agent
 from core.api.routers import local_cli_usage as local_cli_usage_router
+from core.api.tests.turn_ends import quiet_background
 from core.config import settings
 from core.local import cli_login_folders, cli_update
 from core.local.chat_providers import acp_registry, kept_clis, registry
@@ -197,6 +198,7 @@ class _Chat:
         self.tmp_path = tmp_path
         self.leaves = True
         self.rows: dict[str, dict[str, Any]] = {}
+        self.has_row = asyncio.Event()
         self.ends: list[BackgroundEnded] = []
         self.started: list[int] = []
         self.state_file = tmp_path / cli_turn.CLI_SESSION_FILE
@@ -282,6 +284,7 @@ class _Chat:
             data = event["data"]
             if event["event"] == "tool_start":
                 self.rows[data["id"]] = {"id": data["id"], "status": "running", "payload": {}}
+                self.has_row.set()
             elif event["event"] == "tool_end":
                 self.rows[data["id"]]["status"] = "done" if data["status"] == "ok" else "error"
                 self.rows[data["id"]]["payload"] |= generalist_agent._card_end(data)
@@ -662,6 +665,9 @@ async def test_an_update_ends_the_kept_cli_of_that_provider_only(
     if updated == provider_id:
         assert (await cli_update.start_update(updated))["status"] == "busy"
         assert list(kept_clis.kept.values()) == [entry]
+        # The watcher of Codex ends an idle CLI by itself; without it only the update can end the CLI.
+        assert entry.watcher is not None
+        entry.watcher.cancel()
         entry.open_tasks.clear()
         entry.task_calls.clear()
     assert (await cli_update.start_update(updated))["status"] == "running"
@@ -674,3 +680,110 @@ async def test_an_update_ends_the_kept_cli_of_that_provider_only(
     else:
         assert list(kept_clis.kept.values()) == [entry]
         assert entry.proc.returncode is None
+
+
+@pytest.mark.parametrize("cut", [False, True])
+@pytest.mark.parametrize("provider_id", CLIS)
+async def test_the_end_of_a_turn_leaves_no_lost_task(chat: _Chat, cut: bool, caplog: pytest.LogCaptureFixture) -> None:
+    """A turn with open work ends, or the user cuts it, and the adapter owns every task it started.
+
+    Args:
+        chat: The chat.
+        cut: Whether the turn is cancelled after its first row.
+        caplog: Records the logs.
+    """
+    async with quiet_background(caplog):
+        before = asyncio.all_tasks()
+        turn = asyncio.create_task(chat.turn())
+        if cut:
+            await asyncio.wait_for(chat.has_row.wait(), 30)
+            turn.cancel()
+        await asyncio.gather(turn, return_exceptions=True)
+        assert turn.cancelled() is cut
+        if cut or not chat.cli.keeps:
+            # The wait for the exit, which removes the crash record, is the only task that may outlive the turn.
+            assert asyncio.all_tasks() - before - kept_clis._exits == set()
+            assert not kept_clis.kept
+            for pid in chat.started:
+                assert await claude_fakes._gone(pid)
+
+
+@pytest.mark.parametrize("how", ["death", "delete", "signed_out", "time_limit", "next_turn"])
+@pytest.mark.parametrize("provider_id", KEPT)
+async def test_the_end_of_a_kept_cli_leaves_no_lost_task(
+    chat: _Chat, how: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Each way to end a kept CLI ends its tasks too, with no false error in the log.
+
+    Args:
+        chat: The chat.
+        how: What ends the CLI.
+        caplog: Records the logs.
+    """
+    async with quiet_background(caplog):
+        await chat.turn()
+        [(session_id, entry)] = kept_clis.kept.items()
+        if how == "death":
+            os.killpg(entry.proc.pid, signal.SIGKILL)
+        elif how == "delete":
+            kept_clis.end_session(session_id)
+        elif how == "signed_out":
+            await kept_clis.stop_provider(chat.provider_id)
+        elif how == "time_limit":
+            kept_clis.lose(session_id, entry, kept_clis.LOST_TIME_LIMIT)
+        else:
+            await kept_clis.end_before_turn(session_id, resumes=False)
+        await codex_fakes._until(lambda: not kept_clis.kept)
+        assert await claude_fakes._gone(entry.proc.pid)
+        del entry
+
+
+async def test_a_failed_stop_after_a_sign_in_is_logged_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The sign-in goes on without waiting for the stop, so the log is the only place for its failure.
+
+    Args:
+        monkeypatch: Makes the sign-in work and the stop fail.
+        caplog: Records the logs.
+    """
+
+    async def fail(_provider_id: str) -> None:
+        """Fail as a stop.
+
+        Args:
+            _provider_id: Unused.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("the stop failed")
+
+    def sign_in(_cli: str, _settings: Any, *, on_signed_in: Callable[[], None]) -> dict[str, str]:
+        """Sign in at once.
+
+        Args:
+            _cli: Unused.
+            _settings: Unused.
+            on_signed_in: Called after the sign-in.
+
+        Returns:
+            The state.
+        """
+        on_signed_in()
+        return {"status": "ok"}
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(kept_clis, "stop_provider", fail)
+    monkeypatch.setattr(local_cli_usage_router, "start_cli_login", sign_in)
+    app = FastAPI()
+    app.include_router(local_cli_usage_router.create_local_cli_usage_router(job_store=SimpleNamespace(engine=None)))
+    app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
+        username="local@skynet.local", role="user", groups=()
+    )
+    async with (
+        quiet_background(caplog) as errors,
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        assert (await client.post("/local/cli-usage/codex/login")).status_code == 200
+        errors.append("A task that nobody waits for any more failed")
