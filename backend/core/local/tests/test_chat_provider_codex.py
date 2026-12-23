@@ -1093,6 +1093,18 @@ async def test_goal_commands(tmp_path: Path, fake_codex: Path) -> None:
     assert codex.goal_command("/goal x", (Attachment(tmp_path, "a", "text/plain"),)) is None
 
 
+async def test_a_goal_turn_carries_the_command_note(tmp_path: Path, fake_codex: Path) -> None:
+    """The model starts to work on a new goal, so it must know the tagged models."""
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        await _run(session, _config(tmp_path, "text", command_note="ask GPT"), prompt="/goal Ship it with GPT")
+    finally:
+        await session.close()
+    texts = [item["text"] for item in _sent(tmp_path, "turn/start")["input"]]
+    assert "Ship it with GPT" in texts[0]
+    assert texts[-1] == "ask GPT"
+
+
 async def test_fork_and_rollback(tmp_path: Path, fake_codex: Path) -> None:
     """A fork copies the thread without turns, then rolls the fork back through paged history.
 

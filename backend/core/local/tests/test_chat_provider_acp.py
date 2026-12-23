@@ -256,7 +256,7 @@ for line in sys.stdin:
             send({"id": state.pop("first"), "result": {"stopReason": "end_turn"}})
             chunk("agent_message_chunk", "steered")
             send({"id": rpc_id, "result": {"stopReason": "end_turn"}})
-        elif text.startswith(("<skynet_instructions>", "hello\n\n", "/review")):
+        elif text.startswith(("<skynet_instructions>", "<conversation>", "hello\n\n", "/review")):
             chunk("agent_message_chunk", "1. Do it")
             send({"id": rpc_id, "result": {"stopReason": "end_turn"}})
         elif text == "devin-sub":

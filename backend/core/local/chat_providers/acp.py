@@ -2120,7 +2120,8 @@ class AcpChatProvider:
             await self._apply_model(config.model)
             await self._apply_effort(config.options.effort)
             text = self._wrap_prompt(prompt, config.interaction_mode, config.resume_id is not None)
-            if config.command_note and prompt.startswith("/"):
+            # A replay puts the earlier messages in front of the command, and it needs the note as much.
+            if config.command_note:
                 text = f"{text}\n\n{config.command_note}"
             blocks = self.attachment_prompt(text, config.attachments)
         except (AcpError, OSError, KeyError, TypeError) as exc:

@@ -140,8 +140,8 @@ class SessionConfig:
         mode: The T3 runtime mode.
         mcp: Skynet's MCP server, added to the CLI's own MCP servers.
         system_prompt: Skynet's instructions, appended to the CLI's own prompt where the CLI allows it.
-        command_note: What the CLI must know beside a slash command. A CLI that gets no ``system_prompt`` with a
-            command gets it after the command's text.
+        command_note: What the main model must know beside a slash command, also part of ``system_prompt``. Each
+            turn that reaches the model carries it: a CLI that can miss ``system_prompt`` gets it in the turn's text.
         subagent_prompt: The instructions of a subagent the CLI starts, in place of ``system_prompt``.
         resume_id: The provider session id from an earlier turn of this chat, if any.
         env: Extra environment variables (allow-listed by the caller).

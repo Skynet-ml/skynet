@@ -627,7 +627,7 @@ class OpenCodeSession:
             command = await self._find_command(prompt)
             sent = not self._interrupted
             if sent and command:
-                self._tasks.append(asyncio.create_task(self._send_command(*command, parts)))
+                self._tasks.append(asyncio.create_task(self._send_command(*command, config.command_note, parts)))
             elif sent:
                 await self._call("POST", f"/session/{self._session_id}/prompt_async", {**self._prompt, "parts": parts})
         except (OpenCodeError, OSError, TimeoutError, KeyError, TypeError, ValueError) as exc:
@@ -671,7 +671,7 @@ class OpenCodeSession:
         names = {entry.get("name") for entry in commands or [] if isinstance(entry, dict)}
         return (match.group(1), match.group(2) or "") if match.group(1) in names else None
 
-    async def _send_command(self, name: str, arguments: str, parts: list[dict[str, Any]]) -> None:
+    async def _send_command(self, name: str, arguments: str, note: str, parts: list[dict[str, Any]]) -> None:
         """Run a server command in the session (T3 ``session.command``).
 
         OpenCode answers only when the command's generation ends, so the event
@@ -680,12 +680,13 @@ class OpenCodeSession:
         Args:
             name: The command name.
             arguments: The text after the name.
+            note: What the model must know beside the command: a command takes no ``system`` text.
             parts: The prompt parts; only the files go with the command.
         """
         model = self._prompt["model"]
         body: dict[str, Any] = {
             "command": name,
-            "arguments": arguments,
+            "arguments": "\n\n".join(filter(None, (arguments, note))),
             "model": f"{model['providerID']}/{model['modelID']}",
             "parts": [part for part in parts if part.get("type") == "file"],
         }

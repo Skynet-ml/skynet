@@ -1613,6 +1613,8 @@ class CodexChatSession:
             self._mode = config.mode
             self._final_items.clear()
             self._final_texts.clear()
+            # A resumed thread can keep its older instructions, so the note also goes with the turn.
+            note = turn_input(config.command_note)
             goal = goal_command(prompt, config.attachments)
             if goal is not None:
                 goal_events, reply, items = await self._goal_turn(*goal)
@@ -1623,7 +1625,7 @@ class CodexChatSession:
                         yield TextDelta(reply, "final")
                     yield TurnCompleted(self._thread_id)
                     return
-                await self._start_turn(config, items)
+                await self._start_turn(config, items + note)
                 result = await self._request("thread/goal/set", {"threadId": self._thread_id, "status": "active"})
                 for event in goal_events + self._goal_change(_goal_of((result or {}).get("goal"))):
                     yield event
@@ -1631,7 +1633,7 @@ class CodexChatSession:
                 self._compacting = True
                 await self._request("thread/compact/start", {"threadId": self._thread_id})
             else:
-                await self._start_turn(config, turn_input(prompt, config.attachments))
+                await self._start_turn(config, turn_input(prompt, config.attachments) + note)
         except (CodexRpcError, OSError, KeyError, TypeError) as exc:
             failed = isinstance(exc, CodexResumeError)
             resume_id = None if failed else self._thread_id or config.resume_id

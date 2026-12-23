@@ -6837,6 +6837,14 @@ async def _drive_generalist_agent(
         if not slash:
             # A CLI slash command such as /compact can work and still stream no text.
             _require_answer(None, reply_text, next_step="Send your message again or pick a different model.")
+        elif model_tags and not wake and not reply_text.strip() and not runs.all():
+            # The CLI can run such a command with no model turn, and then nobody read the tags.
+            names = ", ".join(tag.get("label") or tag["value"] for tag in model_tags)
+            reply_text = (
+                f"The command gave no reply, and no tagged model started: {names}. "
+                "To use a tagged model, send the request without the command."
+            )
+            emit({"event": "message_patch", "data": {"chunk": reply_text}})
         return reply_text
 
 

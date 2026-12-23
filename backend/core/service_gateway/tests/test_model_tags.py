@@ -875,6 +875,29 @@ async def test_a_slash_command_keeps_its_first_place(monkeypatch: pytest.MonkeyP
     assert '"codex-cli/gpt"' in seen["command_note"]
 
 
+@pytest.mark.parametrize("reply", ["", "The review found nothing."])
+async def test_a_command_that_ran_without_the_model_says_that_no_tag_started(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reply: str
+) -> None:
+    """A CLI runs some commands alone, and then the user must see that no tagged model works."""
+    events: list[dict[str, Any]] = []
+
+    async def parent(_react: Any) -> str:
+        """Act as the main CLI, which gives the command's reply.
+
+        Args:
+            _react: Unused.
+
+        Returns:
+            The reply.
+        """
+        return reply
+
+    await _tagged_turn(monkeypatch, tmp_path, "/compact with GPT", parent=parent, events=events)
+    shown = "".join(event["data"]["chunk"] for event in events if event["event"] == "message_patch")
+    assert ("no tagged model started: GPT" in shown) == (not reply)
+
+
 async def test_the_cli_session_gets_the_command_note(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """The adapter decides where the note goes, so the command itself stays as the user typed it."""
     factory = _install(monkeypatch, _events(TurnCompleted("s1")))
