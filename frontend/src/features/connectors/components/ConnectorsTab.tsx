@@ -3,7 +3,6 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 import { motion, useReducedMotion } from "motion/react";
-import { LoadingState } from "@/shared/ui/loading-state";
 import { finishOAuth } from "@/shared/lib/api";
 import { parseOAuthFinish } from "@/shared/lib/oauth-finish";
 import { forgetOAuthReturn, takeOAuthReturn } from "@/shared/lib/oauth-return";
@@ -23,7 +22,7 @@ import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error
 import { useSettingsModal } from "@/features/settings";
 import { CONNECTORS_CHANGED_EVENT } from "../hooks/use-connectors";
 import { LocalMcpServers } from "./LocalMcpServers";
-import { McpConnectionsList, announceWebFinish } from "./McpConnectionsList";
+import { ConnectionsSkeleton, McpConnectionsList, announceWebFinish } from "./McpConnectionsList";
 
 const TOAST_OPTIONS = { position: "top-center" } as const;
 
@@ -108,7 +107,7 @@ export function ConnectorsTab() {
   if (!isLocalMode()) {
     return (
       <div data-setup="connectors" className="space-y-4">
-        {finishing ? <LoadingState /> : <McpConnectionsList focusProvider={focusProvider} />}
+        {finishing ? <ConnectionsSkeleton /> : <McpConnectionsList focusProvider={focusProvider} />}
       </div>
     );
   }
@@ -119,7 +118,7 @@ export function ConnectorsTab() {
         remoteFirst={Boolean(focusProvider) || finishing}
         remote={
           finishing ? (
-            <LoadingState />
+            <ConnectionsSkeleton />
           ) : (
             <McpConnectionsList focusProvider={focusProvider} showHeading={false} />
           )

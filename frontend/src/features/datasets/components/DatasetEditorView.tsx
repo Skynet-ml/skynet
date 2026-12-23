@@ -10,12 +10,12 @@ import { useSession } from "next-auth/react";
 import {
   ArrowClockwise,
   ArrowCounterClockwise,
-  ArrowDown,
-  ArrowUp,
   CaretLeft,
   CaretRight,
-  Copy,
+  CopySimple,
   Plus,
+  RowsPlusBottom,
+  RowsPlusTop,
   Trash,
   Warning,
   X,
@@ -1229,15 +1229,15 @@ export function DatasetEditorView({
                       </ContextMenuTrigger>
                       <ContextMenuContent className="min-w-44">
                         <ContextMenuItem onSelect={() => insertRow(rowIdx)}>
-                          <ArrowUp className="size-4 shrink-0 text-muted-foreground" />
+                          <RowsPlusTop className="size-4 shrink-0 text-muted-foreground" />
                           {msg("datasets.editor.insert_row_above")}
                         </ContextMenuItem>
                         <ContextMenuItem onSelect={() => insertRow(rowIdx + 1)}>
-                          <ArrowDown className="size-4 shrink-0 text-muted-foreground" />
+                          <RowsPlusBottom className="size-4 shrink-0 text-muted-foreground" />
                           {msg("datasets.editor.insert_row_below")}
                         </ContextMenuItem>
                         <ContextMenuItem onSelect={() => duplicateRow(rowIdx)}>
-                          <Copy className="size-4 shrink-0 text-muted-foreground" />
+                          <CopySimple className="size-4 shrink-0 text-muted-foreground" />
                           {msg("datasets.editor.duplicate_row")}
                         </ContextMenuItem>
                         <ContextMenuSeparator />

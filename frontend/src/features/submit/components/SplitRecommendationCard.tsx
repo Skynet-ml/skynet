@@ -90,7 +90,7 @@ export function SplitRecommendationCard({ w }: { w: SplitPlanControls }) {
                   <button
                     type="button"
                     aria-label={msg("submit.split.rationale_aria")}
-                    className="-my-3 inline-flex size-[44px] items-center justify-center rounded-full text-muted-foreground/60 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 lg:my-0 lg:size-6"
+                    className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 -my-3 inline-flex size-[44px] items-center justify-center rounded-full text-muted-foreground/60 transition-colors duration-150 ease-out hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 motion-reduce:transition-none lg:my-0 lg:size-6"
                   >
                     <Info className="size-3.5" />
                   </button>
@@ -99,15 +99,15 @@ export function SplitRecommendationCard({ w }: { w: SplitPlanControls }) {
                   side="bottom"
                   sideOffset={8}
                   dir={dir}
-                  className="max-w-[min(320px,92vw)] rounded-xl border border-[#C8B9A8]/60 dark:border-[#6c6256]/60 bg-background px-4 py-3 text-start text-primary shadow-[var(--shadow-float)] [&>span]:hidden"
+                  className="max-w-[min(320px,92vw)] rounded-xl px-4 py-3 text-start"
                 >
                   <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                    <Sparkle className="h-3 w-3 text-primary" />
+                    <Sparkle className="h-3 w-3" />
                     {msg("submit.split.rationale_title")}
                   </div>
-                  <ul className="space-y-1.5 text-[12px] leading-relaxed text-primary">
+                  <ul className="space-y-1.5 text-[12px] leading-relaxed">
                     <li className="flex gap-2">
-                      <span className="mt-[7px] inline-block h-1 w-1 shrink-0 rounded-full bg-primary-fill" />
+                      <span className="mt-[7px] inline-block h-1 w-1 shrink-0 rounded-full bg-current" />
                       <span>{rationaleText}</span>
                     </li>
                   </ul>

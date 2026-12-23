@@ -195,14 +195,16 @@ export function SearchBar({
           </span>
         )}
         {draft.length > 0 && (
-          <button
-            type="button"
-            onClick={clearAll}
-            aria-label={msg("explore.search.clear")}
-            className="size-9 inline-flex shrink-0 cursor-pointer items-center justify-center rounded-lg text-foreground/55 transition-[background-color,color] hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
-          >
-            <X className="size-4" aria-hidden="true" />
-          </button>
+          <TooltipButton tooltip={msg("explore.search.clear")}>
+            <button
+              type="button"
+              onClick={clearAll}
+              aria-label={msg("explore.search.clear")}
+              className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 size-9 inline-flex shrink-0 cursor-pointer items-center justify-center rounded-lg text-foreground/55 transition-[background-color,color] duration-150 ease-out hover:bg-accent motion-reduce:transition-none hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+            >
+              <X className="size-4 group-hover/btn:rotate-90" aria-hidden="true" />
+            </button>
+          </TooltipButton>
         )}
         {filtersCount > 0 && (
           <TooltipButton tooltip={msg("explore.filters.reset")} side="bottom">
@@ -210,23 +212,25 @@ export function SearchBar({
               type="button"
               onClick={onClearFilters}
               aria-label={msg("explore.filters.reset")}
-              className="size-9 inline-flex shrink-0 cursor-pointer items-center justify-center rounded-lg text-foreground/55 transition-[background-color,color] hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+              className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 size-9 inline-flex shrink-0 cursor-pointer items-center justify-center rounded-lg text-foreground/55 transition-[background-color,color] duration-150 ease-out hover:bg-accent motion-reduce:transition-none hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
             >
               <FunnelX className="size-4" aria-hidden="true" />
             </button>
           </TooltipButton>
         )}
+        <TooltipButton tooltip={msg("explore.filters.button")}>
         <button
           ref={filtersButtonRef}
           type="button"
           onClick={onOpenFilters}
           aria-label={msg("explore.filters.button")}
           aria-expanded={filtersOpen}
-          className="inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2.5 text-[13px] text-foreground/70 transition-[background-color,color] hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+          className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2.5 text-[13px] text-foreground/70 transition-[background-color,color] duration-150 ease-out hover:bg-accent motion-reduce:transition-none hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
         >
           <FunnelSimple className="size-4" aria-hidden="true" />
           {filtersCount > 0 && <CountBadge dir="ltr">{filtersCount}</CountBadge>}
         </button>
+        </TooltipButton>
         {suggestOpen && (
           <SearchSuggestions
             recent={recentQueries}

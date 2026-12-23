@@ -6,17 +6,18 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { MessageMarkdown } from "@/shared/ui/agent/message-markdown";
 import {
+  ArrowsOutLineVertical,
   ArrowSquareOut,
   ArrowsIn,
   ArrowsInLineVertical,
   ArrowsOut,
-  BracketsCurly,
   CaretDown,
   CaretLeft,
   CaretRight,
   CaretUp,
   ChatText,
   Check,
+  Code,
   Columns,
   DotsThree,
   Eye,
@@ -268,7 +269,7 @@ function SourceMenu({
             onSelect={() => onSource(s)}
             className={MENU_ROW}
           >
-            <span className="flex size-4 shrink-0 items-center justify-center text-muted-foreground [&>svg]:size-3.5">
+            <span className="flex size-4 shrink-0 items-center justify-center text-muted-foreground [&>svg]:size-4">
               {s === "turn" ? <Robot /> : <GitDiff />}
             </span>
             <span className="min-w-0 flex-1 truncate">{sourceName(s)}</span>
@@ -592,6 +593,7 @@ export function ReviewPane({
   const allCollapsed = changed.length > 0 && changed.every((f) => collapsed.has(f.path));
   const collapseAll = () =>
     setCollapsed(allCollapsed ? new Set() : new Set(changed.map((f) => f.path)));
+  const CollapseIcon = allCollapsed ? ArrowsOutLineVertical : ArrowsInLineVertical;
   const collapseLabel = allCollapsed
     ? msg("submit.agentic_ide.review.expand_all")
     : msg("submit.agentic_ide.review.collapse_all");
@@ -865,7 +867,7 @@ export function ReviewPane({
                     <TextAlignLeft className="size-4" />
                   </ToolButton>
                   <ToolButton label={collapseLabel} onClick={collapseAll}>
-                    <ArrowsInLineVertical className="size-4" />
+                    <CollapseIcon className="size-4" />
                   </ToolButton>
                   <ToolButton label={modeLabel(nextMode)} onClick={() => setDiffMode(nextMode)}>
                     <ModeIcon className="size-4" />
@@ -894,7 +896,7 @@ export function ReviewPane({
                         onSelect={() => setDiffMode(nextMode)}
                       />
                       <MenuRow
-                        icon={<ArrowsInLineVertical />}
+                        icon={<CollapseIcon />}
                         label={collapseLabel}
                         onSelect={collapseAll}
                       />
@@ -933,7 +935,7 @@ export function ReviewPane({
                     onSelect={() => setIgnoreSpace((v) => !v)}
                   />
                   <MenuRow
-                    icon={<BracketsCurly />}
+                    icon={<Code />}
                     label={msg("submit.agentic_ide.review.hide_imports")}
                     checked={hideImports}
                     keepOpen
@@ -1126,14 +1128,16 @@ export function ReviewPane({
                     className="min-w-0 flex-1 bg-transparent text-[12.5px] text-foreground outline-none placeholder:text-muted-foreground"
                   />
                   {filter && (
-                    <button
-                      type="button"
-                      onClick={() => setFilter("")}
-                      aria-label={msg("submit.agentic_ide.review.clear_filter")}
-                      className="rounded p-0.5 hover:text-foreground"
-                    >
-                      <X className="size-3" />
-                    </button>
+                    <TooltipButton tooltip={msg("submit.agentic_ide.review.clear_filter")}>
+                      <button
+                        type="button"
+                        onClick={() => setFilter("")}
+                        aria-label={msg("submit.agentic_ide.review.clear_filter")}
+                        className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 rounded p-0.5 transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground motion-reduce:transition-none"
+                      >
+                        <X className="size-3 group-hover/btn:rotate-90" />
+                      </button>
+                    </TooltipButton>
                   )}
                 </label>
                 {/* An unchanged file shows nothing about changes: only the repository tree. */}

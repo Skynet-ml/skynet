@@ -4893,6 +4893,10 @@ _SUMMARY_PROMPT = (
     "model ids or code. Say only what the reasoning says; never guess. No quotes, lists or preamble."
 )
 _SUGGEST_MAX_TOKENS = 60
+# A model the catalog does not list (a custom endpoint's) may think first, and
+# no request setting turns that off. Its thinking counts against the cap, so a
+# one-line cap ends before the answer starts, and the chat keeps no title.
+_UNLISTED_SUGGEST_MAX_TOKENS = 2048
 _SENTENCE_END = re.compile(r"(?<=[.!?。！？])\s+")
 # Stored labels put the heading on its own first line, which the row shows bold.
 _HEADING_BREAK = "\n"
@@ -5068,10 +5072,15 @@ def _suggest_max_tokens(model: str) -> int | None:
         model: The model id the LM is built on.
 
     Returns:
-        :data:`_SUGGEST_MAX_TOKENS`, or ``None`` for an OpenAI reasoning model,
-        which dspy refuses below 16000 tokens.
+        :data:`_SUGGEST_MAX_TOKENS`; :data:`_UNLISTED_SUGGEST_MAX_TOKENS` for a
+        model the catalog does not list; or ``None`` for an OpenAI reasoning
+        model, which dspy refuses below 16000 tokens.
     """
-    return None if dspy_lm._is_openai_reasoning_model(model) else _SUGGEST_MAX_TOKENS
+    if dspy_lm._is_openai_reasoning_model(model):
+        return None
+    snapshot = catalog_snapshot()
+    listed = snapshot is not None and any(m.value == model for m in snapshot.models)
+    return _SUGGEST_MAX_TOKENS if listed else _UNLISTED_SUGGEST_MAX_TOKENS
 
 
 def build_hosted_suggest_lm(model: str, timeout: float) -> Any:

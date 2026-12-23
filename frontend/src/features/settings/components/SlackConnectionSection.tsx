@@ -19,7 +19,7 @@ import {
 } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
-import { ArrowsClockwise, SlackLogo, Trash } from "@/shared/ui/icons";
+import { ArrowsClockwise, ChatText, Hash, SlackLogo, Trash } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { StatusDot } from "@/shared/ui/status-badge";
@@ -182,10 +182,20 @@ export function SlackConnectionSection({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value={SLACK_DM_VALUE}>{msg("notifications.slack.dm")}</SelectItem>
+            <SelectItem value={SLACK_DM_VALUE}>
+              <span className="flex items-center gap-2">
+                <ChatText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                {msg("notifications.slack.dm")}
+              </span>
+            </SelectItem>
             {options.map((channel) => (
               <SelectItem key={channel.id} value={channel.id}>
-                <span dir="auto" className="min-w-0 break-all">{`#${channel.name}`}</span>
+                <span className="flex min-w-0 items-center gap-2">
+                  <Hash className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                  <span dir="auto" className="min-w-0 break-all">
+                    {channel.name}
+                  </span>
+                </span>
               </SelectItem>
             ))}
             {channels === null && !channelsError && (
@@ -232,7 +242,6 @@ export function SlackConnectionSection({
           size="icon-sm"
           onClick={() => setConfirmOpen(true)}
           className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-          autoTooltip={false}
           aria-label={msg("notifications.slack.disconnect")}
         >
           <Trash className="size-4" aria-hidden="true" />

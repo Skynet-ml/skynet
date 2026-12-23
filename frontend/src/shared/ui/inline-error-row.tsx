@@ -5,6 +5,7 @@ import { X, XCircle } from "@/shared/ui/icons";
 
 import { cn } from "@/shared/lib/utils";
 import { msg } from "@/shared/lib/messages";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 interface InlineErrorRowProps {
   /** Headline rendered in semibold above the message. Optional. */
@@ -56,14 +57,16 @@ export function InlineErrorRow({
       </div>
       {action}
       {onDismiss && (
-        <button
-          type="button"
-          onClick={onDismiss}
-          aria-label={resolvedDismissLabel}
-          className="close-button shrink-0"
-        >
-          <X />
-        </button>
+        <TooltipButton tooltip={resolvedDismissLabel}>
+          <button
+            type="button"
+            onClick={onDismiss}
+            aria-label={resolvedDismissLabel}
+            className="close-button shrink-0"
+          >
+            <X />
+          </button>
+        </TooltipButton>
       )}
     </div>
   );

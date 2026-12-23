@@ -415,14 +415,18 @@ function Half({
       >
         {no}
         {onAdd && (
-          <button
-            type="button"
-            onClick={onAdd}
-            aria-label={formatMsg("submit.agentic_ide.review.comment_on_line", { line: ref.no })}
-            className="absolute inset-y-0 start-1 my-auto flex size-[1.125rem] items-center justify-center rounded-[4px] bg-foreground text-background opacity-0 transition-opacity duration-150 hover:bg-foreground/85 focus-visible:opacity-100 group-hover/line:opacity-100 [@media(hover:none)]:opacity-50"
+          <TooltipButton
+            tooltip={formatMsg("submit.agentic_ide.review.comment_on_line", { line: ref.no })}
           >
-            <Plus className="size-3" weight="bold" aria-hidden />
-          </button>
+            <button
+              type="button"
+              onClick={onAdd}
+              aria-label={formatMsg("submit.agentic_ide.review.comment_on_line", { line: ref.no })}
+              className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 absolute inset-y-0 start-1 my-auto flex size-[1.125rem] items-center justify-center rounded-[4px] bg-foreground text-background opacity-0 transition-[opacity,background-color] duration-150 ease-out hover:bg-foreground/85 focus-visible:opacity-100 group-hover/line:opacity-100 motion-reduce:transition-none [@media(hover:none)]:opacity-50"
+            >
+              <Plus className="size-3 group-hover/btn:rotate-90" weight="bold" aria-hidden />
+            </button>
+          </TooltipButton>
         )}
       </span>
       {signs && (
@@ -777,9 +781,9 @@ function CommentDraft({
                 type="button"
                 aria-label={msg("submit.agentic_ide.review.cancel")}
                 onClick={onCancel}
-                className="flex h-7 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex h-7 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground motion-reduce:transition-none"
               >
-                <X className="size-3.5" />
+                <X className="size-3.5 group-hover/btn:rotate-90" />
               </button>
             </TooltipButton>
             <TooltipButton
@@ -790,7 +794,7 @@ function CommentDraft({
                 aria-label={saveLabel}
                 onClick={save}
                 disabled={!canSave}
-                className="flex h-7 items-center justify-center rounded-md bg-primary-fill text-primary-foreground transition-[opacity,filter] hover:brightness-110 disabled:opacity-35"
+                className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex h-7 items-center justify-center rounded-md bg-primary-fill text-primary-foreground transition-[opacity,filter] duration-150 ease-out hover:brightness-110 disabled:opacity-35 motion-reduce:transition-none"
               >
                 <Check className="size-3.5" />
               </button>

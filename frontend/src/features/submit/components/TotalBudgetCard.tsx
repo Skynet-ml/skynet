@@ -20,6 +20,7 @@ import { getSetupBilling } from "@/shared/lib/api";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 import { centsToBudgetText, parseBudgetInput } from "@/shared/lib/budget-input";
 import { budgetShortfall } from "../lib/budget-limit";
@@ -101,7 +102,7 @@ export function shortBalanceMessage(neededCents: number): string {
   });
 }
 const BUDGET_STEP_BUTTON_CLASS =
-  "flex h-full w-12 shrink-0 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30";
+  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex h-full w-12 shrink-0 cursor-pointer items-center justify-center text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent/60 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30 motion-reduce:transition-none";
 const ISOLATE_START = "⁦";
 const ISOLATE_END = "⁩";
 
@@ -272,15 +273,17 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
             )}
           >
             <div dir="ltr" className="flex h-12 items-center">
-              <button
-                type="button"
-                onClick={() => nudge(-1)}
-                disabled={atFloor}
-                className={BUDGET_STEP_BUTTON_CLASS}
-                aria-label={msg("shared.number_input.decrease")}
-              >
-                <Minus className="size-3" />
-              </button>
+              <TooltipButton tooltip={msg("shared.number_input.decrease")}>
+                <button
+                  type="button"
+                  onClick={() => nudge(-1)}
+                  disabled={atFloor}
+                  className={BUDGET_STEP_BUTTON_CLASS}
+                  aria-label={msg("shared.number_input.decrease")}
+                >
+                  <Minus className="size-3" />
+                </button>
+              </TooltipButton>
               <Input
                 id="totalBudgetInput"
                 inputMode="numeric"
@@ -301,14 +304,16 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
               <span id="totalBudgetUnit" className="shrink-0 pe-1 text-muted-foreground" dir="auto">
                 {unit}
               </span>
-              <button
-                type="button"
-                onClick={() => nudge(1)}
-                className={BUDGET_STEP_BUTTON_CLASS}
-                aria-label={msg("shared.number_input.increase")}
-              >
-                <Plus className="size-3" />
-              </button>
+              <TooltipButton tooltip={msg("shared.number_input.increase")}>
+                <button
+                  type="button"
+                  onClick={() => nudge(1)}
+                  className={BUDGET_STEP_BUTTON_CLASS}
+                  aria-label={msg("shared.number_input.increase")}
+                >
+                  <Plus className="size-3" />
+                </button>
+              </TooltipButton>
             </div>
           </div>
           {fieldMessage && (

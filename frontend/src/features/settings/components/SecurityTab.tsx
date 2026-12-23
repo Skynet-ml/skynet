@@ -14,6 +14,10 @@ import {
   X,
 } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
+import { prefetchResource, useCachedResource } from "@/shared/hooks/use-cached-resource";
+import { InlineErrorRow } from "@/shared/ui/inline-error-row";
+import { RetryIconButton } from "@/shared/ui/retry-icon-button";
+import { SettingsRowsSkeleton } from "@/shared/ui/settings-rows-skeleton";
 import { QRCodeSVG } from "qrcode.react";
 import { browserSupportsWebAuthn, startRegistration } from "@simplewebauthn/browser";
 import {
@@ -47,7 +51,7 @@ import {
 import { TOUCH_FIELD, TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { cn } from "@/shared/lib/utils";
 import { ConnectedAccounts } from "./ConnectedAccounts";
-import { LinkedMacsSection } from "./LinkedMacsSection";
+import { LinkedMacsSection, prefetchLinkedMacs } from "./LinkedMacsSection";
 
 /** Localize a security API failure: semantic backend codes when present. */
 function describeError(err: unknown): string {
@@ -62,12 +66,25 @@ function formatDate(iso: string): string {
   });
 }
 
+const SECURITY_KEY = "settings:security";
+
+/** Start the security read before the tab opens, so the tab shows it at once. */
+export function prefetchSecurity(): void {
+  void prefetchResource(SECURITY_KEY, getSecurityStatus).catch(() => undefined);
+  prefetchLinkedMacs();
+}
+
 /**
  * Settings → Security: authenticator-app two-factor enrollment and passkey
  * management.
  */
 export function SecurityTab() {
-  const [status, setStatus] = React.useState<SecurityStatus | null>(null);
+  const {
+    data: status,
+    failed: loadFailed,
+    loading,
+    reload: refresh,
+  } = useCachedResource(SECURITY_KEY, getSecurityStatus);
   const [totpSetup, setTotpSetup] = React.useState<TotpSetup | null>(null);
   const [totpCode, setTotpCode] = React.useState("");
   const [recoveryCodes, setRecoveryCodes] = React.useState<string[] | null>(null);
@@ -81,13 +98,6 @@ export function SecurityTab() {
   const [editingPasskeyName, setEditingPasskeyName] = React.useState("");
   const [renaming, setRenaming] = React.useState<string | null>(null);
   const passkeysSupported = React.useMemo(() => browserSupportsWebAuthn(), []);
-
-  const refresh = React.useCallback(() => {
-    getSecurityStatus()
-      .then(setStatus)
-      .catch(() => setStatus(null));
-  }, []);
-  React.useEffect(refresh, [refresh]);
 
   async function beginTotpSetup() {
     setBusy(true);
@@ -203,16 +213,21 @@ export function SecurityTab() {
     refresh();
   }
 
-  if (!status) {
-    return (
-      <div className="flex items-center justify-center py-10 text-muted-foreground">
-        <Spinner className="size-4" />
-      </div>
-    );
-  }
+  const loadError = loadFailed && (
+    <InlineErrorRow
+      message={msg("settings.security.load_failed")}
+      className="items-center py-2"
+      action={
+        <RetryIconButton label={msg("settings.retry")} onClick={refresh} loading={loading} />
+      }
+    />
+  );
+  if (!status) return loadError || <SettingsRowsSkeleton rows={3} />;
 
   return (
     <div className="space-y-1">
+      {/* The rows stay under the error: they hold the open recovery codes dialog. */}
+      {loadError}
       <SettingsRow
         icon={DeviceMobile}
         label={msg("settings.security.totp.label")}

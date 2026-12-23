@@ -9,8 +9,11 @@ import {
   saveSecret,
   type SavedSecret,
 } from "@/shared/lib/api";
+import { prefetchResource, useCachedResource } from "@/shared/hooks/use-cached-resource";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isSecretHost, MAX_SECRET_HOSTS, parseSecretHosts } from "@/shared/lib/secret-hosts";
+import { EmptyState } from "@/shared/ui/empty-state";
+import { Skeleton } from "@/shared/ui/skeleton";
 import { Info, Key, PencilSimple, Plus, Trash } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
@@ -21,6 +24,37 @@ import { cn } from "@/shared/lib/utils";
 
 import { SECRET_NAME, secretNameFromSearch, withoutSecretParam } from "../lib/secret-prefill";
 
+// The list holds names and approved hosts only; a saved value never comes back from the server.
+const SECRETS_KEY = "settings:secrets";
+
+/** The list while it loads: two bones in the shape of a row. */
+function SecretsSkeleton() {
+  return (
+    <div role="status">
+      <span className="sr-only">{msg("share.loading")}</span>
+      <ul
+        aria-hidden="true"
+        className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50"
+      >
+        {Array.from({ length: 2 }, (_, row) => (
+          <li key={row} className="flex items-center justify-between gap-3 px-3 py-2">
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <Skeleton width="40%" height={14} />
+              <Skeleton width="65%" height={12} />
+            </div>
+            <Skeleton width={32} height={18} borderRadius={9} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** Start the saved secrets read before the tab opens, so the tab shows the list at once. */
+export function prefetchSavedSecrets(): void {
+  void prefetchResource(SECRETS_KEY, listSavedSecrets).catch(() => undefined);
+}
+
 /**
  * Settings → Secrets: the secrets saved on the account, by name, with a form
  * to save or replace one (SKY-641). A remote MCP `request_secret` link fills
@@ -29,8 +63,12 @@ import { SECRET_NAME, secretNameFromSearch, withoutSecretParam } from "../lib/se
  * approved hosts, and the server enforces them.
  */
 export function SavedSecretsSection() {
-  const [secrets, setSecrets] = React.useState<SavedSecret[] | null>(null);
-  const [loadFailed, setLoadFailed] = React.useState(false);
+  const {
+    data,
+    failed: loadFailed,
+    reload: load,
+  } = useCachedResource(SECRETS_KEY, listSavedSecrets);
+  const secrets = data?.secrets ?? null;
   const [name, setName] = React.useState("");
   const [value, setValue] = React.useState("");
   const [host, setHost] = React.useState("");
@@ -51,24 +89,14 @@ export function SavedSecretsSection() {
   const sectionRef = React.useRef<HTMLElement>(null);
   const valueRef = React.useRef<HTMLInputElement>(null);
 
-  const load = React.useCallback(() => {
-    listSavedSecrets()
-      .then((res) => {
-        setSecrets(res.secrets);
-        setLoadFailed(false);
-      })
-      .catch(() => setLoadFailed(true));
-  }, []);
-
   React.useEffect(() => {
-    load();
     const prefill = secretNameFromSearch(window.location.search);
     if (!prefill) return;
     setName(prefill);
     setFormOpen(true);
     window.history.replaceState(window.history.state, "", withoutSecretParam(window.location.href));
     sectionRef.current?.scrollIntoView({ block: "center" });
-  }, [load]);
+  }, []);
 
   // The value field mounts with the form, so focus it once the form opens.
   React.useEffect(() => {
@@ -148,9 +176,21 @@ export function SavedSecretsSection() {
 
       {loadFailed ? (
         <p className="text-sm text-muted-foreground">{msg("settings.secrets.load_failed")}</p>
-      ) : secrets && secrets.length === 0 ? null : (
+      ) : secrets === null ? (
+        <SecretsSkeleton />
+      ) : secrets.length === 0 ? (
+        formOpen ? null : (
+          <EmptyState
+            icon={Key}
+            iconWrap="tile"
+            title={msg("settings.secrets.empty")}
+            description={msg("settings.secrets.empty_description")}
+            action={{ label: msg("settings.secrets.add"), onClick: add, icon: Plus }}
+          />
+        )
+      ) : (
         <ul className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50">
-          {(secrets ?? []).map((secret) => (
+          {secrets.map((secret) => (
             <li
               key={secret.id}
               className={cn(
@@ -202,7 +242,8 @@ export function SavedSecretsSection() {
         </p>
       )}
 
-      {!formOpen && (
+      {/* The empty state has its own Add button, but the error text replaces it. */}
+      {!formOpen && (loadFailed || secrets?.length !== 0) && (
         <Button type="button" variant="outline" onClick={add} className="w-full">
           <Plus aria-hidden="true" />
           {msg("settings.secrets.add")}
@@ -269,7 +310,7 @@ export function SavedSecretsSection() {
                       hostInfoPinned.current = pin;
                       setHostInfoOpen(pin);
                     }}
-                    className="-my-[5px] inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 -my-[5px] inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <Info className="size-3.5" aria-hidden="true" />
                   </button>

@@ -18,7 +18,7 @@ export const HOW_A_RUN_WORKS = "/docs/concepts/optimization";
 export const DISPLAY = "[font-family:var(--font-display)] [font-optical-sizing:auto]";
 
 /** The always-dark ink color under the hero, reel and finale. */
-export const INK_BG = "bg-[#1c1612] [.dark_&]:bg-[#161210]";
+export const INK_BG = "bg-[#1d1b1b] [.dark_&]:bg-[#171515]";
 
 /** A 5px dot in the current text color. */
 export function Dot({ className }: { className?: string }) {
@@ -110,9 +110,9 @@ export function Ribbon({ d, viewBox, className }: { d: string; viewBox: string; 
       aria-hidden="true"
       className={cn("pointer-events-none absolute z-0 overflow-visible rtl:-scale-x-100", className)}
     >
-      <path d={d} fill="none" strokeLinecap="round" strokeWidth={26} className="translate-y-[5px] stroke-[#6e2f10] opacity-35" />
+      <path d={d} fill="none" strokeLinecap="round" strokeWidth={26} className="translate-y-[5px] stroke-[#7a2317] opacity-35" />
       <path d={d} fill="none" strokeLinecap="round" strokeWidth={26} className="stroke-primary-fill" />
-      <path d={d} fill="none" strokeLinecap="round" strokeWidth={7} className="-translate-x-[2px] -translate-y-[6px] stroke-[#e0935a] opacity-70" />
+      <path d={d} fill="none" strokeLinecap="round" strokeWidth={7} className="-translate-x-[2px] -translate-y-[6px] stroke-[#f2634d] opacity-70" />
     </svg>
   );
 }

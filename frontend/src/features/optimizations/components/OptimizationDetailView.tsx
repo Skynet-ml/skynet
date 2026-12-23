@@ -8,6 +8,7 @@ import Link from "next/link";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import {
+  CopySimple,
   XCircle,
   Square,
   Clock,
@@ -15,7 +16,6 @@ import {
   TextAlignLeft,
   Code,
   TrendUp,
-  GitFork,
   Gear,
   ArrowClockwise,
   Play,
@@ -1018,7 +1018,7 @@ export function OptimizationDetailView({
                       onClick={() => router.push(`/submit?clone=${job.optimization_id}`)}
                       aria-label={msg("auto.app.optimizations.id.page.literal.4")}
                     >
-                      <GitFork className="size-4" />
+                      <CopySimple className="size-4" />
                     </Button>
                   </TooltipButton>
                 )}
@@ -1091,7 +1091,7 @@ export function OptimizationDetailView({
                     }
                     aria-label={msg("share.clone")}
                   >
-                    <GitFork className="size-4" />
+                    <CopySimple className="size-4" />
                   </Button>
                 </TooltipButton>
               </div>

@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { useWizardStateOptional } from "@/features/agent-panel";
 import { HardeningVerdictBar } from "@/features/artifacts";
 import { getModelCatalog, cachedCatalog } from "@/shared/lib/model-catalog";
+import { modelLogoSlug } from "@/shared/lib/model-provider";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
@@ -21,6 +22,7 @@ import { hardeningSurvived } from "@/shared/types/hardening";
 import { ArrowLeft, Check, ShieldCheck, XCircle } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { NumberInput } from "@/shared/ui/number-input";
+import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   Select,
@@ -391,7 +393,10 @@ function ModelSelect({
         <SelectContent>
           {models.map((m) => (
             <SelectItem key={m.value} value={m.value}>
-              {m.label}
+              <span className="flex items-center gap-2">
+                <ProviderLogo slug={modelLogoSlug(m.value)} size={16} />
+                {m.label}
+              </span>
             </SelectItem>
           ))}
         </SelectContent>

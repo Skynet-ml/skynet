@@ -82,6 +82,32 @@ function formatAge(ms: number, now: number, locale: string): string {
   return format.format(Math.round(seconds / unitSeconds), unit);
 }
 
+/**
+ * A message time's tooltip, as Messages on macOS writes it: "Today 2:19 PM",
+ * "Yesterday 2:19 PM", the weekday within a week, then the short date (with
+ * the year only outside the current year). No seconds.
+ */
+function tooltipText(ms: number, now: number, locale: string): string {
+  const days = Math.max(calendarDays(ms, now), 0);
+  const time = dateFormat(locale, { hour: "numeric", minute: "2-digit" }).format(ms);
+  if (days < 7) return `${dayName(ms, days, locale)} ${time}`;
+  const sameYear = new Date(ms).getFullYear() === new Date(now).getFullYear();
+  return dateFormat(
+    locale,
+    sameYear
+      ? { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }
+      : { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" },
+  ).format(ms);
+}
+
+/** "Today", "Yesterday" or the weekday, for a time under a week old. */
+function dayName(ms: number, days: number, locale: string): string {
+  if (days > 1) return dateFormat(locale, { weekday: "long" }).format(ms);
+  const name = relativeFormat(locale, { numeric: "auto" }).format(-days, "day");
+  // Codex and Messages capitalize "today" and "yesterday" in English only.
+  return locale.startsWith("en") ? name.charAt(0).toUpperCase() + name.slice(1) : name;
+}
+
 // The Claude app shows the age only up to 58.5 minutes, and from one minute in the future.
 const RECENT_MS = 3_510_000;
 
@@ -94,8 +120,8 @@ export interface MessageTimeText {
 
 /**
  * The texts of a message time, by the Claude app's rule. A recent message
- * shows its age ("5m ago") with the date and time as the tooltip. An older
- * one shows its time ("3:04 PM") with the full date and time as the tooltip.
+ * shows its age ("5m ago"); an older one shows its time ("3:04 PM"). Both
+ * use the Messages-style tooltip ("Today 2:19 PM").
  *
  * Args:
  *   ms: When the message was sent, in epoch ms.
@@ -115,19 +141,13 @@ export function messageTimeText(
   if (age > -MINUTE && age < RECENT_MS) {
     return {
       label: formatAge(ms, now, locale),
-      tooltip: dateFormat(locale, {
-        year: "numeric",
-        month: "short",
-        day: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-      }).format(ms),
+      tooltip: tooltipText(ms, now, locale),
       spoken: dateFormat(locale, { dateStyle: "full", timeStyle: "short" }).format(ms),
     };
   }
   return {
     label: dateFormat(locale, { hour: "numeric", minute: "numeric" }).format(ms),
-    tooltip: dateFormat(locale, { dateStyle: "full", timeStyle: "medium" }).format(ms),
+    tooltip: tooltipText(ms, now, locale),
     spoken: dateFormat(locale, { dateStyle: "full" }).format(ms),
   };
 }
@@ -225,15 +245,8 @@ export function separatorParts(
 ): { date: string; time: string; older: boolean } {
   const days = Math.max(calendarDays(ms, now), 0);
   let date: string;
-  if (days <= 1) {
-    const format = relativeFormat(locale, { numeric: "auto" });
-    date = format.format(-days, "day");
-    // Codex capitalizes "today" and "yesterday" in English only.
-    if (locale.startsWith("en")) {
-      date = date.charAt(0).toUpperCase() + date.slice(1);
-    }
-  } else if (days <= 7) {
-    date = dateFormat(locale, { weekday: "long" }).format(ms);
+  if (days <= 7) {
+    date = dayName(ms, days, locale);
   } else if (days <= 365) {
     date = dateFormat(locale, { weekday: "short", month: "short", day: "numeric" }).format(ms);
   } else {

@@ -39,9 +39,9 @@ function seeded(seed: number) {
   return { rand, gauss };
 }
 
-const CREAM = new THREE.Color("#efe6da");
-const RUST = new THREE.Color("#b4521f");
-const EMBER = new THREE.Color("#e0935a");
+const CREAM = new THREE.Color("#f5ecea");
+const RUST = new THREE.Color("#ec4d36");
+const EMBER = new THREE.Color("#f2836f");
 
 /** Soft round points with a size, color and generation (for the reveal) for each point. */
 function pointMaterial(pixelRatio: number, reveal: number) {
@@ -189,15 +189,15 @@ export function createHeroField(canvas: HTMLCanvasElement, { reduce }: SceneOpti
     group.add(new THREE.LineSegments(g, m));
     return { list, a, g, m, opacity };
   };
-  const lines = [mkLines(edges, 0xd9c7b2, 0.12), mkLines(hot, 0xe0935a, 0.85)];
+  const lines = [mkLines(edges, 0xd6cfcd, 0.12), mkLines(hot, 0xf2836f, 0.85)];
 
   const tex = glowTexture();
   const sprite = (color: number) =>
     new THREE.Sprite(
       new THREE.SpriteMaterial({ map: tex, color, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }),
     );
-  const glow = sprite(0xb4521f);
-  const core = sprite(0xfff3e6);
+  const glow = sprite(0xec4d36);
+  const core = sprite(0xfff1ee);
   group.add(glow, core);
 
   let mx = 0;
@@ -283,7 +283,7 @@ export function createTunnel(
   const col = new Float32Array(N * 3);
   const size = new Float32Array(N);
   const gen = new Float32Array(N);
-  const stops = [new THREE.Color("#6b5d50"), CREAM, EMBER, RUST, CREAM];
+  const stops = [new THREE.Color("#6b6565"), CREAM, EMBER, RUST, CREAM];
   for (let r = 0, i = 0; r < R; r++) {
     const f = (r / (R - 1)) * (stops.length - 1);
     const c = stops[Math.floor(f)]!.clone().lerp(stops[Math.min(stops.length - 1, Math.floor(f) + 1)]!, f % 1);
@@ -311,7 +311,7 @@ export function createTunnel(
   lg.setAttribute("position", new THREE.Float32BufferAttribute(lp, 3));
   const links = new THREE.LineSegments(
     lg,
-    new THREE.LineBasicMaterial({ color: 0xe0935a, transparent: true, opacity: 0.1, depthWrite: false }),
+    new THREE.LineBasicMaterial({ color: 0xf2836f, transparent: true, opacity: 0.1, depthWrite: false }),
   );
   scene.add(links);
   scene.fog = new THREE.Fog(new THREE.Color(fog), 4, 20);

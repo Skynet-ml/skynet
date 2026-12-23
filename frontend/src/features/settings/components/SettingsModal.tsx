@@ -8,6 +8,12 @@ import { StorageUsageBar } from "@/shared/ui/progress-bar";
 import * as React from "react";
 import Link from "next/link";
 import { useTableSort } from "@/shared/hooks/use-table-sort";
+import {
+  prefetchResource,
+  useCachedResource,
+  useResourceAccount,
+} from "@/shared/hooks/use-cached-resource";
+import { sessionIdentity } from "@/shared/lib/session-identity";
 import { createPortal } from "react-dom";
 import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
@@ -47,7 +53,7 @@ import {
 import { Button } from "@/shared/ui/primitives/button";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { WalletTab, UsageTab, ByokKeysSection } from "@/features/billing";
-import { ConnectorsTab, SavedSecretsSection } from "@/features/connectors";
+import { ConnectorsTab, SavedSecretsSection, prefetchSavedSecrets } from "@/features/connectors";
 import { LocalCliUsagePanel } from "@/features/local-usage";
 import { AdminDashboard } from "@/features/dashboard";
 import { ExperienceLevelControl } from "@/features/experience";
@@ -77,6 +83,7 @@ import {
   useColumnResize,
 } from "@/shared/ui/excel-filter";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { ExportTableMenu } from "@/shared/ui/export-table-menu";
 import { msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
@@ -103,12 +110,12 @@ import {
 
 import { useSettingsModal } from "../hooks/use-settings-modal";
 import { AdminMetricsCard } from "./AdminMetricsCard";
-import { NotificationsTab } from "./NotificationsTab";
+import { NotificationsTab, prefetchNotifications } from "./NotificationsTab";
 import { CodeTab } from "./CodeTab";
-import { PrivacyTab } from "./PrivacyTab";
+import { PrivacyTab, prefetchModelPrivacy } from "./PrivacyTab";
 import { ColorThemeControl } from "./ColorThemeControl";
 import { OptimizationDefaults } from "./OptimizationDefaults";
-import { SecurityTab } from "./SecurityTab";
+import { SecurityTab, prefetchSecurity } from "./SecurityTab";
 import { SetupBillingSetting } from "./SetupBillingSetting";
 import { SETTINGS_TABS, visibleSettingsTabs, type SettingsTab } from "../lib/tabs";
 import { SettingsRow } from "@/shared/ui/settings-row";
@@ -889,7 +896,6 @@ function AdminTab() {
                         onClick={() => void addPendingUser()}
                         disabled={busy || !pendingUsername.trim() || pendingBudgetMb === ""}
                         className="size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
-                        autoTooltip={false}
                         aria-label={msg("settings.admin.storage.add_row")}
                       >
                         <Plus className="size-3.5 text-primary" />
@@ -958,16 +964,20 @@ function AdminTab() {
                           {item.updated_by || msg("settings.admin.storage.default")}
                         </TableCell>
                         <TableCell className="w-12 text-center">
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(item.username)}
-                            disabled={busy}
-                            className="close-button mx-auto disabled:opacity-50 disabled:cursor-not-allowed"
-                            aria-label={msg("settings.admin.storage.delete")}
-                          >
-                            <X aria-hidden="true" />
-                            <span className="sr-only">{msg("settings.admin.storage.delete")}</span>
-                          </button>
+                          <TooltipButton tooltip={msg("settings.admin.storage.delete")}>
+                            <button
+                              type="button"
+                              onClick={() => void handleDelete(item.username)}
+                              disabled={busy}
+                              className="close-button mx-auto disabled:opacity-50 disabled:cursor-not-allowed"
+                              aria-label={msg("settings.admin.storage.delete")}
+                            >
+                              <X aria-hidden="true" />
+                              <span className="sr-only">
+                                {msg("settings.admin.storage.delete")}
+                              </span>
+                            </button>
+                          </TooltipButton>
                         </TableCell>
                       </TableRow>
                     ))
@@ -982,12 +992,28 @@ function AdminTab() {
   );
 }
 
+// The token's last four characters and dates only; the full token never comes back after it is made.
+const API_TOKEN_KEY = "settings:api-token";
+// With no backend auth the tab reads nothing, under its own key.
+const NO_AUTH_KEY = "settings:api-token:no-auth";
+const readNoToken = () => Promise.resolve(null);
+
+/** Start the API token read before the tab opens, so the tab shows it at once. */
+function prefetchApiToken(): void {
+  void prefetchResource(API_TOKEN_KEY, getApiToken).catch(() => undefined);
+}
+
 function ApiTab() {
   const { data: session } = useSession();
   const { locale } = useLocale();
   const hasAuth = !!session?.backendAccessToken;
-  const [info, setInfo] = React.useState<ApiTokenInfo | null>(null);
-  const [loaded, setLoaded] = React.useState(false);
+  // The kept answer shows at once; the read below joins this hook's read and keeps the error text.
+  const { data: cachedInfo, set: setInfo } = useCachedResource<ApiTokenInfo | null>(
+    hasAuth ? API_TOKEN_KEY : NO_AUTH_KEY,
+    hasAuth ? getApiToken : readNoToken,
+  );
+  const info = cachedInfo ?? null;
+  const [loaded, setLoaded] = React.useState(cachedInfo !== undefined);
   const [busy, setBusy] = React.useState(false);
   const [revealed, setRevealed] = React.useState<string | null>(null);
   const [loadError, setLoadError] = React.useState<string | null>(null);
@@ -1003,7 +1029,7 @@ function ApiTab() {
     }
     setLoadError(null);
     try {
-      setInfo(await getApiToken());
+      await prefetchResource(API_TOKEN_KEY, getApiToken);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1020,14 +1046,18 @@ function ApiTab() {
     try {
       const created = await generateApiToken();
       setRevealed(created.token);
-      setInfo({ last4: created.last4, created_at: created.created_at, last_used_at: null });
+      setInfo({
+        last4: created.last4,
+        created_at: created.created_at,
+        last_used_at: null,
+      });
       toast.success(msg("settings.api.generated_toast"));
     } catch (err) {
       toast.error(userErrorMessage(err, msg("settings.api.generate_failed")));
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [setInfo]);
 
   const handleRevoke = React.useCallback(async () => {
     setBusy(true);
@@ -1041,7 +1071,7 @@ function ApiTab() {
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [setInfo]);
 
   const formatTimestamp = (iso: string) => new Date(iso).toLocaleString(getActiveIntlLocale());
   const docsUrl = `${getRuntimeEnv().apiUrl}/scalar`;
@@ -1169,7 +1199,11 @@ function ApiTab() {
           >
             <DialogTitle className="sr-only">{msg("settings.api.docs_label")}</DialogTitle>
             {referenceOpen && (
-              <iframe src={docsUrl} title={msg("settings.api.docs_label")} className="size-full border-0 border-t border-border" />
+              <iframe
+                src={docsUrl}
+                title={msg("settings.api.docs_label")}
+                className="size-full border-0 border-t border-border"
+              />
             )}
           </DialogContent>
         </Dialog>
@@ -1187,11 +1221,7 @@ function ApiTab() {
           className="size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
           aria-label={msg("settings.api.guide_action")}
         >
-          <a
-            href={docsPathForLocale(locale, "api")}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
+          <a href={docsPathForLocale(locale, "api")} target="_blank" rel="noopener noreferrer">
             <ArrowSquareOut className="size-3.5 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5" />
           </a>
         </Button>
@@ -1217,6 +1247,8 @@ const SETTINGS_RAIL_ITEM_CLASS =
 export function SettingsModal() {
   const { open, setOpen, targetTab, clearTarget, guided } = useSettingsModal();
   const { data: session } = useSession();
+  // Another account in the same page starts every tab new, so none shows the former one's data.
+  const account = useResourceAccount(sessionIdentity(session));
   const isAdmin = session?.user?.role === "admin";
   const prefersReduced = useReducedMotion();
   const [activeTab, setActiveTab] = React.useState<SettingsTab>("account");
@@ -1248,11 +1280,20 @@ export function SettingsModal() {
   React.useEffect(() => {
     if (open && !wasOpen.current) {
       track(TelemetryEvent.SettingsOpened);
+      // Read the tabs' data now, so each tab shows it at once when it opens.
+      if (tabs.includes("security")) prefetchSecurity();
+      if (tabs.includes("secrets")) prefetchSavedSecrets();
+      // The signed-out tabs read nothing, so they need no read ahead.
+      if (session?.user) {
+        if (tabs.includes("notifications")) prefetchNotifications();
+        if (tabs.includes("privacy")) prefetchModelPrivacy();
+      }
+      if (tabs.includes("api") && session?.backendAccessToken) prefetchApiToken();
       // Every plain open starts on Account; a deep link already picked its tab.
       if (!targetTab) setActiveTab("account");
     }
     wasOpen.current = open;
-  }, [open, targetTab]);
+  }, [open, targetTab, tabs, session]);
   return (
     // The setup frames a setting here from its own card over the page, so
     // while it guides, the modal is left to the setup's dim and its buttons.
@@ -1325,7 +1366,7 @@ export function SettingsModal() {
 
           <div className="min-w-0 flex-1 overscroll-contain overflow-y-auto px-4 py-4 md:px-6 md:py-5">
             <motion.div
-              key={activeTab}
+              key={`${account}:${activeTab}`}
               initial={prefersReduced ? false : { opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: prefersReduced ? 0 : 0.18, ease: [0.2, 0.8, 0.2, 1] }}

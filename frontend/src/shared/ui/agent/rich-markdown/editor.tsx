@@ -23,9 +23,16 @@ import {
   CaretDown,
   LinkBreak,
   LinkSimple,
+  ListBullets,
+  ListNumbers,
   PencilSimple,
   TextB,
+  TextHOne,
+  TextHThree,
+  TextHTwo,
   TextItalic,
+  TextT,
+  type Icon,
 } from "@/shared/ui/icons";
 import {
   DropdownMenu,
@@ -36,6 +43,7 @@ import {
 
 import { normalizeLink, parseMarkdown, schema, serializeMarkdown } from "./markdown";
 import { markdownInputRules, markdownKeymaps } from "./rules";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 const N = schema.nodes;
 const M = schema.marks;
@@ -44,11 +52,12 @@ const REPAINT = "rich-markdown-repaint";
 const MENTION = /(?<=^|\s)@[^\s@]+/g;
 // The backend's skill mention pattern (skills.py `_MENTION_RE`).
 const SKILL = /(?<![\w$])\$([A-Za-z0-9_][A-Za-z0-9_:.-]*)/g;
-// A picked command or skill, as a tinted token like Claude Code's composer.
-const TOKEN = "rounded-[4px] bg-primary/15 text-primary";
+// A picked command or skill, as a tinted token like Claude Code's composer. The text is not
+// text-primary: on a tint of its own color it is below 4.5:1.
+const TOKEN = "rounded-[4px] bg-primary/15 text-foreground";
 // A skill token is two pieces: the icon widget (left half) and the name (right half).
 const SKILL_NAME =
-  "rounded-e-[4px] bg-primary/15 text-primary pe-0.5 data-[skill-hover]:bg-primary/25";
+  "rounded-e-[4px] bg-primary/15 text-foreground pe-0.5 data-[skill-hover]:bg-primary/25";
 // Phosphor BookOpenText, bold weight: the icon of the Skills section in the `@` menu.
 const BOOK_PATH =
   "M232,44H160a43.86,43.86,0,0,0-32,13.85A43.86,43.86,0,0,0,96,44H24A12,12,0,0,0,12,56V200a12,12,0,0,0,12,12H96a20,20,0,0,1,20,20,12,12,0,0,0,24,0,20,20,0,0,1,20-20h72a12,12,0,0,0,12-12V56A12,12,0,0,0,232,44ZM96,188H36V68H96a20,20,0,0,1,20,20V192.81A43.79,43.79,0,0,0,96,188Zm124,0H160a43.71,43.71,0,0,0-20,4.83V88a20,20,0,0,1,20-20h60ZM164,96h32a12,12,0,0,1,0,24H164a12,12,0,0,1,0-24Zm44,52a12,12,0,0,1-12,12H164a12,12,0,0,1,0-24h32A12,12,0,0,1,208,148Z";
@@ -57,7 +66,7 @@ const BOOK_PATH =
 function skillIcon(name: string, at: number): HTMLElement {
   const box = document.createElement("span");
   box.className =
-    "cursor-text rounded-s-[4px] bg-primary/15 text-primary ps-0.5 data-[skill-hover]:bg-primary/25";
+    "cursor-text rounded-s-[4px] bg-primary/15 text-foreground ps-0.5 data-[skill-hover]:bg-primary/25";
   box.setAttribute("aria-hidden", "true");
   box.dataset.skillIcon = "";
   box.dataset.skillName = name;
@@ -301,13 +310,21 @@ const STYLE_LABEL: Record<BlockStyle, () => string> = {
   bullet: () => msg("agent.format.bulleted"),
 };
 const STYLES: BlockStyle[] = ["text", "h1", "h2", "h3", "ordered", "bullet"];
+const STYLE_ICON: Record<BlockStyle, Icon> = {
+  text: TextT,
+  h1: TextHOne,
+  h2: TextHTwo,
+  h3: TextHThree,
+  ordered: ListNumbers,
+  bullet: ListBullets,
+};
 
 const POPUP = cn(
   "rich-md-popup absolute z-30 flex items-center gap-0.5 rounded-xl border border-border/70 bg-popover p-1 text-popover-foreground shadow-[var(--shadow-float)]",
   "motion-safe:animate-in motion-safe:fade-in-0 motion-safe:zoom-in-95 motion-safe:duration-150",
 );
 const TOOL = cn(
-  "inline-flex h-7 min-w-7 shrink-0 items-center justify-center gap-1 rounded-lg px-1.5 text-xs text-muted-foreground transition-colors",
+  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex h-7 min-w-7 shrink-0 items-center justify-center gap-1 rounded-lg px-1.5 text-xs text-muted-foreground transition-colors duration-150 ease-out motion-reduce:transition-none",
   "hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
   "aria-pressed:bg-accent aria-pressed:text-foreground any-pointer-coarse:h-11 any-pointer-coarse:min-w-11",
 );
@@ -663,33 +680,39 @@ export function RichMarkdownEditor({
             />
           ) : (
             <>
-              <button
-                type="button"
-                className={TOOL}
-                aria-label={msg("agent.format.link")}
-                aria-pressed={Boolean(selectionLink)}
-                onClick={() => setLinkEdit("toolbar")}
-              >
-                <LinkSimple className="size-3.5" aria-hidden />
-              </button>
-              <button
-                type="button"
-                className={TOOL}
-                aria-label={msg("agent.format.bold")}
-                aria-pressed={state ? markActive(state, M.strong) : false}
-                onClick={() => run(toggleMark(M.strong))}
-              >
-                <TextB className="size-3.5" aria-hidden />
-              </button>
-              <button
-                type="button"
-                className={TOOL}
-                aria-label={msg("agent.format.italic")}
-                aria-pressed={state ? markActive(state, M.em) : false}
-                onClick={() => run(toggleMark(M.em))}
-              >
-                <TextItalic className="size-3.5" aria-hidden />
-              </button>
+              <TooltipButton tooltip={msg("agent.format.link")} side="top">
+                <button
+                  type="button"
+                  className={TOOL}
+                  aria-label={msg("agent.format.link")}
+                  aria-pressed={Boolean(selectionLink)}
+                  onClick={() => setLinkEdit("toolbar")}
+                >
+                  <LinkSimple className="size-3.5" aria-hidden />
+                </button>
+              </TooltipButton>
+              <TooltipButton tooltip={msg("agent.format.bold")} side="top">
+                <button
+                  type="button"
+                  className={TOOL}
+                  aria-label={msg("agent.format.bold")}
+                  aria-pressed={state ? markActive(state, M.strong) : false}
+                  onClick={() => run(toggleMark(M.strong))}
+                >
+                  <TextB className="size-3.5" aria-hidden />
+                </button>
+              </TooltipButton>
+              <TooltipButton tooltip={msg("agent.format.italic")} side="top">
+                <button
+                  type="button"
+                  className={TOOL}
+                  aria-label={msg("agent.format.italic")}
+                  aria-pressed={state ? markActive(state, M.em) : false}
+                  onClick={() => run(toggleMark(M.em))}
+                >
+                  <TextItalic className="size-3.5" aria-hidden />
+                </button>
+              </TooltipButton>
               <span aria-hidden className="mx-0.5 h-4 w-px bg-border" />
               <DropdownMenu open={stylesOpen} onOpenChange={setStylesOpen} modal={false}>
                 <DropdownMenuTrigger asChild>
@@ -706,17 +729,21 @@ export function RichMarkdownEditor({
                     view?.focus();
                   }}
                 >
-                  {STYLES.map((s) => (
-                    <DropdownMenuItem
-                      key={s}
-                      aria-checked={s === style}
-                      role="menuitemradio"
-                      onSelect={() => view && applyStyle(view, s)}
-                      className={cn(s === style && "font-medium")}
-                    >
-                      {STYLE_LABEL[s]()}
-                    </DropdownMenuItem>
-                  ))}
+                  {STYLES.map((s) => {
+                    const StyleIcon = STYLE_ICON[s];
+                    return (
+                      <DropdownMenuItem
+                        key={s}
+                        aria-checked={s === style}
+                        role="menuitemradio"
+                        onSelect={() => view && applyStyle(view, s)}
+                        className={cn(s === style && "font-medium")}
+                      >
+                        <StyleIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                        {STYLE_LABEL[s]()}
+                      </DropdownMenuItem>
+                    );
+                  })}
                 </DropdownMenuContent>
               </DropdownMenu>
             </>
@@ -784,31 +811,37 @@ function LinkPopover({
           <bdi dir="ltr" className="max-w-56 truncate px-1.5 text-xs text-muted-foreground">
             {href}
           </bdi>
-          <a
-            href={href}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={TOOL}
-            aria-label={msg("agent.format.open_link")}
-          >
-            <ArrowSquareOut className="size-3.5" aria-hidden />
-          </a>
-          <button
-            type="button"
-            className={TOOL}
-            aria-label={msg("agent.format.edit_link")}
-            onClick={onEdit}
-          >
-            <PencilSimple className="size-3.5" aria-hidden />
-          </button>
-          <button
-            type="button"
-            className={TOOL}
-            aria-label={msg("agent.format.remove_link")}
-            onClick={onRemove}
-          >
-            <LinkBreak className="size-3.5" aria-hidden />
-          </button>
+          <TooltipButton tooltip={msg("agent.format.open_link")} side="top">
+            <a
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={TOOL}
+              aria-label={msg("agent.format.open_link")}
+            >
+              <ArrowSquareOut className="size-3.5 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5" aria-hidden />
+            </a>
+          </TooltipButton>
+          <TooltipButton tooltip={msg("agent.format.edit_link")} side="top">
+            <button
+              type="button"
+              className={TOOL}
+              aria-label={msg("agent.format.edit_link")}
+              onClick={onEdit}
+            >
+              <PencilSimple className="size-3.5" aria-hidden />
+            </button>
+          </TooltipButton>
+          <TooltipButton tooltip={msg("agent.format.remove_link")} side="top">
+            <button
+              type="button"
+              className={TOOL}
+              aria-label={msg("agent.format.remove_link")}
+              onClick={onRemove}
+            >
+              <LinkBreak className="size-3.5" aria-hidden />
+            </button>
+          </TooltipButton>
         </>
       )}
     </div>

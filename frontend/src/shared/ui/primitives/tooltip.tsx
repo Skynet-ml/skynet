@@ -157,8 +157,8 @@ function useTooltipTriggerContext() {
   return React.useContext(TooltipTriggerContext);
 }
 
-// BoardUI tooltip (SKY-263): a light card surface with a hairline border, a
-// stroked caret, and a short scale-and-blur entrance (`.bui-tooltip` in
+// BoardUI tooltip (SKY-263): an ink fill (where the Claude app uses gray, Gilad 2026-12-22), a
+// filled caret, and a short scale-and-blur entrance (`.bui-tooltip` in
 // boardui.css). Radix rotates the caret for each side.
 function TooltipContent({
   className,
@@ -179,7 +179,9 @@ function TooltipContent({
         collisionPadding={collisionPadding}
         className={cn(
           "bui-tooltip max-w-[min(240px,var(--radix-tooltip-content-available-width))] break-words",
-          "w-fit origin-(--radix-tooltip-content-transform-origin) rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs font-medium text-pretty text-foreground shadow-[var(--shadow-float)]",
+          "w-fit origin-(--radix-tooltip-content-transform-origin) rounded-lg bg-ink-fill px-2.5 py-1.5 text-xs font-medium text-pretty text-on-ink-fill shadow-[var(--shadow-float)]",
+          // Tooltip bodies use muted and foreground text; repoint them so they read on the ink fill.
+          "[--foreground:var(--on-ink-fill)] [--muted-foreground:color-mix(in_srgb,var(--on-ink-fill)_75%,transparent)]",
           className,
         )}
         style={{ zIndex: 50 }}
@@ -190,7 +192,7 @@ function TooltipContent({
           <TooltipPrimitive.Arrow asChild width={12} height={7}>
             <svg
               viewBox="0 0 12 7"
-              className="overflow-visible fill-card stroke-border drop-shadow-[0_1px_1px_rgb(0_0_0/0.05)]"
+              className="overflow-visible fill-ink-fill drop-shadow-[0_1px_1px_rgb(0_0_0/0.05)]"
               style={{ zIndex: 50, transform: "translateY(-1px)" }}
             >
               <path d="M0 0 L6 6 L12 0" />

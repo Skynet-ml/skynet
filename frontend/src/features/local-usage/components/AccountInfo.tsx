@@ -6,6 +6,7 @@ import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { msg } from "@/shared/lib/messages";
 import { Crown, Envelope, Info } from "@/shared/ui/icons";
 import { InfoRows } from "@/shared/ui/info-rows";
+import { Button } from "@/shared/ui/primitives/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import type { CliAccount } from "../lib/cli-usage";
 
@@ -14,13 +15,9 @@ export function AccountInfo({ cli, account }: { cli: CliProvider; account: CliAc
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <button
-          type="button"
-          aria-label={msg("localUsage.accountInfo")}
-          className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
-        >
+        <Button variant="plain" size="icon-xs" aria-label={msg("localUsage.accountInfo")}>
           <Info className="size-4" aria-hidden="true" />
-        </button>
+        </Button>
       </TooltipTrigger>
       <TooltipContent
         side="top"

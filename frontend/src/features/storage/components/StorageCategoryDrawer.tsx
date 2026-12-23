@@ -24,6 +24,7 @@ import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { StorageItemRow } from "./StorageItemRow";
 import { categoryMeta } from "../lib/categories";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 /** Ids per bulk-delete request. The progress dialog advances one chunk at a time,
  *  and batches no larger than this delete in a single request (no progress bar). */
@@ -227,7 +228,7 @@ export function StorageCategoryDrawer({
               </p>
             ) : list.length === 0 ? (
               <div className="py-6">
-                <EmptyState icon={HardDrive} title={msg("storage.items.empty")} />
+                <EmptyState icon={HardDrive} iconWrap="tile" title={msg("storage.items.empty")} />
               </div>
             ) : (
               <ul className="flex flex-col">
@@ -248,15 +249,17 @@ export function StorageCategoryDrawer({
           {selected.size > 0 && (
             <div className="shrink-0 flex items-center justify-between gap-3 border-t border-border/40 bg-background/95 px-4 py-3 backdrop-blur supports-[backdrop-filter]:bg-background/80">
               <div className="flex min-w-0 items-center gap-2">
-                <button
-                  type="button"
-                  className="close-button shrink-0"
-                  onClick={clearSelection}
-                  disabled={busy}
-                  aria-label={msg("storage.select.clear")}
-                >
-                  <X />
-                </button>
+                <TooltipButton tooltip={msg("storage.select.clear")}>
+                  <button
+                    type="button"
+                    className="close-button shrink-0"
+                    onClick={clearSelection}
+                    disabled={busy}
+                    aria-label={msg("storage.select.clear")}
+                  >
+                    <X />
+                  </button>
+                </TooltipButton>
                 <span className="truncate text-sm tabular-nums text-foreground">
                   {formatMsg("storage.bulk.bar.summary", {
                     n: selected.size,

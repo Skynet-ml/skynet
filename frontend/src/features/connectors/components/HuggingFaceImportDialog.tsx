@@ -404,7 +404,6 @@ export function HuggingFaceImportDialog({
                   asChild
                   variant="ghost"
                   size="icon-sm"
-                  autoTooltip={false}
                   aria-label={msg("hf_import.view_on_hub")}
                   className="shrink-0 text-muted-foreground hover:text-foreground"
                 >
@@ -413,7 +412,7 @@ export function HuggingFaceImportDialog({
                     target="_blank"
                     rel="noreferrer noopener"
                   >
-                    <ArrowSquareOut className="size-4" />
+                    <ArrowSquareOut className="size-4 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5" />
                   </a>
                 </Button>
               </div>

@@ -2,7 +2,7 @@
 
 import { InlineWarningRow } from "@/shared/ui/inline-warning-row";
 import * as React from "react";
-import { Copy, Database, PencilSimple, Trash } from "@/shared/ui/icons";
+import { CopySimple, Database, PencilSimple, Trash } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { toast } from "react-toastify";
 import { Badge } from "@/shared/ui/primitives/badge";
@@ -206,7 +206,6 @@ export function DatasetCard({
                 size="icon-sm"
                 className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                 onClick={() => setDeleteOpen(true)}
-                autoTooltip={false}
                 aria-label={msg("datasets.action.delete")}
               >
                 <Trash className="size-4" />
@@ -226,7 +225,7 @@ export function DatasetCard({
                   {cloning ? (
                     <Spinner />
                   ) : (
-                    <Copy className="size-4" />
+                    <CopySimple className="size-4" />
                   )}
                 </Button>
               </TooltipButton>

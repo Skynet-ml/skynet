@@ -146,7 +146,7 @@ function DownloadsContent({ headingId }: { headingId: string }) {
                 {MAC_BUILDS.map(({ arch, icon: Icon, label }) => (
                   <DropdownMenuItem key={arch} asChild>
                     <a href={macDownloadUrl(arch)}>
-                      <Icon className="size-4 shrink-0" aria-hidden="true" />
+                      <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                       {msg(label)}
                     </a>
                   </DropdownMenuItem>
@@ -193,9 +193,9 @@ export function DownloadsPage() {
                 <Link
                   href="/"
                   aria-label={msg("downloads.back")}
-                  className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 max-lg:size-11"
+                  className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 max-lg:size-11"
                 >
-                  <ArrowLeft className="size-4 rtl:-scale-x-100" aria-hidden="true" />
+                  <ArrowLeft className="size-4 rtl:-scale-x-100 group-hover/btn:-translate-x-0.5 rtl:group-hover/btn:translate-x-0.5" aria-hidden="true" />
                 </Link>
               </TooltipTrigger>
               <TooltipContent>{msg("downloads.back")}</TooltipContent>
@@ -203,7 +203,7 @@ export function DownloadsPage() {
             <span className="truncate text-sm font-medium">{msg("downloads.title")}</span>
           </div>
           <div className="flex h-8 shrink-0 items-center rounded-md border border-border p-0.5">
-            <LanguageSwitcher className="h-7 min-h-0 min-w-0 rounded border-0 px-1.5 font-medium text-muted-foreground hover:bg-transparent hover:text-foreground lg:min-h-0" />
+            <LanguageSwitcher className="h-7 min-h-0 min-w-0 rounded border-0 bg-transparent px-1.5 text-xs font-medium text-muted-foreground backdrop-blur-none hover:bg-transparent hover:text-foreground lg:min-h-0" />
             <span className="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
             <DocsThemeToggle
               inline
@@ -220,7 +220,7 @@ export function DownloadsPage() {
                 <Link
                   href={docs}
                   aria-label={msg("downloads.docs")}
-                  className="inline-flex size-7 items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                  className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
                 >
                   <BookOpen className="size-3.5" aria-hidden="true" />
                 </Link>

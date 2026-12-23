@@ -8,7 +8,7 @@ import { type EmailResult, HostedLinkClient, type SignInProvider, type LinkCheck
 import { isOpenAppUrl, parseTheme, pickTheme, type Theme } from "./theme";
 import { childPath, containerBin, probeDocker, searchDirs, type DockerStatus } from "./cli-detect";
 import { bundledContainerBin, ensureRuntime, removeSandboxes, type RuntimeCtx } from "./container-runtime";
-import { allocatePorts, type PortPlan } from "./ports";
+import { allocatePorts, canBind, type PortPlan } from "./ports";
 import { installPiLauncher, piEnv } from "./pi";
 import { buildLogReport } from "./log-report";
 import { holdQuitUntilStopped, stopServices } from "./quit";
@@ -99,6 +99,7 @@ let dockerStatus: DockerStatus = { path: null, running: false, error: null };
 const copyChoice = new OneTryChoice();
 let api: ManagedProcess | null = null;
 let frontend: ManagedProcess | null = null;
+let usercontentHost: ManagedProcess | null = null;
 let postgresStarted = false;
 let frontendUrl: string | null = null;
 // The hosted app for this build; replaced from the stamp when the stack starts.
@@ -234,7 +235,7 @@ let reportedTheme: Theme | null = null;
 const currentTheme = () => pickTheme(reportedTheme, nativeTheme.shouldUseDarkColors);
 
 // Matches --bg in onboarding.css and the web app, so no light flash shows in dark mode.
-const windowBackground = () => (currentTheme() === "dark" ? "#1c1814" : "#f5f0ea");
+const windowBackground = () => (currentTheme() === "dark" ? "#1d1b1b" : "#ffffff");
 
 /**
  * The Helper binary runs Node without a Dock icon (its bundle sets LSUIElement);
@@ -511,6 +512,18 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   });
   frontend.start();
   recordStarted("frontend", frontend.pid);
+  // Charts load from the sandbox host page. A packaged build uses the hosted
+  // domain; dev mode has no NEXT_PUBLIC_USERCONTENT_BASE, so the web app points
+  // at the local host page server, which nothing else starts.
+  if (sourceMode && (await canBind(3100, "127.0.0.1"))) {
+    usercontentHost = new ManagedProcess("usercontent", nodeBinary(), [path.join(repoRoot, "usercontent", "serve.mjs"), "3100"], {
+      env: buildChildEnv(process.env, { PATH: loginPath, ELECTRON_RUN_AS_NODE: "1" }),
+      cwd: repoRoot,
+      logFile: path.join(logsDir, "usercontent.log"),
+    });
+    usercontentHost.start();
+    recordStarted("usercontent", usercontentHost.pid);
+  }
   const feProc = frontend;
   await waitFor("The web app", async () => (await httpStatus(`${feOrigin}/api/auth/session`)) === 200, {
     timeoutMs: 120_000,
@@ -804,12 +817,16 @@ async function stopStack(): Promise<void> {
   signInUrl = null;
   const fe = frontend;
   const be = api;
+  const host = usercontentHost;
+  usercontentHost = null;
   const ctx = postgresStarted ? runtimeCtx : null;
   frontend = null;
   api = null;
   frontendUrl = null;
   await stopServices({
-    frontend: async () => fe?.stop(FRONTEND_STOP_GRACE_MS),
+    frontend: async () => {
+      await Promise.all([fe?.stop(FRONTEND_STOP_GRACE_MS), host?.stop(FRONTEND_STOP_GRACE_MS)]);
+    },
     api: async () => be?.stop(),
     postgres: async () => {
       if (ctx) await stopPostgres(ctx);

@@ -5,6 +5,7 @@ import { Warning, X } from "@/shared/ui/icons";
 
 import { cn } from "@/shared/lib/utils";
 import { msg } from "@/shared/lib/messages";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 interface InlineWarningRowProps {
   /** Headline rendered in semibold above the message. Optional. */
@@ -51,14 +52,16 @@ export function InlineWarningRow({
         </div>
       </div>
       {onDismiss && (
-        <button
-          type="button"
-          onClick={onDismiss}
-          aria-label={dismissLabel ?? msg("shared.dismiss")}
-          className="close-button shrink-0"
-        >
-          <X />
-        </button>
+        <TooltipButton tooltip={dismissLabel ?? msg("shared.dismiss")}>
+          <button
+            type="button"
+            onClick={onDismiss}
+            aria-label={dismissLabel ?? msg("shared.dismiss")}
+            className="close-button shrink-0"
+          >
+            <X />
+          </button>
+        </TooltipButton>
       )}
     </div>
   );

@@ -17,11 +17,14 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
-import { ArrowsClockwise, Plus, SignOut, Trash, Wrench } from "@/shared/ui/icons";
+import { ArrowsClockwise, Desktop, Plus, SignOut, Trash, Wrench } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
+import { EmptyState } from "@/shared/ui/empty-state";
 import { KeyFormActions } from "@/shared/ui/key-form-actions";
-import { LoadingState } from "@/shared/ui/loading-state";
+// The bare package, not shared/ui/skeleton: the root layout already loads the bone
+// styles and theme, and the stylesheet import would break the node tests that load this file.
+import Skeleton from "react-loading-skeleton";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Segmented } from "@/shared/ui/segmented";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
@@ -143,6 +146,29 @@ function LocalToolApprovals({
       onModeChange={(tool, mode) => void setMode(tool, mode)}
       disabled={saving}
     />
+  );
+}
+
+/** The server list while it loads: two bones in the shape of a server row. */
+function LocalServersSkeleton() {
+  return (
+    <div role="status">
+      <span className="sr-only">{msg("share.loading")}</span>
+      <ul aria-hidden="true" className="flex flex-col gap-2.5">
+        {Array.from({ length: 2 }, (_, row) => (
+          <li
+            key={row}
+            className="flex items-center gap-3 rounded-lg border border-border/50 px-3 py-2.5"
+          >
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <Skeleton width="30%" height={14} />
+              <Skeleton width="60%" height={12} />
+            </div>
+            <Skeleton width={32} height={18} borderRadius={9} />
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -650,13 +676,27 @@ export function LocalMcpServers() {
   return (
     <section className="flex flex-col gap-2.5">
       {loading && servers.length === 0 ? (
-        <LoadingState className="py-4" />
+        <LocalServersSkeleton />
       ) : error && servers.length === 0 ? (
         <div className="flex items-center justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5">
           <p className="text-sm text-muted-foreground">{msg("connectors.local_mcp.error")}</p>
           <RetryIconButton label={msg("connectors.retry")} onClick={() => void load()} />
         </div>
-      ) : servers.length === 0 ? null : (
+      ) : servers.length === 0 ? (
+        adding ? null : (
+          <EmptyState
+            icon={Desktop}
+            iconWrap="tile"
+            title={msg("connectors.local_mcp.empty")}
+            description={msg("connectors.local_mcp.empty_description")}
+            action={{
+              label: msg("connectors.local_mcp.add"),
+              onClick: () => setAdding(true),
+              icon: Plus,
+            }}
+          />
+        )
+      ) : (
         <ul className="flex flex-col gap-2.5">
           {servers.map((server) => (
             <LocalServerRow
@@ -685,7 +725,7 @@ export function LocalMcpServers() {
             onSubmit={(body) => void add(body)}
             onCancel={() => setAdding(false)}
           />
-        ) : (
+        ) : servers.length === 0 ? null : (
           // Matches the Secrets section's add button.
           <Button
             type="button"

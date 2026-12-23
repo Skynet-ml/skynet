@@ -49,3 +49,20 @@ test("a hidden user message gets no item", () => {
     [[2, "shown"]],
   );
 });
+
+test("each item carries its whole text and the replies that follow it", () => {
+  const items = railItemsOf([
+    user("first\nmore"),
+    reply("a"),
+    reply("b"),
+    user("second"),
+    reply(""),
+  ]);
+  assert.deepEqual(
+    items.map((i) => [i.text, i.reply]),
+    [
+      ["first\nmore", "a\n\nb"],
+      ["second", ""],
+    ],
+  );
+});

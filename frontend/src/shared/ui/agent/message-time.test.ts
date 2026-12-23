@@ -30,13 +30,13 @@ test("shows a message under 58.5 minutes old as its narrow age (the Claude app's
   assert.equal(age(now + 30_000), "now");
 });
 
-test("gives a recent message the short date and time as its tooltip", () => {
+test("gives a recent message a Messages-style tooltip", () => {
   const text = messageTimeText(now - 5 * MIN, now, "en-US")!;
-  assert.equal(plain(text.tooltip), "Nov 12, 2026, 2:37 PM");
+  assert.equal(plain(text.tooltip), "Today 2:37 PM");
   assert.equal(plain(text.spoken), "Thursday, November 12, 2026 at 2:37 PM");
 });
 
-test("shows an older or future message as its time, with the full date as its tooltip", () => {
+test("shows an older or future message as its time, with a short tooltip and the full date for screen readers", () => {
   for (const ms of [now - 59 * MIN, at(2025, 10, 5, 9, 3) + 4_000, now + 2 * MIN]) {
     const text = messageTimeText(ms, now, "en-US")!;
     const d = new Date(ms);
@@ -46,8 +46,19 @@ test("shows an older or future message as its time, with the full date as its to
     );
   }
   const old = messageTimeText(at(2025, 10, 5, 9, 3) + 4_000, now, "en-US")!;
-  assert.equal(plain(old.tooltip), "Wednesday, November 5, 2025 at 9:03:04 AM");
+  assert.equal(plain(old.tooltip), "Nov 5, 2025, 9:03 AM");
   assert.equal(old.spoken, "Wednesday, November 5, 2025");
+});
+
+test("writes the tooltip as Messages does: day name within a week, no seconds, year only when it differs", () => {
+  const tip = (ms: number) => plain(messageTimeText(ms, now, "en-US")!.tooltip);
+  assert.equal(tip(at(2026, 10, 12, 9, 5) + 54_000), "Today 9:05 AM");
+  assert.equal(tip(at(2026, 10, 11, 14, 19)), "Yesterday 2:19 PM");
+  assert.equal(tip(at(2026, 10, 10, 14, 19)), "Tuesday 2:19 PM");
+  assert.equal(tip(at(2026, 10, 5, 14, 19)), "Thu, Nov 5, 2:19 PM");
+  assert.equal(tip(at(2025, 11, 27, 14, 19)), "Dec 27, 2025, 2:19 PM");
+  const fr = new Intl.RelativeTimeFormat("fr", { numeric: "auto" }).format(-1, "day");
+  assert.ok(messageTimeText(at(2026, 10, 11, 14, 19), now, "fr")!.tooltip.startsWith(fr));
 });
 
 test("shows no time when the message has none", () => {

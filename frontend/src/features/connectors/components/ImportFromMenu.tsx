@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { CaretDown, DownloadSimple, Plug } from "@/shared/ui/icons";
+import { CaretDown, CloudArrowDown, Plug } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   DropdownMenu,
@@ -72,7 +72,7 @@ export function ImportFromMenu({
       >
         <DropdownMenuTrigger asChild>
           <Button variant={variant} size={size} className={className} data-telemetry={telemetry}>
-            <DownloadSimple className="size-4" />
+            <CloudArrowDown className="size-4" />
             {msg("connector_import.button")}
             <CaretDown className="size-3 opacity-60" />
           </Button>
@@ -98,7 +98,7 @@ export function ImportFromMenu({
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={() => settingsModal.openTo("connectors")} className="gap-2.5">
             <span className="flex size-5 shrink-0 items-center justify-center">
-              <Plug className="size-4" />
+              <Plug className="size-4 shrink-0 text-muted-foreground" aria-hidden />
             </span>
             {msg("connector_import.connect_more")}
           </DropdownMenuItem>

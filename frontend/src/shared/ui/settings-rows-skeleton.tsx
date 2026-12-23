@@ -1,0 +1,39 @@
+"use client";
+
+import { msg } from "@/shared/lib/messages";
+import { Skeleton } from "@/shared/ui/skeleton";
+
+/**
+ * The first-read placeholder of a settings tab: rows in the exact frame of
+ * `SettingsRow` with an icon button, so the content takes their place with no
+ * layout jump.
+ */
+export function SettingsRowsSkeleton({ rows }: { rows: number }) {
+  return (
+    <div role="status">
+      <span className="sr-only">{msg("share.loading")}</span>
+      <div aria-hidden="true">
+        {Array.from({ length: rows }, (_, row) => (
+          <div
+            key={row}
+            className="flex flex-col items-stretch gap-3 border-b border-border/40 py-3 last:border-b-0 sm:flex-row sm:items-start sm:justify-between sm:gap-4"
+          >
+            <div className="flex min-w-0 flex-1 items-start gap-3">
+              <Skeleton
+                width={16}
+                height={16}
+                borderRadius={4}
+                containerClassName="mt-0.5 shrink-0"
+              />
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <Skeleton width="35%" height={14} />
+                <Skeleton width="60%" height={12} />
+              </div>
+            </div>
+            <Skeleton width={32} height={32} />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

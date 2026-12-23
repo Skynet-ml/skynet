@@ -625,14 +625,16 @@ export function CodeEditor({
                 {(result.errors.length > 0 || result.warnings.length > 0) && (
                   <CopyButton text={consoleText} ariaLabel="Copy output" copiedAriaLabel="Copied" />
                 )}
-                <button
-                  type="button"
-                  onClick={() => setResult(null)}
-                  className="close-button"
-                  aria-label="Clear"
-                >
-                  <X />
-                </button>
+                <TooltipButton tooltip={msg("explore.datepicker.clear")}>
+                  <button
+                    type="button"
+                    onClick={() => setResult(null)}
+                    className="close-button"
+                    aria-label={msg("explore.datepicker.clear")}
+                  >
+                    <X />
+                  </button>
+                </TooltipButton>
               </div>
             </div>
           )}
