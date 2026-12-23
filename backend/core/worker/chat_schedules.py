@@ -27,7 +27,13 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
 from ..service_gateway.agents.background_calls import as_utc
-from ..storage.models import AgentConversationModel, ChatScheduleModel, ChatShareGrantModel, UserModel
+from ..storage.models import (
+    AgentConversationModel,
+    AgentMessageModel,
+    ChatScheduleModel,
+    ChatShareGrantModel,
+    UserModel,
+)
 from .continuous_schedule import ScheduleRule, next_runs
 
 KIND_INTERVAL = "interval"
@@ -897,7 +903,7 @@ def note_user_turn(session: Session, username: str, conversation_id: str, trust_
 
 
 def chat_has_run(session: Session, conversation_id: str, now: datetime) -> bool:
-    """Tell whether a scheduled run works in the chat now.
+    """Tell whether a scheduled run works in the chat now, as its home chat or as the new chat of the run.
 
     Args:
         session: The open session.
@@ -907,16 +913,30 @@ def chat_has_run(session: Session, conversation_id: str, now: datetime) -> bool:
     Returns:
         True while such a run holds a live lease.
     """
-    return bool(
-        session.scalar(
-            select(func.count()).where(
+    owner = select(AgentConversationModel.username).where(AgentConversationModel.id == conversation_id)
+    leased = session.execute(
+        select(ChatScheduleModel.id, ChatScheduleModel.conversation_id, ChatScheduleModel.target).where(
+            or_(
                 ChatScheduleModel.conversation_id == conversation_id,
-                ChatScheduleModel.target == TARGET_CHAT,
-                ChatScheduleModel.lease_token.is_not(None),
-                ChatScheduleModel.lease_until > now,
-            )
+                ChatScheduleModel.username == owner.scalar_subquery(),
+            ),
+            ChatScheduleModel.lease_token.is_not(None),
+            ChatScheduleModel.lease_until > now,
         )
+    ).all()
+    if any(row.target == TARGET_CHAT and row.conversation_id == conversation_id for row in leased):
+        return True
+    in_new_chats = {row.id for row in leased if row.target != TARGET_CHAT}
+    if not in_new_chats:
+        return False
+    # The schedule stores a run's new chat only when the run ends. Until then the chat's own newest turn names it.
+    metas = session.scalars(
+        select(AgentMessageModel.router_metadata)
+        .where(AgentMessageModel.conversation_id == conversation_id, AgentMessageModel.role == "user")
+        .order_by(AgentMessageModel.id.desc())
     )
+    newest: dict[str, Any] = next((meta or {} for meta in metas if not (meta or {}).get("steer")), {})
+    return (newest.get("scheduled") or {}).get("id") in in_new_chats
 
 
 def due_schedules(session: Session, now: datetime, limit: int) -> list[str]:

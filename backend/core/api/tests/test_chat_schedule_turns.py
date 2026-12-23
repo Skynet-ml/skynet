@@ -52,6 +52,7 @@ from .. import auth as auth_mod
 from ..errors import DomainError
 from ..routers import chat_schedules as routes_mod
 from ..routers import generalist_agent as agent_mod
+from ..routers._chat_window import stored_window
 from ..routers.agent_history import create_agent_history_router
 from ..routers.chat_schedules import create_chat_schedules_router
 from ..routers.chat_share import create_chat_share_router
@@ -143,7 +144,7 @@ class _World:
         Args:
             text: The message.
             *steps: The model's script for the turn.
-            chat: The chat, or ``None`` for a new one.
+            chat: The chat, whose stored history goes with the message, or ``None`` for a new one.
             trust: The permission mode.
             **extra: More request fields.
 
@@ -152,9 +153,13 @@ class _World:
         """
         if steps:
             self.turns.append(list(steps))
+        history: list[dict[str, Any]] = []
+        if chat is not None:
+            with Session(self.engine) as session:
+                history, _ = stored_window(session, chat)
         body = {
             "user_message": text,
-            "chat_history": [],
+            "chat_history": history,
             "wizard_state": {},
             "trust_mode": trust,
             "conversation_id": chat,
@@ -1616,3 +1621,132 @@ async def test_a_scheduled_run_moves_the_chats_saved_time_with_each_write(
         assert world.messages(chat)[-1][1] == "Still green."
     else:
         assert "done" not in events
+
+
+_STARTS: dict[str, dict[str, Any]] = {
+    "send": {},
+    "retry": {"regenerate": True},
+    "edit": {"edit_user_text": "Check the build."},
+}
+
+
+@pytest.mark.parametrize("how", _STARTS)
+@pytest.mark.parametrize("new_chat", [False, True])
+@pytest.mark.parametrize("state", ["starts", "runs", "stores its reply"])
+async def test_one_turn_at_a_time_and_the_next_one_sees_the_run(
+    world: _World, monkeypatch: pytest.MonkeyPatch, how: str, new_chat: bool, state: str
+) -> None:
+    """No turn starts beside a run in the chat where it works, and the next one needs the run's reply (SCH-g)."""
+    home = await _loop_chat(world, new_chat_each_run=new_chat)
+    world.now += timedelta(minutes=10)
+    inside, gate = threading.Event(), threading.Event()
+    real_wrap, real_store = agent_mod._wrap_with_persistence, agent_mod._persist_assistant_turn
+
+    async def late_wrap(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        """Hold the turn after its prompt is stored and before its first mark.
+
+        Args:
+            *args: The wrapper's arguments.
+            **kwargs: The wrapper's keyword arguments.
+
+        Yields:
+            The turn's events.
+        """
+        inside.set()
+        await asyncio.to_thread(gate.wait, 60)
+        async for event in real_wrap(*args, **kwargs):
+            yield event
+
+    def late_store(*args: Any, **kwargs: Any) -> Any:
+        """Hold the finished turn before its reply is stored.
+
+        Args:
+            *args: The write's arguments.
+            **kwargs: The write's keyword arguments.
+
+        Returns:
+            What the write returns.
+        """
+        inside.set()
+        gate.wait(60)
+        return real_store(*args, **kwargs)
+
+    if state == "starts":
+        monkeypatch.setattr(agent_mod, "_wrap_with_persistence", late_wrap)
+    elif state == "stores its reply":
+        monkeypatch.setattr(agent_mod, "_persist_assistant_turn", late_store)
+    else:
+        world.hold = asyncio.Event()
+    world.turns.append(["Run report."])
+    tasks = await world.runner.sweep()
+    try:
+        if world.hold is not None:
+            await asyncio.wait_for(world.held.wait(), 60)
+        else:
+            assert await asyncio.to_thread(inside.wait, 60)
+        with Session(world.engine) as session:
+            chats = session.scalars(select(AgentConversationModel.id)).all()
+        chat = next(row for row in chats if row != home) if new_chat else home
+        schedule = world.rows()[0].id
+        for action in ("pause", "resume"):
+            assert (await world.call("POST", f"/chat-schedules/{schedule}/{action}")).status_code == 200
+        assert await world.runner.sweep() == []
+        refused = await world.say("What did you find?", chat=chat, **_STARTS[how])
+        assert (refused.status_code, refused.json()) == (409, {"code": "agent.schedule.running"})
+    finally:
+        gate.set()
+        if world.hold is not None:
+            world.hold.set()
+            world.hold = None
+        await asyncio.wait_for(asyncio.gather(*tasks), 60)
+    after_run = world.messages(chat)
+    assert [text for _, text, _ in after_run[-2:]] == ["Check the build.", "Run report."]
+    if how != "edit":
+        # The client still shows the chat as it was before the run.
+        with Session(world.engine) as session:
+            shown = stored_window(session, chat)[0]
+        for stale in (shown[:-2], shown[:-1]):
+            refused = await world.say("What did you find?", chat=chat, chat_history=stale, **_STARTS[how])
+            assert (refused.status_code, refused.json()) == (409, {"code": "agent.schedule.running"})
+        assert world.messages(chat) == after_run
+    answer = await world.say("What did you find?", "Nothing.", chat=chat, **_STARTS[how])
+    assert answer.status_code == 200, answer.text
+    assert [text for _, text, _ in world.messages(chat)[-2:]] == ["What did you find?", "Nothing."]
+    if how != "edit":
+        assert world.messages(chat)[:-2] == after_run
+        assert "Run report." in json.dumps(world.models[-1].requests[0]["messages"])
+
+
+async def test_a_scheduled_turn_waits_when_a_turn_was_stored_after_it_read_the_chat(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A user's turn that ends between the read and the claim is not missing from the run's history."""
+    chat = await _loop_chat(world)
+    world.now += timedelta(minutes=10)
+    real = agent_mod.stored_window
+    monkeypatch.setattr(
+        agent_mod, "stored_window", lambda session, conversation_id: (real(session, conversation_id)[0][:-1], None)
+    )
+    before = world.messages(chat)
+    await world.sweep("never")
+    row = world.rows()[0]
+    assert (row.status, row.reason, row.failure_streak, row.lease_token) == ("active", "busy", 0, None)
+    assert world.messages(chat) == before
+
+
+async def test_a_run_in_its_new_chat_does_not_close_the_other_chats(world: _World) -> None:
+    """While a run works in its own chat, the home chat and the previous run's chat take a message."""
+    home = await _loop_chat(world, new_chat_each_run=True)
+    world.now += timedelta(minutes=10)
+    await world.sweep("First report.")
+    previous = world.rows()[0].last_conversation_id
+    world.now += timedelta(minutes=10)
+    world.hold = asyncio.Event()
+    world.turns.append(["Second report."])
+    tasks = await world.runner.sweep()
+    await asyncio.wait_for(world.held.wait(), 60)
+    gate, world.hold = world.hold, None
+    for chat in (home, previous):
+        assert (await world.say("Thanks.", "Welcome.", chat=chat)).status_code == 200
+    gate.set()
+    await asyncio.wait_for(asyncio.gather(*tasks), 60)

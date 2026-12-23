@@ -405,14 +405,19 @@ function turnFastMode(fast: boolean, sent: string | null): boolean {
   return sentFastMode(fast, sent) || (fast && !!hostCliCapabilities(sent)?.has("fast_mode"));
 }
 
+/** The server's refusal of a turn while a scheduled run works, or whose history lacks that run's reply. */
+export const SCHEDULE_RUNNING_CODE = "agent.schedule.running";
+
 /**
  * The saved messages, plus the chat's last user turn when the user stopped it before the server
- * saved it. Only such a turn has no reply text and is one user turn more than the saved chat has.
+ * saved it, or the server refused it. Only such a turn has no reply text and is once more in the
+ * shown chat than in the saved one.
  */
-function withUnsentTurn(shown: AgentMessage[], saved: AgentMessage[]): AgentMessage[] {
-  const at = shown.findLastIndex((m) => m.role === "user" && !m.hidden);
+function withUnsentTurn(shown: AgentMessage[], saved: AgentMessage[], refused: boolean): AgentMessage[] {
+  const at = shown.findLastIndex((m) => m.role === "user" && !m.scheduled && (refused || !m.hidden));
   if (at < 0 || shown.slice(at + 1).some((m) => m.content || m.toolCalls?.length)) return saved;
-  const turns = (list: AgentMessage[]) => list.filter((m) => m.role === "user" && !m.hidden).length;
+  const turns = (list: AgentMessage[]) =>
+    list.filter((m) => m.role === "user" && !m.scheduled && m.content === shown[at]!.content).length;
   return turns(shown) > turns(saved) ? [...saved, ...shown.slice(at)] : saved;
 }
 
@@ -2123,7 +2128,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     async (id: string, read: () => Promise<SavedMessages | null>): Promise<boolean> => {
       const settled = () => {
         const session = [...sessionsRef.current.values()].find((s) => s.conversationId === id);
-        if (!session || isBusy(session) || session.status === "error") return null;
+        if (!session || isBusy(session)) return null;
+        // Another error keeps its chat as it is for Retry. This one needs the run's reply before Retry.
+        if (session.status === "error" && session.errorCode !== SCHEDULE_RUNNING_CODE) return null;
         return runtimesRef.current.get(session.key)?.unsavedEdit ? null : session;
       };
       for (let before = settled(); before; before = settled()) {
@@ -2133,8 +2140,16 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         if (!now) return false;
         // A turn that began and ended during the read is not in this answer, so read again.
         if (now.messages !== before.messages) continue;
-        patchMessages(now.key, (prev) => withUnsentTurn(prev, loaded.messages));
-        patchSession(now.key, { savedAt: loaded.updatedAt });
+        const refused = now.status === "error";
+        const messages = withUnsentTurn(now.messages, loaded.messages, refused);
+        patchMessages(now.key, () => messages);
+        patchSession(now.key, {
+          savedAt: loaded.updatedAt,
+          // The saved chat already holds the refused message, so Retry would send another turn again.
+          ...(refused && messages === loaded.messages
+            ? { status: "idle", statusLabel: "", error: null, errorCode: null }
+            : {}),
+        });
         return true;
       }
       return false;

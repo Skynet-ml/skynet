@@ -1945,3 +1945,54 @@ test("an open chat shows a scheduled run's messages after one read, also when no
     await chat.unmount();
   }
 });
+
+for (const how of ["send", "hidden send", "retry of a saved message"] as const) {
+  test(`a ${how} that a scheduled run refused gets the run's reply, and Retry sends all of it`, async () => {
+    const chat = await savedChat();
+    const calls = (globalThis as unknown as { agentTestCalls: Call[] }).agentTestCalls;
+    try {
+      await chat.finish(await chat.send("one"), chat.plainReply());
+      await chat.poll();
+      chat.server.messages = [
+        ...chat.server.messages,
+        { role: "user", content: "Check the build.", scheduled: { title: "Build" } },
+      ] as Agent["messages"];
+      chat.server.now++;
+      const saved = how === "retry of a saved message";
+      await chat.act(() =>
+        saved
+          ? chat.agent().retry()
+          : chat.agent().send("What did it find?", undefined, { hidden: how === "hidden send" }),
+      );
+      const refused = calls.at(-1)!;
+      await chat.act(() => {
+        refused.handlers.onError!("A scheduled run works.", "agent.schedule.running");
+        refused.close();
+      });
+      // One read shows the run's prompt, and the next one its reply.
+      for (let i = 0; i < 3; i++) await chat.poll();
+      chat.plainReply();
+      for (let i = 0; i < 3; i++) await chat.poll();
+      const run = [["user", "one"], ["assistant", "hi"], ["user", "Check the build."], ["assistant", "hi"]];
+      const shown = chat.agent().messages.map((m) => [m.role, m.content]);
+      if (saved) {
+        // The saved chat holds the message, so nothing is left to send again.
+        assert.deepEqual(shown, run);
+        assert.deepEqual([chat.agent().status, chat.agent().error], ["idle", null]);
+        return;
+      }
+      assert.deepEqual(shown, [...run, ["user", "What did it find?"]]);
+      assert.ok(chat.agent().error);
+      await chat.act(() => chat.agent().retry());
+      const { req } = calls.at(-1)!;
+      assert.notEqual(calls.at(-1), refused);
+      assert.equal(req.user_message, "What did it find?");
+      assert.deepEqual(
+        (req.chat_history as { role: string; content: string }[]).map((m) => [m.role, m.content]),
+        run,
+      );
+    } finally {
+      await chat.unmount();
+    }
+  });
+}

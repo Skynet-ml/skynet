@@ -147,7 +147,7 @@ from ..model_fast_mode import with_fast_mode
 from ..model_router import effective_reasoning_effort, metering_token_source, route_agent_model, route_local_byok_model
 from ..remote_mcp_routes import session_token
 from ..suggest_model import hosted_suggest_model
-from ._chat_window import stored_window
+from ._chat_window import misses_newest_turn, misses_scheduled_turn, stored_window
 from ._helpers import enforce_llm_balance, enforce_storage_quota, sse_from_events, stream_with_llm_metering
 from .agent_history import (
     ACTIVITY_APPROVAL,
@@ -958,11 +958,14 @@ def _turn_owner(
         # local folder is on the owner's computer.
         if row.username != username and (attaches_media or replaces_turns or row.repo_provider == LOCAL_PROVIDER):
             raise DomainError("agent.conversation.forbidden", status=403)
-        if turn_may_run(row):
-            if scheduled:
-                raise DomainError(BUSY_CODE, status=409)
-            if chat_has_run(session, conversation_id, datetime.now(UTC)):
-                raise DomainError("agent.schedule.running", status=409)
+        running = turn_may_run(row)
+        if running and scheduled:
+            raise DomainError(BUSY_CODE, status=409)
+        # A run's new chat is listed before its turn writes the first mark.
+        if (running or (row.activity_at is None and not scheduled)) and chat_has_run(
+            session, conversation_id, datetime.now(UTC)
+        ):
+            raise DomainError("agent.schedule.running", status=409)
         if trust_mode is not None:
             note_user_turn(session, username, conversation_id, trust_mode)
         claim = TurnClaim(row.username, datetime.now(UTC), row.activity, row.activity_at, turn_may_run(row))
@@ -4119,6 +4122,16 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
                             only_if_media=[row.id for row in media],
                             session=session,
                         )
+                    known = {turn.id for turn in req.chat_history}
+                    if schedule is not None and misses_newest_turn(session, cid, known):
+                        raise DomainError(BUSY_CODE, status=409)
+                    # A wake turn sends no history: its CLI session holds the chat.
+                    if (
+                        schedule is None
+                        and req.user_message != _WAKE_MARK
+                        and misses_scheduled_turn(session, cid, known)
+                    ):
+                        raise DomainError("agent.schedule.running", status=409)
                     keep = None
                     if _rewinds(req):
                         # T3 counts provider turns: the CLI drops what came after the last kept
