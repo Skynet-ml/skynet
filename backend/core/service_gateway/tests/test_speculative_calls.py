@@ -84,7 +84,19 @@ class _Files:
 def test_only_checked_free_reads_may_start_early() -> None:
     """No write, command, paid, private or question tool is on the list."""
     assert EARLY_TOOLS < READ_ONLY_TOOLS
-    assert len(EARLY_TOOLS) == 20
+    assert len(EARLY_TOOLS) == 11
+    # A branch, a tag or a release can move on GitHub with no sign in the turn.
+    assert not EARLY_TOOLS & {
+        "get_commit",
+        "get_file_contents",
+        "get_latest_release",
+        "get_release_by_tag",
+        "get_tag",
+        "list_branches",
+        "list_commits",
+        "list_releases",
+        "list_tags",
+    }
     assert not [name for name in EARLY_TOOLS if any(w in name for w in ("write", "bash", "wallet", "secret", "run_"))]
 
 

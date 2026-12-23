@@ -38,25 +38,16 @@ logger = logging.getLogger(__name__)
 # Free reads of data that changes only through the turn's own tools, or not at all. Left out of
 # READ_ONLY_TOOLS on purpose: GitHub searches (small quota of the user's token), the public search
 # (paid embedding), the terminal, wallet, job, run and analytics reads (they change outside the
-# turn), artifacts (background work can write them), secrets (private), and settings and mods
-# (they can reach other services).
+# turn), artifacts (background work can write them), secrets (private), settings and mods (they can
+# reach other services), and GitHub reads (a branch, tag or release can move with no sign here).
 EARLY_TOOLS = READ_ONLY_TOOLS & {
     "blackbox_engines_blackbox_engines_get",
-    "get_commit",
-    "get_file_contents",
-    "get_latest_release",
     "get_registry_snapshot_registry_get",
-    "get_release_by_tag",
-    "get_tag",
-    "list_branches",
-    "list_commits",
     "list_models_for_agent",
-    "list_releases",
     "list_repo_folder",
     "list_sample_datasets_datasets_samples_get",
     "list_scratch_files",
     "list_settings",
-    "list_tags",
     "optimizer_catalog_optimizers_get",
     "read_repo_file",
     "read_scratch_file",
@@ -64,7 +55,7 @@ EARLY_TOOLS = READ_ONLY_TOOLS & {
 }
 MAX_RUNNING = 8
 MAX_PER_TURN = 64
-# A user can edit a local folder, and other work can change a branch, with no sign in this turn.
+# A last limit: a read of a file on disk also checks that the file did not change (repo_browser.py).
 MAX_AGE_SECONDS = 30.0
 _CLOSE_WAIT_SECONDS = 1.0
 
