@@ -297,15 +297,29 @@ export const typedNames = ({ text, modelParts }: Written): TypedName[] =>
 export const typedCommand = (written: Written): TypedName | null =>
   typedNames(written).find(({ kind }) => kind === "command") ?? null;
 
+/** The parts of `name` that are in none of the `own` names. */
+const without = (name: TypedName, own: readonly TypedName[]): ModelParts =>
+  own.reduce<ModelParts>(
+    (parts, { start, end }) =>
+      parts
+        .flatMap(([from, to]) => [
+          [from, Math.min(to, start)] as const,
+          [Math.max(from, end), to] as const,
+        ])
+        .filter(([from, to]) => from < to),
+    [[name.start, name.end]],
+  );
+
 /**
  * The parts as the server gets them, in code points. A name that is only partly the model's goes out
- * whole as the model's, as `typedNames` says.
+ * whole as the model's, but for a name inside it that `typedNames` gives to the user.
  */
 export function partsToWire({ text, modelParts }: Written): ModelParts | undefined {
   if (!modelParts.length) return undefined;
   const mixed = namesIn(text).filter(({ start, end }) => overlaps(modelParts, start, end));
+  const own = typedNames({ text, modelParts });
   const parts = cleanParts(
-    [...modelParts, ...mixed.map(({ start, end }) => [start, end] as const)],
+    [...modelParts, ...mixed.flatMap((name) => without(name, own))],
     text.length,
   );
   const points = (at: number) => [...text.slice(0, at)].length;

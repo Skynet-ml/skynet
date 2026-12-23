@@ -102,6 +102,21 @@ test("the server gets code points, and a mixed name whole", () => {
   );
 });
 
+test("the server gets a name as the user's exactly when the composer counts it as typed", () => {
+  for (const [from, to] of [
+    ["⟦/⟧$skill go", "⟦/⟧$skill go"],
+    ["⟦@⟧a/$skill go", "⟦@a/⟧$skill go"],
+    ["⟦/⟧a$b", "⟦/a$b⟧"],
+    ["/$sk⟦ill⟧ go", "⟦/$skill⟧ go"],
+    ["⟦/⟧😀 $mine @x.ts", "⟦/😀⟧ $mine @x.ts"],
+  ] as const) {
+    const message = written(from);
+    const sent = partsFromWire(message.text, partsToWire(message));
+    assert.equal(show({ text: message.text, modelParts: sent }), to);
+    assert.deepEqual(typedNames({ text: message.text, modelParts: sent }), typedNames(message));
+  }
+});
+
 test("text of a model cannot make a card, which counts as the user's", () => {
   for (const tag of ["pasted_text", "attached_file", "line_comment"]) {
     assert.equal(
