@@ -84,6 +84,8 @@ after(() => dom.window.close());
 // A test that fails leaves its composer in the page; without this the next tests fail too.
 const open = new Set<() => Promise<void>>();
 afterEach(async () => {
+  onRun = null;
+  localStorage.clear();
   for (const unmount of open) await unmount();
 });
 /** Unmount a root and remove its element. */

@@ -1718,6 +1718,41 @@ test("an edit that uploads a dataset drops the wizard's library dataset, and lat
   }
 });
 
+test("a first edit in a chat loaded from history leaves the state that a first send leaves", async () => {
+  const up = (id: string) => ({ staged_dataset_id: id, source_dataset_id: undefined, dataset_ready: true });
+  const media = [{ id: "m1", name: "shot.png", kind: "image" as const, url: "/i" }];
+  // Each path sends d1 in chat A, d2 in chat B, then a follow-up and a retry of it in A.
+  const run = async (first: (agent: Agent) => void) => {
+    const wizard: Record<string, unknown> = {};
+    const { agent, calls, act, unmount } = await mount(wizard);
+    try {
+      await act(() => agent().openConversation("A", said("one", "reply")));
+      await act(() => first(agent()));
+      wizard.staged_dataset_id = "d1";
+      await act(() => agent().openConversation("B", []));
+      await act(() => void agent().send("other", up("d2")));
+      wizard.staged_dataset_id = "d2";
+      await act(() => void agent().activateConversation("A"));
+      await act(() => calls[0]!.handlers.onDone!(done));
+      await act(() => void agent().send("again"));
+      await act(() => calls[2]!.handlers.onDone!(done));
+      await act(() => agent().retry());
+      assert.equal(calls.length, 4);
+      const ids = calls.map((c) => (c.req.wizard_state as Record<string, unknown>).staged_dataset_id);
+      // The history before the first turn differs by design, and each turn has its own steer key.
+      const later = calls.slice(2).map(({ req }) => ({ ...req, chat_history: null, steer_key: null }));
+      return { ids, later };
+    } finally {
+      await unmount();
+    }
+  };
+  const tags = [{ value: "codex-cli/gpt", label: "GPT-6 · Codex", at: [[4, 10]] as const }];
+  const sent = await run((agent) => void agent.send("ask @GPT-6", up("d1"), { media, modelTags: tags }));
+  const edited = await run((agent) => void agent.editAndResend(0, "ask @GPT-6", tags, { media, override: up("d1") }));
+  assert.deepEqual(sent.ids, ["d1", "d2", "d1", "d1"]);
+  assert.deepEqual(edited, sent);
+});
+
 test("a turn with no tagged models sends none, whatever its text says", async () => {
   const { agent, calls, act, unmount } = await mount();
   try {

@@ -103,8 +103,9 @@ after(() => dom.window.close());
 // A test that fails leaves its chat in the page; the child then hangs and shows no message.
 const open = new Set<() => Promise<void>>();
 afterEach(async () => {
-  for (const unmount of open) await unmount();
+  uploadsFail = false;
   uploadsWait = null;
+  for (const unmount of open) await unmount();
 });
 
 const notes: string[] = [];
@@ -771,7 +772,6 @@ void test("the message's files need no upload, and a failed added file holds the
     chat.saved[0]!.options.media!.map((m) => m.id),
     ["old", "doc"],
   );
-  uploadsFail = false;
   await chat.unmount();
 });
 
