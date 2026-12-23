@@ -120,12 +120,12 @@ test("openConversation starts the chat with the accounts it gets", () => {
   assert.deepEqual(draft.get("k")?.cliAccounts, { "codex-cli": "work" });
 });
 
-test("a setup chat that loads its saved messages keeps the account pick", () => {
+test("a setup chat that loads its saved messages keeps the account pick and their saved time", () => {
   const picks = { "claude-code": "work" };
   const opened = { id: "c1", messages: [] };
   const chat = setupChat({ live: { ...opened, picks } });
-  chat.settleSetupLoad(opened, { detail: { messages: tab }, missing: false });
-  assert.deepEqual(chat.moves, [{ cliAccounts: picks }]);
+  chat.settleSetupLoad(opened, { detail: { messages: tab, updatedAt: "t1" }, missing: false });
+  assert.deepEqual(chat.moves, [{ cliAccounts: picks, savedAt: "t1" }]);
 });
 
 test("openConversation with no id shows the messages with no server id", () => {
