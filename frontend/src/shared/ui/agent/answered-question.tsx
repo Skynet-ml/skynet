@@ -47,7 +47,8 @@ function AnsweredOptions({ item }: { item: AnsweredItem }) {
               aria-hidden
               className={cn(
                 "mt-px flex size-5 shrink-0 items-center justify-center rounded-md border text-[11px] font-medium tabular-nums",
-                picked ? "on-primary on-ink-fill" : "border-border/70 bg-muted",
+                // The row's own fill would hide a frame of the same color.
+                picked ? "border-primary-foreground/60 bg-primary-foreground/15" : "border-border/70 bg-muted",
               )}
             >
               {index + 1}
@@ -79,7 +80,7 @@ function AnsweredOptions({ item }: { item: AnsweredItem }) {
  * Args:
  *   answers: The questions; an empty answer reads as "No answer".
  *   pending: The questions still wait for the user, so a missing answer is not said.
- *   questionShown: The line above already shows the question, so only screen readers get it here.
+ *   questionShown: The line above already shows the first question, so only screen readers get it here.
  */
 export function AnsweredList({
   answers,
@@ -96,11 +97,11 @@ export function AnsweredList({
         <div key={index}>
           <dt
             dir="auto"
-            className={questionShown ? "sr-only" : "text-xs leading-snug text-balance text-muted-foreground"}
+            className={questionShown && index === 0 ? "sr-only" : "text-xs leading-snug text-balance text-muted-foreground"}
           >
             {item.question}
           </dt>
-          <dd className={cn("flex flex-col gap-1.5", !questionShown && "mt-2")}>
+          <dd className={cn("flex flex-col gap-1.5", !(questionShown && index === 0) && "mt-2")}>
             {item.options.length > 0 ? (
               <>
                 <AnsweredOptions item={item} />

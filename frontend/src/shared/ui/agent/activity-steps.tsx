@@ -66,8 +66,8 @@ interface StepRowProps {
   label: React.ReactNode;
   /** Muted text after the label: a target, a count, line stats. */
   detail?: React.ReactNode;
-  /** The open row wraps its detail, so text that the row cuts can be read whole. */
-  wrapDetail?: boolean;
+  /** The detail's whole text. A row too narrow for it opens, and the open row wraps it. */
+  wrapDetail?: string;
   status: ActivityStatus;
   /** Trailing marks after the detail, e.g. a retry glyph. */
   marks?: React.ReactNode;
@@ -88,7 +88,7 @@ export function StepRow({
   icon: Icon,
   label,
   detail,
-  wrapDetail = false,
+  wrapDetail,
   status,
   marks,
   errorLabel,
@@ -96,9 +96,23 @@ export function StepRow({
   onSelect,
 }: StepRowProps) {
   const [open, setOpen] = React.useState(false);
-  const canOpen = children !== undefined && children !== null && children !== false;
+  const [cut, setCut] = React.useState(false);
+  const detailRef = React.useRef<HTMLSpanElement>(null);
+  const hasBody = children !== undefined && children !== null && children !== false;
+  const canOpen = hasBody || (Boolean(wrapDetail) && cut);
   const failed = status === "error";
-  const wrapped = wrapDetail && open;
+  const wrapped = Boolean(wrapDetail) && canOpen && open;
+  // A wrapped line overflows nothing, so an open row keeps what its closed line measured.
+  React.useLayoutEffect(() => {
+    const box = detailRef.current;
+    if (!wrapDetail || wrapped || !box || typeof ResizeObserver !== "function") return;
+    const measure = () => setCut(box.scrollWidth > box.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    return () => observer.disconnect();
+    // canOpen swaps the line's element, so the new one needs its own observer.
+  }, [wrapDetail, wrapped, canOpen]);
   // A wrapped line aligns to its first text line, so each icon moves to that line's middle.
   const iconClass = cn("size-3.5 shrink-0", wrapped && "mt-[3px]");
   const line = (
@@ -117,7 +131,12 @@ export function StepRow({
         {label}
       </span>
       {detail && (
-        <span className={cn("min-w-0 opacity-70", wrapped ? "wrap-anywhere" : "truncate")}>{detail}</span>
+        <span
+          ref={detailRef}
+          className={cn("min-w-0 opacity-70", wrapped ? "wrap-anywhere" : "truncate")}
+        >
+          {detail}
+        </span>
       )}
       {marks}
       {canOpen && (
@@ -151,11 +170,13 @@ export function StepRow({
       >
         {line}
       </button>
-      <Reveal open={open}>
-        <div className="space-y-2 pb-2 pe-1 ps-5.5 pt-0.5 text-[0.75rem] leading-snug text-muted-foreground empty:hidden">
-          {children}
-        </div>
-      </Reveal>
+      {hasBody && (
+        <Reveal open={open}>
+          <div className="space-y-2 pb-2 pe-1 ps-5.5 pt-0.5 text-[0.75rem] leading-snug text-muted-foreground">
+            {children}
+          </div>
+        </Reveal>
+      )}
     </div>
   );
 }

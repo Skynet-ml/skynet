@@ -722,6 +722,10 @@ void test("one question shows in the line only; each option keeps its number and
     assert.deepEqual(rows.map((li) => li.querySelectorAll("svg").length), [0, 1, 0]);
     const layout = (li: Element) => [...li.children].slice(0, 2).map((el) => el.tagName);
     assert.deepEqual(layout(rows[1]!), layout(rows[0]!));
+    for (const li of rows) assert.equal(li.firstElementChild?.getAttribute("aria-hidden"), "true");
+    // The frame differs from the fill of the picked row.
+    assert.match(rows[1]!.firstElementChild?.className ?? "", /\bborder-primary-foreground\/60\b/);
+    assert.doesNotMatch(rows[1]!.firstElementChild?.className ?? "", /\bon-primary\b/);
     const badge = (li: Element) => (li.firstElementChild?.className ?? "").match(/\b(size-\d|rounded-\w+|mt-px)\b/g);
     assert.deepEqual(badge(rows[1]!), badge(rows[0]!));
     // The check sits at the end of the row in both directions.
@@ -731,7 +735,7 @@ void test("one question shows in the line only; each option keeps its number and
   document.documentElement.removeAttribute("dir");
 });
 
-void test("several questions keep each question above its own options", async () => {
+void test("with several questions only the first, which the line shows, is left out", async () => {
   const view = await open(
     asked(
       [question(), question({ question: "Which name?", options: [{ label: "core" }, { label: "base" }] })],
@@ -740,8 +744,9 @@ void test("several questions keep each question above its own options", async ()
   );
   assert.equal(
     seen(questionsCard(view)),
-    "Which database?1PostgresThe one we run2SQLite3MySQLWhich name?1core2basekernel",
+    "1PostgresThe one we run2SQLite3MySQLWhich name?1core2basekernel",
   );
+  assert.equal(questionsCard(view)?.querySelector("dt.sr-only")?.textContent, "Which database?");
   await view.unmount();
 });
 
@@ -779,6 +784,9 @@ void test("a multi-select, a typed answer, a skipped and a waiting question keep
   const waiting = await open(asked([question()], undefined, "running"));
   assert.equal(seen(questionsCard(waiting)), "1PostgresThe one we run2SQLite3MySQL");
   await waiting.unmount();
+  const freeText = await open(asked([question({ options: [] }), question({ question: "Which name?", options: [] })], undefined, "running"));
+  assert.match(seen(questionsCard(freeText)), /Which name\?/);
+  await freeText.unmount();
 });
 
 void test("a path, query or address in the line does not show again in the details", async () => {
@@ -846,16 +854,183 @@ void test("a command shows once; a described command still shows in the details"
   await live.unmount();
 });
 
-void test("a row opens only when it has more to show or its line can be cut", async () => {
-  const web = (query: string) => named("webSearch", query, { kind: "web_search", arguments: { query } });
-  const short = await mount(<ToolCallRow call={web("skynet")} />);
-  assert.ok(!line(short), "nothing new to show");
-  await short.unmount();
-  const query = "how to keep a very long search query readable in one line";
-  const long = await open(web(query));
-  assert.equal(times(long, query), 1);
-  assert.equal(line(long)?.getAttribute("aria-expanded"), "true");
-  await long.unmount();
+/** Gives lines a width, which jsdom does not have: `text` px of text in a pane that `resize` changes. */
+function layout(text: number, pane: number) {
+  const observers = new Set<{ el: Element | null; run: () => void }>();
+  const proto = dom.window.HTMLElement.prototype;
+  let measured = 0;
+  // An openable line also holds a chevron.
+  const room = (el: Element) => pane - (el.closest("button") ? 20 : 0);
+  Object.defineProperty(proto, "clientWidth", { configurable: true, get(this: Element) { return Math.min(text, room(this)); } });
+  Object.defineProperty(proto, "scrollWidth", {
+    configurable: true,
+    get(this: Element) {
+      measured += 1;
+      return this.classList.contains("truncate") ? text : Math.min(text, room(this));
+    },
+  });
+  Object.assign(globalThis, {
+    ResizeObserver: class {
+      entry: { el: Element | null; run: () => void };
+      constructor(run: () => void) { this.entry = { el: null, run }; }
+      observe(el: Element) { this.entry.el = el; observers.add(this.entry); }
+      disconnect() { observers.delete(this.entry); }
+    },
+  });
+  return {
+    measured: () => measured,
+    resize: (next: number) =>
+      React.act(async () => {
+        pane = next;
+        for (const { el, run } of [...observers]) if (el?.isConnected) run();
+      }),
+    restore: () => {
+      Reflect.deleteProperty(proto, "clientWidth");
+      Reflect.deleteProperty(proto, "scrollWidth");
+      Reflect.deleteProperty(globalThis, "ResizeObserver");
+    },
+  };
+}
+const webQuery = (query: string) => named("web_search", query, { kind: "web_search", arguments: { query } });
+const detailClass = (view: { container: Element }) => view.container.querySelector("[title]")?.parentElement?.className ?? "";
+
+void test("a row with nothing new opens only while the width cuts its line, and then wraps it", async () => {
+  const query = "東京の天気";
+  const px = layout(200, 300);
+  try {
+    const view = await mount(<ToolCallRow call={webQuery(query)} />);
+    assert.ok(!line(view), "the line fits and nothing is new");
+    await px.resize(150);
+    assert.equal(line(view)?.getAttribute("aria-expanded"), "false");
+    assert.match(detailClass(view), /\btruncate\b/);
+    await px.resize(300);
+    assert.ok(!line(view), "a row that never opened also follows the width");
+    await px.resize(150);
+    await click(line(view));
+    assert.equal(line(view)?.getAttribute("aria-expanded"), "true");
+    assert.match(detailClass(view), /\bwrap-anywhere\b/);
+    assert.equal(times(view, query), 1);
+    assert.ok(!line(view)?.nextElementSibling, "no empty box below the line");
+    // The wrapped line overflows nothing, and the row stays open.
+    await px.resize(140);
+    assert.equal(line(view)?.getAttribute("aria-expanded"), "true");
+    await click(line(view));
+    assert.match(detailClass(view), /\btruncate\b/);
+    // The chevron takes room, so the line fits again only at 220, and the row does not swing between the two.
+    await px.resize(210);
+    assert.ok(line(view));
+    await px.resize(220);
+    assert.ok(!line(view));
+    await px.resize(210);
+    assert.ok(!line(view));
+    assert.ok(px.measured() < 20, `measured ${px.measured()} times`);
+    await view.unmount();
+  } finally {
+    px.restore();
+  }
+});
+
+void test("text over the line's limit or on several lines shows whole in the details, once", async () => {
+  const noArgs = (reason: string) => named("frobnicate", reason, { kind: "other", arguments: {} });
+  const fits = await mount(<ToolCallRow call={noArgs("y".repeat(300))} />);
+  assert.ok(!line(fits));
+  await fits.unmount();
+  for (const text of ["y".repeat(301), "first line\nsecond line"]) {
+    const view = await open(noArgs(text));
+    assert.equal(line(view)?.nextElementSibling?.textContent, text);
+    assert.match(view.container.querySelector(".whitespace-pre-wrap")?.className ?? "", /\bwrap-anywhere\b/);
+    await view.unmount();
+  }
+  // A description next to its command, a task next to its prompt.
+  const long = "z".repeat(380);
+  const described = await open(named("Bash", long, { kind: "command", arguments: { command: "make", description: long }, result: "ok", exitCode: 0 }));
+  assert.match(line(described)?.nextElementSibling?.textContent ?? "", /^z{380}(?!z).*\$ make.*ok/);
+  await described.unmount();
+  const task = await open(named("Agent", long, { kind: "subagent", arguments: { description: long, prompt: "Look" }, result: "ok" }));
+  assert.match(line(task)?.nextElementSibling?.textContent ?? "", /^z{380}.*Look/);
+  await task.unmount();
+  // Details that hold the text do not get it a second time.
+  const cut = "w".repeat(400);
+  for (const c of [
+    named("Bash", cut, { kind: "command", arguments: { command: `${cut}END` }, result: "ok", exitCode: 0 }),
+    named("Agent", cut, { kind: "subagent", arguments: { prompt: `${cut}END` }, result: "ok" }),
+    named("WebSearch", cut, { kind: "web_search", arguments: { query: `${cut}END` }, result: "ok" }),
+    named("frobnicate", cut, { kind: "other", arguments: { query: `${cut}END` }, result: "ok" }),
+    named("fileChange", `Edit ${cut}`, { kind: "file_change", changes: [{ path: cut, change: "modify", diff: "+q" }] }),
+  ]) {
+    const view = await open(c);
+    assert.equal(times({ container: line(view)!.nextElementSibling! }, cut), 1, c.tool);
+    await view.unmount();
+  }
+});
+
+void test("an argument that only has the same value as the line stays", async () => {
+  const keys = async (reason: string, args: Record<string, unknown>) => {
+    const view = await open(named("mcp__git__diff", reason, { kind: "mcp_tool", arguments: args }));
+    const labels = [...view.container.querySelectorAll("dt")].map((dt) => dt.textContent);
+    await view.unmount();
+    return labels;
+  };
+  assert.deepEqual(await keys("main", { base: "main", head: "main" }), ["Base", "Head"]);
+  assert.deepEqual(await keys("src/a.ts", { path: "src/a.ts", mode: "x", new_path: "src/a.ts" }), ["Mode", "New path"]);
+});
+
+void test("a row with nothing new does not open", async () => {
+  const send = (reason: string, args: Record<string, unknown>, result: string) =>
+    named("SendMessage", reason, { kind: "other", arguments: args, result });
+  for (const c of [
+    send("Please check it", { message: "Please check it" }, "ok"),
+    send("Please check it", { message: "Please check it" }, "Please check it"),
+    named("fileChange", "Edit src/a.ts", { kind: "file_change", changes: [{ path: "src/a.ts", change: "modify", diff: "" }] }),
+    named("mcp__github__list", "github.list", { kind: "mcp_tool", arguments: {} }, "running"),
+    named("Bash", "true", { kind: "command", arguments: { command: "true" }, result: "" }),
+  ]) {
+    const view = await mount(<ToolCallRow call={c} />);
+    if (c.tool === "mcp__github__list") {
+      await click(line(view));
+      assert.ok(!view.container.querySelector("[data-testid=tool-native-mcp]"));
+    } else assert.ok(!line(view), `${c.tool}: ${view.container.textContent}`);
+    await view.unmount();
+  }
+  // A message that is only equal to its recipient's name is news.
+  const same = await open(send("", { to: "Ada", message: "Ada" }, "ok"));
+  assert.equal(same.container.querySelector("[data-testid=tool-native-message]")?.textContent, "Ada");
+  await same.unmount();
+  // A failure with no output still tells its exit code.
+  const failed = await open(named("Bash", "false", { kind: "command", arguments: { command: "false" }, exitCode: 3 }, "error"));
+  assert.match(line(failed)?.nextElementSibling?.textContent ?? "", /3/);
+  await failed.unmount();
+});
+
+void test("an open row that loses its details goes back to a plain line", async () => {
+  const run = (over: Record<string, unknown>) => (
+    <ToolCallRow call={named("Bash", "make", { kind: "command", arguments: { command: "make" }, ...over }, "running")} />
+  );
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await React.act(async () => root.render(run({ exitCode: 1 })));
+  await click(line({ container }));
+  assert.match(detailClass({ container }), /\bwrap-anywhere\b/);
+  await React.act(async () => root.render(run({ liveOutput: "half" })));
+  // The live box below has its own button, so look at the row's line only.
+  assert.ok(!container.querySelector("[title]")?.closest("button"), "the row does not open");
+  assert.match(detailClass({ container }), /\btruncate\b/);
+  assert.doesNotMatch(container.innerHTML, /mt-\[3px\]/);
+  await React.act(async () => root.unmount());
+});
+
+void test("a wait on a named agent keeps its other fields, its note and its lost report", async () => {
+  const cases: Array<[unknown, RegExp]> = [
+    [{ name: "Audit", turns: 4 }, /Turns4$/],
+    [{ agents: [{ name: "Audit" }], hint: "Ask again" }, /Ask again/],
+    [{ name: "Audit" }, /did not reach this chat/],
+  ];
+  for (const [result, want] of cases) {
+    const view = await open(named("wait_agent", "Audit", { kind: "other", arguments: {}, result }));
+    assert.match(view.container.querySelector("[data-testid=tool-native-agents]")?.textContent ?? "", want);
+    await view.unmount();
+  }
 });
 
 void test("a wait on one agent that the line names shows its state and report only", async () => {

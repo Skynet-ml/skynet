@@ -26,6 +26,7 @@ const EXEC_COMMAND_TOOL = "exec_command";
 
 import {
   MessageBody,
+  messageStatus,
   SubagentActions,
   SubagentBody,
   SubagentItemsContext,
@@ -41,8 +42,20 @@ import { Section, ToolProse } from "./ToolProse";
 // A line's text up to this length counts as shown in full: the open row wraps
 // it. Longer text, and a value that the host cut, shows in the details.
 const LINE_TEXT_MAX = 300;
-// Longer text than this can be cut at the chat's width, so its row always opens.
-const LINE_TEXT_FITS = 40;
+// The arguments a line can be made from, in the order the Claude host tries
+// them (`_row_title` in claude.py); `name` is for Skynet's own summaries.
+const LINE_FIELDS = [
+  "description",
+  "command",
+  "file_path",
+  "notebook_path",
+  "path",
+  "pattern",
+  "query",
+  "url",
+  "skill",
+  "name",
+];
 
 interface ToolCallRowProps {
   call: AgentToolCall;
@@ -187,9 +200,15 @@ export function ToolCallRow({
     commandBody =
       liveOutput || nothingNew ? null : <CommandBox {...commandProps} commandShown={commandShown} />;
   }
-  const shownArgs = argEntries.filter(([, v]) => !(typeof v === "string" && inRow(v)));
+  // Only the argument that made the line is left out; another one can have the same value.
+  const lineField = LINE_FIELDS.find((key) => typeof args[key] === "string" && inRow(args[key]));
+  const shownArgs = argEntries.filter(([key]) => key !== lineField);
   const showArgs =
-    shownArgs.some(([, v]) => !isBlank(v)) && (!nativeView || namelessTask) && !changes.length;
+    customBody === undefined &&
+    commandBody === undefined &&
+    shownArgs.some(([, v]) => !isBlank(v)) &&
+    (!nativeView || namelessTask) &&
+    !changes.length;
   const showMcpHeader =
     view?.type === "mcp" &&
     (hasArgs || hasResult || call.status === "running") &&
@@ -218,23 +237,36 @@ export function ToolCallRow({
       card = <WaitedAgentsBody agents={waited} note={nativeView.note} lost={lost} nameShown={agentShown} />;
   } else if (nativeView?.type === "message") {
     const to = recipientName(nativeView.to, subagents);
-    const text = inRow(nativeView.text) ? "" : nativeView.text;
-    if ((to && !inRow(to)) || text || nativeView.outcome)
-      card = <MessageBody {...nativeView} to={inRow(to) ? "" : to} text={text} />;
+    const toShown = inRow(to);
+    const text = !toShown && inRow(nativeView.text) ? "" : nativeView.text;
+    const status = messageStatus(nativeView);
+    if ((to && !toShown) || text.trim() || status)
+      card = <MessageBody to={toShown ? "" : to} text={text} status={status} failed={nativeView.failed} />;
   } else if (nativeView) {
     card = nativeToolCard({ view: nativeView, status: call.status, inRow });
   }
-  const hasDetails =
+  // Text that the line cannot hold shows whole in the details, unless they already hold it.
+  const longText = lineText ? "" : (summary ?? call.reason ?? "").trim();
+  const held = [
+    commandBody === undefined ? "" : command,
+    changesShown ? `Edit ${changes.map((c) => c.path).join(", ")}` : "",
+    ...(nativeView?.type === "subagent" ? [task] : Object.values(nativeView ?? {})),
+    ...(nativeView?.type === "questions" ? nativeView.items.map((item) => item.question) : []),
+    ...(showArgs ? Object.values(args) : []),
+  ];
+  const showLongText =
+    longText !== "" && !held.some((v) => typeof v === "string" && v.trim().startsWith(longText));
+  const hasBody =
     customBody !== undefined ||
     Boolean(nested) ||
     canStop ||
     canOpen ||
     changesShown ||
     showReasonInBody ||
+    showLongText ||
     (commandBody !== undefined
       ? commandBody !== null
       : showMcpHeader || showArgs || card !== null || showResult || showRunningHint);
-  const hasBody = hasDetails || lineText.length > LINE_TEXT_FITS;
 
   const row = (
     <StepRow
@@ -247,7 +279,7 @@ export function ToolCallRow({
           </span>
         )
       }
-      wrapDetail={lineText !== ""}
+      wrapDetail={lineText}
       // Codex shows a call the user declined as a plain step, not as a failure.
       status={
         call.userDeclined
@@ -270,6 +302,11 @@ export function ToolCallRow({
     >
       {hasBody && (
         <>
+          {showLongText && (
+            <div dir="auto" className="whitespace-pre-wrap wrap-anywhere">
+              {longText}
+            </div>
+          )}
           {showReasonInBody && <div>{call.reason}</div>}
           {nested && nativeView?.type !== "subagent" && <div className="flex flex-col gap-0.5">{nested}</div>}
           {changesShown && <FileChangesList changes={changes} pathShown={pathShown} />}
