@@ -492,7 +492,8 @@ export function Composer({
   // Long pastes live in `value` as tagged blocks; the textarea only edits
   // what was typed, and each block shows as a card above it.
   const draft = splitPastes(value);
-  // The typed text comes first in the draft, so a tag's places are the same in both.
+  // The editor shows the typed text only. The split trims the space before it when the draft has a
+  // card, so a tag's places can differ from those in the draft.
   const draftTags = React.useMemo(
     () => moveTags(value, modelTags, typedPart),
     [value, modelTags],

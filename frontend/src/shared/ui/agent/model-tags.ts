@@ -19,7 +19,7 @@ import type { SkillMention } from "./file-mentions";
 import type { ModelTag } from "./types";
 
 const NBSP = "\u00a0";
-// Unicode keeps these two for a program's own use, so no text has them.
+// Unicode keeps U+FDD0 to U+FDEF for a program's own use, but a pasted log can still hold them.
 export const TAG_START = "\ufdd0";
 export const TAG_LAST = "\ufdd1";
 // Markdown marks can touch a tag: "**@Opus 5.5**" is one, and so is "(@Opus 5.5)".
@@ -201,14 +201,31 @@ export function shiftTags(
 }
 
 type Place = { start: number; end: number };
+type Marks = readonly [first: string, last: string];
+
+/** Two mark characters that the texts do not hold, or null when they hold almost all of them. */
+function freeMarks(...texts: string[]): Marks | null {
+  const used = new Set(texts.flatMap((text) => text.match(/[\ufdd0-\ufdef]/g) ?? []));
+  const free: string[] = [];
+  for (let code = 0xfdd0; code <= 0xfdef && free.length < 2; code++) {
+    const mark = String.fromCharCode(code);
+    if (!used.has(mark)) free.push(mark);
+  }
+  return free.length === 2 ? [free[0]!, free[1]!] : null;
+}
 
 /** Where `change` puts one tag of a text, or null when it cuts the tag out. */
-function movedPlace(text: string, { start, end }: Place, change: (text: string) => string) {
+function movedPlace(
+  text: string,
+  { start, end }: Place,
+  [first, last]: Marks,
+  change: (text: string) => string,
+) {
   const moved = change(
-    `${text.slice(0, start + 1)}${TAG_START}${text.slice(start + 1, end - 1)}${TAG_LAST}${text.slice(end - 1)}`,
+    `${text.slice(0, start + 1)}${first}${text.slice(start + 1, end - 1)}${last}${text.slice(end - 1)}`,
   );
-  const first = moved.indexOf(TAG_START);
-  return first < 0 ? null : { start: first - 1, end: moved.indexOf(TAG_LAST) };
+  const at = moved.indexOf(first);
+  return at < 0 ? null : { start: at - 1, end: moved.indexOf(last) };
 }
 
 /**
@@ -224,10 +241,12 @@ export function moveTags(
   tags: readonly ModelTag[] | undefined,
   change: (text: string) => string,
 ): ModelTag[] {
-  if (!tags?.length || hasTagMark(text)) return [];
+  if (!tags?.length) return [];
+  const marks = freeMarks(text, change(text));
+  if (!marks) return [];
   return tagRecords(
     placedTags(text, tags).flatMap((place) => {
-      const moved = movedPlace(text, place, change);
+      const moved = movedPlace(text, place, marks, change);
       return moved ? [{ ...moved, tag: place.tag }] : [];
     }),
   );
@@ -239,14 +258,16 @@ export function restoreTags(
   tags: readonly ModelTag[] | undefined,
   change: (text: string) => string,
 ): ModelTag[] {
-  if (!tags?.length || hasTagMark(text)) return [];
+  if (!tags?.length) return [];
   const changed = change(text);
+  const marks = freeMarks(text, changed);
+  if (!marks) return [];
   return tagRecords(
     placedTags(changed, tags).flatMap(({ start, end, tag }) => {
       const written = changed.slice(start, end);
       for (let at = text.indexOf(written); at >= 0; at = text.indexOf(written, at + 1)) {
         const place = { start: at, end: at + written.length };
-        if (movedPlace(text, place, change)?.start === start) return [{ ...place, tag }];
+        if (movedPlace(text, place, marks, change)?.start === start) return [{ ...place, tag }];
       }
       return [];
     }),

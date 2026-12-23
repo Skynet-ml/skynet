@@ -73,6 +73,7 @@ const CUTS: Record<string, (text: string) => string> = {
   "a fork without line comments": (text) => splitLineComments(text).rest,
   "the typed text of a message": (text) => splitPastes(splitLineComments(text).rest).text,
   "a trimmed edit": (text) => text.trim(),
+  "a stored draft without its files": (text) => joinPastes({ ...splitPastes(text), files: [] }),
   "a send with answers, file paths and line comments": (text) =>
     `"Which?"="or @GPT-6"\n\n${joinLineComments(withFilePaths(text.trim(), ["files/a.csv"]), comments)}`,
 };
@@ -103,6 +104,64 @@ for (const [order, parts] of Object.entries(ORDERS))
     test(`tags stay after a program's change and a reload: ${order} (${kind})`, () => {
       assert.deepEqual(standingTags(content, tags), tags);
       assert.deepEqual(storedTags(content, tags), tags);
+    });
+  }
+
+// A text can hold the characters that mark a tag's place; a pasted log can have any of them.
+const NONCHARACTERS = Array.from({ length: 32 }, (_, i) => String.fromCharCode(0xfdd0 + i));
+for (const [order, parts] of Object.entries(ORDERS))
+  for (const [name, cut] of Object.entries(CUTS))
+    test(`tags stay when a card holds mark characters, in ${name}: ${order}`, () => {
+      const block = BLOCKS.paste.replace("or", NONCHARACTERS.slice(0, 5).join(""));
+      const content = `  ${parts(block).join("\n\n")}\n\n${block}`;
+      const first = content.indexOf(FIRST) + FIRST.lastIndexOf("@");
+      const tags = [{ ...TAG, at: [[first, first + 6]] as const }];
+      const moved = moveTags(content, tags, cut);
+      assert.deepEqual(named(cut(content), moved), [NAMED[0]]);
+      assert.deepEqual(restoreTags(content, moved, cut), tags, "and back");
+      assert.deepEqual(standingTags(content, tags), tags);
+      assert.deepEqual(storedTags(content, tags), tags);
+    });
+
+test("tags stay when the change itself adds mark characters", () => {
+  const tags = [{ ...TAG, at: [[4, 10]] as const }];
+  const answer = (text: string) => `${NONCHARACTERS[1]}${NONCHARACTERS[0]}\n\n${text}`;
+  assert.deepEqual(moveTags("ask @GPT-6", tags, answer), [{ ...TAG, at: [[8, 14]] }]);
+  assert.deepEqual(restoreTags("ask @GPT-6", [{ ...TAG, at: [[8, 14]] }], answer), tags);
+});
+
+test("tags stay while two mark characters are free, and go away after that", () => {
+  const tags = [{ ...TAG, at: [[4, 10]] as const }];
+  const kept = (used: string[]) => moveTags(`ask @GPT-6 ${used.join("")}`, tags, (text) => text);
+  assert.deepEqual(kept(NONCHARACTERS.slice(0, 30)), tags);
+  assert.deepEqual(kept(NONCHARACTERS.slice(2)), tags);
+  assert.deepEqual(kept(NONCHARACTERS.slice(1)), []);
+  assert.deepEqual(kept(NONCHARACTERS), []);
+});
+
+// The two changes that a saved draft goes through. A card makes `splitPastes` trim the space
+// before the typed text, and with no card that space stays.
+const CARD = { name: "a.csv", id: "f1", text: "or @GPT-6" };
+for (const space of [" ", "\n", "\n\n  ", "\u00a0"])
+  for (const pastes of [[], ["or @GPT-6"]]) {
+    const title = `${JSON.stringify(space)} first${pastes.length ? " and a paste" : ""}`;
+    const text = joinPastes({ text: `${space}${FIRST}`, pastes, files: [] });
+    const first = space.length + FIRST.lastIndexOf("@");
+    const tags = [{ ...TAG, at: [[first, first + 6]] as const }];
+    test(`tags stay when a card is added: ${title}`, () => {
+      const parts = splitPastes(text);
+      const next = joinPastes({ ...parts, files: [CARD] });
+      const now = restoreTags(next, moveTags(text, tags, trimmedDraft), trimmedDraft);
+      assert.deepEqual(named(next, now), [NAMED[0]]);
+      assert.equal(placedTags(next, now).length, 1);
+    });
+    test(`tags stay when a draft with a card is stored and read back: ${title}`, () => {
+      const draft = `${space}${joinPastes({ text: FIRST, pastes, files: [CARD] })}`;
+      const stored = CUTS["a stored draft without its files"]!;
+      const saved = JSON.parse(JSON.stringify({ text: stored(draft), tags: moveTags(draft, tags, stored) }));
+      assert.equal(saved.text.includes("attached_file"), false);
+      assert.deepEqual(named(saved.text, saved.tags), [NAMED[0]]);
+      assert.equal(placedTags(saved.text, saved.tags).length, 1);
     });
   }
 

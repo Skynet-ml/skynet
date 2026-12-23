@@ -1443,6 +1443,7 @@ const spacedList = async (c: Mounted) => {
   await c.models(TAG_MODELS);
   assert.deepEqual(tagPieces(), ["GPT-6"]);
 };
+const MARKS = "\ufdd0 and \ufdd1";
 const up = (c: Mounted) => c.press("ArrowUp");
 const down = (c: Mounted) => c.press("ArrowDown");
 const plain = { role: "user" as const, content: NAMED };
@@ -1456,6 +1457,14 @@ const RULE: Record<string, { messages?: Array<typeof plain | typeof tagged | typ
   "a space first, then two files": { steps: [spacedList, attach, attach], tags: ["GPT-6"] },
   "a space first, then a file and a queued message": {
     steps: [spacedList, attach, editQueued],
+    tags: ["GPT-6"],
+  },
+  "a paste card with mark characters, then more words": {
+    steps: [spacedList, (c) => paste(c, "x".repeat(6000) + MARKS), (c) => c.keys("and ")],
+    tags: ["GPT-6"],
+  },
+  "a short paste with mark characters": {
+    steps: [lateList, (c) => paste(c, ` ${MARKS} `)],
     tags: ["GPT-6"],
   },
   "two queued messages, the first with a line comment": {
