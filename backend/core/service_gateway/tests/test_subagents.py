@@ -2809,6 +2809,7 @@ async def test_a_cli_pick_runs_the_child_cli_turn_and_shows_its_rows_in_the_suba
         seen.update(tools=set(program.tools), task=task, model=model, effort=effort)
         child_emit({"event": "session", "data": {"id": "s"}})
         child_emit({"event": "tool_start", "data": {"id": "own", "tool": "Bash", "arguments": {}}})
+        child_emit({"event": "background_end", "data": {"id": "own", "outcome": "lost"}})
         child_emit({"event": "message_patch", "data": {"chunk": "done"}})
         return "cli report"
 
@@ -2836,6 +2837,8 @@ async def test_a_cli_pick_runs_the_child_cli_turn_and_shows_its_rows_in_the_suba
     )
     own = next(e for e in turn.events if e["event"] == "tool_start" and e["data"]["tool"] == "Bash")
     assert own["data"]["parent_id"] == row
+    # The end names its row by id, so it needs no parent id (BG-a-1).
+    assert {"event": "background_end", "data": {"id": "own", "outcome": "lost"}} in turn.events
     assert {"event": "message_patch", "data": {"parent_id": row, "chunk": "done"}} in turn.events
     assert all(e["event"] != "session" for e in turn.events)
 

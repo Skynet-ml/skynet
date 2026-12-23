@@ -83,7 +83,7 @@ CliRunner = Callable[[AgentProgram, str, str, str | None, Callable[[dict[str, An
 _TRANSCRIPT_EVENTS = frozenset({"message_patch", "reasoning_patch"})
 # The events of a child CLI turn that show inside the subagent's row; the tagged ones name the row.
 _TAGGED_ROW_EVENTS = frozenset({"tool_start", "tool_end"})
-_CLI_ROW_EVENTS = _TAGGED_ROW_EVENTS | {"tool_output", "approval_expired", "provider_notice"}
+_CLI_ROW_EVENTS = _TAGGED_ROW_EVENTS | {"tool_output", "background_end", "approval_expired", "provider_notice"}
 
 
 class SubagentStops:
