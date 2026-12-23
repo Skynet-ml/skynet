@@ -560,6 +560,48 @@ def test_a_late_reply_of_a_lost_single_run_is_done(engine: Engine) -> None:
         resume_schedule(session, session.get_one(ChatScheduleModel, schedule_id), later)
 
 
+@pytest.mark.parametrize(
+    ("outcome", "reason", "error"),
+    [
+        ("ok", "done", None),
+        ("failed", "failed", "interrupted"),
+        ("interrupted", "failed", "interrupted"),
+        ("stopped", "failed", "interrupted"),
+        ("usage_limit", "failed", "interrupted"),
+        ("balance", "failed", "interrupted"),
+        ("busy", "failed", "interrupted"),
+    ],
+)
+def test_only_a_finished_late_single_run_cannot_be_resumed(
+    engine: Engine, outcome: str, reason: str, error: str | None
+) -> None:
+    """A late result always counts its cost, but only a reply that finished takes the resume away (SCH-l-1).
+
+    Args:
+        engine: The database.
+        outcome: How the lost run ended.
+        reason: The stored reason of the end.
+        error: The stored error.
+    """
+    now = _START + timedelta(minutes=5)
+    schedule_id = _add(engine, kind="once", interval=None, first_at=now)
+    lost = _claim(engine, schedule_id, now)
+    assert lost is not None
+    later = now + LEASE * 2
+    assert _claim(engine, schedule_id, later) is None
+    assert _settle(engine, lost, later, outcome=outcome, cents=30, error="late") is False
+    row = _row(engine, schedule_id)
+    assert (row.status, row.reason, row.last_error, row.next_at) == ("ended", reason, error, None)
+    assert (row.run_count, row.spent_cents, row.total_cents, row.unknown_day) == (1, 30, 30, None)
+    assert _claim(engine, schedule_id, later + timedelta(days=1)) is None
+    if outcome == "ok":
+        with pytest.raises(ScheduleRefusedError):
+            _change(engine, schedule_id, lambda session, row: resume_schedule(session, row, later))
+        return
+    _change(engine, schedule_id, lambda session, row: resume_schedule(session, row, later))
+    assert _claim(engine, schedule_id, _next(engine, schedule_id)) is not None
+
+
 def test_a_lost_single_run_does_not_start_again(engine: Engine) -> None:
     """A run set for once stays ended after a crash."""
     schedule_id = _add(engine, kind="once", interval=None, first_at=_START + timedelta(minutes=5))

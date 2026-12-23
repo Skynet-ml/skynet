@@ -1311,12 +1311,9 @@ def _settle_row(row: ChatScheduleModel, result: RunResult, now: datetime) -> Non
     elif row.failure_streak >= MAX_FAILURES:
         _pause(row, "failures")
     else:
-        if row.kind != KIND_ONCE and (row.next_at is None or as_utc(row.next_at) <= now):
+        if row.next_at is None or as_utc(row.next_at) <= now:
             # The run took longer than the time between two slots.
             row.next_at = now + MIN_WAIT if row.kind == KIND_SELF_PACED else _next_slot(row, now)
-        if row.kind == KIND_ONCE:
-            _end(row, "done")
-        else:
-            _end_if_used_up(row, now)
+        _end_if_used_up(row, now)
     if row.status == ACTIVE:
         _hold(row, now)
