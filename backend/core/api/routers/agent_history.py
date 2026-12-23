@@ -70,7 +70,7 @@ from ...storage.models import (
     JobModel,
 )
 from ...storage.scratch_files import carry_scratch_files
-from ...worker.chat_schedules import delete_chat_schedules, schedule_marks
+from ...worker.chat_schedules import delete_chat_schedules, lock_chats, schedule_marks
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..chat_access import may_continue
 from ..errors import DomainError
@@ -690,6 +690,11 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             if row.username != user.username:
                 raise DomainError("agent.conversation.forbidden", status=403)
             release_conversation_artifacts(session, [conversation_id])
+            owner = lock_chats(session, AgentConversationModel.id == conversation_id).get(conversation_id)
+            if owner is None:
+                raise DomainError("agent.conversation.not_found", status=404)
+            if owner != user.username:
+                raise DomainError("agent.conversation.forbidden", status=403)
             delete_chat_schedules(session, [conversation_id])
             session.delete(row)
             session.commit()
@@ -842,18 +847,24 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             return BulkDeleteByIdsResponse(deleted=deleted, skipped=skipped)
 
         with Session(job_store.engine) as session:
-            owned = {
-                cast(str, row.id): row
-                for row in session.query(AgentConversationModel).filter(
-                    AgentConversationModel.id.in_(ordered_unique),
-                    AgentConversationModel.username == user.username,
-                )
-            }
-            release_conversation_artifacts(session, list(owned))
-            delete_chat_schedules(session, list(owned))
+            while True:
+                owned = {
+                    row.id: row
+                    for row in session.query(AgentConversationModel).filter(
+                        AgentConversationModel.id.in_(ordered_unique),
+                        AgentConversationModel.username == user.username,
+                    )
+                }
+                release_conversation_artifacts(session, list(owned))
+                owners = lock_chats(session, AgentConversationModel.id.in_(list(owned)))
+                if all(owner == user.username for owner in owners.values()):
+                    break
+                # A transfer won the lock: its chat stays and keeps its artifacts, so start again without it.
+                session.rollback()
+            delete_chat_schedules(session, list(owners))
             for conversation_id in ordered_unique:
                 row = owned.get(conversation_id)
-                if row is None:
+                if row is None or conversation_id not in owners:
                     skipped.append(BulkDeleteByIdsSkipped(id=conversation_id, reason="not_found"))
                     continue
                 session.delete(row)
@@ -1242,22 +1253,24 @@ def purge_stale_conversations(engine: Engine, *, threshold_days: int) -> int:
     """
     cutoff = datetime.now(UTC) - timedelta(days=threshold_days)
     with Session(engine) as session:
+        stale = lock_chats(
+            session,
+            AgentConversationModel.pinned.is_(False),
+            # NOT IN over a NULL matches nothing, so unbound runs stay out of the subquery.
+            AgentConversationModel.id.not_in(
+                session.query(JobModel.conversation_id).filter(JobModel.conversation_id.isnot(None))
+            ),
+            # A schedule works without a new message in its home chat: it may wait or write to new chats.
+            AgentConversationModel.id.not_in(
+                session.query(ChatScheduleModel.conversation_id).filter(
+                    or_(ChatScheduleModel.status.in_(("active", "paused")), ChatScheduleModel.updated_at >= cutoff)
+                )
+            ),
+            AgentConversationModel.updated_at < cutoff,
+        )
         deleted = (
             session.query(AgentConversationModel)
-            .filter(
-                AgentConversationModel.pinned.is_(False),
-                # NOT IN over a NULL matches nothing, so unbound runs stay out of the subquery.
-                AgentConversationModel.id.not_in(
-                    session.query(JobModel.conversation_id).filter(JobModel.conversation_id.isnot(None))
-                ),
-                # A schedule works without a new message in its home chat: it may wait or write to new chats.
-                AgentConversationModel.id.not_in(
-                    session.query(ChatScheduleModel.conversation_id).filter(
-                        or_(ChatScheduleModel.status.in_(("active", "paused")), ChatScheduleModel.updated_at >= cutoff)
-                    )
-                ),
-                AgentConversationModel.updated_at < cutoff,
-            )
+            .filter(AgentConversationModel.id.in_(list(stale)))
             .delete(synchronize_session=False)
         )
         session.commit()
