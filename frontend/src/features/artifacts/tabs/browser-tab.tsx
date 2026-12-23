@@ -155,7 +155,7 @@ type Run = (command: BrowserCommand) => void;
 /** Pages whose tab opened behind. Such a tab knows its page before its first show, so it closes when the page is gone. */
 const openedBehind = new Set<string>();
 
-/** New tabs that had their one chance to put the cursor in the address bar, by page id. */
+/** The chances to put the cursor in the address bar that are used: one for each new tab, by page id, and one for each tab key in a page. */
 const greeted = new Set<string>();
 
 /** Whether the user types somewhere, such as in the chat box. */
@@ -417,6 +417,15 @@ function BrowserPane({
     greeted.add(greet);
     if (!byAgent && !typing()) addressBar.current?.focus();
   }, [greet, byAgent]);
+  // The user pressed the key in a page, so the cursor in the chat box is an old one. The desktop
+  // app sends the next keys to this window, and they must not go to the chat.
+  const ask = shown && !overlay && page?.active === true ? state.typeIn : null;
+  const askKey = ask && ask.tabId === page?.tabId ? `${ask.tabId} ${ask.turn}` : null;
+  React.useEffect(() => {
+    if (!askKey || greeted.has(askKey)) return;
+    greeted.add(askKey);
+    addressBar.current?.focus();
+  }, [askKey]);
 
   const run = React.useCallback<Run>(
     (command) => void bridge.command(command).catch(() => undefined),

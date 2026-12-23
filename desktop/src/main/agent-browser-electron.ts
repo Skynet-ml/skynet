@@ -103,12 +103,8 @@ function getIcon(ses: Session, url: string, limit: number, signal: AbortSignal):
 }
 
 const iconNetwork = (ses: Session, blockedOrigins: () => readonly string[]): IconNetwork => ({
-  get: async (url, limit, signal, address) => {
-    if (address === null) return getIcon(ses, url, limit, signal);
-    // A proxy finds the host by itself, so the address has no check there. The icon must also not go around the proxy.
-    if ((await ses.resolveProxy(url)) !== "DIRECT") throw new Error("A proxy hides the address of the icon's server.");
-    return getPinned(url, address, limit, signal);
-  },
+  get: (url, limit, signal, address) => (address === null ? getIcon(ses, url, limit, signal) : getPinned(url, address, ses.getUserAgent(), limit, signal)),
+  proxied: async (url) => (await ses.resolveProxy(url)) !== "DIRECT",
   resolve: async (host) => (await ses.resolveHost(host)).endpoints.map((endpoint) => endpoint.address),
   blockedOrigins,
 });
@@ -392,8 +388,13 @@ export async function setupAgentBrowser(options: {
         browser
           .command(command)
           .then(() => {
+            // A reopened tab always has an address, and its load can end long after the key.
+            if (command.type === "reopen") return;
             // The web app draws an empty tab, so the keys must go to its address bar and not to the hidden page.
-            if (browser.state().tabs.some((page) => page.active && page.url === "about:blank")) liveWindow()?.webContents.focus();
+            // The window can still have its cursor in the chat box, so the web app must also move it.
+            if (!browser.state().tabs.some((page) => page.active && page.url === "about:blank")) return;
+            browser.askAddress();
+            liveWindow()?.webContents.focus();
           })
           .catch((err: Error) => options.log(`agent browser: shortcut failed: ${failure(err)}`));
       });
@@ -440,6 +441,7 @@ export async function setupAgentBrowser(options: {
     watched.add(page);
     const hide = () => {
       bounds = null;
+      browser.dropAddressAsk();
       layout();
     };
     page.on("render-process-gone", hide);

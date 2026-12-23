@@ -50,7 +50,18 @@ test("the desktop state is read and malformed parts are dropped", () => {
     canGoBack: true,
     canGoForward: false,
     driving: null,
+    typeIn: null,
   });
+});
+
+test("the page that waits for an address is read, and an older desktop app names none", () => {
+  const tabs = [{ tabId: "tab_1", url: "about:blank" }];
+  const typeIn = (raw: unknown) => parseBrowserState({ tabs, typeIn: raw }).typeIn;
+  assert.deepEqual(typeIn({ tabId: "tab_1", turn: 2, more: 1 }), { tabId: "tab_1", turn: 2 });
+  assert.equal(parseBrowserState({ tabs }).typeIn, null);
+  for (const raw of [null, "tab_1", { tabId: "tab_1" }, { tabId: "tab_9", turn: 1 }]) {
+    assert.equal(typeIn(raw), null);
+  }
 });
 
 test("the agent's pages and the page it drives are read", () => {
