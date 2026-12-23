@@ -1439,6 +1439,57 @@ export function updateModelPrivacy(settings: ModelPrivacySettings) {
   });
 }
 
+/**
+ * Read the account's custom color theme. The backend that serves the app
+ * answers; a linked Mac app's backend reads the hosted account's theme.
+ * The value is unchecked: pass it through `parseCustomTheme`.
+ */
+export function getAppTheme() {
+  return request<{ custom_theme: unknown }>("/account/app-theme");
+}
+
+/** Remove the account's custom color theme (Settings → Appearance → Remove colors). */
+export function deleteAppTheme() {
+  return request<{ custom_theme: null }>("/account/app-theme", { method: "DELETE" });
+}
+
+/** One saved look mod, as Settings → Mods lists it. */
+export interface LookMod {
+  name: string;
+  version: string;
+  description: string;
+  label: string | null;
+  on: boolean;
+  updated_at: string | null;
+}
+
+/** A mod change; `client_patch.custom_theme` comes back when the app's colors change. */
+export interface LookModResult {
+  ok: boolean;
+  client_patch?: { custom_theme: unknown };
+}
+
+/** List the account's look mods. A mod is on while the app's colors come from it. */
+export function listMods() {
+  return request<{ mods: LookMod[]; limit: number }>("/agent/mods");
+}
+
+/** Turn a look mod on (apply its colors) or off (clear them when it is on). */
+export function setModEnabled(name: string, enabled: boolean) {
+  return request<LookModResult>("/agent/mods/enabled", {
+    method: "POST",
+    body: JSON.stringify({ name, enabled }),
+  });
+}
+
+/** Delete a look mod; deleting the mod that is on also clears the colors. */
+export function deleteMod(name: string) {
+  return request<LookModResult>("/agent/mods/delete", {
+    method: "POST",
+    body: JSON.stringify({ name }),
+  });
+}
+
 /** How one BYOK key routes a run (SKY-959, SKY-960). */
 export type ByokKeyMode = "prefer" | "required" | "exclusive";
 

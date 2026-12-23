@@ -296,6 +296,9 @@ _DESTRUCTIVE_TOOLS: frozenset[str] = frozenset(
         # Ordinary account settings: profile, appearance, assistant engine,
         # notifications and the model data policy.
         "change_setting",
+        # Turning a look mod on replaces the colors; delete removes the saved mod.
+        "set_mod_enabled",
+        "delete_mod",
         # A background job spends the artifact's budget for up to six hours (SKY-1053).
         "job_start",
         # Launches the chat's setup draft as a paid run (SKY-1149).
@@ -327,6 +330,12 @@ _SAFE_MUTATIONS: frozenset[str] = frozenset(
         # Device-scoped preferences: the frontend applies the validated patch
         # returned by this tool to its local settings store.
         "update_user_preferences",
+        # Only changes the app's colors, and Remove colors undoes it in one click.
+        "set_app_theme",
+        # Replaces a mod of the same name with no question. The result holds the
+        # replaced look, so the assistant can save it again. Turning a mod on
+        # changes only the app's colors.
+        "write_mod",
         "bulk_pin_jobs_optimizations_bulk_pin_post",
         # A pause keeps the checkpoint and is undone by resume, so it is not
         # destructive the way cancel is.
@@ -2018,6 +2027,13 @@ _ALWAYS_TOOLS = frozenset(
         "get_setting",
         "change_setting",
         "change_protected_setting",
+        # The account's custom color theme; the chat panel applies the returned patch.
+        "set_app_theme",
+        # Look mods: named color looks the user can turn on and off.
+        "list_mods",
+        "write_mod",
+        "set_mod_enabled",
+        "delete_mod",
         # UI trigger: the chat panel opens the settings tab or route it returns.
         "open_page",
         # Semantic + structured search across every public optimization. The
@@ -4030,6 +4046,24 @@ Capabilities worth knowing about:
   call ``open_page`` with only the area's ``tab`` (no ``path``) and tell
   the user what to do there. Use ``open_page`` too when the user asks to
   see a settings tab.
+* Custom colors: when the user asks for a look, a mood or a color scheme
+  for the app, call ``set_app_theme``. Give a light and a dark mode unless
+  the user wants only one (then set ``only``). Pick the page and text colors
+  first and keep text easy to read; tint the grays toward the idea. Keep
+  danger red, success green and warning amber. Make dark mode its own
+  version of the idea, not an inverted copy. Never copy a company's logo,
+  artwork or fonts. On a 422, read which pair failed, fix it and call again.
+  Mention any ``problems`` notes in one line. A new theme replaces the old
+  one. Call it with ``clear`` only when the user asks for the app's own
+  colors back; Settings → Appearance also has a Remove colors button.
+* Look mods: when the user wants a look they can keep and switch back to
+  later, or says "mod", save it with ``write_mod`` (a short lowercase
+  ``name`` such as ``ocean-night``, a one-sentence ``description`` and the
+  same ``look`` fields as ``set_app_theme``). A mod is on while its look is
+  the app's colors, so a new theme or Remove colors turns it off. Use
+  ``list_mods`` to see the mods and which one is on, ``set_mod_enabled`` to
+  turn one on or off, and ``delete_mod`` only when the user asks. Settings →
+  Mods lists them too.
 * Saved secrets: when a run's ascent.toml sends a secret as ``${NAME}``
   in a ``[services.<name>]`` entry, call ``request_secret`` with that name,
   what it is for and its host, one secret per call. The user types the value

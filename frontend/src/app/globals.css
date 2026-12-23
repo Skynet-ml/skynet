@@ -189,6 +189,10 @@
    owner chose this tomato as the brand color. The text tomato
    (--primary, --blue) clears 4.5:1 on white, muted and accent.
    ════════════════════════════════════════════ */
+/* `.app-own-colors` declares the app's own palette again. A custom color
+   theme names these parts in its own rules too (custom-theme.ts), so they
+   follow the theme. */
+.app-own-colors,
 :root {
   color-scheme: light;
 
@@ -361,6 +365,7 @@
    the fill is 3.70:1, below WCAG AA for small text: the owner chose
    this tomato as the brand color.
    ════════════════════════════════════════════ */
+.dark .app-own-colors,
 .dark {
   color-scheme: dark;
 
@@ -562,6 +567,11 @@
     @apply border-border outline-ring/50;
   }
   body {
+    @apply bg-background text-foreground;
+  }
+  /* Under a custom theme the area behind these parts takes the theme's
+     colors, so they paint their own ground. A bg utility on the part wins. */
+  html[data-custom-theme] .app-own-colors {
     @apply bg-background text-foreground;
   }
   /* Restore the pointer cursor on interactive buttons — the CSS reset leaves

@@ -121,6 +121,11 @@ const TOOL_KINDS: Record<string, ActivityKind> = {
   set_column_roles_datasets_column_roles_post: "act",
   stage_sample_dataset_datasets_samples: "act",
   change_setting: "act",
+  set_app_theme: "act",
+  list_mods: "read",
+  write_mod: "act",
+  set_mod_enabled: "act",
+  delete_mod: "act",
   change_protected_setting: "act",
   open_page: "act",
   open_tab: "act",
@@ -689,6 +694,62 @@ const RENDERERS: Record<string, ToolRenderer> = {
   change_setting: {
     card: (call) => <SettingValuesCard call={call} />,
     summary: (call) => argStr(call, "key") || null,
+  },
+  set_app_theme: {
+    summary: (call) => {
+      if (getArgs(call).clear === true) {
+        return byStatus(call, {
+          running: msg("agent.tool.set_app_theme.removing"),
+          done: msg("agent.tool.set_app_theme.removed"),
+          error: msg("agent.tool.set_app_theme.remove_failed"),
+        });
+      }
+      const label = argStr(call, "label");
+      return byStatus(call, {
+        running: msg("agent.tool.set_app_theme.setting"),
+        done: label
+          ? formatMsg("agent.tool.set_app_theme.set_named", { label })
+          : msg("agent.tool.set_app_theme.set"),
+        error: msg("agent.tool.set_app_theme.failed"),
+      });
+    },
+  },
+  list_mods: {
+    summary: (call) =>
+      byStatus(call, {
+        running: msg("agent.tool.list_mods.running"),
+        done: msg("agent.tool.list_mods.done"),
+        error: msg("agent.tool.list_mods.failed"),
+      }),
+  },
+  write_mod: {
+    summary: (call) => {
+      const name = argStr(call, "name");
+      return byStatus(call, {
+        running: msg("agent.tool.write_mod.running"),
+        done: name ? formatMsg("agent.tool.write_mod.done", { name }) : msg("agent.tool.write_mod.title"),
+        error: msg("agent.tool.write_mod.failed"),
+      });
+    },
+  },
+  set_mod_enabled: {
+    summary: (call) => {
+      const name = argStr(call, "name");
+      const on = getArgs(call).enabled !== false;
+      return byStatus(call, {
+        running: msg("agent.tool.set_mod_enabled.running"),
+        done: formatMsg(on ? "agent.tool.set_mod_enabled.on" : "agent.tool.set_mod_enabled.off", { name }),
+        error: msg("agent.tool.set_mod_enabled.failed"),
+      });
+    },
+  },
+  delete_mod: {
+    summary: (call) =>
+      byStatus(call, {
+        running: msg("agent.tool.delete_mod.running"),
+        done: formatMsg("agent.tool.delete_mod.done", { name: argStr(call, "name") }),
+        error: msg("agent.tool.delete_mod.failed"),
+      }),
   },
   change_protected_setting: {
     card: (call) => <SettingValuesCard call={call} />,

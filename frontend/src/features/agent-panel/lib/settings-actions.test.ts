@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { parseAgentNavigation, parseAppearancePatch } from "./settings-actions.ts";
+import {
+  parseAgentNavigation,
+  parseAppearancePatch,
+  parseCustomThemePatch,
+} from "./settings-actions.ts";
 
 test("open_page results become a settings tab or an in-app route", () => {
   assert.deepEqual(parseAgentNavigation({ navigate: { kind: "settings", tab: "billing" } }), {
@@ -58,4 +62,23 @@ test("appearance patches keep only string theme and locale", () => {
   });
   assert.deepEqual(parseAppearancePatch({ client_patch: { theme: 3 } }), {});
   assert.deepEqual(parseAppearancePatch({ ok: true, result: { hold_minutes: 5 } }), {});
+});
+
+test("set_app_theme results give a checked theme, a removal, or nothing", () => {
+  const theme = {
+    label: "Ocean",
+    only: null,
+    contrast: "normal",
+    light: { "--background": "#f5efe6", "--foreground": "#102a43" },
+    dark: null,
+  };
+  assert.deepEqual(
+    parseCustomThemePatch({ ok: true, client_patch: { custom_theme: theme } }),
+    theme,
+  );
+  assert.equal(parseCustomThemePatch('{"ok":true,"client_patch":{"custom_theme":null}}'), null);
+  assert.equal(parseCustomThemePatch({ ok: true, client_patch: { theme: "dark" } }), undefined);
+  assert.equal(parseCustomThemePatch({ code: "agent_settings.invalid_value" }), undefined);
+  const bad = { ...theme, light: { "--background": "red;}body{display:none" } };
+  assert.equal(parseCustomThemePatch({ client_patch: { custom_theme: bad } }), undefined);
 });

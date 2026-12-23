@@ -46,6 +46,7 @@ SettingsTab = Literal[
     "providers",
     "connectors",
     "secrets",
+    "mods",
     "api",
     "admin",
 ]

@@ -6,6 +6,7 @@ import { Moon, Sun } from "@/shared/ui/icons";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { COLOR_THEMES, type ColorTheme } from "@/shared/lib/color-theme";
+import type { CustomTheme } from "@/shared/lib/custom-theme";
 import { useColorTheme } from "@/shared/providers";
 
 const THEME_KEYS = {
@@ -31,30 +32,79 @@ type Palette = {
 
 const SCREENS: Record<"light" | "dark", Palette> = {
   light: {
-    page: "#fcfaf7",
-    side: "#f5f0ea",
+    page: "#ffffff",
+    side: "#f8f7f7",
     card: "#ffffff",
-    line: "#e6ded4",
-    muted: "#d8cdc0",
-    text: "#3d342c",
-    brand: "#b4521f",
-    link: "#b4521f",
+    line: "#e7e4e4",
+    muted: "#d6d2d2",
+    text: "#1d1b1b",
+    brand: "#ec4d36",
+    link: "#c33a26",
     ok: "#2f7565",
     bad: "#c4413a",
   },
   dark: {
-    page: "#221d19",
-    side: "#1c1814",
-    card: "#2c2621",
-    line: "#483d34",
-    muted: "#54483d",
-    text: "#e6dccf",
-    brand: "#b4521f",
-    link: "#e0935a",
+    page: "#1d1b1b",
+    side: "#1f1d1d",
+    card: "#282626",
+    line: "#3a3535",
+    muted: "#474141",
+    text: "#f5ecea",
+    brand: "#ec4d36",
+    link: "#f3725f",
     ok: "#6cc0a8",
     bad: "#ef8a6a",
   },
 };
+
+// Which theme variable paints each part of the small dashboard.
+const PALETTE_VARS: Record<keyof Palette, string> = {
+  page: "--background",
+  side: "--sidebar",
+  card: "--card",
+  line: "--border",
+  muted: "--input",
+  text: "--foreground",
+  brand: "--primary",
+  link: "--primary",
+  ok: "--success",
+  bad: "--destructive",
+};
+
+// The laptop's body. Skynet's own look keeps a neutral gray and silver.
+type Frame = { bezel: string; edge: string; base: string; shade: string };
+
+const FRAME: Frame = { bezel: "#2b2b2d", edge: "#48484b", base: "#b9babd", shade: "#9c9da0" };
+
+type Screens = Record<"light" | "dark", Palette> & { frame: Frame };
+
+/** The laptop body in the theme: dark page for the bezel, light borders for the base. */
+function frameFor(light: Palette, dark: Palette): Frame {
+  // CSS mixes the shades, so this needs no color math on the hex values.
+  return {
+    bezel: `color-mix(in srgb, ${dark.page} 70%, black)`,
+    edge: dark.line,
+    base: light.muted,
+    shade: `color-mix(in srgb, ${light.muted} 82%, black)`,
+  };
+}
+
+/** The two screens and the laptop body in the chosen color theme; parts it leaves out keep Skynet's colors. */
+function screensFor(custom: CustomTheme | null): Screens {
+  if (!custom) return { ...SCREENS, frame: FRAME };
+  const paint = (mode: "light" | "dark"): Palette => {
+    const vars = custom[custom.only ?? mode] ?? {};
+    const base = SCREENS[custom.only ?? mode];
+    const out = { ...base };
+    for (const key of Object.keys(PALETTE_VARS) as Array<keyof Palette>) {
+      out[key] = vars[PALETTE_VARS[key]] ?? base[key];
+    }
+    return out;
+  };
+  const light = paint("light");
+  const dark = paint("dark");
+  return { light, dark, frame: frameFor(light, dark) };
+}
 
 const SCREEN = { x: 10, y: 6, w: 100, h: 52 };
 
@@ -179,8 +229,15 @@ function Screen({ palette: p }: { palette: Palette }) {
 }
 
 /** A small laptop whose screen shows the dashboard in the given theme. */
-function Laptop({ theme }: { theme: ColorTheme }) {
+function Laptop({
+  theme,
+  screens,
+}: {
+  theme: ColorTheme;
+  screens: Screens;
+}) {
   const id = useId();
+  const f = screens.frame;
   const screenClip = `${id}-screen`;
   const darkClip = `${id}-dark`;
   const { x, y, w, h } = SCREEN;
@@ -195,7 +252,7 @@ function Laptop({ theme }: { theme: ColorTheme }) {
           <rect x={x + w / 2} y={y} width={w / 2} height={h} />
         </clipPath>
       </defs>
-      <rect x={6} y={2} width={108} height={60} rx={5} fill="#2b2b2d" />
+      <rect x={6} y={2} width={108} height={60} rx={5} style={{ fill: f.bezel }} />
       <rect
         x={6.5}
         y={2.5}
@@ -203,28 +260,29 @@ function Laptop({ theme }: { theme: ColorTheme }) {
         height={59}
         rx={4.6}
         fill="none"
-        stroke="#48484b"
+        style={{ stroke: f.edge }}
         strokeWidth={0.6}
       />
       <g clipPath={`url(#${screenClip})`}>
-        <Screen palette={SCREENS[theme === "dark" ? "dark" : "light"]} />
+        <Screen palette={screens[theme === "dark" ? "dark" : "light"]} />
         {theme === "system" && (
           <g clipPath={`url(#${darkClip})`}>
-            <Screen palette={SCREENS.dark} />
+            <Screen palette={screens.dark} />
           </g>
         )}
       </g>
-      <circle cx={60} cy={4} r={0.7} fill="#48484b" />
-      <path d="M0 64h120l-4 6H4z" fill="#b9babd" />
-      <path d="M4 70h112l-.6.9H4.6z" fill="#9c9da0" />
-      <rect x={50} y={64} width={20} height={2} rx={1} fill="#9c9da0" />
+      <circle cx={60} cy={4} r={0.7} style={{ fill: f.edge }} />
+      <path d="M0 64h120l-4 6H4z" style={{ fill: f.base }} />
+      <path d="M4 70h112l-.6.9H4.6z" style={{ fill: f.shade }} />
+      <rect x={50} y={64} width={20} height={2} rx={1} style={{ fill: f.shade }} />
     </svg>
   );
 }
 
 /** Settings' theme picker: one laptop per theme, picked by clicking it; kept per browser. */
 export function ColorThemeControl() {
-  const { theme, resolved, setTheme } = useColorTheme();
+  const { theme, resolved, setTheme, customTheme } = useColorTheme();
+  const screens = screensFor(customTheme);
   const HeaderIcon = resolved === "dark" ? Moon : Sun;
   const name = useId();
 
@@ -266,7 +324,7 @@ export function ColorThemeControl() {
                   onChange={() => setTheme(value)}
                   className="sr-only"
                 />
-                <Laptop theme={value} />
+                <Laptop theme={value} screens={screens} />
                 <span
                   className={cn(
                     "text-xs",

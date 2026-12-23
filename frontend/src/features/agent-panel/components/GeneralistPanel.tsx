@@ -102,6 +102,7 @@ import {
 import {
   SETTINGS_TABS,
   parseAgentPreferencePatch,
+  reloadMods,
   useSettingsModal,
   useUserPrefs,
 } from "@/features/settings";
@@ -247,7 +248,11 @@ import { ChatSourceContext } from "./JobSummaryCard";
 import { ChatModeControl } from "./ChatModeControl";
 import { getToolKind, getToolRenderer } from "./tool-renderers";
 import { AGENT_PROMPT_EVENT, takeQueuedAgentPrompt } from "../lib/prompt-queue";
-import { parseAgentNavigation, parseAppearancePatch } from "../lib/settings-actions";
+import {
+  parseAgentNavigation,
+  parseAppearancePatch,
+  parseCustomThemePatch,
+} from "../lib/settings-actions";
 import { useTitleReloads } from "../lib/title-reload";
 
 // The plan card's Markdown parser stays out of the panel's first-load chunk.
@@ -267,6 +272,14 @@ const RICH_CARD_TOOLS = new Set<string>([
   REQUEST_DATASET_TOOL,
   REQUEST_LIBRARY_TOOL,
   "request_folder",
+]);
+
+// Tools whose result may carry `client_patch.custom_theme` (the app's colors).
+const CUSTOM_THEME_TOOLS: ReadonlySet<string> = new Set([
+  "set_app_theme",
+  "write_mod",
+  "set_mod_enabled",
+  "delete_mod",
 ]);
 
 // Submit tools whose success should mirror the manual wizard submit button:
@@ -467,7 +480,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   );
 
   const { openTo: openSettingsTo, setOpen: setSettingsOpen } = useSettingsModal();
-  const { setTheme } = useColorTheme();
+  const { setTheme, setCustomTheme } = useColorTheme();
   const { locale, setLocale } = useLocale();
 
   // The form's state as of the last write, so a write's card shows what each
@@ -493,6 +506,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         if (ctx.conversationId && result && "workspace" in result) {
           environmentChangedRef.current(ctx.conversationId, parseWorkspace(result.workspace));
         }
+      }
+      // A mod saved turned off changes no color, so the open Mods tab needs its own signal.
+      // The account already holds the new colors, so a chat in the background applies them too.
+      if (ev.status === "ok" && CUSTOM_THEME_TOOLS.has(ev.tool)) {
+        reloadMods();
+        const custom = parseCustomThemePatch(ev.result);
+        if (custom !== undefined) setCustomTheme(custom);
       }
       if (!ctx.isActive) return;
       // Live events only: a history replay does not reach this handler, so it opens no tabs.
@@ -552,7 +572,16 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         wizardCtx.navigateScreen(nav);
       }
     },
-    [updatePrefs, wizardCtx, startSubmitSplash, setTheme, setLocale, openSettingsTo, router],
+    [
+      updatePrefs,
+      wizardCtx,
+      startSubmitSplash,
+      setTheme,
+      setCustomTheme,
+      setLocale,
+      openSettingsTo,
+      router,
+    ],
   );
 
   const store = useConversationStore({ enabled: panelDock !== null, poll: true });

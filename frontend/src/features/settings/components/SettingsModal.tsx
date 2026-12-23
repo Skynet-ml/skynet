@@ -114,6 +114,9 @@ import { NotificationsTab, prefetchNotifications } from "./NotificationsTab";
 import { CodeTab } from "./CodeTab";
 import { PrivacyTab, prefetchModelPrivacy } from "./PrivacyTab";
 import { ColorThemeControl } from "./ColorThemeControl";
+import { CustomThemeNote } from "./CustomThemeNote";
+import { prefetchMods } from "../lib/mods-resource";
+import { ModsTab } from "./ModsTab";
 import { OptimizationDefaults } from "./OptimizationDefaults";
 import { SecurityTab, prefetchSecurity } from "./SecurityTab";
 import { SetupBillingSetting } from "./SetupBillingSetting";
@@ -169,6 +172,7 @@ function AccountTab() {
       </SettingsRow>
 
       <ColorThemeControl />
+      <CustomThemeNote />
 
       <ExperienceLevelControl onRerun={() => setOpen(false)} />
 
@@ -1277,6 +1281,7 @@ export function SettingsModal() {
     if (open && !wasOpen.current) {
       track(TelemetryEvent.SettingsOpened);
       // Read the tabs' data now, so each tab shows it at once when it opens.
+      if (tabs.includes("mods")) prefetchMods();
       if (tabs.includes("security")) prefetchSecurity();
       if (tabs.includes("secrets")) prefetchSavedSecrets();
       // The signed-out tabs read nothing, so they need no read ahead.
@@ -1398,6 +1403,9 @@ export function SettingsModal() {
               </TabsContent>
               <TabsContent value="connectors">
                 <ConnectorsTab />
+              </TabsContent>
+              <TabsContent value="mods">
+                <ModsTab />
               </TabsContent>
               <TabsContent value="secrets">
                 <SavedSecretsSection />

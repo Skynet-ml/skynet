@@ -75,6 +75,7 @@ from ..storage.models import (
     AgentScratchFileModel,
     AgentStagedDatasetModel,
     ApiTokenModel,
+    AppThemePreferenceModel,
     ArtifactConnectorGrantModel,
     ArtifactJobModel,
     ArtifactLibraryEntryModel,
@@ -119,6 +120,7 @@ from ..storage.models import (
     UserConnectorModel,
     UserIdentityModel,
     UserModel,
+    UserModModel,
     UserQuotaAuditModel,
     UserQuotaOverrideModel,
     UserStorageQuotaOverrideModel,
@@ -238,6 +240,10 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
     privacy_row = session.get(ModelPrivacyPreferenceModel, username)
     setup_billing_row = session.get(SetupBillingPreferenceModel, username)
     engine_row = session.get(AgentEnginePreferenceModel, username)
+    theme_row = session.get(AppThemePreferenceModel, username)
+    mod_rows = session.scalars(
+        select(UserModModel).where(UserModModel.username == username).order_by(UserModModel.name)
+    )
     notification_row = session.get(NotificationPreferenceModel, username)
     notification_settings = settings_from_row(notification_row)
     notification_preferences = {
@@ -673,6 +679,20 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         "model_privacy": {"data_policy": privacy_row.data_policy if privacy_row is not None else "deny"},
         "setup_billing": {"from_wallet": setup_billing_row.from_wallet if setup_billing_row is not None else True},
         "agent_engine": {"engine": engine_row.engine if engine_row is not None else None},
+        "app_theme": {"theme": theme_row.theme, "mod": theme_row.mod_name, "updated_at": _iso(theme_row.updated_at)}
+        if theme_row is not None
+        else None,
+        "mods": [
+            {
+                "name": mod.name,
+                "version": mod.version,
+                "description": mod.description,
+                "look": mod.manifest.get("look"),
+                "created_at": _iso(mod.created_at),
+                "updated_at": _iso(mod.updated_at),
+            }
+            for mod in mod_rows
+        ],
     }
 
 
@@ -929,6 +949,8 @@ def delete_account(
     _run_delete(delete(ModelPrivacyPreferenceModel).where(ModelPrivacyPreferenceModel.username == username))
     _run_delete(delete(SetupBillingPreferenceModel).where(SetupBillingPreferenceModel.username == username))
     _run_delete(delete(AgentEnginePreferenceModel).where(AgentEnginePreferenceModel.username == username))
+    _run_delete(delete(AppThemePreferenceModel).where(AppThemePreferenceModel.username == username))
+    _run_delete(delete(UserModModel).where(UserModModel.username == username))
 
     tombstone = _deletion_tombstone(username)
     _run_anonymize(update(TelemetryEventModel).where(TelemetryEventModel.username == username).values(username=None))

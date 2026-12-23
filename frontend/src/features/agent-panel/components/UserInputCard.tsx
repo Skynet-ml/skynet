@@ -164,7 +164,7 @@ export function UserInputCard({
       ref={card}
       aria-label={msg("agent.input.title")}
       data-testid="user-input-card"
-      className="flex flex-col border-t border-border/40 motion-safe:animate-in motion-safe:fade-in-0"
+      className="app-own-colors flex flex-col border-t border-border/40 motion-safe:animate-in motion-safe:fade-in-0"
     >
       <div className="flex min-w-0 items-center">
         <button
