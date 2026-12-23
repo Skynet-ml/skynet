@@ -249,8 +249,10 @@ void test("an unmount frees the local URLs of files still in the draft", async (
   assert.equal(drafted.length, 2);
   assert.deepEqual(revoked, []);
 
+  const before = deleted.length;
   await React.act(async () => root.unmount());
   assert.deepEqual(revoked, drafted);
+  assert.equal(deleted.length, before, "the chat's own draft leaves its stored files to the server");
   URL.revokeObjectURL = revoke;
 });
 

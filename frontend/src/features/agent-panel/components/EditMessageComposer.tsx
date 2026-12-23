@@ -104,7 +104,7 @@ export function EditMessageComposer({
   const [draft, setDraft] = React.useState(sent.draft);
   const [comments, setComments] = React.useState<readonly LineComment[]>(sent.comments);
   const [modelTags, setModelTags] = React.useState<readonly ModelTag[]>(message.modelTags ?? []);
-  const chatMedia = useChatMedia();
+  const chatMedia = useChatMedia({ deleteOnClose: true });
   const { adopt, addOriginals, shownOriginals } = chatMedia;
   React.useEffect(() => adopt(sent.media), [adopt, sent]);
 

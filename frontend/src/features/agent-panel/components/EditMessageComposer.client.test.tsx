@@ -67,6 +67,7 @@ dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
 
 let uploads = 0;
 let uploadsFail = false;
+let uploadsWait: Promise<void> | null = null;
 const deleted: string[] = [];
 globalThis.fetch = (async (url: string, init?: RequestInit) => {
   if (init?.method === "DELETE") {
@@ -80,8 +81,10 @@ globalThis.fetch = (async (url: string, init?: RequestInit) => {
   const file = form.get("file") as File;
   uploads += 1;
   if (uploadsFail) return new Response(null, { status: 503 });
+  const id = `new-${uploads}`;
+  await uploadsWait;
   const kind = form.get("original") === "true" ? "document" : "image";
-  return Response.json({ id: `new-${uploads}`, name: file.name, kind });
+  return Response.json({ id, name: file.name, kind });
 }) as typeof fetch;
 
 const { createRoot } = await import("react-dom/client");
@@ -412,6 +415,63 @@ void test("Cancel and Escape change nothing, and the chat's draft stays", async 
     assert.deepEqual(deleted, []);
     await chat.unmount();
   }
+});
+
+void test("an edit that closes unsaved deletes the files it uploaded, and only those", async () => {
+  for (const close of ["Cancel", "Escape", "chat switch", "unmount"]) {
+    for (const late of [false, true]) {
+      const card = attachedFile("report.pdf", "path: attachments/doc/report.pdf\nPDF text");
+      const chat = await mountChat({
+        content: joinPastes({ text: "look", files: [card], pastes: [] }),
+        media: [
+          image("old"),
+          { id: "doc", name: "report.pdf", kind: "document", url: "", card: card.id },
+        ],
+      });
+      let end = () => {};
+      if (late) uploadsWait = new Promise((resolve) => (end = resolve));
+      await chat.paste([new File([new Uint8Array(3)], "fresh.png", { type: "image/png" })]);
+      await chat.paste([new File(["words"], "notes.txt", { type: "text/plain" })]);
+      await flush();
+      assert.equal(uploads, 2, "the image and the text file's original upload");
+      assert.equal(deleted.length, 0);
+      if (close === "Cancel") await React.act(async () => chat.button("Cancel")!.click());
+      else if (close === "Escape") await chat.press("Escape");
+      else if (close === "chat switch") await chat.render({ chat: "two", busy: false });
+      else await chat.unmount();
+      end();
+      uploadsWait = null;
+      await flush();
+      assert.deepEqual(
+        deleted.map((url) => url.split("/").pop()).sort(),
+        ["new-1", "new-2"],
+        `${close}, ${late ? "upload still runs" : "upload ended"}`,
+      );
+      if (close !== "unmount") await chat.unmount();
+      assert.equal(deleted.length, 2);
+    }
+  }
+});
+
+void test("a saved edit deletes no file, also after the chat closes", async () => {
+  const chat = await mountChat({ content: "look", media: [image("old")] });
+  await chat.paste([new File([new Uint8Array(3)], "fresh.png", { type: "image/png" })]);
+  await chat.paste([new File(["words"], "notes.txt", { type: "text/plain" })]);
+  await flush();
+  chat.refuse(true);
+  await chat.press("Enter");
+  assert.deepEqual(deleted, [], "a refused Save keeps the draft's files");
+  chat.refuse(false);
+  await chat.press("Enter");
+  assert.equal(chat.form(), null);
+  assert.deepEqual(
+    chat.saved[0]!.options.media!.map((m) => m.id),
+    ["old", "new-1", "new-2"],
+  );
+  await flush();
+  await chat.unmount();
+  await flush();
+  assert.deepEqual(deleted, []);
 });
 
 void test("a running turn holds the edit open, and a refused edit keeps its text", async () => {

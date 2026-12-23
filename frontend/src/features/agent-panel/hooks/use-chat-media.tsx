@@ -130,8 +130,15 @@ function sendable(
   return fitOriginals(linked, room);
 }
 
-/** The image, video and audio files in the composer draft (SKY-707). */
-export function useChatMedia(): ChatMediaDraft {
+/**
+ * The image, video and audio files in the composer draft (SKY-707).
+ *
+ * ``deleteOnClose``: an unmount also deletes the stored files that this draft
+ * uploaded and did not send. An edit sets it, because its draft ends when it closes.
+ */
+export function useChatMedia({
+  deleteOnClose = false,
+}: { deleteOnClose?: boolean } = {}): ChatMediaDraft {
   const [items, setItems] = React.useState<readonly DraftMedia[]>([]);
   // The handlers read the latest list between renders, as uploads end out of order.
   const itemsRef = React.useRef<readonly DraftMedia[]>([]);
@@ -489,10 +496,14 @@ export function useChatMedia(): ChatMediaDraft {
       for (const m of itemsRef.current) if (!m.kept) freeMediaUrl(m.url);
       for (const o of originalsRef.current) if (!o.kept) freeMediaUrl(o.shown.url);
       for (const url of unshownRef.current.splice(0)) freeMediaUrl(url);
+      // ``clear`` emptied the draft on Send, so no sent file is here.
+      if (deleteOnClose)
+        for (const f of [...itemsRef.current, ...originalsRef.current])
+          if (!f.kept && f.serverId) void deleteChatMedia(f.serverId);
       itemsRef.current = [];
       originalsRef.current = [];
     };
-  }, []);
+  }, [deleteOnClose]);
 
   const tiles = React.useMemo(
     () =>
