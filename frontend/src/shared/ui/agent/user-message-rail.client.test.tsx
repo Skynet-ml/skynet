@@ -214,6 +214,26 @@ void test("a press shows the card with the message and its reply; leaving the ra
   await rail.unmount();
 });
 
+void test("on a narrow screen the rail fills only the side of the text", async () => {
+  const box = document.createElement("div");
+  INDEXES.forEach((index) => box.append(turn(index)));
+  document.body.append(box);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await React.act(async () => root.render(<UserMessageRail items={items} scrollBox={box} />));
+  // The column's side is 0.75rem there, which is one mark (w-3) with no inset.
+  const nav = container.querySelector("nav")!.className.split(" ");
+  assert.ok(nav.includes("start-0"), nav.join(" "));
+  const mark = container.querySelector('[data-rail-position="1"]')!.className.split(" ");
+  assert.ok(mark.includes("w-3"), mark.join(" "));
+  // Without it, touch screens widen every button to 44px, over the text.
+  assert.ok(mark.includes("min-w-0!"), mark.join(" "));
+  await React.act(async () => root.unmount());
+  container.remove();
+  box.remove();
+});
+
 void test("the card keeps the lines of a long message and ends it with an ellipsis", async () => {
   const text = Array.from({ length: 40 }, (_, i) => `Line ${i} ${"word ".repeat(30)}`).join("\n");
   const box = document.createElement("div");

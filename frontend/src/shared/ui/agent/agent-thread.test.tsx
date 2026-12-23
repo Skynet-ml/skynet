@@ -15,7 +15,7 @@ import { setServerMessages } from "@/shared/lib/runtime-messages";
 
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
-const { AgentThread } = await import("./agent-thread");
+const { AgentThread, CHAT_COLUMN } = await import("./agent-thread");
 
 setServerMessages(buildActiveCatalog("en"), "en");
 setClientLocale("en");
@@ -50,5 +50,51 @@ void describe("AgentThread", () => {
     );
     assert.ok(classes(inner).includes("h-full"), inner.className);
     assert.ok(inner.querySelector("[data-empty]"));
+  });
+
+  void it("lines a chat's messages up with the composer box, with room for the scrollbar", () => {
+    const { scroll, inner, classes } = thread(
+      <AgentThread column>
+        <p data-message />
+      </AgentThread>,
+    );
+    // The sides sit on the inner box and are measured from the thread, not the scroll box.
+    assert.ok(classes(scroll.parentElement!).includes("@container"));
+    assert.ok(!classes(scroll).some((c) => /^(px|ps|pe)-/.test(c)), scroll.className);
+    const side = (prefix: string) =>
+      classes(inner)
+        .find((c) => c.startsWith(`${prefix}[--chat-side:`))
+        ?.match(/max\((.+)rem,\(100cqw-48rem\)\/2\)/)?.[1];
+    const gutter = (prefix: string) =>
+      Number(
+        CHAT_COLUMN.split(" ")
+          .find((c) => c.startsWith(`${prefix}px-`))
+          ?.slice(`${prefix}px-`.length),
+      ) / 4;
+    assert.equal(Number(side("")), gutter(""));
+    assert.equal(Number(side("md:")), gutter("md:"));
+    // Both cap the content at 48rem, so the column's cap is that plus its own gutters.
+    for (const prefix of ["", "md:"])
+      assert.ok(
+        CHAT_COLUMN.split(" ").includes(`${prefix}max-w-[calc(48rem+${gutter(prefix) * 2}rem)]`),
+        CHAT_COLUMN,
+      );
+    // Wide content scrolls in its own box, never the whole column.
+    assert.ok(classes(scroll).includes("overflow-x-hidden"), scroll.className);
+    assert.ok(classes(inner).includes("ps-(--chat-side)"), inner.className);
+    assert.ok(
+      classes(inner).includes("pe-[calc(var(--chat-side)-(100cqw-100%))]"),
+      inner.className,
+    );
+  });
+
+  void it("keeps the full width in a thread without a column", () => {
+    const { scroll, inner, classes } = thread(
+      <AgentThread>
+        <p data-message />
+      </AgentThread>,
+    );
+    assert.ok(classes(scroll).includes("px-4"), scroll.className);
+    assert.ok(!inner.className.includes("--chat-side"), inner.className);
   });
 });
