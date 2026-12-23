@@ -54,7 +54,7 @@ import dspy
 
 from ...config import SECRETS_FILE_ENV, app_env, settings
 from ...local.picked_folders import is_picked
-from .local_command_runner import SANDBOX_EXEC, LocalCommandRunner, SessionTable
+from .local_command_runner import LOST_FOLDER_CHANGED, SANDBOX_EXEC, LocalCommandRunner, SessionTable, run_command_call
 
 EXEC_COMMAND_TOOL = "exec_command"
 WRITE_STDIN_TOOL = "write_stdin"
@@ -516,7 +516,7 @@ def _bind_runner(conversation_id: str, path: Path, scratch: bool = False) -> Hos
         if runner is not None and runner.workspace == path and runner.scratch == scratch:
             return runner
         if runner is not None:
-            runner.close()
+            runner.stop_all(LOST_FOLDER_CHANGED)
         runner = _RUNNERS[conversation_id] = HostCommandRunner(path, scratch)
         return runner
 
@@ -626,7 +626,7 @@ def host_shell_tools(
         Returns:
             The result text for the model.
         """
-        return await asyncio.to_thread(run, cmd, workdir, yield_time_ms, max_output_tokens)
+        return await run_command_call(lambda: run(cmd, workdir, yield_time_ms, max_output_tokens))
 
     async def write_stdin(
         session_id: int,

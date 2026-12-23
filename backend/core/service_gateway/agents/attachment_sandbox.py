@@ -57,7 +57,15 @@ from ...sandbox.resources import ResourceRequest, SandboxSpec
 from ...storage.models import ChatMediaModel
 from .folder_workspace import close_workspace
 from .host_shell import stop_host_runner
-from .local_command_runner import CommandSession, LocalCommandRunner, SessionTable, clamp_yield_ms
+from .local_command_runner import (
+    LOST_CHAT_CLOSED,
+    LOST_TIME_LIMIT,
+    CommandSession,
+    LocalCommandRunner,
+    SessionTable,
+    clamp_yield_ms,
+    run_command_call,
+)
 from .repo_browser import RepoCheckoutError
 
 logger = logging.getLogger(__name__)
@@ -444,6 +452,7 @@ class SandboxCommandRunner(SessionTable):
             return "Error: this chat was deleted, so its file workspace is closed."
         note = self._repo.take_note()
         session = self.open()
+        session.cmd = cmd
         streamed: list[bool] = []
 
         def sink(_stream: str, text: str) -> None:
@@ -471,6 +480,9 @@ class SandboxCommandRunner(SessionTable):
             )
         self._futures[session.id] = future
         future.add_done_callback(partial(self._finish, env, session, streamed))
+        # A stop that came before the future could not cancel it.
+        if session.reason is not None:
+            self._end(session)
         return note + self.collect(
             session, started=started, yield_ms=clamp_yield_ms(yield_time_ms), max_output_tokens=max_output_tokens
         )
@@ -542,8 +554,7 @@ class SandboxCommandRunner(SessionTable):
 
     def close(self) -> None:
         """Stop every command and the box, and open no box again."""
-        for session in self.all():
-            self._end(session)
+        self.stop_all(LOST_CHAT_CLOSED)
         with self._box_lock:
             # A turn that is still running holds this runner, so a later command must not open a box nobody stops.
             self._closed = True
@@ -769,6 +780,7 @@ class SandboxCommandRunner(SessionTable):
             session.append(result.stdout + result.stderr)
         if result.timed_out:
             session.append(f"\nThe command stopped after {COMMAND_TIMEOUT_SECONDS} seconds.")
+            session.reason = session.reason or LOST_TIME_LIMIT
         session.finish(124 if result.timed_out else result.exit_code)
 
     def _drop_box(self, env: SandboxEnvironment) -> None:
@@ -1315,7 +1327,7 @@ def command_tools(runner: CommandRunner) -> list[dspy.Tool]:
         Returns:
             The result text for the model.
         """
-        return await asyncio.to_thread(runner.exec_command, cmd, workdir, yield_time_ms, max_output_tokens)
+        return await run_command_call(lambda: runner.exec_command(cmd, workdir, yield_time_ms, max_output_tokens))
 
     async def write_stdin(
         session_id: int,

@@ -1,0 +1,506 @@
+"""Tests for the end of commands that outlive their tool call, with real child processes."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from core.config import settings
+from core.sandbox.environment import ExecResult
+from core.service_gateway.agents import command_groups, host_shell
+from core.service_gateway.agents import local_command_runner as runner_module
+from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner, _LocalFilesRunner, command_tools
+from core.service_gateway.agents.host_shell import HostCommandRunner, host_shell_tools
+from core.service_gateway.agents.local_command_runner import (
+    LOST_APP_CLOSED,
+    STOPPED_BY_AGENT,
+    STOPPED_BY_USER,
+    SessionTable,
+    allow_commands,
+    quit_commands,
+)
+from core.service_gateway.agents.tool_output import ToolOutputStream, tool_stream
+
+pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="the local shells run in the Mac app only")
+
+SHELLS = ("/bin/zsh", "/bin/bash")
+
+
+class Box:
+    """A web box whose command waits for its gate."""
+
+    def __init__(self, result: ExecResult | None = None) -> None:
+        """Keep the result of the slow command.
+
+        Args:
+            result: The result; None waits until a cancel.
+        """
+        self.result = result
+        self.cancelled = False
+
+    async def start(self) -> None:
+        """Start nothing."""
+
+    async def stop(self) -> None:
+        """Stop nothing."""
+
+    async def exec(self, command: str, *, on_output: Any = None, **_: Any) -> ExecResult:
+        """Run a command.
+
+        Args:
+            command: The shell command.
+            on_output: Takes the streamed output.
+
+        Returns:
+            The result.
+        """
+        on_output("stdout", "listening\n")
+        try:
+            await asyncio.sleep(0.3 if self.result is not None else 300)
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        assert self.result is not None
+        return self.result
+
+
+@pytest.fixture(autouse=True)
+def mac(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Give the test its own home, state folder and record of commands.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Pytest's patcher.
+
+    Yields:
+        Nothing.
+    """
+    (tmp_path / "home").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("SHELL", "/bin/zsh")
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    monkeypatch.setattr(command_groups, "_own_folder", None)
+    monkeypatch.setattr(host_shell, "_RUNNERS", {})
+    yield
+    quit_commands()
+    allow_commands()
+
+
+def web_runner(box: Box) -> SandboxCommandRunner:
+    """Build a web runner around a box.
+
+    Args:
+        box: The box.
+
+    Returns:
+        The runner.
+    """
+    return SandboxCommandRunner("chat", lambda _held: (set(), []), environment_factory=lambda _name: box)  # type: ignore[arg-type,return-value]
+
+
+def wait(check: Callable[[], bool], seconds: float = 10.0) -> None:
+    """Wait until a check passes.
+
+    Args:
+        check: The check.
+        seconds: The longest wait.
+    """
+    deadline = time.monotonic() + seconds
+    while not check():
+        assert time.monotonic() < deadline, "the wait ran out"
+        time.sleep(0.05)
+
+
+def lives(pid: int) -> bool:
+    """Tell whether a process runs.
+
+    Args:
+        pid: The pid.
+
+    Returns:
+        True when it runs and is not a zombie.
+    """
+    state = subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False)
+    return bool(state.stdout.strip()) and not state.stdout.strip().startswith("Z")
+
+
+def started_pid(path: Path) -> int:
+    """Wait for the pid that a command wrote.
+
+    Args:
+        path: The file.
+
+    Returns:
+        The pid.
+    """
+    wait(lambda: path.exists() and path.read_text().strip() != "")
+    return int(path.read_text())
+
+
+def called(runner: SessionTable, call_id: str, work: Callable[[], str]) -> str:
+    """Run a command as one tool call of a chat.
+
+    Args:
+        runner: The chat's runner.
+        call_id: The call's id.
+        work: Runs the command.
+
+    Returns:
+        The result text.
+    """
+    token = tool_stream.set(ToolOutputStream(call_id, lambda _event: None))
+    try:
+        return work()
+    finally:
+        tool_stream.reset(token)
+
+
+def saved_ends(runner: SessionTable) -> dict[str, dict[str, Any]]:
+    """Keep the ends that a runner stores.
+
+    Args:
+        runner: The runner.
+
+    Returns:
+        The ends by call id, which fills later.
+    """
+    ends: dict[str, dict[str, Any]] = {}
+    runner.save_end = lambda call_id, end: ends.update({call_id: end}) or True
+    return ends
+
+
+@pytest.mark.parametrize(
+    ("command", "outcome", "code"),
+    [("sleep 0.4; echo ok", "completed", 0), ("sleep 0.4; echo no; exit 3", "failed", 3)],
+)
+@pytest.mark.parametrize("kind", ["folder", "attachments"])
+def test_a_command_that_ends_after_its_call_stores_its_end(
+    tmp_path: Path, kind: str, command: str, outcome: str, code: int
+) -> None:
+    """A Mac command that outlives its call stores its outcome, exit code and last output."""
+    (tmp_path / "work").mkdir()
+    runner = (
+        HostCommandRunner(tmp_path / "work")
+        if kind == "folder"
+        else _LocalFilesRunner(tmp_path / "work", lambda _held: (set(), []))
+    )
+    ends = saved_ends(runner)
+    text = called(runner, "call-1", lambda: runner.exec_command(command, yield_time_ms=10))
+    assert "Process running with session ID 1" in text
+    wait(lambda: "call-1" in ends)
+    end = ends["call-1"]
+    assert (end["backgroundEnd"], end["backgroundExitCode"]) == (outcome, code)
+    assert end["backgroundOutput"].strip().splitlines()[-1] in ("ok", "no")
+    assert end["backgroundEndedAt"] > 0
+    assert "backgroundReason" not in end
+
+
+def test_a_command_that_ends_in_its_call_stores_no_end(tmp_path: Path) -> None:
+    """The result of a short command already tells its end."""
+    runner = HostCommandRunner(tmp_path)
+    ends = saved_ends(runner)
+    called(runner, "call-1", lambda: runner.exec_command("true", yield_time_ms=20_000))
+    time.sleep(0.2)
+    assert ends == {}
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        (ExecResult(exit_code=0, stdout="", stderr=""), {"backgroundEnd": "completed", "backgroundExitCode": 0}),
+        (ExecResult(exit_code=2, stdout="", stderr=""), {"backgroundEnd": "failed", "backgroundExitCode": 2}),
+        (
+            ExecResult(exit_code=124, stdout="", stderr="", timed_out=True),
+            {"backgroundEnd": "lost", "backgroundReason": "time_limit"},
+        ),
+    ],
+)
+def test_a_web_command_stores_its_end(result: ExecResult, expected: dict[str, Any]) -> None:
+    """A web command that outlives its call stores its end, and its time limit is a loss with a reason."""
+    runner = web_runner(Box(result))
+    ends = saved_ends(runner)
+    called(runner, "call-1", lambda: runner.exec_command("serve", yield_time_ms=10))
+    wait(lambda: "call-1" in ends)
+    assert expected.items() <= ends["call-1"].items()
+    assert "listening" in ends["call-1"]["backgroundOutput"]
+
+
+@pytest.mark.parametrize(
+    ("reason", "outcome"), [(STOPPED_BY_USER, "cancelled"), (STOPPED_BY_AGENT, "cancelled"), (LOST_APP_CLOSED, "lost")]
+)
+def test_a_stop_stores_who_ended_the_command(tmp_path: Path, reason: str, outcome: str) -> None:
+    """A stop by the user or the agent is stopped; every other early end is lost."""
+    runner = HostCommandRunner(tmp_path)
+    ends = saved_ends(runner)
+    called(runner, "call-1", lambda: runner.exec_command("sleep 300", yield_time_ms=10))
+    session = runner.find_call("call-1")
+    assert session is not None
+    runner.stop(session, reason)
+    wait(lambda: "call-1" in ends)
+    assert (ends["call-1"]["backgroundEnd"], ends["call-1"]["backgroundReason"]) == (outcome, reason)
+    assert runner.find_call("call-1") is None
+
+
+def test_an_end_waits_until_its_reply_is_stored(tmp_path: Path) -> None:
+    """An end that comes before the reply is stored stays, and the next save stores it once."""
+    runner = HostCommandRunner(tmp_path)
+    tries: list[str] = []
+    runner.save_end = lambda call_id, _end: bool(tries.append(call_id)) or len(tries) > 1
+    called(runner, "call-1", lambda: runner.exec_command("sleep 0.3", yield_time_ms=10))
+    wait(lambda: len(tries) == 1)
+    runner.save_ends()
+    runner.save_ends()
+    assert tries == ["call-1", "call-1"]
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_redirected_child_keeps_its_session_until_a_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shell: str
+) -> None:
+    """A server left with ``&`` and redirected output stays a running session, and a stop ends it (B-9)."""
+    monkeypatch.setenv("SHELL", shell)
+    runner = HostCommandRunner(tmp_path)
+    ends = saved_ends(runner)
+    started = time.monotonic()
+    text = called(
+        runner,
+        "call-1",
+        lambda: runner.exec_command("sleep 300 >/dev/null 2>&1 & echo $! > pid", yield_time_ms=20_000),
+    )
+    child = started_pid(tmp_path / "pid")
+    assert time.monotonic() - started < 15, "the result must not wait for the child"
+    assert "Process running with session ID 1" in text
+    assert "The shell exited with code 0" in text
+    assert "still runs" in runner.write_stdin(1, yield_time_ms=10)
+    session = runner.find_call("call-1")
+    assert session is not None
+    runner.stop(session, STOPPED_BY_USER)
+    wait(lambda: not lives(child))
+    wait(lambda: "call-1" in ends)
+    assert ends["call-1"]["backgroundEnd"] == "cancelled"
+
+
+def test_a_redirected_child_that_ends_ends_the_session(tmp_path: Path) -> None:
+    """The session of a detached child ends with the shell's code when the child ends."""
+    runner = HostCommandRunner(tmp_path)
+    ends = saved_ends(runner)
+    called(runner, "call-1", lambda: runner.exec_command("sleep 2 >/dev/null 2>&1 &", yield_time_ms=20_000))
+    assert runner.find_call("call-1") is not None
+    wait(lambda: "call-1" in ends)
+    assert ends["call-1"]["backgroundEnd"] == "completed"
+
+
+def test_a_stop_ends_the_row_of_a_child_that_left_the_session(tmp_path: Path) -> None:
+    """A child with its own session holds the output, but the stopped command still ends."""
+    runner = HostCommandRunner(tmp_path)
+    ends = saved_ends(runner)
+    child_code = "import os,time; os.setsid(); open('pid','w').write(str(os.getpid())); time.sleep(300)"
+    called(
+        runner,
+        "call-1",
+        lambda: runner.exec_command(f'{sys.executable} -c "{child_code}" & sleep 300', yield_time_ms=10),
+    )
+    child = started_pid(tmp_path / "pid")
+    try:
+        session = runner.find_call("call-1")
+        assert session is not None
+        runner.stop(session, STOPPED_BY_USER)
+        wait(lambda: "call-1" in ends)
+    finally:
+        os.kill(child, signal.SIGKILL)
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("command", ["echo $$ > pid; sleep 300", "sleep 300 >/dev/null 2>&1 & echo $! > pid"])
+def test_quit_ends_every_command_and_keeps_the_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shell: str, command: str
+) -> None:
+    """The app's quit ends the commands of both Mac shells, keeps the files, and refuses new commands (B-1)."""
+    monkeypatch.setenv("SHELL", shell)
+    host_folder, files_folder = tmp_path / "host", tmp_path / "files"
+    host_folder.mkdir()
+    host, files = HostCommandRunner(host_folder), _LocalFilesRunner(files_folder, lambda _held: (set(), []))
+    ends = saved_ends(host)
+    called(host, "call-1", lambda: host.exec_command(command, yield_time_ms=10))
+    files.exec_command(command, yield_time_ms=10)
+    pids = [started_pid(host_folder / "pid"), started_pid(files_folder / "pid")]
+    assert all(lives(pid) for pid in pids)
+    quit_commands()
+    wait(lambda: not any(lives(pid) for pid in pids))
+    assert (files_folder / "pid").exists()
+    wait(lambda: "call-1" in ends)
+    assert (ends["call-1"]["backgroundEnd"], ends["call-1"]["backgroundReason"]) == ("lost", "app_closed")
+
+    (host_folder / "pid").unlink()
+    host.exec_command("sleep 300", yield_time_ms=10)
+    wait(lambda: all(session.done for session in host.held()))
+    allow_commands()
+    assert "code 0" in host.exec_command("true", yield_time_ms=20_000)
+
+
+def _tools(kind: str, folder: Path, box: Box) -> tuple[SessionTable, list[Any]]:
+    """Build one route's command tools.
+
+    Args:
+        kind: The route.
+        folder: The command folder of a Mac route.
+        box: The box of the web route.
+
+    Returns:
+        The runner and its tools.
+    """
+    if kind == "folder":
+        runner = HostCommandRunner(folder)
+        return runner, host_shell_tools(runner)
+    files = _LocalFilesRunner(folder, lambda _held: (set(), [])) if kind == "attachments" else web_runner(box)
+    return files, command_tools(files)
+
+
+@pytest.mark.parametrize("kind", ["folder", "attachments", "web"])
+def test_a_stopped_turn_ends_the_command_it_waits_for(tmp_path: Path, kind: str) -> None:
+    """A turn that stops while exec_command waits ends that command, not one that returned before (B-2)."""
+    box = Box()
+    runner, tools = _tools(kind, tmp_path, box)
+
+    async def turn() -> None:
+        """Leave one command running, then cancel the next call while it waits."""
+        await tools[0].func("sleep 300", yield_time_ms=10)
+        call = asyncio.create_task(tools[0].func("echo $$ > pid; sleep 300", yield_time_ms=30_000))
+        while len(runner.held()) < 2 or not (kind == "web" or (tmp_path / "pid").exists()):  # noqa: ASYNC110
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(0.1)
+        call.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await call
+
+    asyncio.run(turn())
+    wait(lambda: sum(session.done for session in runner.held()) == 1 or len(runner.held()) == 1)
+    assert runner.held()[0].id == 1
+    assert not runner.held()[0].done
+    if kind == "web":
+        assert box.cancelled
+    else:
+        wait(lambda: not lives(started_pid(tmp_path / "pid")))
+    runner.stop_all(STOPPED_BY_USER)
+
+
+def test_a_command_that_starts_after_the_turn_stopped_ends_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A call that was still preparing at the stop starts its command afterwards, and it ends at once."""
+    runner = HostCommandRunner(tmp_path)
+
+    def slow_start() -> str:
+        """Hold the start, as a file copy does.
+
+        Returns:
+            No note.
+        """
+        time.sleep(0.5)
+        return ""
+
+    tools = host_shell_tools(runner, slow_start)
+
+    async def turn() -> None:
+        """Cancel the call before its command starts."""
+        call = asyncio.create_task(tools[0].func("sleep 300", yield_time_ms=30_000))
+        await asyncio.sleep(0.1)
+        call.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await call
+
+    asyncio.run(turn())
+    wait(lambda: all(session.done for session in runner.held()))
+
+
+_CRASH = """
+import json, os, sys, time
+from core.config import settings
+settings.local_mode, settings.local_state_dir = True, sys.argv[1]
+from pathlib import Path
+from core.service_gateway.agents.host_shell import HostCommandRunner
+runner = HostCommandRunner(Path(sys.argv[2]))
+runner.exec_command("echo $$ > leader; sleep 300", yield_time_ms=10)
+runner.exec_command("sleep 300 >/dev/null 2>&1 & echo $! > child", yield_time_ms=10)
+print("ready", flush=True)
+time.sleep(300)
+"""
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_the_next_start_ends_the_commands_of_a_crashed_app_only(tmp_path: Path, shell: str) -> None:
+    """A sweep leaves a live backend's commands alone, and ends them after that backend was killed (B-1)."""
+    work = tmp_path / "work"
+    work.mkdir()
+    backend = subprocess.Popen(
+        [sys.executable, "-W", "ignore", "-c", _CRASH, str(tmp_path / "state"), str(work)],
+        env={**os.environ, "SHELL": shell},
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert backend.stdout is not None
+        while backend.stdout.readline() != "ready\n":
+            assert backend.poll() is None
+        pids = [started_pid(work / "leader"), started_pid(work / "child")]
+        command_groups.sweep_crashed()
+        assert all(lives(pid) for pid in pids)
+        backend.kill()
+        backend.wait()
+        assert all(lives(pid) for pid in pids), "the crash leaves the commands"
+        command_groups.sweep_crashed()
+        wait(lambda: not any(lives(pid) for pid in pids))
+        assert list((tmp_path / "state" / "command-groups").iterdir()) == []
+    finally:
+        backend.kill()
+
+
+@pytest.mark.parametrize("age", [-3600, 3600])
+def test_the_sweep_spares_a_process_that_took_an_old_pid(tmp_path: Path, age: int) -> None:
+    """A record whose time is not the process's start time names another process (B-1, PID reuse)."""
+    other = subprocess.Popen(["/bin/sleep", "300"], start_new_session=True)
+    try:
+        crashed = tmp_path / "state" / "command-groups" / "old"
+        crashed.mkdir(parents=True)
+        (crashed / "lock").touch()
+        record = crashed / str(other.pid)
+        record.touch()
+        os.utime(record, (time.time() + age, time.time() + age))
+        command_groups.sweep_crashed()
+        assert other.poll() is None
+        assert not crashed.exists()
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_an_ended_command_leaves_no_record(tmp_path: Path) -> None:
+    """The record of a command goes when the command ends, and a web backend keeps none."""
+    HostCommandRunner(tmp_path).exec_command("true", yield_time_ms=20_000)
+    folder = next((tmp_path / "state" / "command-groups").iterdir())
+    assert [path.name for path in folder.iterdir()] == ["lock"]
+    settings.local_mode = False
+    HostCommandRunner(tmp_path).exec_command("sleep 0.3", yield_time_ms=10)
+    assert [path.name for path in folder.iterdir()] == ["lock"]
+
+
+def test_a_full_table_ends_the_oldest_web_command_as_lost(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The command that makes room for a new one ends as lost, with its reason."""
+    monkeypatch.setattr(runner_module, "MAX_SESSIONS", 2)
+    monkeypatch.setattr(runner_module, "PROTECTED_SESSIONS", 1)
+    runner = web_runner(Box())
+    ends = saved_ends(runner)
+    for number in range(3):
+        called(runner, f"call-{number}", lambda: runner.exec_command("serve", yield_time_ms=10))
+    wait(lambda: "call-0" in ends)
+    assert (ends["call-0"]["backgroundEnd"], ends["call-0"]["backgroundReason"]) == ("lost", "too_many")
+    runner.close()
