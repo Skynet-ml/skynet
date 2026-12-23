@@ -426,7 +426,7 @@ void test("an edit opens with each stored tag as a chip, and its place moves wit
 const formatted: Record<string, string> = {
   "bold beside the tag": `**ask** ${GPT_HIGH} **to check** @src/__init__.py`,
   "bold over the tag": `**ask ${GPT_HIGH} now** and read @src/app.ts`,
-  "code, a link and a mention with a star": `run \`a*b\` ${GPT_HIGH} with @src/a\\*b.ts and [docs](https://a.test/x_y)`,
+  "code, a link and a mention with a star": `run \`a*b\` ${GPT_HIGH} with @src/a*b.ts and [docs](https://a.test/x_y)`,
   "a list and a strike": `- first *thing*\n- ~~old~~ ${GPT_HIGH} reads @src/__init__.py`,
 };
 for (const [kind, content] of Object.entries(formatted)) {
