@@ -96,13 +96,13 @@ EXEC_GRACE = 30.0
 # The provider contract reports a timeout as exit code 124, like GNU timeout.
 _TIMEOUT_EXIT_CODE = 124
 BOX_LABEL = "skynet-box"
-# The JobStage values of huggingface_hub 1.33.0 in which a job no longer bills.
+# The JobStage values of huggingface_hub 2.8.0 in which a job no longer bills.
 _TERMINAL_STAGES = frozenset({"COMPLETED", "CANCELED", "ERROR", "DELETED"})
 # HTTP answers to the run_job request that make no job. 429 and 5xx are left
 # out: they do not prove that HF did not start the job. A refused create
 # still releases its hold only when the label lookup finds no job.
 _REFUSED_CREATE_STATUSES = frozenset({400, 401, 402, 403, 404, 422})
-# The steps of huggingface_hub 1.33.0 ``Sandbox.create`` before and after its
+# The steps of huggingface_hub 2.8.0 ``Sandbox.create`` before and after its
 # ``run_job`` request; ``_create_outcome`` reads them from the error frames.
 _BEFORE_RUN_JOB = frozenset({"_effective_token", "_derive_sandbox_token", "_bootstrap_job_spec"})
 _AFTER_RUN_JOB = frozenset({"from_job", "wait_ready"})
@@ -191,7 +191,7 @@ def _create_outcome(error: BaseException) -> str:
     ``Sandbox.create`` checks the labels, reads the token and builds the job
     spec, then sends the one ``run_job`` request, then waits for the box. The
     frames of the error show which step raised it; the names are those of
-    huggingface_hub 1.33.0. An error in no known step counts as unknown.
+    huggingface_hub 2.8.0. An error in no known step counts as unknown.
     The outcome alone never frees a hold: the label lookup must also find no job.
 
     Args:
