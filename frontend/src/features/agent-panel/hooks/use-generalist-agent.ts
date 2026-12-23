@@ -32,7 +32,7 @@ import { appendNarration } from "@/shared/lib/narration";
 import { isTodoTool } from "@/shared/lib/todo-tools";
 
 import type { AgentMessage, AgentStatus, AgentToolCall, ModelTag } from "@/shared/ui/agent/types";
-import { MAX_MODEL_TAGS } from "@/shared/ui/agent/model-tags";
+import { MAX_MODEL_TAGS, tagsWithin } from "@/shared/ui/agent/model-tags";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
 import { keptOriginals } from "@/shared/ui/agent/file-originals";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
@@ -1703,7 +1703,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         null,
         undefined,
         options?.media,
-        options?.modelTags,
+        tagsWithin(trimmed, message, options?.modelTags),
       );
       return true;
     },
@@ -1751,7 +1751,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         editUserTurn,
         current[messageIndex]?.compaction,
         current[messageIndex]?.media,
-        modelTags,
+        tagsWithin(trimmed, content, modelTags),
       );
       if (rt && held) rt.afterCompact = held;
     },

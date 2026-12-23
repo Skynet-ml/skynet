@@ -395,6 +395,14 @@ export function Composer({
   /** Every change of the draft by a program that keeps its text; `standingTags` has the rule. */
   const putDraft = (next: string, tags = modelTagsRef.current) =>
     onChange(next, standingTags(next, tags));
+  /**
+   * The newest draft in parts, for a change that comes after a wait. The split trims the space
+   * before the typed text, so the tags have their places in that text.
+   */
+  const latestDraft = (base = valueRef.current) => {
+    const parts = splitPastes(base);
+    return { parts, tags: tagsWithin(parts.text, base, modelTagsRef.current) };
+  };
   // Send during a take: it waits for the take's words, then sends the draft with them.
   const sendAfterTake = React.useRef(false);
   // The draft with the take's words, so the send waits until the host shows it.
@@ -410,10 +418,14 @@ export function Composer({
     onText: (text, incomplete) => {
       // The user checks cut-off words before they go out.
       if (incomplete) dropTakeSend();
-      const prev = valueRef.current;
-      const next = prev.trim() ? `${prev.replace(/\s+$/, "")} ${text}` : text;
+      const { parts, tags } = latestDraft();
+      const prev = parts.text;
+      const next = joinPastes({
+        ...parts,
+        text: prev.trim() ? `${prev.replace(/\s+$/, "")} ${text}` : text,
+      });
       if (sendAfterTake.current) takeDraft.current = next;
-      putDraft(next);
+      putDraft(next, tags);
       // The editor remounts from the live text on this same commit —
       // focus it once it's back in the tree.
       requestAnimationFrame(() => editorRef.current?.focus());
@@ -656,9 +668,9 @@ export function Composer({
     for (const name of read.tooLarge)
       toast.error(msg("agent.composer.attach_too_large", { name, max_mb: MAX_ATTACHMENT_MB }));
     if (!read.attached.length) return;
-    const latest = splitPastes(base);
     const added = read.attached.map((file) => attachedFile(file.name, file.text));
-    putDraft(joinPastes({ ...latest, files: [...latest.files, ...added] }));
+    const { parts, tags } = latestDraft(base);
+    putDraft(joinPastes({ ...parts, files: [...parts.files, ...added] }), tags);
     onOriginalFiles?.(read.attached.map((a, i) => ({ file: a.file, card: added[i]!.id })));
   };
 
@@ -867,7 +879,8 @@ export function Composer({
   const editPending = async (id: string) => {
     const text = await midTurn?.edit(id);
     if (text == null) return;
-    putDraft(appendToDraft(valueRef.current, text));
+    const { parts, tags } = latestDraft();
+    putDraft(joinPastes({ ...parts, text: appendToDraft(parts.text, text) }), tags);
     refocus();
   };
 

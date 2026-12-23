@@ -71,6 +71,8 @@ const { createRoot } = await import("react-dom/client");
 const { Composer } = await import("./composer");
 const { UserBubbleEditor } = await import("./user-bubble");
 const { forkSlice } = await import("@/features/agent-panel/lib/fork");
+const { useDraftTags } = await import("@/features/agent-panel/hooks/use-draft-tags");
+const { putDatasetChip } = await import("@/features/agent-panel/lib/dataset-chip");
 const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { UserPrefsProvider } = await import("@/features/settings/hooks/use-user-prefs");
@@ -1416,6 +1418,11 @@ const lateList = async (c: Mounted) => {
   await c.models(TAG_MODELS);
   assert.deepEqual(tagPieces(), ["GPT-6"]);
 };
+const spacedList = async (c: Mounted) => {
+  await c.keys(` ${NAMED}`);
+  await c.models(TAG_MODELS);
+  assert.deepEqual(tagPieces(), ["GPT-6"]);
+};
 const up = (c: Mounted) => c.press("ArrowUp");
 const down = (c: Mounted) => c.press("ArrowDown");
 const plain = { role: "user" as const, content: NAMED };
@@ -1426,6 +1433,11 @@ const RULE: Record<string, { messages?: Array<typeof plain | typeof tagged | typ
   "a late list, then a file": { steps: [lateList, attach], tags: ["GPT-6"] },
   "a late list, then a queued message": { steps: [lateList, editQueued], tags: ["GPT-6"] },
   "a late list, then an empty list": { steps: [lateList, (c) => c.models([])], tags: ["GPT-6"] },
+  "a space first, then two files": { steps: [spacedList, attach, attach], tags: ["GPT-6"] },
+  "a space first, then a file and a queued message": {
+    steps: [spacedList, attach, editQueued],
+    tags: ["GPT-6"],
+  },
   "a file, then a late list": { steps: [(c) => c.set(NAMED), attach, (c) => c.models(TAG_MODELS)], tags: [] },
   "recall of a plain message after a tagged one": {
     messages: [tagged, reply, plain, reply],
@@ -1477,7 +1489,50 @@ for (const [name, { messages, steps, tags }] of Object.entries(RULE))
     for (const step of steps) await step(composer);
     assert.deepEqual(tagPieces(), tags, "shown");
     assert.deepEqual(composer.tags().map(({ value }) => value), tags.map(() => "codex-cli/gpt"), "sent");
+    for (const [start, end] of composer.tags().flatMap(({ at }) => at ?? []))
+      assert.equal(composer.drafts.at(-1)?.slice(start, end), "@GPT-6", "place");
     await composer.unmount();
+  });
+
+const card = (name: string) => attachedFile(name, "a,b");
+const CARDS: Record<string, { text: string; change: (draft: string) => string; kept: boolean }> = {
+  "a dataset card joins": { text: NAMED, change: (d) => putDatasetChip(d, card("r.csv"), null), kept: true },
+  "a dataset card joins after a space": {
+    text: ` \n${NAMED} `,
+    change: (d) => putDatasetChip(d, card("r.csv"), null),
+    kept: true,
+  },
+  "the last card leaves": {
+    text: ` ${joinPastes({ text: NAMED, files: [card("r.csv")], pastes: [] })}`,
+    change: (d) => splitPastes(d).text,
+    kept: true,
+  },
+  "a program changes the words": { text: ` ${NAMED}`, change: (d) => `${d} please`, kept: false },
+};
+for (const [name, { text, change, kept }] of Object.entries(CARDS))
+  void test(`a draft's tags and its cards: ${name}`, async () => {
+    const live = {} as ReturnType<typeof useDraftTags> & {
+      draft: string;
+      setDraft: (text: string) => void;
+    };
+    function Probe() {
+      const [draft, setDraft] = React.useState("");
+      const tags = useDraftTags(draft);
+      React.useLayoutEffect(() => void Object.assign(live, { draft, setDraft, ...tags }));
+      return null;
+    }
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    await React.act(async () => root.render(<Probe />));
+    await React.act(async () => {
+      live.setDraft(text);
+      live.setModelTags(text, recordsOf(text, TAG_MODELS));
+    });
+    assert.equal(live.modelTags.length, 1);
+    await React.act(async () => live.setDraft(change(live.draft)));
+    const shown = live.modelTags.flatMap(({ at }) => at ?? []);
+    assert.deepEqual(shown.map(([start, end]) => live.draft.slice(start, end)), kept ? ["@GPT-6"] : []);
+    await React.act(async () => root.unmount());
   });
 
 /** Mount the edit box of a sent message, with the caret at the start of its text. */
