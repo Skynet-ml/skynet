@@ -47,8 +47,8 @@ import { modelTagKey, sameTags, type TaggableModel } from "../model-tags";
 import type { ModelTag } from "../types";
 import {
   normalizeLink,
+  parseDraft,
   parseMarkdown,
-  parsePasted,
   schema,
   serializeMarkdown,
   serializeTagged,
@@ -247,7 +247,7 @@ function parseClipboardText(text: string, $context: { parent: PMNode }, plain: b
     });
     return Slice.maxOpen(Fragment.from(N.paragraph.create(null, parts)));
   }
-  return Slice.maxOpen(parsePasted(text).content);
+  return Slice.maxOpen(parseMarkdown(text).content);
 }
 
 /** Copy a selection as Markdown, as the draft would send it. */
@@ -517,7 +517,7 @@ export function RichMarkdownEditor({
     const records = tagRecordPlugin(() => paintRef.current?.models ?? []);
     const view = new EditorView(host, {
       state: EditorState.create({
-        doc: parseMarkdown(value, tags),
+        doc: parseDraft(value, tags),
         plugins: [
           records.plugin,
           new Plugin({
@@ -603,7 +603,7 @@ export function RichMarkdownEditor({
     const last = emitted.current;
     if (!view || (value === last.text && (!tags || sameTags(tags, last.tags)))) return;
     emitted.current = { text: value, tags: tags ?? [] };
-    const doc = parseMarkdown(value, tags);
+    const doc = parseDraft(value, tags);
     const tr = view.state.tr.replaceWith(0, view.state.doc.content.size, doc.content);
     tr.setSelection(Selection.atEnd(tr.doc)).setMeta(EXTERNAL, true);
     view.dispatch(tr);

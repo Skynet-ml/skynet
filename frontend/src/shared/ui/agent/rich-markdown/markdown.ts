@@ -66,11 +66,28 @@ const parserOf = (from: ReturnType<typeof tokenizer>) =>
     softbreak: { node: "hard_break" },
   });
 
-const pasteParser = parserOf(tokenizer());
-
-// A draft comes from this editor, which writes code only in fences. So four spaces at the start of a
-// line are only spaces there.
-const draftTokenizer = () => tokenizer().disable("code");
+const parser = parserOf(tokenizer());
+/**
+ * Reads what this editor wrote. It writes code only in fences and each space as typed, so an indent is
+ * only spaces here, and the spaces at the edges of a line stay.
+ */
+const draftTokenizer = () => {
+  const md = tokenizer().disable("code");
+  // The paragraph rule is the last one, and it trims its text.
+  const paragraph = md.block.ruler.getRules("").at(-1)!;
+  md.block.ruler.at("paragraph", (state, start, end, silent) => {
+    const found = paragraph(state, start, end, silent);
+    state.tokens.at(-2)!.content = state.getLines(start, state.line, state.blkIndent, false);
+    return found;
+  });
+  md.inline.ruler.at("newline", (state, silent) => {
+    if (state.src[state.pos] !== "\n") return false;
+    if (!silent) state.push("softbreak", "br", 0);
+    state.pos++;
+    return true;
+  });
+  return md;
+};
 const draftParser = parserOf(draftTokenizer());
 const taggedTokenizer = draftTokenizer();
 // The "_" in a mention such as `@src/__init__.py` is a part of the path and no emphasis.
@@ -467,7 +484,7 @@ export const tagMarkOf = (marks: readonly Mark[]) =>
 export const tagMark = ({ value, label, effort }: ModelTag, text: string) =>
   schema.marks.model_tag.create({ tag: { value, label, ...(effort ? { effort } : {}) }, text });
 
-const parsePlain = (text: string, from: MarkdownParser): PMNode =>
+const parsePlain = (text: string, from = parser): PMNode =>
   from.parse(text) ?? schema.node("doc", null, [schema.node("paragraph")]);
 
 /** Turn the marks of `markTags` in a parsed document into records. */
@@ -513,8 +530,8 @@ function withoutTags(doc: PMNode): PMNode {
   return strip(doc);
 }
 
-/** Parse a Markdown draft into an editor document; only `tags` makes a tagged model. */
-export function parseMarkdown(text: string, tags: readonly ModelTag[] = []): PMNode {
+/** Parse a draft that this editor wrote into its document; only `tags` makes a tagged model. */
+export function parseDraft(text: string, tags: readonly ModelTag[] = []): PMNode {
   const { source, places } = markTags(text, tags);
   if (!places.length) return parsePlain(text, draftParser);
   const plain = parsePlain(text, taggedParser);
@@ -523,8 +540,10 @@ export function parseMarkdown(text: string, tags: readonly ModelTag[] = []): PMN
   return withoutTags(tagged).eq(plain) ? tagged : plain;
 }
 
-/** Parse pasted Markdown. It can come from anywhere, so an indented block is code. */
-export const parsePasted = (text: string): PMNode => parsePlain(text, pasteParser);
+/** Parse Markdown from anywhere, such as pasted text. A text with `tags` is a draft of this editor. */
+export function parseMarkdown(text: string, tags: readonly ModelTag[] = []): PMNode {
+  return markTags(text, tags).places.length ? parseDraft(text, tags) : parsePlain(text);
+}
 
 /** The document with no mark character of `markTags`: a draft with one could not get its tags back. */
 function withoutMarkCharacters(doc: PMNode): PMNode {

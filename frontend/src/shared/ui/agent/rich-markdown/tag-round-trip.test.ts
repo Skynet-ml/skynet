@@ -26,7 +26,7 @@ registerHooks({
   },
 });
 
-const { parseMarkdown, parsePasted, schema, serializeTagged, tagMark } = await import("./markdown.ts");
+const { parseDraft, parseMarkdown, schema, serializeTagged, tagMark } = await import("./markdown.ts");
 const { docModelTokens, tagRecordPlugin } = await import("./tag-records.ts");
 const { placedTags } = await import("../model-tags.ts");
 const { EditorState } = await import("prosemirror-state");
@@ -148,7 +148,7 @@ function breaks(doc: PMNode): string | null {
     });
   if (String(sent) !== String(chips)) return "1 the tags sent are not the chips";
   if (placedTags(text, tags).length !== chips.length) return "2 a place is refused";
-  const again = parseMarkdown(text, tags);
+  const again = parseDraft(text, tags);
   if (String(chipsOf(again)) !== String(chips)) return "3 the chips do not come back";
   let spaces = 0;
   const spacesIn = (each: string) => each.match(/[^\S\n]/g)?.length ?? 0;
@@ -245,14 +245,17 @@ test("a random draft with no tag goes out as before tags existed", () => {
 
 test("typed text after four spaces comes back as text, and code in a fence stays code", () => {
   for (const indent of ["    ", "\t"]) {
-    const lines = parseMarkdown(`${indent}a\n\n${indent}# b`);
-    assert.equal(String(lines), 'doc(paragraph("a"), paragraph("# b"))');
-    const at = indent.length;
-    const tagged = parseMarkdown(`${indent}@GPT-6 now`, [
-      { ...TAGS["@GPT-6"], at: [[at, at + 6]] },
-    ]);
-    assert.deepEqual(chipsOf(tagged), ["@GPT-6 codex-cli/gpt undefined"]);
+    const typed = [`${indent}a`, `${indent}# b `].map((line) =>
+      schema.nodes.paragraph.create(null, schema.text(line)),
+    );
+    const draft = schema.nodes.doc.create(null, typed);
+    assert.equal(String(parseDraft(serializeTagged(draft).text)), String(draft));
+    const tag = schema.text("@GPT-6", [tagMark(TAGS["@GPT-6"], "@GPT-6")]);
+    const tagged = paragraph(schema.text(indent), tag, schema.text(" now"));
+    const { text, tags } = serializeTagged(tagged);
+    assert.equal(String(parseDraft(text, tags)), String(tagged));
   }
-  assert.equal(String(parseMarkdown("```\n    a\n```")), 'doc(code_block("    a"))');
-  assert.equal(String(parsePasted("    a")), 'doc(code_block("a"))');
+  assert.equal(String(parseDraft("```\n    a\n```")), 'doc(code_block("    a"))');
+  // Pasted text can come from anywhere.
+  assert.equal(String(parseMarkdown("    a")), 'doc(code_block("a"))');
 });
