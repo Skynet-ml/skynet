@@ -1580,6 +1580,10 @@ async def test_an_end_before_the_reply_is_stored_reaches_the_open_chat_and_the_r
     data = stream.split("event: background_end\n", 1)[1].split("data: ", 1)[1].split("\n", 1)[0]
     assert (json.loads(data)["id"], json.loads(data)["backgroundEnd"]) == ("tu_a", outcome)
     assert _stored_end(waking_chat) == outcome
+    with Session(waking_chat.engine) as session:
+        changed = as_utc(session.query(AgentConversationModel).one().updated_at)
+    # The end is a write after the reply, so a tab that missed it reads the chat again.
+    assert changed > datetime.fromisoformat(_event(stream, "done")["updated_at"])
 
 
 def _event(stream: str, name: str) -> dict[str, Any]:

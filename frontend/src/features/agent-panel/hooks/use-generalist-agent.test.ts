@@ -1895,6 +1895,44 @@ test("a turn on a copy whose saved time is not known is followed by one read", a
   }
 });
 
+test("Stop all after a reload shows the saved end of each subagent that is over", async () => {
+  const g = globalThis as Record<string, unknown>;
+  const { agent, act, unmount } = await mount();
+  const chat = (end: Record<string, unknown>) =>
+    [
+      { role: "user", content: "one" },
+      {
+        role: "assistant",
+        content: "",
+        // The second row is from before the server stored `stoppable`.
+        toolCalls: [{ stoppable: true }, {}].map((payload, i) => ({
+          id: `a${i}`,
+          tool: "Agent",
+          reason: "",
+          status: "done",
+          startedAt: 1,
+          endedAt: 2,
+          payload: { kind: "subagent", background: true, ...payload, ...end },
+        })),
+      },
+    ] as Agent["messages"];
+  try {
+    g.toastErrors = [];
+    g.subagentStopOutcome = "ended";
+    g.savedDetail = { messages: chat({ backgroundEnd: "lost", backgroundReason: "cli_closed" }) };
+    await act(() => agent().openConversation("c1", chat({})));
+    await act(() => agent().stopAllSubagents());
+    const rows = agent().messages.at(-1)!.toolCalls!;
+    assert.deepEqual(rows.map((c) => c.payload?.backgroundEnd), ["lost", "lost"]);
+    assert.deepEqual(g.toastErrors, []);
+  } finally {
+    delete g.toastErrors;
+    delete g.subagentStopOutcome;
+    delete g.savedDetail;
+    await unmount();
+  }
+});
+
 for (const outcome of ["ended", "unknown"]) {
   test(`Stop on a command that is over (${outcome}) shows its saved end`, async () => {
     const g = globalThis as Record<string, unknown>;
