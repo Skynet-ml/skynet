@@ -634,6 +634,122 @@ def test_limits_wait_and_the_end_date_ends(engine: Engine) -> None:
     assert _row(engine, schedule_id).status == "ended"
 
 
+@pytest.mark.parametrize("outcome", ["usage_limit", "balance", "busy"])
+@pytest.mark.parametrize(
+    ("kind", "cents", "state"),
+    [
+        ("once", 40, ("ended", "failed", 1, "limit")),
+        ("once", 0, ("active", None, 0, None)),
+        ("interval", 40, ("active", None, 1, None)),
+        ("interval", 0, ("active", None, 0, None)),
+    ],
+    ids=["once-paid", "once-free", "loop-paid", "loop-free"],
+)
+def test_a_limit_after_paid_work_never_pays_twice(
+    engine: Engine, kind: str, cents: int, state: tuple[str, str | None, int, str | None], outcome: str
+) -> None:
+    """A run that cost money counts, and a single one ends; a run that cost nothing waits and tries again (SCH-l-1).
+
+    Args:
+        engine: The database.
+        kind: A single run or a loop.
+        cents: What the run cost before it had to wait.
+        state: The stored status, reason, number of runs and error; no reason means the outcome.
+        outcome: Why the run had to wait.
+    """
+    now = _START + timedelta(minutes=10)
+    timing: dict[str, Any] = {"interval": None, "first_at": now} if kind == "once" else {}
+    schedule_id = _add(engine, kind=kind, **timing)
+    run = _claim(engine, schedule_id, now)
+    assert run is not None
+    assert _settle(engine, run, now, outcome=outcome, cents=cents, error="limit")
+    row = _row(engine, schedule_id)
+    status, reason, count, error = state
+    assert (row.status, row.reason, row.run_count, row.last_error) == (status, reason or outcome, count, error)
+    assert (row.spent_cents, row.total_cents, row.lease_token) == (cents, cents, None)
+    if status == "ended":
+        assert row.next_at is None
+        assert _claim(engine, schedule_id, now + timedelta(days=1)) is None
+        return
+    again = _next(engine, schedule_id)
+    assert again >= now + (timedelta(minutes=1) if outcome == "busy" else timedelta(hours=1))
+    assert _claim(engine, schedule_id, again - timedelta(seconds=1)) is None
+    second = _claim(engine, schedule_id, again)
+    assert second is not None
+    assert second.run_number == count + 1
+
+
+@pytest.mark.parametrize(
+    ("kind", "during", "outcome", "cents", "state"),
+    [
+        ("once", "pause", "usage_limit", 40, ("paused", "user", 1)),
+        ("once", "pause_and_resume", "usage_limit", 40, ("ended", "failed", 1)),
+        ("once", "nothing", "interrupted", 40, ("ended", "failed", 1)),
+        ("interval", "pause", "usage_limit", 40, ("paused", "user", 1)),
+        ("interval", "pause", "usage_limit", 0, ("paused", "user", 0)),
+        ("interval", "stop", "stopped", 40, ("ended", "stopped", 1)),
+        ("interval", "nothing", "stopped", 40, ("ended", "stopped", 1)),
+        ("interval", "last_run", "usage_limit", 40, ("ended", "max_runs", 1)),
+    ],
+)
+def test_no_run_starts_after_a_result_that_ends_or_finds_a_halt(
+    engine: Engine, kind: str, during: str, outcome: str, cents: int, state: tuple[str, str, int]
+) -> None:
+    """A result neither starts a halted schedule again nor leaves an ended one due (SCH-l-1).
+
+    Args:
+        engine: The database.
+        kind: A single run or a loop.
+        during: What the user does while the run goes on; ``last_run`` allows only this run.
+        outcome: How the run ends.
+        cents: What it cost.
+        state: The stored status, reason and number of runs.
+    """
+    now = _START + timedelta(minutes=10)
+    fields: dict[str, Any] = {"interval": None, "first_at": now} if kind == "once" else {}
+    if during == "last_run":
+        fields["max_runs"] = 1
+    schedule_id = _add(engine, kind=kind, **fields)
+    run = _claim(engine, schedule_id, now)
+    assert run is not None
+    if during in ("pause", "pause_and_resume"):
+        _change(engine, schedule_id, lambda _session, row: pause_schedule(row, now))
+    if during == "pause_and_resume":
+        _change(engine, schedule_id, lambda session, row: resume_schedule(session, row, now))
+    if during == "stop":
+        _change(engine, schedule_id, lambda _session, row: stop_schedule(row, now))
+    assert _settle(engine, run, now, outcome=outcome, cents=cents)
+    row = _row(engine, schedule_id)
+    assert (row.status, row.reason, row.run_count) == state
+    assert (row.next_at, row.lease_token, row.started_at, row.stop_requested) == (None, None, None, False)
+    assert row.total_cents == cents
+    assert _claim(engine, schedule_id, now + timedelta(days=1)) is None
+
+
+def test_two_results_at_once_both_count_their_cost(engine: Engine) -> None:
+    """A lost run and the current one store their results together, and the daily limit sees both (SCH-l-1)."""
+    if engine.dialect.name == "sqlite":
+        pytest.skip("SQLite has no row locks")
+    schedule_id = _add(engine)
+    now = _START + timedelta(minutes=10)
+    lost = _claim(engine, schedule_id, now)
+    assert lost is not None
+    assert _claim(engine, schedule_id, now + timedelta(days=1)) is None
+    now = _next(engine, schedule_id)
+    held = _claim(engine, schedule_id, now)
+    assert held is not None
+    with ThreadPoolExecutor(1) as pool, Session(engine) as session:
+        assert settle_run(session, schedule_id, lost.token, RunResult(outcome="failed", cents=40), now) is False
+        session.flush()
+        second = pool.submit(_settle, engine, held, now, cents=30)
+        with pytest.raises(TimeoutError):
+            second.result(timeout=0.5)
+        session.commit()
+        assert second.result(timeout=30) is True
+    row = _row(engine, schedule_id)
+    assert (row.spent_cents, row.total_cents) == (70, 70)
+
+
 def test_only_the_running_self_paced_loop_sets_its_time(engine: Engine) -> None:
     """A fixed interval and an old lease cannot change the next run."""
     fixed = _add(engine)
