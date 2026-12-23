@@ -102,14 +102,14 @@ from ...local.chat_providers.base import (
     UsageUpdated,
     UserInputRequested,
 )
-from ...local.chat_providers.claude import (
+from ...local.chat_providers.claude import PROVIDER_ID as CLAUDE_PROVIDER_ID
+from ...local.chat_providers.claude import login_generation
+from ...local.chat_providers.kept_clis import (
     LOST_CLI_CLOSED,
     end_session,
-    login_generation,
     running_background_calls,
     stop_background_call,
 )
-from ...local.chat_providers.claude import PROVIDER_ID as CLAUDE_PROVIDER_ID
 from ...local.cli_login_folders import claude_login_token
 from ...local.cli_token_pricing import RateTable, estimate_cost_usd, rate_table
 from .agent_program import SUBMIT_TOOL, AgentProgram

@@ -50,7 +50,7 @@ from ...connectors.vault import ConnectorVault
 from ...constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ...constants import WAKE_MARK as _WAKE_MARK
 from ...local.chat_providers.base import LEGACY_TRUST_MODES, BackgroundEnded
-from ...local.chat_providers.claude import open_background_calls, woken
+from ...local.chat_providers.kept_clis import open_background_calls, woken
 from ...local.chat_providers.registry import is_host_cli_model
 from ...local.cli_catalog import RetiredEffort
 from ...models import ModelConfig

@@ -22,7 +22,7 @@ import dspy
 import pytest
 
 from core.exceptions import ServiceError
-from core.local.chat_providers import claude, registry
+from core.local.chat_providers import claude, kept_clis, registry
 from core.local.chat_providers.base import (
     ApprovalDecision,
     ApprovalRequested,
@@ -2316,7 +2316,6 @@ async def test_a_claude_turn_and_prewarm_read_the_sign_out_count_before_the_toke
         return True
 
     monkeypatch.setattr(factory, "prewarm", prewarm, raising=False)
-    monkeypatch.setattr(claude, "_generation", claude._generation)
 
     def token_then_sign_out(_settings: Any) -> str:
         """Return the old token, then raise the count as a sign-out right after the read does.
@@ -2327,7 +2326,7 @@ async def test_a_claude_turn_and_prewarm_read_the_sign_out_count_before_the_toke
         Returns:
             The old token.
         """
-        claude._generation += 1
+        kept_clis.sign_outs[claude.PROVIDER_ID] += 1
         return "old-token"
 
     monkeypatch.setattr(cli_turn, "claude_login_token", token_then_sign_out)
@@ -2377,9 +2376,7 @@ async def test_work_that_a_cli_leaves_without_an_end_is_lost(
         await cli_turn._stream_turn(provider, _config(tmp_path), "hi", set(), events.append, _never)
     lost = [event["data"] for event in events if event["event"] == "background_end"]
     kept = ("x" * 5_000 + "last line")[-2_000:]
-    assert lost == [
-        {"id": "open", "outcome": "lost", "backgroundReason": "cli_closed", "backgroundOutput": kept}
-    ]
+    assert lost == [{"id": "open", "outcome": "lost", "backgroundReason": "cli_closed", "backgroundOutput": kept}]
     ends = {event["data"]["id"]: event["data"] for event in events if event["event"] == "tool_end"}
     assert (ends["open"]["background"], ends["open"]["result"]) == (True, "")
     assert "background" not in ends["ended"]

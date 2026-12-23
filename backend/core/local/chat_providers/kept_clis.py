@@ -1,0 +1,338 @@
+"""The CLI processes that stay up after a chat turn, for every chat provider together.
+
+An adapter keeps its CLI when that CLI's protocol reports the end of open work after the reply. This
+module owns the rules that all of them share: one table, one cap over all CLIs, one time limit, and
+one way to end a CLI and tell its chat why the work is lost. An adapter subclasses :class:`KeptCli`
+for its own protocol.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import atexit
+import contextlib
+import os
+import signal
+import tempfile
+from collections import Counter, OrderedDict
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+
+from core.local.chat_providers.base import BackgroundEnded, SubagentOutcome
+from core.service_gateway.agents.command_groups import forget, remember
+
+# Why background work was lost with its CLI. The panel has the words for each code.
+LOST_CLI_CLOSED = "cli_closed"
+LOST_TIME_LIMIT = "time_limit"
+LOST_TOO_MANY = "too_many"
+LOST_SIGNED_OUT = "signed_out"
+LOST_SETTINGS_CHANGED = "settings_changed"
+LOST_CHAT_REWOUND = "chat_rewound"
+LOST_TURN_ENDED = "turn_ended"
+LOST_NEXT_MESSAGE = "next_message"
+LOST_ENDS_WITH_REPLY = "ends_with_reply"
+
+# Claude Desktop keeps only the most recent few CLIs up between turns.
+LIMIT = 4
+# How long a kept CLI with background tasks may wait for them; Claude Code keeps such a CLI up too.
+TASK_SECONDS = 2 * 60 * 60.0
+
+
+@dataclass(kw_only=True, eq=False)
+class KeptCli:
+    """A chat's CLI that stays up after its turn."""
+
+    provider_id: str
+    proc: asyncio.subprocess.Process
+    loop: asyncio.AbstractEventLoop
+    tmpdir: tempfile.TemporaryDirectory[str] | None = None
+    timer: asyncio.TimerHandle | None = None
+    # Background tasks that run on after the turn.
+    open_tasks: set[str] = field(default_factory=set)
+    # The call that started each task whose end no turn streamed yet, by task id.
+    task_calls: dict[str, str] = field(default_factory=dict)
+    # Reads stdout while the CLI is kept with open tasks.
+    watcher: asyncio.Task[None] | None = None
+    on_wake: Callable[[], None] | None = None
+    # Called when a task ends between turns, and when the CLI ends with work in ``task_calls``, except for a
+    # deleted chat or a turn that takes it.
+    on_background_end: Callable[[list[BackgroundEnded]], None] | None = None
+    # Whether the CLI began a turn by itself that no turn streams yet.
+    woke: bool = False
+
+    async def shut(self) -> None:
+        """Stop the CLI as a turn's close does. It runs on the CLI's own event loop."""
+        raise NotImplementedError
+
+    async def stop_task(self, task_id: str) -> SubagentOutcome | None:
+        """Stop one open task over the CLI's protocol.
+
+        Args:
+            task_id: The task.
+
+        Returns:
+            How the task ended, or ``None`` when no end came in time.
+        """
+        raise NotImplementedError
+
+
+# The kept CLIs by session id, oldest use first.
+kept: OrderedDict[str, KeptCli] = OrderedDict()
+# How often the user signed out of each provider. A turn that began before a sign-out keeps no CLI,
+# since that CLI may still hold the old login.
+sign_outs: Counter[str] = Counter()
+# Background closes of kept CLIs and waits for a recorded CLI's exit; the loop holds tasks only weakly.
+closing: set[asyncio.Task[None]] = set()
+_exits: set[asyncio.Task[None]] = set()
+
+
+def record_cli(proc: asyncio.subprocess.Process) -> None:
+    """Put a started CLI in the crash record until it exits, so the next start of the app can end it.
+
+    Args:
+        proc: The CLI, the leader of its own process session.
+    """
+
+    async def gone() -> None:
+        """Remove the record once the CLI's exit is seen."""
+        await proc.wait()
+        forget(proc.pid)
+
+    remember(proc.pid)
+    task = asyncio.get_running_loop().create_task(gone())
+    _exits.add(task)
+    task.add_done_callback(_exits.discard)
+
+
+def open_calls(calls: Mapping[str, str], tasks: set[str], reason: str) -> list[BackgroundEnded]:
+    """End the calls whose background tasks stop with their CLI.
+
+    Args:
+        calls: The call that started each task, by task id.
+        tasks: The open task ids.
+        reason: Why the CLI ends.
+
+    Returns:
+        One ``BackgroundEnded`` for each call.
+    """
+    return [
+        BackgroundEnded(call_id=call, outcome="lost", reason=reason) for task, call in calls.items() if task in tasks
+    ]
+
+
+def _cancel(entry: KeptCli) -> None:
+    """Stop the timer and the watcher of a kept CLI.
+
+    Args:
+        entry: The kept CLI.
+    """
+    if entry.timer is not None:
+        entry.timer.cancel()
+    if entry.watcher is not None:
+        entry.watcher.cancel()
+
+
+def kill(entry: KeptCli) -> None:
+    """Kill a kept CLI's process group at once and remove its folder.
+
+    Args:
+        entry: The kept CLI.
+    """
+    _cancel(entry)
+    if entry.proc.returncode is None:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(entry.proc.pid, signal.SIGKILL)
+    if entry.tmpdir is not None:
+        entry.tmpdir.cleanup()
+
+
+async def end(entry: KeptCli) -> None:
+    """Stop a kept CLI as a turn's close does; a CLI of another loop is killed at once.
+
+    Args:
+        entry: The kept CLI.
+    """
+    if entry.loop is not asyncio.get_running_loop():
+        kill(entry)
+        return
+    _cancel(entry)
+    await entry.shut()
+
+
+def end_soon(entry: KeptCli) -> None:
+    """Stop a kept CLI in the background, so the caller does not wait for its exit.
+
+    Args:
+        entry: The kept CLI.
+    """
+    task = entry.loop.create_task(end(entry))
+    closing.add(task)
+    task.add_done_callback(closing.discard)
+
+
+def tell_lost(entry: KeptCli, reason: str) -> None:
+    """Tell the chat of a kept CLI that its background work ended with the CLI.
+
+    The caller takes the CLI out of ``kept`` first, so a chat read that follows finds no open work.
+
+    Args:
+        entry: The kept CLI that ends.
+        reason: Why it ends.
+    """
+    lost = open_calls(entry.task_calls, entry.open_tasks, reason)
+    if entry.on_background_end is not None and lost:
+        with contextlib.suppress(RuntimeError):
+            entry.loop.call_soon_threadsafe(entry.on_background_end, lost)
+
+
+def lose(session_id: str, entry: KeptCli, reason: str) -> None:
+    """Stop a kept CLI that no turn takes, and tell its chat; one that a turn took or replaced stays.
+
+    Args:
+        session_id: The CLI's session id.
+        entry: The kept CLI.
+        reason: Why it ends.
+    """
+    if kept.get(session_id) is entry:
+        del kept[session_id]
+        end_soon(entry)
+        tell_lost(entry, reason)
+
+
+def full_of_work(session_id: str) -> bool:
+    """Tell whether other chats' working CLIs fill the cap, so an idle CLI would end next.
+
+    Args:
+        session_id: The session that asks.
+
+    Returns:
+        Whether an idle CLI has no place.
+    """
+    others = [entry for sid, entry in kept.items() if sid != session_id]
+    return len(others) >= LIMIT and all(entry.open_tasks or entry.woke for entry in others)
+
+
+def park(session_id: str, entry: KeptCli, wait_seconds: float) -> None:
+    """Keep a CLI up, and close the oldest kept CLI over the cap.
+
+    Args:
+        session_id: The CLI's session id.
+        entry: The CLI.
+        wait_seconds: How long it may stay up.
+    """
+    entry.timer = entry.loop.call_later(wait_seconds, lose, session_id, entry, LOST_TIME_LIMIT)
+    old = kept.pop(session_id, None)
+    kept[session_id] = entry
+    if old is not None:
+        end_soon(old)
+    while len(kept) > LIMIT:
+        # A CLI whose background tasks still run goes last, so its tasks are not cut off.
+        idle = [sid for sid, other in kept.items() if not other.open_tasks and not other.woke]
+        victim = idle[0] if idle else next(iter(kept))
+        lose(victim, kept[victim], LOST_TOO_MANY)
+
+
+def release(entry: KeptCli) -> None:
+    """Stop the timer and the watcher of a kept CLI that a turn takes.
+
+    Args:
+        entry: The kept CLI, out of ``kept``.
+    """
+    _cancel(entry)
+    entry.watcher = None
+
+
+def kill_all() -> None:
+    """Kill every kept CLI at interpreter exit, so none outlives the backend."""
+    while kept:
+        kill(kept.popitem()[1])
+
+
+atexit.register(kill_all)
+
+
+def stop_provider(provider_id: str) -> None:
+    """Kill every kept CLI of one provider, so none keeps a login that the user signed out of.
+
+    Args:
+        provider_id: The provider.
+    """
+    sign_outs[provider_id] += 1
+    for session_id, entry in list(kept.items()):
+        if entry.provider_id == provider_id:
+            del kept[session_id]
+            kill(entry)
+            tell_lost(entry, LOST_SIGNED_OUT)
+
+
+def woken(session_id: str) -> bool:
+    """Tell whether a chat's kept CLI began a turn by itself that no turn streams yet.
+
+    Args:
+        session_id: The CLI's session id.
+
+    Returns:
+        Whether a wake turn can stream it.
+    """
+    entry = kept.get(session_id)
+    return entry is not None and entry.woke
+
+
+def open_background_calls() -> set[str]:
+    """Return the tool calls whose background work still runs in a kept CLI.
+
+    Returns:
+        The call ids. A call whose end no turn streamed yet counts as open.
+    """
+    return {call for entry in list(kept.values()) for call in list(entry.task_calls.values())}
+
+
+def running_background_calls(session_id: str) -> set[str]:
+    """Return the tool calls whose background work still runs in one kept CLI.
+
+    Args:
+        session_id: The CLI's session id.
+
+    Returns:
+        The call ids. Unlike :func:`open_background_calls`, it leaves out work that ended since the last turn.
+    """
+    entry = kept.get(session_id)
+    return {call for task, call in list(entry.task_calls.items()) if task in entry.open_tasks} if entry else set()
+
+
+async def stop_background_call(session_id: str, call_id: str) -> SubagentOutcome | None:
+    """Stop one background task of a kept CLI, on the event loop that keeps it.
+
+    The CLI's watcher reads the task's end and reports it as any other end.
+
+    Args:
+        session_id: The CLI's session id.
+        call_id: The call that started the task.
+
+    Returns:
+        How the task ended, or ``None`` when the kept CLI does not run it or no end comes in time.
+    """
+    entry = kept.get(session_id)
+    if entry is None:
+        return None
+    task_id = next((task for task, call in entry.task_calls.items() if call == call_id), None)
+    if task_id is None or task_id not in entry.open_tasks:
+        return None
+    return await entry.stop_task(task_id)
+
+
+def end_session(session_id: str) -> None:
+    """Stop the kept CLI of a deleted chat and its background work.
+
+    Safe to call from any thread.
+
+    Args:
+        session_id: The CLI's session id.
+    """
+    entry = kept.pop(session_id, None)
+    if entry is not None:
+        try:
+            entry.loop.call_soon_threadsafe(end_soon, entry)
+        except RuntimeError:
+            # The loop is closed, so nothing else reads this CLI.
+            kill(entry)

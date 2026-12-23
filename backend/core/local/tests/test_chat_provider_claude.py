@@ -17,7 +17,7 @@ from typing import Any, cast
 import pytest
 
 from core.local import claude_code
-from core.local.chat_providers import claude
+from core.local.chat_providers import claude, kept_clis
 from core.local.chat_providers.base import (
     USER_AWAY,
     ApprovalDecision,
@@ -775,7 +775,7 @@ async def test_a_background_subagent_gets_its_full_access_answer_between_turns(
     await _collect(session, _kept_config(tmp_path, env=env, on_wake=woke.set, mode=ChatMode.FULL_ACCESS))
     await session.close()
     await asyncio.wait_for(woke.wait(), 5)
-    assert b"control_request" not in claude._live["sess-1"].buffer[0]
+    assert b"control_request" not in kept_clis.kept["sess-1"].buffer[0]
     replies = [m["response"] for m in _log(fake_cli, "stdin") if m.get("type") == "control_response"]
     assert [(r["request_id"], r["response"]["behavior"]) for r in replies] == [("perm-bg", "allow")]
 
@@ -837,14 +837,14 @@ async def test_a_background_subagents_request_between_turns_holds_back_no_messag
     (sent,) = replies()
     assert (sent["request_id"], sent.get("response")) == ("perm-bg", answer)
     assert sent["subtype"] == ("error" if answer is None else "success")
-    assert claude.open_background_calls() == {"toolu_bg"}
+    assert kept_clis.open_background_calls() == {"toolu_bg"}
     session = claude.PROVIDER.create()
     events = await _collect(session, _kept_config(tmp_path, env=env, resume_id="sess-1", on_wake=woke.set))
     await session.close()
     assert TextDelta(text="turn 2") in events
     assert not [e for e in events if isinstance(e, BackgroundEnded)]
     assert len(_log(fake_cli, "argv")) == 1
-    assert claude.open_background_calls() == {"toolu_bg"}
+    assert kept_clis.open_background_calls() == {"toolu_bg"}
     assert not woke.is_set()
 
 
@@ -1865,11 +1865,11 @@ async def no_live() -> Any:
     Yields:
         Nothing.
     """
-    claude._live.clear()
+    kept_clis.kept.clear()
     yield
-    while claude._live:
-        await claude._end_live(claude._live.popitem()[1])
-    await asyncio.gather(*claude._live_ends)
+    while kept_clis.kept:
+        await kept_clis.end(kept_clis.kept.popitem()[1])
+    await asyncio.gather(*kept_clis.closing)
 
 
 def _kept_config(tmp_path: Path, **changes: Any) -> SessionConfig:
@@ -1930,8 +1930,8 @@ async def _first_turn(tmp_path: Path) -> int:
         PromptSuggestions(suggestions=("Next",)),
         TurnCompleted(resume_id="sess-1", stop_reason="end_turn"),
     ]
-    assert list(claude._live) == ["sess-1"]
-    return claude._live["sess-1"].proc.pid
+    assert list(kept_clis.kept) == ["sess-1"]
+    return kept_clis.kept["sess-1"].proc.pid
 
 
 async def test_a_kept_cli_runs_the_next_turn(fake_cli: Path, tmp_path: Path, no_live: None) -> None:
@@ -1950,7 +1950,7 @@ async def test_a_kept_cli_runs_the_next_turn(fake_cli: Path, tmp_path: Path, no_
     assert TextDelta(text="turn 2") in events
     assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
     assert len(_log(fake_cli, "argv")) == 1
-    assert claude._live["sess-1"].proc.pid == pid
+    assert kept_clis.kept["sess-1"].proc.pid == pid
     subtypes = [m["request"]["subtype"] for m in _log(fake_cli, "stdin") if m.get("type") == "control_request"]
     assert subtypes == [
         "initialize",
@@ -2050,7 +2050,7 @@ async def test_a_failed_kept_cli_falls_back_to_a_cold_start(
     _save_session(tmp_path)
     pid = await _first_turn(tmp_path)
     if failure == "died":
-        proc = claude._live["sess-1"].proc
+        proc = kept_clis.kept["sess-1"].proc
         proc.kill()
         await proc.wait()
     else:
@@ -2078,7 +2078,7 @@ async def test_an_idle_kept_cli_closes(
     monkeypatch.setattr(claude, "_LIVE_IDLE_SECONDS", 0.1)
     pid = await _first_turn(tmp_path)
     assert await _gone(pid)
-    assert not claude._live
+    assert not kept_clis.kept
 
 
 async def test_the_oldest_kept_cli_closes_over_the_cap(
@@ -2092,14 +2092,14 @@ async def test_the_oldest_kept_cli_closes_over_the_cap(
         no_live: Clears the kept CLIs.
         monkeypatch: Sets the cap to one.
     """
-    monkeypatch.setattr(claude, "_LIVE_LIMIT", 1)
+    monkeypatch.setattr(kept_clis, "LIMIT", 1)
     old = await _first_turn(tmp_path)
     # The fake names every session sess-1; the first chat moves aside under another id.
-    claude._live["other"] = claude._live.pop("sess-1")
+    kept_clis.kept["other"] = kept_clis.kept.pop("sess-1")
     new = await _first_turn(tmp_path)
     assert await _gone(old)
-    assert list(claude._live) == ["sess-1"]
-    assert claude._live["sess-1"].proc.pid == new
+    assert list(kept_clis.kept) == ["sess-1"]
+    assert kept_clis.kept["sess-1"].proc.pid == new
 
 
 def _name_lost(names: list[str], name: str, _ends: list[BackgroundEnded]) -> None:
@@ -2124,7 +2124,7 @@ async def test_an_idle_cli_is_not_kept_when_every_kept_cli_has_open_work(
         no_live: Clears the kept CLIs.
         monkeypatch: Sets the cap to two.
     """
-    monkeypatch.setattr(claude, "_LIVE_LIMIT", 2)
+    monkeypatch.setattr(kept_clis, "LIMIT", 2)
     lost: list[str] = []
     env = {"FAKE_SCENARIO": "multi", "FAKE_TASK": "open"}
     for name in ("busy-1", "busy-2"):
@@ -2135,8 +2135,8 @@ async def test_an_idle_cli_is_not_kept_when_every_kept_cli_has_open_work(
         await _collect(session, config)
         await session.close()
         # The fake names every session sess-1; the chat moves aside under another id.
-        claude._live[name] = claude._live.pop("sess-1")
-    busy = [entry.proc for entry in claude._live.values()]
+        kept_clis.kept[name] = kept_clis.kept.pop("sess-1")
+    busy = [entry.proc for entry in kept_clis.kept.values()]
     _save_session(tmp_path)
     for resume_id in (None, "sess-1"):
         session = claude.PROVIDER.create()
@@ -2148,7 +2148,7 @@ async def test_an_idle_cli_is_not_kept_when_every_kept_cli_has_open_work(
         # The next turn resumes the same session, so this CLI must be gone when the turn ends.
         assert proc.returncode is not None
     assert "--resume" in _log(fake_cli, "argv")[-1]
-    assert list(claude._live) == ["busy-1", "busy-2"]
+    assert list(kept_clis.kept) == ["busy-1", "busy-2"]
     assert [kept.returncode for kept in busy] == [None, None]
     assert lost == []
 
@@ -2168,7 +2168,7 @@ async def test_a_stopped_turn_does_not_keep_its_cli(fake_cli: Path, tmp_path: Pa
     events = [event async for event in turn]
     await session.close()
     assert events[-1].stop_reason == "interrupted"
-    assert not claude._live
+    assert not kept_clis.kept
     assert await _gone(_log(fake_cli, "pid")[0])
 
 
@@ -2209,7 +2209,7 @@ async def test_a_claude_sign_out_stops_the_spare_and_the_kept_clis(
     assert spare is not None
     await claude.stop_kept_clis()
     assert claude._spare is None
-    assert not claude._live
+    assert not kept_clis.kept
     assert await _gone(spare.proc.pid)
     assert await _gone(kept)
 
@@ -2217,7 +2217,7 @@ async def test_a_claude_sign_out_stops_the_spare_and_the_kept_clis(
 async def test_the_app_exit_kills_the_spare_and_the_kept_clis(
     fake_cli: Path, tmp_path: Path, no_spare: None, no_live: None
 ) -> None:
-    """The ``atexit`` hook kills the spare and every kept CLI when the backend process ends.
+    """The ``atexit`` hooks kill the spare and every kept CLI when the backend process ends.
 
     Args:
         fake_cli: The log file that the fake ``claude`` writes.
@@ -2229,11 +2229,12 @@ async def test_the_app_exit_kills_the_spare_and_the_kept_clis(
     assert await claude.prewarm(_config(tmp_path, "text", model="claude-sonnet-5-5"))
     spare = claude._spare
     assert spare is not None
-    claude._kill_all_live()
+    kept_clis.kill_all()
+    claude._kill_spare()
     # The hook runs at exit and leaves the spare's slot; the test clears it for the fixture.
     claude._spare = None
     spare.home.cleanup()
-    assert not claude._live
+    assert not kept_clis.kept
     assert await _gone(spare.proc.pid)
     assert await _gone(kept)
 
@@ -2255,7 +2256,7 @@ async def test_a_cli_that_wrote_a_turn_after_the_last_one_starts_cold(
     session = claude.PROVIDER.create()
     await _collect(session, _kept_config(tmp_path, env=env))
     await session.close()
-    assert "sess-1" not in claude._live
+    assert "sess-1" not in kept_clis.kept
     pid = _log(fake_cli, "pid")[0]
     # The stale delta and result reach the pipe before the next turn starts.
     await asyncio.sleep(0.6)
@@ -2284,7 +2285,7 @@ async def test_a_kept_cli_that_wrote_a_turn_after_the_context_answer_ends_it_bef
     session = claude.PROVIDER.create()
     await _collect(session, _kept_config(tmp_path, env=env))
     await session.close()
-    assert "sess-1" in claude._live
+    assert "sess-1" in kept_clis.kept
     # The stale delta and result reach the pipe before the next turn starts.
     await asyncio.sleep(0.6)
     session = claude.PROVIDER.create()
@@ -2315,7 +2316,7 @@ async def test_a_kept_cli_with_a_system_line_before_the_answer_starts_cold(
     session = claude.PROVIDER.create()
     await _collect(session, _kept_config(tmp_path, env=env))
     await session.close()
-    assert "sess-1" not in claude._live
+    assert "sess-1" not in kept_clis.kept
     pid = _log(fake_cli, "pid")[0]
     # The init line reaches the pipe before the next turn starts.
     await asyncio.sleep(0.6)
@@ -2352,7 +2353,7 @@ async def test_a_turn_and_a_prewarm_that_read_the_token_before_a_sign_out_keep_n
     events = await _collect(session, _kept_config(tmp_path, login_generation=before))
     await session.close()
     assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
-    assert not claude._live
+    assert not kept_clis.kept
     assert await _gone(_log(fake_cli, "pid")[0])
 
 
@@ -2373,7 +2374,7 @@ async def test_a_turn_with_an_open_task_does_not_keep_its_cli(
     events = await _collect(session, _kept_config(tmp_path, env={"FAKE_SCENARIO": "multi", "FAKE_TASK": task}))
     await session.close()
     assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
-    assert (list(claude._live) == ["sess-1"]) is kept
+    assert (list(kept_clis.kept) == ["sess-1"]) is kept
     if not kept:
         assert await _gone(_log(fake_cli, "pid")[0])
 
@@ -2396,7 +2397,7 @@ async def test_a_turn_that_runs_during_a_sign_out_does_not_keep_its_cli(
     events = [event async for event in turn]
     await session.close()
     assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
-    assert not claude._live
+    assert not kept_clis.kept
     assert await _gone(_log(fake_cli, "pid")[0])
 
 
@@ -2450,9 +2451,9 @@ async def test_a_background_task_keeps_its_cli_and_its_end_wakes_a_new_turn(
     await session.close()
     assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
     pid = _log(fake_cli, "pid")[0]
-    assert list(claude._live) == ["sess-1"]
+    assert list(kept_clis.kept) == ["sess-1"]
     await asyncio.wait_for(woke.wait(), 5)
-    assert claude.woken("sess-1")
+    assert kept_clis.woken("sess-1")
     session = claude.PROVIDER.create()
     events = await _collect(session, _kept_config(tmp_path, env=env, resume_id="sess-1", wake=True))
     await session.close()
@@ -2461,7 +2462,7 @@ async def test_a_background_task_keeps_its_cli_and_its_end_wakes_a_new_turn(
     assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
     assert len([m for m in _log(fake_cli, "stdin") if m.get("type") == "user"]) == 1
     assert len(_log(fake_cli, "argv")) == 1
-    assert claude._live["sess-1"].proc.pid == pid
+    assert kept_clis.kept["sess-1"].proc.pid == pid
 
 
 async def test_a_deleted_chat_ends_its_kept_cli(fake_cli: Path, tmp_path: Path, no_live: None) -> None:
@@ -2476,13 +2477,13 @@ async def test_a_deleted_chat_ends_its_kept_cli(fake_cli: Path, tmp_path: Path, 
     session = claude.PROVIDER.create()
     await _collect(session, _kept_config(tmp_path, env=env, on_wake=lambda: None))
     await session.close()
-    proc = claude._live["sess-1"].proc
-    await asyncio.to_thread(claude.end_session, "another")
+    proc = kept_clis.kept["sess-1"].proc
+    await asyncio.to_thread(kept_clis.end_session, "another")
     assert proc.returncode is None
-    await asyncio.to_thread(claude.end_session, "sess-1")
+    await asyncio.to_thread(kept_clis.end_session, "sess-1")
     await asyncio.wait_for(proc.wait(), 5)
-    assert not claude._live
-    assert claude.open_background_calls() == set()
+    assert not kept_clis.kept
+    assert kept_clis.open_background_calls() == set()
 
 
 @pytest.mark.parametrize("how", ["exit", "expire", "cap", "sign-out", "delete", "no work"])
@@ -2506,19 +2507,19 @@ async def test_a_kept_cli_that_ends_with_background_work_tells_its_chat(
         tmp_path,
         env=env,
         on_wake=lambda: None,
-        on_background_end=lambda ends: lost.append((entry in claude._live.values(), ends)),
+        on_background_end=lambda ends: lost.append((entry in kept_clis.kept.values(), ends)),
     )
     await _collect(session, config)
     await session.close()
-    entry = claude._live["sess-1"]
+    entry = kept_clis.kept["sess-1"]
     if how == "exit":
         os.killpg(entry.proc.pid, signal.SIGKILL)
     elif how in ("expire", "no work"):
-        claude._expire_live("sess-1", entry)
+        kept_clis.lose("sess-1", entry, kept_clis.LOST_TIME_LIMIT)
     elif how == "cap":
         # The fake names every session sess-1; the first chat moves aside under another id.
-        claude._live["other"] = claude._live.pop("sess-1")
-        monkeypatch.setattr(claude, "_LIVE_LIMIT", 1)
+        kept_clis.kept["other"] = kept_clis.kept.pop("sess-1")
+        monkeypatch.setattr(kept_clis, "LIMIT", 1)
         # The cap ends an idle CLI first, so the newer chat has open work too.
         newer = claude.PROVIDER.create()
         await _collect(newer, _kept_config(tmp_path, env=env, on_wake=lambda: None))
@@ -2526,7 +2527,7 @@ async def test_a_kept_cli_that_ends_with_background_work_tells_its_chat(
     elif how == "sign-out":
         await claude.stop_kept_clis()
     else:
-        claude.end_session("sess-1")
+        kept_clis.end_session("sess-1")
     await asyncio.wait_for(entry.proc.wait(), 5)
     await asyncio.sleep(0.1)
     reasons = {"exit": "cli_closed", "expire": "time_limit", "cap": "too_many", "sign-out": "signed_out"}
@@ -2555,11 +2556,11 @@ async def test_a_user_stops_one_task_of_a_kept_cli(
     await _collect(session, _kept_config(tmp_path, env=env, on_wake=lambda: None, on_background_end=ends.extend))
     await session.close()
     own = session_id == "sess-1"
-    assert await claude.stop_background_call("sess-1", "nobody") is None
-    assert await claude.stop_background_call(session_id, "toolu_bg") == ("cancelled" if own else None)
+    assert await kept_clis.stop_background_call("sess-1", "nobody") is None
+    assert await kept_clis.stop_background_call(session_id, "toolu_bg") == ("cancelled" if own else None)
     assert ends == ([BackgroundEnded(call_id="toolu_bg", outcome="cancelled")] if own else [])
-    assert claude._live["sess-1"].open_tasks == (set() if own else {"bg1"})
-    assert claude._live["sess-1"].proc.returncode is None
+    assert kept_clis.kept["sess-1"].open_tasks == (set() if own else {"bg1"})
+    assert kept_clis.kept["sess-1"].proc.returncode is None
     if paused:
         await asyncio.sleep(0.1)
         assert len(ends) == 1
@@ -2640,7 +2641,7 @@ async def test_a_user_turn_that_meets_the_clis_own_turn_loses_no_reply(
     ]
     assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn", joined=True)
     assert len(_log(fake_cli, "argv")) == (2 if changed else 1)
-    assert claude.open_background_calls() == set()
+    assert kept_clis.open_background_calls() == set()
 
 
 _REPORT = {"summary": "The report.", "summary_is_report": True}
@@ -2733,14 +2734,14 @@ async def test_a_task_that_ends_in_a_kept_cli_reaches_the_next_turn(
     first = await _collect(session, _kept_config(tmp_path, env=env, on_wake=lambda: None))
     await session.close()
     assert not [event for event in first if isinstance(event, BackgroundEnded)]
-    assert claude.open_background_calls() == {"toolu_bg"}
+    assert kept_clis.open_background_calls() == {"toolu_bg"}
     await asyncio.sleep(0.6)
     session = claude.PROVIDER.create()
     events = await _collect(session, _kept_config(tmp_path, env=env, resume_id="sess-1", on_wake=lambda: None))
     await session.close()
     assert BackgroundEnded(call_id="toolu_bg", outcome="failed") in events
     assert TextDelta(text="turn 2") in events
-    assert claude.open_background_calls() == set()
+    assert kept_clis.open_background_calls() == set()
 
 
 async def test_background_work_that_stops_with_its_cli_ends_as_lost(
@@ -2763,7 +2764,7 @@ async def test_background_work_that_stops_with_its_cli_ends_as_lost(
     await session.close()
     assert events[0] == BackgroundEnded(call_id="toolu_bg", outcome="lost", reason="settings_changed")
     assert TextDelta(text="turn 1") in events
-    assert claude.open_background_calls() == set()
+    assert kept_clis.open_background_calls() == set()
 
 
 @pytest.mark.parametrize("late", ["line", "ask"])
@@ -2809,8 +2810,8 @@ async def test_a_late_status_line_wakes_no_turn_and_keeps_the_cli(
     await session.close()
     await asyncio.sleep(1)
     assert not woke.is_set()
-    assert not claude.woken("sess-1")
-    assert list(claude._live) == ["sess-1"]
+    assert not kept_clis.woken("sess-1")
+    assert list(kept_clis.kept) == ["sess-1"]
     session = claude.PROVIDER.create()
     events = await _collect(session, _kept_config(tmp_path, env=env, resume_id="sess-1", on_wake=woke.set))
     await session.close()

@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session, load_only
 from ...config import settings
 from ...constants import WAKE_MARK
 from ...local import app_terminal
-from ...local.chat_providers.claude import LOST_CLI_CLOSED, open_background_calls
+from ...local.chat_providers.kept_clis import LOST_CLI_CLOSED, open_background_calls
 from ...models import (
     BulkDeleteByIdsRequest,
     BulkDeleteByIdsResponse,
