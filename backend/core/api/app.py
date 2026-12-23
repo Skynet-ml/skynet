@@ -64,7 +64,7 @@ from ..config import LOCAL_MODE_LOOPBACK_HOSTS, settings
 from ..connectors.registry import oauth_config_problems
 from ..error_reporting import capture_exception
 from ..exceptions import AppError
-from ..local import app_terminal
+from ..local import app_terminal, cli_update
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
 from ..notifications import configure_notification_preferences, start_notification_hold_sweeper
 from ..registry import ServiceRegistry
@@ -963,6 +963,7 @@ def create_app(
                     signal.signal(sig, original_handler)
             # First, because the Mac app kills a backend that takes too long to stop.
             await asyncio.to_thread(app_terminal.close_all)
+            await asyncio.to_thread(cli_update.stop_updates)
             # A background judge score needs the app's database to store its outcome, so it ends first.
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(
