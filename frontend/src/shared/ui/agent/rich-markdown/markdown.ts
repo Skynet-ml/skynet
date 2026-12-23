@@ -530,10 +530,14 @@ function withoutTags(doc: PMNode): PMNode {
   return strip(doc);
 }
 
-/** Parse a draft that this editor wrote into its document; only `tags` makes a tagged model. */
+/** Parse a draft into its document; only `tags` makes a tagged model. */
 export function parseDraft(text: string, tags: readonly ModelTag[] = []): PMNode {
   const { source, places } = markTags(text, tags);
-  if (!places.length) return parsePlain(text, draftParser);
+  if (!places.length) {
+    const draft = parsePlain(text, draftParser);
+    // An old message can hold text that this editor did not write, such as indented code.
+    return serializeMarkdown(draft) === text ? draft : parsePlain(text);
+  }
   const plain = parsePlain(text, taggedParser);
   const tagged = recordTags(parsePlain(source, taggedParser), places);
   // The marks must never change the text itself.

@@ -259,3 +259,31 @@ test("typed text after four spaces comes back as text, and code in a fence stays
   // Pasted text can come from anywhere.
   assert.equal(String(parseMarkdown("    a")), 'doc(code_block("a"))');
 });
+
+test("an old message with indented code keeps its code when the user edits it", () => {
+  // Before the rich editor, a message was plain text that no editor wrote. Each row: the stored
+  // text, and what the editor writes: the text itself, or the text of the base 35dddf3ba.
+  const call = "def f(*args, **kw):\n    return `x`, __name__";
+  const indented = call.replace(/^/gm, "    ");
+  for (const [stored, written] of [
+    [indented, `\`\`\`\n${call}\n\`\`\``],
+    [`fix this:\n\n${indented}\n\nplease`, `fix this:\n\n\`\`\`\n${call}\n\`\`\`\n\nplease`],
+    ["\tx = a*b*c", "\tx = a*b*c"],
+    ["- step\n\n      ```\n      x = 1\n      ```", "- step\n\n  ````\n  ```\n  x = 1\n  ```\n  ````"],
+  ] as const)
+    assert.equal(serializeTagged(parseDraft(stored)).text, written);
+});
+
+test("a random old message gives its own text or the text from before tags existed", () => {
+  const parts = ["    ", "    ", "\t", "  ", "\n", "\n", "\n\n", "- ", "1. ", "> ", "# ", "```\n", "a", "f(*x, **y)", "__name__", "`x`", "a_b", "\\(b\\)", "C:\\d", "<b>", "&amp;", " ", "שלום"];
+  let kept = 0;
+  for (let i = 0; i < 3000; i++) {
+    const { below, pick } = randomOf(i);
+    const stored = Array.from({ length: 1 + below(10) }, () => pick(parts)).join("");
+    const written = serializeTagged(parseDraft(stored)).text;
+    // `parseMarkdown` with no tag and the text with no tag are both as they were then.
+    if (written === stored) kept++;
+    else assert.equal(written, serializeTagged(parseMarkdown(stored)).text, JSON.stringify(stored));
+  }
+  assert.ok(kept > 300, `${kept} texts came back as they were`);
+});
