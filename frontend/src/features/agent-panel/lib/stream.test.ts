@@ -338,3 +338,71 @@ test("a stream that breaks off is a lost connection, and an error event is not",
   assert.equal(codes.length, 2);
   assert.notEqual(codes[1], "connection_lost");
 });
+
+const DONE = 'event: done\ndata: {"assistant_message": "hi"}\n\n';
+const FAILED = 'event: error\ndata: {"error": "limit", "code": "limit"}\n\n';
+const PART = 'event: message_patch\ndata: {"chunk": "partial"}\n\n';
+
+/** A response that sends `text`, and then closes, breaks off, or stays open until `signal` aborts. */
+function endingResponse(text: string, end: "close" | "drop" | "stop", signal?: AbortSignal | null): Response {
+  let sent = false;
+  return new Response(
+    new ReadableStream({
+      pull(controller) {
+        if (!sent && text) {
+          sent = true;
+          return controller.enqueue(new TextEncoder().encode(text));
+        }
+        if (end === "close") return controller.close();
+        if (end === "drop") return controller.error(new Error("socket closed"));
+        signal!.addEventListener("abort", () => controller.error(new DOMException("stopped", "AbortError")));
+      },
+    }),
+  );
+}
+
+for (const [name, text, end, ends] of [
+  ["a close without done or error", PART, "close", ["connection_lost"]],
+  ["a close before any event", "", "close", ["connection_lost"]],
+  ["done", PART + DONE, "close", ["done"]],
+  ["an error event", PART + FAILED, "close", ["limit"]],
+  ["Stop", PART, "stop", []],
+  ["a network drop", PART, "drop", ["connection_lost"]],
+  ["a network drop after done", DONE, "drop", ["done"]],
+  ["a network drop after an error event", FAILED, "drop", ["limit"]],
+  ["an error event after done", DONE + FAILED, "close", ["done"]],
+  ["Stop after done", DONE, "stop", ["done"]],
+] as const) {
+  test(`a turn that ends with ${name} calls its end handler ${ends.length ? "once" : "never"}`, async () => {
+    const seen: unknown[] = [];
+    const page = new AbortController();
+    const handlers = {
+      signal: page.signal,
+      onMessagePatch: () => {},
+      onDone: () => seen.push("done"),
+      onError: (_message: string, code?: string) => seen.push(code),
+    } as never;
+    await withFetch(
+      async (_url, init) => {
+        if (end === "stop") setImmediate(() => setImmediate(() => page.abort()));
+        return endingResponse(text, end, init.signal);
+      },
+      () => streamGeneralistAgent({} as never, handlers),
+    );
+    assert.deepEqual(seen, ends);
+  });
+}
+
+test("a stream that the server closes normally after the user's Stop is no error", async () => {
+  const seen: unknown[] = [];
+  const page = new AbortController();
+  const handlers = { signal: page.signal, onError: () => seen.push("error") } as never;
+  await withFetch(
+    async () => {
+      page.abort();
+      return endingResponse("", "close");
+    },
+    () => streamGeneralistAgent({} as never, handlers),
+  );
+  assert.deepEqual(seen, []);
+});

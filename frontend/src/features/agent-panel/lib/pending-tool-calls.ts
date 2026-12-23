@@ -71,8 +71,17 @@ export function shiftPastDropped<S extends { toolsBefore: number }>(
 /** The error code of a stream that broke off, as opposed to an error that the server sent. */
 export const CONNECTION_LOST = "connection_lost";
 
+/** The error code of a stream that the server ended because the chat was deleted, in this page or another one. */
+export const CHAT_DELETED = "agent.conversation.deleted";
+
 /** Why a turn ended on screen. The page cannot see that a server quit, so that is a lost connection here. */
 export type LiveTurnCause = "stopped" | "failed" | typeof CONNECTION_LOST;
+
+/** The cause of a turn that ended with an error. The server stops a deleted chat's work, as the user's Stop does. */
+export function errorCause(code: string | undefined): LiveTurnCause {
+  if (code === CHAT_DELETED) return "stopped";
+  return code === CONNECTION_LOST ? CONNECTION_LOST : "failed";
+}
 
 /**
  * End the rows of a turn that did not finish: placeholders go, and started calls end now.

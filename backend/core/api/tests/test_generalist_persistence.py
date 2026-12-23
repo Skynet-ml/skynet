@@ -19,6 +19,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import threading
 import time
 from collections.abc import AsyncIterator
@@ -3494,6 +3495,49 @@ async def test_no_end_of_a_real_turn_leaves_a_lost_task(
             expected.append("generalist agent failed")
 
 
+# What a page gets when another page deletes the chat that it shows. The web app's test of that page reads the same file.
+_DELETED_CHAT_STREAM = Path(__file__).with_name("deleted_chat_stream.sse").read_text(encoding="utf-8")
+
+
+async def test_a_page_whose_chat_is_deleted_gets_an_end_that_says_so(running_chat: _RunningChat) -> None:
+    """The stream ends with one error event, and the page can start no paid work in the chat after it (BG-w-1).
+
+    Args:
+        running_chat: The chat.
+    """
+    chat = running_chat
+
+    async def with_subagent(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Start a subagent, then wait for the gate.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        call = {"id": "s1", "tool": "Task", "reason": "", "arguments": {}, "kind": "subagent"}
+        yield {"event": "tool_start", "data": call}
+        async for event in chat.paid("slow", kwargs["usage_sink"]):
+            yield event
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(agent_mod, "run_generalist_agent", with_subagent)
+        turn = asyncio.create_task(chat.send("slow"))
+        await asyncio.wait_for(chat.started.wait(), 5)
+        assert (await chat.delete("single")).is_success
+        text = (await _finished(turn)).text
+    text = text.replace(chat.conversation_id, "c1")
+    text = re.sub(r'"(updated_from|updated_at)": "[^"]+"', r'"\1": "2026-12-23T10:00:00+00:00"', text)
+    assert text == _DELETED_CHAT_STREAM
+
+    charged = list(chat.charged)
+    for refused in (await chat.send("again"), await chat.compact()):
+        assert (refused.status_code, refused.json()["detail"]) == (404, "agent.conversation.not_found")
+    assert chat.charged == charged == ["alice@example.com"]
+    assert chat.stored() == (0, [])
+
+
 @pytest.mark.parametrize("how", ["single", "bulk", "account"])
 async def test_every_delete_path_stops_the_running_turn_and_charges_it(running_chat: _RunningChat, how: str) -> None:
     """The turn ends without the client's help, its cost is charged once, and the chat does not come back (BG-j-1).
@@ -3528,7 +3572,9 @@ async def test_a_delete_stops_a_running_compaction_and_charges_it(
     compact = asyncio.create_task(chat.compact())
     await asyncio.wait_for(chat.started.wait(), 5)
     assert (await chat.delete("single")).is_success
-    assert '"done"' not in (await _finished(compact)).text
+    text = (await _finished(compact)).text
+    assert '"done"' not in text
+    assert text.endswith(_DELETED_CHAT_STREAM[_DELETED_CHAT_STREAM.index("event: error") :])
     assert chat.charged == ["alice@example.com"]
     assert chat.stored() == (0, [])
     assert _errors(caplog) == []
