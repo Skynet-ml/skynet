@@ -2782,12 +2782,14 @@ class ChatScheduleModel(Base):
 
     ``kind`` is ``interval``, ``calendar``, ``self_paced`` or ``once``; ``target``
     is ``chat`` for a run in the home chat, or ``new_chat`` for a new chat for
-    each run. ``next_at`` moves in the same write that takes the lease, before
-    the turn starts, so a crash never runs a slot twice. A row with a lease
-    runs now. ``reason`` says why the row is paused or ended, or what an active
+    each run. A row with a lease belongs to one worker. ``started_at`` is set, and
+    ``next_at`` moves, in one write right before the turn starts: a claim that
+    never started costs nothing and is free again, and a crash never runs a
+    started slot twice. ``reason`` says why the row is paused or ended, or what an active
     row waits for. ``trust_mode`` is the chat's permission mode at creation; a
     later user turn may only narrow it. ``spent_cents`` counts ``spent_day``,
-    a date in ``timezone``.
+    a date in ``timezone``. ``unknown_day`` is the date on which the run with the
+    lease ``unknown_token`` was lost, while nobody knows what that run cost.
     """
 
     __tablename__ = "chat_schedules"
@@ -2827,6 +2829,9 @@ class ChatScheduleModel(Base):
     stop_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     lease_token: Mapped[str | None] = mapped_column(String(36), nullable=True)
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    unknown_day: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    unknown_token: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )

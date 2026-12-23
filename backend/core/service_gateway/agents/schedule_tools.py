@@ -155,6 +155,7 @@ def schedule_view(row: ChatScheduleModel, now: datetime) -> dict[str, Any]:
         "daily_limit_cents": row.daily_limit_cents,
         "spent_today_cents": round(spent_today(row, now), 2),
         "total_cents": round(row.total_cents, 2),
+        "cost_unknown": row.unknown_day is not None,
         "last_error": row.last_error,
         "needs_user": row.needs_user,
         "trust_mode": row.trust_mode,

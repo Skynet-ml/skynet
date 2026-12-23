@@ -58,6 +58,9 @@ def upgrade() -> None:
             stop_requested BOOLEAN NOT NULL DEFAULT FALSE,
             lease_token VARCHAR(36),
             lease_until TIMESTAMP WITH TIME ZONE,
+            started_at TIMESTAMP WITH TIME ZONE,
+            unknown_day VARCHAR(10),
+            unknown_token VARCHAR(36),
             created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
             updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()
         )

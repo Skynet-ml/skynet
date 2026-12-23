@@ -23,7 +23,18 @@ from sqlalchemy.orm import Session
 from ..api.errors import DomainError
 from ..api.routers.agent_history import turn_may_run
 from ..local.chat_providers.base import USER_AWAY
-from .chat_schedules import LEASE, ClaimedRun, Outcome, RunResult, claim_run, due_schedules, keep_run, settle_run
+from .chat_schedules import (
+    LEASE,
+    ClaimedRun,
+    Outcome,
+    RunResult,
+    claim_run,
+    due_schedules,
+    keep_run,
+    release_run,
+    settle_run,
+    start_run,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +43,9 @@ SWEEP_SECONDS = 5.0
 BEAT_SECONDS = 2.0
 MAX_RUN_SECONDS = 60 * 60
 MAX_RUNS_AT_ONCE = 10
+# The cloud kills the process 120 s after the stop signal. The worker's own stop can block the event loop
+# for 30 s of them, and a cut turn needs some seconds to report its cost.
+CLOSE_SECONDS = 60.0
 BUSY_CODE = "agent.schedule.busy"
 _BALANCE_CODE = "billing.insufficient_funds"
 _LIMIT_CODES = frozenset({"provider_quota", "capacity"})
@@ -99,6 +113,24 @@ async def _end_turn(turn: asyncio.Task[None]) -> None:
             await asyncio.wait({turn})
 
 
+async def _to_end(work: Callable[..., Any], *args: Any) -> Any:
+    """Do a database write in a thread, and wait for its end also when the caller is cancelled.
+
+    Args:
+        work: The blocking call.
+        *args: Its arguments.
+
+    Returns:
+        What it returns.
+    """
+    write = asyncio.ensure_future(asyncio.to_thread(work, *args))
+    try:
+        return await asyncio.shield(write)
+    except asyncio.CancelledError:
+        await asyncio.wait({write})
+        raise
+
+
 class ChatScheduleRunner:
     """Sweep for due schedules and run their turns."""
 
@@ -122,23 +154,58 @@ class ChatScheduleRunner:
         self._beat_seconds = beat_seconds
         self._loop_task: asyncio.Task[None] | None = None
         self._runs: dict[str, asyncio.Task[None]] = {}
+        self._closing = asyncio.Event()
+        self._close_task: asyncio.Task[None] | None = None
 
     def start(self) -> None:
         """Start the sweep on the running event loop, when there is a database."""
         if self._engine is not None:
             self._loop_task = asyncio.get_running_loop().create_task(self._sweep_forever())
 
+    def close(self, grace: float = CLOSE_SECONDS) -> None:
+        """Start no new run from now on, and stop the running ones after a while.
+
+        The first stop signal calls this on the event loop. The server ends only
+        after its last open stream, which can be too late: a killed run loses its
+        cost, and its loop then waits for the next day.
+
+        Args:
+            grace: Seconds that the running turns get to finish.
+        """
+        self._closing.set()
+        if self._close_task is None:
+            self._close_task = asyncio.get_running_loop().create_task(self._stop_after(grace))
+
+    async def _stop_after(self, grace: float) -> None:
+        """Stop the runner once the running turns had their time.
+
+        Args:
+            grace: The seconds.
+        """
+        await asyncio.sleep(grace)
+        await self.stop()
+
     async def stop(self) -> None:
         """Stop the sweep, then stop the running turns; each stores what it has."""
-        tasks = [task for task in (self._loop_task, *self._runs.values()) if task is not None]
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        self._closing.set()
+        if self._loop_task is not None:
+            # A cancel would lose the claims that the sweep's thread commits right now.
+            await asyncio.wait({self._loop_task})
+        # A task that is cancelled before its first step never runs, so it could not give its claim back.
+        await asyncio.sleep(0)
+        runs = list(self._runs.values())
+        for task in runs:
+            # A second cancel would cut the write of the first one's result.
+            if not task.cancelling():
+                task.cancel()
+        await asyncio.gather(*runs, return_exceptions=True)
 
     async def _sweep_forever(self) -> None:
-        """Sweep until cancelled."""
-        while True:
-            await asyncio.sleep(SWEEP_SECONDS)
+        """Sweep until the runner closes."""
+        while not self._closing.is_set():
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._closing.wait(), SWEEP_SECONDS)
+                return
             try:
                 await self.sweep()
             except Exception:
@@ -151,7 +218,7 @@ class ChatScheduleRunner:
             The tasks of the started runs.
         """
         room = MAX_RUNS_AT_ONCE - len(self._runs)
-        if room <= 0 or self.start_turn is None:
+        if room <= 0 or self.start_turn is None or self._closing.is_set():
             return []
         started = []
         # This process may have slept with its runs, so it never takes its own lease for a lost one.
@@ -202,6 +269,30 @@ class ChatScheduleRunner:
                 runs.append(run)
         return runs
 
+    def _start(self, run: ClaimedRun) -> bool:
+        """Mark the run as started.
+
+        Args:
+            run: The run.
+
+        Returns:
+            Whether its turn may start.
+        """
+        with Session(self._engine) as session:
+            started = start_run(session, run.schedule_id, run.token, self._now())
+            session.commit()
+        return started
+
+    def _release(self, run: ClaimedRun) -> None:
+        """Give back the claim of a run whose turn never began.
+
+        Args:
+            run: The run.
+        """
+        with Session(self._engine) as session:
+            release_run(session, run.schedule_id, run.token, self._now())
+            session.commit()
+
     def _keep(self, run: ClaimedRun) -> bool:
         """Renew the run's lease.
 
@@ -233,6 +324,15 @@ class ChatScheduleRunner:
         Args:
             run: The claimed run.
         """
+        started = False
+        try:
+            started = not self._closing.is_set() and await _to_end(self._start, run)
+        finally:
+            # Also after a cancel or an error: no turn began, so the claim must not count as a lost run.
+            if not started:
+                await _to_end(self._release, run)
+        if not started:
+            return
         result = RunResult()
         turn = asyncio.create_task(self._drain(run, result))
         try:
@@ -240,9 +340,9 @@ class ChatScheduleRunner:
         except asyncio.CancelledError:
             await _end_turn(turn)
             result.end("interrupted")
-            await asyncio.shield(asyncio.to_thread(self._settle, run, result))
+            await _to_end(self._settle, run, result)
             raise
-        await asyncio.to_thread(self._settle, run, result)
+        await _to_end(self._settle, run, result)
 
     async def _watch(self, run: ClaimedRun, turn: asyncio.Task[None], result: RunResult) -> None:
         """Renew the lease until the turn ends, and stop the turn when the run may not go on.

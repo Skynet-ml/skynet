@@ -6,9 +6,11 @@ and takes the time as an argument; :mod:`core.worker.chat_schedule_runner`
 runs the turns.
 
 A run spends the user's money while nobody watches, so each rule below errs on
-the side of not running. A claim takes the slot, moves ``next_at`` and counts
-the run in one conditional write before the turn starts: a crash can lose a
-run, but it never repeats one.
+the side of not running. A claim only reserves a due schedule for one worker.
+The start, one conditional write right before the turn, takes the slot and
+counts the run. So a claim that never started costs nothing and is free again,
+and a crash can lose a started run but never repeats it. What a lost run cost
+is unknown until its worker reports it; that is a state, never an amount.
 """
 
 from __future__ import annotations
@@ -247,6 +249,54 @@ def _next_midnight(row: ChatScheduleModel, now: datetime) -> datetime:
     zone = ZoneInfo(row.timezone)
     tomorrow = now.astimezone(zone).date() + timedelta(days=1)
     return datetime.combine(tomorrow, time(), tzinfo=zone).astimezone(UTC)
+
+
+def _hold(row: ChatScheduleModel, now: datetime) -> bool:
+    """Move the next run to the next day when the schedule may spend no more today.
+
+    That is so when its known cost reached the daily limit, or when a lost run of
+    today has no known cost: any amount could be over the limit. A higher limit
+    does not change the second case; without a limit there is nothing to protect.
+    A single run repeats only when the user resumes it, so a lost run never holds it.
+
+    Args:
+        row: The schedule.
+        now: The current time.
+
+    Returns:
+        Whether it moved the next run.
+    """
+    if row.daily_limit_cents is None:
+        return False
+    if row.kind != KIND_ONCE and row.unknown_day == _local_day(row, now):
+        reason = "cost_unknown"
+    elif spent_today(row, now) >= row.daily_limit_cents:
+        reason = "daily_limit"
+    else:
+        return False
+    midnight = _next_midnight(row, now)
+    if row.next_at is not None and as_utc(row.next_at) >= midnight:
+        return False
+    # One second before midnight, so a slot at midnight itself still counts.
+    slot = _next_slot(row, midnight - timedelta(seconds=1)) if row.kind in (KIND_INTERVAL, KIND_CALENDAR) else None
+    row.next_at = slot or midnight
+    row.reason = reason
+    _end_if_used_up(row, now)
+    return True
+
+
+def _end_hold(row: ChatScheduleModel, now: datetime) -> None:
+    """Let a schedule that waited for the next day run at its next slot, unless a rule still holds it.
+
+    Args:
+        row: The schedule.
+        now: The current time.
+    """
+    if row.status != ACTIVE or row.reason not in ("daily_limit", "cost_unknown"):
+        return
+    row.reason = None
+    row.next_at = now + MIN_WAIT if row.kind in (KIND_SELF_PACED, KIND_ONCE) else _next_slot(row, now)
+    _hold(row, now)
 
 
 def _end(row: ChatScheduleModel, reason: str) -> None:
@@ -665,6 +715,7 @@ def resume_schedule(session: Session, row: ChatScheduleModel, now: datetime) -> 
     row.failure_streak = 0
     row.last_error = None
     row.needs_user = False
+    _hold(row, now)
     row.updated_at = now
 
 
@@ -701,13 +752,8 @@ def set_limits(row: ChatScheduleModel, changes: dict[str, Any], now: datetime) -
     ):
         raise ScheduleRefusedError("invalid", "This end is already reached.")
     if row.status == ACTIVE:
-        if row.reason == "daily_limit" and row.kind != KIND_ONCE:
-            # A higher limit lets the next slot of today run.
-            row.reason = None
-            row.next_at = now + MIN_WAIT if row.kind == KIND_SELF_PACED else _next_slot(row, now)
-        elif row.reason == "daily_limit":
-            row.reason = None
-            row.next_at = now + MIN_WAIT
+        # A higher limit lets the next slot of today run.
+        _end_hold(row, now)
         # A single run counts from its start, so its count says nothing about its end.
         if row.kind != KIND_ONCE:
             _end_if_used_up(row, now)
@@ -746,9 +792,11 @@ def change_timing(
         row.interval_seconds = _check_interval(interval) if interval is not None else None
         row.rule = rule.model_dump() if rule is not None else None
         # The new zone may call this moment another day; the money of today moves along.
-        spent = spent_today(row, now)
+        spent, unknown = spent_today(row, now), row.unknown_day == _local_day(row, now)
         row.timezone = rule.timezone if rule is not None else row.timezone
         row.spent_cents, row.spent_day = spent, _local_day(row, now)
+        if unknown:
+            row.unknown_day = row.spent_day
         row.anchor_at = now
         slot = _next_slot(row, now)
     if slot is None or (row.ends_at is not None and slot > as_utc(row.ends_at)):
@@ -756,6 +804,7 @@ def change_timing(
     if row.status == ACTIVE:
         row.next_at = slot
         row.reason = None
+        _hold(row, now)
     row.updated_at = now
 
 
@@ -896,21 +945,37 @@ def _add_cost(row: ChatScheduleModel, cents: float, now: datetime) -> None:
     row.total_cents += cents
 
 
-def _free_lost_run(row: ChatScheduleModel, lost_at: datetime, now: datetime) -> None:
+def _free_lost_run(row: ChatScheduleModel, token: str, last_sign: datetime, now: datetime) -> None:
     """Count a run whose process went away as one failure, and never run its slot again.
-
-    Nobody knows what the run cost. So the schedule counts its whole daily limit
-    as spent on the day it was lost, and starts no new run by itself that day. A
-    single run repeats only when the user resumes it, so it needs no such stop.
 
     Args:
         row: The schedule with an expired lease.
-        lost_at: When the lease expired.
+        token: The lost run's lease; its late result clears the unknown cost.
+        last_sign: When the run last started or renewed its lease.
         now: The current time.
     """
     _settle_row(row, RunResult(outcome="failed", error="interrupted"), now)
-    if row.kind != KIND_ONCE and row.daily_limit_cents is not None and _local_day(row, lost_at) == _local_day(row, now):
-        row.spent_cents = max(row.spent_cents, row.daily_limit_cents)
+    row.unknown_day, row.unknown_token = _local_day(row, last_sign), token
+    if row.status == ACTIVE:
+        _hold(row, now)
+
+
+def _free_claim(row: ChatScheduleModel, now: datetime) -> None:
+    """Give a claim back whose turn never began: its slot is due again and nothing counts.
+
+    Args:
+        row: The claimed schedule.
+        now: The current time.
+    """
+    if row.started_at is not None:
+        row.run_count = max(0, row.run_count - 1)
+        if row.status == ACTIVE:
+            row.next_at = now
+    row.lease_token = None
+    row.lease_until = None
+    row.started_at = None
+    row.stop_requested = False
+    row.updated_at = now
 
 
 def claim_run(
@@ -931,6 +996,7 @@ def claim_run(
     if row is None:
         return None
     seen_token, seen_next, seen_until = row.lease_token, row.next_at, row.lease_until
+    seen_start = row.started_at
     # The conditional write is the claim: two workers that read the same row cannot both match it.
     token = str(uuid4())
     claim = (
@@ -944,31 +1010,34 @@ def claim_run(
             ChatScheduleModel.next_at == seen_next if seen_next is not None else ChatScheduleModel.next_at.is_(None),
             ChatScheduleModel.status == row.status,
         )
-        .values(lease_until=now + LEASE, lease_token=token)
+        .values(lease_until=now + LEASE, lease_token=token, started_at=None)
         .execution_options(synchronize_session=False)
     )
     if cast(CursorResult[Any], session.execute(claim)).rowcount != 1:
         return None
     session.refresh(row)
-    if seen_token is not None:
-        _free_lost_run(row, as_utc(seen_until) if seen_until is not None else now, now)
+    if seen_token is not None and seen_start is not None:
+        # The lease ends some time after the last sign of life, maybe on the next day.
+        _free_lost_run(row, seen_token, as_utc(seen_until) - LEASE if seen_until is not None else now, now)
         return None
-    run = _start_row(session, row, token, now, chat_busy)
+    run = None
+    # Stop, Pause or a new time may have reached the row while a claim that never started held it.
+    if row.status == ACTIVE and row.next_at is not None and as_utc(row.next_at) <= now:
+        run = _check_row(session, row, token, now, chat_busy)
     if run is None:
-        row.lease_token = None
-        row.lease_until = None
+        _free_claim(row, now)
     row.updated_at = now
     return run
 
 
-def _start_row(
+def _check_row(
     session: Session,
     row: ChatScheduleModel,
     token: str,
     now: datetime,
     chat_busy: Callable[[AgentConversationModel], bool],
 ) -> ClaimedRun | None:
-    """Count the run and set the next slot of a claimed row, unless a rule holds it back.
+    """Read the run of a claimed row, unless a rule holds it back.
 
     Args:
         session: The open session.
@@ -991,28 +1060,17 @@ def _start_row(
     if chat.archived_at is not None:
         _pause(row, "archived")
         return None
-    due_at = as_utc(row.next_at) if row.next_at else now
     if row.ends_at is not None and now >= as_utc(row.ends_at):
         _end(row, "end_date")
         return None
     if row.max_runs is not None and row.run_count >= row.max_runs:
         _end(row, "max_runs")
         return None
-    if row.daily_limit_cents is not None and spent_today(row, now) >= row.daily_limit_cents:
-        midnight = _next_midnight(row, now)
-        # One second before midnight, so a slot at midnight itself still counts.
-        slot = _next_slot(row, midnight - timedelta(seconds=1)) if row.kind in (KIND_INTERVAL, KIND_CALENDAR) else None
-        row.next_at = slot or midnight
-        row.reason = "daily_limit"
-        _end_if_used_up(row, now)
+    if _hold(row, now):
         return None
     if row.target == TARGET_CHAT and chat_busy(chat):
         _skip_slot(row, now)
         return None
-    row.run_count += 1
-    row.last_run_at = now
-    row.next_at = _next_slot(row, max(now, due_at))
-    row.reason = None
     return ClaimedRun(
         schedule_id=row.id,
         token=token,
@@ -1027,9 +1085,67 @@ def _start_row(
         trust_mode=row.trust_mode,
         locale=row.locale,
         timezone=row.timezone,
-        run_number=row.run_count,
+        run_number=row.run_count + 1,
         max_runs=row.max_runs,
     )
+
+
+def start_run(session: Session, schedule_id: str, token: str, now: datetime) -> bool:
+    """Mark a claimed run as started: take its slot and count it, right before its turn can cost money.
+
+    Args:
+        session: The open session; the caller commits.
+        schedule_id: The schedule.
+        token: The claim's lease.
+        now: The current time.
+
+    Returns:
+        False when the turn must not start: the claim is gone, or the user stopped, paused, moved or deleted
+        the schedule since.
+    """
+    start = (
+        update(ChatScheduleModel)
+        .where(
+            ChatScheduleModel.id == schedule_id,
+            ChatScheduleModel.lease_token == token,
+            ChatScheduleModel.started_at.is_(None),
+            ChatScheduleModel.stop_requested.is_(False),
+            ChatScheduleModel.status == ACTIVE,
+            ChatScheduleModel.next_at <= now,
+        )
+        .values(started_at=now, lease_until=now + LEASE)
+        .execution_options(synchronize_session=False)
+    )
+    if cast(CursorResult[Any], session.execute(start)).rowcount != 1:
+        return False
+    row = session.get_one(ChatScheduleModel, schedule_id, populate_existing=True)
+    row.run_count += 1
+    row.last_run_at = now
+    row.next_at = _next_slot(row, now)
+    row.reason = None
+    if row.unknown_day != _local_day(row, now):
+        # The unknown cost can hold only its own day.
+        row.unknown_day = row.unknown_token = None
+    row.updated_at = now
+    return True
+
+
+def release_run(session: Session, schedule_id: str, token: str, now: datetime) -> None:
+    """Give a claim back whose turn never began, so that any worker can take it at once.
+
+    Args:
+        session: The open session; the caller commits.
+        schedule_id: The schedule.
+        token: The claim's lease.
+        now: The current time.
+    """
+    row = session.scalars(
+        select(ChatScheduleModel)
+        .where(ChatScheduleModel.id == schedule_id, ChatScheduleModel.lease_token == token)
+        .with_for_update()
+    ).first()
+    if row is not None:
+        _free_claim(row, now)
 
 
 def _skip_slot(row: ChatScheduleModel, now: datetime) -> None:
@@ -1092,6 +1208,10 @@ def settle_run(session: Session, schedule_id: str, token: str, result: RunResult
         return False
     if row.lease_token != token:
         _add_cost(row, result.cents, now)
+        if row.unknown_token == token:
+            # The real cost takes the place of the unknown one.
+            row.unknown_day = row.unknown_token = None
+            _end_hold(row, now)
         if row.kind == KIND_ONCE and result.outcome == "ok":
             _end(row, "done")
             row.last_error = None
@@ -1110,6 +1230,7 @@ def _settle_row(row: ChatScheduleModel, result: RunResult, now: datetime) -> Non
     """
     row.lease_token = None
     row.lease_until = None
+    row.started_at = None
     row.stop_requested = False
     row.updated_at = now
     _add_cost(row, result.cents, now)

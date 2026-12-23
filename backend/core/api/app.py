@@ -25,7 +25,7 @@ import logging
 import os
 import signal
 import threading
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from functools import partial
@@ -553,22 +553,30 @@ _OPENAPI_TAGS = [
 
 def _graceful_shutdown_handler(
     worker: BackgroundWorker | None,
+    loop: asyncio.AbstractEventLoop,
+    close_schedules: Callable[[], None],
     original_handler: Any,
     signum: int,
     frame: FrameType | None,
 ) -> None:
     """Stop the background worker on SIGTERM, then chain to the original handler.
 
+    Uvicorn waits for open streams before the lifespan ends, and the platform may
+    kill the process first. So the scheduled chats close now, not in the lifespan.
+
     Any prior handler that is neither ``SIG_DFL`` nor ``SIG_IGN`` is invoked
     so an outer process supervisor can still respond.
 
     Args:
         worker: The background worker to stop, or ``None`` when not yet started.
+        loop: The app's event loop.
+        close_schedules: Starts the end of the scheduled chats; runs on the loop.
         original_handler: The previously installed SIGTERM handler.
         signum: The signal number forwarded by the runtime.
         frame: The current stack frame at signal delivery, or ``None``.
     """
     logger.info("SIGTERM received, stopping worker gracefully")
+    loop.call_soon_threadsafe(close_schedules)
     if worker:
         worker.stop()
     if callable(original_handler) and original_handler not in (signal.SIG_DFL, signal.SIG_IGN):
@@ -577,6 +585,7 @@ def _graceful_shutdown_handler(
 
 def _local_stop_handler(
     loop: asyncio.AbstractEventLoop,
+    close_schedules: Callable[[], None],
     original_handler: Any,
     signum: int,
     frame: FrameType | None,
@@ -590,12 +599,14 @@ def _local_stop_handler(
     Args:
         loop: The app's event loop. It starts the threads, because a signal handler can
             interrupt code that holds a lock which a thread start needs.
+        close_schedules: Starts the end of the scheduled chats; runs on the loop.
         original_handler: The previously installed handler of the signal.
         signum: The signal number forwarded by the runtime.
         frame: The current stack frame at signal delivery, or ``None``.
     """
     for end in (app_terminal.close_all, quit_commands):
         loop.call_soon_threadsafe(threading.Thread(target=end, daemon=True).start)
+    loop.call_soon_threadsafe(close_schedules)
     if callable(original_handler):
         original_handler(signum, frame)
 
@@ -946,11 +957,13 @@ def create_app(
         can_register_signal = threading.current_thread() is threading.main_thread()
         stop_signals = (signal.SIGTERM, signal.SIGINT) if settings.local_mode else (signal.SIGTERM,)
         original_handlers = {sig: signal.getsignal(sig) for sig in stop_signals} if can_register_signal else {}
+        loop = asyncio.get_running_loop()
         for sig, original_handler in original_handlers.items():
             stop_handler = (
-                partial(_local_stop_handler, asyncio.get_running_loop(), original_handler)
+                # The Mac app kills the backend after 15 s, so its runs get no time to finish.
+                partial(_local_stop_handler, loop, partial(schedule_runner.close, 0.0), original_handler)
                 if settings.local_mode
-                else partial(_graceful_shutdown_handler, worker, original_handler)
+                else partial(_graceful_shutdown_handler, worker, loop, schedule_runner.close, original_handler)
             )
             signal.signal(sig, stop_handler)
 

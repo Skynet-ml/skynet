@@ -1814,6 +1814,7 @@ async def _wrap_with_persistence(
     stopped_context: Callable[[], Awaitable[dict[str, Any] | None]] | None = None,
     cli_model: str | None = None,
     wake: bool = False,
+    on_saved: Callable[[], None] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Mirror upstream SSE events, accumulate state, persist on ``done``.
 
@@ -1856,6 +1857,8 @@ async def _wrap_with_persistence(
             CLI reports; ``None`` for other turns.
         wake: Whether the turn streams what a kept CLI began by itself. Such a
             turn with no output stores no reply, because the user asked nothing.
+        on_saved: Called at the end when the turn's complete reply is in the
+            chat, also when a cut kept its ``done`` event from going out.
 
     Yields:
         The same ``{event, data}`` mappings the SSE serializer expects, with
@@ -1887,6 +1890,7 @@ async def _wrap_with_persistence(
     tool_schema_hashes: dict[str, str] | None = None
     wizard_state_after: dict[str, Any] = dict(wizard_state_before) if wizard_state_before else {}
     persisted = False
+    finished: str | None = None
     saved_message_id: int | None = None
     late_labels = False
     late_stats: dict[str, Any] | None = None
@@ -2233,7 +2237,7 @@ async def _wrap_with_persistence(
                 event = {**event, "data": {"id": call_id, **end}}
             elif name == "done":
                 final_text = data.get("assistant_message")
-                content = final_text if isinstance(final_text, str) and final_text else "".join(assistant_buf)
+                finished = final_text if isinstance(final_text, str) and final_text else "".join(assistant_buf)
                 raw_model = data.get("model")
                 model_used = raw_model if isinstance(raw_model, str) and raw_model else None
                 raw_served = data.get("served_model")
@@ -2243,7 +2247,7 @@ async def _wrap_with_persistence(
                 # A stop that the CLI still confirms decides whether its row is saved as stopped. Only here:
                 # the salvage after a cancel cannot wait, as its scope cancels every await.
                 await _wait_for_pending_stops(tool_calls)
-                await _do_persist(content)
+                await _do_persist(finished)
                 await _settle()
             elif name == "thinking_summary" and persisted:
                 late_labels = True
@@ -2275,7 +2279,9 @@ async def _wrap_with_persistence(
             # succeeds, so ``done`` often never arrives and the wrapped generator is
             # closed (GeneratorExit / CancelledError). Salvage the turn here when it
             # carries real content; an empty greeting turn writes nothing.
-            if not persisted and (assistant_buf or any(c["status"] in ("done", "error") for c in tool_calls.values())):
+            if not persisted and (
+                finished or assistant_buf or any(c["status"] in ("done", "error") for c in tool_calls.values())
+            ):
                 # A call the close cut off never ends. Stored as running, a
                 # wizard write locked the reloaded wizard's fields for good.
                 ended_at = int(datetime.now(UTC).timestamp() * 1000)
@@ -2284,7 +2290,7 @@ async def _wrap_with_persistence(
                         call["status"] = "error"
                         call["endedAt"] = ended_at
                 try:
-                    await _do_persist("".join(assistant_buf))
+                    await _do_persist(finished or "".join(assistant_buf))
                 finally:
                     if context_state is None and stopped_context is not None and saved_message_id is not None:
                         # The reply is saved first: the user can send again at once after a stop, and a reply
@@ -2301,6 +2307,8 @@ async def _wrap_with_persistence(
         finally:
             # Last, and also when a cancel stops the steps above: on a cancelled
             # stream it re-raises the cancel once it ends.
+            if on_saved is not None and finished is not None and saved_message_id is not None:
+                on_saved()
             await _settle()
 
 
@@ -3178,11 +3186,12 @@ async def _stop_for_context(turn_context: TurnContext) -> dict[str, Any] | None:
     """Cancel a turn whose stream closed, and wait a short time for its context report (SKY-1334).
 
     The closed stream would cancel the turn later anyway; the turn emits its
-    context report in its ``finally``, so the wait lets the report land. Only
-    the background task :func:`_store_stopped_context` calls this, outside
-    the request's cancel scope, so a plain wait is enough. A turn that the
-    closed stream already stopped gets no second cancel
-    (:meth:`TurnContext.stop`).
+    context report in its ``finally``, so the wait lets the report land. The
+    background task :func:`_store_stopped_context` calls this outside the
+    request's cancel scope. :func:`_followed_by_schedule` calls it in the
+    scheduled turn's own task, which gets only one cancel. So a plain wait is
+    enough for both. A turn that the closed stream already stopped gets no
+    second cancel (:meth:`TurnContext.stop`).
 
     Args:
         turn_context: The turn's task and its last context state.
@@ -4304,16 +4313,20 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
             Returns:
                 The cents charged.
             """
-            nonlocal sandbox_cents
             if file_runner is None or not conversation_id:
                 return 0
-            sandbox_cents = await _finish_in_thread(
-                charge_chat_sandbox,
-                engine,
-                current_user.username,
-                file_runner,
-                settlement_key=f"chat-sandbox:{conversation_id}:{user_message_id}",
-            )
+
+            def _charge() -> None:
+                """Charge and keep the cents in one step: a cancel drops the thread's return value."""
+                nonlocal sandbox_cents
+                sandbox_cents = charge_chat_sandbox(
+                    engine,
+                    current_user.username,
+                    file_runner,
+                    settlement_key=f"chat-sandbox:{conversation_id}:{user_message_id}",
+                )
+
+            await _finish_in_thread(_charge)
             return sandbox_cents
 
         async def _with_sandbox_charge(events: AsyncIterator[dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:
@@ -4404,6 +4417,7 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
             stopped_context=None if cli_turn else _stopped_context,
             cli_model=model_config.name if cli_turn else None,
             wake=cli_settings is not None and cli_settings.wake,
+            on_saved=partial(schedule.on_event, {"event": "done", "data": {}}) if schedule is not None else None,
         )
         if title_task is not None and conversation_id:
             if cli_title:

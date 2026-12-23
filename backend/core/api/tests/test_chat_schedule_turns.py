@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -38,6 +40,7 @@ from ...storage.models import (
 from ...worker import chat_schedule_runner as runner_mod
 from ...worker.chat_schedule_runner import ChatScheduleRunner
 from ...worker.chat_schedules import MAX_PROMPT_CHARS, RunResult
+from .. import app as app_mod
 from .. import auth as auth_mod
 from ..errors import DomainError
 from ..routers import chat_schedules as routes_mod
@@ -1007,3 +1010,283 @@ def test_an_error_event_after_the_reply_keeps_the_run_done() -> None:
         for event in events:
             runner_mod.observe(result, event)
         assert (result.outcome, result.cents) == (outcome, 3)
+
+
+async def _once_chat(world: _World) -> None:
+    """Create a single run through the chat, and move the clock to its time.
+
+    Args:
+        world: The world.
+    """
+    once = {"title": "Report", "prompt": "Send the report.", "repeat": "once", "run_at": "2027-01-04T12:00"}
+    await world.say("Send the report at noon", ("create_schedule", once), "It runs at noon.")
+    world.now = _next(world)
+
+
+def _untouched(world: _World) -> bool:
+    """Tell whether the schedule is free and due, as if no worker had claimed it.
+
+    Args:
+        world: The world.
+
+    Returns:
+        Whether nothing of the claim is left.
+    """
+    row = world.rows()[0]
+    return (row.lease_token, row.started_at, row.run_count, row.failure_streak, row.unknown_day, row.last_error) == (
+        None,
+        None,
+        0,
+        0,
+        None,
+        None,
+    ) and _next(world) <= world.now
+
+
+async def test_a_shutdown_gives_back_a_claim_whose_task_did_not_begin(world: _World) -> None:
+    """A stop in the same moment as the claim leaves the slot for the next worker (SCH-d-4)."""
+    await _loop_chat(world)
+    world.now = _next(world)
+    assert len(await world.runner.sweep()) == 1
+    await world.runner.stop()
+    assert _untouched(world)
+    assert len(world.models) == 1
+
+
+async def test_a_shutdown_waits_for_the_claim_that_is_being_stored(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stop while the sweep's thread commits its claim gives that claim back too (SCH-d-4)."""
+    await _loop_chat(world)
+    world.now = _next(world)
+    inside, real = threading.Event(), world.runner._claim
+
+    def slow(*args: Any) -> Any:
+        """Commit the claim, then take a moment to return.
+
+        Args:
+            *args: The sweep's arguments.
+
+        Returns:
+            The claims.
+        """
+        claimed = real(*args)
+        inside.set()
+        time.sleep(0.2)
+        return claimed
+
+    monkeypatch.setattr(world.runner, "_claim", slow)
+    monkeypatch.setattr(runner_mod, "SWEEP_SECONDS", 0.01)
+    world.runner.start()
+    assert await asyncio.to_thread(inside.wait, 60)
+    await world.runner.stop()
+    assert _untouched(world)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_a_cut_while_the_start_is_stored_gives_the_slot_back(
+    world: _World, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    """No turn began, so the run does not count, also when the start's write fails (SCH-d-4)."""
+    await _loop_chat(world)
+    world.now = _next(world)
+    inside, real = threading.Event(), world.runner._start
+
+    def slow(run: Any) -> bool:
+        """Store the start, then take a moment to return or fail.
+
+        Args:
+            run: The run.
+
+        Returns:
+            Whether it started.
+
+        Raises:
+            RuntimeError: When the test wants a failed write.
+        """
+        if fails:
+            raise RuntimeError("no database")
+        started = real(run)
+        inside.set()
+        time.sleep(0.2)
+        return started
+
+    monkeypatch.setattr(world.runner, "_start", slow)
+    tasks = await world.runner.sweep()
+    if not fails:
+        assert await asyncio.to_thread(inside.wait, 60)
+        await world.runner.stop()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    assert _untouched(world)
+    assert len(world.models) == 1
+
+
+async def test_the_first_stop_signal_ends_new_claims_and_then_the_running_turn(
+    world: _World,
+) -> None:
+    """The server may wait too long for its open streams, so the runs end on their own time."""
+    await _loop_chat(world)
+    world.now = _next(world)
+    world.hold = asyncio.Event()
+    world.turns.append(["Never said."])
+    tasks = await world.runner.sweep()
+    await asyncio.wait_for(world.held.wait(), 60)
+    world.runner.close(0.3)
+    assert await world.runner.sweep() == []
+    assert not tasks[0].done()
+    # The lifespan's own stop can come at any moment too, and it must not cut the result's write.
+    await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 60)
+    await world.runner.stop()
+    row = world.rows()[0]
+    assert (row.lease_token, row.unknown_day, row.spent_cents) == (None, None, 40)
+
+
+async def test_a_second_stop_does_not_cut_the_first_ones_result(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The signal and the lifespan both stop the runner; the run's cost is stored once."""
+    await _loop_chat(world)
+    world.now = _next(world)
+    world.hold = asyncio.Event()
+    world.turns.append(["Never said."])
+    await world.runner.sweep()
+    await asyncio.wait_for(world.held.wait(), 60)
+    end = runner_mod._end_turn
+
+    async def slow_end(turn: Any) -> None:
+        """Take a moment to end the turn.
+
+        Args:
+            turn: The turn's task.
+        """
+        await asyncio.sleep(0.1)
+        await end(turn)
+
+    monkeypatch.setattr(runner_mod, "_end_turn", slow_end)
+    first = asyncio.create_task(world.runner.stop())
+    await asyncio.sleep(0.05)
+    await world.runner.stop()
+    await first
+    row = world.rows()[0]
+    assert (row.lease_token, row.spent_cents) == (None, 40)
+
+
+@pytest.mark.parametrize("how", ["stop", "timeout", "restart"])
+async def test_a_cut_while_the_reply_is_saved_keeps_the_run_done(
+    world: _World, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """The complete reply is in the chat, so Resume must not pay for it again (SCH-d-5)."""
+    await _once_chat(world)
+    inside, real = threading.Event(), agent_mod._finish_in_thread
+
+    async def turn(**_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Finish the reply.
+
+        Args:
+            **_kwargs: The agent's arguments.
+
+        Yields:
+            The reply's end.
+        """
+        yield {"event": "done", "data": {"assistant_message": "Report sent.", "model": "test-model"}}
+
+    async def slow_save(func: Any, *args: Any, **kwargs: Any) -> Any:
+        """Hold the thread that saves the reply.
+
+        Args:
+            func: The blocking call.
+            *args: Its arguments.
+            **kwargs: Its keyword arguments.
+
+        Returns:
+            What it returns.
+        """
+
+        def held() -> Any:
+            """Save, then take a moment to return.
+
+            Returns:
+                What the call returns.
+            """
+            value = func(*args, **kwargs)
+            inside.set()
+            time.sleep(0.2)
+            return value
+
+        if "persist" in getattr(func, "__name__", ""):
+            return await real(held)
+        return await real(func, *args, **kwargs)
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    monkeypatch.setattr(agent_mod, "_finish_in_thread", slow_save)
+    tasks = await world.runner.sweep()
+    assert await asyncio.to_thread(inside.wait, 60)
+    await _cut(world, monkeypatch, how, tasks)
+    row = world.rows()[0]
+    assert (row.status, row.reason, row.last_error) == ("ended", "done", None)
+    assert [text for _role, text, _meta in world.messages(row.conversation_id)].count("Report sent.") == 1
+    assert (await world.call("POST", f"/chat-schedules/{row.id}/resume")).status_code >= 400
+
+
+async def test_a_cut_during_the_workspace_charge_counts_that_charge(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wallet pays the workspace in a thread that a stop cannot end, so the schedule counts it too (SCH-d-6)."""
+    await _loop_chat(world)
+    world.now = _next(world)
+    inside = threading.Event()
+
+    async def turn(**_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Finish the reply.
+
+        Args:
+            **_kwargs: The agent's arguments.
+
+        Yields:
+            The reply's end.
+        """
+        yield {"event": "done", "data": {"assistant_message": "Checked.", "model": "test-model"}}
+
+    def charge(*_args: Any, **_kwargs: Any) -> int:
+        """Take a moment to charge.
+
+        Args:
+            *_args: Unused.
+            **_kwargs: Unused.
+
+        Returns:
+            The cents.
+        """
+        inside.set()
+        time.sleep(0.2)
+        return 5
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    monkeypatch.setattr(agent_mod, "chat_command_tools", lambda *_a, **_k: (object(), []))
+    monkeypatch.setattr(agent_mod, "charge_chat_sandbox", charge)
+    tasks = await world.runner.sweep()
+    assert await asyncio.to_thread(inside.wait, 60)
+    await _cut(world, monkeypatch, "stop", tasks)
+    assert world.rows()[0].spent_cents == 45
+
+
+@pytest.mark.parametrize("local", [False, True])
+async def test_the_stop_signal_closes_the_schedules_at_once(local: bool) -> None:
+    """Both signal handlers close the scheduler on the event loop, before the server waits for its streams."""
+    closed = asyncio.Event()
+    chained: list[int] = []
+
+    def original(signum: int, _frame: Any) -> None:
+        """Stand for the server's own handler.
+
+        Args:
+            signum: The signal.
+            _frame: Unused.
+        """
+        chained.append(signum)
+
+    loop = asyncio.get_running_loop()
+    if local:
+        app_mod._local_stop_handler(loop, closed.set, original, 15, None)
+    else:
+        app_mod._graceful_shutdown_handler(None, loop, closed.set, original, 15, None)
+    await asyncio.wait_for(closed.wait(), 10)
+    assert chained == [15]
