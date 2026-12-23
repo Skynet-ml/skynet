@@ -5279,7 +5279,7 @@
   "agent.code_run.limit": "O código atingiu o limite de chamadas de ferramentas e parou.",
   "agent.code_run.cut": "A saída é maior do que o que aparece aqui.",
   "settings.agent.code_mode.label": "Modo de código",
-  "settings.agent.code_mode.description": "O agente executa várias ferramentas juntas a partir de código, e só a saída entra no contexto do chat. Aplica-se a novos chats. Claude Code, Codex, OpenCode e Pi podem usar o próprio modo de código a partir da sua próxima mensagem. Os subagentes do Skynet também seguem esta configuração. As outras CLIs não mudam.",
+  "settings.agent.code_mode.description": "O agente executa várias ferramentas juntas a partir de código, e só a saída entra no contexto do chat. Aplica-se a novos chats. O Claude Code pode usar o próprio modo de código em novos chats, mas não no modo “Automático”. Codex, OpenCode e Pi podem usar o deles a partir da sua próxima mensagem. Os subagentes do Skynet também seguem esta configuração. As outras CLIs não mudam.",
   "agent.approval.allow_with_note": "Sim, e adicionar uma nota para o agente",
   "agent.approval.allow_note_label": "Nota para o agente",
   "agent.code_run.title": "Executar código",

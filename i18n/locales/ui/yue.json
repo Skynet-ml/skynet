@@ -5279,7 +5279,7 @@
   "agent.code_run.limit": "程式碼到咗工具調用上限，已經停咗。",
   "agent.code_run.cut": "輸出比呢度顯示嘅更長。",
   "settings.agent.code_mode.label": "程式碼模式",
-  "settings.agent.code_mode.description": "代理會喺程式碼入面一齊執行多個工具，只有輸出會進入對話嘅上下文。適用於新對話。Claude Code、Codex、OpenCode 同 Pi 由你下一個訊息開始，可以用佢哋自己嘅程式碼模式。Skynet 嘅子代理都會跟呢個設定。其他 CLI 唔會變。",
+  "settings.agent.code_mode.description": "代理會喺程式碼入面一齊執行多個工具，只有輸出會進入對話嘅上下文。適用於新對話。Claude Code 可以喺新對話用佢自己嘅程式碼模式，但「自動」模式就唔得。Codex、OpenCode 同 Pi 由你下一個訊息開始，可以用佢哋自己嘅程式碼模式。Skynet 嘅子代理都會跟呢個設定。其他 CLI 唔會變。",
   "agent.approval.allow_with_note": "係，並且加一個備註畀代理",
   "agent.approval.allow_note_label": "畀代理嘅備註",
   "agent.code_run.title": "執行程式碼",

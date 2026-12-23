@@ -5279,7 +5279,7 @@
   "agent.code_run.limit": "הקוד הגיע למגבלת הקריאות לכלים ונעצר.",
   "agent.code_run.cut": "הפלט ארוך יותר ממה שמוצג כאן.",
   "settings.agent.code_mode.label": "מצב קוד",
-  "settings.agent.code_mode.description": "הסוכן מפעיל כמה כלים יחד מתוך קוד, ורק הפלט נכנס להקשר של השיחה. חל על שיחות חדשות. Claude Code, Codex, OpenCode ו-Pi יכולים להשתמש במצב הקוד שלהם מההודעה הבאה שלך. גם סוכני המשנה של Skynet פועלים לפי ההגדרה הזו. כלי CLI אחרים לא משתנים.",
+  "settings.agent.code_mode.description": "הסוכן מפעיל כמה כלים יחד מתוך קוד, ורק הפלט נכנס להקשר של השיחה. חל על שיחות חדשות. Claude Code יכול להשתמש במצב הקוד שלו בשיחות חדשות, אבל לא במצב „אוטומטי”. Codex, OpenCode ו-Pi יכולים להשתמש במצב הקוד שלהם מההודעה הבאה שלך. גם סוכני המשנה של Skynet פועלים לפי ההגדרה הזו. כלי CLI אחרים לא משתנים.",
   "agent.approval.allow_with_note": "כן, ולהוסיף הערה לסוכן",
   "agent.approval.allow_note_label": "הערה לסוכן",
   "agent.code_run.title": "הרצת קוד",

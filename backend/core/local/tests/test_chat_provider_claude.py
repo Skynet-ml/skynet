@@ -150,12 +150,19 @@ def tool_result(call_id, text, parent=None, detail=None, is_error=False):
 
 def ask(tool, tool_input, call_id):
     assistant([{"type": "tool_use", "id": call_id, "name": tool, "input": tool_input}])
-    out({"type": "control_request", "request_id": "req-" + call_id, "request": {
-        "subtype": "can_use_tool", "tool_name": tool, "input": tool_input, "tool_use_id": call_id}})
+    ask_only(tool, tool_input, call_id)
+    return read_answer()
+
+def read_answer():
     while True:
         answer = read()
         if answer.get("type") == "control_response":
             return answer["response"]["response"]
+
+def ask_only(tool, tool_input, call_id, **extra):
+    # A script's own call: the CLI asks for it and never writes a line for it.
+    out({"type": "control_request", "request_id": "req-" + call_id, "request": {
+        "subtype": "can_use_tool", "tool_name": tool, "input": tool_input, "tool_use_id": call_id, **extra}})
 
 if scenario == "text":
     delta("thinking_delta", "thinking", "hmm")
@@ -465,6 +472,42 @@ elif scenario == "multi":
 elif scenario == "sleep":
     delta("text_delta", "text", "working")
     time.sleep(600)
+elif scenario == "refuse_usage":
+    result(subtype="error_during_execution", is_error=True, text="This session cannot continue here.",
+           usage={"input_tokens": 0, "output_tokens": 0}, total_cost_usd=0)
+    finish()
+elif scenario == "paid_error":
+    assistant([{"type": "text", "text": "Working"}])
+    result(subtype="error_during_execution", is_error=True, text="It broke.")
+    finish()
+elif scenario == "nested_auto":
+    ask_only("Bash", {"command": "ls"}, "repl_1", permission_suggestions=[
+        {"type": "setMode", "mode": "auto", "destination": "session"},
+        {"type": "addRules", "rules": [{"toolName": "Bash"}], "behavior": "allow", "destination": "session"}])
+    log("answer", read_answer())
+    result()
+    finish()
+elif scenario.startswith("nested"):
+    assistant([{"type": "tool_use", "id": "toolu_script", "name": "REPL", "input": {"code": "run()"}}])
+    if scenario == "nested_two":
+        assistant([{"type": "tool_use", "id": "toolu_script_2", "name": "REPL", "input": {"code": "run()"}}])
+    ask_only("Bash", {"command": "ls"}, "repl_1")
+    if scenario == "nested_stop":
+        ask_only("Bash", {"command": "pwd"}, "repl_2")
+        while read().get("request", {}).get("subtype") != "interrupt":
+            pass
+        result(subtype="error_during_execution", is_error=True, text="", terminal_reason="aborted_tools")
+        finish()
+    read_answer()
+    if scenario == "nested_silent":
+        read()
+    tool_result("toolu_script", "ok")
+    if scenario == "nested_two":
+        tool_result("toolu_script_2", "ok")
+    tool_result("repl_1", "late")
+    delta("text_delta", "text", "Done")
+    result()
+    finish()
 elif scenario == "refuse":
     message = "This session was started in code mode. Turn on code mode to resume it."
     if "--resume" not in sys.argv or "CODE_MODE" in sys.argv[sys.argv.index("--settings") + 1]:
@@ -2722,7 +2765,11 @@ async def test_a_wake_turn_with_no_woken_cli_fails_without_a_start(
     assert not await asyncio.to_thread(fake_cli.exists)
 
 
-_CODE_MODE_SETTINGS = {"showThinkingSummaries": True, "env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}}
+_CODE_MODE_SETTINGS = {
+    "showThinkingSummaries": True,
+    "env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"},
+    "useAutoModeDuringPlan": False,
+}
 
 
 async def test_the_code_mode_switch_goes_only_to_the_settings_of_the_started_cli(
@@ -2785,24 +2832,183 @@ async def test_a_spare_with_the_other_code_mode_stays_parked(fake_cli: Path, tmp
     claude._spare = None
 
 
-@pytest.mark.parametrize(("code_mode", "failed"), [(False, True), (True, False)])
-async def test_a_refused_resume_after_the_switch_went_off_is_a_failed_resume(
-    fake_cli: Path, tmp_path: Path, code_mode: bool, failed: bool
+@pytest.mark.parametrize("code_mode", [False, True])
+@pytest.mark.parametrize("scenario", ["refuse", "refuse_usage"])
+async def test_an_error_before_the_first_model_call_of_a_resumed_chat_is_a_failed_resume(
+    fake_cli: Path, tmp_path: Path, scenario: str, code_mode: bool
 ) -> None:
-    """Claude Code's refusal lets the chat go on in a new session, and other errors stay errors.
+    """Any refusal lets the chat go on in a new session, whatever its text and form are.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        scenario: How the CLI refuses.
+        code_mode: The switch.
+    """
+    _save_transcript(tmp_path, claude.project_folder_name(tmp_path))
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _config(tmp_path, scenario, resume_id="old-sess", code_mode=code_mode))
+    await session.close()
+    [done] = [event for event in events if isinstance(event, TurnCompleted)]
+    assert (done.stop_reason, done.resume_failed, done.resume_id) == ("error", True, None)
+    assert done.error
+
+
+@pytest.mark.parametrize(("scenario", "resume_id"), [("paid_error", "old-sess"), ("refuse", None)])
+async def test_an_error_after_a_model_call_or_in_a_new_chat_is_not_a_failed_resume(
+    fake_cli: Path, tmp_path: Path, scenario: str, resume_id: str | None
+) -> None:
+    """A turn that the model already worked on, or that resumed nothing, never runs again.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        scenario: How the turn fails.
+        resume_id: The session to resume, if any.
+    """
+    _save_transcript(tmp_path, claude.project_folder_name(tmp_path))
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _config(tmp_path, scenario, resume_id=resume_id))
+    await session.close()
+    assert events[-1].stop_reason == "error"
+    assert not events[-1].resume_failed
+
+
+@pytest.mark.parametrize("interaction_mode", ["default", "plan"])
+def test_auto_mode_never_turns_code_mode_on(tmp_path: Path, interaction_mode: str) -> None:
+    """Auto mode reviews a script and not its calls, so an Auto chat keeps the settings of today.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        interaction_mode: Build or plan.
+    """
+    for mode in ChatMode:
+        settings = claude.claude_settings(
+            _config(tmp_path, "text", code_mode=True, mode=mode, interaction_mode=interaction_mode)
+        )
+        assert settings == ({"showThinkingSummaries": True} if mode is ChatMode.AUTO else _CODE_MODE_SETTINGS)
+
+
+def _answer(session: claude.ClaudeCodeSession, decision: ApprovalDecision) -> Any:
+    """Build an approval handler that gives each request the same answer.
+
+    Args:
+        session: The session to answer.
+        decision: The answer.
+
+    Returns:
+        A handler for ``_collect``.
+    """
+
+    async def answer(event: ApprovalRequested) -> None:
+        """Answer one request.
+
+        Args:
+            event: The request.
+        """
+        await session.respond(event.request_id, decision)
+
+    return answer
+
+
+@pytest.mark.parametrize("code_mode", [False, True])
+async def test_allow_for_the_chat_never_puts_a_code_mode_session_in_auto_mode(
+    fake_cli: Path, tmp_path: Path, code_mode: bool
+) -> None:
+    """A suggestion that changes the CLI to auto mode is not sent back while code mode is on.
 
     Args:
         fake_cli: The log file that the fake ``claude`` writes.
         tmp_path: The test's temporary folder.
         code_mode: The switch.
-        failed: Whether the turn must end as a failed resume.
     """
-    _save_transcript(tmp_path, claude.project_folder_name(tmp_path))
     session = claude.PROVIDER.create()
-    events = await _collect(session, _config(tmp_path, "refuse", resume_id="old-sess", code_mode=code_mode))
+    config = _config(tmp_path, "nested_auto", code_mode=code_mode)
+    await _collect(session, config, _answer(session, ApprovalDecision.ACCEPT_FOR_SESSION))
     await session.close()
-    [done] = [event for event in events if isinstance(event, TurnCompleted)]
-    assert done.stop_reason == "error"
-    assert "code mode" in (done.error or "")
-    assert done.resume_failed is failed
-    assert (done.resume_id is None) is failed
+    [answer] = _log(fake_cli, "answer")
+    modes = [item.get("mode") for item in answer["updatedPermissions"] if item["type"] == "setMode"]
+    assert modes == ([] if code_mode else ["auto"])
+
+
+@pytest.mark.parametrize(("decision", "is_error"), [(ApprovalDecision.ACCEPT, False), (ApprovalDecision.DECLINE, True)])
+async def test_a_nested_approval_row_sits_under_its_script_and_ends_before_the_reply(
+    fake_cli: Path, tmp_path: Path, decision: ApprovalDecision, is_error: bool
+) -> None:
+    """The CLI writes no line for the call, so the answer or the script's end closes its row, once.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        decision: The user's answer.
+        is_error: Whether the row must end as failed.
+    """
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _config(tmp_path, "nested", code_mode=True), _answer(session, decision))
+    await session.close()
+    [row] = [event for event in events if isinstance(event, ToolStarted) and event.call_id == "repl_1"]
+    assert row.parent_call_id == "toolu_script"
+    ends = [event for event in events if isinstance(event, ToolFinished)]
+    assert [(end.call_id, end.is_error) for end in ends] == [("repl_1", is_error), ("toolu_script", False)]
+    last_text = max(index for index, event in enumerate(events) if isinstance(event, TextDelta))
+    assert events.index(ends[-1]) < last_text
+
+
+async def test_a_denied_nested_row_ends_while_the_script_still_runs(fake_cli: Path, tmp_path: Path) -> None:
+    """The deny closes the row at once, although the CLI writes nothing more.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
+    session = claude.PROVIDER.create()
+    seen: list[Any] = []
+
+    async def run() -> None:
+        """Deny the call, and stop reading when its row ends."""
+        async for event in session.run_turn(_config(tmp_path, "nested_silent", code_mode=True), "go"):
+            seen.append(event)
+            if isinstance(event, ApprovalRequested):
+                await session.respond(event.request_id, ApprovalDecision.DECLINE)
+            if isinstance(event, ToolFinished):
+                return
+
+    await asyncio.wait_for(run(), 10)
+    await session.close()
+    assert (seen[-1].call_id, seen[-1].is_error) == ("repl_1", True)
+
+
+async def test_stop_ends_an_open_nested_row(fake_cli: Path, tmp_path: Path) -> None:
+    """A Stop with an allowed call open closes its row as failed before the turn ends.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
+    session = claude.PROVIDER.create()
+    events = await _collect(
+        session, _config(tmp_path, "nested_stop", code_mode=True), _answer(session, ApprovalDecision.CANCEL)
+    )
+    await session.close()
+    assert events[-1].stop_reason == "interrupted"
+    ends = [event for event in events if isinstance(event, ToolFinished)]
+    assert {end.call_id for end in ends} == {"repl_1", "repl_2"}
+    assert all(end.is_error for end in ends)
+
+
+async def test_a_nested_row_has_no_parent_when_two_scripts_run(fake_cli: Path, tmp_path: Path) -> None:
+    """With two open scripts the row stays at the top level and ends with the last one.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
+    session = claude.PROVIDER.create()
+    events = await _collect(
+        session, _config(tmp_path, "nested_two", code_mode=True), _answer(session, ApprovalDecision.ACCEPT)
+    )
+    await session.close()
+    [row] = [event for event in events if isinstance(event, ToolStarted) and event.call_id == "repl_1"]
+    assert row.parent_call_id is None
+    ends = [event.call_id for event in events if isinstance(event, ToolFinished)]
+    assert ends == ["toolu_script", "repl_1", "toolu_script_2"]

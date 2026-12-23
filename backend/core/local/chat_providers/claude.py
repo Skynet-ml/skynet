@@ -81,6 +81,11 @@ PERMISSION_MODES: dict[ChatMode, str] = {
     ChatMode.FULL_ACCESS: "bypassPermissions",
 }
 
+# Claude Code's code mode: the tool that runs a script, and how the ids of the script's own calls start.
+_SCRIPT_TOOL = "REPL"
+_NESTED_IDS = ("repl_", "toolu_cc_")
+_NO_RESULT = "Claude Code did not report a result for this call."
+
 # T3 CLAUDE_T3_MCP_TOOL_TIMEOUT_MS: an approval can wait far past Claude's 60 s default.
 _MCP_TOOL_TIMEOUT_MS = 65 * 60 * 1000
 # A tool result line can be megabytes; asyncio's 64 KiB default would break the stream.
@@ -1038,6 +1043,20 @@ class _Tail:
         return self.decoder.decode(data)
 
 
+def _code_mode(config: SessionConfig) -> bool:
+    """Tell whether Skynet turns Claude Code's code mode on for a chat.
+
+    Args:
+        config: The turn's settings.
+
+    Returns:
+        Whether the switch is on and the chat is not in Auto mode.
+    """
+    # In auto mode Claude's classifier reviews a script's code once and none of its calls, so a path that the
+    # script computes gets no review. The other modes ask for each call.
+    return config.code_mode and config.mode is not ChatMode.AUTO
+
+
 def claude_settings(config: SessionConfig) -> dict[str, Any]:
     """Build the ``--settings`` flag settings (T3 ``claudeFlagSettings``).
 
@@ -1050,7 +1069,15 @@ def claude_settings(config: SessionConfig) -> dict[str, Any]:
     return {
         **({"fastMode": True} if config.options.fast_mode else {}),
         "showThinkingSummaries": True,
-        **({"env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}} if config.code_mode else {}),
+        **(
+            {
+                "env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"},
+                # Plan mode uses the same classifier by default, and the model can enter plan mode by itself.
+                "useAutoModeDuringPlan": False,
+            }
+            if _code_mode(config)
+            else {}
+        ),
     }
 
 
@@ -1790,6 +1817,15 @@ class ClaudeCodeSession:
         self._inputs: dict[str, dict[str, Any]] = {}
         self._started_tools: set[str] = set()
         self._tool_names: dict[str, str] = {}
+        # Rows that only a permission request opened, with their script if it is certain. The CLI may never
+        # report such a call's end, so the answer, the script's end or the turn's end closes the row.
+        self._asked: dict[str, str | None] = {}
+        self._code_mode = False
+        self._ended: set[str] = set()
+        self._ends: list[ToolFinished] = []
+        self._scripts: set[str] = set()
+        # The CLI called the model in this turn, so a failed resume must not send the prompt again.
+        self._model_called = False
         self._tails: dict[str, _Tail] = {}
         self._subagents: dict[str, str] = {}
         self._task_outcomes: dict[str, SubagentOutcome] = {}
@@ -1858,6 +1894,7 @@ class ClaudeCodeSession:
         self._title_message = title_input(config.title_message)
         # In a plan turn that the user chose, the CLI's asks still go to the user.
         self._full_access = config.mode is ChatMode.FULL_ACCESS and config.interaction_mode != "plan"
+        self._code_mode = _code_mode(config)
         self._on_wake, self._on_lost = config.on_wake, config.on_lost
         self._away = config.wake
         binary = await asyncio.to_thread(find_claude)
@@ -1984,24 +2021,15 @@ class ClaudeCodeSession:
             # The CLI answers control requests while the turn runs, so the title lands in about a second.
             await self._ask_title()
         final: TurnCompleted | None = None
-        streamed = False
         async for event in self._stream_turn():
             if isinstance(event, TurnCompleted):
                 final = event
             else:
-                streamed = True
                 yield event
         assert final is not None
-        if (
-            resume_id
-            and not reused
-            and not streamed
-            and not config.code_mode
-            and final.stop_reason == "error"
-            and "code mode" in (final.error or "").lower()
-        ):
-            # Claude Code refuses to resume a code mode session with code mode off, so the
-            # switch can only apply in a new session.
+        if resume_id and not reused and not self._model_called and not self._joined and final.stop_reason == "error":
+            # Claude Code refuses to resume a code mode session with code mode off, and its text and form are
+            # not documented. An error before the first model call costs nothing, so a new session can answer.
             final = TurnCompleted(resume_id=None, stop_reason="error", error=final.error, resume_failed=True)
         if final.stop_reason == "end_turn":
             await self._ask_context_usage()
@@ -2031,7 +2059,10 @@ class ClaudeCodeSession:
         """
         final: TurnCompleted | None = None
         while final is None:
-            line = await self._read_line(_TAIL_POLL_SECONDS if self._tails else None)
+            while self._ends:
+                yield self._ends.pop(0)
+            # A denied call sends no line, so an open one keeps the loop awake for its end.
+            line = await self._read_line(_TAIL_POLL_SECONDS if self._tails or self._asked else None)
             for event in self._poll_tails():
                 yield event
             if line is None:
@@ -2054,6 +2085,9 @@ class ClaudeCodeSession:
         for event in self._poll_tails(final=True):
             yield event
         self._tails.clear()
+        self._end_asked(list(self._asked), _NO_RESULT, is_error=final.stop_reason != "end_turn")
+        while self._ends:
+            yield self._ends.pop(0)
         yield final
 
     async def respond(self, request_id: str, decision: ApprovalDecision) -> None:
@@ -2075,6 +2109,8 @@ class ClaudeCodeSession:
             **({"declined": USER_AWAY} if self._away else {}),
         )
         await self._reply(request_id, result)
+        if result["behavior"] == "deny":
+            self._end_asked([str(pending["tool_use_id"] or "")], result["message"], is_error=True)
         if decision is ApprovalDecision.CANCEL:
             await self.interrupt()
 
@@ -2698,6 +2734,35 @@ class ClaudeCodeSession:
                 events.append(ToolOutputDelta(call_id=tail.call_id, text=text))
         return events
 
+    def _end_asked(self, call_ids: list[str], output: str, is_error: bool) -> None:
+        """Queue the end of rows that only a permission request opened; other rows end with the CLI's result.
+
+        Args:
+            call_ids: The calls to end.
+            output: The text to show as the result.
+            is_error: Whether the calls failed.
+        """
+        for call_id in call_ids:
+            if call_id in self._asked:
+                del self._asked[call_id]
+                self._ended.add(call_id)
+                self._ends.append(ToolFinished(call_id=call_id, output=output, is_error=is_error))
+
+    def _script_of(self, call_id: str, request: dict[str, Any]) -> str | None:
+        """Find the script that makes a call, only when no other script can be the one.
+
+        Args:
+            call_id: The call's id.
+            request: The ``can_use_tool`` request.
+
+        Returns:
+            The script's call id, or ``None`` when it is not certain.
+        """
+        # A subagent runs scripts too, and its script can have no row here.
+        if not call_id.startswith(_NESTED_IDS) or request.get("agent_id") or self._open_tasks:
+            return None
+        return next(iter(self._scripts)) if len(self._scripts) == 1 else None
+
     def _tool_started(
         self, call_id: str, name: str, tool_input: Any, parent_call_id: str | None = None
     ) -> list[ProviderEvent]:
@@ -2716,6 +2781,8 @@ class ClaudeCodeSession:
             return []
         self._started_tools.add(call_id)
         self._tool_names[call_id] = name
+        if name == _SCRIPT_TOOL:
+            self._scripts.add(call_id)
         server, tool = mcp_name(name)
         return [
             ToolStarted(
@@ -2743,6 +2810,11 @@ class ClaudeCodeSession:
         if isinstance(record.get("session_id"), str) and record["session_id"]:
             self._session_id = record["session_id"]
         parent = record.get("parent_tool_use_id") or None
+        if kind in ("assistant", "stream_event", "rate_limit_event") or (
+            # A retry follows a model call, and a compaction is one.
+            kind == "system" and (record.get("subtype") == "api_retry" or record.get("status") == "compacting")
+        ):
+            self._model_called = True
         if kind == "stream_event":
             # T3 shows a subagent's text from its whole messages, not from its partial stream.
             return self._stream_event(record) if parent is None else []
@@ -2793,6 +2865,9 @@ class ClaudeCodeSession:
                 continue
             if block.get("type") in ("tool_use", "server_tool_use", "mcp_tool_use"):
                 name = str(block.get("name") or "")
+                if not str(block.get("id") or "").startswith(_NESTED_IDS):
+                    # The CLI reports this call itself, so its result ends the row.
+                    self._asked.pop(str(block.get("id") or ""), None)
                 events += self._tool_started(str(block.get("id") or ""), name, block.get("input"), parent)
                 plan = todo_plan(block.get("input")) if name == "TodoWrite" and parent is None else None
                 if plan is not None:
@@ -2823,6 +2898,9 @@ class ClaudeCodeSession:
         events: list[ProviderEvent] = []
         for block in blocks:
             call_id = str(block.get("tool_use_id") or "")
+            if call_id in self._ended:
+                continue
+            self._asked.pop(call_id, None)
             tail = self._tails.pop(call_id, None)
             if tail is not None:
                 text = tail.read(self._tail_root) + tail.decoder.decode(b"", final=True)
@@ -2830,13 +2908,25 @@ class ClaudeCodeSession:
                     events.append(ToolOutputDelta(call_id=call_id, text=text))
             name = self._tool_names.get(call_id, "")
             command = _command_output(detail) if tool_kind(name) == "command" else None
+            background = isinstance(detail, dict) and detail.get("status") == "async_launched"
+            if call_id in self._scripts and not background:
+                self._scripts.discard(call_id)
+                # A nested call with no certain script ends with the last open script.
+                nested = [
+                    asked
+                    for asked, script in self._asked.items()
+                    if script == call_id or (script is None and not self._scripts and asked.startswith(_NESTED_IDS))
+                ]
+                self._end_asked(nested, _NO_RESULT, is_error=bool(block.get("is_error")))
+                events += self._ends
+                self._ends.clear()
             events.append(
                 ToolFinished(
                     call_id=call_id,
                     output=command if command is not None else _tool_result_text(block.get("content")),
                     is_error=bool(block.get("is_error")),
                     changes=file_changes(name, detail),
-                    background=isinstance(detail, dict) and detail.get("status") == "async_launched",
+                    background=background,
                 )
             )
         return events
@@ -3137,7 +3227,12 @@ class ClaudeCodeSession:
             # The agent's own line adds the row; the request does not say which agent asks.
             await self._reply(request_id, automatic)
             return []
-        events = [] if tool_name == "Agent" else self._tool_started(str(tool_use_id or ""), tool_name, tool_input)
+        call_id = str(tool_use_id or "")
+        script = self._script_of(call_id, request)
+        events = [] if tool_name == "Agent" else self._tool_started(call_id, tool_name, tool_input, script)
+        self._model_called = True
+        if events and (self._code_mode or call_id.startswith(_NESTED_IDS)):
+            self._asked[call_id] = script
         reason = _strip_vt(request.get("decision_reason"))
         tool_use = {} if tool_use_id is None else {"toolUseID": tool_use_id}
         if tool_name == "AskUserQuestion":
@@ -3159,11 +3254,19 @@ class ClaudeCodeSession:
             or request.get("decision_reason")
             or summarize_tool(tool_name, tool_input)
         )
+        suggestions = request.get("permission_suggestions")
+        if self._code_mode and isinstance(suggestions, list):
+            # "Allow for this chat" must not put a code mode session in auto mode, see ``_code_mode``.
+            suggestions = [
+                item
+                for item in suggestions
+                if not (isinstance(item, dict) and item.get("type") == "setMode" and item.get("mode") == "auto")
+            ]
         self._pending[request_id] = {
             "tool_name": tool_name,
             "input": tool_input,
             "tool_use_id": tool_use_id,
-            "suggestions": request.get("permission_suggestions"),
+            "suggestions": suggestions,
         }
         suppress = request.get("suppress_always_allow_rule") or request.get("suppressAlwaysAllowRule")
         server, tool = mcp_name(tool_name)
