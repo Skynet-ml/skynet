@@ -17,12 +17,13 @@ from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices
 
 from ...config import settings
 from ..agents import pi_bridge, pi_react, repo_browser
-from ..agents.code_mode import RUN_CODE_TOOL, CodeMode, observe_calls
+from ..agents.code_mode import RUN_CODE_TOOL, UNSAVED, CodeMode, SavedMachine, observe_calls
+from ..agents.code_mode_text import NOT_STARTED
 from ..agents.generalist import _NO_SCRIPT_TOOLS, ApprovalRegistry, _wrap_tool_with_approval
 from ..agents.pi_react import run_react_turn_on_pi
 from ..agents.repo_browser import LocalFolderBrowser, RepoBrowser, script_reads
 from ..agents.speculative_calls import EarlyCalls, early_events, guessing
-from .test_code_mode import _READ, _REAL_PI, _REPLY, _WRITE, _needs_pi, _program
+from .test_code_mode import _READ, _REAL_PI, _REPLY, _WRITE, _needs_pi, _program, _Store
 from .test_pi_react import _ScriptedLM
 
 pytestmark = _needs_pi
@@ -440,6 +441,68 @@ async def test_the_real_file_tool_starts_early_on_both_paths(
     assert sorted(turn.rows()) == ["a.txt", "b.txt"]
     assert turn.early is not None
     assert (turn.early.hits, turn.early.wasted) == (2, 0)
+
+
+async def test_an_early_read_leaves_the_stored_variables_to_the_script(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The early read runs before the script, so only the start of the script may mark the stored variables.
+
+    Args:
+        monkeypatch: Keeps the store of the early calls.
+    """
+    old = SavedMachine("k", b"x")
+    store = _Store(old)
+    seen: list[tuple[bool, SavedMachine | None]] = []
+
+    def read(path: str) -> str:
+        """Note what the store holds.
+
+        Args:
+            path: The file.
+
+        Returns:
+            A text.
+        """
+        seen.append((guessing(), store.machine))
+        return path
+
+    code = f"""const early = await {_READ}({{ path: "a" }});{_REST}
+const late = await {_READ}({{ path: [early, "b"].join("") + Date.now() }});
+early"""
+    await _turn(monkeypatch, _script(code), tool=read, store=store)
+    assert seen[0] == (True, old)
+    assert seen[-1] == (False, SavedMachine(UNSAVED, None))
+    assert store.machine is not None
+    assert store.machine.data not in (None, b"x")
+
+
+async def test_an_early_read_of_a_script_that_cannot_start_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The store fails at the start of the script: its variables stay, and nobody hears of the early read.
+
+    Args:
+        monkeypatch: Keeps the store of the early calls.
+    """
+    old = SavedMachine("k", b"x")
+    store = _Store(old)
+
+    def fail() -> None:
+        """Lose the database.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("no connection")
+
+    monkeypatch.setattr(store, "mark_unsaved", fail)
+    code = f'const text = await {_READ}({{ path: "b" }});{_REST}text'
+    turn = await _turn(monkeypatch, _script(code), store=store)
+    assert turn.runs == [("read", "b", True)]
+    assert NOT_STARTED in turn.read_by_model[-1]
+    assert _READ not in turn.read_by_model[-1]
+    assert "text b" not in turn.read_by_model[-1]
+    assert turn.rows() == []
+    assert (store.machine, store.outputs) == (old, {})
+    assert turn.early is not None
+    assert (turn.early.hits, turn.early.wasted) == (0, 1)
 
 
 async def test_a_refused_script_takes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
