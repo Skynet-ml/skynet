@@ -8,7 +8,9 @@
  */
 
 const AsyncFunction = (async () => {}).constructor;
+// Each new piece of a script compiles parts of it again, so both the tries and the length have a limit.
 const CUTS = 20;
+const MAX_SCRIPT = 8_000;
 const TRIAL_MS = 10_000;
 const MAX_OPEN = 16;
 
@@ -34,10 +36,15 @@ function wholePart(code) {
   return "";
 }
 
-/** Gives the end of the call that starts at `from`, or -1 while its arguments are not complete. */
-function callEnd(code, from) {
-  for (let at = code.indexOf(")", from); at >= 0; at = code.indexOf(")", at + 1)) {
+/**
+ * Gives the end of the call that starts at `from`, or -1 while its arguments are not complete.
+ *
+ * `tries.left` counts the failed tries that all calls of one program may still use.
+ */
+function callEnd(code, from, tries) {
+  for (let at = code.indexOf(")", from); at >= 0 && tries.left > 0; at = code.indexOf(")", at + 1)) {
     if (compiles(`(${code.slice(from, at + 1)}\n)`)) return at + 1;
+    tries.left--;
   }
   return -1;
 }
@@ -61,11 +68,12 @@ export function trialProgram(code, names, others = []) {
   const whole = wholePart(code);
   const rest = code.slice(whole.length);
   const calls = [];
+  const tries = { left: CUTS };
   for (let match = CALL.exec(rest); match; match = CALL.exec(rest)) {
     // A read after a call that can write must see that write.
     if (barriers.has(match[1])) break;
     if (!reads.has(match[1])) continue;
-    const end = callEnd(rest, match.index);
+    const end = callEnd(rest, match.index, tries);
     if (end < 0) break;
     calls.push(rest.slice(match.index, end));
     CALL.lastIndex = end;
@@ -143,7 +151,8 @@ export function watchScripts(pi, { tool, early, others, guess, trials, saved }) 
     const code = block.arguments.code;
     const added = code.slice(read);
     read = code.length;
-    if (!/[;\n})]/.test(added)) return;
+    // The trial that already runs goes on, so the calls it found stay early.
+    if (code.length > MAX_SCRIPT || !/[;\n})]/.test(added)) return;
     const { program, calls } = trialProgram(code, names, others);
     if (!calls || calls === last) return;
     last = calls;
