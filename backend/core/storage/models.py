@@ -2058,9 +2058,11 @@ class AgentScratchFileModel(Base):
 
 
 # What a chat's scripts leave behind in code mode: the memory of their machine
-# (the row with an empty name) and the full text of results that were cut.
-# Only the machine's row uses ``turn`` and ``unsaved``, its ``key`` is null until a first save,
-# and its ``data`` is empty when there are no variables, and null when they were lost.
+# (the row with an empty name), the full text of results that were cut, and a mark
+# (``unsaved``) for each script whose changes are not in that memory and for each cut of the
+# chat's history, until the model knows it.
+# The machine's ``key`` is null until a first save, and its ``data`` is empty when there are
+# no variables, and null when they were lost.
 class AgentCodeStateModel(Base):
     __tablename__ = "agent_code_state"
 
@@ -2072,9 +2074,10 @@ class AgentCodeStateModel(Base):
     name: Mapped[str] = mapped_column(String(200), primary_key=True)
     key: Mapped[str | None] = mapped_column(String(200), nullable=True)
     data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
-    # The newest turn, the only one that may write the machine, until it ends.
+    # In the machine's row, the newest turn, the only one that may write it, until it ends. In a mark, its turn,
+    # or none when the chat's history was cut.
     turn: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    # Whether the model does not know yet that ``data`` misses changes of earlier scripts.
+    # Whether the row is a mark.
     unsaved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC), index=True

@@ -146,7 +146,9 @@ def test_old_state_ends(engine: Engine) -> None:
 
 
 def test_only_the_newest_turn_writes(engine: Engine) -> None:
-    """Each write names its turn, so an older turn on another worker changes nothing at any time.
+    """Each write names its turn, so an older turn on another worker never changes the machine.
+
+    What it lost stays marked until a turn told the model.
 
     Args:
         engine: The database.
@@ -155,14 +157,40 @@ def test_only_the_newest_turn_writes(engine: Engine) -> None:
     _save(old, SavedMachine("k", b"one"))
     old.begin("old")
     assert old.mark_unsaved("old")
-    assert new.begin("new") == LoadedMachine(SavedMachine("k", b"one"), unsaved=True)
+    loaded = new.begin("new")
+    assert (loaded.machine, len(loaded.unsaved)) == (SavedMachine("k", b"one"), 1)
     old.save("old", SavedMachine("k", b"two"))
     assert not old.mark_unsaved("old")
     assert new.mark_unsaved("new")
-    new.save("new", SavedMachine("k", b"three"))
+    new.save("new", SavedMachine("k", b"three"), told=loaded.unsaved)
     old.save("old", SavedMachine("k", b"two"))
     old.save("old", None, unsaved=True)
+    loaded = new.begin("last")
+    # The second mark came after the load of the newer turn, so that turn told nothing of it.
+    assert (loaded.machine, len(loaded.unsaved)) == (SavedMachine("k", b"three"), 1)
+    new.save("last", None, told=loaded.unsaved)
     assert _load(new) == SavedMachine("k", b"three")
+
+
+def test_a_mark_stays_until_the_model_knows_it(engine: Engine) -> None:
+    """Texts, time and the clean-up of another chat delete no mark, and nobody reads a mark as a text.
+
+    Args:
+        engine: The database.
+    """
+    state = CodeState(engine, "a", "alice")
+    state.begin("lost")
+    state.mark_unsaved("lost")
+    _make_old(engine, "a")
+    _save(CodeState(engine, "b", "alice"), SavedMachine("k", b"x"))
+    for number in range(OUTPUTS_MAX + 2):
+        state.write_output(f"code-output/{number}.txt", "text")
+    [mark] = state.begin("next").unsaved
+    assert state.read_output(mark) is None
+    state.save("next", None)
+    assert state.begin("told").unsaved == (mark,)
+    state.save("told", None, told=(mark,))
+    assert state.begin("clean").unsaved == ()
 
 
 def test_a_first_script_that_was_never_saved_leaves_only_the_note(engine: Engine) -> None:
@@ -175,8 +203,9 @@ def test_a_first_script_that_was_never_saved_leaves_only_the_note(engine: Engine
     empty = SavedMachine("", b"")
     assert state.begin("one") == LoadedMachine(empty)
     assert state.mark_unsaved("one")
-    assert state.begin("two") == LoadedMachine(empty, unsaved=True)
-    state.save("two", None)
+    loaded = state.begin("two")
+    assert (loaded.machine, len(loaded.unsaved)) == (empty, 1)
+    state.save("two", None, told=loaded.unsaved)
     assert state.begin("three") == LoadedMachine(empty)
 
 

@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import logging
 import zlib
+from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
+from uuid import uuid4
 
 from sqlalchemy import CursorResult, Table, bindparam, delete, func, select, tuple_, update
 from sqlalchemy.orm import Session
@@ -36,7 +38,7 @@ OUTPUTS_MAX = 10
 STARTED = "started"
 # The rows that a chat shows of a script whose turn was lost.
 LOST_ROWS = 100
-# The row of the machine; every other row is the text of one result.
+# The row of the machine; every other row is a mark (``unsaved``) or the text of one result.
 _MACHINE = ""
 _STATE_TEXT = {"unsure": "may have taken effect", "skipped": "did not run", "ok": "done", "error": "failed"}
 _CUT = "\n[The rest was not kept: the text is too long.]"
@@ -90,12 +92,20 @@ class CodeState:
                 if row.data:
                     row.data = None
             machine = None if row.key is None and row.data is None else SavedMachine(key=row.key or "", data=row.data)
-            loaded = LoadedMachine(machine, unsaved=row.unsaved)
+            marks = session.scalars(
+                select(AgentCodeStateModel.name)
+                .where(AgentCodeStateModel.conversation_id == self.conversation_id)
+                .where(AgentCodeStateModel.unsaved)
+            )
+            loaded = LoadedMachine(machine, unsaved=tuple(marks))
             session.commit()
             return loaded
 
     def mark_unsaved(self, turn: str) -> bool:
-        """Note that a script of the turn is about to change the variables. The kept machine stays.
+        """Mark that a script of the turn is about to change the variables, also when a newer turn started.
+
+        Whoever loads the mark never needs to know whether its turn still runs: that load took the machine
+        from the turn, so the turn cannot save its change any more.
 
         Args:
             turn: The turn's id.
@@ -107,27 +117,41 @@ class CodeState:
         with Session(self.engine) as session:
             if not self._lock_chat(session):
                 return True
-            marked = self._write_machine(session, turn, unsaved=True, updated_at=datetime.now(UTC))
+            now = datetime.now(UTC)
+            can_save = self._write_machine(session, turn, updated_at=now)
+            session.add(_new_mark(self.conversation_id, turn))
             session.commit()
-            return marked
+            return can_save
 
-    def save(self, turn: str, machine: SavedMachine | None, *, unsaved: bool = False) -> None:
+    def save(
+        self, turn: str, machine: SavedMachine | None, *, unsaved: bool = False, told: Collection[str] = ()
+    ) -> None:
         """End a turn: keep its machine, unless a newer turn started, and delete what is too old in any chat.
 
         Args:
-            turn: The turn's id. After this, no late write of the turn finds it.
-            machine: The machine, or ``None`` to leave the one that is there. Data past the size limit is
-                dropped, and the next turn says so.
+            turn: The turn's id. The caller writes no mark of the turn after this.
+            machine: The machine, or ``None`` when the turn has no change that the model still counts on. Data
+                past the size limit is dropped, and the next turn says so.
             unsaved: Whether the next turn must tell the model that variables can be missing or old.
+            told: The marks of earlier scripts and history cuts that the model knows of now.
         """
-        values: dict[str, Any] = {"turn": None, "unsaved": unsaved}
+        values: dict[str, Any] = {"turn": None}
         if machine is not None:
             data = machine.data if machine.data is not None and len(machine.data) <= MAX_STATE_BYTES else None
             values |= {"key": machine.key, "data": data, "updated_at": datetime.now(UTC)}
         with Session(self.engine) as session:
             if not self._lock_chat(session):
                 return
-            self._write_machine(session, turn, **values)
+            saved = self._write_machine(session, turn, **values)
+            done = AgentCodeStateModel.name.in_(told)
+            if not unsaved and (saved or machine is None):
+                done |= AgentCodeStateModel.turn == turn
+            session.execute(
+                delete(AgentCodeStateModel)
+                .where(AgentCodeStateModel.conversation_id == self.conversation_id)
+                .where(AgentCodeStateModel.unsaved)
+                .where(done)
+            )
             session.commit()
             # Apart from the write above, and only rows that no other save holds, so two saves cannot block each other.
             # A row with empty data stays: without it, the next turn says that variables are gone.
@@ -188,6 +212,7 @@ class CodeState:
                 select(AgentCodeStateModel.name)
                 .where(AgentCodeStateModel.conversation_id == self.conversation_id)
                 .where(AgentCodeStateModel.name != _MACHINE)
+                .where(~AgentCodeStateModel.unsaved)
                 .order_by(AgentCodeStateModel.updated_at.desc())
                 .offset(OUTPUTS_MAX)
             ).all()
@@ -213,7 +238,7 @@ class CodeState:
             return None
         with Session(self.engine) as session:
             row = self._get(session, name)
-            if row is None or row.data is None:
+            if row is None or row.data is None or row.unsaved:
                 return None
             data = row.data
         try:
@@ -333,6 +358,42 @@ class CodeState:
                 conversation_id=self.conversation_id, name=name, key=key, data=data, updated_at=datetime.now(UTC)
             )
         )
+
+
+def _new_mark(conversation_id: str, turn: str | None) -> AgentCodeStateModel:
+    """Make the row that says that the variables can be missing or old.
+
+    Args:
+        conversation_id: The chat's id.
+        turn: The turn whose script changes them, or ``None`` when no save can make them right.
+
+    Returns:
+        The row.
+    """
+    # Empty data, so that the clean-up of old rows leaves the mark.
+    return AgentCodeStateModel(
+        conversation_id=conversation_id, name=f"unsaved/{uuid4().hex}", data=b"", turn=turn, unsaved=True
+    )
+
+
+def mark_rewound(session: Session, conversation_id: str) -> None:
+    """Mark that the chat's history was cut, while the variables stay as the deleted turns left them.
+
+    A deleted turn can also be the one that read an earlier note. The mark is stored with the cut, so it
+    stays until a script's result tells the model, also when the turn that cuts stops first.
+
+    Args:
+        session: The open session, which holds the chat's row. The caller commits.
+        conversation_id: The chat's id.
+    """
+    # Only the name: the machine's data can be large.
+    machine = (
+        select(AgentCodeStateModel.name)
+        .where(AgentCodeStateModel.conversation_id == conversation_id)
+        .where(AgentCodeStateModel.name == _MACHINE)
+    )
+    if session.scalar(machine) is not None:
+        session.add(_new_mark(conversation_id, None))
 
 
 def _take_calls(
@@ -535,4 +596,4 @@ def restore_lost_calls(session: Session, conversation_id: str) -> bool:
     return bool(rows)
 
 
-__all__ = ["OUTPUTS_MAX", "CodeState", "fold_calls", "restore_lost_calls"]
+__all__ = ["OUTPUTS_MAX", "CodeState", "fold_calls", "mark_rewound", "restore_lost_calls"]

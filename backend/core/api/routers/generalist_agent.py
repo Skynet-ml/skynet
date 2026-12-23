@@ -117,7 +117,7 @@ from ...service_gateway.agents.workspace_tools import DRAFT_BASE_FIELD, DRAFT_DE
 from ...service_gateway.embedding_pipeline import queue_conversation_embed
 from ...service_gateway.language_models import usage_by_model_from_history
 from ...storage.artifacts import make_storable
-from ...storage.code_state import CodeState, fold_calls, restore_lost_calls
+from ...storage.code_state import CodeState, fold_calls, mark_rewound, restore_lost_calls
 from ...storage.models import AgentConversationModel, AgentMessageModel, ChatMediaModel, SetupDraftModel
 from ..agent_engine import engine_agent_model
 from ..auth import AuthenticatedUser, get_authenticated_user, is_api_token
@@ -3785,6 +3785,8 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         )
                     keep = None
                     if _rewinds(req):
+                        # Also when no stored turn matched: the client cut the history that the model reads.
+                        mark_rewound(session, cid)
                         # T3 counts provider turns: the CLI drops what came after the last kept
                         # turn's own session index, not one turn per shown user message.
                         kept = (
