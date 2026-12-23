@@ -7,14 +7,26 @@ import base64
 import json
 import os
 import threading
+import time
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
+import dspy
 import pytest
 
 from core.service_gateway.agents import browser_tools as bt
+from core.service_gateway.agents import cli_turn, pi_react
+from core.service_gateway.agents.agent_program import AgentProgram
+from core.service_gateway.agents.generalist import (
+    ApprovalRegistry,
+    TrustMode,
+    _TurnAuthoringFlag,
+    _wrap_tool_with_approval,
+    approval_key,
+)
 
 _PNG = base64.b64encode(b"\x89PNG\r\n\x1a\nfake").decode()
 
@@ -216,3 +228,157 @@ def test_a_shot_that_another_chat_removed_is_no_error(tmp_path: Path, monkeypatc
 
     monkeypatch.setattr(Path, "stat", stat)
     assert bt._save_image(str(tmp_path), _PNG).read_bytes() == base64.b64decode(_PNG)
+
+
+async def test_a_new_tab_can_open_an_address(fake_browser: tuple[Path, list[dict[str, Any]]]) -> None:
+    """``tabs_create`` takes the address of its page, so five pages are five calls and not ten.
+
+    Args:
+        fake_browser: The state folder and the recorded calls.
+    """
+    state, calls = fake_browser
+    tool = _tool(state, "tabs_create")
+    assert "url" in tool.args
+    assert tool.required == []
+    await tool.func(url="https://example.com")
+    assert calls[-1]["input"] == {"url": "https://example.com"}
+
+
+async def test_the_turn_note_holds_the_changes_and_never_fails(
+    fake_browser: tuple[Path, list[dict[str, Any]]], tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """The start of a turn gets the browser's changes, or nothing when the browser cannot tell them.
+
+    Args:
+        fake_browser: The state folder and the recorded calls.
+        tmp_path_factory: Makes a state folder with no browser.
+    """
+    state, calls = fake_browser
+    assert await bt.browser_turn_note(str(state), "chat-1") == "ran tabs_changes\n\n"
+    assert (calls[-1]["name"], calls[-1]["chat"]) == ("tabs_changes", "chat-1")
+    assert await bt.browser_turn_note(str(tmp_path_factory.mktemp("none")), "chat-1") == ""
+    # The channel refuses the token.
+    control = bt.read_control(str(state))
+    assert control is not None
+    _write_control(state, control[0], token="wrong")
+    assert await bt.browser_turn_note(str(state), "chat-1") == ""
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "mode", "asks"),
+    [
+        ("tabs_create", {"url": "https://example.com"}, "supervised", True),
+        ("tabs_create", {}, "supervised", False),
+        ("tabs_create", {"url": "https://example.com"}, "auto_accept_edits", False),
+        ("navigate", {"url": "https://example.com"}, "supervised", True),
+    ],
+)
+async def test_a_new_tab_with_an_address_asks_as_navigate_does(
+    name: str, args: dict[str, Any], mode: TrustMode, asks: bool
+) -> None:
+    """A new tab with an address loads a page, so it cannot go around the approval of ``navigate``.
+
+    Args:
+        name: The tool's name.
+        args: The call's arguments.
+        mode: The chat mode.
+        asks: Whether the call waits for the user.
+    """
+    events: list[dict[str, Any]] = []
+    ran: list[dict[str, Any]] = []
+    registry = ApprovalRegistry()
+
+    async def run(**kwargs: Any) -> str:
+        """Record the call.
+
+        Args:
+            **kwargs: The call's arguments.
+
+        Returns:
+            A constant.
+        """
+        ran.append(kwargs)
+        return "opened"
+
+    def emit(event: dict[str, Any]) -> None:
+        """Record an event, and decline each approval.
+
+        Args:
+            event: The chat event.
+        """
+        events.append(event)
+        if event["event"] == "pending_approval":
+            loop.call_soon_threadsafe(registry.resolve, approval_key(event["data"]["id"], "alice"), False)
+
+    loop = asyncio.get_running_loop()
+    tool = _wrap_tool_with_approval(
+        dspy.Tool(func=run, name=name, desc="d", args={"url": {"type": "string"}}, arg_types={"url": Any}),
+        trust_mode=mode,
+        registry=registry,
+        emit=emit,
+        outer_loop=loop,
+        authoring_flag=_TurnAuthoringFlag(),
+        needs_approval=bt.browser_needs_approval,
+        approval_owner="alice",
+    )
+    await asyncio.to_thread(tool.func, **args)
+    assert ("pending_approval" in [event["event"] for event in events]) is asks
+    assert ran == ([] if asks else [args])
+
+
+def test_pi_runs_only_the_calls_that_need_no_order_side_by_side() -> None:
+    """New tabs and page reads can run at the same time; a click, a typed text or a load keeps its place."""
+    assert {"tabs_create", *bt.READ_TOOLS} == pi_react.CONCURRENT_TOOLS & bt.BROWSER_TOOLS
+
+
+async def test_cli_calls_that_need_no_order_run_together_and_the_others_keep_their_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A CLI's reads of two tabs overlap. A click waits for the reads before it, and a read after it waits for it.
+
+    Args:
+        monkeypatch: Takes the place of the MCP request, which names the caller.
+    """
+    log: list[str] = []
+    both = threading.Barrier(2, timeout=5)
+
+    def make(name: str) -> dspy.Tool:
+        """Build a tool that logs its start and end.
+
+        Args:
+            name: The tool's name.
+
+        Returns:
+            The tool.
+        """
+
+        def run(tab: str) -> str:
+            """Log the call; the first two reads meet.
+
+            Args:
+                tab: The tab's name.
+
+            Returns:
+                The tab's name.
+            """
+            log.append(f"start {tab}")
+            if tab in {"a", "b"}:
+                both.wait()
+            time.sleep(0.05)
+            log.append(f"end {tab}")
+            return tab
+
+        return dspy.Tool(func=run, name=name, desc="d", args={"tab": {"type": "string"}}, arg_types={"tab": str})
+
+    tools = {name: make(name) for name in ("get_page_text", "computer")}
+    server = cli_turn._ToolServer(cast(AgentProgram, SimpleNamespace(tools=tools)), "token")
+    monkeypatch.setattr(server, "_subagent", lambda: None)
+    results = await asyncio.gather(
+        *(
+            server._run_tool(name, {"tab": tab})
+            for name, tab in (("get_page_text", "a"), ("get_page_text", "b"), ("computer", "c"), ("get_page_text", "d"))
+        )
+    )
+    assert not [result for result in results if result.isError]
+    assert set(log[:2]) == {"start a", "start b"}
+    assert log[4:] == ["start c", "end c", "start d", "end d"]

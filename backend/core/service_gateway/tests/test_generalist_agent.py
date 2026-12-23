@@ -4904,6 +4904,72 @@ async def test_a_mac_chat_on_a_picked_folder_asks_then_runs_a_host_command(
     assert "marker.txt" in streamed
 
 
+async def test_a_mac_chat_turn_starts_with_what_changed_in_the_browser(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The agent knows at the start of a turn what the user did in the browser tabs since its last call.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+        tmp_path: Pytest's temporary directory.
+    """
+    asked: list[tuple[str, str]] = []
+
+    async def note(state_dir: str, chat: str) -> str:
+        """Answer as the browser does after the user closed a tab.
+
+        Args:
+            state_dir: The local state folder.
+            chat: The chat's id.
+
+        Returns:
+            The note.
+        """
+        asked.append((state_dir, chat))
+        return "[Browser tabs: tab_1: closed]\n\n"
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(generalist_module, "read_control", lambda _state_dir: ("http://127.0.0.1:1", "token"))
+    monkeypatch.setattr(generalist_module, "browser_turn_note", note)
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="c1", username="bob", title="t"))
+        session.add(AgentMessageModel(conversation_id="c1", role="user", content="go on"))
+        session.commit()
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield a fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession(["list_jobs"])
+
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    lm = _ScriptedLM([("submit", {"assistant_message": "Done."})])
+    await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state={},
+        chat_history=[],
+        user_message="go on",
+        trust_mode="supervised",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        lm=lm,
+        reply_language="English",
+        feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
+    )
+    assert asked == [(str(tmp_path), "c1")]
+    prompt = str(lm.requests[0]["messages"])
+    assert "[Browser tabs: tab_1: closed]" in prompt
+    # One tab for each page, all opened in one reply.
+    assert "tabs_create" in prompt
+
+
 @pytest.mark.parametrize(("scratch_shell", "attached"), [(False, False), (True, False), (False, True)])
 async def test_a_mac_chat_with_no_folder_gets_the_folder_tools_and_a_shell_only_when_the_switch_is_on(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scratch_shell: bool, attached: bool
