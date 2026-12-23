@@ -91,7 +91,7 @@ from ..language_models import (
 from ..optimization.blackbox.repo_constraints import ERROR
 from ..optimization.training_ground.registry import hash_tool_schema
 from .agent_program import AgentProgram, history_from_turns
-from .approval_choices import declined_result, take_approval_choice
+from .approval_choices import approval_comments, approved_comment, declined_result, take_approval_choice
 from .artifact_manage import DELETE_ARTIFACTS_TOOL, delete_artifacts_tool
 from .attachment_sandbox import (
     EXEC_COMMAND_TOOL,
@@ -1345,6 +1345,9 @@ class _ApprovalGatedTool:
             }
             if denied:
                 pending["auto_review"] = {"denied": True}
+            comments = approval_comments.get()
+            if comments is not None:
+                pending["comment"] = True
             self._emit({"event": "pending_approval", "data": pending})
             try:
                 # Bounded wait racing the local future against the durable
@@ -1370,7 +1373,9 @@ class _ApprovalGatedTool:
                 self._authoring_flag.chat_allowed.add(self._tool_name)
             else:
                 scope = "once"
-            note = "" if approved else choice.note
+            note = choice.note if not approved or comments is not None else ""
+            if approved and note and comments is not None:
+                comments.append(approved_comment(self._tool_name, note))
             resolved: dict[str, Any] = {
                 "id": call_id,
                 "tool": self._tool_name,

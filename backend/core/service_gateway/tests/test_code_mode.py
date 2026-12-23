@@ -1069,7 +1069,7 @@ async def _until_pending(events: list[dict[str, Any]]) -> str:
     raise AssertionError("no approval card")
 
 
-@pytest.mark.parametrize(("approved", "note"), [(True, None), (False, None), (False, "use b")])
+@pytest.mark.parametrize(("approved", "note"), [(True, None), (True, "keep a copy"), (False, None), (False, "use b")])
 async def test_an_approval_holds_a_nested_write(approved: bool, note: str | None) -> None:
     """A nested write shows the normal card and obeys the answer.
 
@@ -1101,7 +1101,8 @@ async def test_an_approval_holds_a_nested_write(approved: bool, note: str | None
     if approved or note:
         assert (await driver.call(1, _READ, "b"))["ok"]
         text = (await driver.end(value=1))["text"]
-        assert (f"{_WRITE}: the user declined it and wrote: use b" in text) is bool(note)
+        assert (f"{_WRITE}: the user declined it and wrote: use b" in text) is (note == "use b")
+        assert (f'The user allowed {_WRITE} and wrote: "keep a copy"' in text) is (note == "keep a copy")
         assert (await watch)["reason"] == ""
     else:
         assert "declined" in (await watch)["reason"]

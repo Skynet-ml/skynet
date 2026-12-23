@@ -36,6 +36,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from .approval_choices import approval_comments
 from .code_mode_text import (
     MAX_OUTPUT_CHARS,
     OUTPUT_FOLDER,
@@ -307,6 +308,7 @@ class _Script:
     changed: asyncio.Condition = field(default_factory=asyncio.Condition)
     searches: int = 0
     refused: list[str] = field(default_factory=list)
+    comments: list[str] = field(default_factory=list)
     refusals: int = 0
     images: list[tuple[str, str]] = field(default_factory=list)
     more_images: int = 0
@@ -809,6 +811,7 @@ class CodeMode:
         )
         if self._review is None:
             return {"ok": True}
+        approval_comments.set(script.comments)
         review = asyncio.ensure_future(self._review(run, title, code))
         try:
             while not review.done():
@@ -967,6 +970,7 @@ class CodeMode:
         script.shown[call.reads] += 1
         assert self._run_tool is not None
         _CURRENT.set(call)
+        approval_comments.set(script.comments)
         script_reads.set(True)
         try:
             with joined_turn_stop(script.stop):
@@ -1192,7 +1196,7 @@ class CodeMode:
         Returns:
             One text per note.
         """
-        notes: list[str] = []
+        notes = list(script.comments)
         if failed:
             calls = [*script.ended_calls, *((f"{name} did not run", "") for name in unsent[:REPORTED_CALLS])]
             total = script.next_seq + len(waited) + len(unsent)

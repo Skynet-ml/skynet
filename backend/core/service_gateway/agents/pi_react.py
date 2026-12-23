@@ -62,6 +62,7 @@ from dspy.utils.exceptions import format_error_for_lm
 
 from ...billing.model_dispatch import mark_lm_prompt_cache
 from .agent_program import SUBMIT_TOOL, AgentProgram, AppendOnlyChatAdapter
+from .approval_choices import approval_comments
 from .code import ModelToolsUnsupportedError, _extract_reasoning_token
 from .code_mode import RUN_CODE_TOOL, CodeMode
 from .deferred_tools import CORE_TOOLS, SEARCH_TOOL, DeferredTools, search_text
@@ -966,15 +967,19 @@ class ReactOnPi:
         Returns:
             The result text, or the error for this call only.
         """
+        comments: list[str] = []
+        approval_comments.set(comments)
         try:
             # Gated tools block on the event loop for approvals, so they run off it.
             value = await _in_thread(tool, args, own_thread=own_thread)
         except Exception as error:
-            return ToolOutcome(
-                f"Execution error in {name}: {format_error_for_lm(error, traceback_frames=5)}", is_error=True
-            )
+            text = f"Execution error in {name}: {format_error_for_lm(error, traceback_frames=5)}"
+            return ToolOutcome("\n\n".join([text, *comments]), is_error=True)
         # A model that reads no images gets the text only, which names the saved file.
-        return ToolOutcome(_tool_result_content(value), images=result_images(value) if self.image_input else ())
+        return ToolOutcome(
+            "\n\n".join([_tool_result_content(value), *comments]),
+            images=result_images(value) if self.image_input else (),
+        )
 
     async def _submit(self, args: dict[str, Any]) -> ToolOutcome:
         """Run the guarded ``submit`` and end the turn when it is accepted.
