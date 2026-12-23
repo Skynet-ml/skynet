@@ -44,7 +44,7 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
   buildActiveCatalog("en");
 
 const { createRoot } = await import("react-dom/client");
-const { TodoProgressPanel, planState, withoutDockedTodos } = await import("./TodoProgressPanel");
+const { TodoProgressPanel, planState } = await import("./TodoProgressPanel");
 const { CliTurnParts, hasCliTurnParts } = await import("./CliTurnParts");
 
 after(() => dom.window.close());
@@ -88,41 +88,19 @@ void test("a hidden row that the app wrote does not make the plan old", () => {
   assert.equal(planState([list, { role: "user", content: "hi" }], true)?.stale, true);
 });
 
-void test("a list shows once: docked, or as the card of the message that owns it", async () => {
-  const open: TodoStep[] = [{ step: "Open", status: "in_progress" }, { step: "Next", status: "pending" }];
-  const done: TodoStep[] = [{ step: "Open", status: "completed" }];
-  const cards = async (messages: AgentMessage[], streaming: boolean) => {
-    const docked = planState(messages, streaming)?.todos;
+void test("a message never draws its own list: the panel is the one place", async () => {
+  const lists = [turn(running), turn(running.map((s) => ({ ...s, status: "completed" as const })))];
+  for (const message of lists) {
+    assert.equal(hasCliTurnParts(message), false);
+    // Its other parts stay.
     const container = document.createElement("div");
     const root = createRoot(container);
     await React.act(async () =>
-      root.render(
-        <>
-          {messages.map((m, i) => (
-            <div key={i}>
-              <CliTurnParts message={withoutDockedTodos(m, docked)} />
-            </div>
-          ))}
-        </>,
-      ),
+      root.render(<CliTurnParts message={{ ...message, commentary: "Reading" }} />),
     );
-    const shown = [...container.children].map((c) => c.querySelector("section") !== null);
+    assert.equal(container.textContent, "Reading");
     await React.act(async () => root.unmount());
-    return shown;
-  };
-  // Live, and stopped with open steps: only the older list keeps its card.
-  assert.deepEqual(await cards([turn(open), user, turn(open)], true), [true, false, false]);
-  assert.deepEqual(await cards([turn(open), user, turn(open)], false), [true, false, false]);
-  // A list from before the user's latest message is docked with a note.
-  assert.deepEqual(await cards([turn(open), user], true), [false, false]);
-  // The panel is hidden, so the card is the record.
-  assert.deepEqual(await cards([turn(done)], false), [true]);
-  assert.deepEqual(await cards([turn(open), user], false), [true, false]);
-  // The message keeps its other parts, and a message with only the list adds no wrapper.
-  const noted: AgentMessage = { ...turn(open), commentary: "Reading" };
-  assert.equal(withoutDockedTodos(noted, noted.todos).commentary, "Reading");
-  const only = turn(open);
-  assert.equal(hasCliTurnParts(withoutDockedTodos(only, only.todos)), false);
+  }
 });
 
 const panel = (c: HTMLElement) => c.querySelector<HTMLElement>("[data-testid=todo-progress]");
@@ -149,7 +127,7 @@ void test("while the agent works, the plan shows the intro and every step, with 
   assert.equal(p.querySelector("button"), null);
   assert.equal(p.querySelector("[aria-expanded]"), null);
   assert.equal(p.querySelector('ul[role="list"]')?.children.length, 3);
-  // The running step shows its running form, as the transcript's card does; the status is for screen readers.
+  // The running step shows its running form; the status is for screen readers.
   assert.deepEqual(
     rows(view.container).map((r) => r.textContent),
     ["DoneRead the code", "In progressRunning the suite", "PendingWrite the fix"],

@@ -1,8 +1,7 @@
 "use client";
 
 import * as React from "react";
-import dynamic from "next/dynamic";
-import { ArrowSquareOut, Square, type Icon } from "@/shared/ui/icons";
+import type { Icon } from "@/shared/ui/icons";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { looksLikeMarkdown } from "@/shared/lib/markdown-hint";
@@ -16,26 +15,28 @@ import {
   subagentModel,
 } from "@/shared/ui/agent/subagent-model";
 
-import { isPlainObject } from "../lib/entry-format";
-import { nativeToolView, parseJsonText, resultText } from "../lib/native-tool-view";
+import { recipientName, subagentReport, waitedAgents } from "../lib/agent-results";
+import { isBlank, isPlainObject } from "../lib/entry-format";
+import { nativeToolView, parseJsonText, parseTagText, resultText } from "../lib/native-tool-view";
 import { getCallLabel, getToolMeta, kindIcon } from "../lib/tool-meta";
 import { diffStat, elapsedParts } from "../lib/tool-row-stats";
 
 // The backend's sandbox shell tool (attachment_sandbox.EXEC_COMMAND_TOOL).
 const EXEC_COMMAND_TOOL = "exec_command";
 
+import {
+  MessageBody,
+  SubagentActions,
+  SubagentBody,
+  SubagentItemsContext,
+  WaitedAgentsBody,
+} from "./AgentToolBody";
 import { FileChangesList, fileChangesOf } from "./CliTurnParts";
 import { CommandBox, parseExecResult } from "./CommandBox";
-import { EntryRow, FoldedRows } from "./EntryRow";
+import { FoldedRows } from "./EntryRow";
 import { McpHeader, NativeToolBody } from "./NativeToolBody";
 import { OutputBox } from "./OutputBox";
-
-// The feature barrel (and with it this row) sits in the app shell's static
-// graph, so the markdown parser loads only once a result is opened.
-const MessageMarkdown = dynamic(
-  () => import("@/shared/ui/agent/message-markdown").then((m) => m.MessageMarkdown),
-  { ssr: false },
-);
+import { Section, ToolProse } from "./ToolProse";
 
 interface ToolCallRowProps {
   call: AgentToolCall;
@@ -87,7 +88,7 @@ export function ToolCallRow({
   const args = isPlainObject(payload.arguments) ? payload.arguments : {};
   const result = payload.result;
   const argEntries = Object.entries(args);
-  const hasArgs = argEntries.length > 0;
+  const hasArgs = argEntries.some(([, v]) => !isBlank(v));
   const hasResult = result !== undefined && result !== null && result !== "";
   // SKY-1006: a running command's output, replaced by the result at tool_end.
   // A dropped stream marks the call failed with no result; keep what the user watched.
@@ -98,9 +99,7 @@ export function ToolCallRow({
       ? payload.liveOutput
       : "";
 
-  const triggerText = summary ?? call.reason ?? null;
   const isError = call.status === "error";
-  const showReasonInBody = call.reason && call.reason !== triggerText;
 
   // A shell command opens to the Codex shell box, not to its args and result.
   // A local CLI's command item names its command and gives its exit code apart.
@@ -141,11 +140,39 @@ export function ToolCallRow({
   // A CLI's own tool (a read, an edit, a search, a to-do list) opens to its own card.
   const view =
     customBody === undefined && commandBody === undefined && !changesBody
-      ? nativeToolView(call.tool, payload.kind, args, result, call.reason)
+      ? // A failed call's result is its error, not a report, an answer or a list.
+        nativeToolView(call.tool, payload.kind, args, isError ? undefined : result, call.reason)
       : null;
-  const nativeView = view && view.type !== "mcp" ? view : null;
-  // A card shows its result itself; only a failure or a subagent's report shows apart.
-  const showResult = hasResult && (!nativeView || isError || nativeView.type === "subagent");
+  const subagents = React.useContext(SubagentItemsContext);
+  const waited = view?.type === "agents" ? waitedAgents(view.reports, call, subagents) : [];
+  // A wait that no agent of the chat explains shows its own arguments and result. While it
+  // runs, or when it failed, an agent that is only an id explains nothing.
+  const explained =
+    call.status === "done" ? waited.length > 0 : waited.some((agent) => agent.name || agent.state || agent.report);
+  const lost =
+    call.status === "done" &&
+    view?.type === "agents" &&
+    !view.note &&
+    view.reports.every((r) => !r.state && !r.text && !r.rest);
+  const nativeView = view && view.type !== "mcp" && (view.type !== "agents" || explained) ? view : null;
+  const task = nativeView?.type === "subagent" ? nativeView.prompt || nativeView.description : "";
+  // The arguments of a subagent call that names no task show as they are.
+  const namelessTask = nativeView?.type === "subagent" && !task;
+  // The host gives no detail for these calls, so the line names whom or what they are about.
+  const viewDetail =
+    nativeView?.type === "agents"
+      ? waited.flatMap((agent) => agent.name || []).join(", ")
+      : nativeView?.type === "message"
+        ? recipientName(nativeView.to, subagents)
+        : nativeView?.type === "questions"
+          ? nativeView.items[0]?.question
+          : "";
+  const triggerText = summary ?? (call.reason || viewDetail || null);
+  const showReasonInBody = call.reason && call.reason !== triggerText;
+  // A subagent's report is text; a host that answers with data shows as rows instead.
+  const dataReport = nativeView?.type === "subagent" && hasResult && !resultText(result).trim();
+  // A card shows its result itself; only a failure or such data shows apart.
+  const showResult = hasResult && (!nativeView || isError || dataReport);
   const hasBody =
     customBody !== undefined ||
     Boolean(nested) ||
@@ -155,7 +182,10 @@ export function ToolCallRow({
     showReasonInBody ||
     (commandBody !== undefined
       ? commandBody !== null
-      : hasArgs || hasResult || call.status === "running");
+      : hasArgs ||
+        hasResult ||
+        call.status === "running" ||
+        (nativeView?.type === "subagent" && subagentReport(call) !== ""));
 
   const row = (
     <StepRow
@@ -184,48 +214,37 @@ export function ToolCallRow({
     >
       {hasBody && (
         <>
-          {canOpen && (
-            <button
-              type="button"
-              onClick={onOpen}
-              aria-label={formatMsg("agent.subagents.open_named", { title: derivedTitle })}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border/60 px-2 py-0.5 text-[0.75rem] text-foreground/80 transition-colors hover:bg-accent"
-            >
-              <ArrowSquareOut className="size-3 rtl:-scale-x-100" aria-hidden="true" />
-              {msg("agent.subagents.open")}
-            </button>
-          )}
-          {canStop && (
-            <button
-              type="button"
-              onClick={onStop}
-              aria-label={formatMsg("agent.subagent.stop_named", { title: derivedTitle })}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border/60 px-2 py-0.5 text-[0.75rem] text-foreground/80 transition-colors hover:bg-accent"
-            >
-              <Square className="size-3" aria-hidden="true" />
-              {msg("agent.subagent.stop")}
-            </button>
-          )}
           {showReasonInBody && <div>{call.reason}</div>}
-          {nested && <div className="flex flex-col gap-0.5">{nested}</div>}
+          {nested && nativeView?.type !== "subagent" && <div className="flex flex-col gap-0.5">{nested}</div>}
           {changesBody}
           {customBody !== undefined || commandBody !== undefined ? (
             (customBody ?? commandBody)
           ) : (
             <>
               {view?.type === "mcp" && <McpHeader server={view.server} tool={view.tool} />}
-              {nativeView && (
-                // A stopped subagent ends as a done call flagged stopped, as the Subagents tab reads it.
-                <NativeToolBody view={nativeView} status={payload.stopped === true ? "stopped" : call.status} />
-              )}
-              {hasArgs && !nativeView && !changesBody && (
+              {hasArgs && (!nativeView || namelessTask) && !changesBody && (
                 <Section label={msg("auto.features.agent.panel.components.toolcallrow.literal.3")}>
                   <dl className="space-y-1.5">
-                    {argEntries.map(([k, v]) => (
-                      <EntryRow key={k} argKey={k} value={v} />
-                    ))}
+                    <FoldedRows entries={argEntries} tidy />
                   </dl>
                 </Section>
+              )}
+              {nativeView?.type === "subagent" ? (
+                <SubagentBody
+                  call={call}
+                  task={task}
+                  nested={nested}
+                  showReport={!isError && !dataReport}
+                />
+              ) : nativeView?.type === "agents" ? (
+                <WaitedAgentsBody agents={waited} note={nativeView.note} lost={lost} />
+              ) : nativeView?.type === "message" ? (
+                <MessageBody
+                  {...nativeView}
+                  to={recipientName(nativeView.to, subagents)}
+                />
+              ) : (
+                nativeView && <NativeToolBody view={nativeView} status={call.status} />
               )}
               {showResult && (
                 <Section
@@ -238,12 +257,19 @@ export function ToolCallRow({
                   <ResultBody result={result} isError={isError} />
                 </Section>
               )}
-              {!hasArgs && !hasResult && !liveOutput && call.status === "running" && (
+              {!hasArgs && !hasResult && !liveOutput && !nativeView && call.status === "running" && (
                 <div className="italic">
                   {msg("auto.features.agent.panel.components.toolcallrow.2")}
                 </div>
               )}
             </>
+          )}
+          {(canOpen || canStop) && (
+            <SubagentActions
+              title={derivedTitle}
+              onStop={canStop ? onStop : undefined}
+              onOpen={canOpen ? onOpen : undefined}
+            />
           )}
         </>
       )}
@@ -317,17 +343,6 @@ function useElapsedMs(call: AgentToolCall | null): number | null {
   return end === null ? null : end - call.startedAt;
 }
 
-function Section({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="min-w-0">
-      <div className="mb-1 text-[0.6875rem]/[1.55] font-medium text-muted-foreground/70">
-        {label}
-      </div>
-      {children}
-    </div>
-  );
-}
-
 function ResultBody({ result, isError }: { result: unknown; isError: boolean }) {
   if (typeof result === "string") {
     const trimmed = result.trim();
@@ -336,7 +351,8 @@ function ResultBody({ result, isError }: { result: unknown; isError: boolean }) 
     }
     // An MCP tool's JSON text reads as a key/value table, not as raw JSON;
     // the copy button still gives the raw text.
-    const parsed = parseJsonText(trimmed);
+    // Claude Code's task tools answer in tags, which read as the same table.
+    const parsed = parseJsonText(trimmed) ?? parseTagText(trimmed);
     if (parsed) {
       return (
         <div className="group/output relative">
@@ -354,11 +370,7 @@ function ResultBody({ result, isError }: { result: unknown; isError: boolean }) 
       );
     }
     if (!isError && looksLikeMarkdown(trimmed)) {
-      return (
-        <div className="max-h-52 overflow-y-auto rounded-md border border-border/40 bg-background/70 px-2.5 py-2 text-[0.75rem] leading-relaxed text-foreground/90">
-          <MessageMarkdown content={trimmed} />
-        </div>
-      );
+      return <ToolProse text={trimmed} />;
     }
     return (
       <div className="group/output relative" dir="ltr">
@@ -376,18 +388,18 @@ function ResultBody({ result, isError }: { result: unknown; isError: boolean }) 
 
   if (isPlainObject(result)) {
     const entries = Object.entries(result);
-    if (entries.length === 0) {
+    if (isBlank(result)) {
       return <EmptyPlaceholder />;
     }
     return (
       <dl className="space-y-1.5">
-        <FoldedRows entries={entries} />
+        <FoldedRows entries={entries} tidy />
       </dl>
     );
   }
 
   if (Array.isArray(result)) {
-    if (result.length === 0) {
+    if (isBlank(result)) {
       return <EmptyPlaceholder />;
     }
     // MCP content parts ({type: "text", text}) read as their text.
@@ -396,7 +408,7 @@ function ResultBody({ result, isError }: { result: unknown; isError: boolean }) 
     }
     return (
       <dl className="space-y-1.5">
-        <FoldedRows entries={result.map((item, idx) => [`${idx + 1}`, item] as [string, unknown])} />
+        <FoldedRows entries={result.map((item, idx) => [`${idx + 1}`, item] as [string, unknown])} tidy />
       </dl>
     );
   }

@@ -28,6 +28,7 @@ import {
   type ThinkingSegment,
 } from "@/shared/lib/thinking-segments";
 import { appendNarration } from "@/shared/lib/narration";
+import { isTodoTool } from "@/shared/lib/todo-tools";
 
 import type { AgentMessage, AgentStatus, AgentToolCall } from "@/shared/ui/agent/types";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
@@ -1342,9 +1343,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                     return prev.slice(0, -1);
                   }
                 }
+                // The chat does not draw a to-do list call, so a turn with only that would look empty.
+                // A reply above a steer already answers.
+                const answered =
+                  replyBeforeSteer || last.toolCalls?.some((call) => !isTodoTool(call.tool));
                 const fallback =
                   last.content ||
-                  (last.toolCalls?.length
+                  (answered
                     ? ""
                     : msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.5"));
                 const next = prev.slice();

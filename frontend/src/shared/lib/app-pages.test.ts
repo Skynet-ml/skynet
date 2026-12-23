@@ -90,6 +90,6 @@ test("search finds New optimization only while the agent is off", () => {
     assert.ok(!searchablePages(local, web, true).some((page) => page.id === "submit"));
   }
   assert.deepEqual(searchablePages(false, false, false), APP_PAGES);
-  // The sidebar list never shows it: its New chat button opens the page in both states.
+  // The sidebar list never shows it: its New row opens the page in both states.
   assert.ok(!APP_PAGES.find((page) => page.id === "submit")!.sidebar);
 });

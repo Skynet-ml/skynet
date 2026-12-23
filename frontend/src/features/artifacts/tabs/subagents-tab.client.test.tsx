@@ -439,6 +439,14 @@ void it("opens a subagent's own chat in order, and goes back to the list", async
   assert.ok(host.querySelector('[data-section="active"]'));
 });
 
+void it("shows a subagent's own to-do list calls in its chat", async () => {
+  const messages = savedTurn();
+  messages[1]!.toolCalls!.push(child("todo", "sa-done", { tool: "TodoWrite", reason: "2 to-dos" }));
+  publish(messages);
+  const host = await mount(<Pane initial="sa-done" />);
+  assert.ok(host.querySelector('[data-call="todo"]'));
+});
+
 void it("builds a subagent's messages: task first, thinking before its calls, report last", () => {
   const items = listSubagents(savedTurn());
   const messages = tab.subagentMessages(items.find((i) => i.call.id === "sa-done")!);

@@ -1078,6 +1078,13 @@ def test_tool_classification() -> None:
     assert claude.approval_kind("mcp__skynet__runs") == "mcp_tool"
 
 
+def test_a_tool_searchs_references_keep_their_tool_names() -> None:
+    """A tool search answers with references, not text; its result lists their names."""
+    found = [{"type": "tool_reference", "tool_name": "WebFetch"}, {"type": "tool_reference", "tool_name": "LSP"}]
+    assert claude._tool_result_text(found) == "WebFetch\nLSP"
+    assert claude._tool_result_text([{"type": "text", "text": "a"}, {"type": "image"}]) == "a"
+
+
 def test_capabilities_declared() -> None:
     """The factory declares every optional feature this adapter implements."""
     assert claude.PROVIDER.capabilities == frozenset(

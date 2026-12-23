@@ -1,14 +1,16 @@
 // The pure logic of the Background tasks tab: which shell commands of a chat
 // still run, the state of each kind of task, and the running count.
-// Type imports only, so `node --test` loads it without the `@/` path alias.
+// No runtime `@/` import, so `node --test` loads it without the path alias.
 
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
+import type { BackgroundState } from "@/shared/lib/subagent-transcript";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { backgroundOf } from "../../../shared/lib/subagent-transcript.ts";
+
+export type { BackgroundState } from "@/shared/lib/subagent-transcript";
 
 /** The three kinds of background work that the tab lists. */
 export type BackgroundKind = "shell" | "optimization" | "subagent";
-
-/** The state of a row; `running` rows show a live time and Stop. */
-export type BackgroundState = "running" | "done" | "failed" | "stopped";
 
 /** A shell command that the agent sent to the background. */
 export interface BackgroundShell {
@@ -64,29 +66,6 @@ function claudeEnd(status: string): BackgroundState | null {
   if (status === "completed") return "done";
   if (status === "killed" || status === "stopped") return "stopped";
   return "failed";
-}
-
-// The end of background work, as the backend saves it on the call that started it.
-const BACKGROUND_ENDS: Record<string, BackgroundState> = {
-  completed: "done",
-  cancelled: "stopped",
-  failed: "failed",
-};
-
-/**
- * Read the state of the background work that a call started.
- *
- * Args:
- *   call: The call. Its own end is only the end of the launch.
- *
- * Returns:
- *   The work's state, and its end time in epoch ms or null.
- */
-export function backgroundOf(call: AgentToolCall): { state: BackgroundState; endedAt: number | null } {
-  const { backgroundEnd, backgroundEndedAt } = call.payload ?? {};
-  const state = typeof backgroundEnd === "string" ? BACKGROUND_ENDS[backgroundEnd] : undefined;
-  if (!state) return { state: "running", endedAt: null };
-  return { state, endedAt: typeof backgroundEndedAt === "number" ? backgroundEndedAt : null };
 }
 
 /**

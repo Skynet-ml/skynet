@@ -684,7 +684,11 @@ export function Sidebar() {
           role="navigation"
           aria-label={msg("auto.features.sidebar.components.sidebar.literal.7")}
         >
-          <NewChatNavItem collapsed={isCollapsed} tooltipSide={tooltipSide} />
+          <NewChatNavItem
+            collapsed={isCollapsed}
+            tooltipSide={tooltipSide}
+            menuSide={isDesktop ? tooltipSide : "bottom"}
+          />
           {NAV_ITEMS.map((item) => (
             <NavItem
               key={item.href}
@@ -982,7 +986,7 @@ function NavItem({
             {badge}
           </CountPill>
         )}
-        {/* A 24px slot at the row end keeps the page icons on the New chat plus's axis. */}
+        {/* A 24px slot at the row end keeps the page icons on the New row's plus axis. */}
         <span className="flex size-6 shrink-0 items-center justify-center">
           <Icon
             className={cn(

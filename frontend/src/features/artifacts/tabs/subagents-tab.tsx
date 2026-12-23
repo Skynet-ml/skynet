@@ -12,7 +12,7 @@ import {
   type SubagentFallback,
 } from "@/shared/ui/agent/subagent-model";
 import type { ActivityKind } from "@/shared/lib/activity-summary";
-import { transcriptOf, type SubagentItem } from "@/shared/lib/subagent-transcript";
+import { subagentEnd, transcriptOf, type SubagentItem } from "@/shared/lib/subagent-transcript";
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 import { cancelJob } from "@/shared/lib/api";
 import { parseSourceKey, type ApiSource } from "@/shared/lib/api-route";
@@ -24,7 +24,6 @@ import { isActiveRun } from "../hooks/use-artifact-jobs";
 import { refreshHostedChatRuns, useHostedChatRuns } from "../hooks/use-hosted-chat-runs";
 import type { ChatRun } from "../lib/api";
 import {
-  backgroundOf,
   elapsedMs,
   runState,
   runningCount,
@@ -134,24 +133,6 @@ function firstLine(text: string): string {
 
 // A task's first line names the row; a longer line ends with an ellipsis.
 const NAME_CHARS = 60;
-
-/**
- * Read a subagent's status and end time.
- *
- * Args:
- *   call: The subagent call. A background subagent's call ends at its launch.
- *
- * Returns:
- *   The status, and the end in epoch ms, or null.
- */
-function subagentEnd(call: AgentToolCall): { status: SubagentStatus; endedAt: number | null } {
-  if (call.payload?.stopped === true) return { status: "stopped", endedAt: call.endedAt };
-  if (call.status === "running") return { status: "running", endedAt: null };
-  if (call.status === "error") return { status: "failed", endedAt: call.endedAt };
-  if (call.payload?.background !== true) return { status: "done", endedAt: call.endedAt };
-  const { state, endedAt } = backgroundOf(call);
-  return { status: state, endedAt };
-}
 
 /**
  * Read what a subagent's row and header show.
@@ -652,6 +633,7 @@ function SubagentDetail({
               isStepCall={source.isStepCall}
               stepKind={source.stepKind}
               stepLabel={source.stepLabel}
+              showTodoCalls
             />
           </SubagentDefaultsContext.Provider>
         </div>

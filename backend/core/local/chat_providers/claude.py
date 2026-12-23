@@ -478,13 +478,16 @@ def _tool_result_text(content: Any) -> str:
         content: A string or a list of content blocks.
 
     Returns:
-        The text parts, joined by newlines.
+        The text parts and the names of the tools that a tool search found, joined by newlines.
     """
     if isinstance(content, str):
         return content
     if isinstance(content, list):
+        keys = {"text": "text", "tool_reference": "tool_name"}
         return "\n".join(
-            str(block.get("text", "")) for block in content if isinstance(block, dict) and block.get("type") == "text"
+            str(block.get(keys[block["type"]], ""))
+            for block in content
+            if isinstance(block, dict) and block.get("type") in keys
         )
     return "" if content is None else json.dumps(content, default=str)
 

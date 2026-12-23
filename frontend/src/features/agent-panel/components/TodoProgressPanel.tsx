@@ -63,11 +63,6 @@ export function planState(messages: readonly AgentMessage[], streaming: boolean)
   return { todos: found.todos, stale: !thisTurn, working: true };
 }
 
-/** The message without its list while the docked plan shows that list, so a list never shows twice. */
-export function withoutDockedTodos(message: AgentMessage, docked: TodoList | undefined): AgentMessage {
-  return docked && message.todos === docked ? { ...message, todos: undefined } : message;
-}
-
 /**
  * Claude's plan for the turn, docked under the latest message and above the
  * composer: the agent's intro, then the steps. It has no open or close
