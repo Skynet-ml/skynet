@@ -18,6 +18,7 @@ import type { ContextReport } from "@/shared/ui/agent/context-usage";
 import type { RawWorkspace } from "./chat-workspace";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { readServerSentEvents } from "@/shared/lib/sse";
+import { CONNECTION_LOST } from "./pending-tool-calls";
 import { dispatchGeneralistEvent, type SubagentPatch } from "./stream-events";
 import { announceWalletChange, apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
@@ -338,7 +339,13 @@ async function streamAgentRoute(
     );
     return;
   }
+  // `done` or `error` ends the turn once. Whatever ends the stream after that changes nothing.
+  let finished = false;
   const processEvent = ({ event, data }: { event: string; data: Record<string, unknown> }) => {
+    if (event === "done" || event === "error") {
+      if (finished) return;
+      finished = true;
+    }
     dispatchGeneralistEvent(handlers, event, data, () =>
       msg("auto.features.agent.panel.lib.stream.literal.2"),
     );
@@ -348,10 +355,15 @@ async function streamAgentRoute(
   };
   try {
     await readServerSentEvents(res.body, processEvent);
+    // A clean close without either event says nothing about the turn, so its end is unknown.
+    if (!finished && !handlers.signal?.aborted) {
+      handlers.onError(msg("auto.features.agent.panel.lib.stream.literal.3"), CONNECTION_LOST);
+    }
   } catch (err) {
-    if ((err as Error)?.name !== "AbortError") {
+    if (!finished && (err as Error)?.name !== "AbortError") {
       handlers.onError(
         err instanceof Error ? err.message : msg("auto.features.agent.panel.lib.stream.literal.3"),
+        CONNECTION_LOST,
       );
     }
   } finally {

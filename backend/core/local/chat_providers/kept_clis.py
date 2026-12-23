@@ -24,7 +24,7 @@ from typing import Any
 from core.async_tasks import log_failure
 from core.local.chat_providers.base import BackgroundEnded, SubagentOutcome
 from core.service_gateway.agents.command_groups import end_session as end_session_processes
-from core.service_gateway.agents.command_groups import forget, remember, started_groups
+from core.service_gateway.agents.command_groups import forget, remember, remember_calls, started_groups
 from core.service_gateway.agents.local_command_runner import LOST_APP_CLOSED
 
 # Why background work was lost with its CLI. The panel has the words for each code.
@@ -73,8 +73,9 @@ REPLY_SECONDS = 30.0
 # Stop acts only on a turn that streams: it stops the CLI, and the open calls are lost.
 # Cancel on an approval does the same, also in a turn that the CLI began by itself.
 # No row stops a CLI without the ends of its open calls: the turn gives them in its stream, and ``tell_lost``
-# between turns. Only a deleted chat tells nobody. A crash of the app cannot tell, so a chat with no end for
-# its work reads it as lost with its CLI: that is all it knows.
+# between turns. Only a deleted chat tells nobody. A crash of the app cannot tell, but the crash record then
+# proves that the app closed (``crashed_calls``). With no end and no such proof, a chat reads its work as lost
+# with its CLI: that is all it knows.
 #
 # Claude Code follows the whole table. Codex (``takes_turns`` is false) is only ever open, and differs so:
 # - The end of its last task with a Stop stops it. Codex begins no turn about that end, so it has no owed or
@@ -371,6 +372,7 @@ def park(session_id: str, entry: KeptCli) -> None:
     if old is not None:
         lose(session_id, old, LOST_CLI_CLOSED)
     kept[session_id] = entry
+    remember_calls(entry.proc.pid, entry.task_calls.values())
     while len(kept) > LIMIT:
         # A CLI that still works goes last, so its tasks and its reply are not cut off.
         idle = [sid for sid, other in kept.items() if not other.works]

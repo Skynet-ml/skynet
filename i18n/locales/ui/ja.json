@@ -5151,6 +5151,7 @@
   "agent.background.reason.chat_closed": "チャットが終了",
   "agent.background.reason.chat_rewound": "チャットが巻き戻された",
   "agent.background.reason.cli_closed": "CLIが終了",
+  "agent.background.reason.connection_lost": "接続が切断",
   "agent.background.reason.ends_with_reply": "このCLIは返信と同時に作業を終了",
   "agent.background.reason.folder_changed": "フォルダーが変更された",
   "agent.background.reason.next_message": "次のメッセージでCLIが再起動",

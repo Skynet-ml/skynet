@@ -70,50 +70,58 @@ export function shiftPastDropped<S extends { toolsBefore: number }>(
   });
 }
 
+/** The error code of a stream that broke off, as opposed to an error that the server sent. */
+export const CONNECTION_LOST = "connection_lost";
+
+/** The error code of a stream that the server ended because the chat was deleted, in this page or another one. */
+export const CHAT_DELETED = "agent.conversation.deleted";
+
+/** Why a turn ended on screen. The page cannot see that a server quit, so that is a lost connection here. */
+export type LiveTurnCause = "stopped" | "failed" | typeof CONNECTION_LOST;
+
+/** The cause of a turn that ended with an error. The server stops a deleted chat's work, as the user's Stop does. */
+export function errorCause(code: string | undefined): LiveTurnCause {
+  if (code === CHAT_DELETED) return "stopped";
+  return code === CONNECTION_LOST ? CONNECTION_LOST : "failed";
+}
+
 /**
- * End the rows of a stopped turn: placeholders go, and started calls end now.
- * A subagent or a command says that the user stopped it, as the saved turn does.
- * A stopped stream sends no `tool_end`, and a row left running kept the
- * turn's "Working for" header counting while the agent waited on the user.
+ * End the rows of a turn that did not finish: placeholders go, and started calls end now.
+ * A cut-off stream sends no `tool_end`, and a row left running kept the turn's "Working for"
+ * header counting. Each row gets the state and reason that the backend saves for the same
+ * cause (`background_end` and `_end_cut_call`), so a reload shows the same.
  * Work that its CLI runs only during the reply ends with it.
  * A script and its calls did not fail: they end as stopped.
  */
-export function stopToolCalls(calls: readonly AgentToolCall[], now: number): AgentToolCall[] {
+export function endToolCalls(calls: readonly AgentToolCall[], cause: LiveTurnCause, now: number): AgentToolCall[] {
   const scripts = scriptCallIds(calls);
   return dropPendingToolCalls(calls).map((row) => {
     if (row.status !== "running") {
       if (row.payload?.background !== true || row.payload.stoppable !== false || row.payload.backgroundEnd) return row;
-      const lost = { backgroundEnd: "lost", backgroundEndedAt: now, backgroundReason: "cli_closed" };
+      const backgroundReason = cause === CONNECTION_LOST ? CONNECTION_LOST : "cli_closed";
+      const lost = { backgroundEnd: "lost", backgroundEndedAt: now, backgroundReason };
       return { ...row, payload: { ...row.payload, ...lost } };
     }
-    if (row.payload?.kind === "subagent") {
+    const subagent = row.payload?.kind === "subagent";
+    const command = row.payload?.kind === "command" || row.tool === "exec_command";
+    if (scripts.has(row.id) && !(subagent || command)) {
       return { ...row, status: "done", endedAt: now, payload: { ...row.payload, stopped: true } };
     }
-    if (row.payload?.kind === "command" || row.tool === "exec_command") {
-      const stopped = { background: true, backgroundEnd: "cancelled", backgroundEndedAt: now, backgroundReason: "user" };
-      return { ...row, status: "done", endedAt: now, payload: { ...row.payload, ...stopped } };
+    if (cause === "failed" || !(subagent || command)) return { ...row, status: "error", endedAt: now };
+    const end =
+      cause === "stopped"
+        ? { backgroundEnd: "cancelled", backgroundReason: "user" }
+        : { backgroundEnd: "lost", backgroundReason: CONNECTION_LOST };
+    if (command) {
+      const payload = { ...row.payload, background: true, ...end, backgroundEndedAt: now };
+      return { ...row, status: "done", endedAt: now, payload };
     }
-    return endCutCall(row, scripts, now);
+    if (cause === "stopped") {
+      return { ...row, status: "done", endedAt: now, payload: { ...row.payload, stopped: true } };
+    }
+    // Nobody knows when a lost subagent ended.
+    return { ...row, status: "error", endedAt: row.startedAt, payload: { ...row.payload, ...end } };
   });
-}
-
-/**
- * End the running rows of a turn whose stream failed. Nobody stopped its
- * subagents and commands, so they never read as stopped by the user.
- */
-export function failToolCalls(calls: readonly AgentToolCall[], now: number): AgentToolCall[] {
-  const scripts = scriptCallIds(calls);
-  return calls.map((row) => {
-    if (row.status !== "running") return row;
-    const work = row.payload?.kind === "subagent" || row.payload?.kind === "command" || row.tool === "exec_command";
-    return work ? { ...row, status: "error", endedAt: now } : endCutCall(row, scripts, now);
-  });
-}
-
-/** End a running row that is no subagent or command: a script and its calls did not fail, another call did. */
-function endCutCall(row: AgentToolCall, scripts: ReadonlySet<string>, now: number): AgentToolCall {
-  if (!scripts.has(row.id)) return { ...row, status: "error", endedAt: now };
-  return { ...row, status: "done", endedAt: now, payload: { ...row.payload, stopped: true } };
 }
 
 /**

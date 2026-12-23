@@ -12,7 +12,7 @@ import {
   withServerCost,
   withSideCents,
 } from "./compaction.ts";
-import { stopToolCalls } from "./pending-tool-calls.ts";
+import { endToolCalls } from "./pending-tool-calls.ts";
 
 const entry = (summary: string): ChatCompaction => ({
   summary,
@@ -125,7 +125,7 @@ for (const [n, tool] of [
   [0, ""],
 ] as const) {
   test(`the model learns that a stopped script can have more calls than its ${n} ${tool} rows`, () => {
-    const live = sentCalls(stopToolCalls(openScript(n, tool), 5));
+    const live = sentCalls(endToolCalls(openScript(n, tool), "stopped", 5));
     assert.equal(live.length, n + 1);
     // After its calls, because the backend clears the oldest results first in a long chat.
     assert.equal(live[n]?.tool, "run_code");
@@ -225,7 +225,7 @@ test("a script that ended by an error or its time limit sends only its own repor
 });
 
 test("a stopped script before a compaction leaves the history, and one after it keeps its text", () => {
-  const cut = agent("", { toolCalls: stopToolCalls(openScript(2, "send_mail"), 5) });
+  const cut = agent("", { toolCalls: endToolCalls(openScript(2, "send_mail"), "stopped", 5) });
   const sent = chatWindow([cut, user("go on", { compaction: entry("old") }), cut]);
   assert.deepEqual(sent.indices, [1, 2]);
   assert.match(sent.turns[1]?.tool_calls?.at(-1)?.result ?? "", MAY_HAVE_MORE);
@@ -236,7 +236,7 @@ test("a stopped turn with code mode off keeps its calls in their order", () => {
     { id: "a", tool: "send_mail", status: "done", payload: { result: "sent" } },
     { id: "b", tool: "send_mail", status: "running", payload: {} },
   ] as Calls;
-  assert.deepEqual(sentCalls(stopToolCalls(calls, 5)), [
+  assert.deepEqual(sentCalls(endToolCalls(calls, "stopped", 5)), [
     { tool: "send_mail", status: "done", result: '"sent"' },
     {
       tool: "send_mail",

@@ -60,7 +60,7 @@ const { createRoot } = await import("react-dom/client");
 const { ToolCallRow } = await import("./ToolCallRow");
 const { CallRow, CodeRunRow } = await import("./CodeRunRow");
 const { subagentChildren } = await import("../lib/subagent-calls");
-const { stopToolCalls } = await import("../lib/pending-tool-calls");
+const { endToolCalls } = await import("../lib/pending-tool-calls");
 
 after(() => dom.window.close());
 
@@ -258,7 +258,7 @@ void test("Stop during a script leaves the script and its open call stopped, wit
     nested("done1", "done"),
     nested("cut1", "running"),
   ];
-  const { container, unmount } = await mount(panelRow(stopToolCalls(calls, 5_000)));
+  const { container, unmount } = await mount(panelRow(endToolCalls(calls, "stopped", 5_000)));
   assert.match(container.textContent!, /Stopped/);
   await click(buttons(container)[0]!);
   const group = container.querySelector('[role="group"]')!;
@@ -320,7 +320,7 @@ void test("a script with very many calls shows the exact total and one line for 
 void test("a script with no report shows no call count, because it can have made more calls", async () => {
   const calls = [script({ status: "running", endedAt: null }), nested("done1", "done")];
   const lost = [script({ status: "error" }), calls[1]!];
-  for (const ended of [stopToolCalls(calls, 5_000), lost]) {
+  for (const ended of [endToolCalls(calls, "stopped", 5_000), lost]) {
     const { container, unmount } = await mount(panelRow(ended));
     assert.doesNotMatch(container.textContent!, /tool call/);
     await click(buttons(container)[0]!);

@@ -5151,6 +5151,7 @@
   "agent.background.reason.chat_closed": "चैट बंद हो गई",
   "agent.background.reason.chat_rewound": "चैट पीछे ले जाई गई",
   "agent.background.reason.cli_closed": "CLI बंद हो गया",
+  "agent.background.reason.connection_lost": "कनेक्शन टूट गया",
   "agent.background.reason.ends_with_reply": "यह CLI अपना काम जवाब के साथ खत्म करता है",
   "agent.background.reason.folder_changed": "फ़ोल्डर बदल गया",
   "agent.background.reason.next_message": "आपके अगले संदेश ने CLI को फिर से शुरू किया",

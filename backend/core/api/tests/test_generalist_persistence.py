@@ -19,6 +19,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import threading
 import time
 from collections.abc import AsyncIterator
@@ -597,7 +598,8 @@ async def test_a_stopped_turn_stores_which_subagent_never_started(wrapper_engine
 
 
 @pytest.mark.parametrize(
-    ("cause", "status"), [("stopped", "done"), ("failed", "error"), ("lost", "error"), ("closed", "error")]
+    ("cause", "status"),
+    [("stopped", "done"), ("failed", "error"), ("app_closed", "error"), ("connection_lost", "error")],
 )
 async def test_a_cut_off_turn_keeps_the_subagent_that_still_worked(
     wrapper_engine: Engine, cause: TurnCause, status: str
@@ -616,6 +618,8 @@ async def test_a_cut_off_turn_keeps_the_subagent_that_still_worked(
     await wrapped.aclose()
     calls = _assistant_rows(wrapper_engine)[0].tool_calls or []
     assert [(call["status"], call["payload"]["uncollected"]) for call in calls] == [(status, True)]
+    lost = cause if cause in ("app_closed", "connection_lost") else None
+    assert calls[0]["payload"].get("backgroundReason") == lost
     assert _user_meta(wrapper_engine, user_id)["helpers"] is None
 
 
@@ -661,6 +665,72 @@ async def test_the_stop_route_stops_only_the_callers_turn(
     await wrapped.aclose()
     (helper,) = _assistant_rows(wrapper_engine)[0].tool_calls or []
     assert (helper["status"], helper["payload"].get("stopped")) == (status, True if status == "done" else None)
+
+
+def _rows(engine: Engine) -> list[str]:
+    """Read the chat's texts in the order that the user sees.
+
+    Args:
+        engine: The database.
+
+    Returns:
+        The texts.
+    """
+    with Session(engine) as session:
+        return list(
+            session.scalars(
+                select(AgentMessageModel.content)
+                .where(AgentMessageModel.conversation_id == _CONV_ID)
+                .order_by(AgentMessageModel.created_at, AgentMessageModel.id)
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("steer", "cut", "left"),
+    [
+        (False, None, ["one", "late reply", "two", "reply two"]),
+        (True, None, ["one", "two", "late reply", "reply two"]),
+        (False, "edit", ["one", "late reply"]),
+        (False, "regenerate", ["one", "late reply"]),
+        (False, "edit first", []),
+    ],
+)
+def test_a_late_reply_stands_before_the_next_message(
+    wrapper_engine: Engine, steer: bool, cut: str | None, left: list[str]
+) -> None:
+    """A reply stored after the next message takes its true place, and a later edit cuts by that order.
+
+    Args:
+        wrapper_engine: The database.
+        steer: Whether the second message is a steer, which belongs to the running turn.
+        cut: What the user does then.
+        left: The texts that stay.
+    """
+    store = _StubStore(wrapper_engine)
+    one = agent_mod._persist_user_turn(store, _CONV_ID, "one")
+    two = agent_mod._persist_user_turn(store, _CONV_ID, "two", steer=steer)
+    assert agent_mod._persist_assistant_turn(store, _CONV_ID, "late reply", [], None, user_message_id=one)
+    assert agent_mod._persist_assistant_turn(store, _CONV_ID, "reply two", [], None, user_message_id=two)
+    if cut == "regenerate":
+        agent_mod._discard_latest_turn(store, _CONV_ID)
+    elif cut:
+        agent_mod._discard_from_user_turn(store, _CONV_ID, "one" if cut == "edit first" else "two", 0)
+    assert _rows(wrapper_engine) == left
+
+
+def test_a_reply_to_a_deleted_message_is_not_stored(wrapper_engine: Engine) -> None:
+    """An edit deleted the message, so its old reply does not come back under the new one."""
+    store = _StubStore(wrapper_engine)
+    one = agent_mod._persist_user_turn(store, _CONV_ID, "one")
+    with Session(wrapper_engine) as session:
+        # SQLite gives the id of a deleted last row to the next row. PostgreSQL does not.
+        session.add(AgentMessageModel(conversation_id="other", role="user", content="x", created_at=datetime.now(UTC)))
+        session.commit()
+    agent_mod._discard_from_user_turn(store, _CONV_ID, "one", 0)
+    agent_mod._persist_user_turn(store, _CONV_ID, "edited")
+    assert agent_mod._persist_assistant_turn(store, _CONV_ID, "late", [], None, user_message_id=one) is None
+    assert _rows(wrapper_engine) == ["edited"]
 
 
 def test_a_message_takes_at_most_eight_model_tags(persistence_client: tuple[TestClient, Engine]) -> None:
@@ -1940,7 +2010,7 @@ async def test_the_stored_turn_takes_the_record_of_its_own_script(wrapper_engine
         assert session.scalars(select(AgentCodeCallModel.run_id)).all() == ["other"]
 
 
-@pytest.mark.parametrize("cause", ["stopped", "lost"])
+@pytest.mark.parametrize("cause", ["stopped", "failed", "app_closed", "connection_lost"])
 async def test_a_stop_during_a_script_reloads_as_stopped(wrapper_engine: Engine, cause: TurnCause) -> None:
     """The script and its open call are stopped, another open call failed, and the outcome is stored.
 
@@ -1980,6 +2050,8 @@ async def test_a_stop_during_a_script_reloads_as_stopped(wrapper_engine: Engine,
     await cast(Any, wrapped).aclose()
 
     calls = {c["id"]: c for c in _assistant_rows(wrapper_engine)[0].tool_calls or []}
+    # The same table as for work outside a script, and as the web app's live rows.
+    saved = json.loads(Path(__file__).with_name("turn_end_rows.json").read_text())[cause]
     assert calls["r0"]["payload"]["outcome"] == {"state": "ok"}
     states = {key: (call["status"], call["payload"].get("stopped")) for key, call in calls.items()}
     assert states == {
@@ -1987,13 +2059,14 @@ async def test_a_stop_during_a_script_reloads_as_stopped(wrapper_engine: Engine,
         "c0": ("error", None),
         "r1": ("done", True),
         "c1": ("done", True),
-        "s1": ("done", True) if cause == "stopped" else ("error", None),
-        "x1": ("done", None),
+        "s1": (saved["subagent"][0], saved["subagent"][1]),
+        "x1": (saved["shell"][0], saved["shell"][1]),
         "last": ("error", None),
     }
-    ends = {key: calls[key]["payload"].get("backgroundEnd") for key in ("s1", "x1")}
-    stopped = {"s1": None, "x1": "cancelled"}
-    assert ends == (stopped if cause == "stopped" else {"s1": "lost", "x1": "lost"})
+    ends = {
+        key: [calls[key]["payload"].get(name) for name in ("backgroundEnd", "backgroundReason")] for key in ("s1", "x1")
+    }
+    assert ends == {"s1": saved["subagent"][2:], "x1": saved["shell"][2:]}
     assert {calls[key]["payload"]["parentId"] for key in ("c1", "s1", "x1")} == {"r1"}
 
 
@@ -3714,6 +3787,49 @@ async def test_no_end_of_a_real_turn_leaves_a_lost_task(
             expected.append("generalist agent failed")
 
 
+# What a page gets when another page deletes the chat that it shows. The web app's test of that page reads the same file.
+_DELETED_CHAT_STREAM = Path(__file__).with_name("deleted_chat_stream.sse").read_text(encoding="utf-8")
+
+
+async def test_a_page_whose_chat_is_deleted_gets_an_end_that_says_so(running_chat: _RunningChat) -> None:
+    """The stream ends with one error event, and the page can start no paid work in the chat after it (BG-w-1).
+
+    Args:
+        running_chat: The chat.
+    """
+    chat = running_chat
+
+    async def with_subagent(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Start a subagent, then wait for the gate.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        call = {"id": "s1", "tool": "Task", "reason": "", "arguments": {}, "kind": "subagent"}
+        yield {"event": "tool_start", "data": call}
+        async for event in chat.paid("slow", kwargs["usage_sink"]):
+            yield event
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(agent_mod, "run_generalist_agent", with_subagent)
+        turn = asyncio.create_task(chat.send("slow"))
+        await asyncio.wait_for(chat.started.wait(), 5)
+        assert (await chat.delete("single")).is_success
+        text = (await _finished(turn)).text
+    text = text.replace(chat.conversation_id, "c1")
+    text = re.sub(r'"(updated_from|updated_at)": "[^"]+"', r'"\1": "2026-12-23T10:00:00+00:00"', text)
+    assert text == _DELETED_CHAT_STREAM
+
+    charged = list(chat.charged)
+    for refused in (await chat.send("again"), await chat.compact()):
+        assert (refused.status_code, refused.json()["detail"]) == (404, "agent.conversation.not_found")
+    assert chat.charged == charged == ["alice@example.com"]
+    assert chat.stored() == (0, [])
+
+
 @pytest.mark.parametrize("how", ["single", "bulk", "account"])
 async def test_every_delete_path_stops_the_running_turn_and_charges_it(running_chat: _RunningChat, how: str) -> None:
     """The turn ends without the client's help, its cost is charged once, and the chat does not come back (BG-j-1).
@@ -3734,6 +3850,40 @@ async def test_every_delete_path_stops_the_running_turn_and_charges_it(running_c
     assert chat.stored() == (0, [])
 
 
+@pytest.mark.parametrize("route", ["turn", "compact"])
+async def test_a_stream_that_breaks_on_the_server_ends_with_an_error(
+    running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    """The page shows a failed turn and not a lost connection, also when the agent never started.
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Breaks the step before the model runs.
+        route: The route whose stream breaks.
+    """
+    chat = running_chat
+
+    def broken(*_args: Any, **_kwargs: Any) -> None:
+        """Fail as a bug in the history code does.
+
+        Args:
+            *_args: Unused.
+            **_kwargs: Unused.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("an internal detail")
+
+    monkeypatch.setattr(agent_mod, "history_for_agent", broken)
+    text = (await (chat.send("slow") if route == "turn" else chat.compact())).text
+    assert text.endswith("event: error\ndata: {}\n\n")
+    assert text.count("event: error") == 1
+    assert "event: done" not in text
+    assert "an internal detail" not in text
+    assert chat.ran == []
+
+
 @pytest.mark.usefixtures("fake_summary")
 async def test_a_delete_stops_a_running_compaction_and_charges_it(
     running_chat: _RunningChat, caplog: pytest.LogCaptureFixture
@@ -3748,7 +3898,9 @@ async def test_a_delete_stops_a_running_compaction_and_charges_it(
     compact = asyncio.create_task(chat.compact())
     await asyncio.wait_for(chat.started.wait(), 5)
     assert (await chat.delete("single")).is_success
-    assert '"done"' not in (await _finished(compact)).text
+    text = (await _finished(compact)).text
+    assert '"done"' not in text
+    assert text.endswith(_DELETED_CHAT_STREAM[_DELETED_CHAT_STREAM.index("event: error") :])
     assert chat.charged == ["alice@example.com"]
     assert chat.stored() == (0, [])
     assert _errors(caplog) == []

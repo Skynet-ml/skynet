@@ -5151,6 +5151,7 @@
   "agent.background.reason.chat_closed": "채팅이 종료됨",
   "agent.background.reason.chat_rewound": "채팅이 이전으로 되돌아감",
   "agent.background.reason.cli_closed": "CLI가 종료됨",
+  "agent.background.reason.connection_lost": "연결이 끊어짐",
   "agent.background.reason.ends_with_reply": "이 CLI는 답변과 함께 작업을 끝냄",
   "agent.background.reason.folder_changed": "폴더가 변경됨",
   "agent.background.reason.next_message": "다음 메시지로 CLI가 다시 시작됨",

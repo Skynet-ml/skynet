@@ -143,6 +143,7 @@ import { railItemsOf } from "../lib/rail-items";
 import { sessionStats } from "../lib/session-stats";
 import { stableSubagentLister, subagentChildren } from "../lib/subagent-calls";
 import { noticeRecovered, noticesBeforeCalls } from "../lib/notice-order";
+import { CHAT_DELETED } from "../lib/pending-tool-calls";
 import { advanceInput, shownInput, userInputAnswers, withCustomAnswer } from "../lib/user-input";
 import { toolStepLabel } from "../lib/tool-meta";
 import type { CompactBlock, ContextCompactControls } from "./ChatContextPopover";
@@ -1130,13 +1131,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // What the wizard tells the agent by itself (a failed setup check) goes out
   // as a turn once the chat is on view and the agent is free, so the user
   // sees the whole exchange. A cloned run's agent stays silent until the
-  // user writes to it, so it gets none of them.
+  // user writes to it, so it gets none of them. A chat deleted in another page
+  // gets none either: only the user's own message may start a new setup chat.
+  const chatDeleted = agentErrorCode === CHAT_DELETED;
   React.useEffect(() => {
     if (!inSetup || !autoFeedback || autoFeedback.id === sentFeedbackRef.current) return;
     const action = autoFeedbackAction({
       docked: panelDock !== null,
       busy: activeBusy || backgroundBusy || compacting,
-      silent: cloned && !userSpoke,
+      silent: (cloned && !userSpoke) || chatDeleted,
     });
     if (action === "wait") return;
     sentFeedbackRef.current = autoFeedback.id;
@@ -1152,6 +1155,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     compacting,
     cloned,
     userSpoke,
+    chatDeleted,
     sendToAgent,
   ]);
   // The wizard checks the code again only once the agent finished the turn

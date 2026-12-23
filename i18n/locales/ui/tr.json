@@ -5151,6 +5151,7 @@
   "agent.background.reason.chat_closed": "sohbet kapandı",
   "agent.background.reason.chat_rewound": "sohbet geri alındı",
   "agent.background.reason.cli_closed": "CLI kapandı",
+  "agent.background.reason.connection_lost": "bağlantı kesildi",
   "agent.background.reason.ends_with_reply": "bu CLI işini yanıtıyla birlikte bitirir",
   "agent.background.reason.folder_changed": "klasör değişti",
   "agent.background.reason.next_message": "sonraki mesajınız CLI'yi yeniden başlattı",

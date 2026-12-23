@@ -68,13 +68,14 @@ import { liveContextReport } from "../lib/live-context";
 import { loadConversation } from "../lib/conversation-api";
 import { rawWorkspace, type ChatWorkspace } from "../lib/chat-workspace";
 import {
+  CHAT_DELETED,
   dropPendingToolCalls,
-  failToolCalls,
+  endToolCalls,
+  errorCause,
   pendingToolCall,
   placeToolCall,
-  shiftPastDropped,
   settleToolCalls,
-  stopToolCalls,
+  shiftPastDropped,
 } from "../lib/pending-tool-calls";
 import { editMode, retryMode, rollbackRefused } from "../lib/edit-turn";
 import { askedQuestions } from "../lib/ask-user";
@@ -483,6 +484,11 @@ function isBusy(session: SessionView): boolean {
     session.status === "queued" ||
     session.compacting?.reason === "manual"
   );
+}
+
+/** Whether the server ended or refused the work because the chat no longer exists. */
+function isChatGone(code: string | undefined): boolean {
+  return code === CHAT_DELETED || code === "agent.conversation.not_found";
 }
 
 /** The ids of the calls whose work still runs after the call itself ended. */
@@ -1464,6 +1470,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                         ? msg("agent.error.provider_quota")
                         : code === CAPACITY_ERROR_CODE
                         ? msg("agent.error.capacity")
+                        : isChatGone(code)
+                          ? msg("agent.tool.chat_tab.error.chat_not_found")
                         : code === "model_tools_unsupported"
                           ? // The host's own words name the real cause.
                             `${msg("agent.error.model_tools_unsupported")} ${message}`
@@ -1487,8 +1495,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                   // Nothing rendered yet — drop the empty assistant placeholder.
                   return prev.slice(0, -1);
                 }
-                // Mark any in-flight tool pills as errored (a script and its calls as
-                // stopped, as the saved row has them) so they stop
+                // End any in-flight tool pills so they stop
                 // spinning forever when the SSE socket dies mid-tool (e.g.
                 // backend restart, network drop). Without this the chip
                 // sits at "פועל כעת" indefinitely with no recovery path.
@@ -1497,7 +1504,11 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 const next = prev.slice();
                 next[next.length - 1] = {
                   ...last,
-                  toolCalls: failToolCalls(last.toolCalls ?? [], Date.now()),
+                  toolCalls: endToolCalls(
+                    last.toolCalls ?? [],
+                    errorCause(code),
+                    Date.now(),
+                  ),
                 };
                 return next;
               });
@@ -1714,6 +1725,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const trimmed = message.trim();
       if (!trimmed && !options?.media?.length) return false;
       const key = activeKeyRef.current;
+      // A hidden send is the wizard's own turn. In a deleted setup chat it would start a new chat by itself.
+      if (options?.hidden && sessionsRef.current.get(key)?.errorCode === CHAT_DELETED) return false;
       if (wizardStateOverride) {
         const rt = getRuntime(key);
         const extras: Partial<WizardState> = { ...rt.persistentExtras, ...wizardStateOverride };
@@ -1860,7 +1873,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const next = prev.slice();
       next[next.length - 1] = {
         ...last,
-        toolCalls: stopToolCalls(last.toolCalls, Date.now()),
+        toolCalls: endToolCalls(last.toolCalls, "stopped", Date.now()),
         ...(last.thinkingSegments
           ? { thinkingSegments: shiftPastDropped(last.toolCalls, last.thinkingSegments) }
           : {}),
@@ -1918,6 +1931,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const startedAt = Date.now();
       patchSession(key, { compacting: { reason: "manual", startedAt }, error: null, errorCode: null });
       const fail = (text: string) => toast.error(text);
+      let chatGone = false;
       void localAgentModel(modelRef.current, hosted)
         .then((sentModel) =>
           streamCompaction(
@@ -1956,6 +1970,17 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               onDone: () => {},
               onError: (message, code) => {
                 if (controller.signal.aborted) return;
+                if (isChatGone(code)) {
+                  // As after a failed turn, the error holds the sends that wait. `CHAT_DELETED` also for a
+                  // refusal: `not_found` makes a setup chat start again under a new id.
+                  chatGone = true;
+                  patchSession(key, {
+                    status: "error",
+                    error: msg("agent.tool.chat_tab.error.chat_not_found"),
+                    errorCode: CHAT_DELETED,
+                  });
+                  return;
+                }
                 fail(
                   code === "nothing_to_compact"
                     ? msg("agent.compact.nothing")
@@ -1986,7 +2011,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           // purpose: it starts in the same commit that ends the compaction, so
           // the queue sees a busy chat. A wizard Back or a screen kickoff must
           // reach the agent before the replies that the user typed after it.
-          if (held && now) requestRun(key, held.message, now.messages, held.override, false, true);
+          if (held && now && !chatGone) requestRun(key, held.message, now.messages, held.override, false, true);
         });
     },
     [getRuntime, patchMessages, patchSession, requestRun],

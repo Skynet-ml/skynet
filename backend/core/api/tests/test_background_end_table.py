@@ -1,7 +1,8 @@
 """What a chat, its reload and its forks say about background work, for each way that the work can end.
 
 One rule holds in the whole table: a row names a cause only when the end that
-was stored for it gives that cause.
+was stored for it gives that cause, or when the crash record proves that the
+app closed.
 """
 
 from __future__ import annotations
@@ -20,10 +21,11 @@ from fastapi.testclient import TestClient
 from core.api.routers import agent_history, generalist_agent
 from core.api.routers.chat_share import create_chat_share_router
 from core.api.tests.test_agent_history_router import _ALICE, _client, _MemStore, _seed
+from core.api.tests.turn_ends import crash_app
 from core.config import settings
 from core.local.chat_providers import kept_clis
 from core.local.chat_providers.base import BackgroundEnded
-from core.service_gateway.agents import host_shell
+from core.service_gateway.agents import command_groups, host_shell
 from core.service_gateway.agents.local_command_runner import SessionTable
 from core.storage.models import AgentMessageModel
 
@@ -31,7 +33,8 @@ _End = tuple[str | None, str | None]
 _OPEN: _End = (None, None)
 _UNKNOWN: _End = ("lost", "cli_closed")
 _IN_SOURCE: _End = ("lost", "stays_in_source")
-# Each cause and the end that the chat hears. A crash tells nobody, and an old row has no record of its end.
+# Each cause and the end that the chat hears. A crash tells nobody but leaves its record, and an old row has no
+# record at all.
 _CAUSES: dict[str, _End] = {
     "completed": ("completed", None),
     "failed": ("failed", None),
@@ -74,6 +77,8 @@ def _expected(cause: str, view: str) -> _End:
         return told
     if view == "fork before the end" and cause != "no record":
         return _IN_SOURCE
+    if cause == "crash":
+        return _CAUSES["quit"]
     if view == "reload during the exit" and told[0] == "lost":
         return _OPEN
     return told if told[0] else _UNKNOWN
@@ -143,7 +148,7 @@ async def _kept_work(ends: generalist_agent._TurnEnds) -> AsyncGenerator[_Cli]:
         on_background_end=ends.record,
     )
     entry.exits = asyncio.Event()
-    kept_clis.kept["s"] = entry
+    kept_clis.park("s", entry)
     try:
         yield entry
     finally:
@@ -183,6 +188,8 @@ async def _end_work(cause: str, entry: _Cli) -> None:
         kept_clis.quit_all()
     elif cause == "crash":
         kept_clis.kill_all()
+        # Off the loop, which must see the exit of the killed CLI.
+        await asyncio.to_thread(crash_app, entry.proc.pid)
     else:
         kept_clis.lose("s", entry, {"time limit": "time_limit", "too many": "too_many"}[cause])
 
@@ -200,6 +207,7 @@ def chat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[TestClient, _
     """
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(command_groups, "_own_folder", None)
     return _client(_ALICE)
 
 
@@ -208,7 +216,7 @@ def chat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[TestClient, _
 async def test_a_row_names_a_cause_only_when_its_end_was_stored(
     chat: tuple[TestClient, _MemStore], cause: str, view: str
 ) -> None:
-    """Every way to look at ended work gives the stored end, or says only that the CLI is gone.
+    """Every way to look at ended work gives the stored or proven end, or says only that the CLI is gone.
 
     Args:
         chat: The chat's owner and database.
@@ -267,7 +275,13 @@ async def test_work_reads_as_open_until_a_replaced_cli_exited(chat: tuple[TestCl
 @pytest.mark.parametrize("shared", [False, True])
 @pytest.mark.parametrize(
     ("code", "expected"),
-    [("runs", _IN_SOURCE), (0, ("completed", None)), (2, ("failed", None)), (None, ("lost", None))],
+    [
+        ("runs", _IN_SOURCE),
+        (0, ("completed", None)),
+        (2, ("failed", None)),
+        (None, ("lost", None)),
+        ("crash", ("lost", "app_closed")),
+    ],
 )
 def test_a_fork_takes_the_end_of_a_skynet_command_that_is_known(
     chat: tuple[TestClient, _MemStore],
@@ -281,14 +295,18 @@ def test_a_fork_takes_the_end_of_a_skynet_command_that_is_known(
     Args:
         chat: The chat's owner and database.
         monkeypatch: Sets the chat's runner.
-        code: The command's exit code, "runs", or ``None`` when no runner holds it.
+        code: The command's exit code, "runs", "crash", or ``None`` when no runner or record has it.
         expected: The end and its reason in the fork.
         shared: Whether a share link's reader makes the fork.
     """
     client, store = chat
     result = "Process running with session ID 1\nOutput:\n"
     _store_call(store, {"id": "w", "tool": "exec_command", "status": "done", "payload": {"result": result}})
-    if code is not None:
+    if code == "crash":
+        # No live process has this pid.
+        command_groups.remember_calls(2**30, ["w"])
+        crash_app(2**30)
+    elif code is not None:
         table = SessionTable()
         session = table.open()
         session.call_id = "w"

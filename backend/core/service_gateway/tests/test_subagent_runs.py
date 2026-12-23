@@ -18,14 +18,13 @@ from sqlalchemy.orm import Session
 from core.api import app as app_module
 from core.api.routers.agent_history import conversation_detail
 from core.api.tests.test_generalist_persistence import _CONV_ID, _helper_turn
-from core.api.tests.turn_ends import TURN_KINDS
+from core.api.tests.turn_ends import TURN_KINDS, fork_chat
 from core.constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
-from core.local.chat_providers import kept_clis
 from core.models import ModelConfig
 from core.service_gateway.agents import cli_turn, pi_bridge
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.chat_stop import TurnEnd, stoppable_turn
-from core.service_gateway.agents.local_command_runner import LOST_APP_CLOSED, allow_commands
+from core.service_gateway.agents.local_command_runner import LOST_APP_CLOSED, LOST_CONNECTION, allow_commands
 from core.service_gateway.agents.subagent_runs import (
     SUBAGENT_BEGAN_EVENT,
     SUBAGENT_COLLECTED_EVENT,
@@ -39,6 +38,7 @@ from core.service_gateway.agents.subagent_runs import (
     subagent_tasks_tool,
 )
 from core.service_gateway.agents.subagents import (
+    LOST_CONNECTION_REPORT,
     LOST_REPORT,
     SUBAGENT_TOOL,
     SubagentPickError,
@@ -553,8 +553,7 @@ def test_a_stored_running_subagent_reads_as_lost_and_can_not_be_missed() -> None
     calls = lost_calls([running, known])
     assert [call["status"] for call in calls] == ["error", "done"]
     assert calls[0]["payload"]["backgroundEnd"] == "lost"
-    # Nothing recorded why the turn was cut off, so the row names no cause.
-    assert "backgroundReason" not in calls[0]["payload"]
+    assert calls[0]["payload"]["backgroundReason"] == "app_closed"
     assert "backgroundEnd" not in calls[1]["payload"]
     assert running["status"] == "running"
     notices = stored_notices(calls)
@@ -568,17 +567,18 @@ def test_the_tasks_tool_runs_beside_waiting_calls() -> None:
     assert SUBAGENT_TASKS_TOOL in cli_turn.CONCURRENT_TOOLS
 
 
-def _shown_helper(engine: Engine) -> tuple[Any, ...]:
+def _shown_helper(engine: Engine, chat: str = _CONV_ID) -> tuple[Any, ...]:
     """Read the chat's one subagent as a reload shows it.
 
     Args:
         engine: The database.
+        chat: The chat, or a fork of it.
 
     Returns:
         Its status, whether the user stopped it, its background end and reason, and its result.
     """
     with Session(engine) as session:
-        conversation = session.get_one(AgentConversationModel, _CONV_ID)
+        conversation = session.get_one(AgentConversationModel, chat)
         # As after a restart: no server says that the turn still runs.
         conversation.activity = conversation.activity_at = None
         (call,) = conversation_detail(session, conversation).messages[-1].tool_calls or []
@@ -588,26 +588,17 @@ def _shown_helper(engine: Engine) -> tuple[Any, ...]:
     return call["status"], *(payload.get(key) for key in keys)
 
 
-def _lost(reason: str | None) -> tuple[Any, ...]:
-    """Give what a lost subagent shows.
-
-    Args:
-        reason: The stored reason.
-
-    Returns:
-        The values of :func:`_shown_helper`.
-    """
-    return "error", None, "lost", reason, LOST_REPORT
+_LOST = ("error", None, "lost", LOST_APP_CLOSED, LOST_REPORT)
 
 
 @pytest.mark.parametrize("kind", TURN_KINDS)
 @pytest.mark.parametrize(
     ("how", "expected"),
     [
-        ("quit", _lost(LOST_APP_CLOSED)),
-        ("quit after the reply", _lost(LOST_APP_CLOSED)),
-        ("crash", _lost(None)),
-        ("cancelled request", _lost(kept_clis.LOST_TURN_ENDED)),
+        ("quit", _LOST),
+        ("quit after the reply", _LOST),
+        ("crash", _LOST),
+        ("cancelled request", ("error", None, "lost", LOST_CONNECTION, LOST_CONNECTION_REPORT)),
         ("user stop", ("done", True, None, None, "stopped")),
         ("failure", ("error", None, None, None, "limit reached")),
         ("failure while the app quits", ("error", None, None, None, "limit reached")),
@@ -666,7 +657,7 @@ async def test_a_helper_keeps_its_true_end_however_the_turn_ends(
             app_module._graceful_shutdown_handler(None, None, signal.SIGTERM, None)
 
     until = "The reply" if how == "quit after the reply" else "Found one bug."
-    end = TurnEnd(owner="ada")
+    end = TurnEnd()
     wrapped, _ = await _helper_turn(wrapper_engine, turn(), end)
     try:
         with stoppable_turn(_CONV_ID, end):
@@ -693,3 +684,6 @@ async def test_a_helper_keeps_its_true_end_however_the_turn_ends(
         shown = _shown_helper(wrapper_engine)
     assert shown[:4] == expected[:4]
     assert (expected[4] or "") in (shown[4] or "")
+    if how != "crash":
+        # A crash stores no reply that a fork could copy.
+        assert _shown_helper(wrapper_engine, fork_chat(wrapper_engine, _CONV_ID)) == shown

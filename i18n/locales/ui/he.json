@@ -5151,6 +5151,7 @@
   "agent.background.reason.chat_closed": "הצ'אט נסגר",
   "agent.background.reason.chat_rewound": "הצ'אט חזר אחורה",
   "agent.background.reason.cli_closed": "ה-CLI נסגר",
+  "agent.background.reason.connection_lost": "החיבור נותק",
   "agent.background.reason.ends_with_reply": "ה-CLI הזה מסיים את העבודה עם התשובה",
   "agent.background.reason.folder_changed": "התיקייה הוחלפה",
   "agent.background.reason.next_message": "ההודעה הבאה הפעילה מחדש את ה-CLI",

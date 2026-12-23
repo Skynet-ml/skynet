@@ -276,7 +276,7 @@ async def test_a_failed_watch_of_a_kept_claude_is_logged_once(
     monkeypatch.setattr(kept_clis, "kept", OrderedDict())
     monkeypatch.setattr(claude, "_watch_live", _fail)
     chat = claude.ClaudeCodeSession()
-    proc: Any = SimpleNamespace(returncode=None, stdin=SimpleNamespace(is_closing=lambda: False))
+    proc: Any = SimpleNamespace(pid=1, returncode=None, stdin=SimpleNamespace(is_closing=lambda: False))
     chat._proc, chat._session_id = proc, "s1"
     monkeypatch.setattr(chat, "_keep_key", ("k",))
     monkeypatch.setattr(chat, "_generation", claude.login_generation())
@@ -301,7 +301,7 @@ async def test_a_failed_watch_of_a_kept_codex_is_logged_once(
     """
     monkeypatch.setattr(kept_clis, "kept", OrderedDict())
     chat = codex.CodexChatSession()
-    proc: Any = SimpleNamespace(returncode=None)
+    proc: Any = SimpleNamespace(pid=1, returncode=None)
     chat._proc, chat._thread_id, chat._handed = proc, "t1", {"c1": True}
     chat._rows["c1"] = ToolStarted("c1", "commandExecution", "npm run dev", {}, "command")
     chat._sign_outs = kept_clis.sign_outs[codex.PROVIDER_ID]

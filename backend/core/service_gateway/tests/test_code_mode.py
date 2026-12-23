@@ -33,12 +33,13 @@ from sqlalchemy.pool import StaticPool
 
 from ...api.routers._helpers import sse_from_events
 from ...api.routers.generalist_agent import _wrap_with_persistence
+from ...config import settings
 from ...models import ModelConfig
 from ...storage.code_state import CodeState, fold_calls, restore_lost_calls
 from ...storage.models import AgentCodeCallModel, AgentCodeStateModel, AgentConversationModel, AgentMessageModel, Base
 from ..agents import code_mode as code_mode_module
 from ..agents import code_mode_text as code_mode_text_module
-from ..agents import deferred_tools
+from ..agents import command_groups, deferred_tools
 from ..agents import generalist as generalist_module
 from ..agents import pi_react as pi_react_module
 from ..agents import subagents as subagents_module
@@ -65,6 +66,7 @@ from ..agents.generalist import (
     _wrap_tool_with_approval,
     approval_key,
 )
+from ..agents.host_shell import HostCommandRunner, host_shell_tools
 from ..agents.pi_react import run_react_turn_on_pi
 from ..agents.read_only_tools import READ_ONLY_TOOLS
 from ..agents.subagent_runs import SubagentRuns
@@ -3044,6 +3046,49 @@ async def test_a_background_subagent_outlives_its_script(
     assert parents == {"code-1": None, run.call_id: "code-1", card: run.call_id}
     [end] = [event["data"] for event in events if event["event"] == "tool_end" and event["data"]["id"] == run.call_id]
     assert end["status"] == ("ok" if ending == "approved" else "stopped")
+
+
+async def test_a_command_of_a_script_is_recorded_under_its_own_row(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """After a crash, the chat finds the command's row by this record and says that the app closed.
+
+    Args:
+        monkeypatch: Turns the Mac app's records on.
+        tmp_path: Holds the records and the chat's folder.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    monkeypatch.setattr(command_groups, "_own_folder", None)
+    runner = HostCommandRunner(tmp_path)
+    events: list[dict[str, Any]] = []
+    [command] = [tool for tool in host_shell_tools(runner) if tool.name == "exec_command"]
+    gated = _wrap_tool_with_approval(
+        command,
+        trust_mode="full_access",
+        registry=ApprovalRegistry(),
+        emit=observe_calls(events.append),
+        outer_loop=asyncio.get_running_loop(),
+        needs_approval=lambda *_: False,
+        approval_owner="user",
+        authoring_flag=_TurnAuthoringFlag(),
+    )
+    driver = _Driver([gated], events)
+    await driver.start()
+    args = {"cmd": "sleep 300", "yield_time_ms": 10}
+    try:
+        body = {"step": "call", "run": "code-1", "seq": 0, "name": "exec_command", "args": args}
+        assert (await driver.handlers.code_step(body))["ok"]
+        recorded = [file.read_text() for file in (tmp_path / "state").rglob("*.calls")]
+        await driver.end(value=1)
+    finally:
+        for session in runner.held():
+            runner.stop(session, "user")
+    [row] = [
+        event["data"] for event in events if event["event"] == "tool_start" and event["data"]["tool"] == "exec_command"
+    ]
+    assert row["parent_id"] == "code-1"
+    assert recorded == [row["id"]]
 
 
 async def test_an_approval_that_nobody_answers_is_no_decline(monkeypatch: pytest.MonkeyPatch) -> None:

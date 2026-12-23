@@ -59,8 +59,9 @@ from ...service_gateway.agents.cli_turn import (
     read_cli_file,
     runs_in_background,
 )
+from ...service_gateway.agents.command_groups import crashed_calls
 from ...service_gateway.agents.generalist import ASK_USER_TOOL, cli_scratch_folder
-from ...service_gateway.agents.local_command_runner import LOST_TIME_LIMIT
+from ...service_gateway.agents.local_command_runner import LOST_APP_CLOSED, LOST_TIME_LIMIT
 from ...service_gateway.agents.subagents import lost_calls
 from ...service_gateway.embedding_pipeline.embeddings import get_embedder
 from ...storage.artifacts import release_conversation_artifacts
@@ -892,7 +893,8 @@ def _forked_tool_calls(source_id: str, messages: Sequence[AgentMessageModel]) ->
 def _end_lost_work(conversation_id: str, messages: Sequence[ConversationMessage]) -> None:
     """Fill in how the background work of a chat stands when its rows have no stored end.
 
-    A missing end names no cause. So a row says that the app closed only when the quit stored that.
+    A missing end names no cause. So a row says that the app closed only when the quit stored that, or when
+    the crash record of its process proves it.
 
     Args:
         conversation_id: The chat.
@@ -913,6 +915,7 @@ def _end_lost_background_calls(conversation_id: str, messages: Sequence[Conversa
     if cli_turn_running(local_workspace(conversation_id) / CLI_SESSION_FILE):
         return
     still_open = open_background_calls()
+    crashed = crashed_calls()
     for message in messages:
         if message.tool_calls:
             message.tool_calls = [
@@ -921,7 +924,7 @@ def _end_lost_background_calls(conversation_id: str, messages: Sequence[Conversa
                     "payload": {
                         **(call.get("payload") or {}),
                         "backgroundEnd": "lost",
-                        "backgroundReason": LOST_CLI_CLOSED,
+                        "backgroundReason": LOST_APP_CLOSED if call.get("id") in crashed else LOST_CLI_CLOSED,
                     },
                 }
                 if runs_in_background(call)
@@ -946,6 +949,7 @@ def _end_lost_shells(conversation_id: str, messages: Sequence[ConversationMessag
         messages: Its turns, as the reader gets them. The stored rows do not change.
     """
     sessions = {session.call_id: session for table in command_tables(conversation_id) for session in table.held()}
+    crashed = crashed_calls()
     box_gone = datetime.now(UTC) - timedelta(seconds=sandbox_lifetime_seconds())
     for message in messages:
         calls = list(message.tool_calls or [])
@@ -964,6 +968,8 @@ def _end_lost_shells(conversation_id: str, messages: Sequence[ConversationMessag
                 )
             elif settings.local_mode:
                 known = {"backgroundEnd": "lost"}
+                if call.get("id") in crashed:
+                    known["backgroundReason"] = LOST_APP_CLOSED
             elif _aware(message.created_at) < box_gone:
                 known = {"backgroundEnd": "lost", "backgroundReason": LOST_TIME_LIMIT}
             else:
