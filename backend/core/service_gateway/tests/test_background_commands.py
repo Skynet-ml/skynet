@@ -502,6 +502,87 @@ def test_a_folder_change_tells_the_agent_and_stores_the_end(tmp_path: Path, monk
     assert background_calls.command_notices_block("c-1") == ""
 
 
+class _SlowStops(HostCommandRunner):
+    """A folder's runner whose stops need time, with no real process."""
+
+    def __init__(self, folder: Path) -> None:
+        """Bind the runner to a folder.
+
+        Args:
+            folder: The folder.
+        """
+        super().__init__(folder)
+        self.stopping = threading.Event()
+        self.release = threading.Event()
+
+    def _end(self, session: runner_module.CommandSession) -> None:
+        """End a command only after the release.
+
+        Args:
+            session: The session.
+        """
+        self.stopping.set()
+        self.release.wait(10)
+        session.finish(143)
+
+
+def _answers(work: Callable[[], object]) -> bool:
+    """Tell whether a call returns while a stop still runs.
+
+    Args:
+        work: The call.
+
+    Returns:
+        False when the call waits.
+    """
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(2)
+    return not thread.is_alive()
+
+
+def test_a_folder_change_stops_commands_outside_the_runners_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Other chats go on while a folder change stops slow commands, and each end is told once."""
+    monkeypatch.setattr(background_calls, "held_chat_runner", lambda _chat: None)
+    old = _SlowStops(tmp_path / "one")
+    host_shell._RUNNERS["c-1"] = old
+    for number in range(3):
+        session = old.open()
+        session.call_id = f"call-{number}"
+        session.left_running = True
+    change = threading.Thread(target=host_shell._bind_runner, args=("c-1", tmp_path / "two"), daemon=True)
+    change.start()
+    assert old.stopping.wait(5)
+    answers = _answers(lambda: background_calls.command_tables("c-2"))
+    old.release.set()
+    change.join(5)
+    assert answers
+    block = background_calls.command_notices_block("c-1")
+    assert block.count('"session_id"') == block.count("folder_changed") == 3
+    assert background_calls.command_notices_block("c-1") == ""
+
+
+def test_a_full_table_stops_its_oldest_command_outside_the_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chat's other reads go on while a full table stops a slow command."""
+    monkeypatch.setattr(runner_module, "MAX_SESSIONS", 2)
+    monkeypatch.setattr(runner_module, "PROTECTED_SESSIONS", 1)
+    runner = _SlowStops(tmp_path)
+    oldest = runner.open()
+    runner.open()
+    opening = threading.Thread(target=runner.open, daemon=True)
+    opening.start()
+    assert runner.stopping.wait(5)
+    answers = _answers(runner.held)
+    runner.release.set()
+    opening.join(5)
+    assert answers
+    assert (oldest.done, oldest.reason) == (True, "too_many")
+
+
 def test_a_full_table_keeps_the_ends_that_nobody_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A command that leaves a full table still tells the agent how it ended, once."""
     monkeypatch.setattr(runner_module, "MAX_SESSIONS", 2)

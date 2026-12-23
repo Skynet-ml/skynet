@@ -351,7 +351,7 @@ class SessionTable:
         """Start with no sessions."""
         self._sessions: dict[int, CommandSession] = {}
         self._ids = itertools.count(1)
-        # A web command that ends for a new one runs its end callback on the thread that holds this lock.
+        # Reentrant, because the methods that hold it also call :meth:`held`.
         self._lock = threading.RLock()
         # Stores the end of a command that outlived its tool call; the chat turn sets it.
         self.save_end: Callable[[str, dict[str, Any]], bool] | None = None
@@ -371,10 +371,13 @@ class SessionTable:
             The new session.
         """
         with self._lock:
-            self._prune()
+            victim = self._prune()
             session = CommandSession(next(self._ids))
             session.on_end = self._ended
             self._sessions[session.id] = session
+        if victim is not None:
+            # A stop can take seconds, so it must not hold the lock that the event loop takes.
+            self.stop(victim, LOST_TOO_MANY)
         call = _command_call.get()
         if call is not None:
             call.bind(lambda: self.stop(session, STOPPED_BY_USER))
@@ -458,7 +461,7 @@ class SessionTable:
         """Take the commands whose end the agent does not know yet from the table that this one replaces.
 
         Args:
-            old: The replaced table; its commands got their stop.
+            old: The replaced table; its commands get their stop after this.
         """
         with old._lock:
             # One shared record, so an end that the old table still gets is stored with the reply too.
@@ -601,10 +604,14 @@ class SessionTable:
             self._past.clear()
             return sessions
 
-    def _prune(self) -> None:
-        """End the least recently used session outside the most recently used ones when the table is full."""
+    def _prune(self) -> CommandSession | None:
+        """Remove the least recently used session outside the most recently used ones when the table is full.
+
+        Returns:
+            The removed session, for the caller to stop without the lock; None when the table has room.
+        """
         if len(self._sessions) < MAX_SESSIONS:
-            return
+            return None
         by_use = sorted(self._sessions.values(), key=lambda session: session.last_used)
         protected = {session.id for session in by_use[-PROTECTED_SESSIONS:]}
         finished = [session for session in by_use if session.done and session.id not in protected]
@@ -612,7 +619,7 @@ class SessionTable:
         self._sessions.pop(victim.id, None)
         if _untold(victim):
             self._past.append(victim)
-        self.stop(victim, LOST_TOO_MANY)
+        return victim
 
     def _end(self, session: CommandSession) -> None:
         """Stop a session's command.

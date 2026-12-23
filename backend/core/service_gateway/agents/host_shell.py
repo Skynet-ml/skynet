@@ -521,9 +521,11 @@ def _bind_runner(conversation_id: str, path: Path, scratch: bool = False) -> Hos
             return runner
         new = _RUNNERS[conversation_id] = HostCommandRunner(path, scratch)
         if runner is not None:
-            runner.stop_all(LOST_FOLDER_CHANGED)
             new.take_over(runner)
-        return new
+    if runner is not None:
+        # Each stop lists the processes, so it must not hold the lock that every chat and the event loop take.
+        runner.stop_all(LOST_FOLDER_CHANGED)
+    return new
 
 
 def host_runner(conversation_id: str, folder: str) -> HostCommandRunner | None:
