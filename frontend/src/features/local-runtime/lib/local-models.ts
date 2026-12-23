@@ -6,12 +6,13 @@
  * Managed, the web account's OpenRouter rows that run on Skynet credits.
  */
 import {
+  HOST_CLI_PROVIDERS,
   SUBSCRIPTION_CLIS,
   type SubscriptionCli,
   subscriptionFromPick,
   subscriptionPick,
 } from "@/shared/lib/cli-providers";
-import { effortsFor } from "@/shared/lib/model-efforts";
+import { EFFORT_ORDER, effortsFor, supportsEffortSlider, unpickedEffort } from "@/shared/lib/model-efforts";
 import { modelLabName } from "@/shared/lib/model-provider";
 import type {
   BlackboxHarness,
@@ -97,22 +98,6 @@ export function webAgentModel(
   if (pick && allModels.some((row) => row.value === pick)) return pick;
   return models[0]?.value ?? null;
 }
-
-// The Mac's own agent CLIs that the local backend can chat through
-// (SKY-1293): a model id is `<provider id>/<model>`. Brand names stay as is.
-// The backend also lists each public ACP registry agent as `acp:<id>`; those
-// are not known ahead, so their label comes from the backend's row.
-export const HOST_CLI_PROVIDERS: Readonly<Record<string, string>> = {
-  "claude-code": "Claude Code",
-  "codex-cli": "Codex",
-  antigravity: "Antigravity",
-  kiro: "Kiro",
-  copilot: "GitHub Copilot",
-  opencode: "OpenCode",
-  pi: "Pi",
-  muse: "Muse",
-  fx: "fx",
-};
 
 /** The host CLI provider id of a `<provider id>/<model>` id, else null. */
 export function hostCliProvider(model: string | null | undefined): string | null {
@@ -575,11 +560,21 @@ export function modelMentions(
       const own = cli ?? (row.byok_provider ? ownKeyName(row) : null);
       const shown = row.display_name?.trim() || row.label;
       const name = own && shown.endsWith(` · ${own}`) ? shown.slice(0, -` · ${own}`.length) : shown;
+      const efforts = supportsEffortSlider(row)
+        ? effortsFor(row.value, [row]).filter(
+            // An older server can list a CLI's level that no request accepts.
+            (level) => level !== "none" && EFFORT_ORDER.includes(level),
+          )
+        : [];
+      // The lowest-level rule of `unpickedEffort` is for credits. A CLI or a key with no known
+      // default gets no level, and then runs at its own.
+      const ownDefault = (cliNames.has(row) || row.byok_provider) && !row.reasoning_default_enabled;
       return {
         value: localRequestModel(row.value, rows)!,
         name,
         source: own ?? (server ? "" : credits),
-        label: own ? `${name} · ${own}` : name,
+        label: own || !server ? `${name} · ${own ?? credits}` : name,
+        ...(efforts.length ? { efforts, defaultEffort: ownDefault ? null : unpickedEffort(row) } : {}),
       };
     });
   return [

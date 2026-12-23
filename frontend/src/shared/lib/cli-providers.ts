@@ -30,6 +30,22 @@ const SUBSCRIPTION_PICK_PREFIX = "subscription:";
 // Radix Select cannot hold an empty value, so "no subscription" has its own.
 export const SUBSCRIPTION_OFF = "off";
 
+// The Mac's own agent CLIs that the local backend can chat through
+// (SKY-1293): a model id is `<provider id>/<model>`. Brand names stay as is.
+// The backend also lists each public ACP registry agent as `acp:<id>`; those
+// are not known ahead, so their label comes from the backend's row.
+export const HOST_CLI_PROVIDERS: Readonly<Record<string, string>> = {
+  "claude-code": "Claude Code",
+  "codex-cli": "Codex",
+  antigravity: "Antigravity",
+  kiro: "Kiro",
+  copilot: "GitHub Copilot",
+  opencode: "OpenCode",
+  pi: "Pi",
+  muse: "Muse",
+  fx: "fx",
+};
+
 /** The subscription menu value of a subscription item. */
 export function subscriptionPick(cli: SubscriptionCli): string {
   return `${SUBSCRIPTION_PICK_PREFIX}${cli}`;

@@ -68,6 +68,11 @@ Object.defineProperty(dom.window.navigator, "clipboard", {
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
 dom.window.matchMedia = (query: string) =>
   ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as never;
+// The provider-logo styles read these from the global scope when they load.
+Object.assign(globalThis, {
+  matchMedia: dom.window.matchMedia,
+  customElements: dom.window.customElements,
+});
 // jsdom has no layout: every table scroller is 600px of content in a 300px box.
 Object.defineProperty(dom.window.HTMLElement.prototype, "scrollWidth", {
   configurable: true,
@@ -119,6 +124,7 @@ const { FileLinkContext } = await import("./markdown-media");
 const { UiActionsContext } = await import("./ui-block-view");
 const { usercontentUrl } = await import("./usercontent");
 const { AgentBubble } = await import("./agent-bubble");
+const { UserBubble } = await import("./user-bubble");
 const highlights = await import("./highlight-cache");
 
 after(() => dom.window.close());
@@ -661,6 +667,74 @@ void test("a link opens in the built-in browser only when Settings says so", asy
     window.removeEventListener("click", quiet);
     setDevicePrefs(DEFAULT_DEVICE_PREFS);
     unregister();
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+void test("a sent message shows its tag inside the text; text with no record is plain", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const opus = { value: "claude-code/opus", label: "Opus 5.5 · Claude Code" };
+  await React.act(async () =>
+    root.render(
+      <>
+        <UserBubble
+          content={"ask @Opus 5.5\u00a0High now"}
+          modelTags={[{ ...opus, effort: "high", at: [[4, 18]] }]}
+        />
+        <UserBubble content="ask @Opus 5.5 now" modelTags={[opus]} />
+      </>,
+    ),
+  );
+  const tokens = () => [
+    ...container.querySelectorAll("[data-user-message-bubble] [data-model-tag]"),
+  ];
+  // The Markdown module and the logo's package load on first use.
+  for (let i = 0; i < 100 && !tokens()[0]?.querySelector("svg"); i++)
+    await React.act(() => new Promise<void>((resolve) => setTimeout(resolve, 100)));
+  try {
+    assert.deepEqual(
+      // The logo's title is not part of the text.
+      tokens().map((el) => el.textContent?.replace("Anthropic", "")),
+      ["@Opus 5.5\u00a0High"],
+    );
+    assert.ok(tokens().every((el) => el.querySelector("svg")), "the provider's logo");
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+void test("a sent message shows no tag in the answers that a model's question holds", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const answers =
+    `User has answered your questions: "Ask @GPT-6?"="@GPT-6". ` +
+    "You can now continue with the user's answers in mind.";
+  await React.act(async () =>
+    root.render(
+      <UserBubble
+        content={`${answers}\n\nask @GPT-6 now`}
+        modelTags={[
+          {
+            value: "codex-cli/gpt",
+            label: "GPT-6 · Codex",
+            at: [[answers.length + 6, answers.length + 12]],
+          },
+        ]}
+      />,
+    ),
+  );
+  const tokens = () => container.querySelectorAll("[data-model-tag]");
+  for (let i = 0; i < 100 && !tokens().length; i++)
+    await React.act(() => new Promise<void>((resolve) => setTimeout(resolve, 100)));
+  try {
+    assert.equal(tokens().length, 1);
+    assert.match(tokens()[0]!.nextSibling?.textContent ?? "", /^ now/);
+  } finally {
     await React.act(async () => root.unmount());
     container.remove();
   }

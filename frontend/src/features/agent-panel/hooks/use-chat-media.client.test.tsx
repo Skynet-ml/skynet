@@ -71,7 +71,9 @@ const { ToastContainer, toast } = await import("react-toastify");
 const { useChatMedia } = await import("./use-chat-media");
 const { useDatasetDraft } = await import("../components/DatasetUploadCard");
 const { splitPastes } = await import("@/shared/ui/agent/pasted-text");
-const { MAX_MEDIA_PER_MESSAGE, freeChatMediaUrls } = await import("../lib/chat-media");
+const { MAX_MEDIA_PER_MESSAGE, freeChatMediaUrls, localMediaUrl } = await import(
+  "../lib/chat-media"
+);
 
 const errors: unknown[] = [];
 toast.error = ((content: unknown) => {
@@ -170,6 +172,62 @@ void test("a sent file's local URL is freed on the next chat switch", async () =
   await React.act(async () => root.unmount());
 });
 
+void test("a draft never deletes or frees the files it adopts from a sent message", async () => {
+  let latest: ReturnType<typeof useChatMedia> | null = null;
+  const keep = (value: ReturnType<typeof useChatMedia>) => {
+    latest = value;
+  };
+  function Harness({ onDraft }: { onDraft: typeof keep }) {
+    onDraft(useChatMedia());
+    return null;
+  }
+  const revoked: string[] = [];
+  const revoke = URL.revokeObjectURL;
+  URL.revokeObjectURL = (url: string) => void revoked.push(url);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await React.act(async () =>
+    root.render(
+      <>
+        <Harness onDraft={keep} />
+        <ToastContainer transition={Instant} autoClose={false} />
+      </>,
+    ),
+  );
+  // The sent turn still plays from these live URLs.
+  const media = [
+    { id: "a", name: "a.png", kind: "image" as const, url: localMediaUrl(image(1)) },
+    { id: "b", name: "b.png", kind: "image" as const, url: localMediaUrl(image(2)) },
+    { id: "d", name: "d.pdf", kind: "document" as const, url: "", card: "c" },
+  ];
+  const before = [uploads, deleted.length];
+
+  await React.act(async () => latest!.adopt(media));
+  assert.equal(latest!.blocked([{ id: "c" }]), null);
+  assert.deepEqual(
+    latest!.ready([{ id: "c" }])!.map((m) => m.id),
+    ["a", "b", "d"],
+  );
+  assert.deepEqual(latest!.filePaths([{ id: "c" }]), ["attachments/d/d.pdf"]);
+  await React.act(async () => latest!.remove("a"));
+  await flush();
+  const close = container.querySelector<HTMLElement>(".Toastify__close-button");
+  assert.ok(close, "the removed-file toast can close");
+  await React.act(async () => close.click());
+  await flush();
+  // The document's card left the draft, so its original does not go.
+  await React.act(async () => latest!.clear([]));
+  await React.act(async () => latest!.adopt(media));
+  await React.act(async () => root.unmount());
+
+  assert.deepEqual([uploads, deleted.length], before);
+  assert.deepEqual(revoked, []);
+  freeChatMediaUrls();
+  URL.revokeObjectURL = revoke;
+  container.remove();
+});
+
 void test("an unmount frees the local URLs of files still in the draft", async () => {
   let latest: ReturnType<typeof useChatMedia> | null = null;
   const keep = (value: ReturnType<typeof useChatMedia>) => {
@@ -191,8 +249,14 @@ void test("an unmount frees the local URLs of files still in the draft", async (
   assert.equal(drafted.length, 2);
   assert.deepEqual(revoked, []);
 
+  const before = deleted.length;
   await React.act(async () => root.unmount());
   assert.deepEqual(revoked, drafted);
+  assert.equal(
+    deleted.length,
+    before,
+    "the chat's own draft leaves its stored files to the server",
+  );
   URL.revokeObjectURL = revoke;
 });
 

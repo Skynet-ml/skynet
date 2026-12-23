@@ -11,6 +11,7 @@ import { JSDOM } from "jsdom";
 import { undo } from "prosemirror-history";
 import type { EditorView } from "prosemirror-view";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import type { ModelTag } from "@/shared/ui/agent/types";
 import type { DraftView } from "../lib/composer-drafts";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
@@ -74,8 +75,8 @@ const chat = (id: string | null): DraftView => ({
 
 type Extra = Partial<React.ComponentProps<typeof Composer>>;
 
-async function mountPanel(first: DraftView, extra: Extra = {}) {
-  window.localStorage.clear();
+async function mountPanel(first: DraftView, extra: Extra = {}, keepStorage = false) {
+  if (!keepStorage) window.localStorage.clear();
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -87,7 +88,8 @@ async function mountPanel(first: DraftView, extra: Extra = {}) {
       <Composer
         chatKey={drafts.draftId}
         value={drafts.draft}
-        onChange={drafts.setDraft}
+        modelTags={drafts.modelTags}
+        onChange={drafts.changeDraft}
         onUpdate={drafts.setDraft}
         onHold={() => drafts.holdDraft(drafts.draftId)}
         onSubmit={() => {}}
@@ -342,5 +344,82 @@ void test("the Mac app's user keeps new drafts after an unlink, and a late fork 
   assert.equal(stored(), "");
   await p.type("after");
   assert.match(stored(), /after/);
+  await p.unmount();
+});
+
+const models = [{ value: "openai/one", label: "Model One" }] as unknown as Extra["models"];
+const TAG: ModelTag = {
+  value: "codex-cli/gpt",
+  label: "GPT-6 · Codex",
+  effort: "high",
+  at: [[4, 15]],
+};
+const TAGGED = "ask @GPT-6\u00a0High";
+const chips = (root: HTMLElement) =>
+  [...root.querySelectorAll("[data-skill-at^='model-']:not([data-model-icon])")]
+    .map((e) => e.textContent)
+    .join("");
+const fillTagged = (p: Awaited<ReturnType<typeof mountPanel>>, id: string) =>
+  React.act(async () => {
+    assert.ok(p.drafts().fillChat(id, { text: TAGGED, modelTags: [TAG] }));
+  });
+
+void test("each chat keeps its own tag records, also over a reload", async () => {
+  const p = await mountPanel(chat("b"), { models });
+  await fillTagged(p, "a");
+  assert.deepEqual(p.drafts().modelTags, []);
+  assert.equal(chips(p.container), "");
+  await p.show(chat("a"));
+  assert.match(chips(p.container), /GPT-6.*High/s);
+  await p.type("please ");
+  const moved = [{ ...TAG, at: [[11, 22]] }];
+  assert.deepEqual(p.drafts().modelTags, moved, "the place moves with the text");
+  await p.show(chat("b"));
+  await p.type("plain");
+  assert.deepEqual(p.drafts().modelTags, []);
+  await p.show(chat("a"));
+  assert.deepEqual(p.drafts().modelTags, moved);
+  await p.unmount();
+
+  const reloaded = await mountPanel(chat("a"), { models }, true);
+  assert.equal(reloaded.drafts().draft, `please ${TAGGED}`);
+  assert.deepEqual(reloaded.drafts().modelTags, moved);
+  assert.match(chips(reloaded.container), /GPT-6.*High/s, "the host is not in the list, but stays");
+  await reloaded.show(chat("b"));
+  assert.equal(reloaded.drafts().draft, "plain");
+  assert.equal(chips(reloaded.container), "");
+  await reloaded.unmount();
+});
+
+void test("Undo brings a deleted tag back with its record, in its own chat only", async () => {
+  const p = await mountPanel(chat("b"), { models });
+  await fillTagged(p, "a");
+  await p.show(chat("a"));
+  await React.act(async () => p.view().dispatch(p.view().state.tr.delete(5, 16)));
+  assert.equal(chips(p.container), "");
+  assert.deepEqual(p.drafts().modelTags, []);
+  await React.act(async () => void undo(p.view().state, p.view().dispatch));
+  assert.equal(p.drafts().draft, TAGGED);
+  assert.deepEqual(p.drafts().modelTags, [TAG]);
+  await p.show(chat("b"));
+  await React.act(async () => void undo(p.view().state, p.view().dispatch));
+  assert.deepEqual([p.drafts().draft, p.drafts().modelTags], ["", []]);
+  await p.unmount();
+});
+
+void test("late text added to a tagged draft keeps the tag, on and off screen", async () => {
+  const p = await mountPanel(chat("b"), { models });
+  await fillTagged(p, "a");
+  await p.show(chat("a"));
+  const { draftId } = p.drafts();
+  await React.act(async () => p.drafts().setDraft((text) => `${text} spoken`));
+  assert.match(chips(p.container), /GPT-6.*High/s);
+  await p.show(chat("b"));
+  await React.act(async () => p.drafts().setDraftOf(draftId, (text) => `${text} late`));
+  assert.deepEqual(p.drafts().modelTags, []);
+  await p.show(chat("a"));
+  assert.equal(p.drafts().draft, `${TAGGED} spoken late`);
+  assert.deepEqual(p.drafts().modelTags, [TAG]);
+  assert.match(chips(p.container), /GPT-6.*High/s);
   await p.unmount();
 });

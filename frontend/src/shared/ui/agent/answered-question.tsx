@@ -9,7 +9,9 @@ import { Button } from "@/shared/ui/primitives/button";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { ForkButton } from "./fork-button";
 import { MessageTime } from "./message-actions";
-import type { AnsweredItem } from "./types";
+import { TaggedText } from "./model-tag-token";
+import { shiftTags } from "./model-tags";
+import type { AnsweredItem, ModelTag } from "./types";
 
 /** A picked answer: a check, then the text. */
 function PickedLine({ children }: { children: React.ReactNode }) {
@@ -121,6 +123,7 @@ export function AnsweredList({ answers, pending = false }: { answers: AnsweredIt
 export function AnsweredQuestion({
   answers,
   note,
+  modelTags,
   text,
   declined = false,
   onEdit,
@@ -130,6 +133,8 @@ export function AnsweredQuestion({
 }: {
   answers: AnsweredItem[];
   note?: string;
+  /** The models the message tags, with their places in `text`; the note is the end of it. */
+  modelTags?: readonly ModelTag[];
   text: string;
   declined?: boolean;
   onEdit?: () => void;
@@ -152,7 +157,14 @@ export function AnsweredQuestion({
         {answers.length > 0 && <AnsweredList answers={answers} />}
         {note && (
           <p dir="auto" className="whitespace-pre-wrap text-sm leading-snug text-foreground">
-            {note}
+            {modelTags?.length ? (
+              <TaggedText
+                text={note}
+                tags={shiftTags(modelTags, note.length - text.length, note.length)}
+              />
+            ) : (
+              note
+            )}
           </p>
         )}
       </div>

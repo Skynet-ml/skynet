@@ -32,6 +32,7 @@ import { appendNarration } from "@/shared/lib/narration";
 import { isTodoTool } from "@/shared/lib/todo-tools";
 
 import type { AgentMessage, AgentStatus, AgentToolCall, ModelTag } from "@/shared/ui/agent/types";
+import { MAX_MODEL_TAGS } from "@/shared/ui/agent/model-tags";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
 import { keptOriginals } from "@/shared/ui/agent/file-originals";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
@@ -97,6 +98,9 @@ export interface SessionEventContext {
   conversationId: string | null;
 }
 
+/** What an edited message sends with its text, in place of what it had. */
+export type EditOptions = Pick<AgentMessage, "media"> & { override?: WizardState };
+
 export interface GeneralistAgentState {
   status: AgentStatus;
   statusLabel: string;
@@ -154,8 +158,15 @@ export interface GeneralistAgentState {
   /** The displayed chat's messages sent mid-turn: steered into the running
    *  turn or queued to run after it. */
   midTurn: MidTurnQueue;
-  /** Returns false when the edit was refused; the editor then stays open. */
-  editAndResend: (messageIndex: number, content: string) => boolean | void;
+  /** Returns false when the edit was refused; the editor then stays open. `modelTags` are the
+   *  models that `content` tags, with their places in it. With `options` the edit sends their
+   *  files. Without, it keeps the message's files. */
+  editAndResend: (
+    messageIndex: number,
+    content: string,
+    modelTags?: readonly ModelTag[],
+    options?: EditOptions,
+  ) => boolean | void;
   retry: () => void;
   stop: () => void;
   /** Answer the pending approval `callId`; `choice` carries the chat scope or a decline note. */
@@ -435,6 +446,17 @@ function blankRuntime(): SessionRuntime {
     source: "local",
     chatAllowedTools: new Set(),
   };
+}
+
+/** Hold the fields a turn overrides, so every later turn of the chat sends them too. */
+function keepExtras(rt: SessionRuntime, override: WizardState): void {
+  const extras: Partial<WizardState> = { ...rt.persistentExtras, ...override };
+  // An undefined key drops an older sticky value for this turn only; kept,
+  // it would hide every later value the wizard snapshot holds for it.
+  for (const [field, value] of Object.entries(override)) {
+    if (value === undefined) delete extras[field as keyof WizardState];
+  }
+  rt.persistentExtras = extras;
 }
 
 // A manual /compact counts as busy: its chat must not be pruned mid-call,
@@ -1658,16 +1680,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const trimmed = message.trim();
       if (!trimmed && !options?.media?.length) return false;
       const key = activeKeyRef.current;
-      if (wizardStateOverride) {
-        const rt = getRuntime(key);
-        const extras: Partial<WizardState> = { ...rt.persistentExtras, ...wizardStateOverride };
-        // An undefined key drops an older sticky value for this turn only; kept,
-        // it would hide every later value the wizard snapshot holds for it.
-        for (const [field, value] of Object.entries(wizardStateOverride)) {
-          if (value === undefined) delete extras[field as keyof WizardState];
-        }
-        rt.persistentExtras = extras;
-      }
+      if (wizardStateOverride) keepExtras(getRuntime(key), wizardStateOverride);
       // A message sent during a manual /compact waits in the chat's queue and
       // runs as the next turn when the compaction ends (Gilad, 2026-11-12).
       if (sessionsRef.current.get(key)?.compacting?.reason === "manual") {
@@ -1708,9 +1721,14 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   );
 
   const editAndResend = React.useCallback(
-    (messageIndex: number, content: string) => {
+    (
+      messageIndex: number,
+      content: string,
+      modelTags: readonly ModelTag[] = [],
+      options?: EditOptions,
+    ) => {
       const trimmed = content.trim();
-      if (!trimmed) return;
+      if (!trimmed && !options?.media?.length) return;
       const key = activeKeyRef.current;
       // T3's rewind refuses a provider with no rollback before it sends anything. The turn runs the
       // model the chip shows, on the chat's side.
@@ -1722,6 +1740,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         return false;
       }
       const current = sessionsRef.current.get(key)?.messages ?? [];
+      if (modelTags.length > MAX_MODEL_TAGS) {
+        toast.info(formatMsg("agent.model_tags.limit", { count: MAX_MODEL_TAGS }));
+        return false;
+      }
       const truncated = current.slice(0, messageIndex);
       const { regenerate, editUserTurn } = editMode(
         current,
@@ -1730,6 +1752,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       );
       steerQueueFor(key).pause();
       const rt = runtimesRef.current.get(key);
+      if (rt && options?.override) keepExtras(rt, options.override);
       if (rt && sessionsRef.current.get(key)?.compacting?.reason === "manual") rt.syncCostAfterTurn = "due";
       // The edit replaces the history, not a hidden request (a wizard Back)
       // that waited for the /compact: it runs when the edited turn ends.
@@ -1738,13 +1761,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         key,
         trimmed,
         truncated,
-        undefined,
+        options?.override,
         regenerate,
         false,
         editUserTurn,
         current[messageIndex]?.compaction,
-        current[messageIndex]?.media,
-        current[messageIndex]?.modelTags,
+        (options ?? current[messageIndex])?.media,
+        modelTags,
       );
       if (rt && held) rt.afterCompact = held;
     },

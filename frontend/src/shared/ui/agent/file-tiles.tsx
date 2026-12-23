@@ -276,6 +276,8 @@ function SharedDraftViewer({
   onRemove: (index: number) => void;
 }) {
   const media = useResolvedMedia(given);
+  // An edited message's originals are stored files, which the chat's resolver loads.
+  const resolve = React.useContext(MediaUrlContext) ?? draftUrl;
   // The open slide's id: an index would move to another slide as tiles come and go.
   const [open, setOpen] = React.useState<string | null>(null);
   const opener = React.useRef<HTMLElement | null>(null);
@@ -317,7 +319,7 @@ function SharedDraftViewer({
           />
         );
       })}
-      <MediaUrlContext.Provider value={draftUrl}>
+      <MediaUrlContext.Provider value={resolve}>
         <MediaViewer
           media={slides}
           index={openIndex < 0 ? null : openIndex}

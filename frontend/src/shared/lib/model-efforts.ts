@@ -36,7 +36,8 @@ export function supportsEffortSlider(model: EffortSource & { supports_thinking?:
   );
 }
 
-const EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+/** Each effort level that the server accepts, weakest first. */
+export const EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 interface UnpickedEffortSource {
   reasoning_efforts?: string[] | null;

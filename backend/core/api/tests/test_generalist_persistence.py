@@ -352,11 +352,14 @@ def test_model_tags_are_stored_and_reach_the_agent_with_the_chats_finished_helpe
 
     async def catalogue(*_args: Any) -> SubagentCatalog:
         """List one model a subagent may use."""
-        return SubagentCatalog({"openai/gpt-test": ()}, "openai/gpt-test", None)
+        return SubagentCatalog({"openai/gpt-test": ("low", "high")}, "openai/gpt-test", None)
 
     monkeypatch.setattr(agent_mod, "run_generalist_agent", capture_stream)
     monkeypatch.setattr(agent_mod, "_turn_subagent_catalog", catalogue)
-    tags = [{"value": "openai/gpt-test", "label": "GPT Test"}]
+    tags = [
+        {"value": "openai/gpt-test", "label": "GPT Test"},
+        {"value": "openai/gpt-test", "label": "GPT Test", "effort": "high", "at": [[4, 13], [20, 29]]},
+    ]
     body = {
         "user_message": "ask it again",
         "chat_history": [],
@@ -369,7 +372,10 @@ def test_model_tags_are_stored_and_reach_the_agent_with_the_chats_finished_helpe
     resp = client.post("/optimizations/generalist-agent", json=body, headers={"Authorization": f"Bearer {token}"})
 
     assert resp.status_code == 200
-    assert seen["model_tags"] == tags
+    assert seen["model_tags"] == [
+        {"value": "openai/gpt-test", "label": "GPT Test"},
+        {"value": "openai/gpt-test", "label": "GPT Test", "effort": "high"},
+    ]
     assert seen["subagents"].earlier == (HelperTask("a" * 12, "openai/gpt-test", None, "look", "looked"),)
     with Session(engine) as session:
         users = session.query(AgentMessageModel).filter_by(role="user").order_by(AgentMessageModel.id).all()
@@ -590,6 +596,24 @@ def test_turn_rejects_unknown_model(
         headers={"Authorization": f"Bearer {_session_token()}"},
     )
     assert resp.status_code == 422
+
+
+def test_a_model_tag_with_a_place_before_the_message_is_refused(persistence_client: tuple[TestClient, Any]) -> None:
+    """The place of a tag counts from the start of the message."""
+    client, _ = persistence_client
+    resp = client.post(
+        "/optimizations/generalist-agent",
+        json={
+            "user_message": "ask @GPT",
+            "chat_history": [],
+            "wizard_state": {},
+            "trust_mode": "ask",
+            "model_tags": [{"value": "openai/gpt-test", "label": "GPT", "at": [[-1, 4]]}],
+        },
+        headers={"Authorization": f"Bearer {_session_token()}"},
+    )
+    assert resp.status_code == 422
+    assert "model_tags" in resp.text
 
 
 def test_unauthenticated_turn_is_rejected(
@@ -2523,6 +2547,92 @@ def test_edit_deletes_the_files_that_only_the_old_turn_named(
     with Session(engine) as session:
         owners = {row.id: row.conversation_id for row in session.query(ChatMediaModel)}
     assert owners == {"img-2": cid}
+
+
+def _edit_with_kept_file(client: TestClient, engine: Engine, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Store a chat whose first turn holds two files and whose second turn holds one.
+
+    Args:
+        client: Bound test client.
+        engine: The SQLite engine.
+        monkeypatch: Pytest fixture used to stub the agent.
+
+    Returns:
+        The chat's id.
+    """
+    _fund(engine)
+    for media_id in ("img-1", "img-2", "img-3", "img-4"):
+        _add_media(engine, media_id, "image")
+    _media_turn(client, monkeypatch, ["img-1", "img-2"], vision=True, persist=True)
+    with Session(engine) as session:
+        cid = session.query(AgentConversationModel).one().id
+    later, _ = _media_turn(
+        client, monkeypatch, ["img-3"], vision=True, persist=True, conversation_id=cid, user_message="later"
+    )
+    assert later.status_code == 200
+    return cid
+
+
+def test_edit_that_sends_a_kept_file_by_its_id_does_not_delete_it(
+    persistence_client: tuple[TestClient, Engine],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An edit names a file of the old turn again: it stays, with no copy, and the dropped files go."""
+    client, engine = persistence_client
+    cid = _edit_with_kept_file(client, engine, monkeypatch)
+
+    resp, _ = _media_turn(
+        client,
+        monkeypatch,
+        ["img-1", "img-4"],
+        vision=True,
+        persist=True,
+        conversation_id=cid,
+        user_message="edited",
+        edit_user_text="look",
+    )
+
+    assert resp.status_code == 200
+    with Session(engine) as session:
+        turn = session.query(AgentMessageModel).filter(AgentMessageModel.role == "user").one()
+        assert turn.router_metadata is not None
+        assert [item["id"] for item in turn.router_metadata["media"]] == ["img-1", "img-4"]
+        assert {row.id: row.conversation_id for row in session.query(ChatMediaModel)} == {"img-1": cid, "img-4": cid}
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_failed_edit_with_a_kept_file_keeps_the_old_turns_and_files(
+    persistence_client: tuple[TestClient, Engine],
+    monkeypatch: pytest.MonkeyPatch,
+    foreign: bool,
+) -> None:
+    """A file that goes away, or that another user owns, fails the edit; the old turns and files stay."""
+    client, engine = persistence_client
+    cid = _edit_with_kept_file(client, engine, monkeypatch)
+    added = "img-4"
+    if foreign:
+        added = "bob-1"
+        _add_media(engine, added, "image", owner="bob@example.com")
+    else:
+        _delete_before_attach(monkeypatch, added)
+
+    resp, _ = _media_turn(
+        client,
+        monkeypatch,
+        ["img-1", added],
+        vision=True,
+        persist=True,
+        conversation_id=cid,
+        user_message="edited",
+        edit_user_text="look",
+    )
+
+    assert resp.status_code == 404
+    with Session(engine) as session:
+        turns = session.query(AgentMessageModel).filter(AgentMessageModel.role == "user").order_by(AgentMessageModel.id)
+        assert [turn.content for turn in turns] == ["look", "later"]
+        owners = {row.id: row.conversation_id for row in session.query(ChatMediaModel)}
+    assert owners == {"img-1": cid, "img-2": cid, "img-3": cid, "img-4": None} | ({"bob-1": None} if foreign else {})
 
 
 def test_send_refuses_a_file_copy_over_the_storage_quota(

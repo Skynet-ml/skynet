@@ -20,12 +20,12 @@ import {
   restartSetup as restartSetupDraft,
   saveDrafts,
   startDrafts,
+  withText,
   type DraftView,
   type DraftsState,
 } from "../lib/composer-drafts";
 
 type SetText = React.Dispatch<React.SetStateAction<string>>;
-type SetTags = React.Dispatch<React.SetStateAction<readonly ModelTag[]>>;
 
 /** The Mac app's drafts belong to its one user, not to an account. */
 export const LOCAL_OWNER = "local";
@@ -34,10 +34,14 @@ export interface ComposerDrafts {
   /** The id of the draft on screen. It stays when a new chat becomes a saved one. */
   draftId: string;
   draft: string;
-  /** Sets the text of the draft that was on screen when the caller got this setter. */
+  /**
+   * Sets the text of the draft that was on screen when the caller got this setter.
+   * The tags stay when the new text only adds to the typed text.
+   */
   setDraft: SetText;
   modelTags: readonly ModelTag[];
-  setModelTags: SetTags;
+  /** The user's own edit of that draft: its text, and the models that it tags. */
+  changeDraft: (text: string, modelTags?: readonly ModelTag[]) => void;
   /** `setDraft` for one draft, for work that ends after a chat change. */
   setDraftOf: (draftId: string, next: React.SetStateAction<string>) => void;
   /** False once the draft's chat is deleted. */
@@ -130,7 +134,7 @@ export function useComposerDrafts(
 
   const setDraftOf = React.useCallback(
     (id: string, next: React.SetStateAction<string>) =>
-      commit((s) => patchDraft(s, id, (d) => ({ text: resolve(next, d.text) }))),
+      commit((s) => patchDraft(s, id, (d) => withText(d, resolve(next, d.text)))),
     [commit],
   );
   const hasDraft = React.useCallback((id: string) => id in latestRef.current.drafts, []);
@@ -178,9 +182,8 @@ export function useComposerDrafts(
     (next) => setDraftOf(draftId, next),
     [draftId, setDraftOf],
   );
-  const setModelTags = React.useCallback<SetTags>(
-    (next) =>
-      commit((s) => patchDraft(s, draftId, (d) => ({ modelTags: resolve(next, d.modelTags) }))),
+  const changeDraft = React.useCallback<ComposerDrafts["changeDraft"]>(
+    (text, tags = []) => commit((s) => patchDraft(s, draftId, () => ({ text, modelTags: tags }))),
     [draftId, commit],
   );
   const { text: draft, modelTags } = state.drafts[draftId]!;
@@ -189,7 +192,7 @@ export function useComposerDrafts(
     draft,
     setDraft,
     modelTags,
-    setModelTags,
+    changeDraft,
     setDraftOf,
     hasDraft,
     holdDraft,

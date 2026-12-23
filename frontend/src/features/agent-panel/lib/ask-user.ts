@@ -20,12 +20,13 @@ export {
   // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 } from "../../../shared/ui/agent/types.ts";
 
+const ANSWERS_HEAD = "User has answered your questions: ";
+const ANSWERS_TAIL = ". You can now continue with the user's answers in mind.";
+
 export const ASK_USER_TOOL = "ask_user";
 
 /** What the agent gets when the user cancels the questions (Claude Code's wording). */
 export const DECLINED_ANSWER = "User declined to answer questions";
-const ANSWERS_HEAD = "User has answered your questions: ";
-const ANSWERS_TAIL = ". You can now continue with the user's answers in mind.";
 
 /** The questions one `ask_user` call showed, with its optional title. */
 export interface AskedSet {

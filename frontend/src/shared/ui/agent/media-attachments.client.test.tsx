@@ -587,6 +587,25 @@ void test("a draft original that keeps its object does not load again when the d
   }
 });
 
+void test("a draft in a chat loads a stored original through the chat's resolver", async () => {
+  const { container, unmount } = await mount(
+    <MediaUrlContext.Provider value={async (m) => m.url || `blob:stored-${m.id}`}>
+      <DraftAttachments
+        files={[{ name: "scan.pdf", text: "Page 1" }]}
+        originals={[{ ...scanOriginal("doc"), url: "" }]}
+        onRemove={() => {}}
+      />
+    </MediaUrlContext.Provider>,
+  );
+  await click(container.querySelector('button[aria-label="Open scan.pdf"]'));
+  await settle();
+  const frame = dialog()?.querySelector("iframe[data-original-file='pdf']");
+  assert.equal(frame?.getAttribute("src"), "blob:stored-doc");
+  await press(dialog()!, "Escape");
+  await settle();
+  await unmount();
+});
+
 void test("typing in a draft does not parse its attached files again (SKY-736)", async () => {
   // filePreview trims a file's text once per parse, so the trims of this text count the parses.
   const text = "col\nparse-probe-1";

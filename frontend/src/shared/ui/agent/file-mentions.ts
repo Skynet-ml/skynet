@@ -83,8 +83,16 @@ export interface ModelMention {
   name: string;
   /** Where it runs: its CLI, its saved key or Skynet credits. Empty when the list has one source. */
   source: string;
-  /** The name its chip shows. */
+  /** The name with its source, unique in the list. */
   label: string;
+  /** The effort levels a tag can choose, lowest first. Absent when the model has none. */
+  efforts?: readonly string[];
+  /** The level the model runs at when a tag names none. */
+  defaultEffort?: string | null;
+  /** The names in the draft that were written for this model. */
+  pinned?: readonly string[];
+  /** The model left the list, but the draft still names it: the menu does not show it. */
+  gone?: boolean;
   /** Its row's logo. */
   icon?: ReactNode;
   /** A CLI, not a model: it is signed out, so its row only says so and cannot be picked. */

@@ -12,10 +12,12 @@ import { DRAFT_KEY_PREFIX, clearStoredDrafts } from "../../../shared/lib/compose
 import type { DraftStorage } from "@/shared/lib/composer-draft-storage";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { joinPastes, splitPastes } from "../../../shared/ui/agent/pasted-text.ts";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { parseStoredModelTags } from "./stored-model-tags.ts";
 
 export interface ComposerDraft {
   text: string;
-  /** Stored whole, so a field that a tag gains later survives a reload. */
+  /** The models that the text tags, with their places in it. */
   modelTags: readonly ModelTag[];
 }
 
@@ -53,11 +55,10 @@ const MAX_STORED_CHARS = 100_000;
 const EMPTY: ComposerDraft = { text: "", modelTags: [] };
 
 /**
- * No text and no model tags. A file card and a dataset card are part of the
- * text. `fillChat` also asks for what a draft holds outside this state.
+ * No text. A model tag, a file card and a dataset card are part of the text.
+ * `fillChat` also asks for what a draft holds outside this state.
  */
-export const isEmptyDraft = ({ text, modelTags }: ComposerDraft): boolean =>
-  !text.trim() && !modelTags.length;
+export const isEmptyDraft = ({ text }: Pick<ComposerDraft, "text">): boolean => !text.trim();
 
 export const NEW_CHAT_SLOT = "new";
 export const SETUP_SLOT = "setup";
@@ -99,12 +100,8 @@ function readDraft(
     const { text, modelTags } = saved as { text?: unknown; modelTags?: unknown };
     return {
       text: typeof text === "string" ? text : "",
-      modelTags: Array.isArray(modelTags)
-        ? modelTags.filter(
-            (tag): tag is ModelTag =>
-              typeof tag?.value === "string" && typeof tag?.label === "string",
-          )
-        : [],
+      // A tag with no place comes from an older draft: its text is plain text.
+      modelTags: (parseStoredModelTags(modelTags) ?? []).filter((tag: ModelTag) => tag.at),
     };
   } catch {
     return EMPTY;
@@ -242,6 +239,15 @@ export function patchDraft(
   const draft = state.drafts[id];
   if (!draft) return state;
   return { ...state, drafts: { ...state.drafts, [id]: { ...draft, ...patch(draft) } } };
+}
+
+/**
+ * A draft with a text that a program wrote. Words or a file card after the
+ * typed text leave the tags where they are; any other change makes it plain text.
+ */
+export function withText({ text, modelTags }: ComposerDraft, next: string): ComposerDraft {
+  const added = splitPastes(next).text.startsWith(splitPastes(text).text.trimEnd());
+  return { text: next, modelTags: added ? modelTags : [] };
 }
 
 /** Drop the draft of a chat that is gone. The chat on screen gets an empty one. */

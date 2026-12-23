@@ -9,6 +9,7 @@ import * as React from "react";
 import { JSDOM, VirtualConsole } from "jsdom";
 import type { EditorView } from "prosemirror-view";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import type { ModelTag } from "@/shared/ui/agent/types";
 
 // An error thrown in a page event handler does not reach the test; jsdom only
 // reports it. The test fails on the errors that its run reported.
@@ -346,7 +347,8 @@ void test("a computer access card opens the minimized chat", async () => {
 
 const at = "2026-12-06T10:00:00Z";
 const wait = (ms: number) => React.act(async () => new Promise((r) => setTimeout(r, ms)));
-const tags = [{ value: "openai/one", label: "Model One" }];
+const tagText = "@Model One";
+const tags: ModelTag[] = [{ value: "openai/one", label: "Model One", at: [[0, 10]] }];
 
 /** Answer the reads of the saved chats "a", "b" and "c". */
 function savedChat(url: string, init?: RequestInit): unknown {
@@ -375,7 +377,7 @@ function savedChat(url: string, init?: RequestInit): unknown {
 }
 
 /** Store a draft of chat "a", as an earlier visit left it. */
-function storeDraft(text: string) {
+function storeDraft(text: string, modelTags: ModelTag[] = []) {
   localStorage.clear();
   const view = {
     owner: "t@example.test",
@@ -385,7 +387,7 @@ function storeDraft(text: string) {
     setup: false,
   };
   const state = startDrafts(view, null);
-  saveDrafts(null, patchDraft(state, state.shown, () => ({ text, modelTags: tags })), localStorage);
+  saveDrafts(null, patchDraft(state, state.shown, () => ({ text, modelTags })), localStorage);
 }
 
 const storedDrafts = () =>
@@ -614,7 +616,7 @@ void test("the next Send reads a commented file again whose read failed", async 
 
 // A failed send does not refill the composer: the message stays in its chat with "Try again".
 void test("a send that fails after a chat change stays whole in the chat that sent it", async () => {
-  storeDraft("from a");
+  storeDraft(`${tagText} from a`, tags);
   const turns: Array<Record<string, unknown>> = [];
   let drop: () => void = () => {};
   const realFetch = globalThis.fetch;
@@ -640,7 +642,7 @@ void test("a send that fails after a chat change stays whole in the chat that se
   const chatText = () => container.textContent ?? "";
   try {
     await wait(300);
-    assert.equal(editor(container).textContent, "from a");
+    assert.match(editor(container).textContent ?? "", /Model One.*from a/);
     const input = container.querySelector<HTMLInputElement>('input[type="file"][multiple]')!;
     Object.defineProperty(input, "files", {
       configurable: true,
@@ -759,7 +761,7 @@ async function renderDraft(kind: string | undefined, search = "") {
       setup: false,
     };
     const state = startDrafts(view, null);
-    const tagged = patchDraft(state, state.shown, () => ({ modelTags: tags }));
+    const tagged = patchDraft(state, state.shown, () => ({ text: tagText, modelTags: tags }));
     saveDrafts(null, tagged, localStorage);
   }
   const turns: string[] = [];
@@ -861,6 +863,107 @@ for (const kind of Object.keys(DRAFT_CONTENT)) {
     }
   });
 }
+
+/** Open chat "a" with a tag, a file and a comment in its draft, then edit its message. */
+async function openEdit() {
+  const p = await renderDraft("model tags", "chat=a");
+  const deleted: string[] = [];
+  const answers = answer;
+  let uploads = 0;
+  answer = (url, init) => {
+    const { pathname } = new URL(url, "https://example.test");
+    if (init?.method === "DELETE") deleted.push(pathname);
+    if (pathname.endsWith("/agent/media") && init?.method === "POST")
+      return { id: `file-${++uploads}`, name: "any.png", kind: "image" };
+    return answers(url, init);
+  };
+  await pick(p.container, new File([new Uint8Array(3)], "own.png", { type: "image/png" }));
+  await DRAFT_CONTENT["a line comment"]!.put(p.container);
+  await wait(100);
+  const own = {
+    stored: storedTexts(),
+    comments: JSON.stringify(wizard.lineComments),
+  };
+  assert.match(own.stored, /@Model One/);
+  const forms = () => [...p.container.querySelectorAll("form")].filter((f) => editor(f));
+  const editForm = () => (forms().length > 1 ? forms()[0]! : null);
+  await press("Edit and resend", p.container);
+  await wait(50);
+  assert.ok(editForm(), "the edit has its own composer");
+  assert.equal(editor(editForm()!).textContent, "hello a", "it opens with the message alone");
+  assert.doesNotMatch(editForm()!.innerHTML, /own\.png|Rename it|Model One/);
+  await type(editForm()!, " edited");
+  await pick(editForm()!, new File([new Uint8Array(3)], "edit.png", { type: "image/png" }));
+  await wait(100);
+  assert.match(editForm()!.innerHTML, /edit\.png/);
+  return {
+    ...p,
+    deleted,
+    editForm,
+    /** The draft of "a" is on screen and stored as it was before the edit. */
+    checkOwn: () => {
+      const form = forms().at(-1)!;
+      assert.equal(editor(form).textContent?.includes("Model One"), true);
+      assert.match(form.innerHTML, /own\.png/);
+      assert.match(form.innerHTML, /Rename it/);
+      assert.doesNotMatch(form.innerHTML, /edited|edit\.png/);
+      assert.equal(JSON.stringify(wizard.lineComments), own.comments);
+      assert.ok(storedTexts().includes(own.stored));
+      assert.ok(!deleted.some((path) => path.includes("file-1")), "the draft's file stays");
+    },
+  };
+}
+
+for (const end of ["Cancel", "Save"]) {
+  void test(`an edit of a message leaves the chat's draft as it was after ${end}`, async () => {
+    const p = await openEdit();
+    try {
+      p.checkOwn();
+      if (end === "Cancel") {
+        await React.act(async () => {
+          editor(p.editForm()!).dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+          );
+        });
+      } else await send(p.editForm()!);
+      await wait(100);
+      assert.equal(p.editForm(), null, "the edit closed");
+      p.checkOwn();
+      assert.equal(p.turns.length, end === "Save" ? 1 : 0);
+      if (end === "Save") {
+        assert.match(p.turns[0]!, /hello a edited/);
+        assert.match(p.turns[0]!, /file-2/);
+        assert.doesNotMatch(p.turns[0]!, /file-1|Rename it|Model One|openai\/one/);
+      } else assert.ok(p.deleted.some((path) => path.includes("file-2")), "its new file goes");
+    } finally {
+      await p.close();
+    }
+  });
+}
+
+void test("a chat switch during an edit mixes no draft with the edit", async () => {
+  const p = await openEdit();
+  const open = async (id: string) => {
+    await p.show(`chat=${id}`);
+    await wait(100);
+  };
+  try {
+    await open("b");
+    assert.equal(p.editForm(), null, "b opens with no edit");
+    assert.equal(editor(p.container).textContent, "");
+    assert.doesNotMatch(p.held(), /edited|edit\.png|own\.png|Rename it|Model One/);
+    await type(p.container, "only b");
+    await open("a");
+    assert.equal(p.editForm(), null, "the switch ended the edit");
+    p.checkOwn();
+    assert.doesNotMatch(storedTexts(), /edited/);
+    assert.equal(p.turns.length, 0);
+    await open("b");
+    assert.equal(editor(p.container).textContent, "only b");
+  } finally {
+    await p.close();
+  }
+});
 
 const deleteOwnAccount = async () => {
   await press("Delete account");

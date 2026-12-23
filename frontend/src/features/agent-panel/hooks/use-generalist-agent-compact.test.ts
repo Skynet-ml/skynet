@@ -6,10 +6,11 @@ import * as React from "react";
 import { JSDOM } from "jsdom";
 
 const stubs: Record<string, string> = {
-  "react-toastify": "export const toast = { info(text) { globalThis.infoTestToasts?.push(text); }, error() {} };",
+  "react-toastify":
+    "export const toast = { info(text) { globalThis.infoTestToasts?.push(text); }, error() {} };",
   "@/features/local-runtime":
     "export const localAgentEffort = () => null;" +
-    "export const localAgentModel = async () => null;" +
+    "export const localAgentModel = async (pick) => pick;" +
     "export const localModelRefusalMessage = () => null;" +
     "export const useLocalStatus = () => ({});" +
     "export const hostCliCapabilities = () => null;" +
@@ -110,7 +111,11 @@ async function mountChat() {
   for (const [i, text] of ["one", "two"].entries()) {
     await act(() => agent.current!.send(text));
     await act(() => {
-      calls[i]!.handlers.onConversationMeta!({ conversation_id: "c1", title: null, user_message_id: 10 + i });
+      calls[i]!.handlers.onConversationMeta!({
+        conversation_id: "c1",
+        title: null,
+        user_message_id: 10 + i,
+      });
       calls[i]!.handlers.onMessagePatch!(`re ${text}`);
       calls[i]!.handlers.onDone!(done(`re ${text}`));
       calls[i]!.close();
@@ -273,6 +278,61 @@ test("an edit of an earlier message during /compact still cancels the compaction
     await unmount();
   }
 });
+
+const editTag = {
+  value: "codex-cli/gpt",
+  label: "GPT · Codex",
+  effort: "high",
+  at: [[5, 14]] as const,
+};
+const editImage = { id: "old", name: "old.png", kind: "image" as const, url: "/i" };
+const editKinds = {
+  text: {},
+  image: { media: [editImage] },
+  tag: {},
+  dataset: { override: { staged_dataset_id: "staged" } as never },
+};
+// A managed model, a model on the user's own key, and a CLI of this Mac.
+for (const model of ["openai/gpt-5", "custom/mine/gpt", "codex-cli/gpt"]) {
+  for (const running of [false, true]) {
+    for (const [kind, options] of Object.entries(editKinds)) {
+      const tags = kind === "tag" ? [editTag] : undefined;
+      const text = kind === "tag" ? "one, @GPT\u00a0High" : "one, edited";
+      test(`an edit with ${kind} on ${model} is sent once, whole, ${running ? "during" : "without"} a /compact`, async () => {
+        const { agent, calls, compacts, act, unmount } = await mountChat();
+        try {
+          if (running) await act(() => agent().compact(""));
+          await act(settle);
+          await act(() => agent().setModel(model));
+          let accepted: boolean | void = false;
+          await act(() => {
+            accepted = agent().editAndResend(0, text, tags, options);
+          });
+          assert.notEqual(accepted, false);
+          // The cut-off summary call ends late; it must start nothing.
+          await act(() => compacts[0]?.close());
+          await act(settle);
+          assert.equal(compacts.length, running ? 1 : 0);
+          if (running) assert.equal(compacts[0]!.handlers.signal.aborted, true);
+          assert.equal(calls.length, 3);
+          const { req } = calls[2]!;
+          assert.equal(req.user_message, text);
+          assert.equal(req.model, model);
+          assert.deepEqual(req.chat_history, []);
+          assert.deepEqual(req.media_ids, kind === "image" ? ["old"] : undefined);
+          assert.deepEqual(req.model_tags, tags);
+          assert.equal(
+            (req.wizard_state as Record<string, unknown>).staged_dataset_id,
+            kind === "dataset" ? "staged" : undefined,
+          );
+          assert.deepEqual(agent().midTurn.queued, []);
+        } finally {
+          await unmount();
+        }
+      });
+    }
+  }
+}
 
 test("a message sent during a threshold compaction goes into the turn's queue and runs after the turn", async () => {
   const { agent, calls, act, unmount } = await mountChat();
@@ -503,7 +563,11 @@ test("a failed cost read after an edit reads again when the next turn ends", asy
     await act(settle);
     assert.deepEqual(loads, [id, id]);
   } finally {
-    Object.assign(globalThis, { loadTestCalls: undefined, loadTestFails: 0, loadTestDetail: undefined });
+    Object.assign(globalThis, {
+      loadTestCalls: undefined,
+      loadTestFails: 0,
+      loadTestDetail: undefined,
+    });
     await unmount();
   }
 });

@@ -18,3 +18,27 @@ test("parseStoredModelTags drops bad entries and returns undefined when nothing 
     undefined,
   );
 });
+
+test("parseStoredModelTags keeps the effort of a tag, and an old tag stays without one", () => {
+  assert.deepEqual(
+    parseStoredModelTags([
+      { value: "a", label: "A", effort: "high" },
+      { value: "b", label: "B" },
+      { value: "c", label: "C", effort: 3 },
+    ]),
+    [
+      { value: "a", label: "A", effort: "high" },
+      { value: "b", label: "B" },
+      { value: "c", label: "C" },
+    ],
+  );
+});
+
+test("parseStoredModelTags keeps the places of a tag and drops places that are not valid", () => {
+  const tag = { value: "a", label: "A" };
+  assert.deepEqual(parseStoredModelTags([{ ...tag, at: [[4, 6], [9, 11]] }]), [
+    { ...tag, at: [[4, 6], [9, 11]] },
+  ]);
+  for (const at of ["4", [[4]], [[4, "6"]], [[-1, 2]], [[1.5, 2]]])
+    assert.deepEqual(parseStoredModelTags([{ ...tag, at }])?.[0]?.at ?? [], [], JSON.stringify(at));
+});

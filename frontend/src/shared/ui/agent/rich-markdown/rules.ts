@@ -37,7 +37,7 @@ const M = schema.marks;
  */
 function markRule(pattern: RegExp, type: MarkType): InputRule {
   return new InputRule(pattern, (state, match, start, end) => {
-    const [, pre = "", , inner = ""] = match;
+    const [, pre = "", all = "", inner = ""] = match;
     if (!inner.trim() || /^\s|\s$/.test(inner)) return null;
     const $from = state.doc.resolve(start);
     if ($from.parent.type.spec.code) return null;
@@ -45,9 +45,10 @@ function markRule(pattern: RegExp, type: MarkType): InputRule {
     const before = $from.parent.textBetween(0, $from.parentOffset) + pre;
     if (/(^|[^\\])(\\\\)*\\$/.test(before)) return null;
     const from = start + pre.length;
-    const marks = $from.marks().filter((m) => m.type !== type);
-    const tr = state.tr.replaceWith(from, end, schema.text(inner, [...marks, type.create()]));
-    return tr.removeStoredMark(type);
+    const contentFrom = from + (all.length - inner.length) / 2;
+    // Only the delimiters go away: the text between them keeps its own marks and its tagged models.
+    const tr = state.tr.delete(contentFrom + inner.length, end).delete(from, contentFrom);
+    return tr.addMark(from, from + inner.length, type.create()).removeStoredMark(type);
   });
 }
 

@@ -4,13 +4,15 @@ import { test } from "node:test";
 
 import type { AgentMessage } from "@/shared/ui/agent/types";
 
-const agentUi = ["line-comments", "pasted-text"].map((name) => `@/shared/ui/agent/${name}`);
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (agentUi.includes(specifier)) {
-      const file = `../../../shared/ui/agent/${specifier.split("/").pop()}.ts`;
-      return { shortCircuit: true, url: new URL(file, import.meta.url).href };
-    }
+    const base = specifier.startsWith("@/")
+      ? new URL(`../../../${specifier.slice(2)}`, import.meta.url)
+      : specifier.startsWith("./") && context.parentURL?.includes("/shared/")
+        ? new URL(specifier, context.parentURL)
+        : null;
+    if (base && !/\.[a-z]+$/.test(base.pathname))
+      return { shortCircuit: true, url: `${base.href}.ts` };
     return nextResolve(specifier, context);
   },
 });
@@ -29,7 +31,7 @@ const agent = (content: string): AgentMessage => ({ role: "assistant", content }
 const chat = [user("first"), agent("one"), user("second"), agent("two")];
 
 test("a user message forks before itself and refills the composer", () => {
-  assert.deepEqual(forkSlice(chat, 2), { history: chat.slice(0, 2), draft: "second", media: [], modelTags: [] });
+  assert.deepEqual(forkSlice(chat, 2), { history: chat.slice(0, 2), draft: "second", modelTags: [], media: [] });
 });
 
 test("a user message with media puts its media back into the composer", () => {
@@ -44,8 +46,8 @@ test("a user message with line comments refills the composer with its text only"
 });
 
 test("an assistant message forks after itself with an empty composer", () => {
-  assert.deepEqual(forkSlice(chat, 1), { history: chat.slice(0, 2), draft: "", media: [], modelTags: [] });
-  assert.deepEqual(forkSlice(chat, 3), { history: chat, draft: "", media: [], modelTags: [] });
+  assert.deepEqual(forkSlice(chat, 1), { history: chat.slice(0, 2), draft: "", modelTags: [], media: [] });
+  assert.deepEqual(forkSlice(chat, 3), { history: chat, draft: "", modelTags: [], media: [] });
 });
 
 test("an index that names no message gives no fork", () => {
@@ -129,6 +131,26 @@ test("a fork copies no cost, but keeps the compaction summary", () => {
 });
 
 test("a user message with tagged models puts them back into the composer", () => {
-  const modelTags = [{ value: "codex-cli/gpt", label: "GPT-6 · Codex" }];
-  assert.deepEqual(forkSlice([user("ask", { modelTags })], 0)?.modelTags, modelTags);
+  const modelTags = [
+    { value: "codex-cli/gpt", label: "GPT-6 · Codex", at: [[4, 10]] as const },
+    {
+      value: "claude-code/opus",
+      label: "Opus 5.5 · Claude Code",
+      effort: "high",
+      at: [[15, 29]] as const,
+    },
+  ];
+  const draft = "ask @GPT-6 and @Opus 5.5\u00a0High";
+  const slice = forkSlice([user(draft, { modelTags })], 0);
+  assert.equal(slice?.draft, draft);
+  assert.deepEqual(slice?.modelTags, modelTags);
+});
+
+test("a fork of a message with no record of a tag gives plain text", () => {
+  const old = [{ value: "codex-cli/gpt", label: "GPT-6 · Codex" }];
+  for (const modelTags of [undefined, old]) {
+    const slice = forkSlice([user("ask @GPT-6", { modelTags })], 0);
+    assert.equal(slice?.draft, "ask @GPT-6");
+    assert.deepEqual(slice?.modelTags, []);
+  }
 });

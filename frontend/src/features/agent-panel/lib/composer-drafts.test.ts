@@ -11,11 +11,13 @@ import {
   patchDraft,
   saveDrafts,
   startDrafts,
+  withText,
 } from "./composer-drafts.ts";
 import {
   clearStoredDrafts,
   type DraftStorage,
 } from "../../../shared/lib/composer-draft-storage.ts";
+import type { ModelTag } from "@/shared/ui/agent/types";
 import { attachedFile, joinPastes, splitPastes } from "../../../shared/ui/agent/pasted-text.ts";
 
 function memoryStorage(): DraftStorage & { map: Map<string, string> } {
@@ -155,16 +157,46 @@ test("the setup chat's draft is not the new chat's draft", () => {
 test("a reload brings back the drafts of saved chats and of the new chat, with every tag field", () => {
   const storage = memoryStorage();
   const before = page(saved("a"), storage);
-  const tag = { value: "m/one", label: "One", effort: "high" };
-  before.patch({ text: "for a", modelTags: [tag] });
+  const tag: ModelTag = { value: "m/one", label: "One · Host", effort: "high", at: [[4, 13]] };
+  before.patch({ text: "for @One\u00a0High a", modelTags: [tag] });
   before.show(NEW);
   before.type("new");
   const after = page(saved("a"), storage);
-  assert.deepEqual(after.draft(), { text: "for a", modelTags: [tag] });
+  assert.deepEqual(after.draft(), { text: "for @One\u00a0High a", modelTags: [tag] });
   after.show(NEW);
   assert.equal(after.text(), "new");
   after.type("");
   assert.equal(page(NEW, storage).text(), "", "a sent draft does not return");
+});
+
+test("an older stored draft with no tag places loads as plain text", () => {
+  const { at: _at, ...noPlace } = TAG;
+  for (const modelTags of [
+    [noPlace],
+    [{ ...noPlace, at: [] }],
+    [{ ...noPlace, at: "0-10" }],
+    [{ ...noPlace, at: [[0], [-1, 3], ["0", "10"], null] }],
+    [null, 3, { at: [[0, 10]] }],
+    "none",
+    undefined,
+  ]) {
+    const storage = memoryStorage();
+    page(saved("a"), storage).type("x");
+    const [key] = storage.map.keys();
+    storage.map.set(key!, JSON.stringify({ text: "@Model One go", modelTags }));
+    assert.deepEqual(page(saved("a"), storage).draft(), { text: "@Model One go", modelTags: [] });
+  }
+});
+
+test("text added after the typed text keeps the tags, and any other new text drops them", () => {
+  const draft = { text: "@Model One ", modelTags: [TAG] };
+  const card = attachedFile("notes.txt", "BODY");
+  const withCard = joinPastes({ ...splitPastes(draft.text), files: [card] });
+  for (const next of [`${draft.text}more`, "@Model One\n\nmore", withCard])
+    assert.deepEqual(withText(draft, next), { text: next, modelTags: [TAG] });
+  assert.deepEqual(withText({ ...draft, text: withCard }, draft.text).modelTags, [TAG]);
+  for (const next of ["", "see @Model One", "@Model"])
+    assert.deepEqual(withText(draft, next), { text: next, modelTags: [] });
 });
 
 test("a deleted chat leaves no draft in the storage", () => {
@@ -210,12 +242,13 @@ test("text typed before the session loads stays, and an untouched draft loads th
   assert.equal(typed.text(), "typed early");
 });
 
-const TAG = { value: "openai/one", label: "Model One" };
+const TAG: ModelTag = { value: "openai/one", label: "Model One", at: [[0, 10]] };
 for (const [name, own, empty] of [
   ["nothing", {}, true],
   ["only spaces", { text: "  " }, true],
   ["text", { text: "own" }, false],
-  ["model tags", { modelTags: [TAG] }, false],
+  ["a model tag", { text: "@Model One", modelTags: [TAG] }, false],
+  ["the record of a deleted tag", { modelTags: [TAG] }, true],
 ] as const) {
   test(`a draft with ${name} is ${empty ? "empty" : "not empty"} for the save and for a late session`, () => {
     const storage = memoryStorage();

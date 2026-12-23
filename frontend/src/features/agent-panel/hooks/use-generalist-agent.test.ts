@@ -1581,21 +1581,75 @@ test("a reload leaves a failed turn on view with its error", async () => {
   }
 });
 
-test("a turn sends its tagged models, and an edit and a retry send them again", async () => {
+test("a turn sends its tagged models with their effort, and an edit and a retry send them again", async () => {
   const { agent, calls, act, unmount } = await mount();
-  const modelTags = [{ value: "codex-cli/gpt", label: "GPT-6 · Codex" }];
+  const gpt = { value: "codex-cli/gpt", label: "GPT-6 · Codex" };
+  const modelTags = [{ ...gpt, effort: "high", at: [[4, 15]] as const }];
+  const finish = (n: number) =>
+    act(() => {
+      calls[n]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "ask" });
+      calls[n]!.handlers.onDone!(done);
+    });
   try {
-    await act(() => agent().send("ask GPT-6", undefined, { modelTags }));
+    await act(() => agent().send("ask @GPT-6\u00a0High", undefined, { modelTags }));
     assert.deepEqual(calls[0]!.req.model_tags, modelTags);
     assert.deepEqual(agent().messages[0]?.modelTags, modelTags);
+    await finish(0);
+    await act(() => agent().editAndResend(0, "ask @GPT-6\u00a0High again", modelTags));
+    assert.deepEqual(calls[1]!.req.model_tags, modelTags);
+    await act(() => agent().retry());
+    assert.deepEqual(calls[2]!.req.model_tags, modelTags);
+    await finish(2);
+    const low = [{ ...gpt, effort: "low", at: [[4, 14]] as const }];
+    await act(() => agent().editAndResend(0, "ask @GPT-6\u00a0Low again", low));
+    assert.deepEqual(calls[3]!.req.model_tags, low);
+  } finally {
+    await unmount();
+  }
+});
+
+test("an edit that records no tag sends none, whatever its text says", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("Start the plan with @GPT-6"));
     await act(() => {
       calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "ask" });
       calls[0]!.handlers.onDone!(done);
     });
-    await act(() => agent().editAndResend(0, "ask GPT-6 again"));
-    assert.deepEqual(calls[1]!.req.model_tags, modelTags);
-    await act(() => agent().retry());
-    assert.deepEqual(calls[2]!.req.model_tags, modelTags);
+    await act(() => agent().editAndResend(0, "Start the plan with @GPT-6 now"));
+    assert.equal("model_tags" in calls[1]!.req, false);
+  } finally {
+    await unmount();
+  }
+});
+
+test("an edit with its own tags, files and settings sends those in place of the old ones", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const old = [{ value: "codex-cli/gpt", label: "GPT-6 · Codex" }];
+  const next = [{ value: "claude-cli/opus", label: "Opus · Claude" }];
+  const shot = { id: "m-1", name: "a.png", kind: "image" as const, url: "" };
+  const other = { ...shot, id: "m-2", name: "b.png" };
+  try {
+    await act(() => agent().send("first", undefined, { modelTags: old, media: [shot] }));
+    await act(() => {
+      calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "first" });
+      calls[0]!.handlers.onDone!(done);
+    });
+    await act(() =>
+      agent().editAndResend(0, "second", next, {
+        media: [other],
+        override: { job_name: "from the edit" },
+      }),
+    );
+    assert.deepEqual(calls[1]!.req.model_tags, next);
+    assert.deepEqual(calls[1]!.req.media_ids, ["m-2"]);
+    assert.equal(calls[1]!.req.wizard_state?.job_name, "from the edit");
+    await act(() => calls[1]!.handlers.onDone!(done));
+    // The user removed the tag and the text, and kept a file.
+    await act(() => agent().editAndResend(0, "", undefined, { media: [other] }));
+    assert.equal(calls.length, 3);
+    assert.equal("model_tags" in calls[2]!.req, false);
+    assert.deepEqual(calls[2]!.req.media_ids, ["m-2"]);
   } finally {
     await unmount();
   }
