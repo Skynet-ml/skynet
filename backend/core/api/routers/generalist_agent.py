@@ -116,6 +116,7 @@ from ...service_gateway.agents.subagents import get_subagent_stops as get_pi_sub
 from ...service_gateway.agents.workspace_tools import DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, DRAFT_FILES_FIELD
 from ...service_gateway.embedding_pipeline import queue_conversation_embed
 from ...service_gateway.language_models import usage_by_model_from_history
+from ...storage.code_state import CodeState, fold_calls, restore_lost_calls
 from ...storage.models import AgentConversationModel, AgentMessageModel, ChatMediaModel, SetupDraftModel
 from ..agent_engine import engine_agent_model
 from ..auth import AuthenticatedUser, get_authenticated_user, is_api_token
@@ -505,7 +506,7 @@ class ConfirmApprovalRequest(BaseModel):
     note: str | None = Field(
         default=None,
         max_length=DECLINE_NOTE_MAX_CHARS,
-        description="With a decline: what the agent should do instead. The agent reads it as user text.",
+        description="What the user wrote with the decision. The agent reads it as user text.",
     )
 
 
@@ -921,6 +922,9 @@ def _turn_owner(
         if row.username != username and (attaches_media or replaces_turns or row.repo_provider == LOCAL_PROVIDER):
             raise DomainError("agent.conversation.forbidden", status=403)
         claim = TurnClaim(row.username, datetime.now(UTC), row.activity, row.activity_at, turn_may_run(row))
+        if not claim.overlaps:
+            # The new turn's own calls must never look like the ones of a turn that died.
+            restore_lost_calls(session, conversation_id)
         row.activity = ACTIVITY_WORKING
         row.activity_at = claim.beat
         session.commit()
@@ -1140,7 +1144,7 @@ def _chat_code_mode(session: Session, conversation_id: str, wanted: bool) -> boo
         return wanted
     if row.code_mode is None:
         row.code_mode = wanted
-    return row.code_mode
+    return bool(row.code_mode)
 
 
 def _save_ai_title(job_store, conversation_id: str, cut_title: str, title: str) -> bool:
@@ -1572,7 +1576,7 @@ def _persist_assistant_turn(
             conversation_id=conversation_id,
             role="assistant",
             content=content,
-            tool_calls=tool_calls or None,
+            tool_calls=fold_calls(session, conversation_id, tool_calls) or None,
             model=model,
             wizard_state_before=wizard_state_before,
             wizard_state_after=wizard_state_after,
@@ -4206,6 +4210,10 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 subagents=subagents,
                 code_mode=req.code_mode,
                 speculative_calls=req.speculative_calls,
+                # An editor's turn is stored in the owner's chat too, so its changes have the same record.
+                code_journal=CodeState(engine, conversation_id, owner)
+                if engine is not None and conversation_id and user_message_id is not None
+                else None,
             ):
                 if event.get("event") == "context_usage":
                     reported = _ring_total(event.get("data"))
@@ -4488,7 +4496,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 persisted for the replica that owns the stream to pick up.
         """
         # The extras go first, so the waiting tool finds them as soon as the decision lands.
-        post_approval_choice(current_user.username, req.call_id, req.scope, req.note if not req.approved else None)
+        post_approval_choice(current_user.username, req.call_id, req.scope, req.note)
         resolved = get_approval_registry().resolve_or_persist(
             approval_key(req.call_id, current_user.username), req.approved
         )

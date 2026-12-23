@@ -21,7 +21,12 @@ from typing import Any, cast
 
 import dspy
 import pytest
+from sqlalchemy import Engine, create_engine, select
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 
+from ...storage.code_state import CodeState, fold_calls, restore_lost_calls
+from ...storage.models import AgentCodeCallModel, AgentConversationModel, AgentMessageModel, Base
 from ..agents import code_mode as code_mode_module
 from ..agents import generalist as generalist_module
 from ..agents.agent_program import AgentProgram
@@ -507,6 +512,114 @@ async def test_the_chat_shows_the_first_and_the_last_rows_of_many_calls(monkeypa
     ends = [event["data"]["id"] for event in events if event["event"] == "tool_end"]
     assert len(ends) == 6
     assert events[-1]["data"]["outcome"]["calls"] == 20
+    assert events[-1]["data"]["outcome"]["more"] == {"reads": 15}
+
+
+def _chat_db() -> Engine:
+    """Build an in-memory database with one chat.
+
+    Returns:
+        The engine.
+    """
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="a", username="alice", title="t"))
+        session.commit()
+    return engine
+
+
+async def test_the_stored_turn_names_every_change_of_a_long_script() -> None:
+    """The chat shows some rows of 1,000 writes, and the stored turn has a short record of each one."""
+    engine = _chat_db()
+    events: list[dict[str, Any]] = []
+    tools = _gated(_Log(seconds=0), ApprovalRegistry(), observe_calls(events.append), asks=False)
+    driver = _Driver(tools, events, journal=CodeState(engine, "a", "alice"))
+    await driver.start()
+    for seq in range(1_000):
+        await driver.call(seq, _WRITE if seq else _READ, f"notes/{seq}.txt" + "x" * 5_000 * (seq == 500))
+    await driver.end(value=1)
+
+    outcome = events[-1]["data"]["outcome"]
+    shown = [e for e in events if e["event"] == "tool_start" and e["data"].get("parent_id")]
+    assert len(shown) == 121
+    assert outcome["more"] == {"changes": 1_000 - len(shown)}
+    with Session(engine) as session:
+        turn = [{"id": "code-1", "tool": RUN_CODE_TOOL, "payload": {"outcome": outcome}}]
+        [row] = fold_calls(session, "a", turn)
+        session.commit()
+        assert session.scalars(select(AgentCodeCallModel)).all() == []
+    record = row["payload"]["outcome"]["record"]
+    assert [tool for tool, _, _ in record] == [_WRITE] * 999
+    assert [arguments["path"].split(".")[0] for _, arguments, _ in record] == [f"notes/{n}" for n in range(1, 1_000)]
+    assert {state for _, _, state in record} == {"ok"}
+    assert max(len(json.dumps(entry)) for entry in record) < 200
+
+
+async def test_a_change_is_stored_before_it_runs_and_survives_a_killed_app() -> None:
+    """The next reader of the chat finds what a script changed, although its turn was never stored."""
+    engine = _chat_db()
+    seen: list[list[str]] = []
+    log = _Log(seconds=0)
+    tools = _tools(log)
+    write = next(tool for tool in tools if tool.name == _WRITE)
+    run = write.func
+
+    def look(path: str) -> Any:
+        """Read the journal at the moment of the write.
+
+        Args:
+            path: The file.
+
+        Returns:
+            The tool's result.
+        """
+        with Session(engine) as session:
+            seen.append([call.arguments["path"] for call in session.scalars(select(AgentCodeCallModel))])
+        return run(path)
+
+    write.func = look
+    driver = _Driver(tools, journal=CodeState(engine, "a", "alice"))
+    await driver.start()
+    await driver.call(0, _WRITE, "one.txt")
+    await driver.call(1, _WRITE, "two.txt")
+    assert seen == [["one.txt"], ["one.txt", "two.txt"]]
+
+    # The app ends here: no end of the script, no stored turn.
+    with Session(engine) as session:
+        assert restore_lost_calls(session, "a")
+        session.commit()
+        assert not restore_lost_calls(session, "a")
+        [message] = session.scalars(select(AgentMessageModel)).all()
+    parent, *rows = message.tool_calls or []
+    assert (parent["tool"], parent["reason"], parent["payload"]["kind"]) == (RUN_CODE_TOOL, "Read", "code")
+    assert "two.txt'}: may have taken effect" in parent["payload"]["result"]
+    assert [(row["payload"]["arguments"], row["payload"].get("stopped")) for row in rows] == [
+        ({"path": "one.txt"}, None),
+        ({"path": "two.txt"}, True),
+    ]
+
+
+async def test_a_change_that_cannot_be_recorded_does_not_run() -> None:
+    """The script gets an error, and the tool never starts."""
+
+    class _Broken:
+        """A journal whose database is away."""
+
+        def record(self, *_: Any) -> None:
+            """Fail.
+
+            Raises:
+                OSError: Always.
+            """
+            raise OSError("away")
+
+    log = _Log(seconds=0)
+    driver = _Driver(_tools(log), journal=cast(Any, _Broken()))
+    await driver.start()
+    assert "could not record it" in (await driver.call(0, _WRITE, "a.txt"))["error"]
+    assert (await driver.call(1, _READ, "b.txt"))["ok"]
+    assert log.steps == ["+b.txt", "-b.txt"]
 
 
 async def test_only_a_model_that_takes_images_gets_them(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -887,13 +1000,16 @@ async def test_close_ends_the_row_of_a_stopped_turn(monkeypatch: pytest.MonkeyPa
     assert driver.events[-1]["data"]["status"] == "stopped"
 
 
-def _gated(log: _Log, registry: ApprovalRegistry, emit: Callable[[dict[str, Any]], None]) -> list[dspy.Tool]:
+def _gated(
+    log: _Log, registry: ApprovalRegistry, emit: Callable[[dict[str, Any]], None], *, asks: bool = True
+) -> list[dspy.Tool]:
     """Wrap the tools with the chat's real approval gate.
 
     Args:
         log: Records the calls.
         registry: The approvals.
         emit: The turn's emitter.
+        asks: Whether a write waits for the user.
 
     Returns:
         The gated tools.
@@ -929,7 +1045,7 @@ def _gated(log: _Log, registry: ApprovalRegistry, emit: Callable[[dict[str, Any]
             registry=registry,
             emit=emit,
             outer_loop=asyncio.get_running_loop(),
-            needs_approval=lambda name, _mode: name == _WRITE,
+            needs_approval=lambda name, _mode: asks and name == _WRITE,
             approval_owner="user",
         )
         for tool in _tools(log)
@@ -953,7 +1069,7 @@ async def _until_pending(events: list[dict[str, Any]]) -> str:
     raise AssertionError("no approval card")
 
 
-@pytest.mark.parametrize(("approved", "note"), [(True, None), (False, None), (False, "use b")])
+@pytest.mark.parametrize(("approved", "note"), [(True, None), (True, "keep a copy"), (False, None), (False, "use b")])
 async def test_an_approval_holds_a_nested_write(approved: bool, note: str | None) -> None:
     """A nested write shows the normal card and obeys the answer.
 
@@ -985,7 +1101,8 @@ async def test_an_approval_holds_a_nested_write(approved: bool, note: str | None
     if approved or note:
         assert (await driver.call(1, _READ, "b"))["ok"]
         text = (await driver.end(value=1))["text"]
-        assert (f"{_WRITE}: the user declined it and wrote: use b" in text) is bool(note)
+        assert (f"{_WRITE}: the user declined it and wrote: use b" in text) is (note == "use b")
+        assert (f'The user allowed {_WRITE} and wrote: "keep a copy"' in text) is (note == "keep a copy")
         assert (await watch)["reason"] == ""
     else:
         assert "declined" in (await watch)["reason"]

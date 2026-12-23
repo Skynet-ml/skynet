@@ -60,6 +60,7 @@ from ...service_gateway.agents.host_shell import held_host_runner
 from ...service_gateway.agents.local_command_runner import CommandSession, SessionTable
 from ...service_gateway.embedding_pipeline.embeddings import get_embedder
 from ...storage.artifacts import release_conversation_artifacts
+from ...storage.code_state import restore_lost_calls
 from ...storage.models import (
     AgentConversationModel,
     AgentMessageModel,
@@ -544,6 +545,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 raise DomainError("agent.conversation.not_found", status=404)
             if not may_continue(session, row, user.username):
                 raise DomainError("agent.conversation.forbidden", status=403)
+            if not turn_may_run(row) and restore_lost_calls(session, conversation_id):
+                session.commit()
             detail = conversation_detail(session, row)
             if settings.local_mode:
                 _end_lost_background_calls(detail)
@@ -985,7 +988,7 @@ def conversation_detail(
             ConversationMessage(
                 role=cast(str, m.role),
                 content=cast(str, m.content),
-                tool_calls=cast("list[dict[str, Any]] | None", m.tool_calls),
+                tool_calls=_without_records(m.tool_calls),
                 model=cast("str | None", m.model),
                 served_model=meta.get("served_model"),
                 stats=meta.get("stats"),
@@ -1025,6 +1028,28 @@ def conversation_detail(
         workspace=row_workspace(row),
         pane_tabs=_pane_tabs(row),
     )
+
+
+def _without_records(tool_calls: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+    """Leave out the full record of a script's changes, which can hold thousands of calls.
+
+    Args:
+        tool_calls: The stored rows of a turn.
+
+    Returns:
+        The rows. ``outcome.more`` still counts the calls that have no row.
+    """
+    if not tool_calls:
+        return tool_calls
+    rows = []
+    for row in tool_calls:
+        payload = row.get("payload") or {}
+        outcome = payload.get("outcome") or {}
+        if "record" in outcome:
+            shown = {key: value for key, value in outcome.items() if key != "record"}
+            row = {**row, "payload": {**payload, "outcome": shown}}
+        rows.append(row)
+    return rows
 
 
 def _pane_tabs(row: AgentConversationModel) -> PaneTabs | None:

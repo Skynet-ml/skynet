@@ -12,19 +12,31 @@ from __future__ import annotations
 import logging
 import zlib
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
-from sqlalchemy import delete, select
+from sqlalchemy import Table, bindparam, delete, func, select, update
 from sqlalchemy.orm import Session
 
-from ..service_gateway.agents.code_mode import MAX_STATE_BYTES, STATE_DAYS, SavedMachine
-from .models import AgentCodeStateModel, AgentConversationModel
+from ..service_gateway.agents.code_mode import (
+    CODE_ROW_KIND,
+    MAX_STATE_BYTES,
+    REPORTED_CALLS,
+    RUN_CODE_TOOL,
+    STATE_DAYS,
+    SavedMachine,
+)
+from .models import AgentCodeCallModel, AgentCodeStateModel, AgentConversationModel, AgentMessageModel
 
 logger = logging.getLogger(__name__)
 
 OUTPUTS_MAX = 10
+# The state of a recorded call until its end is known.
+STARTED = "started"
+# The rows that a chat shows of a script whose turn was lost.
+LOST_ROWS = 100
 # The row of the machine; every other row is the text of one result.
 _MACHINE = ""
+_STATE_TEXT = {"unsure": "may have taken effect", "skipped": "did not run", "ok": "done", "error": "failed"}
 _CUT = "\n[The rest was not kept: the text is too long.]"
 
 
@@ -132,6 +144,64 @@ class CodeState:
             logger.warning("A stored script output of chat %s cannot be read", self.conversation_id)
             return None
 
+    def record(self, run: str, title: str, started: tuple[int, str, dict[str, Any]], ended: dict[int, str]) -> None:
+        """Store a call that can change something before it runs, and the ends since the last record.
+
+        Args:
+            run: The script's id.
+            title: What the script does.
+            started: The call's place in the script, its tool and its short arguments.
+            ended: The end state of earlier calls, by their place.
+        """
+        seq, tool, arguments = started
+        with Session(self.engine) as session:
+            if not self._lock_chat(session):
+                return
+            session.add(
+                AgentCodeCallModel(
+                    conversation_id=self.conversation_id,
+                    run_id=run,
+                    seq=seq,
+                    title=title[:200],
+                    tool=tool[:200],
+                    arguments=arguments,
+                    status=STARTED,
+                    created_at=datetime.now(UTC),
+                )
+            )
+            self._put_ends(session, run, ended)
+            session.commit()
+
+    def record_ends(self, run: str, ended: dict[int, str]) -> None:
+        """Store how calls ended.
+
+        Args:
+            run: The script's id.
+            ended: The end state of the calls, by their place.
+        """
+        with Session(self.engine) as session:
+            self._put_ends(session, run, ended)
+            session.commit()
+
+    def _put_ends(self, session: Session, run: str, ended: dict[int, str]) -> None:
+        """Write the ends of calls that the journal still has.
+
+        Args:
+            session: The open session.
+            run: The script's id.
+            ended: The end state of the calls, by their place.
+        """
+        if ended:
+            calls = cast(Table, AgentCodeCallModel.__table__)
+            session.connection().execute(
+                update(calls)
+                .where(calls.c.conversation_id == self.conversation_id)
+                .where(calls.c.run_id == run)
+                .where(calls.c.seq == bindparam("place"))
+                .values(status=bindparam("state")),
+                [{"place": place, "state": state} for place, state in ended.items()],
+            )
+
     def _get(self, session: Session, name: str) -> AgentCodeStateModel | None:
         """Read one row while the user still owns the chat.
 
@@ -182,4 +252,167 @@ class CodeState:
         )
 
 
-__all__ = ["OUTPUTS_MAX", "CodeState"]
+def _take_calls(
+    session: Session, conversation_id: str, runs_wanted: list[str] | None = None
+) -> dict[str, list[AgentCodeCallModel]]:
+    """Read and delete the recorded calls of a chat.
+
+    Args:
+        session: The open session. Its commit also stores what the caller makes of the calls.
+        conversation_id: The chat's id.
+        runs_wanted: The scripts to take, or ``None`` for all of them.
+
+    Returns:
+        The calls of each script, in their order.
+    """
+    runs: dict[str, list[AgentCodeCallModel]] = {}
+    chosen = AgentCodeCallModel.conversation_id == conversation_id
+    if runs_wanted is not None:
+        chosen &= AgentCodeCallModel.run_id.in_(runs_wanted)
+    for call in session.scalars(
+        select(AgentCodeCallModel)
+        .where(chosen)
+        .order_by(AgentCodeCallModel.created_at, AgentCodeCallModel.seq)
+        .with_for_update()
+    ).all():
+        runs.setdefault(call.run_id, []).append(call)
+        session.expunge(call)
+    if runs:
+        session.execute(delete(AgentCodeCallModel).where(chosen))
+    return runs
+
+
+def _record(calls: list[AgentCodeCallModel]) -> list[list[Any]]:
+    """Make the stored record of a script's changes.
+
+    Args:
+        calls: The calls.
+
+    Returns:
+        ``[tool, arguments, state]`` for each call. ``unsure`` means that the call may have taken effect.
+    """
+    return [[call.tool, call.arguments, "unsure" if call.status == STARTED else call.status] for call in calls]
+
+
+def fold_calls(session: Session, conversation_id: str, tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Move the recorded calls of a turn into the turn's stored rows.
+
+    A script whose changes all have a row needs no record. The others get
+    ``outcome.record`` with every change, also those that have a row.
+
+    Args:
+        session: The session that stores the turn.
+        conversation_id: The chat's id.
+        tool_calls: The turn's rows.
+
+    Returns:
+        The rows to store.
+    """
+    # Another turn of the chat can still run, so only the scripts of this one are taken.
+    scripts = [str(row.get("id")) for row in tool_calls if row.get("tool") == RUN_CODE_TOOL]
+    runs = _take_calls(session, conversation_id, scripts) if scripts else {}
+    if not runs:
+        return tool_calls
+    rows: list[dict[str, Any]] = []
+    for row in tool_calls:
+        calls = runs.pop(str(row.get("id")), None)
+        payload = row.get("payload") or {}
+        outcome = payload.get("outcome") or {}
+        # A script that the turn's end cut off has no count, so it always gets the record.
+        if calls and (not outcome or (outcome.get("more") or {}).get("changes")):
+            outcome = {"state": "stopped", **outcome, "record": _record(calls)}
+            row = {**row, "payload": {**payload, "outcome": outcome}}
+        rows.append(row)
+    return rows
+
+
+def _lost_rows(run: str, calls: list[AgentCodeCallModel]) -> list[dict[str, Any]]:
+    """Make the rows of a script that ended with the app or the worker.
+
+    Args:
+        run: The script's id.
+        calls: Its recorded calls.
+
+    Returns:
+        The script's row and the rows of its last calls.
+    """
+    parent = f"{run}:lost"
+    record = _record(calls)
+    shown = calls[-LOST_ROWS:]
+    times = [
+        int((c.created_at if c.created_at.tzinfo else c.created_at.replace(tzinfo=UTC)).timestamp() * 1000)
+        for c in shown
+    ]
+    lines = [
+        f"{tool} {arguments}: {_STATE_TEXT.get(state, state)}" for tool, arguments, state in record[-REPORTED_CALLS:]
+    ]
+    outcome: dict[str, Any] = {"state": "stopped", "calls": len(calls)}
+    if len(calls) > len(shown):
+        outcome |= {"more": {"changes": len(calls) - len(shown)}, "record": record}
+    rows = [
+        {
+            "id": parent,
+            "tool": RUN_CODE_TOOL,
+            "reason": calls[0].title,
+            "status": "done",
+            "startedAt": times[0],
+            "endedAt": times[-1],
+            "payload": {
+                "arguments": {"description": calls[0].title},
+                "kind": CODE_ROW_KIND,
+                "stopped": True,
+                "result": "The app stopped while this script ran. Check these changes before you repeat one. "
+                f"The script made {len(calls)} calls that can change something. The last ones:\n" + "\n".join(lines),
+                "outcome": outcome,
+            },
+        }
+    ]
+    for call, (tool, arguments, state), at in zip(shown, record[-LOST_ROWS:], times, strict=True):
+        rows.append(
+            {
+                "id": f"{parent}:{call.seq}",
+                "tool": tool,
+                "reason": "",
+                "status": "done" if state in ("ok", "unsure") else "error",
+                "startedAt": at,
+                "endedAt": at,
+                "payload": {
+                    "arguments": arguments,
+                    "parentId": parent,
+                    **({"stopped": True} if state == "unsure" else {}),
+                },
+            }
+        )
+    return rows
+
+
+def restore_lost_calls(session: Session, conversation_id: str) -> bool:
+    """Put the changes of a turn that was never stored into the chat's history.
+
+    An app or a worker can stop in the middle of a turn. The caller holds the
+    chat's row or checked that no turn of the chat runs.
+
+    Args:
+        session: The open session. The caller commits.
+        conversation_id: The chat's id.
+
+    Returns:
+        Whether there was something to restore.
+    """
+    last = session.scalar(
+        select(func.max(AgentCodeCallModel.created_at)).where(AgentCodeCallModel.conversation_id == conversation_id)
+    )
+    if last is None:
+        return False
+    rows = [row for run, calls in _take_calls(session, conversation_id).items() for row in _lost_rows(run, calls)]
+    # Another reader can restore them first.
+    if rows:
+        session.add(
+            AgentMessageModel(
+                conversation_id=conversation_id, role="assistant", content="", tool_calls=rows, created_at=last
+            )
+        )
+    return bool(rows)
+
+
+__all__ = ["OUTPUTS_MAX", "CodeState", "fold_calls", "restore_lost_calls"]

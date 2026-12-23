@@ -38,6 +38,7 @@ from ...service_gateway.agents.local_command_runner import SessionTable
 from ...service_gateway.agents.scratch_tools import scratch_tools
 from ...service_gateway.embedding_pipeline.conversations import _load_conversation_text
 from ...storage.models import (
+    AgentCodeCallModel,
     AgentCodeStateModel,
     AgentConversationModel,
     AgentMessageModel,
@@ -237,6 +238,44 @@ def test_reload_returns_the_media_of_a_user_turn() -> None:
 
     assert resp.status_code == 200, resp.text
     assert [m["media"] for m in resp.json()["messages"]] == [media, None]
+
+
+def test_opening_a_chat_restores_the_changes_of_a_lost_script() -> None:
+    """A stopped worker leaves its records; the chat shows them after the turn is over, and never the full list."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "first")])
+    with store._session_factory() as session:
+        session.add_all(
+            AgentCodeCallModel(
+                conversation_id="c-1",
+                run_id="code-1",
+                seq=seq,
+                title="Write files",
+                tool="write_workspace_file",
+                arguments={"path": f"{seq}.txt"},
+                status="ok",
+                created_at=datetime.now(UTC),
+            )
+            for seq in range(150)
+        )
+        chat = session.query(AgentConversationModel).filter_by(id="c-1")
+        chat.update({"activity": "working", "activity_at": datetime.now(UTC)})
+        session.commit()
+
+    assert len(client.get("/agent/conversations/c-1").json()["messages"]) == 1
+    with store._session_factory() as session:
+        session.query(AgentConversationModel).filter_by(id="c-1").update({"activity": None})
+        session.commit()
+    for _ in range(2):
+        messages = client.get("/agent/conversations/c-1").json()["messages"]
+        assert [m["role"] for m in messages] == ["user", "assistant"]
+        script, *rows = messages[1]["tool_calls"]
+        assert script["payload"]["outcome"] == {"state": "stopped", "calls": 150, "more": {"changes": 50}}
+        assert len(rows) == 100
+    with store._session_factory() as session:
+        stored = session.query(AgentMessageModel).filter_by(role="assistant").one()
+        assert len((stored.tool_calls or [])[0]["payload"]["outcome"]["record"]) == 150
 
 
 def test_fork_saves_a_copy_that_loads_again() -> None:

@@ -28,6 +28,7 @@ from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices, Us
 from core.service_gateway.agents import deferred_tools, pi_react
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.agent_program import AgentProgram
+from core.service_gateway.agents.approval_choices import approval_comments
 from core.service_gateway.agents.code import AgentStoppedError, _require_answer
 from core.service_gateway.agents.generalist import (
     ApprovalRegistry,
@@ -412,6 +413,46 @@ async def test_turn_on_other_routes_sends_plain_messages() -> None:
     await _run(lm)
 
     assert all(isinstance(message["content"], str) for message in lm.requests[0]["messages"])
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_an_approval_comment_follows_the_result_of_its_own_call(fails: bool) -> None:
+    """The model reads what the user wrote with an approval, once, also when the tool fails.
+
+    Args:
+        fails: Whether the approved tool fails.
+    """
+
+    def save(name: str) -> str:
+        """Act like a tool that the user approved with a comment.
+
+        Args:
+            name: The thing to save.
+
+        Returns:
+            The result.
+
+        Raises:
+            ValueError: When the test wants a failure.
+        """
+        if name == "a":
+            comments = approval_comments.get()
+            assert comments is not None
+            comments.append("The user wrote: keep a copy")
+        if fails:
+            raise ValueError("no such thing")
+        return "saved"
+
+    program = AgentProgram(dspy.Signature(f"user_message: str -> {_REPLY}: str", "Be helpful."), tools=[save])
+    handlers, _ = _handlers(_ScriptedLM([]), program=program)
+
+    first = await handlers.call_tool("save", {"name": "a"})
+    second = await handlers.call_tool("save", {"name": "b"})
+
+    assert first.is_error is fails
+    assert ("no such thing" if fails else "saved") in first.text
+    assert first.text.endswith("The user wrote: keep a copy")
+    assert "keep a copy" not in second.text
 
 
 async def test_tool_results_errors_and_unknown_tools() -> None:
