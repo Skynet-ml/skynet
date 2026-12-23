@@ -70,7 +70,7 @@ from ..notifications import configure_notification_preferences, start_notificati
 from ..registry import ServiceRegistry
 from ..service_gateway.agents.command_groups import sweep_crashed
 from ..service_gateway.agents.folder_workspace import sweep_stale_copies
-from ..service_gateway.agents.local_command_runner import allow_commands, quit_commands
+from ..service_gateway.agents.local_command_runner import allow_commands, mark_app_closing, quit_commands
 from ..service_gateway.embedding_pipeline import (
     backfill_missing_conversation_embeddings,
     purge_orphan_conversation_embeddings,
@@ -567,6 +567,7 @@ def _graceful_shutdown_handler(
         signum: The signal number forwarded by the runtime.
         frame: The current stack frame at signal delivery, or ``None``.
     """
+    mark_app_closing()
     logger.info("SIGTERM received, stopping worker gracefully")
     if worker:
         worker.stop()
@@ -593,6 +594,7 @@ def _local_stop_handler(
         signum: The signal number forwarded by the runtime.
         frame: The current stack frame at signal delivery, or ``None``.
     """
+    mark_app_closing()
     for end in (app_terminal.close_all, quit_commands):
         loop.call_soon_threadsafe(threading.Thread(target=end, daemon=True).start)
     if callable(original_handler):

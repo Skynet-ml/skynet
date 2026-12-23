@@ -428,7 +428,10 @@ def test_sigterm_handler_calls_worker_stop() -> None:
             # Handler is registered during lifespan startup
             assert "fn" in captured_handler, "SIGTERM handler was never registered"
             # Invoke it directly as if the OS sent SIGTERM
-            captured_handler["fn"](signal.SIGTERM, None)
+            try:
+                captured_handler["fn"](signal.SIGTERM, None)
+            finally:
+                allow_commands()
             mock_w.stop.assert_called()
 
 

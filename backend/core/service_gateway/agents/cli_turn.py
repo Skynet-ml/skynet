@@ -174,7 +174,8 @@ class _RunningCli:
     background_work: bool
 
 
-# By chat id, not by session file: a helper has no session file, and a deleted chat must stop it too.
+# By chat id, not by session file: a helper's session file does not name its chat, and a deleted chat must
+# stop the helper too.
 _RUNNING_PROVIDERS: dict[str, list[_RunningCli]] = {}
 _RUNNING_LOCK = threading.Lock()
 # The actions each stored chat's user allowed for the session, by session file, folder and mode

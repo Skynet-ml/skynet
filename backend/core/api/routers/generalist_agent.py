@@ -110,7 +110,7 @@ from ...service_gateway.agents.generalist import (
     get_user_input_registry,
     run_generalist_agent,
 )
-from ...service_gateway.agents.local_command_runner import STOPPED_BY_USER
+from ...service_gateway.agents.local_command_runner import STOPPED_BY_USER, app_closing
 from ...service_gateway.agents.next_prompt import suggest_next_prompt
 from ...service_gateway.agents.steering import (
     STEER_APPLIED_EVENT,
@@ -136,6 +136,7 @@ from ...service_gateway.agents.subagents import (
     SubagentPickError,
     SubagentRouting,
     build_catalog,
+    lost_calls,
     resolve_pick,
     stored_helpers,
     stored_notices,
@@ -2648,7 +2649,12 @@ async def _wrap_with_persistence(
                 # wizard write locked the reloaded wizard's fields for good.
                 ended_at = int(datetime.now(UTC).timestamp() * 1000)
                 for call in tool_calls.values():
-                    if call["status"] == "running":
+                    if call["status"] != "running":
+                        continue
+                    if call["tool"] == SUBAGENT_TOOL and app_closing():
+                        # The same end as after a crash, when no reply is stored.
+                        call.update(lost_calls([call])[0])
+                    else:
                         call["status"] = "error"
                         call["endedAt"] = ended_at
                 try:
