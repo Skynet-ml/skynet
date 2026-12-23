@@ -124,6 +124,7 @@ async def test_two_equal_calls_do_not_share_one_guess() -> None:
     for _ in range(2):
         await calls.run(_READ, {"path": "a"}, files.real(_READ, {"path": "a"}))
     assert [early for _, _, early in files.runs] == [True, False]
+    assert calls.hits == 1
 
 
 @pytest.mark.parametrize("name", [_WRITE, "bash", "subagent", "get_wallet_wallet_get", "a_tool_nobody_checked"])
@@ -177,6 +178,7 @@ async def test_a_failed_write_also_makes_the_guess_old() -> None:
     with pytest.raises(RuntimeError):
         await calls.run(_WRITE, {}, broken)
     assert await calls.run(_READ, {"path": "a"}, files.real(_READ, {"path": "a"})) == "new"
+    assert calls.hits == 0
 
 
 async def test_no_guess_starts_while_a_write_runs() -> None:
@@ -201,6 +203,7 @@ async def test_an_old_guess_is_not_used(monkeypatch: pytest.MonkeyPatch) -> None
     await asyncio.sleep(0.06)
     files.text = "new"
     assert await calls.run(_READ, {"path": "a"}, files.real(_READ, {"path": "a"})) == "new"
+    assert calls.hits == 0
 
 
 async def test_a_failed_guess_runs_again() -> None:
@@ -224,6 +227,7 @@ async def test_a_failed_guess_runs_again() -> None:
     calls.guess(_READ, {})
     assert await calls.run(_READ, {}, lambda: run(_READ, {})) == "text"
     assert seen == [True, False]
+    assert calls.hits == 0
 
 
 class _BrokenError(Exception):
@@ -294,6 +298,7 @@ async def test_an_error_at_the_start_of_an_early_read_does_not_reach_the_script(
     assert (await script.driver.call(0, _READ, "a"))["ok"]
     await script.driver.end(value=1)
     assert script.rows() == [("a", "ok")]
+    assert script.early.hits == 0
 
 
 async def test_the_limits_hold(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -375,6 +380,7 @@ async def test_the_events_of_a_guess_wait_for_the_real_call() -> None:
     await calls.run(_READ, {"path": "used"}, lambda: run(_READ, {"path": "used"}))
     await calls.close()
     assert [(event["event"], event["data"]["path"]) for event in sent] == [("tool_start", "used"), ("tool_end", "used")]
+    assert (calls.hits, calls.wasted) == (1, 1)
 
 
 async def test_a_guess_that_needs_the_user_shows_no_card() -> None:
@@ -548,6 +554,7 @@ async def test_an_early_read_that_needs_the_user_has_one_row_with_its_card(monke
     kinds = [event["event"] for event in script.events if event["data"].get("id") == cards[0]]
     assert kinds == ["tool_start", "pending_approval", "approval_resolved", "tool_end"]
     assert ran == ["a"]
+    assert script.early.hits == 0
     assert len(cards) == 1
     outcome = script.events[-1]["data"]["outcome"]
     assert outcome["calls"] == 1
@@ -600,7 +607,8 @@ async def _slow_call(monkeypatch: pytest.MonkeyPatch, end: str, stop: str, when:
         on: Whether the read starts early.
 
     Returns:
-        The chat's events while the read runs and after it, the script's reply and the model's text.
+        The chat's events while the read runs and after it, the script's reply, the model's text and
+        how many early results the script took.
     """
     begun, go_on, turn_stop = threading.Event(), threading.Event(), threading.Event()
 
@@ -711,7 +719,7 @@ async def _slow_call(monkeypatch: pytest.MonkeyPatch, end: str, stop: str, when:
     for event in script.events:
         if "result" in event["data"] and event["data"].get("tool") == RUN_CODE_TOOL:
             event["data"]["result"] = re.sub(r"Time: [\d.]+ s", "Time", str(event["data"]["result"]))
-    return {"waiting": waiting, "chat": chat(), "reply": repr(reply), "text": text}
+    return {"waiting": waiting, "chat": chat(), "reply": repr(reply), "text": text, "hits": script.early.hits}
 
 
 @pytest.mark.parametrize("when", ["before", "during", "noticed", "after"])
@@ -732,6 +740,14 @@ async def test_a_call_that_waits_on_its_early_read_looks_like_a_normal_one(
     """
     normal = await _slow_call(monkeypatch, end, stop, when, on=False)
     early = await _slow_call(monkeypatch, end, stop, when, on=True)
+    if when == "before" or (stop == "closed" and when != "after"):
+        used = False
+    elif stop in ("stopped", "time", "turn") and when != "after":
+        # A stopped call keeps the error of its early read too, but not one that only an early read gives.
+        used = end != "only-the-early-read-fails" or when == "noticed"
+    else:
+        used = end in ("result", "sees-the-stop", "hidden-row")
+    assert (normal.pop("hits"), early.pop("hits")) == (0, int(used))
     if (end, stop, when) == ("only-the-early-read-fails", "closed", "during"):
         # A closed turn starts no call again, so the row stays without an end and never shows the early error.
         normal["chat"] = [event for event in normal["chat"] if event[0] != "tool_end" or "parent_id" not in event[1]]
@@ -774,4 +790,5 @@ async def test_a_call_that_a_write_makes_run_again_keeps_its_row() -> None:
     await script.driver.end(value=1)
     assert seen == [True, False]
     assert script.rows() == [("slow", "ok")]
+    assert (script.early.hits, script.early.wasted) == (0, 1)
     assert script.events[-1]["data"]["outcome"]["calls"] == 1

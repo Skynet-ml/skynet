@@ -234,6 +234,8 @@ return all.join("+");"""
     turn = await _turn(monkeypatch, _script(code))
     assert sorted(turn.runs) == [("read", "a", True), ("read", "b", True)]
     assert "b+text b" in turn.read_by_model[-1]
+    assert turn.early is not None
+    assert (turn.early.hits, turn.early.wasted) == (2, 0)
 
 
 async def test_a_partial_script_never_writes_or_leaves_a_trace(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -249,6 +251,8 @@ const now = await tools.{_READ}({{ path: "b" }});{_REST}return [n, old, now].joi
     turn = await _turn(monkeypatch, _script(code))
     assert "1|text b|changed" in turn.read_by_model[-1]
     assert turn.runs == [("read", "b", True), ("write", "b", False), ("read", "b", False)]
+    assert turn.early is not None
+    assert (turn.early.hits, turn.early.wasted) == (1, 0)
 
 
 @pytest.mark.parametrize(
@@ -291,6 +295,8 @@ const texts = await Promise.all(names.map((path) => {_READ}({{ path }})));{_REST
     turn = await _turn(monkeypatch, _script(first), _script(second))
     assert sorted(turn.runs) == [("read", "a", True), ("read", "b", True)]
     assert "2|b|text b" in turn.read_by_model[-1]
+    assert turn.early is not None
+    assert (turn.early.hits, turn.early.wasted) == (2, 0)
 
 
 async def test_a_plain_tool_name_starts_early_as_a_script_reads(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -302,6 +308,8 @@ async def test_a_plain_tool_name_starts_early_as_a_script_reads(monkeypatch: pyt
     turn = await _turn(monkeypatch, _script(f'const text = await {_READ}({{ path: "b" }});{_REST}text'))
     assert turn.runs == [("read", "b", True)]
     assert turn.in_script == [True]
+    assert turn.early is not None
+    assert (turn.early.hits, turn.early.wasted) == (1, 0)
 
 
 async def test_without_code_mode_nothing_starts_early(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -366,6 +374,8 @@ async def test_a_direct_write_in_the_reply_makes_the_early_read_old(monkeypatch:
     turn = await _turn(monkeypatch, [(_WRITE, {"path": "b"}), _script(code)])
     assert turn.runs == [("read", "b", True), ("write", "b", False), ("read", "b", False)]
     assert "changed" in turn.read_by_model[-1]
+    assert turn.early is not None
+    assert (turn.early.hits, turn.early.wasted) == (0, 1)
 
 
 # Each line breaks one part of the early path in a copy of the extensions.
@@ -406,6 +416,8 @@ const text = await tools.{_READ}({{ path: next }});{_REST}return text;"""
     assert turn.runs == [("read", "a", False), ("read", "b", False)]
     assert "text b" in turn.read_by_model[-1]
     assert turn.rows() == ["a", "b"]
+    assert turn.early is not None
+    assert turn.early.hits == 0
     # The chat must not say that code mode is not available.
     assert not [event for event in turn.events if event["event"] == "provider_notice"]
 
@@ -491,7 +503,7 @@ async def test_an_early_read_leaves_the_stored_variables_to_the_script(monkeypat
     store = _Store(old)
     seen: list[tuple[bool, SavedMachine | None, bool]] = []
 
-    def read(path: str) -> str:
+    async def read(path: str) -> str:
         """Note what the store holds.
 
         Args:
@@ -506,7 +518,9 @@ async def test_an_early_read_leaves_the_stored_variables_to_the_script(monkeypat
     code = f"""const early = await {_READ}({{ path: "a" }});{_REST}
 const late = await {_READ}({{ path: [early, "b"].join("") + Date.now() }});
 early"""
-    await _turn(monkeypatch, _script(code), tool=read, store=store)
+    turn = await _turn(monkeypatch, _script(code), tool=read, store=store)
+    assert turn.early is not None
+    assert turn.early.hits == 1
     assert seen[0] == (True, old, False)
     assert seen[-1] == (False, old, True)
     assert store.machine is not None
