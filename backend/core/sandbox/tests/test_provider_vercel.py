@@ -35,7 +35,7 @@ from core.exceptions import DETERMINISTIC_FAILURE
 from core.sandbox import egress_record, sync_bridge
 from core.sandbox.capabilities import SandboxSpecError
 from core.sandbox.environment import NetworkPolicy
-from core.sandbox.errors import SandboxFatalError, SandboxInfraError, SandboxRejectedError
+from core.sandbox.errors import KillUnconfirmedError, SandboxFatalError, SandboxInfraError, SandboxRejectedError
 from core.sandbox.grants import METRIC_BOX_GRANTS, Grant, resolve_grants
 from core.sandbox.pacing import SYSTEM_CLOCK
 from core.sandbox.providers import vercel
@@ -902,7 +902,7 @@ async def test_a_sudo_command_starts_without_no_new_privs(client: FakeClient, lo
     assert len(call["args"]) == 4
     assert re.match(
         rf"export PATH={re.escape(vercel.ROOT_PATH)}; /bin/mkdir -m 0755 \S+ \|\| exit 1;"
-        r" /usr/bin/timeout --signal=KILL 30s /bin/bash ",
+        r" /bin/bash --noprofile --norc -c '[^']+' \S+ /usr/bin/timeout --signal=KILL 30s /bin/bash ",
         call["args"][-1],
     )
     assert "/app/.venv" not in vercel.ROOT_PATH
@@ -935,7 +935,11 @@ async def test_the_command_wrapper_names_its_programs_by_absolute_path(
     await env.start()
     await env.exec("echo hello", timeout_sec=30, sudo=sudo)
     script = client.boxes[env.name].create_calls[0]["args"][-1]
-    assert re.search(r"(^|; )/usr/bin/timeout --signal=KILL 30s /bin/bash --noprofile --norc -c ", script)
+    assert re.search(
+        r"(^|; )/bin/bash --noprofile --norc -c '[^']+' \S+"
+        r" /usr/bin/timeout --signal=KILL 30s /bin/bash --noprofile --norc -c ",
+        script,
+    )
     await env.stop()
 
 
@@ -1274,6 +1278,224 @@ async def test_cancel_in_exec_with_hung_terminate_still_stops_box(
     await env.stop()
     assert box.stops == 1
     assert env.usage.calls.count("settle") == 1
+
+
+class LocalProcess:
+    """A wrapper that runs on this machine, whose stop reaches only the wrapper's own shell, as in a box."""
+
+    def __init__(self, args: list[str]) -> None:
+        """Start the wrapper.
+
+        Args:
+            args: The program and its arguments.
+        """
+        self.popen = subprocess.Popen(args, start_new_session=True)
+
+    async def wait(self) -> int:
+        """Wait for the wrapper.
+
+        Returns:
+            Its exit code.
+        """
+        return await asyncio.to_thread(self.popen.wait)
+
+    async def terminate(self) -> None:
+        """Send SIGTERM to the wrapper only."""
+        self.popen.terminate()
+
+    async def kill(self) -> None:
+        """Send SIGKILL to the wrapper only."""
+        self.popen.kill()
+
+
+def _local_bash(command: str, args: list[str]) -> list[str]:
+    """Drop the box's privilege launcher from a program.
+
+    Args:
+        command: The program.
+        args: Its arguments.
+
+    Returns:
+        The bash call that runs here.
+    """
+    whole = [command, *args]
+    return whole[whole.index("/bin/bash") :]
+
+
+async def _run_locally(env: VercelEnvironment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Start an environment whose processes and scripts run on this machine.
+
+    Args:
+        env: The environment.
+        tmp_path: Pytest's temporary directory, for the wrapper's files.
+        monkeypatch: Pytest's patcher.
+
+    Returns:
+        The session.
+    """
+    for name in ("OUTPUT_PREFIX", "EXIT_PREFIX", "ROOT_OUTPUT_PREFIX", "GROUP_PREFIX"):
+        monkeypatch.setattr(vercel, name, f"{tmp_path}/{name.lower()}-", raising=False)
+    await env.start()
+    session = env._require_session()
+
+    async def create_process(command: str, args: list[str], **_: Any) -> LocalProcess:
+        """Start a wrapper here.
+
+        Args:
+            command: The program.
+            args: Its arguments.
+
+        Returns:
+            The process.
+        """
+        return LocalProcess(_local_bash(command, args))
+
+    async def run_process(command: str, args: list[str], **_: Any) -> SimpleNamespace:
+        """Run a script here.
+
+        Args:
+            command: The program.
+            args: Its arguments.
+
+        Returns:
+            The completed process.
+        """
+        done = await asyncio.to_thread(
+            subprocess.run, _local_bash(command, args), capture_output=True, text=True, timeout=30, check=False
+        )
+        return SimpleNamespace(returncode=done.returncode, stdout=done.stdout, stderr=done.stderr)
+
+    monkeypatch.setattr(session, "create_process", create_process)
+    monkeypatch.setattr(session, "run_process", run_process)
+    return session
+
+
+def _written_pid(path: Path) -> int:
+    """Wait for a pid that a command wrote.
+
+    Args:
+        path: The file.
+
+    Returns:
+        The pid.
+    """
+    end = time.monotonic() + 10
+    while time.monotonic() < end:
+        if path.exists() and path.read_text().strip():
+            return int(path.read_text())
+        time.sleep(0.02)
+    raise AssertionError("the command wrote no pid")
+
+
+def _runs(pid: int) -> bool:
+    """Tell whether a process runs and is no zombie.
+
+    Args:
+        pid: The pid.
+
+    Returns:
+        True while it runs.
+    """
+    state = subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False)
+    return bool(state.stdout.strip()) and not state.stdout.strip().startswith("Z")
+
+
+_needs_timeout = pytest.mark.skipif(not Path("/usr/bin/timeout").exists(), reason="the wrapper needs /usr/bin/timeout")
+
+
+@_needs_timeout
+async def test_a_cancel_kills_every_process_of_the_command(
+    client: FakeClient, log: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancel reaches the command's own process group in the box, which ``timeout`` makes (BG-a-6)."""
+    env = make_env(client, log)
+    await _run_locally(env, tmp_path, monkeypatch)
+    pid_file = tmp_path / "pid"
+    task = asyncio.create_task(env.exec(f"sleep 300 & echo $! > {pid_file}; wait", timeout_sec=300))
+    pid = await asyncio.to_thread(_written_pid, pid_file)
+    try:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError) as stopped:
+            await task
+        assert stopped.value.__cause__ is None
+        assert not _runs(pid)
+    finally:
+        if _runs(pid):
+            os.kill(pid, 9)
+    await env.stop()
+
+
+@_needs_timeout
+async def test_a_command_that_starts_after_its_cancel_does_not_run(
+    client: FakeClient, log: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancel that comes while the start request is open keeps a late start from running the command."""
+    env = make_env(client, log)
+    session = await _run_locally(env, tmp_path, monkeypatch)
+    late: list[list[str]] = []
+    asked = asyncio.Event()
+
+    async def slow_create(command: str, args: list[str], **_: Any) -> LocalProcess:
+        """Take the request and never answer.
+
+        Args:
+            command: The program.
+            args: Its arguments.
+        """
+        late.append(_local_bash(command, args))
+        asked.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    monkeypatch.setattr(session, "create_process", slow_create)
+    ran = tmp_path / "ran"
+    task = asyncio.create_task(env.exec(f"touch {ran}", timeout_sec=30))
+    await asked.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await LocalProcess(late[0]).wait()
+    assert not ran.exists()
+    await env.stop()
+
+
+@pytest.mark.parametrize("answer", ["refused", "error", "hung"])
+async def test_a_cancel_tells_when_the_kill_is_not_confirmed(
+    client: FakeClient, log: list[str], monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    """A cancel whose kill the box did not confirm carries the infrastructure error as its cause (BG-a-2)."""
+    monkeypatch.setattr(vercel, "CANCEL_GRACE", 0.1)
+    env = make_env(client, log)
+    await env.start()
+    box = client.boxes[env.name]
+    box.block = True
+    session = env._require_session()
+
+    async def run_process(*_: Any, **__: Any) -> SimpleNamespace:
+        """Fail the kill script.
+
+        Returns:
+            A failed result.
+
+        Raises:
+            RuntimeError: For the answer ``error``.
+        """
+        if answer == "error":
+            raise RuntimeError("the box did not answer")
+        if answer == "hung":
+            await asyncio.sleep(30)
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    monkeypatch.setattr(session, "run_process", run_process)
+    task = asyncio.create_task(env.exec("sleep 100", timeout_sec=30))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError) as stopped:
+        await task
+    assert isinstance(stopped.value.__cause__, KillUnconfirmedError)
+    assert box.processes[0].terminated == 1
+    await env.stop()
 
 
 async def test_teardown_settles_after_running_create_confirmation(
