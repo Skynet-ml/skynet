@@ -10,6 +10,7 @@ import ReactMarkdown, {
   type UrlTransform,
 } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import type { Processor } from "unified";
 
 import {
   codePalette,
@@ -555,6 +556,16 @@ const REMARK_PLUGINS: Options["remarkPlugins"] = [
   remarkBreakTags,
 ];
 
+/** Read four spaces at the start of a line as spaces, as the composer does. */
+function remarkNoIndentedCode(this: Processor) {
+  const data = this.data();
+  (data.micromarkExtensions ??= []).push({ disable: { null: ["codeIndented"] } });
+}
+const TAGGED_REMARK_PLUGINS: Options["remarkPlugins"] = [
+  ...REMARK_PLUGINS!,
+  remarkNoIndentedCode,
+];
+
 type HastNode = {
   type: string;
   tagName?: string;
@@ -713,8 +724,8 @@ function rehypeSkillTokens(names: ReadonlySet<string>) {
 }
 
 /**
- * Wrap each tag that `markTags` marked in a `data-model-tag` span, outside code and links, and
- * take the marks out of the rest.
+ * Wrap each tag that `markTags` marked in a `data-model-tag` span, outside code, and take the
+ * marks out of the rest.
  */
 function rehypeModelTokens(places: readonly ModelToken[]) {
   const marked = new RegExp(`@${TAG_START}([^${TAG_LAST}]*${TAG_LAST}.)?`, "gsu");
@@ -727,8 +738,9 @@ function rehypeModelTokens(places: readonly ModelToken[]) {
           ? value.map(clean)
           : value;
     const walk = (node: HastNode, plain: boolean): HastNode[] => {
-      if (node.type !== "text") {
-        const inside = plain || ["code", "pre", "a"].includes(node.tagName ?? "");
+      // HTML in a message is a "raw" node, which shows as text.
+      if (node.type !== "text" && node.type !== "raw") {
+        const inside = plain || ["code", "pre"].includes(node.tagName ?? "");
         for (const [name, value] of Object.entries(node.properties ?? {}))
           node.properties![name] = clean(value);
         node.children = node.children?.flatMap((child) => walk(child, inside));
@@ -1212,7 +1224,7 @@ export function MessageMarkdown({
           onDoubleClick={selectSnippet}
         >
           <ReactMarkdown
-            remarkPlugins={REMARK_PLUGINS}
+            remarkPlugins={places.length > 0 ? TAGGED_REMARK_PLUGINS : REMARK_PLUGINS}
             rehypePlugins={rehypePlugins}
             components={components}
             urlTransform={urlTransform}
