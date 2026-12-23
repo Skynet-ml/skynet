@@ -1151,6 +1151,23 @@ void it("a new tab takes the cursor once, and never from the chat box or for the
   }
 });
 
+void it("a new tab waits for an open menu, and takes the cursor when the menu closes", async () => {
+  const menu = document.createElement("div");
+  menu.setAttribute("data-radix-popper-content-wrapper", "");
+  menu.innerHTML = '<div role="menu"></div>';
+  document.body.append(menu);
+  try {
+    installBridge({ ...STATE, tabs: [blankPage("blank_menu")] });
+    const { host } = await render();
+    assert.ok(document.activeElement !== host.querySelector("input"));
+    menu.remove();
+    await settle();
+    assert.ok(document.activeElement === host.querySelector("input"));
+  } finally {
+    menu.remove();
+  }
+});
+
 // These compare with `===`: a failed `assert.equal` prints both elements, which takes minutes.
 void it("a tab key in a page moves the cursor from the chat box to the address bar, once for each key", async () => {
   const chat = document.createElement("textarea");
