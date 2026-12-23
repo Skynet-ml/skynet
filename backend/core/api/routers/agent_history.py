@@ -70,6 +70,7 @@ from ...storage.models import (
     JobModel,
 )
 from ...storage.scratch_files import carry_scratch_files
+from ...storage.tree_purge import purge_chats
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..chat_access import may_continue
 from ..errors import DomainError
@@ -690,6 +691,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             if row.username != user.username:
                 raise DomainError("agent.conversation.forbidden", status=403)
             release_conversation_artifacts(session, [conversation_id])
+            purge_chats(session, [conversation_id])
             session.delete(row)
             session.commit()
         _stop_chat(conversation_id)
@@ -849,6 +851,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 )
             }
             release_conversation_artifacts(session, list(owned))
+            purge_chats(session, list(owned))
             for conversation_id in ordered_unique:
                 row = owned.get(conversation_id)
                 if row is None:

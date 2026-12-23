@@ -89,8 +89,10 @@ from sqlalchemy.orm import Session
 from ..billing.budgets import BudgetService
 from ..config import settings
 from .models import (
+    AgentConversationModel,
     AgentStepModel,
     BlackboxAgentRunModel,
+    ChatWorkspaceModel,
     GepaCheckpointModel,
     JobEmbeddingModel,
     JobModel,
@@ -102,6 +104,7 @@ from .models import (
     StoragePackModel,
     TreeObjectModel,
     WorkspaceModel,
+    chat_owner,
 )
 from .object_store import pack_store
 from .shard_map import MAIN, ShardMap, shard_engine
@@ -589,6 +592,11 @@ def purge_user(
     _lock_jobs(session, run_ids)
     _check_run_shards(session, shards, run_ids)
     deleted_rows, unused = _purge_database(session, username, run_ids, grace_seconds)
+    chats = select(AgentConversationModel.id).where(AgentConversationModel.username == username)
+    chat_rows, chat_packs = purge_chats(session, session.scalars(chats).all(), grace_seconds=grace_seconds)
+    deleted_rows += chat_rows
+    # A pack that the account's own rows and a chat both used shows as unused only in the last purge.
+    unused = sorted({*unused, *chat_packs})
     deleted_rows += _delete_rows(session, delete(WorkspaceModel).where(WorkspaceModel.username == username))
     deleter = None
     # The bucket decision comes before any shard deletes a row, so a missing bucket fails the deletion
@@ -601,6 +609,78 @@ def purge_user(
         delete_objects=deleter,
         shard_purge=partial(_purge_shards, shards, username, run_ids, grace_seconds),
     )
+
+
+def purge_chats(
+    session: Session, conversation_ids: Iterable[str], *, grace_seconds: float = GRACE_SECONDS
+) -> tuple[int, list[str]]:
+    """Delete the saved files of chats: their workspace rows and tree objects (SKY-1403).
+
+    Chat workspaces are on the main database only. The compactor deletes the unused packs that the caller
+    does not delete.
+
+    Args:
+        session: The deletion's open session; the caller commits.
+        conversation_ids: The chats that go.
+        grace_seconds: An unused pack is listed only when its ``created_at`` is older than this.
+
+    Returns:
+        The count of deleted rows, and the packs that nothing uses now.
+
+    Raises:
+        TreePurgeError: When the packs keep moving for ``PACK_LOCK_TRIES`` tries.
+    """
+    deleted_rows, unused = 0, set()
+    for chunk in _chunks(sorted(conversation_ids)):
+        # The row locks make a save of the same chat wait and then find no row, so it writes nothing behind this.
+        workspaces = session.scalars(
+            select(ChatWorkspaceModel.id)
+            .where(ChatWorkspaceModel.conversation_id.in_(chunk))
+            .order_by(ChatWorkspaceModel.id)
+            .with_for_update()
+        ).all()
+        for workspace_id in workspaces:
+            rows, packs = _purge_database(session, chat_owner(workspace_id), [], grace_seconds)
+            deleted_rows += rows
+            unused.update(packs)
+        deleted_rows += _delete_rows(
+            session, delete(ChatWorkspaceModel).where(ChatWorkspaceModel.conversation_id.in_(chunk))
+        )
+    return deleted_rows, sorted(unused)
+
+
+def drop_unused_objects(session: Session, workspace_id: str, keep: set[str]) -> None:
+    """Delete the tree objects of a chat workspace that its saved tree does not use (SKY-1403).
+
+    Args:
+        session: The save's open session, which holds the workspace's row lock; the caller commits.
+        workspace_id: The chat workspace.
+        keep: The object ids of the saved tree.
+
+    Raises:
+        TreePurgeError: When the packs keep moving for ``PACK_LOCK_TRIES`` tries.
+    """
+    owner = chat_owner(workspace_id)
+    owned = session.scalars(select(TreeObjectModel.object_id).where(TreeObjectModel.username == owner))
+    gone = sorted(set(owned) - keep)
+    if not gone:
+        return
+    _lock_account_packs(session, owner, [])
+    packs: set[str] = set()
+    for chunk in _chunks(gone):
+        packs.update(
+            session.scalars(
+                delete(TreeObjectModel)
+                .where(TreeObjectModel.username == owner, TreeObjectModel.object_id.in_(chunk))
+                .returning(TreeObjectModel.pack_key),
+                execution_options={"synchronize_session": False},
+            )
+        )
+    for chunk in _chunks(sorted(packs)):
+        session.execute(
+            update(StoragePackModel).where(StoragePackModel.pack_key.in_(chunk)).values(needs_rewrite=True),
+            execution_options={"synchronize_session": False},
+        )
 
 
 def _build_deleter(delete_objects: Callable[[list[str]], None] | None) -> Callable[[list[str]], None]:

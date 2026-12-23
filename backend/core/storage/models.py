@@ -2001,6 +2001,59 @@ class AgentConversationModel(Base):
     )
 
 
+class ChatWorkspaceModel(Base):
+    """The saved files of one chat's repository copy, so a new sandbox can start with them (SKY-1403).
+
+    One row for each repository and branch that the chat worked on. The files
+    are the tree ``tree_id`` over the repository at ``commit``, without the
+    paths in ``deleted``; a ``NULL`` tree means that nothing was changed yet.
+    The tree objects belong to :func:`chat_owner`, not to the account's name,
+    so they go away with the chat. ``left_out`` names the ignored folders that
+    were too large to save. ``box_id`` is the sandbox that may save now, so a
+    second sandbox of the same chat never overwrites newer files. ``commands``
+    lists the commands that started and did not finish.
+    """
+
+    __tablename__ = "chat_workspaces"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("agent_conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    repository: Mapped[str] = mapped_column(String(255), nullable=False)
+    ref: Mapped[str] = mapped_column(String(255), nullable=False)
+    commit: Mapped[str] = mapped_column(String(64), nullable=False)
+    tree_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    deleted: Mapped[list[str]] = mapped_column(JSON_STORE, nullable=False, default=list)
+    left_out: Mapped[list[str]] = mapped_column(JSON_STORE, nullable=False, default=list)
+    box_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    commands: Mapped[list[dict[str, Any]]] = mapped_column(JSON_STORE, nullable=False, default=list)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+    __table_args__ = (UniqueConstraint("conversation_id", "repository", "ref", name="uq_chat_workspaces_source"),)
+
+
+# The name space of the chat workspaces in ``tree_objects.username``. An account's name is an email address.
+CHAT_OWNER_PREFIX = "chat:"
+
+
+def chat_owner(workspace_id: str) -> str:
+    """Return the ``tree_objects`` owner of one chat workspace's files.
+
+    Args:
+        workspace_id: The ``chat_workspaces`` id.
+
+    Returns:
+        The owner name.
+    """
+    return CHAT_OWNER_PREFIX + workspace_id
+
+
 class AgentFeedbackReportModel(Base):
     """One report an agent sent when the user was not satisfied with a tool result (SKY-580).
 

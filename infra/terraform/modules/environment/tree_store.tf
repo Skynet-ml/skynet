@@ -105,7 +105,8 @@ data "aws_iam_policy_document" "trees_backend" {
   }
 
   statement {
-    actions   = ["s3:GetObject", "s3:DeleteObject"]
+    # PutObject: the chat's repository copy is saved after each command (SKY-1403).
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
     resources = ["${aws_s3_bucket.trees.arn}/*"]
   }
 }
