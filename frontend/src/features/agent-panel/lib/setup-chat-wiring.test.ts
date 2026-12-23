@@ -1037,12 +1037,15 @@ function datasetSubmit(options: {
   staging?: boolean;
   compacting?: boolean;
   media?: { kind: string }[];
+  modelTags?: { value: string; label: string }[];
   noCard?: boolean;
   sendFails?: boolean;
 }) {
   const calls: unknown[][] = [];
   const submit = expression(panel, "handleSubmit", {
     draft: "use it <card>",
+    modelTags: options.modelTags ?? [],
+    setModelTags: (tags: unknown[]) => tags.length && calls.push(["setModelTags", tags]),
     lineComments: [],
     splitPastes: () => ({ files: [] }),
     chatMedia: {
@@ -1108,6 +1111,23 @@ test("Send waits while the dataset rows stage and keeps the draft (SKY-780)", ()
 test("a /compact with an image keeps the dataset card for a later Send (SKY-780)", () => {
   assert.deepEqual(datasetSubmit({ compacting: true, media: [{ kind: "image" }] }), [
     ["toast", "agent.media.wait_compact"],
+  ]);
+});
+
+test("Send passes the tagged models, and a /compact or a refused Send keeps them", () => {
+  const modelTags = [{ value: "codex-cli/gpt", label: "GPT-6" }];
+  assert.deepEqual(datasetSubmit({ noCard: true, modelTags })[1], [
+    "send",
+    "use it <card>",
+    undefined,
+    { modelTags },
+  ]);
+  assert.deepEqual(datasetSubmit({ compacting: true, modelTags }), [
+    ["toast", "agent.model_tags.wait_compact"],
+  ]);
+  assert.deepEqual(datasetSubmit({ noCard: true, sendFails: true, modelTags }).at(-1), [
+    "toast",
+    "agent.model_tags.wait_compact",
   ]);
 });
 

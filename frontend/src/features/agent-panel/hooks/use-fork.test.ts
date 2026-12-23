@@ -96,6 +96,9 @@ async function mountFork(typed: string, messages: unknown[] = chat): Promise<Har
       draft,
       setDraft,
       restoreMedia: (media) => void calls.push(`media:${media.map((m) => m.id).join(",")}`),
+      restoreModelTags: (tags) => {
+        if (tags.length) calls.push(`tags:${tags.map((tag) => tag.value).join(",")}`);
+      },
     });
     return null;
   }

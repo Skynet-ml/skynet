@@ -151,8 +151,8 @@ export function applyDatasetUpload(
   };
 }
 
-/** The options a chat send takes with its note: the message's files. */
-type SendOptions = { media?: AgentMessage["media"] };
+/** The options a chat send takes with its note: the message's files and tagged models. */
+type SendOptions = Pick<AgentMessage, "media" | "modelTags">;
 
 /**
  * Queue chat sends that run after the next render.
