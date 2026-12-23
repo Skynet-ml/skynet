@@ -1,0 +1,93 @@
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { resolvePickedFile } from "./folders";
+
+/** RAW_FILE_MAX_BYTES in connectors.py is the same limit for the download. */
+export const COPY_FILE_MAX_BYTES = 25 * 1024 * 1024;
+const NAME_MAX_BYTES = 200;
+
+/** Puts one file on the system clipboard. Tests pass a fake, so they never touch the real one. */
+export type FileClipboard = (file: string) => Promise<void>;
+
+/** The clipboard entry of one file. Electron maps text/uri-list to the native file type, so Finder pastes the file. */
+export function fileClipboardData(file: string): Record<string, string> {
+  return { "text/uri-list": pathToFileURL(file).href };
+}
+
+/** The chat never reads these (is_env_name in folder_tree.py), so it cannot copy them either. */
+const isPrivatePart = (part: string) => /^\.env/i.test(part) || part.toLowerCase() === ".git";
+
+/** Copy a file of a picked folder. Return false when the path rules refuse it or the clipboard fails. */
+export async function copyPickedFile(
+  stateDir: string,
+  folder: unknown,
+  file: unknown,
+  copy: FileClipboard,
+): Promise<boolean> {
+  const target = resolvePickedFile(stateDir, folder, file);
+  if (!target) return false;
+  try {
+    // The real path below the real folder: a link with a plain name cannot hide a private file.
+    const inside = path.relative(fs.realpathSync(folder as string), target);
+    if (inside.split(path.sep).some(isPrivatePart)) return false;
+    await copy(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** A file name with no folder part, control or direction character, short enough for the disk; null when nothing is left. */
+export function safeCopyName(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const last = raw.split(/[\\/]/).at(-1) ?? "";
+  // Direction marks can make "txt.exe" read as "exe.txt".
+  const clean = last.replace(/[\p{Cc}\u200e\u200f\u202a-\u202e\u2066-\u2069:]/gu, "").replace(/^[.\s]+|[.\s]+$/g, "");
+  if (!clean) return null;
+  const ext = path.extname(clean);
+  let stem = clean.slice(0, clean.length - ext.length);
+  if (Buffer.byteLength(ext) > NAME_MAX_BYTES / 2) return null;
+  while (Buffer.byteLength(stem + ext) > NAME_MAX_BYTES) stem = [...stem].slice(0, -1).join("");
+  return stem + ext;
+}
+
+/**
+ * Copy a file that the page downloaded from a remote host. It goes to an
+ * app-owned folder first, because the clipboard holds a path and not bytes.
+ * Only the newest copy stays, and `clearCopiedFiles` removes it at quit and at
+ * the next start.
+ */
+export async function copyReceivedFile(
+  dir: string,
+  name: unknown,
+  bytes: unknown,
+  copy: FileClipboard,
+): Promise<boolean> {
+  const safe = safeCopyName(name);
+  if (!safe || !(bytes instanceof Uint8Array) || bytes.byteLength > COPY_FILE_MAX_BYTES) return false;
+  let own: string | null = null;
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    own = fs.mkdtempSync(path.join(dir, "copy-"));
+    const target = path.join(own, safe);
+    fs.writeFileSync(target, bytes, { mode: 0o600, flag: "wx" });
+    await copy(target);
+    for (const entry of fs.readdirSync(dir)) {
+      if (entry !== path.basename(own)) fs.rmSync(path.join(dir, entry), { recursive: true, force: true });
+    }
+    return true;
+  } catch {
+    if (own) fs.rmSync(own, { recursive: true, force: true });
+    return false;
+  }
+}
+
+/** Remove every received file. It runs at start, for a crash, and at quit. */
+export function clearCopiedFiles(dir: string): void {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch {
+    // The next start tries again.
+  }
+}

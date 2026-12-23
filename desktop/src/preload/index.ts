@@ -79,6 +79,9 @@ if (window.location.protocol === "file:") {
       clisOnHost: (): Promise<string[]> => ipcRenderer.invoke("clis:on-host"),
       openFile: (folder: string, file: string, reveal: boolean): Promise<boolean> =>
         ipcRenderer.invoke("files:open", folder, file, reveal),
+      copyFile: (folder: string, file: string): Promise<boolean> => ipcRenderer.invoke("files:copy", folder, file),
+      copyReceivedFile: (name: string, bytes: Uint8Array): Promise<boolean> =>
+        ipcRenderer.invoke("files:copy-received", name, bytes),
       revealFolder: (folder: string): Promise<boolean> => ipcRenderer.invoke("folders:reveal", folder),
       onConnectorsChanged: (listener: (change: ConnectorsChange) => void): (() => void) => {
         connectorsListeners.add(listener);

@@ -1073,7 +1073,7 @@ def test_local_folder_raw_file_sends_bytes_under_the_same_path_rules(
     (local_folder / "big.bin").write_bytes(b"x" * 65)
     monkeypatch.setattr("core.api.routers.connectors.RAW_FILE_MAX_BYTES", 64)
 
-    def read(file: str) -> httpx.Response:
+    def read(file: str) -> Any:
         """Read one file of the folder through the raw route."""
         return client.get("/connectors/local/raw", params={"path": str(local_folder), "file": file})
 

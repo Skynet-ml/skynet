@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, screen, session, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeTheme, screen, session, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
 import { appScheme, appUrlFromArgv, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, parseConnectorsCallback, parseLinkCallback, hostedDocsUrl, useAppScheme } from "./app-url";
+import { clearCopiedFiles, copyPickedFile, copyReceivedFile, fileClipboardData } from "./copy-file";
 import { createFolderIn, isAppPageSender, openPickedFile, rememberPickedFolder, revealPickedFolder } from "./folders";
 import { setupUsercontent } from "./usercontent";
 import { setupAgentBrowser } from "./agent-browser-electron";
@@ -56,6 +57,7 @@ import { closeAbout, readBuildInfo, showAbout } from "./about";
 const dataDir = process.env.SKYNET_DESKTOP_DATA_DIR || app.getPath("userData");
 const logsDir = path.join(dataDir, "logs");
 const localStateDir = path.join(dataDir, "local");
+const copiedFilesDir = path.join(dataDir, "copied-files");
 ensurePrivateDir(dataDir);
 // Before the secrets step creates secrets.json, which would make a failed first start look like an earlier (Docker) install.
 settleFirstInstall(dataDir);
@@ -1085,6 +1087,17 @@ ipcMain.handle("files:open", (event, folder: unknown, file: unknown, reveal: unk
   if (!fromAppPage(event)) return false;
   return openPickedFile(localStateDir, folder, file, reveal, shell);
 });
+// "Copy file" on a chat file link. The page names a file of a picked folder, or hands over the bytes of
+// a remote file. It never names another path: these handlers make every path that reaches the clipboard.
+const writeFileToClipboard = (file: string) => clipboard.write([new ClipboardItem(fileClipboardData(file))]);
+ipcMain.handle("files:copy", (event, folder: unknown, file: unknown) => {
+  if (!fromAppPage(event)) return false;
+  return copyPickedFile(localStateDir, folder, file, writeFileToClipboard);
+});
+ipcMain.handle("files:copy-received", (event, name: unknown, bytes: unknown) => {
+  if (!fromAppPage(event)) return false;
+  return copyReceivedFile(copiedFilesDir, name, bytes, writeFileToClipboard);
+});
 // A chat's "Open in > Finder": only a folder the user picked opens.
 ipcMain.handle("folders:reveal", (event, folder: unknown) => {
   if (!fromAppPage(event)) return false;
@@ -1129,6 +1142,7 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     log(`Skynet desktop ${app.getVersion()} starting`);
     registerAppScheme();
+    clearCopiedFiles(copiedFilesDir);
     // Secure DNS first, the system resolver as fallback: some networks fail to
     // resolve the hosted sign-in page through the system resolver.
     app.configureHostResolver({ secureDnsMode: "automatic", secureDnsServers: ["https://cloudflare-dns.com/dns-query"] });
@@ -1177,6 +1191,7 @@ if (!app.requestSingleInstanceLock()) {
         void stopAgentBrowser?.().catch((err: Error) => log(`agent browser stop error: ${err.message}`));
         void stopAgentComputer?.().catch((err: Error) => log(`computer use stop error: ${err.message}`));
         removeUpdateDownload();
+        clearCopiedFiles(copiedFilesDir);
         const started = Date.now();
         stopStack()
           .catch((err: Error) => log(`shutdown error: ${err.message}`))
