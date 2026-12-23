@@ -69,6 +69,7 @@ const BACKGROUND_ENDS: Record<string, BackgroundState> = {
 // The reasons that the state label does not already say.
 const REASON_LABEL: Record<string, MessageKey> = {
   app_closed: "agent.background.reason.app_closed",
+  chat_closed: "agent.background.reason.chat_closed",
   chat_rewound: "agent.background.reason.chat_rewound",
   cli_closed: "agent.background.reason.cli_closed",
   folder_changed: "agent.background.reason.folder_changed",

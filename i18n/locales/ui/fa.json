@@ -5053,6 +5053,7 @@
   "agent.background.unnamed_shell": "فرمان پس‌زمینه",
   "agent.background.stop_failed": "توقف این کار ممکن نشد. شاید هنوز در حال اجرا باشد.",
   "agent.background.reason.app_closed": "برنامه بسته شد",
+  "agent.background.reason.chat_closed": "گفتگو بسته شد",
   "agent.background.reason.chat_rewound": "گفتگو به عقب برگشت",
   "agent.background.reason.cli_closed": "CLI بسته شد",
   "agent.background.reason.folder_changed": "پوشه تغییر کرد",

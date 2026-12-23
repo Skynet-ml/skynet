@@ -5053,6 +5053,7 @@
   "agent.background.unnamed_shell": "Comando en segundo plano",
   "agent.background.stop_failed": "No se pudo detener esta tarea. Puede que siga en ejecución.",
   "agent.background.reason.app_closed": "la app se cerró",
+  "agent.background.reason.chat_closed": "el chat se cerró",
   "agent.background.reason.chat_rewound": "el chat volvió atrás",
   "agent.background.reason.cli_closed": "la CLI se cerró",
   "agent.background.reason.folder_changed": "cambió la carpeta",

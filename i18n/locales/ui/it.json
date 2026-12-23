@@ -5053,6 +5053,7 @@
   "agent.background.unnamed_shell": "Comando in background",
   "agent.background.stop_failed": "Impossibile fermare questa attività. Potrebbe essere ancora in esecuzione.",
   "agent.background.reason.app_closed": "l'app si è chiusa",
+  "agent.background.reason.chat_closed": "la chat si è chiusa",
   "agent.background.reason.chat_rewound": "la chat è tornata indietro",
   "agent.background.reason.cli_closed": "la CLI si è chiusa",
   "agent.background.reason.folder_changed": "la cartella è cambiata",

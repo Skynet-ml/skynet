@@ -5053,6 +5053,7 @@
   "agent.background.unnamed_shell": "백그라운드 명령",
   "agent.background.stop_failed": "이 작업을 중지하지 못했습니다. 아직 실행 중일 수 있습니다.",
   "agent.background.reason.app_closed": "앱이 종료됨",
+  "agent.background.reason.chat_closed": "채팅이 종료됨",
   "agent.background.reason.chat_rewound": "채팅이 이전으로 되돌아감",
   "agent.background.reason.cli_closed": "CLI가 종료됨",
   "agent.background.reason.folder_changed": "폴더가 변경됨",

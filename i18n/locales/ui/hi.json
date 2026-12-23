@@ -5053,6 +5053,7 @@
   "agent.background.unnamed_shell": "बैकग्राउंड कमांड",
   "agent.background.stop_failed": "यह कार्य रोका नहीं जा सका। यह अभी भी चल रहा हो सकता है।",
   "agent.background.reason.app_closed": "ऐप बंद हो गया",
+  "agent.background.reason.chat_closed": "चैट बंद हो गई",
   "agent.background.reason.chat_rewound": "चैट पीछे ले जाई गई",
   "agent.background.reason.cli_closed": "CLI बंद हो गया",
   "agent.background.reason.folder_changed": "फ़ोल्डर बदल गया",

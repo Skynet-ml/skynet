@@ -5053,6 +5053,7 @@
   "agent.background.unnamed_shell": "פקודה ברקע",
   "agent.background.stop_failed": "לא ניתן היה לעצור את המשימה. ייתכן שהיא עדיין פועלת.",
   "agent.background.reason.app_closed": "האפליקציה נסגרה",
+  "agent.background.reason.chat_closed": "הצ'אט נסגר",
   "agent.background.reason.chat_rewound": "הצ'אט חזר אחורה",
   "agent.background.reason.cli_closed": "ה-CLI נסגר",
   "agent.background.reason.folder_changed": "התיקייה הוחלפה",

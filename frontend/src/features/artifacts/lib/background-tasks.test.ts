@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
@@ -179,6 +180,29 @@ void describe("listBackgroundShells", () => {
     });
     assert.equal(backgroundReasonLabel("time_limit"), "agent.background.reason.time_limit");
     assert.equal(backgroundReasonLabel("user"), null, "the state says it");
+  });
+
+  void it("names every reason for lost work that the backend knows, in every base language", () => {
+    const core = new URL("../../../../../backend/core/", import.meta.url);
+    const reasons = new Set<string>();
+    for (const path of readdirSync(core, { recursive: true, encoding: "utf8" })) {
+      if (!path.endsWith(".py") || path.split("/").includes("tests")) continue;
+      const source = readFileSync(new URL(path, core), "utf8");
+      for (const [, reason] of source.matchAll(/^LOST_[A-Z_]+ = "([a-z_]+)"$/gm)) reasons.add(reason!);
+    }
+    assert.ok(reasons.has("chat_closed") && reasons.has("turn_ended"), "both files with reasons are read");
+    const missing = [...reasons].filter((reason) => backgroundReasonLabel(reason) === null);
+    assert.deepEqual(missing, [], "reasons without a label");
+
+    const catalogs = new URL("../../../../../i18n/locales/ui/", import.meta.url);
+    // A regional catalog holds only what differs from its base.
+    const base = readdirSync(catalogs).filter((name) => /^([a-z]+|zh-Hans)\.json$/.test(name));
+    assert.equal(base.length, 17);
+    for (const name of base) {
+      const texts = JSON.parse(readFileSync(new URL(name, catalogs), "utf8")) as Record<string, string>;
+      const untold = [...reasons].filter((reason) => !texts[backgroundReasonLabel(reason)!]);
+      assert.deepEqual(untold, [], name);
+    }
   });
 
   void it("keeps saved output and a saved end over an older read, and takes a newer read", () => {

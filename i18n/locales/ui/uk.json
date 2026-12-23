@@ -5053,6 +5053,7 @@
   "agent.background.unnamed_shell": "Фонова команда",
   "agent.background.stop_failed": "Не вдалося зупинити завдання. Можливо, воно ще виконується.",
   "agent.background.reason.app_closed": "застосунок закрився",
+  "agent.background.reason.chat_closed": "чат закрився",
   "agent.background.reason.chat_rewound": "чат повернувся назад",
   "agent.background.reason.cli_closed": "CLI закрився",
   "agent.background.reason.folder_changed": "папка змінилася",
