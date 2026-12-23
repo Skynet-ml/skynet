@@ -174,6 +174,12 @@ export interface GeneralistAgentState {
    * the server has no copy of: the next turn saves a new conversation.
    */
   openConversation: (id: string | null, messages: AgentMessage[], options?: { moveQueue?: boolean }) => void;
+  /**
+   * Show the saved messages that `read` returns in the live session of this conversation, which
+   * keeps its goal, queue, context use and Stop state. Resolves false when the chat did not
+   * take them: the read failed, a turn runs, or a failed turn or an unsaved edit waits for the user.
+   */
+  reloadConversation: (id: string, read: () => Promise<AgentMessage[] | null>) => Promise<boolean>;
   /** Drop a conversation's session (aborting its stream) after deletion. */
   discardConversation: (id: string) => void;
   /** Drop the displayed session (aborting its stream), even one with no server id yet. */
@@ -366,6 +372,17 @@ function cutTail(text: string, count: number): string {
 /** Fast mode for a turn: OpenRouter's, or a local CLI's that declares `fast_mode`. */
 function turnFastMode(fast: boolean, sent: string | null): boolean {
   return sentFastMode(fast, sent) || (fast && !!hostCliCapabilities(sent)?.has("fast_mode"));
+}
+
+/**
+ * The saved messages, plus the chat's last user turn when the user stopped it before the server
+ * saved it. Only such a turn has no reply text and is one user turn more than the saved chat has.
+ */
+function withUnsentTurn(shown: AgentMessage[], saved: AgentMessage[]): AgentMessage[] {
+  const at = shown.findLastIndex((m) => m.role === "user" && !m.hidden);
+  if (at < 0 || shown.slice(at + 1).some((m) => m.content || m.toolCalls?.length)) return saved;
+  const turns = (list: AgentMessage[]) => list.filter((m) => m.role === "user" && !m.hidden).length;
+  return turns(shown) > turns(saved) ? [...saved, ...shown.slice(at)] : saved;
 }
 
 function blankSession(key: string): SessionView {
@@ -1966,6 +1983,28 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     [commit, nextKey, pruneInactive, setActive, steerQueues, steerQueueFor],
   );
 
+  const reloadConversation = React.useCallback(
+    async (id: string, read: () => Promise<AgentMessage[] | null>): Promise<boolean> => {
+      const settled = () => {
+        const session = [...sessionsRef.current.values()].find((s) => s.conversationId === id);
+        if (!session || isBusy(session) || session.status === "error") return null;
+        return runtimesRef.current.get(session.key)?.unsavedEdit ? null : session;
+      };
+      for (let before = settled(); before; before = settled()) {
+        const loaded = await read();
+        if (!loaded) return false;
+        const now = settled();
+        if (!now) return false;
+        // A turn that began and ended during the read is not in this answer, so read again.
+        if (now.messages !== before.messages) continue;
+        patchMessages(now.key, (prev) => withUnsentTurn(prev, loaded));
+        return true;
+      }
+      return false;
+    },
+    [patchMessages],
+  );
+
   const discardSession = React.useCallback(
     (key: string) => {
       abortSession(key);
@@ -2227,6 +2266,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     newSession,
     activateConversation,
     openConversation,
+    reloadConversation,
     discardConversation,
     discardActive,
     busyConversationIds,
