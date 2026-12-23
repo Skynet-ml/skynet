@@ -6774,7 +6774,7 @@ async def _drive_generalist_agent(
                         [note for note in subagent_notes if not (own_skills and note == listing_text)]
                     ),
                     # Some CLIs take no instructions with a command, and the tagged models must not get lost there.
-                    command_note=helpers.strip() if slash and model_tags and not wake else "",
+                    command_note=helpers.strip() if slash and model_tags else "",
                 )
             else:
                 calls = _record_model_calls(lm)
@@ -6837,7 +6837,7 @@ async def _drive_generalist_agent(
         if not slash:
             # A CLI slash command such as /compact can work and still stream no text.
             _require_answer(None, reply_text, next_step="Send your message again or pick a different model.")
-        elif model_tags and not wake and not reply_text.strip() and not runs.all():
+        elif model_tags and not reply_text.strip() and not runs.all():
             # The CLI can run such a command with no model turn, and then nobody read the tags.
             names = ", ".join(tag.get("label") or tag["value"] for tag in model_tags)
             reply_text = (

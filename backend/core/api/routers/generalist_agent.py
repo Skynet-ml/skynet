@@ -3691,6 +3691,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     "conversation_id": conversation_id,
                     "chat_history": [],
                     "media_ids": [],
+                    "model_tags": [],
                     "regenerate": False,
                     "edit_user_text": None,
                 }

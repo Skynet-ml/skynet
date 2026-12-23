@@ -41,8 +41,8 @@ _STOP_GRACE_SECONDS = 10.0
 _RESULTS_CHARS = 30_000
 _NOTICE_CHARS = 16_000
 _TASK_LINE_CHARS = 200
-# Text from a subagent could close the notice's block, so the notice escapes these marks.
-_NOTICE_ESCAPES = str.maketrans({"<": "\\u003c", ">": "\\u003e", "&": "\\u0026"})
+# Text from a model could close the block it stands in, and Codex loads a skill for each ``$name`` in a message.
+_QUOTE_ESCAPES = str.maketrans({"<": "\\u003c", ">": "\\u003e", "&": "\\u0026", "$": "\\u0024"})
 AGENT_STOPPED_REPORT = "You stopped this subagent before it finished."
 LOST_REPORT = "Skynet closed before this subagent finished, so its result is lost."
 
@@ -400,6 +400,19 @@ class SubagentNotice:
     report: str
 
 
+def quoted(value: Any) -> str:
+    """Write a value as JSON that a CLI reads only as data, inside a message.
+
+    Args:
+        value: The value.
+
+    Returns:
+        The JSON. It closes no block and names no Codex skill or plugin.
+    """
+    # Codex reads ``[@name](plugin://id)`` as a request for a plugin.
+    return json.dumps(value, ensure_ascii=False).translate(_QUOTE_ESCAPES).replace("[@", "\\u005b@")
+
+
 def subagent_notices(notices: Sequence[SubagentNotice]) -> str:
     """Write the ends that the main agent did not get as one block of its next message.
 
@@ -413,16 +426,15 @@ def subagent_notices(notices: Sequence[SubagentNotice]) -> str:
         return ""
     room = _NOTICE_CHARS // len(notices)
     lines = [
-        json.dumps(
+        quoted(
             {
                 "helper": notice.helper,
                 "title": notice.title,
                 "model": notice.model,
                 "state": notice.state,
                 **cut_result(notice.report, room),
-            },
-            ensure_ascii=False,
-        ).translate(_NOTICE_ESCAPES)
+            }
+        )
         for notice in notices
     ]
     return "\n".join(

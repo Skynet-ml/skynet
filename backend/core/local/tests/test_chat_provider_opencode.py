@@ -395,6 +395,44 @@ async def test_a_command_note_never_reaches_the_command_template(fake_opencode: 
     assert paths.index("/session/ses_new/message") < paths.index("/session/ses_new/command")
 
 
+async def test_a_stop_before_the_command_leaves_no_note(fake_opencode: Path, tmp_path: Path) -> None:
+    """A note with no command after it would give its tags to the next turn.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's folder.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    find_command = session._find_command
+
+    async def find_then_stop(prompt: str) -> tuple[str, str] | None:
+        """Take the user's Stop while the setup looks for the command.
+
+        Args:
+            prompt: The user's message.
+
+        Returns:
+            The command.
+        """
+        found = await find_command(prompt)
+        await session.interrupt()
+        return found
+
+    session._find_command = find_then_stop  # type: ignore[method-assign]
+    try:
+        events = await asyncio.wait_for(
+            _collect(session, _config(tmp_path, "text", command_note="ask GPT"), "/review main"), 10
+        )
+    finally:
+        await session.close()
+    assert [event.stop_reason for event in events] == ["interrupted"]
+    assert not [
+        e
+        for e in _log(tmp_path)
+        if str(e.get("path", "")).endswith(("/message", "/command")) and e.get("method") == "POST"
+    ]
+
+
 async def test_a_rewind_drops_the_note_of_the_command(monkeypatch: pytest.MonkeyPatch) -> None:
     """A note that stayed would give the tags to the next turn.
 

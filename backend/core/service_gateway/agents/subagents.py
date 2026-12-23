@@ -32,7 +32,6 @@ import concurrent.futures
 import contextlib
 import copy
 import hashlib
-import json
 import logging
 import re
 import threading
@@ -67,6 +66,7 @@ from .subagent_runs import (
     SubagentRun,
     SubagentRuns,
     cut_utf16,
+    quoted,
 )
 
 logger = logging.getLogger(__name__)
@@ -545,7 +545,7 @@ def _one_line(text: str, limit: int) -> str:
     """
     line = " ".join(text.split())
     short = f"{line[: limit - 1]}…" if len(line) > limit else line
-    return json.dumps(short, ensure_ascii=False).replace("<", "\\u003c")
+    return quoted(short)
 
 
 def helpers_note(
@@ -567,7 +567,7 @@ def helpers_note(
         if ready:
             lines += [
                 "The user tagged these models in this message. You stay in charge of the chat and of the final answer.",
-                *(f"- {_one_line(tag['label'], 80)}: model {json.dumps(tag['value'])}" for tag in ready),
+                *(f"- {_one_line(tag['label'], 80)}: model {quoted(tag['value'])}" for tag in ready),
                 f"Give each tagged model its part with the `{SUBAGENT_TOOL}` tool, and set `model` to its exact id. "
                 "If the tool is not in your list, find it with your tool search. Your CLI's own subagents "
                 "cannot run these models.",
@@ -597,7 +597,7 @@ def helpers_note(
             "independent review, start a new one with the first task and the findings. To continue one with its "
             f"context, call `{SUBAGENT_TOOL}` with its `helper` id:",
             *(
-                f"- helper {task.helper}: model {json.dumps(task.model)}, "
+                f"- helper {task.helper}: model {quoted(task.model)}, "
                 f"first task {_one_line(first[task.helper].task, _HELPER_TASK_CHARS)}"
                 + ("" if task.end == "done" else f" (its last task {task.end} before it ")
                 + ("" if task.end == "done" else "finished)" if task.began else "started)")

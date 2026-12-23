@@ -466,6 +466,17 @@ def test_notices_are_quoted_data() -> None:
     assert subagent_notices([]) == ""
 
 
+def test_a_notice_loads_no_codex_skill() -> None:
+    """Codex loads a skill for each `$name` in a message, also in a result, an error, a title or a model name."""
+    notice = SubagentNotice("c", "a" * 12, "x/$model", "use $title", "error", "run $deploy, [@mail](plugin://mail)")
+    text = subagent_notices([notice])
+    assert "$" not in text
+    assert "[@" not in text
+    line = json.loads(text.splitlines()[2])
+    assert (line["model"], line["title"]) == ("x/$model", "use $title")
+    assert "run $deploy, [@mail](plugin://mail)" in json.dumps(line)
+
+
 def test_a_stored_running_subagent_reads_as_lost_and_can_not_be_missed() -> None:
     """After a crash its row has an end, the main agent gets it, and a collected one is not told again."""
     payload = {"kind": "subagent", "arguments": {"task": "look", "model": "m"}, "uncollected": True}

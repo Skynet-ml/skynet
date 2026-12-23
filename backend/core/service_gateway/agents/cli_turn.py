@@ -45,6 +45,7 @@ import dataclasses
 import functools
 import json
 import logging
+import re
 import secrets
 import socket
 import tempfile
@@ -102,6 +103,7 @@ from ...local.chat_providers.base import (
     UserInputRequested,
 )
 from ...local.chat_providers.claude import end_session, login_generation
+from ...local.chat_providers.codex import PROVIDER_ID as CODEX_PROVIDER_ID
 from ...local.cli_login_folders import claude_login_token
 from ...local.cli_token_pricing import RateTable, estimate_cost_usd, rate_table
 from .agent_program import SUBMIT_TOOL, AgentProgram
@@ -168,6 +170,8 @@ _PRICE_WAIT_SECONDS = 1.0
 _STEER_POLL_SECONDS = 0.5
 # The stop route waits a little longer than the provider's own two-second wait for the outcome.
 _SUBAGENT_STOP_WAIT_SECONDS = 5.0
+# The start of a Codex ``$skill`` or ``[@plugin](plugin://id)`` mark. A ``${NAME}`` starts none.
+_CODEX_MENTION = re.compile(r"\$(?=[A-Za-z0-9_:-])|\[(?=@)")
 
 
 class TurnInterruptedError(Exception):
@@ -554,6 +558,23 @@ def turn_prompt(history: list[dict], fields: dict[str, Any]) -> str:
         parts.append(f"<conversation>\n{turns}\n</conversation>")
     parts += [f"<{name}>\n{value}\n</{name}>" for name, value in fields.items()]
     return "\n\n".join(parts)
+
+
+def _plain_codex_text(prompt: str) -> str:
+    """Keep the names in a text that a model wrote from loading Codex skills and plugins.
+
+    Codex loads a skill for each ``$name`` in a message, and a plugin for each ``[@name](plugin://id)``.
+
+    Args:
+        prompt: The message.
+
+    Returns:
+        The message with those marks as escapes, and a line that tells what they stand for.
+    """
+    plain = _CODEX_MENTION.sub(lambda mark: "\\u0024" if mark[0] == "$" else "\\u005b", prompt)
+    if plain == prompt:
+        return prompt
+    return f"{plain}\n\nIn this message, \\u0024 stands for a dollar sign and \\u005b for an opening square bracket."
 
 
 def _skynet_tool(event: ApprovalRequested | ToolStarted, tools: set[str]) -> bool:
@@ -1883,7 +1904,7 @@ async def run_host_cli_turn(
         subagent_excluded: The served tools that the CLI's subagents do not get.
         subagent_prompt: The instructions of the CLI's subagents, which name none of ``subagent_excluded``.
         command_note: What the CLI must know beside a message that starts with ``/``.
-        typed_commands: Whether a message that starts with ``/`` goes to the CLI as its own command.
+        typed_commands: Whether the CLI's own marks in the message work: a ``/`` command, or a Codex ``$skill``.
         keep_alive: Whether the CLI of a stored chat may stay up after the turn.
         keep_session: Whether the next turn resumes the CLI's session also after a stop or an error, when
             the session holds this turn's prompt.
@@ -2082,7 +2103,7 @@ async def _run_host_cli_turn(
         subagent_excluded: The served tools that the CLI's subagents do not get.
         subagent_prompt: The instructions of the CLI's subagents.
         command_note: What the CLI must know beside a message that starts with ``/``.
-        typed_commands: Whether a message that starts with ``/`` goes to the CLI as its own command.
+        typed_commands: Whether the CLI's own marks in the message work: a ``/`` command, or a Codex ``$skill``.
         keep_alive: Whether the CLI of a stored chat may stay up after the turn.
         keep_session: Whether the next turn resumes the CLI's session also after a stop or an error, when
             the session holds this turn's prompt.
@@ -2173,6 +2194,8 @@ async def _run_host_cli_turn(
                 if history and not resume and on_restart is not None:
                     on_restart()
                 message = str(list(fields.values())[-1]) if fields else ""
+                if not typed_commands and factory.provider_id == CODEX_PROVIDER_ID:
+                    prompt = _plain_codex_text(prompt)
                 typed = typed_commands and message.startswith("/") and bool(resume or not history)
                 if typed:
                     # The CLI runs its own slash command (T3 sends ``/goal`` and ``/compact`` as typed).

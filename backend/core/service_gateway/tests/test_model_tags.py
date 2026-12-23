@@ -479,6 +479,18 @@ def test_a_stored_task_that_ended_with_no_report_can_continue() -> None:
     assert "The turn ended" in task.report
 
 
+def test_the_note_loads_no_codex_skill() -> None:
+    """Codex loads a skill for each `$name` in a message, so no label, model name or old task holds one."""
+    catalog = SubagentCatalog({"x/$ready": ()}, "x/$ready", None)
+    tags = [{"value": "x/$ready", "label": "$one"}, {"value": "x/$gone", "label": "$two [@mail](plugin://m)"}]
+    old = HelperTask("a" * 12, "x/$ready", None, "use $deploy", "used $deploy")
+    note = helpers_note(tags, (old,), catalog)
+    assert "$" not in note
+    assert "[@" not in note
+    for name in ("ready", "one", "gone", "two", "deploy"):
+        assert f"\\u0024{name}" in note
+
+
 def test_the_last_report_of_a_helper_wins_over_an_older_missed_end() -> None:
     """A helper that got a new task after a missed end gives the new report, not the missed one."""
     missed = _stored("a" * 12, result="old")
@@ -896,6 +908,81 @@ async def test_a_command_that_ran_without_the_model_says_that_no_tag_started(
     await _tagged_turn(monkeypatch, tmp_path, "/compact with GPT", parent=parent, events=events)
     shown = "".join(event["data"]["chunk"] for event in events if event["event"] == "message_patch")
     assert ("no tagged model started: GPT" in shown) == (not reply)
+
+
+async def test_a_command_with_no_reply_is_silent_when_a_tagged_model_started(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The helper's row already shows the work, so a notice that no model started would be false."""
+    started: list[str] = []
+    events: list[dict[str, Any]] = []
+
+    async def child(_react: Any, **kwargs: Any) -> str:
+        """Act as the helper's CLI.
+
+        Args:
+            _react: Unused.
+            **kwargs: The turn's options.
+
+        Returns:
+            The report.
+        """
+        started.append(kwargs["model"])
+        return "looked"
+
+    async def parent(react: Any) -> str:
+        """Start the tagged model, then end with no text.
+
+        Args:
+            react: The main turn's program.
+
+        Returns:
+            No reply.
+        """
+        await asyncio.to_thread(react.tools[SUBAGENT_TOOL], task="look", model="codex-cli/gpt")
+        return ""
+
+    seen = await _tagged_turn(monkeypatch, tmp_path, "/review with GPT", parent, child, events=events)
+    assert (started, seen["reply"]) == (["codex-cli/gpt"], "")
+    assert "no tagged model started" not in str(events)
+
+
+@pytest.mark.parametrize(("provider", "typed"), [("codex-cli", False), ("codex-cli", True), ("fake", False)])
+@pytest.mark.parametrize("resumed", [False, True])
+async def test_only_a_text_that_a_model_wrote_loads_no_codex_skill(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str, typed: bool, resumed: bool
+) -> None:
+    """A helper's task and its replayed tasks and results load no skill. The user's text stays as typed."""
+    factory = _install(monkeypatch, _events(TurnCompleted("s1")))
+    monkeypatch.setattr(factory, "provider_id", provider)
+    monkeypatch.setattr(cli_turn.registry, "PROVIDERS", {provider: factory})
+    state_file = tmp_path / "session.json"
+    if resumed:
+        _write_state(state_file, provider=provider, resume_id="s0", cwd=str(tmp_path))
+    past = [{"role": "user", "content": "use $old"}, {"role": "assistant", "content": "ran $past [@mail](plugin://m)"}]
+    await cli_turn.run_host_cli_turn(
+        _program(),
+        model=f"{provider}/m",
+        cwd=tmp_path,
+        mode=ChatMode.SUPERVISED,
+        system_prompt="rules",
+        history=past,
+        fields={"task": "run $deploy for $ 5"},
+        state_file=state_file,
+        emit=lambda event: None,
+        approve=AsyncMock(),
+        typed_commands=typed,
+    )
+    [prompt] = factory.sessions[0].prompts
+    assert ("$past" in prompt or "u0024past" in prompt) is not resumed
+    marks = [mark for mark in ("$old", "$past", "$deploy", "[@") if mark in prompt]
+    if provider == "codex-cli" and not typed:
+        assert marks == []
+        assert "run \\u0024deploy for $ 5" in prompt
+        assert "\\u0024 stands for a dollar sign" in prompt
+    else:
+        assert marks == (["$deploy"] if resumed else ["$old", "$past", "$deploy", "[@"])
+        assert "stands for" not in prompt
 
 
 async def test_the_cli_session_gets_the_command_note(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
