@@ -9,18 +9,13 @@ const iconNames = [...toolMetaSource.matchAll(/^ {2}(\w+),$/gm)].map((m) => m[1]
 const stubs: Record<string, string> = {
   "@/shared/lib/messages": "export const msg = (k) => k; export const formatMsg = (k) => k;",
   "@/shared/lib/terms": "export const TERMS = new Proxy({}, { get: (_, k) => String(k) });",
-  "@/shared/ui/icons": iconNames
-    .map((name) => `export const ${name} = ${JSON.stringify(name)};`)
-    .join(""),
+  "@/shared/ui/icons": iconNames.map((name) => `export const ${name} = ${JSON.stringify(name)};`).join(""),
   "@/shared/ui/hook-icon": 'export const HookIcon = "HookIcon";',
 };
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (stubs[specifier]) {
-      return {
-        shortCircuit: true,
-        url: `data:text/javascript,${encodeURIComponent(stubs[specifier])}`,
-      };
+      return { shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(stubs[specifier])}` };
     }
     return nextResolve(specifier, context);
   },
@@ -32,10 +27,7 @@ const { TOOL_META, getToolLabel, getToolMeta, getToolTitle, kindIcon, nativeTool
 const catalogs = ["en", "he"].map(
   (locale) =>
     JSON.parse(
-      readFileSync(
-        new URL(`../../../../../i18n/locales/ui/${locale}.json`, import.meta.url),
-        "utf8",
-      ),
+      readFileSync(new URL(`../../../../../i18n/locales/ui/${locale}.json`, import.meta.url), "utf8"),
     ) as Record<string, string>,
 );
 
@@ -71,8 +63,7 @@ test("the screen moves' approval cards name the move, not the generic tool actio
     assert.equal(meta.severity, "info");
     assert.equal(meta.icon, icon);
     for (const key of [meta.title, meta.description, meta.confirmLabel]) {
-      for (const catalog of catalogs)
-        assert.ok(catalog[key], `${key} is missing from a UI catalog`);
+      for (const catalog of catalogs) assert.ok(catalog[key], `${key} is missing from a UI catalog`);
     }
   }
 });
@@ -93,8 +84,7 @@ test("the chat's launch asks with its own card, and open_tab and start have titl
     assert.equal(meta.severity, severity);
     assert.equal(meta.icon, icon);
     for (const key of [meta.title, meta.description, meta.confirmLabel]) {
-      for (const catalog of catalogs)
-        assert.ok(catalog[key], `${key} is missing from a UI catalog`);
+      for (const catalog of catalogs) assert.ok(catalog[key], `${key} is missing from a UI catalog`);
     }
   }
   assert.equal(getToolTitle("open_tab"), "agent.tool.open_tab.title");
