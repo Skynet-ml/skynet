@@ -18,6 +18,7 @@ from core.local.chat_providers.base import (
     ApprovalDecision,
     ApprovalRequested,
     BackgroundEnded,
+    BackgroundOutcome,
     ChatMode,
     ContextCompacted,
     FileChange,
@@ -136,6 +137,21 @@ _FAKE = textwrap.dedent(
             tool("call_p", "shell", {"command": "npm run dev", "background": True, "persistent": True})
             job("running", kind="shell", shellID="sh_p", persistent=True)
             success("call_p", "started", shellID="sh_p", status="running", persistent=True)
+            state["active"] = {}
+            emit("session.execution.succeeded")
+        elif scenario in ("script", "script_cancelled", "script_early"):
+            calls = [{"tool": "read", "status": "completed", "input": {"path": "a"}},
+                     {"tool": "shell", "status": "running", "input": {"command": "sleep 9"}}]
+            tool("call_s", "execute", {"code": "x"})
+            emit("session.tool.progress", id="call_s", metadata={"toolCalls": calls})
+            job("running", kind="codemode")
+            end = "cancelled" if scenario == "script_cancelled" else "completed"
+            if scenario == "script_early":
+                job(end, kind="codemode")
+            success("call_s", "moved", jobID="job_1")
+            text("waiting")
+            if scenario != "script_early":
+                job(end, kind="codemode")
             state["active"] = {}
             emit("session.execution.succeeded")
         elif scenario == "approval":
@@ -393,6 +409,30 @@ async def test_background_commands_report_their_end_and_do_not_hold_the_reply(
     assert events[-1] == TurnCompleted("ses_new", "end_turn")
     await session.close()
     assert len(_sent(tmp_path, "POST", "/api/experimental/job/job_1/cancel")) == 1
+
+
+@pytest.mark.parametrize(
+    ("scenario", "outcome"), [("script", "completed"), ("script_cancelled", "cancelled"), ("script_early", "completed")]
+)
+async def test_a_script_in_the_background_keeps_its_open_calls_open_until_it_ends(
+    session: opencode.OpenCodeSession, tmp_path: Path, scenario: str, outcome: BackgroundOutcome
+) -> None:
+    """OpenCode moves a long script to the background, and the call that the script waits for still runs then.
+
+    Args:
+        session: The session on the fake OpenCode 2.
+        tmp_path: The test's folder.
+        scenario: How and when the script ends.
+        outcome: The script's outcome.
+    """
+    events = await _collect(session, _config(tmp_path, scenario))
+    moved = events.index(ToolFinished("call_s", "moved", background=True))
+    [ended] = [index for index, event in enumerate(events) if isinstance(event, BackgroundEnded)]
+    assert events[ended] == BackgroundEnded("call_s", outcome)
+    [nested] = [i for i, e in enumerate(events) if isinstance(e, ToolFinished) and e.call_id == "call_s/1"]
+    assert moved < nested < ended
+    assert events[nested].is_error is (outcome != "completed")
+    assert events[-1] == TurnCompleted("ses_new", "end_turn")
 
 
 async def test_approval_round_trip(session: opencode.OpenCodeSession, tmp_path: Path) -> None:

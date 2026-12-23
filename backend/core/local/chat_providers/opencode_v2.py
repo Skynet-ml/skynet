@@ -400,8 +400,10 @@ class OpenCodeV2:
         }
         part = {"type": "tool", "sessionID": data.get("sessionID"), "callID": call_id, "tool": tool["name"]}
         out: list[dict[str, Any] | BackgroundEnded] = []
-        if step == "success" and tool["metadata"].get("status") == "running":
-            work = str(tool["metadata"].get("shellID") or tool["metadata"].get("sessionID"))
+        # A script has no "running" status: only a moved one's result names its job.
+        moved = tool["metadata"].get("jobID") if tool["name"] == "execute" else None
+        if step == "success" and (moved or tool["metadata"].get("status") == "running"):
+            work = str(moved or tool["metadata"].get("shellID") or tool["metadata"].get("sessionID"))
             part["background"] = True
             self._open[work] = call_id
             if work in self._early:
@@ -421,7 +423,7 @@ class OpenCodeV2:
             The end, or none while the job runs or when no call started it.
         """
         outcome = _JOB_OUTCOMES.get(str(info.get("status")))
-        work = str(info.get("shellID") or info.get("childSessionID"))
+        work = str(info.get("shellID") or info.get("childSessionID") or info.get("id"))
         if outcome is None:
             return []
         call_id = self._open.pop(work, None)

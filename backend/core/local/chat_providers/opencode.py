@@ -820,7 +820,7 @@ class OpenCodeSession:
             The provider events.
         """
         if isinstance(event, BackgroundEnded):
-            return [event]
+            return [*self._end_script_calls(event.call_id, is_error=event.outcome != "completed"), event]
         kind = event.get("type")
         props = event.get("properties") or {}
         if kind in ("session.created", "session.updated"):
@@ -1010,7 +1010,10 @@ class OpenCodeSession:
             self._task_by_child[str(child)] = call_id
             self._sessions.add(str(child))
         if tool == "execute":
-            out.extend(self._on_script_calls(call_id, status, metadata.get("toolCalls")))
+            out.extend(self._on_script_calls(call_id, metadata.get("toolCalls")))
+            # A script that moved to the background still runs, and so do its open calls.
+            if status in ("completed", "error") and not part.get("background"):
+                out.extend(self._end_script_calls(call_id, is_error=status == "error"))
         live = metadata.get("output")
         if status == "running" and kind == "command" and isinstance(live, str):
             start = self._tool_output.get(call_id, 0)
@@ -1030,7 +1033,7 @@ class OpenCodeSession:
             out.append(ToolFinished(call_id, str(state.get("error") or ""), is_error=True))
         return out
 
-    def _on_script_calls(self, script_id: str, status: Any, calls: Any) -> list[ProviderEvent]:
+    def _on_script_calls(self, script_id: str, calls: Any) -> list[ProviderEvent]:
         """Map the calls that a code mode script made to rows under the script.
 
         OpenCode sends the script's whole call list again with each update and only adds to its end,
@@ -1038,7 +1041,6 @@ class OpenCodeSession:
 
         Args:
             script_id: The ``execute`` call.
-            status: The ``execute`` call's status.
             calls: The ``toolCalls`` metadata, if any.
 
         Returns:
@@ -1064,13 +1066,21 @@ class OpenCodeSession:
                 self._script_calls_done.add(call_id)
             else:
                 running.add(call_id)
-        if status in ("completed", "error"):
-            # An ended script sends no more updates, so a call without an end would show as running forever.
-            for call_id in sorted(running):
-                self._script_calls_done.add(call_id)
-                out.append(ToolFinished(call_id, "", is_error=status == "error"))
-            running.clear()
         return out
+
+    def _end_script_calls(self, script_id: str, is_error: bool) -> list[ProviderEvent]:
+        """End a script's open calls: an ended script sends no more updates, so they would show as running forever.
+
+        Args:
+            script_id: The call that ended; one that is no script has no such calls.
+            is_error: Whether the script failed.
+
+        Returns:
+            The ends.
+        """
+        calls = sorted(self._script_calls.pop(script_id, ()))
+        self._script_calls_done.update(calls)
+        return [ToolFinished(call_id, "", is_error=is_error) for call_id in calls]
 
     def _usage(self, part: dict[str, Any]) -> list[ProviderEvent]:
         """Report the context use after one model step (T3 ``openCodeContextUsage``).
