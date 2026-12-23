@@ -1,0 +1,1014 @@
+"""The schedules of agent chats: their limits, run times, claims and results.
+
+A schedule repeats a prompt at an interval, by a calendar rule or at a pace
+the agent chooses, or runs it once. Everything here works on the stored row
+and takes the time as an argument; :mod:`core.worker.chat_schedule_runner`
+runs the turns.
+
+A run spends the user's money while nobody watches, so each rule below errs on
+the side of not running. A claim takes the slot, moves ``next_at`` and counts
+the run in one conditional write before the turn starts: a crash can lose a
+run, but it never repeats one.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, time, timedelta
+from typing import Any, Literal, cast
+from uuid import uuid4
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy.engine import CursorResult
+from sqlalchemy.orm import Session
+
+from ..service_gateway.agents.background_calls import as_utc
+from ..storage.models import AgentConversationModel, ChatScheduleModel
+from .continuous_schedule import ScheduleRule, next_runs
+
+KIND_INTERVAL = "interval"
+KIND_CALENDAR = "calendar"
+KIND_SELF_PACED = "self_paced"
+KIND_ONCE = "once"
+TARGET_CHAT = "chat"
+TARGET_NEW_CHAT = "new_chat"
+
+ACTIVE = "active"
+PAUSED = "paused"
+ENDED = "ended"
+
+MIN_INTERVAL = timedelta(minutes=1)
+MAX_INTERVAL = timedelta(days=30)
+MIN_WAIT = timedelta(minutes=1)
+MAX_WAIT = timedelta(hours=1)
+MAX_ONCE_AHEAD = timedelta(days=366)
+DEFAULT_MAX_RUNS = 100
+DEFAULT_LOOP_LIFE = timedelta(days=7)
+DEFAULT_CALENDAR_LIFE = timedelta(days=30)
+DEFAULT_DAILY_LIMIT_CENTS = 500
+MAX_ACTIVE_PER_CHAT = 5
+MAX_ACTIVE_PER_USER = 20
+MAX_FAILURES = 3
+LEASE = timedelta(seconds=120)
+# A provider quota or an empty wallet rarely changes within minutes.
+LIMIT_WAIT = timedelta(hours=1)
+BUSY_WAIT = timedelta(minutes=1)
+MAX_PROMPT_CHARS = 8_000
+MAX_TITLE_CHARS = 120
+_MAX_ERROR_CHARS = 300
+
+# From the narrowest to the widest; a schedule may only move to the left.
+_TRUST_ORDER = ("supervised", "auto_accept_edits", "auto", "full_access")
+
+Outcome = Literal["ok", "failed", "interrupted", "busy", "usage_limit", "balance", "stopped"]
+
+
+class ScheduleRefusedError(ValueError):
+    """A schedule change that a limit or a rule does not allow.
+
+    ``code`` is the suffix of the ``agent.schedule.*`` error code of the API.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        """Keep the code beside the message.
+
+        Args:
+            code: ``not_found``, ``invalid``, ``too_many`` or ``finished``.
+            message: What the agent reads.
+        """
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class NewSchedule:
+    """What a request asks for; :func:`create_schedule` checks it and applies the limits."""
+
+    title: str
+    prompt: str
+    kind: str
+    trust_mode: str
+    target: str = TARGET_CHAT
+    interval: timedelta | None = None
+    rule: ScheduleRule | None = None
+    first_at: datetime | None = None
+    timezone: str = "UTC"
+    model: str | None = None
+    reasoning_effort: str | None = None
+    locale: str | None = None
+    max_runs: int | None = None
+    ends_at: datetime | None = None
+    daily_limit_cents: int | None = None
+
+
+@dataclass(frozen=True)
+class ClaimedRun:
+    """One claimed run, as the turn needs it."""
+
+    schedule_id: str
+    token: str
+    username: str
+    home_conversation_id: str
+    title: str
+    prompt: str
+    kind: str
+    target: str
+    model: str | None
+    reasoning_effort: str | None
+    trust_mode: str
+    locale: str | None
+    timezone: str
+    run_number: int
+    max_runs: int | None
+
+    @property
+    def conversation_id(self) -> str | None:
+        """Return the chat the run continues, or ``None`` when it opens a new one."""
+        return self.home_conversation_id if self.target == TARGET_CHAT else None
+
+
+@dataclass
+class RunResult:
+    """What a run ended with; the turn fills it while it streams."""
+
+    outcome: Outcome = "failed"
+    error: str | None = None
+    cents: float = 0.0
+    needs_user: bool = False
+    conversation_id: str | None = None
+
+
+def valid_timezone(name: str | None) -> str:
+    """Return a zone name this server knows.
+
+    Args:
+        name: An IANA name from the browser, or ``None``.
+
+    Returns:
+        The name, or ``UTC`` for a missing or unknown one.
+    """
+    try:
+        return ZoneInfo(name).key if name else "UTC"
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return "UTC"
+
+
+def is_running(row: ChatScheduleModel, now: datetime) -> bool:
+    """Tell whether a run of the schedule holds a live lease.
+
+    Args:
+        row: The schedule.
+        now: The current time.
+
+    Returns:
+        True while a run goes on.
+    """
+    return row.lease_token is not None and row.lease_until is not None and as_utc(row.lease_until) > now
+
+
+def _next_slot(row: ChatScheduleModel, after: datetime) -> datetime | None:
+    """Return the schedule's next run time after ``after``, whatever slots passed before.
+
+    Args:
+        row: The schedule.
+        after: The time the slot must be later than.
+
+    Returns:
+        The slot; the longest wait for a self-paced loop, whose own turn may set an
+        earlier time; ``None`` for a single run or a rule with no later slot.
+    """
+    if row.kind == KIND_INTERVAL and row.interval_seconds:
+        anchor = as_utc(row.anchor_at)
+        steps = max(0, int((after - anchor).total_seconds() // row.interval_seconds))
+        return anchor + timedelta(seconds=row.interval_seconds * (steps + 1))
+    if row.kind == KIND_CALENDAR:
+        found = next_runs(ScheduleRule.model_validate(row.rule), after, anchor=as_utc(row.anchor_at))
+        return found[0] if found else None
+    if row.kind == KIND_SELF_PACED:
+        return after + MAX_WAIT
+    return None
+
+
+def _local_day(row: ChatScheduleModel, now: datetime) -> str:
+    """Return today's date in the schedule's time zone.
+
+    Args:
+        row: The schedule.
+        now: The current time.
+
+    Returns:
+        ``YYYY-MM-DD``.
+    """
+    return now.astimezone(ZoneInfo(row.timezone)).date().isoformat()
+
+
+def spent_today(row: ChatScheduleModel, now: datetime) -> float:
+    """Return what the schedule's runs cost today, in its time zone.
+
+    Args:
+        row: The schedule.
+        now: The current time.
+
+    Returns:
+        Cents.
+    """
+    return row.spent_cents if row.spent_day == _local_day(row, now) else 0.0
+
+
+def _next_midnight(row: ChatScheduleModel, now: datetime) -> datetime:
+    """Return the start of the next day in the schedule's time zone.
+
+    Args:
+        row: The schedule.
+        now: The current time.
+
+    Returns:
+        The time in UTC.
+    """
+    zone = ZoneInfo(row.timezone)
+    tomorrow = now.astimezone(zone).date() + timedelta(days=1)
+    return datetime.combine(tomorrow, time(), tzinfo=zone).astimezone(UTC)
+
+
+def _end(row: ChatScheduleModel, reason: str) -> None:
+    """End the schedule.
+
+    Args:
+        row: The schedule.
+        reason: Why.
+    """
+    row.status = ENDED
+    row.reason = reason
+    row.next_at = None
+
+
+def _pause(row: ChatScheduleModel, reason: str) -> None:
+    """Pause the schedule.
+
+    Args:
+        row: The schedule.
+        reason: Why.
+    """
+    row.status = PAUSED
+    row.reason = reason
+    row.next_at = None
+
+
+def _end_if_used_up(row: ChatScheduleModel, now: datetime) -> bool:
+    """End an active schedule that has no run left.
+
+    Args:
+        row: The schedule.
+        now: The current time.
+
+    Returns:
+        Whether it ended.
+    """
+    if row.max_runs is not None and row.run_count >= row.max_runs:
+        _end(row, "max_runs")
+    elif row.ends_at is not None and (now >= as_utc(row.ends_at) or (row.next_at and as_utc(row.next_at) > as_utc(row.ends_at))):
+        _end(row, "end_date")
+    elif row.next_at is None:
+        _end(row, "done")
+    return row.status == ENDED
+
+
+def _check_active_count(session: Session, username: str, conversation_id: str) -> None:
+    """Refuse one more active schedule over the limits.
+
+    Args:
+        session: The open session.
+        username: The account.
+        conversation_id: The home chat.
+
+    Raises:
+        ScheduleRefusedError: At the chat's or the account's limit.
+    """
+    active = select(func.count()).where(ChatScheduleModel.username == username, ChatScheduleModel.status == ACTIVE)
+    if (session.scalar(active) or 0) >= MAX_ACTIVE_PER_USER:
+        raise ScheduleRefusedError("too_many", f"The user already has {MAX_ACTIVE_PER_USER} active schedules.")
+    in_chat = active.where(ChatScheduleModel.conversation_id == conversation_id)
+    if (session.scalar(in_chat) or 0) >= MAX_ACTIVE_PER_CHAT:
+        raise ScheduleRefusedError("too_many", f"This chat already has {MAX_ACTIVE_PER_CHAT} active schedules.")
+
+
+def _check_interval(interval: timedelta | None) -> int:
+    """Check a loop's interval.
+
+    Args:
+        interval: The time between two runs.
+
+    Returns:
+        The interval in seconds.
+
+    Raises:
+        ScheduleRefusedError: When it is missing, too short or too long.
+    """
+    if interval is None or not MIN_INTERVAL <= interval <= MAX_INTERVAL:
+        raise ScheduleRefusedError("invalid", "The interval must be from 1 minute to 30 days.")
+    return int(interval.total_seconds())
+
+
+def _check_first_run(kind: str, first_at: datetime | None, now: datetime) -> datetime:
+    """Check the time that a single run or a self-paced loop starts at.
+
+    Args:
+        kind: ``once`` or ``self_paced``.
+        first_at: The asked time.
+        now: The current time.
+
+    Returns:
+        The time.
+
+    Raises:
+        ScheduleRefusedError: When it is missing, past or too far away.
+    """
+    longest = MAX_ONCE_AHEAD if kind == KIND_ONCE else MAX_WAIT
+    if first_at is None and kind == KIND_SELF_PACED:
+        return now + MIN_WAIT
+    if first_at is None or not now < first_at <= now + longest:
+        raise ScheduleRefusedError(
+            "invalid",
+            "The run time must be in the future and at most a year ahead."
+            if kind == KIND_ONCE
+            else "A self-paced loop must start within 1 hour.",
+        )
+    return first_at
+
+
+def create_schedule(
+    session: Session, username: str, conversation_id: str, new: NewSchedule, now: datetime
+) -> ChatScheduleModel:
+    """Store a schedule on the user's own chat, with an end and a daily limit.
+
+    Asked limits only make the defaults smaller: a larger one is the user's
+    to set, on the card.
+
+    Args:
+        session: The open session; the caller commits.
+        username: The account that asks and pays.
+        conversation_id: The home chat.
+        new: What to store.
+        now: The current time.
+
+    Returns:
+        The new row.
+
+    Raises:
+        ScheduleRefusedError: When the chat is not the user's own, a limit is reached or a value is not valid.
+    """
+    # The row lock makes two creations of one chat count each other.
+    chat = session.scalars(
+        select(AgentConversationModel).where(AgentConversationModel.id == conversation_id).with_for_update()
+    ).first()
+    if chat is None or chat.username != username:
+        raise ScheduleRefusedError("not_found", "This chat is not saved in the user's account.")
+    _check_active_count(session, username, conversation_id)
+    title, prompt = " ".join(new.title.split())[:MAX_TITLE_CHARS], new.prompt.strip()
+    if not title or not prompt or len(prompt) > MAX_PROMPT_CHARS:
+        raise ScheduleRefusedError("invalid", f"Give a title, and a prompt of at most {MAX_PROMPT_CHARS} characters.")
+    if new.target not in (TARGET_CHAT, TARGET_NEW_CHAT):
+        raise ScheduleRefusedError("invalid", "The target must be chat or new_chat.")
+    row = ChatScheduleModel(
+        id=str(uuid4()),
+        username=username,
+        conversation_id=conversation_id,
+        title=title,
+        prompt=prompt,
+        kind=new.kind,
+        target=new.target,
+        timezone=new.rule.timezone if new.rule else valid_timezone(new.timezone),
+        model=new.model,
+        reasoning_effort=new.reasoning_effort,
+        trust_mode=new.trust_mode,
+        locale=new.locale,
+        status=ACTIVE,
+        anchor_at=now,
+        run_count=0,
+        spent_cents=0.0,
+        total_cents=0.0,
+        failure_streak=0,
+        needs_user=False,
+        stop_requested=False,
+        created_at=now,
+        updated_at=now,
+    )
+    if new.kind == KIND_INTERVAL:
+        row.interval_seconds = _check_interval(new.interval)
+        row.next_at = _next_slot(row, now)
+    elif new.kind == KIND_CALENDAR and new.rule is not None:
+        row.rule = new.rule.model_dump()
+        row.next_at = _next_slot(row, now)
+    elif new.kind in (KIND_ONCE, KIND_SELF_PACED):
+        row.next_at = _check_first_run(new.kind, new.first_at, now)
+    else:
+        raise ScheduleRefusedError("invalid", "Give an interval, a calendar rule, a run time or a self-paced loop.")
+    if new.kind == KIND_ONCE:
+        row.max_runs = 1
+    else:
+        life = DEFAULT_CALENDAR_LIFE if new.kind == KIND_CALENDAR else DEFAULT_LOOP_LIFE
+        row.max_runs = min(new.max_runs or DEFAULT_MAX_RUNS, DEFAULT_MAX_RUNS)
+        row.ends_at = min(new.ends_at or now + life, now + life)
+    row.daily_limit_cents = min(new.daily_limit_cents or DEFAULT_DAILY_LIMIT_CENTS, DEFAULT_DAILY_LIMIT_CENTS)
+    if min(new.max_runs or 1, new.daily_limit_cents or 1) < 1:
+        raise ScheduleRefusedError("invalid", "The number of runs and the daily limit must be above zero.")
+    if row.next_at is None or (row.ends_at is not None and row.next_at > row.ends_at):
+        raise ScheduleRefusedError(
+            "invalid",
+            f"The first run is after the end of the schedule. A schedule ends after at most {life.days} days "
+            "until the user sets a later end."
+            if new.kind != KIND_ONCE
+            else "The run time is not valid.",
+        )
+    session.add(row)
+    session.flush()
+    return row
+
+
+def owned_schedule(session: Session, username: str, schedule_id: str) -> ChatScheduleModel:
+    """Load one of the user's schedules, locked for a change.
+
+    Args:
+        session: The open session.
+        username: The account.
+        schedule_id: The schedule.
+
+    Returns:
+        The row.
+
+    Raises:
+        ScheduleRefusedError: When it does not exist or is another user's; the two look the same.
+    """
+    row = session.scalars(
+        select(ChatScheduleModel)
+        .where(ChatScheduleModel.id == schedule_id, ChatScheduleModel.username == username)
+        .with_for_update()
+    ).first()
+    if row is None:
+        raise ScheduleRefusedError("not_found", "There is no schedule with this id.")
+    return row
+
+
+def list_schedules(session: Session, username: str, conversation_id: str | None = None) -> list[ChatScheduleModel]:
+    """List the user's schedules, the newest first.
+
+    Args:
+        session: The open session.
+        username: The account.
+        conversation_id: Only this home chat's schedules, when given.
+
+    Returns:
+        The rows.
+    """
+    query = select(ChatScheduleModel).where(ChatScheduleModel.username == username)
+    if conversation_id is not None:
+        query = query.where(ChatScheduleModel.conversation_id == conversation_id)
+    return list(session.scalars(query.order_by(ChatScheduleModel.created_at.desc()).limit(200)))
+
+
+def delete_chat_schedules(session: Session, conversation_ids: list[str]) -> None:
+    """Delete the schedules of chats the user deletes; a running turn then loses its lease and stops.
+
+    The foreign key does the same on PostgreSQL; the Mac app's SQLite does not enforce it.
+
+    Args:
+        session: The open session.
+        conversation_ids: The deleted chats.
+    """
+    session.execute(delete(ChatScheduleModel).where(ChatScheduleModel.conversation_id.in_(conversation_ids)))
+
+
+def schedule_marks(session: Session, conversation_ids: list[str]) -> dict[str, Literal["active", "needs_user"]]:
+    """Read the chat list's schedule marks.
+
+    Args:
+        session: The open session.
+        conversation_ids: The chats of the page.
+
+    Returns:
+        The mark of each chat with an active schedule or one that waits for the user.
+    """
+    marks: dict[str, Literal["active", "needs_user"]] = {}
+    rows = session.execute(
+        select(
+            ChatScheduleModel.conversation_id,
+            ChatScheduleModel.status,
+            ChatScheduleModel.reason,
+            ChatScheduleModel.needs_user,
+        ).where(ChatScheduleModel.conversation_id.in_(conversation_ids))
+    )
+    for conversation_id, status, reason, needs_user in rows:
+        if needs_user or (status == PAUSED and reason != "user"):
+            marks[conversation_id] = "needs_user"
+        elif status == ACTIVE:
+            marks.setdefault(conversation_id, "active")
+    return marks
+
+
+def pause_schedule(row: ChatScheduleModel, now: datetime) -> None:
+    """Pause at the user's request; a run that goes on finishes.
+
+    Args:
+        row: The schedule.
+        now: The current time.
+    """
+    if row.status == ACTIVE:
+        _pause(row, "user")
+        row.updated_at = now
+
+
+def resume_schedule(session: Session, row: ChatScheduleModel, now: datetime) -> None:
+    """Start a paused or stopped schedule again, from the next slot after now.
+
+    Args:
+        session: The open session.
+        row: The schedule.
+        now: The current time.
+
+    Raises:
+        ScheduleRefusedError: When its end or its number of runs is reached, or too many schedules are active.
+    """
+    if row.status == ACTIVE:
+        return
+    if row.stop_requested:
+        raise ScheduleRefusedError("invalid", "The run still stops. Try again in a moment.")
+    _check_active_count(session, row.username, row.conversation_id)
+    if row.kind == KIND_ONCE:
+        # The single run is lost or was cut; it starts again soon, once.
+        if row.reason == "done":
+            raise ScheduleRefusedError("finished", "The run is done. Create a new schedule for another run.")
+        row.run_count = 0
+        next_at: datetime | None = now + MIN_WAIT
+    else:
+        next_at = now + MIN_WAIT if row.kind == KIND_SELF_PACED else _next_slot(row, now)
+    if (
+        next_at is None
+        or (row.max_runs is not None and row.run_count >= row.max_runs)
+        or (row.ends_at is not None and next_at > as_utc(row.ends_at))
+    ):
+        raise ScheduleRefusedError("finished", "The schedule reached its end. The user can set a later end on its card.")
+    row.status = ACTIVE
+    row.reason = None
+    row.next_at = next_at
+    row.failure_streak = 0
+    row.last_error = None
+    row.needs_user = False
+    row.updated_at = now
+
+
+def stop_schedule(row: ChatScheduleModel, now: datetime) -> None:
+    """End the schedule and ask its running turn to stop.
+
+    Args:
+        row: The schedule.
+        now: The current time.
+    """
+    if row.status != ENDED:
+        _end(row, "stopped")
+    row.stop_requested = is_running(row, now)
+    row.updated_at = now
+
+
+def set_limits(row: ChatScheduleModel, changes: dict[str, Any], now: datetime) -> None:
+    """Apply the user's own change of the end and the limits.
+
+    Args:
+        row: The schedule.
+        changes: ``max_runs``, ``ends_at`` and ``daily_limit_cents``; ``None`` removes one.
+        now: The current time.
+
+    Raises:
+        ScheduleRefusedError: When the new end is already reached.
+    """
+    if row.kind == KIND_ONCE:
+        changes = {key: value for key, value in changes.items() if key == "daily_limit_cents"}
+    for key, value in changes.items():
+        setattr(row, key, value)
+    if (row.max_runs is not None and row.max_runs <= row.run_count and row.kind != KIND_ONCE) or (
+        "ends_at" in changes and row.ends_at is not None and as_utc(row.ends_at) <= now
+    ):
+        raise ScheduleRefusedError("invalid", "This end is already reached.")
+    if row.status == ACTIVE:
+        if row.reason == "daily_limit" and row.kind != KIND_ONCE:
+            # A higher limit lets the next slot of today run.
+            row.reason = None
+            row.next_at = now + MIN_WAIT if row.kind == KIND_SELF_PACED else _next_slot(row, now)
+        elif row.reason == "daily_limit":
+            row.reason = None
+            row.next_at = now + MIN_WAIT
+        _end_if_used_up(row, now)
+    row.updated_at = now
+
+
+def change_timing(
+    row: ChatScheduleModel,
+    now: datetime,
+    *,
+    interval: timedelta | None = None,
+    rule: ScheduleRule | None = None,
+    run_at: datetime | None = None,
+) -> None:
+    """Change when an existing schedule runs, within its kind or between interval and calendar.
+
+    Args:
+        row: The schedule.
+        now: The current time.
+        interval: The new time between runs.
+        rule: The new calendar rule.
+        run_at: The new time of a single run.
+
+    Raises:
+        ScheduleRefusedError: When the change does not fit the schedule.
+    """
+    if (run_at is not None) != (row.kind == KIND_ONCE) or (interval is not None and rule is not None):
+        raise ScheduleRefusedError("invalid", "This timing does not fit the schedule. Create a new schedule instead.")
+    if run_at is not None:
+        slot: datetime | None = _check_first_run(KIND_ONCE, run_at, now)
+        if row.run_count:
+            raise ScheduleRefusedError("finished", "The run is done. Create a new schedule for another run.")
+    else:
+        row.kind = KIND_INTERVAL if interval is not None else KIND_CALENDAR
+        row.interval_seconds = _check_interval(interval) if interval is not None else None
+        row.rule = rule.model_dump() if rule is not None else None
+        row.timezone = rule.timezone if rule is not None else row.timezone
+        row.anchor_at = now
+        slot = _next_slot(row, now)
+    if slot is None or (row.ends_at is not None and slot > as_utc(row.ends_at)):
+        raise ScheduleRefusedError("invalid", "The next run is after the end of the schedule.")
+    if row.status == ACTIVE:
+        row.next_at = slot
+        row.reason = None
+    row.updated_at = now
+
+
+def set_next_run(session: Session, claimed_token: str, schedule_id: str, wait: timedelta, now: datetime) -> datetime:
+    """Set the next time of a self-paced loop, from its own running turn.
+
+    Args:
+        session: The open session; the caller commits.
+        claimed_token: The running turn's lease.
+        schedule_id: The schedule.
+        wait: The asked wait, moved into the allowed range.
+        now: The current time.
+
+    Returns:
+        The next run time.
+
+    Raises:
+        ScheduleRefusedError: When the turn does not hold the loop, or the loop is not self-paced.
+    """
+    row = session.scalars(
+        select(ChatScheduleModel)
+        .where(ChatScheduleModel.id == schedule_id, ChatScheduleModel.lease_token == claimed_token)
+        .with_for_update()
+    ).first()
+    if row is None or row.status != ACTIVE or row.kind != KIND_SELF_PACED:
+        raise ScheduleRefusedError("invalid", "The time of this schedule is fixed.")
+    next_at = now + min(max(wait, MIN_WAIT), MAX_WAIT)
+    row.next_at = next_at
+    row.updated_at = now
+    return next_at
+
+
+def end_own_schedule(session: Session, claimed_token: str, schedule_id: str, now: datetime) -> None:
+    """End a schedule from its own running turn, when its goal is reached.
+
+    Args:
+        session: The open session; the caller commits.
+        claimed_token: The running turn's lease.
+        schedule_id: The schedule.
+        now: The current time.
+
+    Raises:
+        ScheduleRefusedError: When the turn does not hold the schedule.
+    """
+    row = session.scalars(
+        select(ChatScheduleModel)
+        .where(ChatScheduleModel.id == schedule_id, ChatScheduleModel.lease_token == claimed_token)
+        .with_for_update()
+    ).first()
+    if row is None:
+        raise ScheduleRefusedError("not_found", "This run no longer holds the schedule.")
+    if row.status == ACTIVE:
+        _end(row, "done")
+        row.updated_at = now
+
+
+def note_user_turn(session: Session, username: str, conversation_id: str, trust_mode: str) -> None:
+    """Apply the user's own message to the chat's schedules: they saw the chat, and its mode may be narrower.
+
+    Args:
+        session: The open session; the caller commits.
+        username: The account that sent the message.
+        conversation_id: The chat.
+        trust_mode: The message's permission mode.
+    """
+    rows = session.scalars(
+        select(ChatScheduleModel).where(
+            ChatScheduleModel.conversation_id == conversation_id, ChatScheduleModel.username == username
+        )
+    )
+    for row in rows:
+        row.needs_user = False
+        if trust_mode in _TRUST_ORDER and _TRUST_ORDER.index(trust_mode) < _TRUST_ORDER.index(row.trust_mode):
+            row.trust_mode = trust_mode
+
+
+def chat_has_run(session: Session, conversation_id: str, now: datetime) -> bool:
+    """Tell whether a scheduled run works in the chat now.
+
+    Args:
+        session: The open session.
+        conversation_id: The chat.
+        now: The current time.
+
+    Returns:
+        True while such a run holds a live lease.
+    """
+    return bool(
+        session.scalar(
+            select(func.count()).where(
+                ChatScheduleModel.conversation_id == conversation_id,
+                ChatScheduleModel.target == TARGET_CHAT,
+                ChatScheduleModel.lease_token.is_not(None),
+                ChatScheduleModel.lease_until > now,
+            )
+        )
+    )
+
+
+def due_schedules(session: Session, now: datetime, limit: int) -> list[str]:
+    """List the schedules to look at now: due ones, and ones whose run lost its lease.
+
+    Args:
+        session: The open session.
+        now: The current time.
+        limit: The most ids to return.
+
+    Returns:
+        The ids, the longest overdue first.
+    """
+    return list(
+        session.scalars(
+            select(ChatScheduleModel.id)
+            .where(
+                or_(
+                    (ChatScheduleModel.status == ACTIVE)
+                    & (ChatScheduleModel.next_at <= now)
+                    & ChatScheduleModel.lease_token.is_(None),
+                    ChatScheduleModel.lease_until <= now,
+                )
+            )
+            .order_by(ChatScheduleModel.next_at)
+            .limit(limit)
+        )
+    )
+
+
+def _free_lost_run(row: ChatScheduleModel, now: datetime) -> None:
+    """Count a run whose process went away as one failure, and never run its slot again.
+
+    Args:
+        row: The schedule with an expired lease.
+        now: The current time.
+    """
+    _settle_row(row, RunResult(outcome="failed", error="interrupted"), now)
+
+
+def claim_run(
+    session: Session, schedule_id: str, now: datetime, chat_busy: Callable[[AgentConversationModel], bool]
+) -> ClaimedRun | None:
+    """Take one due run, or move the schedule on when it may not run now.
+
+    Args:
+        session: The open session; the caller commits.
+        schedule_id: The schedule.
+        now: The current time.
+        chat_busy: Tells whether a turn of a chat may still run.
+
+    Returns:
+        The run, or ``None`` when there is nothing to start.
+    """
+    row = session.get(ChatScheduleModel, schedule_id)
+    if row is None:
+        return None
+    seen_token, seen_next = row.lease_token, row.next_at
+    # The conditional write is the claim: two workers that read the same row cannot both match it.
+    token = str(uuid4())
+    claim = (
+        update(ChatScheduleModel)
+        .where(
+            ChatScheduleModel.id == schedule_id,
+            ChatScheduleModel.lease_token == seen_token
+            if seen_token is not None
+            else ChatScheduleModel.lease_token.is_(None),
+            ChatScheduleModel.lease_until <= now if seen_token is not None else ChatScheduleModel.next_at <= now,
+            ChatScheduleModel.next_at == seen_next if seen_next is not None else ChatScheduleModel.next_at.is_(None),
+            ChatScheduleModel.status == row.status,
+        )
+        .values(lease_until=now + LEASE, lease_token=token)
+        .execution_options(synchronize_session=False)
+    )
+    if cast(CursorResult[Any], session.execute(claim)).rowcount != 1:
+        return None
+    session.refresh(row)
+    if seen_token is not None:
+        _free_lost_run(row, now)
+        return None
+    run = _start_row(session, row, token, now, chat_busy)
+    if run is None:
+        row.lease_token = None
+        row.lease_until = None
+    row.updated_at = now
+    return run
+
+
+def _start_row(
+    session: Session,
+    row: ChatScheduleModel,
+    token: str,
+    now: datetime,
+    chat_busy: Callable[[AgentConversationModel], bool],
+) -> ClaimedRun | None:
+    """Count the run and set the next slot of a claimed row, unless a rule holds it back.
+
+    Args:
+        session: The open session.
+        row: The claimed schedule.
+        token: The claim's lease.
+        now: The current time.
+        chat_busy: Tells whether a turn of a chat may still run.
+
+    Returns:
+        The run, or ``None``.
+    """
+    chat = session.get(AgentConversationModel, row.conversation_id)
+    if chat is None or chat.username != row.username:
+        _pause(row, "no_access")
+        return None
+    if chat.archived_at is not None:
+        _pause(row, "archived")
+        return None
+    due_at = as_utc(row.next_at) if row.next_at else now
+    if row.ends_at is not None and now >= as_utc(row.ends_at):
+        _end(row, "end_date")
+        return None
+    if row.max_runs is not None and row.run_count >= row.max_runs:
+        _end(row, "max_runs")
+        return None
+    if row.daily_limit_cents is not None and spent_today(row, now) >= row.daily_limit_cents:
+        midnight = _next_midnight(row, now)
+        # One second before midnight, so a slot at midnight itself still counts.
+        slot = _next_slot(row, midnight - timedelta(seconds=1)) if row.kind in (KIND_INTERVAL, KIND_CALENDAR) else None
+        row.next_at = slot or midnight
+        row.reason = "daily_limit"
+        _end_if_used_up(row, now)
+        return None
+    if row.target == TARGET_CHAT and chat_busy(chat):
+        _skip_slot(row, now)
+        return None
+    row.run_count += 1
+    row.last_run_at = now
+    row.next_at = _next_slot(row, max(now, due_at))
+    row.reason = None
+    return ClaimedRun(
+        schedule_id=row.id,
+        token=token,
+        username=row.username,
+        home_conversation_id=row.conversation_id,
+        title=row.title,
+        prompt=row.prompt,
+        kind=row.kind,
+        target=row.target,
+        model=row.model,
+        reasoning_effort=row.reasoning_effort,
+        trust_mode=row.trust_mode,
+        locale=row.locale,
+        timezone=row.timezone,
+        run_number=row.run_count,
+        max_runs=row.max_runs,
+    )
+
+
+def _skip_slot(row: ChatScheduleModel, now: datetime) -> None:
+    """Move past a slot that found the chat busy.
+
+    Args:
+        row: The schedule.
+        now: The current time.
+    """
+    row.reason = "busy"
+    row.next_at = _next_slot(row, now) if row.kind in (KIND_INTERVAL, KIND_CALENDAR) else now + BUSY_WAIT
+    _end_if_used_up(row, now)
+
+
+def keep_run(session: Session, schedule_id: str, token: str, now: datetime) -> bool:
+    """Renew a run's lease and tell whether the run may go on.
+
+    Args:
+        session: The open session; the caller commits.
+        schedule_id: The schedule.
+        token: The run's lease.
+        now: The current time.
+
+    Returns:
+        False after Stop, after a delete, or when another worker took the lease.
+    """
+    renewal = (
+        update(ChatScheduleModel)
+        .where(
+            ChatScheduleModel.id == schedule_id,
+            ChatScheduleModel.lease_token == token,
+            ChatScheduleModel.stop_requested.is_(False),
+        )
+        .values(lease_until=now + LEASE)
+        .execution_options(synchronize_session=False)
+    )
+    return cast(CursorResult[Any], session.execute(renewal)).rowcount == 1
+
+
+def settle_run(session: Session, schedule_id: str, token: str, result: RunResult, now: datetime) -> bool:
+    """Store what a run ended with and free its lease.
+
+    Args:
+        session: The open session; the caller commits.
+        schedule_id: The schedule.
+        token: The run's lease.
+        result: How the run ended.
+        now: The current time.
+
+    Returns:
+        False when the run no longer holds the schedule.
+    """
+    row = session.scalars(
+        select(ChatScheduleModel)
+        .where(ChatScheduleModel.id == schedule_id, ChatScheduleModel.lease_token == token)
+        .with_for_update()
+    ).first()
+    if row is None:
+        return False
+    _settle_row(row, result, now)
+    return True
+
+
+def _settle_row(row: ChatScheduleModel, result: RunResult, now: datetime) -> None:
+    """Apply a run's result to its row.
+
+    Args:
+        row: The schedule.
+        result: How the run ended.
+        now: The current time.
+    """
+    row.lease_token = None
+    row.lease_until = None
+    row.stop_requested = False
+    row.updated_at = now
+    row.spent_cents = spent_today(row, now) + result.cents
+    row.spent_day = _local_day(row, now)
+    row.total_cents += result.cents
+    if result.conversation_id is not None:
+        row.last_conversation_id = result.conversation_id
+    waits = result.outcome in ("busy", "usage_limit", "balance")
+    if waits and result.cents > 0 and row.kind == KIND_ONCE:
+        # The single run did paid work before the limit; a second try could repeat it.
+        result = replace(result, outcome="failed")
+        waits = False
+    if waits and result.cents <= 0:
+        # Nothing ran, so the run does not count.
+        row.run_count = max(0, row.run_count - 1)
+    if not waits:
+        row.needs_user = result.needs_user
+        row.last_error = (result.error or "")[:_MAX_ERROR_CHARS] or None
+        if result.outcome == "failed":
+            row.failure_streak += 1
+        elif result.outcome == "interrupted":
+            # A restart of this server is not the schedule's fault.
+            row.last_error = "interrupted"
+        else:
+            row.failure_streak = 0
+    # The user, or the turn itself, may have paused or ended it while the run went on.
+    if row.status != ACTIVE:
+        return
+    if result.outcome == "stopped":
+        _end(row, "stopped")
+    elif result.outcome == "busy":
+        _skip_slot(row, now)
+    elif result.outcome in ("usage_limit", "balance"):
+        slot = _next_slot(row, now + LIMIT_WAIT) if row.kind in (KIND_INTERVAL, KIND_CALENDAR) else None
+        row.next_at = slot or now + LIMIT_WAIT
+        row.reason = result.outcome
+        _end_if_used_up(row, now)
+    elif result.outcome in ("failed", "interrupted") and row.kind == KIND_ONCE:
+        _end(row, "failed")
+    elif row.failure_streak >= MAX_FAILURES:
+        _pause(row, "failures")
+    else:
+        if row.kind != KIND_ONCE and (row.next_at is None or as_utc(row.next_at) <= now):
+            # The run took longer than the time between two slots.
+            row.next_at = now + MIN_WAIT if row.kind == KIND_SELF_PACED else _next_slot(row, now)
+        if row.kind == KIND_ONCE:
+            _end(row, "done")
+        else:
+            _end_if_used_up(row, now)

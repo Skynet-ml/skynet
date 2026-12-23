@@ -2775,3 +2775,61 @@ class ArtifactConnectorGrantModel(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
+
+
+class ChatScheduleModel(Base):
+    """A prompt that an agent chat runs by itself: a loop, a calendar rule or one later run.
+
+    ``kind`` is ``interval``, ``calendar``, ``self_paced`` or ``once``; ``target``
+    is ``chat`` for a run in the home chat, or ``new_chat`` for a new chat for
+    each run. ``next_at`` moves in the same write that takes the lease, before
+    the turn starts, so a crash never runs a slot twice. A row with a lease
+    runs now. ``reason`` says why the row is paused or ended, or what an active
+    row waits for. ``trust_mode`` is the chat's permission mode at creation; a
+    later user turn may only narrow it. ``spent_cents`` counts ``spent_day``,
+    a date in ``timezone``.
+    """
+
+    __tablename__ = "chat_schedules"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("agent_conversations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    title: Mapped[str] = mapped_column(String(120), nullable=False)
+    prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    target: Mapped[str] = mapped_column(String(16), nullable=False, default="chat")
+    interval_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rule: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
+    timezone: Mapped[str] = mapped_column(String(64), nullable=False, default="UTC")
+    model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    reasoning_effort: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    trust_mode: Mapped[str] = mapped_column(String(32), nullable=False)
+    locale: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    next_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    anchor_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_conversation_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    run_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_runs: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    daily_limit_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    spent_day: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    spent_cents: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    total_cents: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    failure_streak: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    needs_user: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    stop_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    lease_token: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
