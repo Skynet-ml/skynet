@@ -1212,6 +1212,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 ...(ev.changes ? { changes: ev.changes } : {}),
                 ...(ev.exitCode !== undefined ? { exitCode: ev.exitCode } : {}),
                 ...(ev.background ? { background: true } : {}),
+                ...(ev.outcome ? { outcome: ev.outcome } : {}),
                 ...(stopped ? { stopped: true } : {}),
               });
               // A call that ends can no longer be approved: a stopped subagent ends its waiting call with no

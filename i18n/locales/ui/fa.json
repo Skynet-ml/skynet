@@ -5211,6 +5211,10 @@
   "agent.code_run.done": "کد اجرا شد",
   "agent.code_run.calls": "{count, plural, one {# فراخوانی ابزار} other {# فراخوانی ابزار}}",
   "agent.code_run.calls_label": "فراخوانی‌های ابزار از درون کد",
+  "agent.code_run.declined": "یک فراخوانی ابزار را رد کردید و کد متوقف شد.",
+  "agent.code_run.time": "کد به محدودیت زمانی رسید و متوقف شد.",
+  "agent.code_run.limit": "کد به سقف فراخوانی‌های ابزار رسید و متوقف شد.",
+  "agent.code_run.cut": "خروجی طولانی‌تر از چیزی است که اینجا نمایش داده می‌شود.",
   "settings.agent.code_mode.label": "حالت کد",
   "settings.agent.code_mode.description": "عامل چند ابزار را با هم از درون کد اجرا می‌کند و فقط خروجی وارد زمینهٔ گفتگو می‌شود. برای مدل‌های CLI اعمال نمی‌شود."
 }

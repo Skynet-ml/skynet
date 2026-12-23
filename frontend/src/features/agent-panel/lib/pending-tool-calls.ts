@@ -1,4 +1,6 @@
 import type { AgentToolCall } from "@/shared/ui/agent/types";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { scriptCallIds } from "./code-run.ts";
 
 /**
  * Tool rows the panel shows while the model still writes the call.
@@ -6,7 +8,7 @@ import type { AgentToolCall } from "@/shared/ui/agent/types";
  * A tool's `tool_start` arrives only when the tool runs, after the whole model
  * call ends; a slow model (a local CLI subscription) leaves the chat silent
  * until then. A `tool_pending` event adds a row at once; the matching
- * `tool_start` takes that row over. Kept free of runtime imports so the
+ * `tool_start` takes that row over. Runtime imports use a `.ts` path, so the
  * unit-test runner can load it.
  */
 const PENDING_ID_PREFIX = "pending:";
@@ -72,11 +74,16 @@ export function shiftPastDropped<S extends { toolsBefore: number }>(
  * End the rows of a stopped turn: placeholders go, started calls fail now.
  * A stopped stream sends no `tool_end`, and a row left running kept the
  * turn's "Working for" header counting while the agent waited on the user.
+ * A script and its calls did not fail: they end as stopped.
  */
 export function stopToolCalls(calls: readonly AgentToolCall[], now: number): AgentToolCall[] {
-  return dropPendingToolCalls(calls).map((row) =>
-    row.status === "running" ? { ...row, status: "error", endedAt: now } : row,
-  );
+  const scripts = scriptCallIds(calls);
+  return dropPendingToolCalls(calls).map((row) => {
+    if (row.status !== "running") return row;
+    return scripts.has(row.id)
+      ? { ...row, status: "done", endedAt: now, payload: { ...row.payload, stopped: true } }
+      : { ...row, status: "error", endedAt: now };
+  });
 }
 
 /**

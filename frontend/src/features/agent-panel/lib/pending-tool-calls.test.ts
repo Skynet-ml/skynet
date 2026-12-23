@@ -70,6 +70,32 @@ test("a stopped turn leaves no row running", () => {
   );
 });
 
+test("a stop ends a script and its calls as stopped, and the other rows as before", () => {
+  const nested = (id: string, parentId: string): AgentToolCall => ({
+    ...started(id, "read_file", 3),
+    payload: { parentId },
+  });
+  const calls: AgentToolCall[] = [
+    { ...started("s", "run_code", 1), payload: { kind: "code" } },
+    { ...nested("n1", "s"), status: "done", endedAt: 4 },
+    nested("n2", "s"),
+    nested("n3", "n2"),
+    nested("other", "sub"),
+    started("c1", "search", 5),
+  ];
+  assert.deepEqual(
+    stopToolCalls(calls, 9).map((row) => [row.id, row.status, row.endedAt, row.payload?.stopped]),
+    [
+      ["s", "done", 9, true],
+      ["n1", "done", 4, undefined],
+      ["n2", "done", 9, true],
+      ["n3", "done", 9, true],
+      ["other", "error", 9, undefined],
+      ["c1", "error", 9, undefined],
+    ],
+  );
+});
+
 test("a finished turn ends a row that lost its end event, and keeps the others", () => {
   const failed: AgentToolCall = { ...started("c0", "fetch", 1), status: "error", endedAt: 2 };
   assert.deepEqual(

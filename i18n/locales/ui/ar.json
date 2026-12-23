@@ -5211,6 +5211,10 @@
   "agent.code_run.done": "شغّل الكود",
   "agent.code_run.calls": "{count, plural, zero {# استدعاءات أدوات} one {استدعاء أداة واحد} two {استدعاءا أدوات} few {# استدعاءات أدوات} many {# استدعاء أدوات} other {# استدعاء أدوات}}",
   "agent.code_run.calls_label": "استدعاءات الأدوات من الكود",
+  "agent.code_run.declined": "رفضتَ استدعاء أداة، فتوقّف الكود.",
+  "agent.code_run.time": "بلغ الكود الحد الزمني وتوقّف.",
+  "agent.code_run.limit": "بلغ الكود الحد الأقصى لاستدعاءات الأدوات وتوقّف.",
+  "agent.code_run.cut": "الناتج أطول مما يظهر هنا.",
   "settings.agent.code_mode.label": "وضع الكود",
   "settings.agent.code_mode.description": "يشغّل الوكيل عدة أدوات معًا من الكود، ولا يدخل سياق المحادثة سوى الناتج. لا ينطبق على نماذج CLI."
 }

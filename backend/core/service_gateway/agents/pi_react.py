@@ -283,8 +283,9 @@ async def _in_thread(func: Callable[..., Any], args: dict[str, Any], *, own_thre
         The tool's value.
     """
     if own_thread:
-        # A concurrent tool blocks its thread until a nested turn ends, and that turn's tools need
-        # threads from the shared pool. Many such tools in the pool would leave none for them.
+        # ``subagent`` blocks its thread until a nested turn ends, and that turn's tools need threads
+        # from the shared pool. Many of them in the pool would leave none. Overlapping reads also
+        # stay out of the pool, so that they cannot fill it for the other turns.
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="concurrent-tool")
         call = functools.partial(contextvars.copy_context().run, functools.partial(func, **args))
         work = asyncio.ensure_future(asyncio.get_running_loop().run_in_executor(pool, call))

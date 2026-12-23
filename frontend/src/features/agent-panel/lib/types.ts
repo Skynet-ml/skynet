@@ -151,6 +151,8 @@ export interface ToolEndPayload {
   exitCode?: number;
   /** The call started work that goes on after it ends, such as a background subagent. */
   background?: boolean;
+  /** How a script ended and what it printed, for its row. */
+  outcome?: object;
 }
 
 /** One choice of a local CLI question. */

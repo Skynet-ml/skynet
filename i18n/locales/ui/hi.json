@@ -5211,6 +5211,10 @@
   "agent.code_run.done": "कोड चलाया",
   "agent.code_run.calls": "{count, plural, one {# टूल कॉल} other {# टूल कॉल}}",
   "agent.code_run.calls_label": "कोड से किए गए टूल कॉल",
+  "agent.code_run.declined": "आपने एक टूल कॉल अस्वीकार किया, इसलिए कोड रुक गया।",
+  "agent.code_run.time": "कोड अपनी समय सीमा तक पहुँचकर रुक गया।",
+  "agent.code_run.limit": "कोड टूल कॉल की अपनी सीमा तक पहुँचकर रुक गया।",
+  "agent.code_run.cut": "आउटपुट यहाँ दिख रहे हिस्से से लंबा है।",
   "settings.agent.code_mode.label": "कोड मोड",
   "settings.agent.code_mode.description": "एजेंट कोड से कई टूल एक साथ चलाता है, और केवल आउटपुट चैट के संदर्भ में जाता है। CLI मॉडल पर लागू नहीं होता।"
 }

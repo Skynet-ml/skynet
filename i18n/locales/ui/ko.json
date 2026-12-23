@@ -5211,6 +5211,10 @@
   "agent.code_run.done": "코드 실행함",
   "agent.code_run.calls": "{count, plural, other {도구 호출 #회}}",
   "agent.code_run.calls_label": "코드에서 실행한 도구 호출",
+  "agent.code_run.declined": "도구 호출을 거부하여 코드가 중지되었습니다.",
+  "agent.code_run.time": "코드가 시간 제한에 도달하여 중지되었습니다.",
+  "agent.code_run.limit": "코드가 도구 호출 한도에 도달하여 중지되었습니다.",
+  "agent.code_run.cut": "출력이 여기에 표시된 것보다 깁니다.",
   "settings.agent.code_mode.label": "코드 모드",
   "settings.agent.code_mode.description": "에이전트가 코드에서 여러 도구를 함께 실행하고 출력만 채팅 컨텍스트에 들어갑니다. CLI 모델에는 적용되지 않습니다."
 }

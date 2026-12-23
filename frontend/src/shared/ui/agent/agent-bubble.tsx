@@ -62,8 +62,8 @@ interface AgentBubbleProps {
 type VisibleCall = { call: AgentToolCall; isRetry: boolean; index: number };
 
 /**
- * A turn's calls minus failures a later retry replaced and a subagent's own
- * calls, which show inside the subagent's row. Each is flagged if it is a retry.
+ * A turn's calls minus failures a later retry replaced and the own calls of a
+ * subagent or a script, which show inside its row. Each is flagged if it is a retry.
  */
 function visibleCalls(calls: readonly AgentToolCall[] | undefined): VisibleCall[] {
   if (!calls?.length) return [];

@@ -22,7 +22,7 @@ import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -1424,6 +1424,50 @@ async def test_a_script_of_code_mode_keeps_its_card_for_a_reload(wrapper_engine:
     assert calls["r1"]["payload"] == {"arguments": arguments, "kind": "code", "result": "Stopped.", "stopped": True}
     assert (calls["r1"]["status"], calls["r1"]["reason"]) == ("done", "Read two files")
     assert calls["c1"]["payload"]["parentId"] == "r1"
+
+
+async def test_a_stop_during_a_script_reloads_as_stopped(wrapper_engine: Engine) -> None:
+    """The script and its open call are stopped, another open call failed, and the outcome is stored.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded conversation.
+    """
+
+    async def _turn() -> AsyncIterator[dict[str, Any]]:
+        """End one script, then hang inside a second one.
+
+        Yields:
+            The turn's stream events.
+        """
+        yield {"event": "tool_start", "data": {"id": "r0", "tool": "run_code", "kind": "code"}}
+        yield {"event": "tool_end", "data": {"id": "r0", "status": "ok", "result": "x", "outcome": {"state": "ok"}}}
+        yield {"event": "tool_start", "data": {"id": "c0", "tool": "list_jobs"}}
+        yield {"event": "tool_start", "data": {"id": "r1", "tool": "run_code", "kind": "code"}}
+        yield {"event": "tool_start", "data": {"id": "c1", "tool": "read_repo_file", "parent_id": "r1"}}
+        yield {"event": "tool_start", "data": {"id": "last", "tool": "list_jobs"}}
+
+    wrapped = agent_mod._wrap_with_persistence(
+        _turn(),
+        job_store=_StubStore(wrapper_engine),
+        conversation_id=_CONV_ID,
+        title="hi",
+        wizard_state_before={},
+    )
+    async for event in wrapped:
+        if event["data"].get("id") == "last":
+            break
+    await cast(Any, wrapped).aclose()
+
+    calls = {c["id"]: c for c in _assistant_rows(wrapper_engine)[0].tool_calls or []}
+    assert calls["r0"]["payload"]["outcome"] == {"state": "ok"}
+    states = {key: (call["status"], call["payload"].get("stopped")) for key, call in calls.items()}
+    assert states == {
+        "r0": ("done", None),
+        "c0": ("error", None),
+        "r1": ("done", True),
+        "c1": ("done", True),
+        "last": ("error", None),
+    }
 
 
 async def test_a_cli_turn_keeps_its_commentary_todo_list_and_compaction_for_a_reload(wrapper_engine: Engine) -> None:

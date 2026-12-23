@@ -5211,6 +5211,10 @@
   "agent.code_run.done": "已运行代码",
   "agent.code_run.calls": "{count, plural, other {# 次工具调用}}",
   "agent.code_run.calls_label": "代码中的工具调用",
+  "agent.code_run.declined": "你拒绝了一次工具调用，因此代码已停止。",
+  "agent.code_run.time": "代码达到时间上限，已停止。",
+  "agent.code_run.limit": "代码达到工具调用上限，已停止。",
+  "agent.code_run.cut": "输出比此处显示的更长。",
   "settings.agent.code_mode.label": "代码模式",
   "settings.agent.code_mode.description": "智能体从代码中同时运行多个工具，只有输出会进入对话的上下文。不适用于 CLI 模型。"
 }

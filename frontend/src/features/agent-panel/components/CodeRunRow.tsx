@@ -9,9 +9,9 @@ import { StepRow } from "@/shared/ui/agent/activity-steps";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 import { cn } from "@/shared/lib/utils";
 
-import { codeOf, liveCalls } from "../lib/code-run";
+import { codeOf, codeRunOutcome, isCodeRun, liveCalls } from "../lib/code-run";
 import { getCallLabel, getToolMeta } from "../lib/tool-meta";
-import { ResultBody, Section, formatElapsed, useElapsedMs } from "./ToolCallRow";
+import { ResultBody, Section, ToolCallRow, formatElapsed, useElapsedMs } from "./ToolCallRow";
 
 // The feature barrel sits in the app shell's static graph, so the markdown
 // parser loads only once a script's code is opened.
@@ -19,6 +19,45 @@ const MessageMarkdown = dynamic(
   () => import("@/shared/ui/agent/message-markdown").then((m) => m.MessageMarkdown),
   { ssr: false },
 );
+
+/** What the row says of a script that did not finish by itself. */
+const STATE_TEXT = {
+  declined: "agent.code_run.declined",
+  time: "agent.code_run.time",
+  limit: "agent.code_run.limit",
+} as const;
+
+interface CallRowProps {
+  call: AgentToolCall;
+  /** The own calls of each script and subagent, by its id. */
+  childCalls: ReadonlyMap<string, AgentToolCall[]>;
+  /** The calls that wait for the user's approval. */
+  pendingApprovalIds: ReadonlySet<string>;
+  summaryOf: (call: AgentToolCall) => string | null;
+  /** The action that stops a subagent, or undefined when none can. */
+  onStopOf?: (call: AgentToolCall) => (() => void) | undefined;
+  /** The action that opens a subagent's own chat, or undefined. */
+  onOpenOf?: (call: AgentToolCall) => (() => void) | undefined;
+}
+
+/** One call's row, with the calls inside it as rows of the same kind. */
+export function CallRow({ call, ...rest }: CallRowProps) {
+  const { childCalls, pendingApprovalIds, summaryOf, onStopOf, onOpenOf } = rest;
+  const own = childCalls.get(call.id);
+  const row = (c: AgentToolCall) => <CallRow key={c.id} call={c} {...rest} />;
+  if (isCodeRun(call)) return <CodeRunRow call={call} calls={own ?? []} renderCall={row} />;
+  return (
+    <ToolCallRow
+      call={call}
+      summary={summaryOf(call)}
+      awaitingApproval={pendingApprovalIds.has(call.id)}
+      nested={own?.map(row)}
+      subagentCalls={own}
+      onStop={onStopOf?.(call)}
+      onOpen={onOpenOf?.(call)}
+    />
+  );
+}
 
 interface CodeRunRowProps {
   call: AgentToolCall;
@@ -39,8 +78,10 @@ export function CodeRunRow({ call, calls, renderCall }: CodeRunRowProps) {
   const live = running ? liveCalls(calls) : [];
   const folded = calls.filter((c) => !live.includes(c));
   const code = codeOf(call);
-  const result = call.payload?.result;
-  const isError = call.status === "error";
+  const outcome = running ? null : codeRunOutcome(call);
+  const note = outcome && outcome.state in STATE_TEXT
+    ? msg(STATE_TEXT[outcome.state as keyof typeof STATE_TEXT])
+    : "";
   const list = (shown: readonly AgentToolCall[]) => (
     <div
       role="group"
@@ -76,17 +117,22 @@ export function CodeRunRow({ call, calls, renderCall }: CodeRunRowProps) {
       >
         {code && <CodeFold code={code} />}
         {folded.length > 0 && list(folded)}
-        {!running && result !== undefined && result !== null && result !== "" && (
-          <Section
-            label={
-              isError
-                ? msg("auto.features.agent.panel.components.toolcallrow.literal.4")
-                : msg("auto.features.agent.panel.components.toolcallrow.literal.5")
-            }
-          >
-            <ResultBody result={result} isError={isError} />
+        {note && <div>{note}</div>}
+        {outcome?.error && (
+          <Section label={msg("auto.features.agent.panel.components.toolcallrow.literal.4")}>
+            <ResultBody result={outcome.error} isError />
           </Section>
         )}
+        {outcome && outcome.output.length > 0 && (
+          <Section label={msg("auto.features.agent.panel.components.toolcallrow.literal.5")}>
+            <div className="flex min-w-0 flex-col gap-1.5">
+              {outcome.output.map((part, i) => (
+                <ResultBody key={i} result={part} isError={false} />
+              ))}
+            </div>
+          </Section>
+        )}
+        {outcome?.cut && <div className="opacity-70">{msg("agent.code_run.cut")}</div>}
       </StepRow>
       {live.length > 0 && <div className="pb-2 pe-1 ps-5.5 pt-0.5">{list(live)}</div>}
     </>

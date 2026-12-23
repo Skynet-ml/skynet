@@ -58,7 +58,9 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
 
 const { createRoot } = await import("react-dom/client");
 const { ToolCallRow } = await import("./ToolCallRow");
-const { CodeRunRow } = await import("./CodeRunRow");
+const { CallRow, CodeRunRow } = await import("./CodeRunRow");
+const { subagentChildren } = await import("../lib/subagent-calls");
+const { stopToolCalls } = await import("../lib/pending-tool-calls");
 
 after(() => dom.window.close());
 
@@ -109,6 +111,16 @@ const row = (call: AgentToolCall, calls: AgentToolCall[] = []) => (
 );
 
 const buttons = (root: Element) => [...root.querySelectorAll<HTMLButtonElement>("button")];
+const errorMark = (root: Element) => root.querySelector('[role="img"][aria-label]');
+/** The panel's row of a turn's first call, with the turn's other calls inside it. */
+const panelRow = (calls: AgentToolCall[], pending: string[] = []) => (
+  <CallRow
+    call={calls[0]!}
+    childCalls={subagentChildren([{ role: "assistant", content: "", toolCalls: calls }])}
+    pendingApprovalIds={new Set(pending)}
+    summaryOf={(c) => c.id}
+  />
+);
 const click = (node: HTMLElement) => React.act(async () => node.click());
 
 void test("a running script shows its calls that run together, with no click", async () => {
@@ -153,8 +165,13 @@ void test("a finished script is one line that opens to its calls, its result and
   assert.doesNotMatch(container.textContent!, /"title"|"code"/);
   const code = buttons(container).find((b) => b.textContent === "Code")!;
   assert.equal(code.getAttribute("aria-expanded"), "false");
+  assert.doesNotMatch(container.textContent!, /const s/);
   await click(code);
   assert.equal(code.getAttribute("aria-expanded"), "true");
+  // The code block loads on demand.
+  for (let i = 0; i < 100 && !container.textContent!.includes("const s"); i++)
+    await React.act(async () => new Promise((done) => setTimeout(done, 20)));
+  assert.match(container.textContent!, /const s = `a`;/);
   await unmount();
 });
 
@@ -163,14 +180,88 @@ void test("a stopped script says so and is no error", async () => {
     row(script({}, { stopped: true, result: "Stopped." })),
   );
   assert.match(container.textContent!, /Stopped/);
-  assert.equal(container.querySelector(".text-destructive"), null);
+  assert.equal(errorMark(container), null);
   await unmount();
 });
 
 void test("a failed script opens to its error", async () => {
-  const { container, unmount } = await mount(row(script({ status: "error" }, { result: "boom" })));
+  const { container, unmount } = await mount(
+    row(
+      script(
+        { status: "error" },
+        { result: "Text for the model", outcome: { state: "error", error: "boom" } },
+      ),
+    ),
+  );
+  assert.ok(errorMark(container));
   await click(buttons(container)[0]!);
   assert.match(container.textContent!, /Error/);
   assert.match(container.textContent!, /boom/);
+  assert.doesNotMatch(container.textContent!, /Text for the model/);
+  await unmount();
+});
+
+void test("a declined script says so in the user's words, not the model's", async () => {
+  const { container, unmount } = await mount(
+    row(
+      script(
+        { status: "error" },
+        { result: "Do not try the call again", outcome: { state: "declined" } },
+      ),
+    ),
+  );
+  await click(buttons(container)[0]!);
+  assert.match(container.textContent!, /You declined a tool call/);
+  assert.doesNotMatch(container.textContent!, /Do not try/);
+  await unmount();
+});
+
+void test("printed JSON shows parsed, never raw", async () => {
+  const output = ['found {"path":"a.py"}\nplain\n{\n  "n": 7\n}', { total: 3 }];
+  const { container, unmount } = await mount(
+    row(script({}, { result: "model text", outcome: { state: "ok", output, cut: true } })),
+  );
+  await click(buttons(container)[0]!);
+  const text = container.textContent!;
+  for (const seen of [/found/, /a\.py/, /plain/, /7/, /3/, /longer than/]) assert.match(text, seen);
+  assert.doesNotMatch(text, /[{}]|"path"|model text/);
+  await unmount();
+});
+
+void test("the panel's row puts a script's calls inside it, and theirs inside them", async () => {
+  const deep = { ...nested("deep", "done"), payload: { parentId: "sub" } } as AgentToolCall;
+  const sub = { ...nested("sub", "running"), payload: { parentId: "r1", kind: "subagent" } };
+  const calls = [script({ status: "running", endedAt: null }), sub as AgentToolCall, deep];
+  const { container, unmount } = await mount(panelRow(calls));
+  const group = container.querySelector('[role="group"]')!;
+  assert.match(group.textContent!, /sub/);
+  assert.match(container.textContent!, /1 tool call(?!s)/);
+  await unmount();
+});
+
+void test("an approval inside a script shows on its own row while the script runs", async () => {
+  const calls = [script({ status: "running", endedAt: null }), nested("wait", "running")];
+  const waiting = await mount(panelRow(calls, ["wait"]));
+  const plain = await mount(panelRow(calls));
+  const group = (root: Element) => root.querySelector('[role="group"]')!.textContent!;
+  assert.match(group(waiting.container), /approval/i);
+  assert.doesNotMatch(group(plain.container), /approval/i);
+  await waiting.unmount();
+  await plain.unmount();
+});
+
+void test("Stop during a script leaves the script and its open call stopped, with no error", async () => {
+  const calls = [
+    script({ status: "running", endedAt: null }),
+    nested("done1", "done"),
+    nested("cut1", "running"),
+  ];
+  const { container, unmount } = await mount(panelRow(stopToolCalls(calls, 5_000)));
+  assert.match(container.textContent!, /Stopped/);
+  await click(buttons(container)[0]!);
+  const group = container.querySelector('[role="group"]')!;
+  assert.match(group.textContent!, /cut1/);
+  assert.equal(group.textContent!.match(/Stopped/g)?.length, 1);
+  assert.equal(errorMark(container), null);
   await unmount();
 });

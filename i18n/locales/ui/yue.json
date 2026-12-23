@@ -5211,6 +5211,10 @@
   "agent.code_run.done": "已執行程式碼",
   "agent.code_run.calls": "{count, plural, other {# 次工具調用}}",
   "agent.code_run.calls_label": "程式碼入面嘅工具調用",
+  "agent.code_run.declined": "你拒絕咗一次工具調用，所以程式碼停咗。",
+  "agent.code_run.time": "程式碼到咗時間上限，已經停咗。",
+  "agent.code_run.limit": "程式碼到咗工具調用上限，已經停咗。",
+  "agent.code_run.cut": "輸出比呢度顯示嘅更長。",
   "settings.agent.code_mode.label": "程式碼模式",
   "settings.agent.code_mode.description": "代理會喺程式碼入面一齊執行多個工具，只有輸出會進入對話嘅上下文。唔適用於 CLI 模型。"
 }

@@ -2231,10 +2231,17 @@ async def _wrap_with_persistence(
                 # A call the close cut off never ends. Stored as running, a
                 # wizard write locked the reloaded wizard's fields for good.
                 ended_at = int(datetime.now(UTC).timestamp() * 1000)
-                for call in tool_calls.values():
+                scripts: set[str] = set()
+                for tid, call in tool_calls.items():
+                    payload = call["payload"]
+                    if payload.get("kind") == "code" or payload.get("parentId") in scripts:
+                        scripts.add(tid)
                     if call["status"] == "running":
-                        call["status"] = "error"
+                        # A script and its calls did not fail; the live panel marks them the same way.
+                        call["status"] = "done" if tid in scripts else "error"
                         call["endedAt"] = ended_at
+                        if tid in scripts:
+                            payload["stopped"] = True
                 try:
                     await _do_persist("".join(assistant_buf))
                 finally:
@@ -2408,7 +2415,7 @@ def _card_end(data: dict[str, Any]) -> dict[str, Any]:
         data: The ``tool_end`` data.
 
     Returns:
-        ``changes`` and ``exitCode`` when the event has them.
+        ``changes``, ``exitCode``, ``background`` and a script's ``outcome`` when the event has them.
     """
     fields: dict[str, Any] = {}
     changes = [
@@ -2428,6 +2435,8 @@ def _card_end(data: dict[str, Any]) -> dict[str, Any]:
         fields["exitCode"] = exit_code
     if data.get("background") is True:
         fields["background"] = True
+    if isinstance(data.get("outcome"), dict):
+        fields["outcome"] = data["outcome"]
     return fields
 
 

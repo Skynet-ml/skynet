@@ -6,6 +6,7 @@
  * which checks, orders and runs it like a direct call (code_mode.py). The backend also keeps the
  * clock and the limits. When anything here fails to load, the turn keeps its normal tools.
  */
+import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -68,13 +69,48 @@ export default async function (pi: ExtensionAPI) {
       tools.push({ spec, js: toCodemodeIdentifier(spec.name), schema });
     }
 
-    /** Runs one script and returns what the machine reports. */
-    const execute = async (run: string, code: string, saved: Record<string, unknown>) => {
+    /**
+     * Runs one script and returns what the machine reports.
+     *
+     * Each request holds a connection of the backend process, which all users share. So a call past
+     * the limit is refused here, and the others wait here in the order the script made them.
+     * `unsent` gets the names of the calls that still waited at the end.
+     */
+    const execute = async (run: string, code: string, saved: Record<string, unknown>, unsent: string[]) => {
+      let used = 0;
       let seq = 0;
-      const ask = async (name: string, body: Record<string, unknown>) => {
-        const reply = await step(name, body);
-        if (!reply.ok) throw new Error(reply.error ?? "The call failed");
-        return reply.value;
+      let open = 0;
+      let ended = false;
+      const queue: { tool: string; send: () => void; drop: (error: Error) => void }[] = [];
+      const sendNext = () => {
+        while (open < limits.open && queue.length > 0) {
+          open++;
+          queue.shift()!.send();
+        }
+      };
+      const dropQueue = () => {
+        ended = true;
+        for (const { tool, drop } of queue.splice(0)) {
+          if (tool !== SEARCH) unsent.push(tool);
+          drop(new Error("The script stopped before this call."));
+        }
+      };
+      const ask = async (tool: string, name: string, body: Record<string, unknown>) => {
+        if (ended) throw new Error("The script stopped before this call.");
+        if (used >= limits.calls) throw new Error(limits.error);
+        used++;
+        await new Promise<void>((send, drop) => {
+          queue.push({ tool, send, drop });
+          sendNext();
+        });
+        try {
+          const reply = await step(name, { run, ...body });
+          if (!reply.ok) throw new Error(reply.error ?? "The call failed");
+          return reply.value;
+        } finally {
+          open--;
+          sendNext();
+        }
       };
       const machine = new CodemodeSandbox({
         timeoutMs: BACKSTOP_MS,
@@ -84,17 +120,18 @@ export default async function (pi: ExtensionAPI) {
             name: spec.name,
             description: "",
             inputSchema: schema,
-            execute: (args: unknown) => ask("call", { run, seq: seq++, name: spec.name, args: args ?? {} }),
+            execute: (args: unknown) => ask(spec.name, "call", { seq: seq++, name: spec.name, args: args ?? {} }),
           })),
           {
             name: SEARCH,
             description: "",
             inputSchema: { type: "object", properties: { query: { type: "string" } } },
-            execute: (args: any) => ask("search", { query: args?.query ?? "" }),
+            execute: (args: any) => ask(SEARCH, "search", { query: args?.query ?? "" }),
           },
         ],
       });
       const stop = new AbortController();
+      stop.signal.addEventListener("abort", dropQueue);
       // The backend answers when the script must stop, or after it ended.
       void step("watch", { run }).then(
         (reply) => (reply.reason || !reply.ok) && stop.abort(),
@@ -103,6 +140,7 @@ export default async function (pi: ExtensionAPI) {
       try {
         return await machine.execute(code, { signal: stop.signal, store: saved });
       } finally {
+        dropQueue();
         await machine.close?.();
       }
     };
@@ -115,6 +153,7 @@ export default async function (pi: ExtensionAPI) {
 
     const ready = await step("ready", { tools: declared });
     if (!ready.ok) throw new Error(ready.error);
+    const limits: { calls: number; open: number; error: string } = ready.limits;
     const saved: Record<string, unknown> = {};
     pi.registerTool({
       name: ready.spec.name,
@@ -122,13 +161,15 @@ export default async function (pi: ExtensionAPI) {
       description: ready.spec.description,
       parameters: Type.Unsafe(ready.spec.parameters),
       executionMode: "sequential",
-      async execute(toolCallId, params: any) {
-        const run = `code-${toolCallId}`;
+      async execute(_toolCallId, params: any) {
+        // Not the provider's call id: some providers repeat it, and two rows with one id become one.
+        const run = `code-${randomUUID()}`;
+        const unsent: string[] = [];
         const code = String(params?.code ?? "");
         await step("start", { run, title: params?.title ?? "", code });
         let outcome: Record<string, unknown>;
         try {
-          const result = await execute(run, code, saved);
+          const result = await execute(run, code, saved, unsent);
           Object.assign(saved, result.storeWrites?.set);
           for (const key of result.storeWrites?.delete ?? []) delete saved[key];
           outcome = {
@@ -140,7 +181,7 @@ export default async function (pi: ExtensionAPI) {
         } catch (error) {
           outcome = { ok: false, error: String(error) };
         }
-        const reply = await step("end", { run, ...outcome });
+        const reply = await step("end", { run, unsent, ...outcome });
         if (!reply.ok) throw new Error(reply.error);
         return { content: [{ type: "text" as const, text: String(reply.text) }], details: undefined };
       },

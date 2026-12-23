@@ -5211,6 +5211,10 @@
   "agent.code_run.done": "Code exécuté",
   "agent.code_run.calls": "{count, plural, one {# appel d’outil} other {# appels d’outils}}",
   "agent.code_run.calls_label": "Appels d’outils depuis le code",
+  "agent.code_run.declined": "Vous avez refusé un appel d’outil, le code s’est donc arrêté.",
+  "agent.code_run.time": "Le code a atteint sa limite de temps et s’est arrêté.",
+  "agent.code_run.limit": "Le code a atteint sa limite d’appels d’outils et s’est arrêté.",
+  "agent.code_run.cut": "La sortie est plus longue que ce qui s’affiche ici.",
   "settings.agent.code_mode.label": "Mode code",
   "settings.agent.code_mode.description": "L’agent exécute plusieurs outils ensemble depuis du code, et seule la sortie entre dans le contexte de la discussion. Ne s’applique pas aux modèles CLI."
 }

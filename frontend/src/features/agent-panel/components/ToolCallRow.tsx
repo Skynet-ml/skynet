@@ -179,6 +179,9 @@ export function ToolCallRow({
             <span className="shrink-0 tabular-nums opacity-70">{formatElapsed(elapsed)}</span>
           )}
           {background && <span className="shrink-0 opacity-70">{msg("agent.subagent.background")}</span>}
+          {payload.stopped === true && !isSubagent && (
+            <span className="shrink-0 opacity-70">{msg("agent.subagents.status.stopped")}</span>
+          )}
         </>
       }
     >

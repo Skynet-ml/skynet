@@ -5211,6 +5211,10 @@
   "agent.code_run.done": "הריץ קוד",
   "agent.code_run.calls": "{count, plural, one {קריאה אחת לכלי} other {# קריאות לכלים}}",
   "agent.code_run.calls_label": "קריאות לכלים מתוך הקוד",
+  "agent.code_run.declined": "דחית קריאה לכלי, ולכן הקוד נעצר.",
+  "agent.code_run.time": "הקוד הגיע למגבלת הזמן ונעצר.",
+  "agent.code_run.limit": "הקוד הגיע למגבלת הקריאות לכלים ונעצר.",
+  "agent.code_run.cut": "הפלט ארוך יותר ממה שמוצג כאן.",
   "settings.agent.code_mode.label": "מצב קוד",
   "settings.agent.code_mode.description": "הסוכן מפעיל כמה כלים יחד מתוך קוד, ורק הפלט נכנס להקשר של השיחה. לא חל על מודלים של CLI."
 }

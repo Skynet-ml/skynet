@@ -5211,6 +5211,10 @@
   "agent.code_run.done": "Код виконано",
   "agent.code_run.calls": "{count, plural, one {# виклик інструмента} few {# виклики інструментів} many {# викликів інструментів} other {# виклику інструментів}}",
   "agent.code_run.calls_label": "Виклики інструментів із коду",
+  "agent.code_run.declined": "Ви відхилили виклик інструмента, тому код зупинено.",
+  "agent.code_run.time": "Код досяг ліміту часу й зупинився.",
+  "agent.code_run.limit": "Код досяг ліміту викликів інструментів і зупинився.",
+  "agent.code_run.cut": "Вивід довший, ніж показано тут.",
   "settings.agent.code_mode.label": "Режим коду",
   "settings.agent.code_mode.description": "Агент запускає кілька інструментів разом із коду, і до контексту чату потрапляє лише вивід. Не діє для моделей CLI."
 }

@@ -4967,6 +4967,18 @@ SUBAGENT_EXCLUDED_TOOLS = frozenset(
         SECRET_REQUEST_TOOL,
     }
 )
+# These draw a card of their own in the chat (SKY-1390). A call inside a script has no card, so the
+# user would lose the artifact's pane and live draft, the job's Stop or the link to the run.
+_CARD_TOOLS = frozenset(
+    {
+        "create_artifact",
+        "rewrite_artifact",
+        "update_artifact",
+        "job_start",
+        "start_optimization",
+        "submit_unified_run_optimize_post",
+    }
+)
 # Tools that the model calls itself, never from a code-mode script. They ask the user, move the
 # chat, give the model text or images to read, or have a card of their own in the chat.
 _NO_SCRIPT_TOOLS = (
@@ -4974,6 +4986,7 @@ _NO_SCRIPT_TOOLS = (
     | SUBAGENT_EXCLUDED_TOOLS
     | _ASKS_USER_TOOLS
     | _ALWAYS_CONFIRM_TOOLS
+    | _CARD_TOOLS
     | BROWSER_TOOLS
     | COMPUTER_TOOLS
 )

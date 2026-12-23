@@ -4,14 +4,17 @@ Pi (``@earendil-works/pi-coding-agent``, pinned in
 ``sandbox-runtime/package.json`` and on the API image's ``PATH``) runs the
 agent loop: it streams the model's reply, parses its tool calls, runs the
 tools and calls the model again. Skynet keeps everything that touches money,
-users or data. A per-turn loopback server answers Pi on two channels:
+users or data. A per-turn loopback server answers Pi on three channels:
 
 * ``POST /v1/chat/completions``: Pi's model endpoint. The turn's handler
   calls Skynet's own metered LM, so budgets, BYOK routing and usage
   metering stay as they are, and relays the chunks to Pi.
-* ``GET /tools`` and ``POST /call``: the only extension Pi may load
+* ``GET /tools`` and ``POST /call``: Skynet's tool extension
   (:data:`TOOL_BRIDGE_EXTENSION`) registers the turn's tools from the first
   and sends each call to the second, where the backend runs it.
+* ``POST /code``: with code mode on, a second extension
+  (:data:`CODE_MODE_EXTENSION`) runs the model's scripts and sends their
+  tool calls here (:mod:`.code_mode`). Pi loads no other extension.
 
 Pi starts with its built-in tools, discovered extensions, skills, prompt
 templates, context files and network features off, so it reaches nothing

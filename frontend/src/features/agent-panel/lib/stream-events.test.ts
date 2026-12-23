@@ -121,6 +121,14 @@ test("tool events carry their fields and default the missing ones", () => {
   ]);
 });
 
+test("a script's end carries its outcome for the row", () => {
+  const outcome = { state: "declined" };
+  assert.deepEqual(
+    dispatch([["tool_end", { id: "s", tool: "run_code", status: "error", result: "x", outcome }]]),
+    [["toolEnd", { id: "s", tool: "run_code", status: "error", result: "x", outcome }]],
+  );
+});
+
 test("server-worded status lines never reach the panel", () => {
   assert.deepEqual(dispatch([["status_patch", { chunk: "הסוכן מפעיל כלי…" }]]), []);
 });

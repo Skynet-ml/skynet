@@ -25,7 +25,14 @@ from ..agents import code_mode as code_mode_module
 from ..agents import generalist as generalist_module
 from ..agents.agent_program import AgentProgram
 from ..agents.approval_choices import post_approval_choice
-from ..agents.code_mode import MAX_CONCURRENT_CALLS, MAX_OUTPUT_CHARS, RUN_CODE_TOOL, CodeMode, observe_calls
+from ..agents.code_mode import (
+    MAX_CALLS,
+    MAX_CONCURRENT_CALLS,
+    MAX_OUTPUT_CHARS,
+    RUN_CODE_TOOL,
+    CodeMode,
+    observe_calls,
+)
 from ..agents.generalist import (
     _NO_SCRIPT_TOOLS,
     ApprovalRegistry,
@@ -48,25 +55,29 @@ _WRITE = "write_workspace_file"
 class _Log:
     """Records when each tool ran."""
 
-    def __init__(self) -> None:
-        """Start empty."""
+    def __init__(self, seconds: float = 0.05) -> None:
+        """Start empty.
+
+        Args:
+            seconds: How long each call takes.
+        """
+        self.seconds = seconds
         self.lock = threading.Lock()
         self.now = 0
         self.most = 0
         self.steps: list[str] = []
 
-    def run(self, name: str, seconds: float = 0.05) -> None:
+    def run(self, name: str) -> None:
         """Take part in the overlap count for a while.
 
         Args:
             name: The call's name in the log.
-            seconds: How long the call takes.
         """
         with self.lock:
             self.now += 1
             self.most = max(self.most, self.now)
             self.steps.append(f"+{name}")
-        time.sleep(seconds)
+        time.sleep(self.seconds)
         with self.lock:
             self.now -= 1
             self.steps.append(f"-{name}")
@@ -223,7 +234,7 @@ async def test_a_long_tool_list_shows_only_the_core_tools(monkeypatch: pytest.Mo
     assert f"{_READ}(): x;" in description
     assert f"{_WRITE}(): x;" not in description
     assert description.endswith(_WRITE)
-    found = await driver.handlers.code_step({"step": "search", "query": _WRITE})
+    found = await driver.handlers.code_step({"step": "search", "run": "code-1", "query": _WRITE})
     assert found["value"].startswith(f"{_WRITE}(): x;")
 
 
@@ -235,6 +246,29 @@ async def test_tools_that_ask_the_user_stay_direct() -> None:
     assert _wire_tools(driver.handlers) == {RUN_CODE_TOOL, "ask_user", "submit"}
     reply = await driver.call(0, "ask_user", "x")
     assert reply == {"ok": False, "error": "ask_user cannot run in a script."}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "create_artifact",
+        "rewrite_artifact",
+        "update_artifact",
+        "job_start",
+        "start_optimization",
+        "submit_unified_run_optimize_post",
+    ],
+)
+async def test_tools_with_a_card_of_their_own_stay_direct(name: str) -> None:
+    """A nested call draws no card, so a script cannot reach a tool whose card the user needs.
+
+    Args:
+        name: The tool.
+    """
+    driver = _Driver([*_tools(_Log()), _make_fake_tool(name)])
+    await driver.start()
+    assert name in _wire_tools(driver.handlers)
+    assert (await driver.call(0, name, "x"))["error"] == f"{name} cannot run in a script."
 
 
 async def test_nested_reads_overlap_up_to_the_limit() -> None:
@@ -323,17 +357,97 @@ async def test_the_clock_stops_a_script(monkeypatch: pytest.MonkeyPatch, limit: 
     assert (await driver.end(ok=False, error="aborted", output=[]))["error"].startswith(reply["reason"])
 
 
-async def test_an_open_call_is_cancelled_when_the_script_ends() -> None:
-    """A write that still waits for its turn never runs after the end."""
-    log = _Log()
+@pytest.mark.parametrize("ending", ["good", "error", "limit"])
+async def test_the_end_reports_what_became_of_each_open_call(monkeypatch: pytest.MonkeyPatch, ending: str) -> None:
+    """A write that finishes during the end is ok, and one that waited for its turn did not run.
+
+    Args:
+        monkeypatch: Lowers the limit.
+        ending: How the script ends while the calls are open.
+    """
+    monkeypatch.setattr(code_mode_module, "_TICK_SECONDS", 0.01)
+    log = _Log(seconds=0.3)
     driver = _Driver(_tools(log))
     await driver.start()
-    calls = [asyncio.create_task(driver.call(0, _READ, "r")), asyncio.create_task(driver.call(1, _WRITE, "w"))]
-    await asyncio.sleep(0.02)
-    text = (await driver.end(ok=True, value="x", output=[]))["text"]
+    calls = [asyncio.create_task(driver.call(seq, _WRITE, f"w{seq}")) for seq in range(2)]
+    await asyncio.sleep(0.05)
+    if ending == "limit":
+        monkeypatch.setattr(code_mode_module, "SCRIPT_SECONDS", 0.01)
+        await driver.handlers.code_step({"step": "watch", "run": "code-1"})
+    reply = await driver.end(ok=ending == "good", value="x", error="boom", output=[], unsent=[_READ])
     await asyncio.gather(*calls)
-    assert "Cancelled" in text
-    assert "+w" not in log.steps
+    assert f"{_WRITE} ok, {_WRITE} did not run, {_READ} did not run." in reply["text" if reply["ok"] else "error"]
+    assert log.steps == ["+w0", "-w0"]
+
+
+async def test_an_interrupted_write_may_have_taken_effect(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The model must check a write whose end nobody saw.
+
+    Args:
+        monkeypatch: Shortens the wait for open calls.
+    """
+    monkeypatch.setattr(code_mode_module, "_CANCEL_WAIT_SECONDS", 0.02)
+    driver = _Driver(_tools(_Log(seconds=0.4)))
+    await driver.start()
+    write = asyncio.create_task(driver.call(0, _WRITE, "w"))
+    await asyncio.sleep(0.05)
+    text = (await driver.end(ok=True, value="x", output=[]))["text"]
+    assert f"{_WRITE} may have taken effect" in text
+    assert not (await write)["ok"]
+
+
+async def test_a_write_that_waited_for_the_user_did_not_run() -> None:
+    """A script that ends before the user answers did not change anything."""
+    log = _Log()
+    events: list[dict[str, Any]] = []
+    driver = _Driver(_gated(log, ApprovalRegistry(), observe_calls(events.append)), events)
+    await driver.start()
+    write = asyncio.create_task(driver.call(0, _WRITE, "a"))
+    await _until_pending(events)
+    text = (await driver.end(ok=True, value="x", output=[]))["text"]
+    await write
+    assert f"{_WRITE} did not run" in text
+    assert log.steps == []
+
+
+async def test_refused_calls_do_not_fill_the_error() -> None:
+    """The error stays inside the output limit, however often the script tries again."""
+    driver = _Driver(_tools(_Log(seconds=0)))
+    await driver.start()
+    await asyncio.gather(*(driver.call(seq, _READ, "a") for seq in range(400)))
+    error = (await driver.end(ok=False, error="boom", output=["x" * MAX_OUTPUT_CHARS]))["error"]
+    assert error.startswith("boom")
+    assert error.count(f"{_READ} ok") == MAX_CALLS
+    assert len(error) < MAX_OUTPUT_CHARS + 300
+
+
+async def test_searches_have_the_same_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The backend refuses searches past the limit, also when the extension does not.
+
+    Args:
+        monkeypatch: Lowers the limit.
+    """
+    monkeypatch.setattr(code_mode_module, "MAX_CALLS", 2)
+    driver = _Driver(_tools(_Log()))
+    await driver.start()
+    body = {"step": "search", "run": "code-1", "query": _READ}
+    assert [(await driver.handlers.code_step(body))["ok"] for _ in range(3)] == [True, True, False]
+
+
+async def test_the_row_gets_a_state_and_the_parts_of_the_output() -> None:
+    """The chat words the end itself, so the row's data has no text that is meant for the model."""
+    driver = _Driver(_tools(_Log()))
+    await driver.start()
+    await driver.end(ok=True, value={"n": 1}, output=["seen"])
+    assert driver.events[-1]["data"]["outcome"] == {"state": "ok", "output": ["seen", {"n": 1}]}
+    await driver.start()
+    await driver.end(ok=False, error="boom", output=["a", "b" * MAX_OUTPUT_CHARS])
+    outcome = driver.events[-1]["data"]["outcome"]
+    assert (outcome["state"], outcome["error"], outcome["cut"]) == ("error", "boom", True)
+    assert sum(len(part) for part in outcome["output"]) == MAX_OUTPUT_CHARS
+    await driver.start()
+    await driver.end(ok=True, value=["c" * MAX_OUTPUT_CHARS], output=[])
+    assert driver.events[-1]["data"]["outcome"] == {"state": "ok", "cut": True}
 
 
 async def test_close_ends_the_row_of_a_stopped_turn() -> None:
@@ -454,6 +568,7 @@ async def test_an_approval_holds_a_nested_write(approved: bool, note: str | None
         assert not (await driver.call(1, _READ, "b"))["ok"]
         await driver.end(ok=False, error="aborted", output=[])
         assert events[-1]["data"]["status"] == "stopped"
+        assert events[-1]["data"]["outcome"] == {"state": "declined"}
 
 
 async def test_a_wait_for_the_user_stops_the_clock(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -748,3 +863,114 @@ async def test_real_pi_direct_reads_of_one_reply_overlap(second: str, overlaps: 
     assert (log.most > 1) is overlaps
     if not overlaps:
         assert log.steps == ["+a", "-a", "+b", "-b"]
+
+
+@_needs_pi
+@pytest.mark.parametrize("kind", ["read", "search", "mixed"])
+async def test_real_pi_sends_only_a_few_requests_at_a_time(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    """A burst of calls waits inside the machine, because the backend's connections serve all users.
+
+    Args:
+        monkeypatch: Counts the open requests.
+        kind: What the script starts at the same time.
+    """
+    now = most = total = 0
+    real_step = CodeMode.step
+
+    async def step(self: CodeMode, body: dict[str, Any]) -> dict[str, Any]:
+        """Count one open request.
+
+        Args:
+            self: The turn's code mode.
+            body: The request.
+
+        Returns:
+            The real answer.
+        """
+        nonlocal now, most, total
+        if body["step"] not in ("call", "search"):
+            return await real_step(self, body)
+        now, total = now + 1, total + 1
+        most = max(most, now)
+        try:
+            await asyncio.sleep(0.005)
+            return await real_step(self, body)
+        finally:
+            now -= 1
+
+    monkeypatch.setattr(CodeMode, "step", step)
+    read, write = f'tools.{_READ}({{ path: "r" + i }})', f'tools.{_WRITE}({{ path: "w" + i }})'
+    search = f'tools.search_tools({{ query: "{_READ}" }})'
+    one = {"read": read, "search": search, "mixed": f"i % 3 ? {read} : {write}"}[kind]
+    log = _Log(seconds=0.001)
+    code = f"""
+const all = await Promise.allSettled(Array.from({{ length: 600 }}, (_, i) => {one}));
+return all.filter((one) => one.status === "fulfilled").length + " " + all.at(-1).reason.message;
+"""
+    text, _ = await _pi_turn(code, _tools(log))
+    assert text.startswith(f"{MAX_CALLS} The script reached its limit of {MAX_CALLS} calls")
+    assert total == MAX_CALLS
+    assert 1 < most <= MAX_CONCURRENT_CALLS
+    if kind == "mixed":
+        writes = [at for at, name in enumerate(log.steps) if name.startswith("+w")]
+        order = [int(log.steps[at][2:]) for at in writes]
+        assert order == sorted(order)
+        assert [log.steps[at + 1] for at in writes] == [f"-w{seq}" for seq in order]
+
+
+@_needs_pi
+async def test_real_pi_reports_calls_that_never_became_a_request() -> None:
+    """The model learns that the calls in the queue did not run."""
+    log = _Log(seconds=0.1)
+    code = f'for (let i = 0; i < 20; i++) tools.{_WRITE}({{ path: "w" + i }}); return "x";'
+    text, _ = await _pi_turn(code, _tools(log))
+    assert text.count(f"{_WRITE} did not run") + text.count(f"{_WRITE} ok") == 20
+    assert log.steps.count("+w0") == 1
+    assert "+w19" not in log.steps
+
+
+@_needs_pi
+async def test_real_pi_gives_each_script_its_own_row() -> None:
+    """A provider that repeats a call id does not merge two scripts into one row."""
+
+    class RepeatedId(_ScriptedLM):
+        """A model whose provider gives every call the same id."""
+
+        def forward(self, prompt: Any = None, messages: Any = None, **kwargs: Any) -> Any:
+            """Answer the next step of the script.
+
+            Args:
+                prompt: Unused.
+                messages: The chat messages.
+                **kwargs: Provider options.
+
+            Returns:
+                The reply, with the repeated id.
+            """
+            response = super().forward(prompt, messages, **kwargs)
+            for call in response.choices[0].message.tool_calls or []:
+                call.id = "call_0"
+            return response
+
+    events: list[dict[str, Any]] = []
+    lm = RepeatedId(
+        [
+            (RUN_CODE_TOOL, {"title": "one", "code": "return 1"}),
+            (RUN_CODE_TOOL, {"title": "two", "code": "return 2"}),
+            ("submit", {_REPLY: "done"}),
+        ]
+    )
+    await run_react_turn_on_pi(
+        _program(_tools(_Log())),
+        {"user_message": "go"},
+        cast(Any, lm),
+        emit=events.append,
+        output_field=_REPLY,
+        input_field="user_message",
+        binary=str(_REAL_PI),
+        pending_skip=frozenset(),
+        code_mode=CodeMode(events.append, _NO_SCRIPT_TOOLS),
+    )
+    sent = [call["id"] for message in lm.requests[-1]["messages"] for call in message.get("tool_calls") or []]
+    assert sent == ["call_0", "call_0"]
+    assert len({event["data"]["id"] for event in events if event["event"] == "tool_start"}) == 2

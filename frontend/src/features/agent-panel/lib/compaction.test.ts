@@ -66,6 +66,38 @@ test("the history keeps a script's output and drops the results of the calls ins
   ]);
 });
 
+test("a turn that a stop cut off before its reply keeps its calls in the history", () => {
+  const messages = [
+    user("go"),
+    agent("", {
+      toolCalls: [
+        { id: "a", tool: "write_file", status: "done", payload: { result: "Saved" } },
+        { id: "b", tool: "exec_command", status: "error" },
+        { id: "s", tool: "run_code", status: "done", payload: { kind: "code", stopped: true } },
+        { id: "n1", tool: "read_file", status: "done", payload: { parentId: "s", result: "x" } },
+        { id: "n2", tool: "edit_file", status: "done", payload: { parentId: "s", stopped: true } },
+      ] as AgentMessage["toolCalls"],
+    }),
+    user("go on"),
+  ];
+  const sent = chatWindow(messages);
+  assert.deepEqual(sent.indices, [0, 1, 2]);
+  assert.equal(sent.turns[1]?.content, "");
+  const calls = sent.turns[1]?.tool_calls ?? [];
+  assert.deepEqual(
+    calls.map((c) => [c.tool, c.status]),
+    [
+      ["write_file", "done"],
+      ["exec_command", "error"],
+      ["read_file", "done"],
+      ["edit_file", "error"],
+    ],
+  );
+  assert.equal(calls[0]?.result, '"Saved"');
+  for (const cut of [calls[1], calls[3]]) assert.match(cut?.result ?? "", /may have taken effect/);
+  assert.deepEqual(compactionSnippets(messages), ["go…", "go on…"]);
+});
+
 test("a user turn names its files, also a turn with files and no text", () => {
   const shot = { id: "m-1", name: "shot.png", kind: "image" as const, url: "" };
   const sent = chatWindow([
