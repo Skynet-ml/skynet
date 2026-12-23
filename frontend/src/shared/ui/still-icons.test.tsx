@@ -109,6 +109,21 @@ void describe("X, + and - icons on hover", () => {
     assert.match(card, /\n\s+"hover:-translate-y-0\.5 /);
   });
 
+  void it("gives the plus of the create-new cards no hover motion from its wrapper or its card", () => {
+    const source = readFileSync("src/features/submit/components/v2/RepoTargetCard.tsx", "utf8");
+    const motion = /hover:-?(rotate|scale|translate|animate)-/;
+    const icon = source.match(/^function NewRepoIcon\([\s\S]*?^}/m)?.[0] ?? "";
+    assert.match(icon, /<Plus /);
+    assert.doesNotMatch(icon, motion);
+    const cards = [...source.matchAll(/^( *)<SourceCard\n[\s\S]*?^\1\/>/gm)].map(([card]) => card);
+    const plusCards = cards.filter((card) => /<(NewRepoIcon|FolderPlus) /.test(card));
+    assert.equal(plusCards.length, 2);
+    for (const card of plusCards) {
+      assert.doesNotMatch(card, /\bgesture=/);
+      assert.doesNotMatch(card, motion);
+    }
+  });
+
   void it("moves a choice-card tile on hover only when its icon has a gesture", () => {
     const motion = /group-hover:-?(rotate|scale|translate|animate)-/;
     const tile = (gesture?: "open") =>

@@ -20,8 +20,8 @@ export type ChoiceIconGesture = keyof typeof GESTURES;
  * The icon tile at the start of a choice card (the run-place and repository
  * source cards). It must sit inside the card's `group` element.
  *
- * Hover lifts and tilts the tile, casts an orange shadow, sweeps a light
- * across it and plays the icon's own gesture once. When the card becomes the
+ * Hover casts an orange shadow and sweeps a light across the tile. With a
+ * gesture, it also lifts and tilts the tile and plays the gesture once. When the card becomes the
  * chosen one, the tile pops, turns the icon into place and sends out one ring.
  * This also happens when the step restores a choice after mount (a sign-in
  * redirect reopens "Create new"). A card that is already chosen when it mounts
