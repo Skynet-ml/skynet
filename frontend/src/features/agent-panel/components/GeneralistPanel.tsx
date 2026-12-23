@@ -87,7 +87,7 @@ import { ProviderLogo } from "@/shared/ui/provider-logo";
 import type { CatalogModel } from "@/shared/types/api";
 import { AskQuestions } from "@/shared/ui/agent/question-choices";
 import type { AgentMessage, AgentToolCall, AskAnswer, ModelTag } from "@/shared/ui/agent/types";
-import { MAX_MODEL_TAGS, shiftTags } from "@/shared/ui/agent/model-tags";
+import { MAX_MODEL_TAGS, moveTags } from "@/shared/ui/agent/model-tags";
 import { SubmitSplashOverlay, SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
 import { cn } from "@/shared/lib/utils";
 import { SETUP_SUBMITTED_EVENT } from "@/shared/lib/setup-draft";
@@ -1409,16 +1409,17 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     }
     // Each file card names its stored file's path, where the agent reads it (SKY-781).
     const paths = chatMedia.filePaths(splitPastes(trimmed).files);
-    const typed = joinLineComments(withFilePaths(trimmed, paths), lineComments);
-    // Text typed while questions show carries the answers picked so far.
-    const message = asked && !streaming ? withAnswersSoFar(asked.questions, askAnswers, typed) : typed;
-    // The typed text starts after those answers, and without the space before it.
-    const typedAt = message.length - typed.length - (draft.length - draft.trimStart().length);
+    const messageOf = (text: string) => {
+      const typed = joinLineComments(withFilePaths(text.trim(), paths), lineComments);
+      // Text typed while questions show carries the answers picked so far.
+      return asked && !streaming ? withAnswersSoFar(asked.questions, askAnswers, typed) : typed;
+    };
+    const message = messageOf(draft);
     const options =
       media.length || modelTags.length
         ? {
             ...(media.length ? { media } : {}),
-            ...(modelTags.length ? { modelTags: shiftTags(modelTags, typedAt) } : {}),
+            ...(modelTags.length ? { modelTags: moveTags(draft, modelTags, messageOf) } : {}),
           }
         : undefined;
     // A manual /compact holds text only, so a turn with files waits in the

@@ -146,6 +146,16 @@ test("a user message with tagged models puts them back into the composer", () =>
   assert.deepEqual(slice?.modelTags, modelTags);
 });
 
+test("a fork cuts a line comment out of the middle and keeps the tags on both sides", () => {
+  const tag = { value: "codex-cli/gpt", label: "GPT-6 · Codex" };
+  const start = joinLineComments("ask @GPT-6", [{ path: "a.ts", line: 3, text: "@GPT-6" }]);
+  const last = `${start}\n\nand `.length;
+  const modelTags = [{ ...tag, at: [[4, 10], [last, last + 6]] as Array<[number, number]> }];
+  const slice = forkSlice([user(`${start}\n\nand @GPT-6`, { modelTags })], 0);
+  assert.equal(slice?.draft, "ask @GPT-6\n\nand @GPT-6");
+  assert.deepEqual(slice?.modelTags, [{ ...tag, at: [[4, 10], [16, 22]] }]);
+});
+
 test("a fork of a message with no record of a tag gives plain text", () => {
   const old = [{ value: "codex-cli/gpt", label: "GPT-6 · Codex" }];
   for (const modelTags of [undefined, old]) {

@@ -110,6 +110,32 @@ test("an edited entry becomes the new draft", () => {
   assert.equal(back.value, "b edited", "the edit is kept as the draft");
 });
 
+const RECALLED = { value: "m", label: "M", effort: "high", at: [[4, 6]] as const };
+for (const [name, before, after] of [
+  ["a new tag", [], [RECALLED]],
+  ["a removed tag", [RECALLED], []],
+  ["another effort", [RECALLED], [{ ...RECALLED, effort: "low" }]],
+  ["another model", [RECALLED], [{ ...RECALLED, value: "n" }]],
+  ["another of two equal names", [RECALLED], [{ ...RECALLED, at: [[7, 9]] as const }]],
+] as const)
+  test(`a recalled entry with ${name} becomes the new draft`, () => {
+    const text = "ask @M @M";
+    const entries = [entry("a"), { text, tags: before }];
+    const recalled = stepHistory(entries, HISTORY_IDLE, entry(""), "older")!;
+    const edited = { text, tags: after };
+    const older = stepHistory(entries, recalled.nav, edited, "older")!;
+    assert.deepEqual(older.entry, entries[1], "browsing restarts from the newest entry");
+    assert.deepEqual(stepHistory(entries, older.nav, older.entry, "newer")!.entry, edited);
+  });
+
+test("a recalled entry with the same tags browses on", () => {
+  const { at, effort, label, value } = RECALLED;
+  const entries = [entry("a"), { text: "ask @M", tags: [RECALLED] }];
+  const recalled = stepHistory(entries, HISTORY_IDLE, entry(""), "older")!;
+  const now = { text: "ask @M", tags: [{ at, effort, label, value }] };
+  assert.equal(stepHistory(entries, recalled.nav, now, "older")!.entry.text, "a");
+});
+
 test("a sent message resets browsing", () => {
   const entries = ["a", "b"];
   const first = stepText(entries, HISTORY_IDLE, "", "older");

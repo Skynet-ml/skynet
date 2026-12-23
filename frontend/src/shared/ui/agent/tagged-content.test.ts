@@ -16,9 +16,9 @@ registerHooks({
 });
 
 const { standingTags, storedTags, typedTags } = await import("./tagged-content.ts");
-const { placedTags } = await import("./model-tags.ts");
-const { joinLineComments } = await import("./line-comments.ts");
-const { joinPastes } = await import("./pasted-text.ts");
+const { moveTags, placedTags, restoreTags } = await import("./model-tags.ts");
+const { joinLineComments, splitLineComments } = await import("./line-comments.ts");
+const { joinPastes, splitPastes, withFilePaths } = await import("./pasted-text.ts");
 
 const TAG = { value: "codex-cli/gpt", label: "GPT-6 · Codex" };
 const comments = [{ path: "src/a.ts", line: 3, text: "ask @GPT-6" }];
@@ -49,6 +49,63 @@ test("a program's change of the text keeps each tag that still stands, and adds 
 });
 
 const HIGH = { value: "claude-code/opus", label: "Opus 5.5 · Claude Code", effort: "high" };
+
+// Every change of a text that has tags, on every order of its text and blocks. Each name stands
+// more than once, also in the blocks; only the ones after "or" and "then" are tags.
+const BLOCKS = {
+  file: '<attached_file name="a.csv" id="f1">\nor @GPT-6 then @Opus 5.5\u00a0High\n</attached_file>',
+  paste: "<pasted_text>\nor @GPT-6 then @Opus 5.5\u00a0High\n</pasted_text>",
+  comment: '<line_comment path="a.ts" line="3">\nor @GPT-6 then @Opus 5.5\u00a0High\n</line_comment>',
+};
+const FIRST = "ask @GPT-6 or @GPT-6 here";
+const SECOND = "@Opus 5.5\u00a0High then @Opus 5.5\u00a0High and @GPT-6";
+const ORDERS: Record<string, (block: string) => string[]> = {
+  "no block": () => [FIRST, SECOND],
+  "a block at the start": (block) => [block, FIRST, SECOND],
+  "a block in the middle": (block) => [FIRST, block, SECOND],
+  "a block at the end": (block) => [FIRST, SECOND, block],
+  "several blocks": (block) => [block, FIRST, block, BLOCKS.file, SECOND, BLOCKS.comment, block],
+};
+const trimmedDraft = (text: string) => splitPastes(text).text.trim();
+const CUTS: Record<string, (text: string) => string> = {
+  "the draft without its cards": (text) => splitPastes(text).text,
+  "the draft that the hook keeps": trimmedDraft,
+  "a fork without line comments": (text) => splitLineComments(text).rest,
+  "the typed text of a message": (text) => splitPastes(splitLineComments(text).rest).text,
+  "a trimmed edit": (text) => text.trim(),
+  "a send with answers, file paths and line comments": (text) =>
+    `"Which?"="or @GPT-6"\n\n${joinLineComments(withFilePaths(text.trim(), ["files/a.csv"]), comments)}`,
+};
+/** The tagged names with the word before each, and the effort of its record. */
+const named = (text: string, tags: ReadonlyArray<{ effort?: string; at?: ReadonlyArray<readonly [number, number]> }>) =>
+  tags.flatMap(({ effort, at }) =>
+    (at ?? []).map(([start, end]) => [text.slice(text.lastIndexOf(" ", start - 2) + 1, end), effort]),
+  );
+const NAMED = [
+  ["or @GPT-6", undefined],
+  ["then @Opus 5.5\u00a0High", "high"],
+];
+for (const [order, parts] of Object.entries(ORDERS))
+  for (const [kind, block] of Object.entries(BLOCKS)) {
+    const content = `  ${parts(block).join("\n\n")}\n`;
+    const first = content.indexOf(FIRST) + FIRST.lastIndexOf("@");
+    const second = content.indexOf(SECOND) + SECOND.indexOf("then ") + 5;
+    const tags = [
+      { ...TAG, at: [[first, first + 6]] as const },
+      { ...HIGH, at: [[second, second + 14]] as const },
+    ];
+    for (const [name, cut] of Object.entries(CUTS))
+      test(`tags keep their places in ${name}: ${order} (${kind})`, () => {
+        const moved = moveTags(content, tags, cut);
+        assert.deepEqual(named(cut(content), moved), NAMED);
+        assert.deepEqual(restoreTags(content, moved, cut), tags, "and back");
+      });
+    test(`tags stay after a program's change and a reload: ${order} (${kind})`, () => {
+      assert.deepEqual(standingTags(content, tags), tags);
+      assert.deepEqual(storedTags(content, tags), tags);
+    });
+  }
+
 const other = { value: "copilot/gpt", label: "GPT-6 · Copilot" };
 const STORED: Array<[string, string, Array<typeof TAG & { at?: Array<[number, number]> }>, unknown[]]> = [
   ["one place", "ask @GPT-6 now", [TAG], [{ ...TAG, at: [[4, 10]] }]],
@@ -62,6 +119,12 @@ const STORED: Array<[string, string, Array<typeof TAG & { at?: Array<[number, nu
   ["a paste only", whole("hello"), [TAG], []],
   ["two hosts with one name", "ask @GPT-6 now", [TAG, other], []],
   ["a place that holds", "@GPT-6 and @GPT-6", [{ ...TAG, at: [[11, 17]] }], [{ ...TAG, at: [[11, 17]] }]],
+  [
+    "one place after a block",
+    `${BLOCKS.comment}\n\nask @GPT-6 now\n\n${BLOCKS.paste}\n\nplease`,
+    [TAG],
+    [{ ...TAG, at: [[BLOCKS.comment.length + 6, BLOCKS.comment.length + 12]] }],
+  ],
   ["a place that does not hold", "ask @GPT-6 now", [{ ...TAG, at: [[0, 6]] }], []],
 ];
 for (const [name, content, tags, want] of STORED)

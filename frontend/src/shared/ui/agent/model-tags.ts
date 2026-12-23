@@ -200,14 +200,57 @@ export function shiftTags(
   });
 }
 
-/** The tags of `whole` that stand in `part`, with their places in `part`. */
-export function tagsWithin(
-  part: string,
-  whole: string,
+type Place = { start: number; end: number };
+
+/** Where `change` puts one tag of a text, or null when it cuts the tag out. */
+function movedPlace(text: string, { start, end }: Place, change: (text: string) => string) {
+  const moved = change(
+    `${text.slice(0, start + 1)}${TAG_START}${text.slice(start + 1, end - 1)}${TAG_LAST}${text.slice(end - 1)}`,
+  );
+  const first = moved.indexOf(TAG_START);
+  return first < 0 ? null : { start: first - 1, end: moved.indexOf(TAG_LAST) };
+}
+
+/**
+ * The tags of a text after `change` cuts, joins or trims it, with their places in the result.
+ *
+ * This and `restoreTags` are the only rule for a change of a text that has tags. Do not look for
+ * the new text in the old one: a block can go out of the middle, and a name can stand twice.
+ * `change` runs once for each tag on a text with a mark in that tag, so it must only move text and
+ * not look at the length.
+ */
+export function moveTags(
+  text: string,
   tags: readonly ModelTag[] | undefined,
+  change: (text: string) => string,
 ): ModelTag[] {
-  const from = whole.indexOf(part);
-  return tags?.length && from >= 0 ? shiftTags(tags, -from, part.length) : [];
+  if (!tags?.length || hasTagMark(text)) return [];
+  return tagRecords(
+    placedTags(text, tags).flatMap((place) => {
+      const moved = movedPlace(text, place, change);
+      return moved ? [{ ...moved, tag: place.tag }] : [];
+    }),
+  );
+}
+
+/** The reverse of `moveTags`: tags with places in `change(text)` get their places in `text`. */
+export function restoreTags(
+  text: string,
+  tags: readonly ModelTag[] | undefined,
+  change: (text: string) => string,
+): ModelTag[] {
+  if (!tags?.length || hasTagMark(text)) return [];
+  const changed = change(text);
+  return tagRecords(
+    placedTags(changed, tags).flatMap(({ start, end, tag }) => {
+      const written = changed.slice(start, end);
+      for (let at = text.indexOf(written); at >= 0; at = text.indexOf(written, at + 1)) {
+        const place = { start: at, end: at + written.length };
+        if (movedPlace(text, place, change)?.start === start) return [{ ...place, tag }];
+      }
+      return [];
+    }),
+  );
 }
 
 /** Whether two lists hold the same tags at the same places. */

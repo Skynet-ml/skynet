@@ -4,10 +4,10 @@ import { splitLineComments } from "./line-comments";
 import {
   modelTagKey,
   modelTokens,
+  moveTags,
   placedTags,
-  shiftTags,
+  restoreTags,
   tagRecords,
-  tagsWithin,
   type ModelToken,
 } from "./model-tags";
 import { splitPastes } from "./pasted-text";
@@ -17,7 +17,7 @@ const typedText = (content: string) => splitPastes(splitLineComments(content).re
 
 /** The tags of a message, with their places in its typed text, as a composer shows that text. */
 export function typedTags(content: string, tags: readonly ModelTag[] | undefined): ModelTag[] {
-  return tags?.length ? tagsWithin(typedText(content), content, tags) : [];
+  return moveTags(content, tags, typedText);
 }
 
 /**
@@ -26,12 +26,7 @@ export function typedTags(content: string, tags: readonly ModelTag[] | undefined
  * tag. Only the user's typing or pick makes a new one, in the editor.
  */
 export function standingTags(content: string, tags: readonly ModelTag[] | undefined): ModelTag[] {
-  if (!tags?.length) return [];
-  const typed = typedText(content);
-  return shiftTags(
-    tagRecords(placedTags(typed, typedTags(content, tags))),
-    content.indexOf(typed),
-  );
+  return restoreTags(content, typedTags(content, tags), typedText);
 }
 
 // A name in Markdown code is an example, not a tag.
@@ -63,5 +58,5 @@ export function storedTags(content: string, tags: readonly ModelTag[] | undefine
     ),
   );
   const places = [...claimed, ...certain].sort((a, b) => a.start - b.start);
-  return shiftTags(tagRecords(places), content.indexOf(typed));
+  return restoreTags(content, tagRecords(places), typedText);
 }

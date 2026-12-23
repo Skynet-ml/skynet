@@ -672,6 +672,7 @@ void test("a link opens in the built-in browser only when Settings says so", asy
   }
 });
 
+const LINE_COMMENT = '\n\n<line_comment path="a.ts" line="3">\nask @Opus 5.5\n</line_comment>';
 void test("a sent message shows its tag inside the text; text with no record is plain", async () => {
   const container = document.createElement("div");
   document.body.append(container);
@@ -685,6 +686,10 @@ void test("a sent message shows its tag inside the text; text with no record is 
           modelTags={[{ ...opus, effort: "high", at: [[4, 18]] }]}
         />
         <UserBubble content="ask @Opus 5.5 now" modelTags={[opus]} />
+        <UserBubble
+          content={`fix${LINE_COMMENT}\n\nwith @Opus 5.5`}
+          modelTags={[{ ...opus, at: [[LINE_COMMENT.length + 10, LINE_COMMENT.length + 19]] }]}
+        />
       </>,
     ),
   );
@@ -698,7 +703,7 @@ void test("a sent message shows its tag inside the text; text with no record is 
     assert.deepEqual(
       // The logo's title is not part of the text.
       tokens().map((el) => el.textContent?.replace("Anthropic", "")),
-      ["@Opus 5.5\u00a0High"],
+      ["@Opus 5.5\u00a0High", "@Opus 5.5"],
     );
     assert.ok(tokens().every((el) => el.querySelector("svg")), "the provider's logo");
   } finally {

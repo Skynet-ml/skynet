@@ -47,10 +47,17 @@ export function historyKeyDirection(
   return null;
 }
 
+/** Whether the draft still is an entry: the same text with the same tags at the same places. */
+const sameEntry = (a: HistoryEntry, b: HistoryEntry) => {
+  const tagsOf = ({ tags }: HistoryEntry) =>
+    JSON.stringify(tags.map(({ value, effort, at }) => [value, effort ?? null, at ?? []]));
+  return a.text === b.text && tagsOf(a) === tagsOf(b);
+};
+
 /**
  * Step through the history. Returns the new state and the entry to show, or
  * null when there is nowhere to go. A draft that no longer matches the shown
- * entry (the user edited it, sent it, or the chat changed) becomes the new
+ * entry (the user edited its text or its tags, sent it, or the chat changed) becomes the new
  * draft, so browsing never loses typed text.
  */
 export function stepHistory(
@@ -60,7 +67,7 @@ export function stepHistory(
   direction: "older" | "newer",
 ): { nav: HistoryNav; entry: HistoryEntry } | null {
   const shown = nav.index === null ? undefined : entries[nav.index];
-  const current: HistoryNav = shown?.text === now.text ? nav : { index: null, draft: now };
+  const current: HistoryNav = shown && sameEntry(shown, now) ? nav : { index: null, draft: now };
   if (direction === "older") {
     const index = current.index === null ? entries.length - 1 : current.index - 1;
     if (index < 0) return null;

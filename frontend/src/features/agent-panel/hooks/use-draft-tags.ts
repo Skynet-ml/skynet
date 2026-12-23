@@ -1,6 +1,6 @@
 import * as React from "react";
 
-import { shiftTags, tagsWithin } from "@/shared/ui/agent/model-tags";
+import { moveTags, restoreTags } from "@/shared/ui/agent/model-tags";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
 import type { ModelTag } from "@/shared/ui/agent/types";
 
@@ -22,12 +22,11 @@ export function useDraftTags(draft: string) {
   const holds = record.typed === typed;
   if (!holds) setRecord({ typed, tags: NO_TAGS });
   const setModelTags = React.useCallback((text: string, tags: readonly ModelTag[] = NO_TAGS) => {
-    const own = typedIn(text);
-    setRecord({ typed: own, tags: tagsWithin(own, text, tags) });
+    setRecord({ typed: typedIn(text), tags: moveTags(text, tags, typedIn) });
   }, []);
-  const modelTags = React.useMemo(() => {
-    const from = draft.indexOf(typed);
-    return holds && record.tags.length && from >= 0 ? shiftTags(record.tags, from) : NO_TAGS;
-  }, [draft, typed, holds, record.tags]);
+  const modelTags = React.useMemo(
+    () => (holds && record.tags.length ? restoreTags(draft, record.tags, typedIn) : NO_TAGS),
+    [draft, holds, record.tags],
+  );
   return { modelTags, setModelTags };
 }

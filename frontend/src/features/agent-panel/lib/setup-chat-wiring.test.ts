@@ -1067,8 +1067,16 @@ function datasetSubmit(options: {
     draft: options.draft ?? "use it <card>",
     modelTags: options.modelTags ?? [],
     MAX_MODEL_TAGS: 8,
-    shiftTags: (tags: { at?: [number, number][] }[], by: number) =>
-      tags.map((tag) => (tag.at ? { ...tag, at: tag.at.map(([a, b]) => [a + by, b + by]) } : tag)),
+    moveTags: (
+      text: string,
+      tags: { at?: [number, number][] }[],
+      change: (text: string) => string,
+    ) => {
+      const by = change(text).lastIndexOf(text.trim()) - text.indexOf(text.trim());
+      return tags.map((tag) =>
+        tag.at ? { ...tag, at: tag.at.map(([a, b]) => [a + by, b + by]) } : tag,
+      );
+    },
     formatMsg: (key: string, params: { count?: number; tag?: string }) =>
       `${key}:${params.count ?? params.tag}`,
     lineComments: [],

@@ -15,6 +15,7 @@ import type { ModelTag } from "./types";
 import { midTurnOf, SteerQueue } from "./steer-queue";
 import { labelsOnlyValue, type SlashCommand, type SlashOption } from "./slash-commands";
 import { attachedFile, joinPastes, splitPastes } from "./pasted-text";
+import { joinLineComments } from "./line-comments";
 import { closeHistory, redo, undo } from "prosemirror-history";
 import type { EditorView } from "prosemirror-view";
 import { TextSelection } from "prosemirror-state";
@@ -1407,11 +1408,30 @@ const attach = async (c: Mounted) => {
   Object.defineProperty(event, "clipboardData", { value: { getData: () => "", files } });
   await React.act(async () => c.editor.dispatchEvent(event));
 };
-const editQueued = async (c: Mounted) => {
-  const button = document.querySelector<HTMLElement>("[aria-label='Edit message']");
+const editNth = async (c: Mounted, index: number, text: RegExp) => {
+  const button = document.querySelectorAll<HTMLElement>("[aria-label='Edit message']")[index];
   assert.ok(button, "the queued message has an edit button");
   await React.act(async () => button.click());
-  assert.match(c.value(), /queued/);
+  assert.match(c.value(), text);
+};
+const editQueued = (c: Mounted) => editNth(c, 0, /queued/);
+const editSecond = (c: Mounted) => editNth(c, 1, /second/);
+const QUEUED: Record<string, string> = {
+  q1: joinLineComments("queued words", [{ path: "a.ts", line: 3, text: "why" }]),
+  q2: "second words",
+};
+/** The user types the name in a recalled "ask @GPT-6 now", so it is now a tag. */
+const retype = async (c: Mounted) => {
+  const select = (from: number, to: number) =>
+    React.act(async () => {
+      const { state, dispatch } = c.editor.pmView;
+      dispatch.call(c.editor.pmView, state.tr.setSelection(TextSelection.create(state.doc, from, to)));
+    });
+  await c.models(TAG_MODELS);
+  await select(5, 11);
+  await c.keys("@GPT-6");
+  await select(1, 1);
+  assert.deepEqual(tagPieces(), ["GPT-6"]);
 };
 const lateList = async (c: Mounted) => {
   await c.keys(NAMED);
@@ -1436,6 +1456,19 @@ const RULE: Record<string, { messages?: Array<typeof plain | typeof tagged | typ
   "a space first, then two files": { steps: [spacedList, attach, attach], tags: ["GPT-6"] },
   "a space first, then a file and a queued message": {
     steps: [spacedList, attach, editQueued],
+    tags: ["GPT-6"],
+  },
+  "two queued messages, the first with a line comment": {
+    steps: [lateList, editQueued, editSecond],
+    tags: ["GPT-6"],
+  },
+  "a line comment in the middle, then a file": {
+    steps: [spacedList, editQueued, editSecond, attach],
+    tags: ["GPT-6"],
+  },
+  "a tag typed in a recalled message, then up and down": {
+    messages: [plain, reply],
+    steps: [up, retype, up, down],
     tags: ["GPT-6"],
   },
   "a file, then a late list": { steps: [(c) => c.set(NAMED), attach, (c) => c.models(TAG_MODELS)], tags: [] },
@@ -1478,8 +1511,8 @@ for (const [name, { messages, steps, tags }] of Object.entries(RULE))
     const store = new SteerQueue();
     const midTurn = {
       ...midTurnOf(() => store, store.getSnapshot()),
-      queued: [{ id: "q1", text: "queued words" }],
-      edit: async () => "queued words",
+      queued: Object.entries(QUEUED).map(([id, text]) => ({ id, text })),
+      edit: async (id: string) => QUEUED[id]!,
     };
     const composer = await mount("", false, messages && { messages }, undefined, {
       models: [],
@@ -1500,6 +1533,11 @@ const CARDS: Record<string, { text: string; change: (draft: string) => string; k
   "a dataset card joins after a space": {
     text: ` \n${NAMED} `,
     change: (d) => putDatasetChip(d, card("r.csv"), null),
+    kept: true,
+  },
+  "a card joins a draft with a card in the middle": {
+    text: ` ${NAMED}\n\n${joinPastes({ text: "", files: [card("r.csv")], pastes: [] })}\n\nplease`,
+    change: (d) => `${joinPastes({ text: "", files: [card("s.csv")], pastes: [] })}\n\n${d}`,
     kept: true,
   },
   "the last card leaves": {

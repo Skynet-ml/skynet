@@ -66,7 +66,7 @@ import {
   type ModelMention,
   type SkillMention,
 } from "./file-mentions";
-import { modelTagCards, modelTokenText, tagsWithin } from "./model-tags";
+import { modelTagCards, modelTokenText, moveTags } from "./model-tags";
 import { RichMarkdownEditor, type RichEditorHandle } from "./rich-markdown/editor";
 import { tagMarkOf } from "./rich-markdown/markdown";
 import { docModelTokens, insertTag, type DocModelToken } from "./rich-markdown/tag-records";
@@ -78,6 +78,8 @@ import { useNextPrompt, type SuggestFetcher } from "./use-next-prompt";
 const NO_SKILLS: readonly SkillMention[] = [];
 const NO_MODELS: readonly ModelMention[] = [];
 const NO_TAGS: readonly ModelTag[] = [];
+/** The part of a draft that the editor shows; the rest are cards. */
+const typedPart = (draft: string) => splitPastes(draft).text;
 
 // Plus, mic, Send and Stop copy the Claude app's Code-tab composer buttons 1:1 (SKY-1344): a 28px
 // rounded square with a 20px icon, no press scale, and only the focus ring animates (60ms).
@@ -400,8 +402,10 @@ export function Composer({
    * before the typed text, so the tags have their places in that text.
    */
   const latestDraft = (base = valueRef.current) => {
-    const parts = splitPastes(base);
-    return { parts, tags: tagsWithin(parts.text, base, modelTagsRef.current) };
+    return {
+      parts: splitPastes(base),
+      tags: moveTags(base, modelTagsRef.current, typedPart),
+    };
   };
   // Send during a take: it waits for the take's words, then sends the draft with them.
   const sendAfterTake = React.useRef(false);
@@ -475,15 +479,23 @@ export function Composer({
   );
   // Every agent chat passes its transcript for suggestions, so the same
   // messages feed the Up/Down recall of what the user sent.
-  const history = React.useMemo(() => sentHistory(suggest?.messages), [suggest?.messages]);
+  // Each entry has the tags that the draft shows for it, so an edit of the tags is seen as one.
+  const history = React.useMemo(
+    () =>
+      sentHistory(suggest?.messages).map(({ text, tags }) => ({
+        text,
+        tags: standingTags(text, tags),
+      })),
+    [suggest?.messages],
+  );
   const historyNav = React.useRef(HISTORY_IDLE);
   // Long pastes live in `value` as tagged blocks; the textarea only edits
   // what was typed, and each block shows as a card above it.
   const draft = splitPastes(value);
   // The typed text comes first in the draft, so a tag's places are the same in both.
   const draftTags = React.useMemo(
-    () => tagsWithin(draft.text, value, modelTags),
-    [draft.text, value, modelTags],
+    () => moveTags(value, modelTags, typedPart),
+    [value, modelTags],
   );
   const setPastes = (pastes: string[], text = draft.text) =>
     putDraft(joinPastes({ ...draft, text, pastes }), draftTags);
