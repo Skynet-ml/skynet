@@ -4973,5 +4973,8 @@
   "settings.secrets.empty_description": "Salva qui chiavi API e token. Le esecuzioni inviano ciascuno solo agli host che consenti.",
   "optimizations.logs.empty_body": "I log appaiono qui quando l’ottimizzazione inizia a girare.",
   "settings.retry": "Riprova",
-  "settings.security.load_failed": "Impossibile caricare le impostazioni di sicurezza."
+  "settings.security.load_failed": "Impossibile caricare le impostazioni di sicurezza.",
+  "share.local.linked_title": "Gli elementi locali non si possono condividere",
+  "share.local.linked_body": "Questo elemento è salvato su questo computer, quindi altre persone non possono aprirne un link. Per condividere, usa un elemento in modalità Web.",
+  "share.local.linked_body_no_web": "Questo elemento è salvato su questo computer, quindi altre persone non possono aprirne un link."
 }

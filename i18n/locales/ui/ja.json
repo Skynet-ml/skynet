@@ -4973,5 +4973,8 @@
   "settings.secrets.empty_description": "API キーやトークンをここに保存します。実行時は、許可したホストにのみ送信されます。",
   "optimizations.logs.empty_body": "最適化の実行が始まると、ここにログが表示されます。",
   "settings.retry": "もう一度お試しください",
-  "settings.security.load_failed": "セキュリティ設定を読み込めませんでした。"
+  "settings.security.load_failed": "セキュリティ設定を読み込めませんでした。",
+  "share.local.linked_title": "ローカルの項目は共有できません",
+  "share.local.linked_body": "この項目はこのコンピューターに保存されているため、他の人はリンクを開けません。共有するには、Web モードの項目を使ってください。",
+  "share.local.linked_body_no_web": "この項目はこのコンピューターに保存されているため、他の人はリンクを開けません。"
 }

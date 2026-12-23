@@ -15,8 +15,9 @@ import { ObjectShareDialog, type ShareTarget } from "@/shared/ui/share-dialog";
 
 /**
  * The share dialog of an agent chat. The copy link points at ``/chat/share/{token}``,
- * a read-only view with a Fork button. The Mac app shows the hosted-account notice,
- * because a chat on this computer cannot open for another person.
+ * a read-only view with a Fork button. In the Mac app a Web chat (of the linked
+ * hosted account) shares through the hosted proxy; a chat on this computer shows
+ * the local notice, because it cannot open for another person.
  */
 export function ChatShareDialog({
   conversationId,
@@ -28,19 +29,29 @@ export function ChatShareDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const target = useMemo<ShareTarget<ChatSharingState>>(() => {
-    const id = parseSourceKey(conversationId).id;
+    const { id, source } = parseSourceKey(conversationId);
     return {
       kind: "chat",
-      load: () => getChatSharing(id),
-      put: (body) => putChatSharing(id, body),
-      addMember: (body) => addChatShareMember(id, body),
-      updateMember: (username, body) => updateChatShareMember(id, username, body),
-      removeMember: (username) => removeChatShareMember(id, username),
-      transfer: (username) => transferChatOwnership(id, username),
+      source,
+      load: () => getChatSharing(id, source),
+      put: (body) => putChatSharing(id, body, source),
+      addMember: (body) => addChatShareMember(id, body, source),
+      updateMember: (username, body) => updateChatShareMember(id, username, body, source),
+      removeMember: (username) => removeChatShareMember(id, username, source),
+      transfer: (username) => transferChatOwnership(id, username, source),
       linkPath: (token) => `/chat/share/${token}`,
       // An editor continues the owner's real chat, so only a named invite grants it.
       linkRoles: ["viewer"],
     };
   }, [conversationId]);
-  return <ObjectShareDialog target={target} open={open} onOpenChange={onOpenChange} hideTrigger />;
+  return (
+    <ObjectShareDialog
+      // The dialog keeps the state it loaded, so another chat needs a new one.
+      key={conversationId}
+      target={target}
+      open={open}
+      onOpenChange={onOpenChange}
+      hideTrigger
+    />
+  );
 }

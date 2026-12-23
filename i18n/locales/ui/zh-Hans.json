@@ -4973,5 +4973,8 @@
   "settings.secrets.empty_description": "在这里保存 API 密钥和令牌。运行时只会将每个密钥发送到你允许的主机。",
   "optimizations.logs.empty_body": "优化开始运行后，日志会显示在这里。",
   "settings.retry": "重试",
-  "settings.security.load_failed": "无法加载安全设置。"
+  "settings.security.load_failed": "无法加载安全设置。",
+  "share.local.linked_title": "本地项目无法分享",
+  "share.local.linked_body": "此项目保存在这台电脑上，因此其他人无法打开它的链接。要分享，请使用网页模式中的项目。",
+  "share.local.linked_body_no_web": "此项目保存在这台电脑上，因此其他人无法打开它的链接。"
 }

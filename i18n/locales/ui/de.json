@@ -4973,5 +4973,8 @@
   "settings.secrets.empty_description": "Speichere hier API-Schlüssel und Tokens. Läufe senden jeden nur an die Hosts, die du erlaubst.",
   "optimizations.logs.empty_body": "Protokolle erscheinen hier, sobald die Optimierung läuft.",
   "settings.retry": "Erneut versuchen",
-  "settings.security.load_failed": "Die Sicherheitseinstellungen konnten nicht geladen werden."
+  "settings.security.load_failed": "Die Sicherheitseinstellungen konnten nicht geladen werden.",
+  "share.local.linked_title": "Lokale Elemente können nicht geteilt werden",
+  "share.local.linked_body": "Dieses Element ist auf diesem Computer gespeichert, daher können andere keinen Link dazu öffnen. Verwende zum Teilen ein Element im Web-Modus.",
+  "share.local.linked_body_no_web": "Dieses Element ist auf diesem Computer gespeichert, daher können andere keinen Link dazu öffnen."
 }

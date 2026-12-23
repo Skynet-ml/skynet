@@ -2833,8 +2833,8 @@ export interface SharedOptimizationData {
 }
 
 /** Fetch the current sharing config (general access + members) for an optimization. */
-export function getSharing(optimizationId: string) {
-  return request<SharingState>(`/optimizations/${optimizationId}/sharing`);
+export function getSharing(optimizationId: string, source?: ApiSource) {
+  return request<SharingState>(`/optimizations/${optimizationId}/sharing`, undefined, source);
 }
 
 /**
@@ -2845,11 +2845,13 @@ export function getSharing(optimizationId: string) {
 export function putSharing(
   optimizationId: string,
   body: { general_access: GeneralAccess; general_role?: LinkRole },
+  source?: ApiSource,
 ) {
-  return request<SharingState>(`/optimizations/${optimizationId}/sharing`, {
-    method: "PUT",
-    body: JSON.stringify(body),
-  });
+  return request<SharingState>(
+    `/optimizations/${optimizationId}/sharing`,
+    { method: "PUT", body: JSON.stringify(body) },
+    source,
+  );
 }
 
 /**
@@ -2857,22 +2859,29 @@ export function putSharing(
  * true` hides it from the public corpus; `false` lists it. Independent of the
  * share link's general access. Returns the refreshed sharing state.
  */
-export function setOptimizationVisibility(optimizationId: string, isPrivate: boolean) {
-  return request<SharingState>(`/optimizations/${optimizationId}/visibility`, {
-    method: "PUT",
-    body: JSON.stringify({ is_private: isPrivate }),
-  });
+export function setOptimizationVisibility(
+  optimizationId: string,
+  isPrivate: boolean,
+  source?: ApiSource,
+) {
+  return request<SharingState>(
+    `/optimizations/${optimizationId}/visibility`,
+    { method: "PUT", body: JSON.stringify({ is_private: isPrivate }) },
+    source,
+  );
 }
 
 /** Invite a user (add or replace a member grant). */
 export function addShareMember(
   optimizationId: string,
   body: { username: string; role: MemberRole },
+  source?: ApiSource,
 ) {
-  return request<SharingState>(`/optimizations/${optimizationId}/sharing/members`, {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
+  return request<SharingState>(
+    `/optimizations/${optimizationId}/sharing/members`,
+    { method: "POST", body: JSON.stringify(body) },
+    source,
+  );
 }
 
 /** Change an existing member's tier role. */
@@ -2880,18 +2889,21 @@ export function updateShareMember(
   optimizationId: string,
   username: string,
   body: { role: MemberRole },
+  source?: ApiSource,
 ) {
   return request<SharingState>(
     `/optimizations/${optimizationId}/sharing/members/${encodeURIComponent(username)}`,
     { method: "PATCH", body: JSON.stringify(body) },
+    source,
   );
 }
 
 /** Remove a member's grant from the optimization. */
-export function removeShareMember(optimizationId: string, username: string) {
+export function removeShareMember(optimizationId: string, username: string, source?: ApiSource) {
   return request<SharingState>(
     `/optimizations/${optimizationId}/sharing/members/${encodeURIComponent(username)}`,
     { method: "DELETE" },
+    source,
   );
 }
 
@@ -2902,16 +2914,17 @@ export function removeShareMember(optimizationId: string, username: string) {
  * with the optimization, so this moves control, not billing. Returns the
  * refreshed sharing state (`owner` is now the new owner).
  */
-export function transferOwnership(optimizationId: string, username: string) {
-  return request<SharingState>(`/optimizations/${optimizationId}/sharing/transfer`, {
-    method: "POST",
-    body: JSON.stringify({ username }),
-  });
+export function transferOwnership(optimizationId: string, username: string, source?: ApiSource) {
+  return request<SharingState>(
+    `/optimizations/${optimizationId}/sharing/transfer`,
+    { method: "POST", body: JSON.stringify({ username }) },
+    source,
+  );
 }
 
 /** Autocomplete distinct known usernames by prefix (any authed caller). */
-export function searchUsers(q: string) {
-  return request<UserSearchResponse>(`/users/search?q=${encodeURIComponent(q)}`);
+export function searchUsers(q: string, source?: ApiSource) {
+  return request<UserSearchResponse>(`/users/search?q=${encodeURIComponent(q)}`, undefined, source);
 }
 
 // ── Personal dataset library ────────────────────────────────────────────────
@@ -3184,46 +3197,69 @@ function chatSharingPath(conversationId: string, suffix = ""): string {
   return `/agent/conversations/${encodeURIComponent(conversationId)}/sharing${suffix}`;
 }
 
-export function getChatSharing(conversationId: string) {
-  return request<ChatSharingState>(chatSharingPath(conversationId));
+export function getChatSharing(conversationId: string, source?: ApiSource) {
+  return request<ChatSharingState>(chatSharingPath(conversationId), undefined, source);
 }
 
 export function putChatSharing(
   conversationId: string,
   body: { general_access: GeneralAccess; general_role?: LinkRole },
+  source?: ApiSource,
 ) {
-  return request<ChatSharingState>(chatSharingPath(conversationId), {
-    method: "PUT",
-    body: JSON.stringify(body),
-  });
+  return request<ChatSharingState>(
+    chatSharingPath(conversationId),
+    { method: "PUT", body: JSON.stringify(body) },
+    source,
+  );
 }
 
-export function addChatShareMember(conversationId: string, body: { username: string; role: MemberRole }) {
-  return request<ChatSharingState>(chatSharingPath(conversationId, "/members"), {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
+export function addChatShareMember(
+  conversationId: string,
+  body: { username: string; role: MemberRole },
+  source?: ApiSource,
+) {
+  return request<ChatSharingState>(
+    chatSharingPath(conversationId, "/members"),
+    { method: "POST", body: JSON.stringify(body) },
+    source,
+  );
 }
 
-export function updateChatShareMember(conversationId: string, username: string, body: { role: MemberRole }) {
+export function updateChatShareMember(
+  conversationId: string,
+  username: string,
+  body: { role: MemberRole },
+  source?: ApiSource,
+) {
   return request<ChatSharingState>(
     chatSharingPath(conversationId, `/members/${encodeURIComponent(username)}`),
     { method: "PATCH", body: JSON.stringify(body) },
+    source,
   );
 }
 
-export function removeChatShareMember(conversationId: string, username: string) {
+export function removeChatShareMember(
+  conversationId: string,
+  username: string,
+  source?: ApiSource,
+) {
   return request<ChatSharingState>(
     chatSharingPath(conversationId, `/members/${encodeURIComponent(username)}`),
     { method: "DELETE" },
+    source,
   );
 }
 
-export function transferChatOwnership(conversationId: string, username: string) {
-  return request<ChatSharingState>(chatSharingPath(conversationId, "/transfer"), {
-    method: "POST",
-    body: JSON.stringify({ username }),
-  });
+export function transferChatOwnership(
+  conversationId: string,
+  username: string,
+  source?: ApiSource,
+) {
+  return request<ChatSharingState>(
+    chatSharingPath(conversationId, "/transfer"),
+    { method: "POST", body: JSON.stringify({ username }) },
+    source,
+  );
 }
 
 /** Result of redeeming a dataset share link — the target id and granted tier. */
