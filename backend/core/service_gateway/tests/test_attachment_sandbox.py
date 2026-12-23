@@ -998,7 +998,7 @@ def test_web_command_output_streams_between_tool_start_and_tool_end() -> None:
             The result, each event with its time, and the time the call returned.
         """
         events: list[tuple[float, dict[str, Any]]] = []
-        [tool, _] = [
+        [tool, *_] = [
             _wrap_tool_with_approval(
                 tool,
                 trust_mode="full_access",

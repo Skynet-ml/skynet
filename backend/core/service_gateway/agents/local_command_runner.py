@@ -60,6 +60,8 @@ STDIN_WAIT_SECONDS = 10
 _LEFT_POLL_SECONDS = 1.0
 # How long a stopped command's output may take to close.
 _END_GRACE_SECONDS = 2.0
+# How long a Stop waits for the end; it is longer than the grace above, after which every local command counts as ended.
+_STOP_WAIT_SECONDS = _END_GRACE_SECONDS + 3.0
 # The newest output that a command's end keeps for the user and for the agent's notice.
 END_OUTPUT_CHARS = 2_000
 
@@ -177,6 +179,8 @@ class CommandSession:
         self.reason: str | None = None
         # Whether a result told the agent that the command still runs.
         self.left_running = False
+        # Whether a notice told the agent about the end.
+        self.noticed = False
         # The shell's exit code while only the processes that it started run.
         self.shell_exit_code: int | None = None
         self.on_end: Callable[[CommandSession], None] | None = None
@@ -252,6 +256,17 @@ class CommandSession:
             self.shell_exit_code = exit_code
             self._shell_ended = True
             self._changed.notify_all()
+
+    def wait_end(self, seconds: float) -> bool:
+        """Wait until the command ended, without taking its output.
+
+        Args:
+            seconds: The longest wait.
+
+        Returns:
+            Whether the command ended.
+        """
+        return self._done.wait(seconds)
 
     def last_output(self) -> str:
         """Return the newest output, also when a read took it.
@@ -399,6 +414,19 @@ class SessionTable:
             session.reason = session.reason or reason
             self._end(session)
 
+    def stop_and_wait(self, session: CommandSession, reason: str) -> bool:
+        """End a session's command as :meth:`stop` does, then wait until the end is known.
+
+        Args:
+            session: The session to stop.
+            reason: Why it ends.
+
+        Returns:
+            Whether the command ended in time.
+        """
+        self.stop(session, reason)
+        return session.wait_end(_STOP_WAIT_SECONDS)
+
     def stop_all(self, reason: str) -> None:
         """End every command and keep its session, so its last output stays readable.
 
@@ -415,9 +443,14 @@ class SessionTable:
             The sessions, oldest first; each one comes once.
         """
         with self._lock:
-            ended = [session for session in self._sessions.values() if session.done and session.left_running]
+            ended = [
+                session
+                for session in self._sessions.values()
+                if session.done and session.left_running and not session.noticed
+            ]
             for session in ended:
-                del self._sessions[session.id]
+                # The session stays, so ``write_stdin`` can still read the rest of its output.
+                session.noticed = True
         return ended
 
     def get(self, session_id: int) -> CommandSession | None:

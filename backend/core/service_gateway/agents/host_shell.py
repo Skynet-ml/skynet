@@ -55,6 +55,7 @@ import dspy
 from ...config import SECRETS_FILE_ENV, app_env, settings
 from ...local.picked_folders import is_picked
 from .local_command_runner import LOST_FOLDER_CHANGED, SANDBOX_EXEC, LocalCommandRunner, SessionTable, run_command_call
+from .stop_command import STOP_COMMAND_PROMPT, stop_command_tool
 
 EXEC_COMMAND_TOOL = "exec_command"
 WRITE_STDIN_TOOL = "write_stdin"
@@ -91,14 +92,17 @@ _PASSED_ENV = (
     "DOCKER_CONTEXT",
 )
 
-HOST_SHELL_PROMPT = """\
+HOST_SHELL_PROMPT = (
+    """\
 Shell: exec_command runs a command on the user's Mac, in the chat's folder, \
 with the user's own shell setup, network and tools (git, gcloud, npm and \
 others). Its commands can change the user's files and accounts, so run what \
 the request needs and nothing more. The user may have to approve a command \
 before it runs; a declined command did not run. A command that still runs \
 after yield_time_ms returns a session ID: read its later output with \
-write_stdin and empty chars."""
+write_stdin and empty chars. """
+    + STOP_COMMAND_PROMPT
+)
 
 SCRATCH_SHELL_PROMPT = """\
 Folder: this chat has no folder of the user's yet, so commands run in the \
@@ -578,7 +582,7 @@ def stop_host_runner(conversation_id: str) -> None:
 def host_shell_tools(
     runner: HostCommandRunner, before: Callable[[], str] | None = None, scratch_root: Path | None = None
 ) -> list[dspy.Tool]:
-    """Build the chat's ``exec_command`` and ``write_stdin`` tools for its folder.
+    """Build the chat's ``exec_command``, ``write_stdin`` and ``stop_command`` tools for its folder.
 
     Args:
         runner: The chat's host runner.
@@ -588,7 +592,7 @@ def host_shell_tools(
             command that names a user folder outside it does not run. None checks nothing.
 
     Returns:
-        The two tools.
+        The tools.
     """
 
     def run(cmd: str, workdir: str | None, yield_time_ms: int | None, max_output_tokens: int | None) -> str:
@@ -677,6 +681,7 @@ def host_shell_tools(
                 "max_output_tokens": "The most output tokens to return; the start and the end stay.",
             },
         ),
+        stop_command_tool(runner),
     ]
 
 

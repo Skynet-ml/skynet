@@ -104,6 +104,7 @@ from .attachment_sandbox import (
     write_local_chat_files,
 )
 from .auto_review import AutoReviewer
+from .background_calls import command_end_saver, command_notices_block, command_tables
 from .browser_tools import browser_needs_approval, browser_tools, read_control
 from .cli_turn import CLI_SESSION_FILE, CliTurnSettings, TurnInterruptedError, run_host_cli_turn
 from .code import _agent_error_payload, _format_agent_error, _reply_language, _require_answer
@@ -6287,6 +6288,10 @@ async def _drive_generalist_agent(
                 if not file_tools:
                     file_tools = command_tools(runner)
                 files_prompt = f"{files_prompt}\n\n{REPO_CHECKOUT_PROMPT}" if files_prompt else REPO_CHECKOUT_PROMPT
+        if feedback_target is not None:
+            save_end = command_end_saver(feedback_target.engine, feedback_target.conversation_id, emit)
+            for table in command_tables(feedback_target.conversation_id):
+                table.save_end = save_end
         # A subagent gets no folder request tool, so it gets the files prompt without the request.
         subagent_files_prompt = files_prompt
         # A Mac plain chat with no picked folder asks for one only when the task needs the user's files.
@@ -6604,7 +6609,10 @@ async def _drive_generalist_agent(
         # prefix, so the notices wait for the next chat turn. A CLI slash command
         # must start the text the CLI gets, so its notices wait too.
         slash = bool(cli_model) and user_message.startswith("/")
-        notices = await asyncio.to_thread(job_notices_block, feedback_target) if screen is None and not slash else ""
+        notices = ""
+        if screen is None and not slash:
+            notices = await asyncio.to_thread(job_notices_block, feedback_target)
+            notices += command_notices_block(feedback_target.conversation_id if feedback_target else None)
         inputs = {
             "wizard_state": json.dumps(screen_snapshot(wizard_state), ensure_ascii=False),
             "reply_language": reply_language,
