@@ -177,10 +177,16 @@ export function AgentBubble({
         card: !isStepCall?.(v.call),
       })),
       plan: m.plan?.trim() || undefined,
+      narration: m.narration,
       answer: m.content.trim() ? renderAnswer(m.content) : null,
       durationMs: m.stats?.durationMs,
     }));
-    const hasTurn = turnStreaming || hasActivity || Boolean(plan) || earlierTurns.length > 0;
+    const hasTurn =
+      turnStreaming ||
+      hasActivity ||
+      Boolean(plan) ||
+      Boolean(msg.narration?.length) ||
+      earlierTurns.length > 0;
     if (!hasTurn && !hasText && !afterContent && !beforeAnswer) return null;
     return (
       // Codex's 16px item gap between the turn's activity and its answer.
@@ -195,7 +201,9 @@ export function AgentBubble({
             streaming={turnStreaming}
             answering={hasText}
             plan={plan}
+            narration={msg.narration}
             renderStep={renderToolCall}
+            renderNarration={renderAnswer}
             stepKind={stepKind}
             stepLabel={stepLabel}
             durationMs={msg.stats?.durationMs}

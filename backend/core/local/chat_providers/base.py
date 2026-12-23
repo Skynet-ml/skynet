@@ -10,7 +10,7 @@ the agent driver and the UI never see a CLI's wire format.
 from __future__ import annotations
 
 import enum
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -57,11 +57,13 @@ PROVIDER_CAPABILITIES = frozenset(
         "fast_mode",
         "fork",
         "interrupt",
+        "own_skills",
         "plan_mode",
         "replay_rollback",
         "rollback",
         "steer",
         "stop_subagent",
+        "tool_search",
         "user_input",
     }
 )
@@ -75,6 +77,15 @@ A provider with neither (T3's Muse) refuses an edit of an earlier turn.
 
 SubagentOutcome = Literal["completed", "cancelled", "failed"]
 """How a stopped subagent ended, as T3's ``ProviderAdapterSubagentOutcome`` status."""
+
+
+# What the agent reads when it asks the user something in a wake turn. A wake turn begins by itself after
+# background work, so nobody may ever answer, and a wait would hold the chat (its later turns wait too).
+USER_AWAY = (
+    "The user is not here now: this turn began by itself from background work. This was not done, and the "
+    "user did not see it. Do not do the action in another way. Finish what you can without it, then say in your "
+    "reply what you need from the user and why. The user can answer in the chat."
+)
 
 
 @dataclass(frozen=True)
@@ -141,6 +152,9 @@ class SessionConfig:
         keep_alive: Keep the CLI up after the turn for the chat's next turn, where the provider can.
         login_generation: The Claude Code sign-out count read before the login token in ``env``;
             ``None`` reads the current count. A CLI started under an older count is not kept.
+        wake: Stream the turn that the chat's kept CLI began by itself, with no user message.
+        on_wake: Called when the kept CLI begins a turn by itself, as after its background tasks end.
+        on_lost: Called when the kept CLI ends between turns with background work whose end no turn showed.
     """
 
     model: str
@@ -159,6 +173,9 @@ class SessionConfig:
     title_message: str = ""
     keep_alive: bool = False
     login_generation: int | None = None
+    wake: bool = False
+    on_wake: Callable[[], None] | None = field(default=None, compare=False)
+    on_lost: Callable[[], None] | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -252,6 +269,8 @@ class ToolFinished:
     is_error: bool = False
     changes: tuple[FileChange, ...] = ()
     exit_code: int | None = None
+    # The tool started work that goes on after this result, such as a background subagent.
+    background: bool = False
     type: Literal["tool_finished"] = "tool_finished"
 
 
@@ -314,10 +333,11 @@ class RequestWithdrawn:
 
 @dataclass(frozen=True)
 class PlanStep:
-    """One step of the CLI's to-do list."""
+    """One step of the CLI's to-do list. ``active_form`` is the text shown while the step runs (Claude ``activeForm``)."""
 
     step: str
     status: Literal["pending", "in_progress", "completed"]
+    active_form: str = ""
 
 
 @dataclass(frozen=True)
@@ -366,6 +386,14 @@ class UsageUpdated:
 
 
 @dataclass(frozen=True)
+class ContextCompacting:
+    """The CLI started to compact the session's context, or stopped without a result."""
+
+    active: bool = True
+    type: Literal["context_compacting"] = "context_compacting"
+
+
+@dataclass(frozen=True)
 class ContextCompacted:
     """The CLI compacted the session's context."""
 
@@ -394,6 +422,15 @@ class PromptSuggestions:
 
 
 @dataclass(frozen=True)
+class BackgroundEnded:
+    """Work that a tool call left running in the background ended. ``call_id`` can be a call of an earlier turn."""
+
+    call_id: str
+    outcome: SubagentOutcome
+    type: Literal["background_ended"] = "background_ended"
+
+
+@dataclass(frozen=True)
 class SessionTitled:
     """The title the CLI wrote for a new session (Claude ``generate_session_title``)."""
 
@@ -417,12 +454,15 @@ class TurnCompleted:
     ``resume_failed`` marks an error before the prompt was sent: the provider
     could not resume, fork or roll back ``SessionConfig.resume_id``. The caller
     can then run the turn again in a new session with the whole history.
+    ``joined`` marks a turn that also holds a turn the CLI began by itself, so
+    the session has more prompts than the caller sent.
     """
 
     resume_id: str | None
     stop_reason: Literal["end_turn", "interrupted", "error"] = "end_turn"
     error: str | None = None
     resume_failed: bool = False
+    joined: bool = False
     type: Literal["turn_completed"] = "turn_completed"
 
 
@@ -438,9 +478,11 @@ ProviderEvent = (
     | PlanUpdated
     | ProposedPlan
     | UsageUpdated
+    | ContextCompacting
     | ContextCompacted
     | Notice
     | PromptSuggestions
+    | BackgroundEnded
     | SessionTitled
     | GoalUpdated
     | TurnCompleted

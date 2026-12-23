@@ -27,6 +27,7 @@ import {
   summarizeThinking,
   type ThinkingSegment,
 } from "@/shared/lib/thinking-segments";
+import { appendNarration } from "@/shared/lib/narration";
 
 import type { AgentMessage, AgentStatus, AgentToolCall } from "@/shared/ui/agent/types";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
@@ -63,10 +64,12 @@ import {
   pendingToolCall,
   placeToolCall,
   shiftPastDropped,
+  settleToolCalls,
   stopToolCalls,
 } from "../lib/pending-tool-calls";
 import { editMode, retryMode, rollbackRefused } from "../lib/edit-turn";
 import { askedQuestions } from "../lib/ask-user";
+import { BACKGROUND_WAKE } from "../lib/screen-agent";
 import type {
   ApprovalChoice,
   ChatMode,
@@ -215,6 +218,8 @@ export interface UseGeneralistAgentArgs {
   onToolStart?: (ev: ToolStartPayload, ctx: SessionEventContext) => void;
   onToolEnd?: (ev: ToolEndPayload, ctx: SessionEventContext) => void;
   onConversationMeta?: (id: string, title: string, ctx: SessionEventContext) => void;
+  /** The server ran a turn of this chat by itself just before this one. */
+  onAfterWake?: (id: string) => void;
   /** A model title for a new chat. It never settles the turn. */
   onConversationTitle?: (id: string, title: string, cutTitle: string) => void;
   /** A new chat's stream closed before its model title came; the server may still save one. */
@@ -321,6 +326,8 @@ interface SessionRuntime {
   source: ApiSource;
   /** A hidden send that came during a manual /compact; it runs when the compaction ends. */
   afterCompact?: { message: string; override?: WizardState } | null;
+  /** Instructions of a `/compact` typed during a reply; it runs when the reply ends. */
+  compactAfterTurn?: string | null;
   /** An edit cancelled a /compact the server may still save; read its cost when the turn ends. */
   syncCostAfterTurn?: "due" | "reading";
   /** Tools the user allowed for this chat; each turn sends them, the backend filters them. */
@@ -539,12 +546,14 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     onToolStart: UseGeneralistAgentArgs["onToolStart"];
     onToolEnd: UseGeneralistAgentArgs["onToolEnd"];
     onConversationMeta: UseGeneralistAgentArgs["onConversationMeta"];
+    onAfterWake: UseGeneralistAgentArgs["onAfterWake"];
     onConversationTitle: UseGeneralistAgentArgs["onConversationTitle"];
     onConversationTitleMissed: UseGeneralistAgentArgs["onConversationTitleMissed"];
   }>({
     onToolStart: args.onToolStart,
     onToolEnd: args.onToolEnd,
     onConversationMeta: args.onConversationMeta,
+    onAfterWake: args.onAfterWake,
     onConversationTitle: args.onConversationTitle,
     onConversationTitleMissed: args.onConversationTitleMissed,
   });
@@ -553,6 +562,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       onToolStart: args.onToolStart,
       onToolEnd: args.onToolEnd,
       onConversationMeta: args.onConversationMeta,
+      onAfterWake: args.onAfterWake,
       onConversationTitle: args.onConversationTitle,
       onConversationTitleMissed: args.onConversationTitleMissed,
     };
@@ -560,6 +570,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     args.onToolStart,
     args.onToolEnd,
     args.onConversationMeta,
+    args.onAfterWake,
     args.onConversationTitle,
     args.onConversationTitleMissed,
   ]);
@@ -834,6 +845,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             ...(last.thinkingSegments
               ? { thinkingSegments: shiftPastDropped(last.toolCalls, last.thinkingSegments) }
               : {}),
+            ...(last.narration
+              ? { narration: shiftPastDropped(last.toolCalls, last.narration) }
+              : {}),
           };
           return next;
         });
@@ -1028,6 +1042,22 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 ev.title,
                 eventContext(key),
               );
+              if (ev.after_wake) callbacksRef.current.onAfterWake?.(id);
+            },
+            onBackgroundEnd: ({ id, ...end }) => {
+              if (ended()) return;
+              patchMessages(key, (prev) =>
+                prev.map((m) =>
+                  m.toolCalls?.some((c) => c.id === id)
+                    ? {
+                        ...m,
+                        toolCalls: m.toolCalls.map((c) =>
+                          c.id === id ? { ...c, payload: { ...c.payload, ...end } } : c,
+                        ),
+                      }
+                    : m,
+                ),
+              );
             },
             // The title can land after ``done``, while the next turn runs, so
             // it only renames the history row and never touches ``rt``.
@@ -1087,6 +1117,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             },
             onCliCompaction: () => {
               if (ended()) return;
+              patchSession(key, { compacting: null });
               pushNotice({
                 level: "info",
                 kind: "compaction",
@@ -1169,6 +1200,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               finishToolCall(key, ev.id, ev.status === "ok" || stopped ? "done" : "error", ev.result, {
                 ...(ev.changes ? { changes: ev.changes } : {}),
                 ...(ev.exitCode !== undefined ? { exitCode: ev.exitCode } : {}),
+                ...(ev.background ? { background: true } : {}),
                 ...(stopped ? { stopped: true } : {}),
               });
               // A call that ends can no longer be approved: a stopped subagent ends its waiting call with no
@@ -1232,6 +1264,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 patchLast((last) => ({
                   ...last,
                   commentary: cutTail(last.commentary ?? "", replace) + chunk,
+                  narration: appendNarration(
+                    last.narration ?? [],
+                    chunk,
+                    last.toolCalls?.length ?? 0,
+                    replace,
+                  ),
                 }));
                 return;
               }
@@ -1264,6 +1302,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               openTailsRef.current.add(controller);
               rt.unsavedEdit = null;
               dropPendingRows();
+              patchMessages(key, (prev) =>
+                prev.map((message) =>
+                  message.toolCalls?.some((row) => row.status === "running")
+                    ? { ...message, toolCalls: settleToolCalls(message.toolCalls, Date.now()) }
+                    : message,
+                ),
+              );
               patchSession(key, {
                 status: "done",
                 statusLabel: "",
@@ -1435,6 +1480,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         rt.controller = null;
         rt.pendingRun = null;
         rt.afterCompact = null;
+        rt.compactAfterTurn = null;
       }
       // An aborted turn sends no tool_end, so its stopped subagents leave the set here.
       for (const call of sessionsRef.current.get(key)?.messages.at(-1)?.toolCalls ?? []) {
@@ -1621,24 +1667,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     [getRuntime, requestRun, steerQueueFor],
   );
 
-  // A follow-up runs in the chat it was sent from, displayed or not. Ending
-  // a turn (done, error, stop) settles its unread steers and lets the chat's
-  // queue run its next follow-up.
-  React.useEffect(() => {
-    for (const [key, queue] of steerQueues) {
-      queue.setSend((text) => {
-        const session = sessionsRef.current.get(key);
-        if (!session) return false;
-        requestRun(key, text, session.messages);
-        return true;
-      });
-      const session = sessions.get(key);
-      // isBusy holds the queue during a manual /compact too; its end sends the next message.
-      const busy = session ? isBusy(session) : false;
-      queue.setBusy(busy, session?.status === "error");
-    }
-  }, [sessions, steerQueues, requestRun, activeKey]);
-
   const editAndResend = React.useCallback(
     (messageIndex: number, content: string) => {
       const trimmed = content.trim();
@@ -1692,7 +1720,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     const current = sessionsRef.current.get(key)?.messages ?? [];
     let lastUserIndex = -1;
     for (let i = current.length - 1; i >= 0; i--) {
-      if (current[i]?.role === "user") {
+      // The server's own wake turn holds no words of the user, and the server keeps it out too.
+      if (current[i]?.role === "user" && current[i]?.content.trim() !== BACKGROUND_WAKE) {
         lastUserIndex = i;
         break;
       }
@@ -1737,6 +1766,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         ...(last.thinkingSegments
           ? { thinkingSegments: shiftPastDropped(last.toolCalls, last.thinkingSegments) }
           : {}),
+        ...(last.narration ? { narration: shiftPastDropped(last.toolCalls, last.narration) } : {}),
       };
       return next;
     });
@@ -1759,20 +1789,22 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // in the chat's queue (see `send`). An edit still cancels it: the edit
   // rewrites the history that the summary is being written from.
   const compact = React.useCallback(
-    (instructions: string) => {
-      const key = activeKeyRef.current;
+    (instructions: string, key: string = activeKeyRef.current) => {
       const session = sessionsRef.current.get(key);
-      if (!session || session.compacting) return;
-      if (isBusy(session)) {
-        toast.info(msg("agent.compact.wait_reply"));
+      if (!session) return;
+      const rt = getRuntime(key);
+      // As a message sent during a reply does, a compact waits for the reply to end.
+      if (session.status === "streaming" || session.status === "queued") {
+        rt.compactAfterTurn = instructions;
+        toast.info(msg("agent.pending.queued"));
         return;
       }
+      if (session.compacting) return;
       const sent = chatWindow(session.messages);
       if (!sent.turns.some((t, i) => i > 0 && t.role === "user")) {
         toast.info(msg("agent.compact.nothing"));
         return;
       }
-      const rt = getRuntime(key);
       rt.controller?.abort();
       const controller = new AbortController();
       rt.controller = controller;
@@ -1905,6 +1937,38 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       requestRun(key, held.message, session.messages, held.override, false, true);
     }
   }, [sessions, requestRun]);
+
+  // A /compact typed during a reply runs when the reply ends, before the messages that wait
+  // in the queue. A stop or a new run drops it (`abortSession`).
+  React.useEffect(() => {
+    for (const key of sessions.keys()) {
+      const rt = runtimesRef.current.get(key);
+      const session = sessionsRef.current.get(key);
+      if (rt?.compactAfterTurn == null || !session || isBusy(session) || session.status === "error") continue;
+      const instructions = rt.compactAfterTurn;
+      rt.compactAfterTurn = null;
+      compact(instructions, key);
+    }
+  }, [sessions, compact]);
+
+  // A follow-up runs in the chat it was sent from, displayed or not. Ending
+  // a turn (done, error, stop) settles its unread steers and lets the chat's
+  // queue run its next follow-up.
+  React.useEffect(() => {
+    for (const [key, queue] of steerQueues) {
+      queue.setSend((text) => {
+        const session = sessionsRef.current.get(key);
+        if (!session) return false;
+        requestRun(key, text, session.messages);
+        return true;
+      });
+      // Read from the ref: a /compact that the effect above just started holds the queue.
+      const session = sessionsRef.current.get(key);
+      // isBusy holds the queue during a manual /compact too; its end sends the next message.
+      const busy = session ? isBusy(session) : false;
+      queue.setBusy(busy, session?.status === "error");
+    }
+  }, [sessions, steerQueues, requestRun, activeKey]);
 
   /**
    * Drop background sessions that are safely re-openable: idle/done ones whose

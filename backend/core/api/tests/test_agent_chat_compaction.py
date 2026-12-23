@@ -461,6 +461,7 @@ def test_threshold_compaction_counts_tokens_as_the_context_meter_does(
 ) -> None:
     """The automatic run reports the kept turns after old tool results clear, as the next turn sends them."""
     chat = _long_chat(8) + _tool_chat(14)
+    monkeypatch.setattr(compaction, "UNMEASURED_OVERHEAD_TOKENS", 12_000)
     monkeypatch.setattr(agent_mod, "_context_window", lambda _name: 40_000)
     # The output limit moves the clearing trigger, so the reported count must use it as the next turn does.
     monkeypatch.setattr(agent_mod, "_max_output_tokens", lambda _name: 4_096)
@@ -902,6 +903,7 @@ def test_small_window_skips_a_summary_that_frees_almost_nothing(
     compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """On a 30k window two exchanges pass the half-window threshold; the oldest turns go, no summary runs."""
+    monkeypatch.setattr(compaction, "UNMEASURED_OVERHEAD_TOKENS", 12_000)
     monkeypatch.setattr(agent_mod, "_context_window", lambda _name: 30_000)
     monkeypatch.setattr(agent_mod, "_max_output_tokens", lambda _name: 4_096)
     overhead = compaction.UNMEASURED_OVERHEAD_TOKENS
@@ -929,6 +931,7 @@ def test_window_inside_the_reserve_still_trims_at_half_the_window(
     compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A 30k window with no known output limit is inside the 33k reserve, so the chat trims at half the window."""
+    monkeypatch.setattr(compaction, "UNMEASURED_OVERHEAD_TOKENS", 12_000)
     monkeypatch.setattr(agent_mod, "_context_window", lambda _name: 30_000)
     chat = _long_chat(2)
 

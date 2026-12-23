@@ -536,6 +536,8 @@ const TOOL_TITLES: Record<string, LocaleString> = {
   job_output: () => msg("agent.tool.job_output.title"),
   job_message: () => msg("agent.tool.job_message.title"),
   artifact_job_notice: () => msg("artifacts.job.notice_title"),
+  // The agent's to-do list; its card shows the list, this row marks each update.
+  TodoWrite: () => msg("agent.tool.todo_write.title"),
 };
 
 // Icons for the tools that have only a title above, so every tool row and the
@@ -600,6 +602,7 @@ export const TOOL_ICONS: Record<string, Icon> = {
   job_output: Scroll,
   job_message: ChatCenteredDots,
   artifact_job_notice: Check,
+  TodoWrite: ListChecks,
 };
 
 function prettifyToolName(tool: string): string {
@@ -747,6 +750,11 @@ const MCP_PREFIX_RE = /^mcp__.+?__/;
 function nativeTool(tool: string): NativeTool | undefined {
   const name = tool.replace(MCP_PREFIX_RE, "").toLowerCase();
   return Object.hasOwn(NATIVE_TOOLS, name) ? NATIVE_TOOLS[name] : undefined;
+}
+
+/** The verb of a local CLI's own tool ("Bash" runs); undefined for any other tool. */
+export function nativeToolVerb(tool: string): NativeTool["verb"] {
+  return nativeTool(tool)?.verb;
 }
 
 export function getToolMeta(tool: string): ToolMeta {

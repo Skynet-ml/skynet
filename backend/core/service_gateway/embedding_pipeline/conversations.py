@@ -30,6 +30,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from ...config import settings
+from ...constants import WAKE_MARK
 from ...storage.models import (
     AgentConversationModel,
     AgentMessageModel,
@@ -96,7 +97,7 @@ def _load_conversation_text(session: Session, conversation_id: str) -> tuple[str
     rows = (
         session.query(AgentMessageModel.role, AgentMessageModel.content)
         .filter(AgentMessageModel.conversation_id == conversation_id)
-        .filter(AgentMessageModel.role.in_(("user", "assistant")))
+        .filter(AgentMessageModel.role.in_(("user", "assistant")), AgentMessageModel.content != WAKE_MARK)
         .order_by(AgentMessageModel.created_at.asc(), AgentMessageModel.id.asc())
         .all()
     )

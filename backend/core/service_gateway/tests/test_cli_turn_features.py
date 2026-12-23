@@ -26,8 +26,10 @@ from core.local.chat_providers import claude, registry
 from core.local.chat_providers.base import (
     ApprovalDecision,
     ApprovalRequested,
+    BackgroundEnded,
     ChatMode,
     ContextCompacted,
+    ContextCompacting,
     FileChange,
     GoalUpdated,
     InputOption,
@@ -327,10 +329,13 @@ async def test_every_provider_event_maps_to_its_chat_event(monkeypatch: pytest.M
             PlanUpdated((PlanStep("read", "completed"), PlanStep("edit", "in_progress")), "Two steps."),
             PlanUpdated((PlanStep("read", "completed"),), status="superseded"),
             UsageUpdated(100, context_window=1000, input_tokens=60, output_tokens=40),
+            ContextCompacting(),
             ContextCompacted("manual", "short"),
+            ContextCompacting(active=False),
             Notice("warning", "slow down", kind="rate_limit", retry_in_s=2.0),
             PromptSuggestions(("next?",)),
             GoalUpdated("ship it", "active"),
+            BackgroundEnded("c0", "completed"),
             TextDelta("Do", phase="final"),
             TextDelta("ne.", phase="final"),
             TurnCompleted(resume_id="s-1"),
@@ -404,13 +409,16 @@ async def test_every_provider_event_maps_to_its_chat_event(monkeypatch: pytest.M
             "event": "todo_update",
             "data": {"explanation": "", "steps": [{"step": "read", "status": "completed"}], "status": "superseded"},
         },
+        {"event": "compaction_start", "data": {"source": "cli", "reason": "threshold"}},
         {"event": "compaction", "data": {"source": "cli", "trigger": "manual", "summary": "short"}},
+        {"event": "compaction_error", "data": {"source": "cli", "reason": "threshold"}},
         {
             "event": "provider_notice",
             "data": {"level": "warning", "kind": "rate_limit", "message": "slow down", "retry_in_s": 2.0},
         },
         {"event": "prompt_suggestions", "data": {"suggestions": ["next?"]}},
         {"event": "goal_update", "data": {"objective": "ship it", "status": "active"}},
+        {"event": "background_end", "data": {"id": "c0", "outcome": "completed"}},
         {"event": "message_patch", "data": {"chunk": "Done.", "phase": "final"}},
         {
             "event": "context_usage",
@@ -1219,6 +1227,149 @@ async def test_a_stale_marker_is_ignored_and_a_broken_one_starts_a_new_session(
     assert (config.resume_id, config.fork, config.rollback_turns) == (resumed, False, 0)
 
 
+async def test_a_deleted_chat_interrupts_its_running_turn(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A delete from another thread stops the turn's CLI, also in a first turn with no stored session.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    started = asyncio.Event()
+
+    async def script(config: SessionConfig, provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Run until the interrupt.
+
+        Args:
+            config: Unused.
+            provider: The session.
+
+        Yields:
+            The turn's end.
+        """
+        started.set()
+        await provider.interrupted.wait()
+        yield TurnCompleted(resume_id="s-1", stop_reason="interrupted")
+
+    factory = _install(monkeypatch, script)
+    turn = asyncio.create_task(_turn(tmp_path, []))
+    await asyncio.wait_for(started.wait(), 5)
+    monkeypatch.setattr(cli_turn, "local_workspace", lambda _chat: tmp_path)
+    await asyncio.to_thread(cli_turn.end_chat_cli, "c-1")
+    with pytest.raises(cli_turn.TurnInterruptedError):
+        await asyncio.wait_for(turn, 5)
+    assert "interrupt" in factory.sessions[0].calls
+    assert not cli_turn._RUNNING_PROVIDERS
+
+
+async def test_a_chat_deleted_during_its_turns_setup_runs_no_prompt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A delete before the turn's CLI exists has nothing to interrupt, so the turn itself must not start one.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The test's folder.
+    """
+    chat = tmp_path / "deleted-in-setup"
+    monkeypatch.setattr(cli_turn, "local_workspace", lambda _chat: chat)
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id="s-1")))
+    create = factory.create
+
+    def create_after_the_delete() -> Any:
+        """Delete the chat, then return the provider.
+
+        Returns:
+            The fake provider.
+        """
+        cli_turn.end_chat_cli("c-1")
+        return create()
+
+    monkeypatch.setattr(factory, "create", create_after_the_delete)
+    with pytest.raises(cli_turn.TurnInterruptedError):
+        await _turn(chat, [])
+    assert factory.sessions[0].prompts == []
+    assert not (chat / "cli-session.json").exists()
+    assert not cli_turn._RUNNING_PROVIDERS
+
+
+async def test_a_chat_deleted_as_its_first_turn_ends_keeps_no_cli(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The delete finds no session file yet, so the turn ends the CLI that it kept and writes no file.
+
+    Args:
+        monkeypatch: Installs the fake provider and records the ended sessions.
+        tmp_path: The test's folder.
+    """
+    chat = tmp_path / "deleted-at-the-end"
+    ended: list[str] = []
+    monkeypatch.setattr(cli_turn, "local_workspace", lambda _chat: chat)
+    monkeypatch.setattr(cli_turn, "end_session", ended.append)
+
+    async def script(config: SessionConfig, provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """End well, with the delete just before the end.
+
+        Args:
+            config: Unused.
+            provider: Unused.
+
+        Yields:
+            The turn's end.
+        """
+        cli_turn.end_chat_cli("c-1")
+        yield TurnCompleted(resume_id="s-1")
+
+    _install(monkeypatch, script)
+    await _turn(chat, [])
+    assert ended == ["s-1"]
+    assert not (chat / "cli-session.json").exists()
+
+
+@pytest.mark.parametrize("how", ["forget", "delete"])
+@pytest.mark.parametrize(
+    ("marker", "ended"),
+    [(None, ["parent"]), ('{"resume_id": "parent"}', []), ('{"resume_id": "older"}', ["parent"]), ("{not json", [])],
+    ids=["own", "pending-fork", "stale-marker", "unreadable-marker"],
+)
+async def test_a_forget_and_a_delete_end_only_the_chats_own_kept_cli(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, how: str, marker: str | None, ended: list[str]
+) -> None:
+    """The file is the last thing that names the kept CLI; a pending fork's file still names the source chat's CLI.
+
+    Args:
+        monkeypatch: Records the ended sessions.
+        tmp_path: The test's folder.
+        how: What removes the session.
+        marker: The fork marker's text, or ``None`` for no marker.
+        ended: The sessions that must end.
+    """
+    chat = tmp_path / "own-cli"
+    chat.mkdir()
+    state_file = chat / "cli-session.json"
+    state_file.write_text(json.dumps({"resume_id": "parent"}), encoding="utf-8")
+    if marker is not None:
+        (chat / cli_turn.CLI_FORK_FILE).write_text(marker, encoding="utf-8")
+    calls: list[str] = []
+
+    def end_session(session_id: str) -> None:
+        """Record the end, which must come before the file goes.
+
+        Args:
+            session_id: The CLI's session.
+        """
+        assert state_file.exists()
+        calls.append(session_id)
+
+    monkeypatch.setattr(cli_turn, "local_workspace", lambda _chat: chat)
+    monkeypatch.setattr(cli_turn, "end_session", end_session)
+    if how == "forget":
+        await cli_turn.forget_cli_session(state_file)
+        assert not state_file.exists()
+    else:
+        cli_turn.end_chat_cli("c-1")
+    assert calls == ended
+
+
 @pytest.mark.parametrize(
     "change",
     ["running", "new-session", "new-id", "fewer-turns", "no-count", "deleted"],
@@ -1278,6 +1429,44 @@ async def test_each_turn_stores_and_reports_its_session_turn_index(
     assert reports[0]["session"] == reports[1]["session"] != reports[2]["session"]
     stored = json.loads((tmp_path / "cli-session.json").read_text())
     assert (stored["session"], stored["turns"]) == (reports[2]["session"], 2)
+
+
+@pytest.mark.parametrize(("wake", "joined"), [(False, True), (True, False)], ids=["joined-user-turn", "wake-turn"])
+async def test_a_turn_the_cli_began_leaves_no_count_so_an_edit_and_a_fork_replay_the_history(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, wake: bool, joined: bool
+) -> None:
+    """The CLI's own turn holds one prompt for each background task that ended, so no count is right.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: Holds the chat's folder and its fork's folder.
+        wake: Whether the turn only streams the CLI's own turn.
+        joined: Whether the CLI's own turn ran inside a user turn.
+    """
+    chat = tmp_path / "chat"
+    chat.mkdir()
+    end = TurnCompleted(resume_id="s-1", joined=joined)
+    factory = _install(monkeypatch, _events(TextDelta("ok"), end), frozenset({"fork", "rollback"}))
+    state_file = chat / "cli-session.json"
+    state = {"provider": "fake", "cwd": str(chat), "resume_id": "s-1", "session": "k", "turns": 2}
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+    events: list[dict[str, Any]] = []
+    await _turn(chat, events, history=_HISTORY, settings=cli_turn.CliTurnSettings(wake=wake))
+    assert factory.sessions[0].configs[0].resume_id == "s-1"
+    assert "cli_session" not in [event["event"] for event in events]
+    assert json.loads(state_file.read_text()) == {"provider": "fake", "cwd": str(chat), "resume_id": "s-1"}
+
+    fork = tmp_path / "fork"
+    fork.mkdir()
+    (fork / "cli-session.json").write_text(json.dumps(state | {"cwd": str(fork)}), encoding="utf-8")
+    marker = {"resume_id": "s-1", "session": "k", "keep_turns": 1, "source": str(state_file)}
+    (fork / cli_turn.CLI_FORK_FILE).write_text(json.dumps(marker), encoding="utf-8")
+    await _turn(fork, [], history=_HISTORY)
+    await _turn(chat, [], history=_HISTORY, settings=cli_turn.CliTurnSettings(rewind=True, keep=("k", 1)))
+    for later in factory.sessions[1:]:
+        config = later.configs[0]
+        assert (config.resume_id, config.fork, config.rollback_turns) == (None, False, 0)
+        assert "earlier question" in later.prompts[0]
 
 
 @pytest.mark.parametrize(
@@ -1433,6 +1622,27 @@ async def test_a_failed_resume_runs_the_turn_again_in_a_new_session_with_the_his
     assert [s.calls for s in factory.sessions] == [["close"], ["close"]]
     assert json.loads((tmp_path / "cli-session.json").read_text())["resume_id"] == "new"
     assert not (tmp_path / cli_turn.CLI_FORK_FILE).exists()
+
+
+async def test_a_wake_turn_whose_cli_is_gone_starts_no_new_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A wake turn with nothing to stream ends, and the chat keeps its session.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    gone = TurnCompleted(resume_id=None, stop_reason="error", error="gone", resume_failed=True)
+    factory = _install(monkeypatch, _events(gone), frozenset({"fork", "rollback"}))
+    state = {"provider": "fake", "cwd": str(tmp_path), "resume_id": "s-1", "session": "k", "turns": 2}
+    (tmp_path / "cli-session.json").write_text(json.dumps(state), encoding="utf-8")
+    with pytest.raises(cli_turn.TurnInterruptedError):
+        await _turn(tmp_path, [], history=_HISTORY, settings=cli_turn.CliTurnSettings(wake=True))
+    assert len(factory.sessions) == 1
+    stored = json.loads((tmp_path / "cli-session.json").read_text())
+    # The CLI may have written its own turn before it ended, so the old count is gone.
+    assert stored == {"provider": "fake", "cwd": str(tmp_path), "resume_id": "s-1"}
 
 
 async def test_a_failed_resume_sends_no_context_usage_and_the_retry_sends_one(

@@ -427,7 +427,7 @@ void it("the Overview page's Subagents row shows a status while a subagent works
     );
   assert.equal(status(), null);
   await publish({ status: "running" });
-  assert.ok(status()?.textContent?.includes(formatMsg("agent.subagents.working_count", { working: 1 })));
+  assert.ok(status()?.textContent?.includes(formatMsg("agent.background.running_count", { count: 1 })));
   // An idle subagent needs no note on the row.
   await publish({ status: "done", endedAt: 1 });
   assert.equal(status(), null);

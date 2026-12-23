@@ -56,11 +56,13 @@ import anyio
 import dspy
 import litellm
 from dspy.adapters.base import _tool_result_content
+from dspy.adapters.types.tool import ToolCalls
 from dspy.utils.exceptions import format_error_for_lm
 
 from ...billing.model_dispatch import mark_lm_prompt_cache
 from .agent_program import SUBMIT_TOOL, AgentProgram, AppendOnlyChatAdapter
 from .code import ModelToolsUnsupportedError, _extract_reasoning_token
+from .deferred_tools import CORE_TOOLS, SEARCH_TOOL, DeferredTools, search_text
 from .pi_bridge import (
     ARGS_PATCH_INTERVAL,
     STREAMED_CONTENT_TOOLS,
@@ -724,6 +726,24 @@ def _single_call_kwargs(model: str) -> dict[str, Any]:
     return {"parallel_tool_calls": False} if "parallel_tool_calls" in supported else {}
 
 
+def _used_tools(history: Any) -> set[str]:
+    """Collect the tools that the earlier turns called.
+
+    Args:
+        history: The program's ``history`` input.
+
+    Returns:
+        The tool names in its traces.
+    """
+    messages = getattr(history, "messages", history) or []
+    return {
+        call.name
+        for message in messages
+        if isinstance(message.get("tool_calls"), ToolCalls)
+        for call in message["tool_calls"].tool_calls
+    }
+
+
 class _ToolCallingLM:
     """Show the turn's LM to DSPy as one that takes native tool calls.
 
@@ -798,6 +818,16 @@ class ReactOnPi:
             cast(dspy.BaseLM, _ToolCallingLM(lm)), self._lm_kwargs, signature, call_inputs
         )
         self._prefix = self._adapter.format(self._signature, [], call_inputs)
+        self._deferred = DeferredTools(
+            (spec["function"] for spec in self._lm_kwargs.get("tools") or []), CORE_TOOLS | {SUBMIT_TOOL}
+        )
+        if self._deferred:
+            self._lm_kwargs["tools"] = [
+                *self._lm_kwargs["tools"],
+                {"type": "function", "function": self._deferred.search_spec()},
+            ]
+            # A tool an earlier turn used stays loaded, so a follow-up needs no second search.
+            self._deferred.load(_used_tools(inputs.get("history")))
         self._steers: list[tuple[int, dict[str, Any]]] = []
         self._calls = 0
         self._forcing = False
@@ -844,6 +874,8 @@ class ReactOnPi:
         Returns:
             The result text for Pi.
         """
+        if self._deferred and name == SEARCH_TOOL:
+            return ToolOutcome(search_text(self._deferred.search(args), schemas=False))
         tool = self._react.tools.get(name)
         if name in CONCURRENT_TOOLS and tool is not None:
             # Not under the lock: the calls of one reply run at the same time, each on its own.
@@ -979,6 +1011,8 @@ class ReactOnPi:
             The kwargs.
         """
         kwargs = dict(self._lm_kwargs)
+        if self._deferred:
+            kwargs["tools"] = [spec for spec in kwargs["tools"] if not self._deferred.waiting(spec["function"]["name"])]
         if self._forcing:
             kwargs["tool_choice"] = "auto"
         return kwargs

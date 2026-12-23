@@ -182,6 +182,45 @@ def test_skill_tool_strips_slash_and_refuses_unknown(tmp_path: Path) -> None:
     assert "error" in asyncio.run(tool.func(skill="missing"))
 
 
+def test_listing_drops_names_only_when_they_do_not_fit(tmp_path: Path) -> None:
+    """A very long list of names stays in the budget and says how many skills it leaves out."""
+    root = tmp_path / "home" / ".claude" / "skills"
+    for index in range(100):
+        _skill(root, f"skill-{index:03d}", "---\ndescription: x\n---\n")
+
+    text = skills_prompt(_discover(tmp_path / "home").values(), budget=500) or ""
+
+    listed = text.count("\n- ")
+    assert len(text) < 800
+    assert 0 < listed < 100
+    assert f"{100 - listed} more skills are not listed" in text
+
+
+def test_plugins_that_share_a_repository_load_only_their_own_skills(tmp_path: Path) -> None:
+    """The marketplace entry says which skills of a shared repository belong to each plugin."""
+    home = tmp_path / "home"
+    plugins = home / ".claude" / "plugins"
+    market = tmp_path / "market"
+    (market / ".claude-plugin").mkdir(parents=True)
+    entries = [
+        {"name": "01.-start", "source": "./", "strict": False, "skills": ["./skills/intro"]},
+        {"name": "02.-images", "source": "./", "strict": False, "skills": ["./skills/draw", "./skills/edit"]},
+    ]
+    (market / ".claude-plugin" / "marketplace.json").write_text(json.dumps({"plugins": entries}), encoding="utf-8")
+    installed = {}
+    for entry in entries:
+        copy = plugins / "cache" / str(entry["name"])
+        for name in ("intro", "draw", "edit"):
+            _skill(copy / "skills", name, "---\ndescription: x\n---\n")
+        installed[f"{entry['name']}@shared"] = [{"installPath": str(copy)}]
+    (plugins / "installed_plugins.json").write_text(json.dumps({"plugins": installed}), encoding="utf-8")
+    (plugins / "known_marketplaces.json").write_text(
+        json.dumps({"shared": {"installLocation": str(market)}}), encoding="utf-8"
+    )
+
+    assert set(_discover(home)) == {"01.-start:intro", "02.-images:draw", "02.-images:edit"}
+
+
 def test_plugin_commands_and_synced_account_plugins(tmp_path: Path) -> None:
     """Plugin commands load, and synced plugins load for the signed-in account unless turned off."""
     home = tmp_path / "home"

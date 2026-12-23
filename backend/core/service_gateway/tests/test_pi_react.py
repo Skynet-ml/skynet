@@ -25,8 +25,8 @@ import pytest
 from anyio.from_thread import run as run_from_thread
 from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices, Usage
 
+from core.service_gateway.agents import deferred_tools, pi_react
 from core.service_gateway.agents import generalist as generalist_module
-from core.service_gateway.agents import pi_react
 from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.code import AgentStoppedError, _require_answer
 from core.service_gateway.agents.generalist import (
@@ -332,6 +332,63 @@ async def test_prompt_is_the_programs_own_with_pis_tail_and_tools() -> None:
     assert {tool["function"]["name"] for tool in first["tools"]} == {"_lookup", "_explode", "_as_dict", "submit"}
     assert first["parallel_tool_calls"] is False
     assert "tool_choice" not in first
+
+
+def _tool_names(request: dict[str, Any]) -> set[str]:
+    """Return the names of the tools in a model request.
+
+    Args:
+        request: The recorded request.
+
+    Returns:
+        The names.
+    """
+    return {tool["function"]["name"] for tool in request["tools"]}
+
+
+async def test_a_large_tool_list_loads_on_demand(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A BYOK or managed turn sends only the core tools, and a found tool from the next request on.
+
+    Args:
+        monkeypatch: Lowers the size limit.
+    """
+    monkeypatch.setattr(deferred_tools, "_LIMIT_CHARS", 0)
+    script = [("tool_search", {"query": "select:_lookup"}), ("_lookup", {"name": "a"}), ("submit", {_REPLY: "done"})]
+    lm = _ScriptedLM(script)
+    handlers, _ = await _run(lm)
+
+    assert handlers.reply == "done"
+    assert [_tool_names(request) for request in lm.requests] == [
+        {"submit", "tool_search"},
+        {"submit", "tool_search", "_lookup"},
+        {"submit", "tool_search", "_lookup"},
+    ]
+    assert lm.requests[1]["messages"][3]["content"] == "Loaded: _lookup. Call them now."
+    assert lm.requests[2]["messages"][5]["content"] == "value of a"
+
+
+def test_a_tool_of_an_earlier_turn_stays_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The chat's traces name the tools that a follow-up turn loads without a search.
+
+    Args:
+        monkeypatch: Lowers the size limit.
+    """
+    monkeypatch.setattr(deferred_tools, "_LIMIT_CHARS", 0)
+    signature = cast(Any, dspy.Signature)(f"history: dspy.History, user_message: str -> {_REPLY}: str", "Be helpful.")
+    program = AgentProgram(signature, tools=[_lookup, _explode], max_iters=5)
+    calls = dspy.ToolCalls.from_dict_list([{"name": "_lookup", "args": {"name": "a"}}])
+    history = dspy.History(messages=[{"user_message": "earlier", "tool_calls": calls}, {_REPLY: "ok"}])
+    translator = PiEventTranslator(lambda _event: None, reply_tool="submit", reply_arg=_REPLY, pending_skip=frozenset())
+    handlers = ReactOnPi(
+        program,
+        {"user_message": "hi", "history": history},
+        cast(Any, _ScriptedLM([])),
+        translator=translator,
+        output_field=_REPLY,
+    )
+
+    assert not handlers._deferred.waiting("_lookup")
+    assert handlers._deferred.waiting("_explode")
 
 
 async def test_turn_on_the_managed_gateway_marks_its_prompt_cache() -> None:

@@ -149,6 +149,8 @@ export interface ToolEndPayload {
   changes?: FileChange[];
   /** The exit code of a local CLI command. */
   exitCode?: number;
+  /** The call started work that goes on after it ends, such as a background subagent. */
+  background?: boolean;
 }
 
 /** One choice of a local CLI question. */

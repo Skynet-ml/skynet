@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal, cast
 from uuid import uuid4
@@ -30,15 +31,33 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, load_only
 
 from ...config import settings
+from ...constants import WAKE_MARK
 from ...local import app_terminal
+from ...local.chat_providers.claude import open_background_calls
 from ...models import (
     BulkDeleteByIdsRequest,
     BulkDeleteByIdsResponse,
     BulkDeleteByIdsSkipped,
 )
-from ...service_gateway.agents.attachment_sandbox import local_workspace, rewrite_paths, stop_chat_runner
-from ...service_gateway.agents.cli_turn import CLI_FORK_FILE, CLI_SESSION_FILE, read_cli_file
+from ...service_gateway.agents.attachment_sandbox import (
+    EXEC_COMMAND_TOOL,
+    held_chat_runner,
+    local_workspace,
+    rewrite_paths,
+    sandbox_lifetime_seconds,
+    stop_chat_runner,
+)
+from ...service_gateway.agents.cli_turn import (
+    CLI_FORK_FILE,
+    CLI_SESSION_FILE,
+    cli_turn_running,
+    end_chat_cli,
+    read_cli_file,
+    runs_in_background,
+)
 from ...service_gateway.agents.generalist import ASK_USER_TOOL, cli_scratch_folder
+from ...service_gateway.agents.host_shell import held_host_runner
+from ...service_gateway.agents.local_command_runner import CommandSession, SessionTable
 from ...service_gateway.embedding_pipeline.embeddings import get_embedder
 from ...storage.artifacts import release_conversation_artifacts
 from ...storage.models import (
@@ -57,6 +76,9 @@ from .chat_media import attach_media_to_chat
 from .connectors import local_folder
 
 logger = logging.getLogger(__name__)
+
+# The result line of a command that ran past its wait (``format_result``).
+_RUNNING_SHELL = re.compile(r"Process running with session ID (\d+)")
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 MAX_LIST = 100
@@ -178,6 +200,8 @@ class ConversationMessage(BaseModel):
     proposed_plan: bool | None = None
     # A host CLI's progress text and its last to-do list, from router_metadata.
     commentary: str | None = None
+    # The same text cut at the tool calls: ``{text, toolsBefore}`` per part, from router_metadata.
+    narration: list[dict[str, Any]] | None = None
     todos: dict[str, Any] | None = None
     # The turn's thinking rows (reasoning, timing, summary), from router_metadata.
     thinking: list[dict[str, Any]] | None = None
@@ -468,7 +492,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 like = f"%{query_clean}%"
                 matching_conv_ids = (
                     session.query(AgentMessageModel.conversation_id)
-                    .filter(AgentMessageModel.content.ilike(like))
+                    .filter(AgentMessageModel.content.ilike(like), AgentMessageModel.content != WAKE_MARK)
                     .distinct()
                     .subquery()
                 )
@@ -521,6 +545,9 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             if not may_continue(session, row, user.username):
                 raise DomainError("agent.conversation.forbidden", status=403)
             detail = conversation_detail(session, row)
+            if settings.local_mode:
+                _end_lost_background_calls(detail)
+            _end_lost_shells(detail)
             if row.username != user.username:
                 # The owner's workspace binding and pane tabs (a local path) stay private.
                 detail = detail.model_copy(update={"workspace": None, "pane_tabs": None})
@@ -573,11 +600,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 row.pane_tabs = cast(Any, req.pane_tabs.model_dump() if req.pane_tabs is not None else None)
             # Saving the open tabs alone does not move the chat up the list or mark it changed.
             if req.title is not None or req.pinned is not None or "workspace" in sent:
-                now = datetime.now(UTC)
                 # A rename or pin is the user's own change: a read chat stays read.
-                if row.last_seen_at is not None and _utc(row.last_seen_at) >= _utc(row.updated_at):
-                    row.last_seen_at = cast(Any, now)
-                row.updated_at = cast(Any, now)
+                mark_changed(row)
             session.commit()
             session.refresh(row)
             if "workspace" in req.model_fields_set:
@@ -664,8 +688,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             release_conversation_artifacts(session, [conversation_id])
             session.delete(row)
             session.commit()
-        stop_chat_runner(conversation_id)
-        app_terminal.close(conversation_id)
+        _stop_chat(conversation_id)
 
     @router.post(
         "/agent/conversations/{conversation_id}/fork",
@@ -831,11 +854,101 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 deleted.append(conversation_id)
             session.commit()
         for conversation_id in deleted:
-            stop_chat_runner(conversation_id)
-            app_terminal.close(conversation_id)
+            _stop_chat(conversation_id)
         return BulkDeleteByIdsResponse(deleted=deleted, skipped=skipped)
 
     return router
+
+
+def mark_changed(row: AgentConversationModel) -> None:
+    """Move a chat's change time to now, so open tabs read it again; a read chat stays read.
+
+    Args:
+        row: The conversation.
+    """
+    now = datetime.now(UTC)
+    if row.last_seen_at is not None and _utc(row.last_seen_at) >= _utc(row.updated_at):
+        row.last_seen_at = cast(Any, now)
+    row.updated_at = cast(Any, now)
+
+
+def _stop_chat(conversation_id: str) -> None:
+    """Stop everything that a deleted chat keeps running.
+
+    Args:
+        conversation_id: The chat.
+    """
+    # The runner's stop deletes the folder with the session file.
+    end_chat_cli(conversation_id)
+    stop_chat_runner(conversation_id)
+    app_terminal.close(conversation_id)
+
+
+def _end_lost_background_calls(detail: ConversationDetail) -> None:
+    """Show background work as stopped when the CLI that ran it is gone.
+
+    A CLI that ends between turns, or with the app, reports no end for its work.
+
+    Args:
+        detail: The chat, as the reader gets it. The stored rows do not change.
+    """
+    if cli_turn_running(local_workspace(detail.id) / CLI_SESSION_FILE):
+        return
+    still_open = open_background_calls()
+    for message in detail.messages:
+        if message.tool_calls:
+            message.tool_calls = [
+                {**call, "payload": {**(call.get("payload") or {}), "backgroundEnd": "cancelled"}}
+                if runs_in_background(call)
+                and not (call.get("payload") or {}).get("backgroundEnd")
+                and call.get("id") not in still_open
+                else call
+                for call in message.tool_calls
+            ]
+
+
+def _end_lost_shells(detail: ConversationDetail) -> None:
+    """Show an ``exec_command`` that still ran at its reply as ended when the chat's runner says so.
+
+    A new runner counts its ids from 1 again, so with several rows of one id
+    the newest rows are the commands that the live tables hold. The Mac app is
+    one process, so a command that no table holds is gone. On the web another
+    process can hold the runner, so such a command counts as running until
+    its box is surely gone: one box lifetime after its turn was saved.
+
+    Args:
+        detail: The chat, as the reader gets it. The stored rows do not change.
+    """
+    tables = [
+        runner
+        for runner in (held_chat_runner(detail.id), held_host_runner(detail.id))
+        if isinstance(runner, SessionTable)
+    ]
+    box_gone = datetime.now(UTC) - timedelta(seconds=sandbox_lifetime_seconds())
+    held: dict[int, list[CommandSession]] = {}
+    for message in reversed(detail.messages):
+        calls = list(message.tool_calls or [])
+        for index in reversed(range(len(calls))):
+            payload = calls[index].get("payload") or {}
+            result = payload.get("result")
+            # A folder copy's commands give a dict; the chat lists no row for them.
+            started = _RUNNING_SHELL.search(result) if isinstance(result, str) else None
+            if calls[index].get("tool") != EXEC_COMMAND_TOOL or started is None:
+                continue
+            number = int(started[1])
+            if number not in held:
+                found = [session for table in tables if (session := table.peek(number)) is not None]
+                held[number] = sorted(found, key=lambda session: session.last_used)
+            session = held[number].pop() if held[number] else None
+            if session is not None and session.done:
+                end = "failed" if session.exit_code else "completed"
+            elif session is None and (settings.local_mode or _aware(message.created_at) < box_gone):
+                end = "cancelled"
+            else:
+                continue
+            calls[index] = {**calls[index], "payload": {**payload, "backgroundEnd": end}}
+        if calls:
+            message.tool_calls = calls
 
 
 def conversation_detail(
@@ -879,6 +992,7 @@ def conversation_detail(
                 plan=meta.get("plan"),
                 proposed_plan=meta.get("proposed_plan"),
                 commentary=meta.get("commentary"),
+                narration=meta.get("narration"),
                 todos=meta.get("todos"),
                 thinking=meta.get("thinking"),
                 notices=meta.get("notices"),

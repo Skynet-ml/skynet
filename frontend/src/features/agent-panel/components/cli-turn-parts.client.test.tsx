@@ -95,17 +95,17 @@ void test("a CLI turn shows its progress text, to-do list and notices before the
       explanation: "",
       steps: [
         { step: "Read the tests", status: "completed" },
-        { step: "Fix the parser", status: "in_progress" },
+        { step: "Fix the parser", status: "in_progress", activeForm: "Fixing the parser" },
         { step: "Run the suite", status: "pending" },
       ],
     },
     notices: [{ level: "warning", kind: "rate_limit", message: "Rate limited", retryInS: 4.2 }],
   };
-  const view = await mount(<parts.CliTurnParts message={message} />);
+  const view = await mount(<parts.CliTurnParts message={message} streaming />);
   const text = view.container.textContent ?? "";
   assert.match(text, /Reading the tests first\./);
   assert.match(text, /To-do list/);
-  assert.match(text, /1\/3/);
+  assert.match(text, /2\/3/);
   assert.match(text, /Rate limited/);
   assert.match(text, /Retrying in 5s/);
   assert.equal(
@@ -116,18 +116,52 @@ void test("a CLI turn shows its progress text, to-do list and notices before the
     view.container.querySelector("[data-kind=rate_limit]")?.getAttribute("role"),
     "status",
   );
-  // Collapsed, the list shows only the current step, as T3 Code does.
+  // While work remains the list is open, as Claude's is; the running step shows its activeForm.
   const steps = () =>
     [...view.container.querySelectorAll("li[data-status]")].map((li) =>
       li.getAttribute("data-status"),
     );
-  assert.deepEqual(steps(), ["in_progress"]);
-  const toggle = view.container.querySelector("button[aria-expanded]");
-  assert.equal(toggle?.getAttribute("aria-label"), "Show all steps, 1 of 3");
-  await click(toggle);
   assert.deepEqual(steps(), ["completed", "in_progress", "pending"]);
+  assert.match(text, /Fixing the parser, In progress/);
+  assert.doesNotMatch(text, /Fix the parser/);
   assert.equal(view.container.querySelector(".line-through"), null);
+  const toggle = view.container.querySelector("button[aria-expanded]");
+  assert.equal(toggle?.getAttribute("aria-label"), "Show only the current step, 2 of 3");
+  // Closed, the header shows only the running step.
+  await click(toggle);
+  assert.deepEqual(steps(), []);
+  assert.match(view.container.textContent ?? "", /Fixing the parser/);
   await view.unmount();
+
+  // Leading completed steps fold behind "N earlier steps"; the last two stay in view.
+  const long = await mount(
+    <parts.CliTurnParts
+      message={{
+        role: "assistant",
+        content: "",
+        todos: {
+          explanation: "",
+          steps: [
+            { step: "a", status: "completed" },
+            { step: "b", status: "completed" },
+            { step: "c", status: "completed" },
+            { step: "d", status: "completed" },
+            { step: "e", status: "in_progress" },
+          ],
+        },
+      }}
+    />,
+  );
+  const hidden = () => long.container.querySelectorAll("li[aria-hidden=true]").length;
+  assert.equal(hidden(), 2);
+  const earlier = [...long.container.querySelectorAll("button")].find((b) => b.textContent === "2 earlier steps");
+  assert.ok(earlier, "the fold button names the folded steps");
+  await click(earlier);
+  assert.equal(hidden(), 0);
+  assert.match(long.container.textContent ?? "", /Hide earlier steps/);
+  // A step still in progress after the turn ends reads as stopped.
+  assert.match(long.container.textContent ?? "", /e, Stopped/);
+  await long.unmount();
 
   const allDone = await mount(
     <parts.CliTurnParts
@@ -151,6 +185,9 @@ void test("a turn with no CLI parts adds nothing before the answer", () => {
   assert.equal(parts.hasCliTurnParts(plain), false);
   assert.equal(parts.hasCliTurnParts({ ...plain, commentary: "  " }), false);
   assert.equal(parts.hasCliTurnParts({ ...plain, commentary: "Reading" }), true);
+  // With narration, each part heads its steps in the history, so the block would repeat it.
+  const narrated = { ...plain, commentary: "Reading", narration: [{ text: "Reading", toolsBefore: 0 }] };
+  assert.equal(parts.hasCliTurnParts(narrated), false);
   assert.equal(parts.hasCliTurnParts({ ...plain, todos: { explanation: "", steps: [] } }), false);
 });
 
@@ -466,13 +503,20 @@ void test("a CLI question card shows each question in turn and sends every answe
   assert.equal(view.container.querySelector("[data-testid=user-input-count]")?.textContent, "2/2");
   assert.deepEqual(sent, []);
 
-  // Multi-select toggles, and the plural submit sends the answers of both questions.
+  // Multi-select toggles; the card has no submit button for a mouse, and Enter sends the answers of both questions.
   await click(button(view.container, "Lint"));
   await click(button(view.container, "Tests"));
   await click(button(view.container, "Lint"));
   await pause(250);
   assert.deepEqual(sent, []);
-  await click(button(view.container, "Submit answers"));
+  assert.match(button(view.container, "Submit")!.className, /(^|\s)hidden(\s|$)/);
+  assert.equal(button(view.container, "Next question"), undefined);
+  assert.match(text(), /Select all that apply, then press Enter/);
+  await React.act(async () => {
+    button(view.container, "Tests")!.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+    );
+  });
   assert.deepEqual(sent, [
     [
       { picks: ["Go"], other: "" },
@@ -586,6 +630,82 @@ void test("a CLI question card picks with digit keys and has no dismiss", async 
   await view.unmount();
 });
 
+void test("digit picks on a multi-select question send with Enter while focus is on the page", async () => {
+  const sent: AskAnswer[][] = [];
+  const view = await mount(<InputHarness sent={sent} />);
+  const press = (key: string, target: Element = document.body, init: KeyboardEventInit = {}) =>
+    React.act(async () => {
+      target.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }),
+      );
+    });
+  await press("2");
+  await pause(250);
+  assert.match(view.container.textContent ?? "", /Which checks\?/);
+  // With nothing checked, a stray Enter on the page does not answer "none of these".
+  await press("Enter");
+  assert.deepEqual(sent, []);
+  // The same on an option: Enter neither sends nor checks it, also as a held key.
+  const lint = button(view.container, "Lint")!;
+  for (const repeat of [false, true]) {
+    const enter = new dom.window.KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+      repeat,
+    });
+    await React.act(async () => lint.dispatchEvent(enter));
+    assert.ok(enter.defaultPrevented);
+    assert.deepEqual(sent, []);
+  }
+  await press("1");
+  assert.ok(document.activeElement === document.body);
+  // Enter in a text field, on another button and as a held key keeps its own meaning.
+  const field = document.createElement("textarea");
+  view.container.append(field);
+  await press("Enter", field);
+  field.remove();
+  await press("Enter", button(view.container, "Previous")!);
+  await press("Enter", document.body, { repeat: true });
+  assert.deepEqual(sent, []);
+  await press("Enter");
+  const answer = [
+    { picks: ["Go"], other: "" },
+    { picks: ["Lint"], other: "" },
+  ];
+  assert.deepEqual(sent, [answer]);
+  // Enter on an option goes through the group's own handler, once.
+  await press("Enter", button(view.container, "Lint")!);
+  assert.deepEqual(sent, [answer, answer]);
+  await view.unmount();
+});
+
+void test("a multi-select question has a send control for touch devices only", async () => {
+  const sent: AskAnswer[][] = [];
+  const view = await mount(<InputHarness sent={sent} />);
+  assert.equal(button(view.container, "Submit answers"), undefined);
+  await click(button(view.container, "Go"));
+  await pause(250);
+  await click(button(view.container, "Tests"));
+  const send = button(view.container, "Submit answers");
+  assert.ok(send);
+  assert.match(send.className, /(^|\s)hidden(\s|$)/);
+  assert.match(send.className, /\[@media\(hover:none\)_and_\(pointer:coarse\)\]:inline-flex/);
+  // The hint names Enter only where there is a keyboard.
+  const hint = (text: string) =>
+    [...view.container.querySelectorAll("span")].find((span) => span.textContent === text);
+  assert.match(hint("Select all that apply, then press Enter")!.className, /pointer:coarse\)\]:hidden/);
+  assert.match(hint("Select all that apply")!.className, /^hidden .*pointer:coarse\)\]:inline$/);
+  await click(send);
+  assert.deepEqual(sent, [
+    [
+      { picks: ["Go"], other: "" },
+      { picks: ["Tests"], other: "" },
+    ],
+  ]);
+  await view.unmount();
+});
+
 const twoPicks: UserInputRequestPayload = {
   requestId: "q2",
   questions: [
@@ -655,7 +775,6 @@ void test("the to-do explanation takes the direction of its own text", async () 
       }}
     />,
   );
-  await click(view.container.querySelector("button[aria-expanded]"));
   const explanation = [...view.container.querySelectorAll("p")].find((p) => p.textContent === "Tests first");
   assert.equal(explanation?.getAttribute("dir"), "auto");
   await view.unmount();

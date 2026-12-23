@@ -39,6 +39,7 @@ const {
   unansweredTurn,
   keepHiddenTurns,
   backRequest,
+  BACKGROUND_WAKE,
   opensSetup,
   handedOverSetupChat,
   reachedReturnScreen,
@@ -380,6 +381,14 @@ test("discardActive stops and drops the chat on view and shows a new one", () =>
   assert.equal(runtimesRef.current.has("k0"), false);
   assert.deepEqual([...draft.keys()], ["k1", "k2"]);
   assert.equal(activeKeyRef.current, "k2");
+});
+
+test("the turn the server starts after background agents end stays hidden", () => {
+  const shown = hideKickoffs([
+    { role: "user", content: BACKGROUND_WAKE },
+    { role: "assistant", content: "The agents finished." },
+  ]);
+  assert.deepEqual(shown.map((m) => m.hidden), [true, undefined]);
 });
 
 test("a Back request of only spaces stays hidden after send trims it", () => {

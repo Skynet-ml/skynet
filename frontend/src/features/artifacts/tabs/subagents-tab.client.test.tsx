@@ -1,5 +1,5 @@
 /*
- * The Subagents tab (SKY-1341) in jsdom. node --test cannot load .tsx, so a
+ * The Background tasks tab (SKY-1341) in jsdom. node --test cannot load .tsx, so a
  * jiti child runs it. To run it by hand from frontend/:
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
@@ -12,6 +12,9 @@ import { act } from "react";
 
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
+
+import type { ChatRun } from "../lib/api";
+import type { BackgroundShell } from "../lib/background-tasks";
 
 // A shared module reaches a stylesheet, which Node cannot load.
 registerHooks({
@@ -172,10 +175,12 @@ interface Source {
 function publish(
   messages: AgentMessage[],
   defaults?: { modelId: string | null; effort: string | null },
+  shells: BackgroundShell[] = [],
 ): Source {
   const seen: Source = { stops: [], stopAlls: 0 };
   tab.publishSubagents({
     items: listSubagents(messages),
+    shells,
     defaults: defaults && (() => defaults),
     renderToolCall: (c) => <div data-call={c.id}>{c.reason}</div>,
     isStepCall: () => false,
@@ -202,12 +207,16 @@ async function mount(node: React.ReactNode) {
 }
 
 // The tab's body, with the pane's ref state kept here as PaneHost keeps it.
-function Pane({ initial }: { initial: string | null }) {
+function Pane({ initial, runs = [] }: { initial: string | null; runs?: ChatRun[] }) {
   const [state, setState] = React.useState(() =>
     registry.openTab(registry.EMPTY_TABS, { kind: "subagents", ref: initial, preview: false }),
   );
   const opened = state.tabs[0]!;
-  const ctx = { setTabRef: (id: string, ref: string | null) => setState((s) => registry.setTabRef(s, id, ref)) };
+  const ctx = {
+    chatKey: "chat-1",
+    background: { runs, refresh() {} },
+    setTabRef: (id: string, ref: string | null) => setState((s) => registry.setTabRef(s, id, ref)),
+  };
   const Body = tab.subagentsTab.Body;
   return (
     <div data-ref={opened.ref ?? ""}>
@@ -221,6 +230,41 @@ const click = (el: Element | null | undefined) =>
     assert.ok(el, "the element is on screen");
     (el as HTMLElement).click();
   });
+
+void it("keeps a background subagent running after its launch, and never shows the launch text as its report", async () => {
+  const launched = (id: string, end: Record<string, unknown> = {}) =>
+    call(
+      id,
+      { tool: "Agent" },
+      {
+        kind: "subagent",
+        background: true,
+        arguments: { description: `Task ${id}`, run_in_background: true },
+        result: "Async agent launched successfully. agentId: x1",
+        ...end,
+      },
+    );
+  const messages: AgentMessage[] = [
+    {
+      role: "assistant",
+      content: "",
+      toolCalls: [
+        launched("open"),
+        launched("ok", { backgroundEnd: "completed", backgroundEndedAt: T0 + 60_000 }),
+        launched("cut", { backgroundEnd: "cancelled", backgroundEndedAt: T0 + 60_000 }),
+      ],
+    },
+  ];
+  const info = Object.fromEntries(
+    listSubagents(messages).map((entry) => [entry.call.id, tab.subagentInfo(entry, T0 + 90_000)]),
+  );
+  assert.deepEqual([info.open!.status, info.open!.elapsedMs], ["running", 90_000]);
+  assert.deepEqual([info.ok!.status, info.ok!.elapsedMs], ["done", 60_000]);
+  assert.equal(info.cut!.status, "stopped");
+  publish(messages);
+  const host = await mount(<Pane initial="ok" />);
+  assert.ok(!host.textContent!.includes("launched successfully"));
+});
 
 void it("reads a row's name, model and effort, status, time, calls, activity and report", () => {
   const items = listSubagents(savedTurn());
@@ -269,7 +313,10 @@ void it("lists Active and Done subagents and stops one or all", async () => {
     [...done.querySelectorAll("[data-subagent]")].map((r) => r.getAttribute("data-subagent")),
     ["sa-stopped", "sa-done"],
   );
-  assert.equal(active.querySelector("h3")!.textContent!.startsWith(msg("agent.subagents.active")), true);
+  assert.equal(
+    active.querySelector("h3")!.textContent!.startsWith(formatMsg("agent.background.running_count", { count: 1 })),
+    true,
+  );
   assert.equal(done.querySelector("h3"), null, "ended subagents follow the active ones with no heading");
   const row = active.querySelector('[data-subagent="sa-run"]')!;
   assert.equal(row.querySelector("[data-name]")!.textContent, "Check the docs");
@@ -464,4 +511,39 @@ void it("restores the open tab and its selected subagent after a reload", async 
   const text = chat.textContent ?? "";
   assert.ok(text.includes("I read the tests first."));
   assert.ok(text.includes("It sleeps on a real clock."));
+});
+
+void it("lists shell commands and optimizations with subagents, running first, and stops only what it can", async () => {
+  const shells: BackgroundShell[] = [
+    { id: "sh-run", name: "npm run dev", state: "running", startedAt: T0 + 20_000, endedAt: null },
+    { id: "sh-done", name: "", state: "done", startedAt: T0 + 1_000, endedAt: T0 + 4_000 },
+  ];
+  const runs: ChatRun[] = [
+    { id: "run-1", name: "Tune the prompt", status: "running", message: null, created_at: new Date(T0 + 10_000).toISOString() },
+    { id: "run-0", name: "Old run", status: "success", message: null, created_at: new Date(T0 - 1_000).toISOString() },
+  ];
+  publish(savedTurn(), undefined, shells);
+  const host = await mount(<Pane initial={null} runs={runs} />);
+  const ids = (section: string) =>
+    [...host.querySelectorAll(`[data-section="${section}"] li`)].map(
+      (li) => li.getAttribute("data-task") ?? li.getAttribute("data-subagent"),
+    );
+  assert.deepEqual(ids("active"), ["sh-run", "run-1", "sa-run"], "running rows, newest first");
+  assert.deepEqual(ids("done"), ["sh-done", "sa-stopped", "sa-done", "run-0"], "ended rows, newest first");
+  const heading = host.querySelector('[data-section="active"] h3')!;
+  assert.ok(heading.textContent!.startsWith(formatMsg("agent.background.running_count", { count: 3 })));
+  assert.ok(heading.querySelector("[data-stop-all]"));
+  const row = (id: string) => host.querySelector(`[data-task="${id}"]`)!;
+  assert.equal(row("sh-run").querySelector("[data-kind]")!.getAttribute("data-kind"), "shell");
+  assert.equal(row("run-1").querySelector("[data-kind]")!.getAttribute("data-kind"), "optimization");
+  assert.equal(row("sh-run").querySelector("button"), null, "a shell command has no Stop");
+  assert.equal(
+    row("run-1").querySelector("button")!.getAttribute("aria-label"),
+    formatMsg("agent.background.stop_named", { title: "Tune the prompt" }),
+  );
+  assert.ok(row("sh-run").querySelector("[data-elapsed]"), "a running command shows its live time");
+  assert.equal(row("sh-done").querySelector("[data-elapsed]")!.textContent, "3000 ms");
+  assert.equal(row("sh-done").querySelector("[data-name]")!.textContent, msg("agent.background.unnamed_shell"));
+  assert.equal(row("run-0").querySelector("[data-elapsed]"), null, "an ended run has no end time");
+  assert.equal(row("run-0").querySelector("[data-state-label]")!.getAttribute("data-state-label"), "done");
 });

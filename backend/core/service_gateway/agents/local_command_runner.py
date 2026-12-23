@@ -251,6 +251,18 @@ class SessionTable:
                 session.last_used = time.monotonic()
             return session
 
+    def peek(self, session_id: int) -> CommandSession | None:
+        """Find a session without a use of it, so a chat read does not keep it from :meth:`_prune`.
+
+        Args:
+            session_id: The id the model got.
+
+        Returns:
+            The session, or None when it is unknown or ended and read.
+        """
+        with self._lock:
+            return self._sessions.get(session_id)
+
     def collect(self, session: CommandSession, *, started: float, yield_ms: int, max_output_tokens: int | None) -> str:
         """Read a session's new output and write the result text.
 

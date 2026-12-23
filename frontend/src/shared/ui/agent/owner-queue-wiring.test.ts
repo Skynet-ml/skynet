@@ -10,6 +10,7 @@ import { midTurnOf, SteerQueue } from "./steer-queue.ts";
 import { visibleSuggestion } from "./next-prompt.ts";
 import { dispatchGeneralistEvent } from "../../../features/agent-panel/lib/stream-events.ts";
 import { editMode, retryMode } from "../../../features/agent-panel/lib/edit-turn.ts";
+import { BACKGROUND_WAKE } from "../../../features/agent-panel/lib/screen-agent.ts";
 import { closeThinking } from "../../lib/thinking-segments.ts";
 
 const docs = "src/features/docs/components/docs-agent-panel.tsx";
@@ -257,7 +258,7 @@ test("R2 an idle next-prompt hint cannot block streaming Escape", () => {
     const messages = [{ role: "user", content: "previous" }];
     const callback = expression(file, action, {
       activeKeyRef: { current: "chat" }, sessionsRef: { current: new Map([["chat", { messages }]]) },
-      runtimesRef: { current: new Map() }, editMode, retryMode,
+      runtimesRef: { current: new Map() }, editMode, retryMode, BACKGROUND_WAKE,
       steerQueueFor: () => queue, steerStore: queue, messages, setMessages: () => {},
       autoFixAttemptsRef: { current: 0 }, requestRun: () => {}, runAgent: () => {},
       rollbackRefused: () => false, hostCliCapabilities: () => null, modelRef: { current: null },

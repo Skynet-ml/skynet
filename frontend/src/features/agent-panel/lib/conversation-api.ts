@@ -9,6 +9,7 @@
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 import { parseMessageTime } from "@/shared/ui/agent/message-time";
 import { parseTurnStats } from "@/shared/ui/agent/turn-stats";
+import type { NarrationPart } from "@/shared/lib/narration";
 import { parseThinkingRows } from "@/shared/lib/thinking-segments";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { msg } from "@/shared/lib/messages";
@@ -18,6 +19,7 @@ import type { ApiSource } from "@/shared/lib/api-route";
 import { parseWorkspace, rawWorkspace, type ChatWorkspace } from "./chat-workspace";
 import { parseCompaction } from "./compaction";
 import { beginPaneTabsSave, notePaneTabs, paneTabsLoadMark } from "./pane-tabs-api";
+import { hideKickoffs } from "./screen-agent";
 import { parseStoredMedia } from "./stored-media";
 import { storedNotices, storedTodos } from "./stream-events";
 
@@ -77,6 +79,7 @@ interface RawMessage {
   thinking?: unknown;
   notices?: unknown;
   commentary?: string | null;
+  narration?: unknown;
   todos?: unknown;
   compaction?: unknown;
   side_cents?: number | null;
@@ -117,6 +120,12 @@ function toMessage(raw: RawMessage): AgentMessage {
   const media = role === "user" ? parseStoredMedia(raw.media) : undefined;
   const notices = storedNotices(raw.notices, msg("agent.cli.compacted"));
   const todos = storedTodos(raw.todos);
+  const narration = Array.isArray(raw.narration)
+    ? raw.narration.filter(
+        (p): p is NarrationPart =>
+          typeof p?.text === "string" && Number.isInteger(p?.toolsBefore) && p.toolsBefore >= 0,
+      )
+    : [];
   return {
     role,
     content: raw.content,
@@ -129,6 +138,7 @@ function toMessage(raw: RawMessage): AgentMessage {
     thinkingSegments: parseThinkingRows(raw.thinking),
     ...(notices ? { notices } : {}),
     ...(typeof raw.commentary === "string" && raw.commentary ? { commentary: raw.commentary } : {}),
+    ...(narration.length ? { narration } : {}),
     ...(todos ? { todos } : {}),
     createdAt: parseMessageTime(raw.created_at),
     ...(compaction ? { compaction } : {}),
@@ -401,7 +411,7 @@ export async function getSharedChat(token: string): Promise<SharedChat | null> {
       owner: raw.owner,
       conversation: {
         ...toSummary(raw.conversation),
-        messages: raw.conversation.messages.map(toMessage),
+        messages: hideKickoffs(raw.conversation.messages.map(toMessage)),
       },
     };
   } catch {

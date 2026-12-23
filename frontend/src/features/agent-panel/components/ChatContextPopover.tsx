@@ -1,5 +1,6 @@
 "use client";
 
+import { Gauge } from "@/shared/ui/icons";
 import * as React from "react";
 
 import { formatRelativeTime } from "@/shared/lib/formatters";
@@ -33,8 +34,8 @@ export interface ContextCompactControls {
   lastCompactedAt: string | null;
 }
 
-const BLOCK_MESSAGE: Record<CompactBlock, MessageKey> = {
-  turn: "agent.context.compact_wait_turn",
+// A running reply already shows in the chat, so the disabled button needs no words for it.
+const BLOCK_MESSAGE: Partial<Record<CompactBlock, MessageKey>> = {
   answer: "agent.context.compact_wait_answer",
   files: "agent.context.compact_wait_files",
 };
@@ -69,6 +70,11 @@ function formats() {
     // The auto-compact line: two significant digits.
     sig2: new Intl.NumberFormat(locale, { notation: "compact", maximumSignificantDigits: 2 }),
     percent: new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 }),
+    usd: new Intl.NumberFormat(locale, {
+      style: "currency",
+      currency: "USD",
+      maximumFractionDigits: 2,
+    }),
     // A row's share of the window: one decimal ("0.4%").
     rowPercent: new Intl.NumberFormat(locale, {
       style: "percent",
@@ -161,13 +167,18 @@ export function ChatContextPopover({
     .filter((s) => s.id !== BUFFER_ROW && s.id !== FREE_ROW)
     .map((s) => ({ id: s.id, tokens: s.tokens, color: toneColor(s.tone) }));
   const outputTokens = breakdown?.outputTokens ?? null;
+  const cachedTokens = breakdown?.cachedInputTokens || null;
+  const costUsd = breakdown?.costUsd ?? null;
   const showCompact = compact && panel.percent != null && panel.percent >= COMPACT_FROM;
   const blocked = compact?.compacting ? null : (compact?.blocked ?? null);
   return (
     <div className="flex w-72 flex-col gap-3 p-3 text-sm" data-testid="context-popover">
       <div className="flex flex-col gap-0.5">
         <div className="flex items-baseline justify-between gap-3">
-          <span className="font-medium text-foreground">{msg("shared.agent.context_label")}</span>
+          <span className="flex items-center gap-1.5 font-medium text-foreground">
+            <Gauge aria-hidden className="size-4 text-muted-foreground" />
+            {msg("shared.agent.context_label")}
+          </span>
           {panel.percent != null && (
             <span
               data-testid="context-percent"
@@ -230,6 +241,31 @@ export function ChatContextPopover({
         ))}
       </ul>
 
+      {(cachedTokens != null || costUsd != null) && (
+        <dl className="flex flex-col gap-1 border-t border-border/60 pt-2">
+          {cachedTokens != null && (
+            <div data-testid="context-cached" className="flex items-center justify-between gap-2">
+              <dt className="text-muted-foreground">{msg("agent.context.cached")}</dt>
+              <dd className="tabular-nums">
+                <bdi>{f.compact.format(cachedTokens)}</bdi>
+              </dd>
+            </div>
+          )}
+          {costUsd != null && (
+            <div data-testid="context-cost" className="flex items-center justify-between gap-2">
+              <dt className="text-muted-foreground">{msg("agent.context.cost")}</dt>
+              <dd className="tabular-nums">
+                <bdi>
+                  {costUsd > 0 && costUsd < 0.01
+                    ? `< ${f.usd.format(0.01)}`
+                    : f.usd.format(costUsd)}
+                </bdi>
+              </dd>
+            </div>
+          )}
+        </dl>
+      )}
+
       {panel.autoCompact && (
         <p data-testid="context-autocompact" className="text-center text-muted-foreground">
           {panel.autoCompact.soon
@@ -253,9 +289,9 @@ export function ChatContextPopover({
               {compact.compacting ? msg("agent.compact.condensing") : msg("agent.context.compact")}
             </Button>
           )}
-          {showCompact && blocked && (
+          {showCompact && blocked && BLOCK_MESSAGE[blocked] && (
             <p data-testid="context-compact-blocked" className="text-xs text-muted-foreground">
-              {msg(BLOCK_MESSAGE[blocked])}
+              {msg(BLOCK_MESSAGE[blocked]!)}
             </p>
           )}
           {compact?.lastCompactedAt && (

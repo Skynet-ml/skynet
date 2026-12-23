@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 
@@ -21,7 +21,8 @@ registerHooks({
   },
 });
 
-const { TOOL_META, getToolLabel, getToolMeta, getToolTitle, kindIcon } = await import("./tool-meta.ts");
+const { TOOL_META, getToolLabel, getToolMeta, getToolTitle, kindIcon, nativeToolVerb } =
+  await import("./tool-meta.ts");
 
 const catalogs = ["en", "he"].map(
   (locale) =>
@@ -29,6 +30,25 @@ const catalogs = ["en", "he"].map(
       readFileSync(new URL(`../../../../../i18n/locales/ui/${locale}.json`, import.meta.url), "utf8"),
     ) as Record<string, string>,
 );
+
+test("the to-do row and the Back button of the background tasks are translated in every base catalog", () => {
+  const folder = new URL("../../../../../i18n/locales/ui/", import.meta.url);
+  const read = (file: string): Record<string, string> =>
+    JSON.parse(readFileSync(new URL(file, folder), "utf8"));
+  const english = read("en.json");
+  assert.equal(english["agent.subagents.back"], "Back to background tasks");
+  const base = readdirSync(folder).filter(
+    (file) => file.endsWith(".json") && file !== "en.json" && "agent.subagents.back" in read(file),
+  );
+  assert.equal(base.length, 16);
+  for (const file of base) {
+    const catalog = read(file);
+    for (const key of ["agent.tool.todo_write.title", "agent.subagents.back"]) {
+      assert.ok(catalog[key], `${file} ${key}`);
+      assert.notEqual(catalog[key], english[key], `${file} ${key}`);
+    }
+  }
+});
 
 test("the screen moves' approval cards name the move, not the generic tool action", () => {
   const cases = [
@@ -100,7 +120,10 @@ test("the local CLIs' own tools get their verb and icon, in any case (SKY-1293)"
   }
   assert.equal(getToolLabel("Bash", "done"), "agent_run.transcript.verb.ran");
   // A step with no verb keeps its own name and gets an icon.
-  assert.equal(getToolLabel("TodoWrite", "running"), "TodoWrite");
+  assert.equal(getToolLabel("update_plan", "running"), "update plan");
+  assert.equal(getToolMeta("update_plan").icon, "ListChecks");
+  // The to-do list's row, from a CLI or the agent's own TodoWrite, says it was updated.
+  assert.equal(getToolLabel("TodoWrite", "done"), "agent.tool.todo_write.title");
   assert.equal(getToolMeta("TodoWrite").icon, "ListChecks");
   assert.equal(getToolMeta("Task").icon, "AgentRobot");
 });
@@ -136,4 +159,12 @@ test("Codex's item names get a verb and icon, and a call's kind picks T3 Code's 
   assert.equal(kindIcon("other", "made_up"), "Wrench");
   assert.equal(kindIcon(undefined), undefined);
   assert.equal(kindIcon("toString"), undefined);
+});
+test("a local CLI's tool gives the verb its step is counted under", () => {
+  assert.equal(nativeToolVerb("Bash"), "run");
+  assert.equal(nativeToolVerb("Edit"), "edit");
+  assert.equal(nativeToolVerb("mcp__files__Read"), "read");
+  assert.equal(nativeToolVerb("WebSearch"), "web");
+  assert.equal(nativeToolVerb("TodoWrite"), undefined);
+  assert.equal(nativeToolVerb("start_optimization"), undefined);
 });

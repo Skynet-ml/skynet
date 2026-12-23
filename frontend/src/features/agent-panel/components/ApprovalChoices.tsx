@@ -19,7 +19,7 @@ interface ApprovalChoicesProps {
   allowLabel: string;
   /** Show "Allow for this chat"; the backend says which tools it may cover. */
   chatRule: boolean;
-  /** The chat-scope answer's label; a local CLI's approval reads T3 Code's "Always allow this session". */
+  /** The chat-scope answer's label; a local CLI's approval reads "Always allow in this chat". */
   chatLabel?: string;
   /** A warning on the chat-scope answer only (T3 Code's option ``warning``). */
   chatWarning?: string;

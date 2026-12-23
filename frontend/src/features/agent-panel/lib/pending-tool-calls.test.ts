@@ -10,6 +10,7 @@ import {
   pendingToolCall,
   placeToolCall,
   shiftPastDropped,
+  settleToolCalls,
   stopToolCalls,
 } from "./pending-tool-calls.ts";
 
@@ -65,6 +66,17 @@ test("a stopped turn leaves no row running", () => {
     [
       ["c0", "done", 2],
       ["c1", "error", 9],
+    ],
+  );
+});
+
+test("a finished turn ends a row that lost its end event, and keeps the others", () => {
+  const failed: AgentToolCall = { ...started("c0", "fetch", 1), status: "error", endedAt: 2 };
+  assert.deepEqual(
+    settleToolCalls([failed, started("c1", "search", 3)], 9).map((row) => [row.status, row.endedAt]),
+    [
+      ["error", 2],
+      ["done", 9],
     ],
   );
 });

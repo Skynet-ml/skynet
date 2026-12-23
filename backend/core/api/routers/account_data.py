@@ -25,6 +25,7 @@ from ...local import app_terminal
 from ...sandbox.image_build import ImageBuildError
 from ...sandbox.image_registry import ImageRegistryError
 from ...service_gateway.agents.attachment_sandbox import stop_chat_runner
+from ...service_gateway.agents.cli_turn import end_chat_cli
 from ...storage.models import AgentConversationModel
 from ...storage.tree_purge import TreePurgeError, delete_unused_packs
 from ..account_data_service import AccountRunsActiveError, delete_account, export_account
@@ -161,10 +162,12 @@ def create_account_data_router(*, job_store) -> APIRouter:
                 logger.exception("Account deletion stopped: the image builds of the account were not stopped")
                 raise DomainError("accounts.deletion_storage_unavailable", status=503) from exc
             session.commit()
-        # A deleted account's chats must not keep a paid sandbox, a Mac workspace with its files, or
-        # a Mac terminal shell.
+        # A deleted account's chats must not keep a paid sandbox, a Mac workspace with its files,
+        # a CLI with its background work, or a Mac terminal shell.
         # They stop before the pack delete, so a failed pack delete cannot leave them running.
         for conversation_id in chats:
+            # The runner's stop deletes the folder with the session file that names the CLI.
+            end_chat_cli(conversation_id)
             stop_chat_runner(conversation_id)
             app_terminal.close(conversation_id)
         # A new chat's shell has no saved chat until its first message.

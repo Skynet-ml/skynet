@@ -955,6 +955,36 @@ async def test_persist_on_early_close_after_successful_submit(wrapper_engine: En
     assert rows[0].tool_calls[0]["status"] == "done"
 
 
+@pytest.mark.parametrize(("wake", "rows"), [(True, 0), (False, 1)])
+async def test_a_wake_turn_with_no_output_stores_no_reply(wrapper_engine: Engine, wake: bool, rows: int) -> None:
+    """A wake turn that streamed nothing leaves no empty reply in the chat.
+
+    Args:
+        wrapper_engine: SQLite engine with a seeded conversation.
+        wake: Whether the turn is a wake turn.
+        rows: The stored assistant rows.
+    """
+
+    async def source() -> AsyncIterator[dict[str, Any]]:
+        """Yield an end with no text and no tool call.
+
+        Yields:
+            The done event.
+        """
+        yield {"event": "done", "data": {"assistant_message": ""}}
+
+    wrapped: Any = agent_mod._wrap_with_persistence(
+        source(),
+        job_store=_StubStore(wrapper_engine),
+        conversation_id=_CONV_ID,
+        title="hi",
+        wizard_state_before={},
+        wake=wake,
+    )
+    _ = [event async for event in wrapped]
+    assert len(_assistant_rows(wrapper_engine)) == rows
+
+
 async def test_a_stopped_turn_stores_its_last_context_state(wrapper_engine: Engine) -> None:
     """A stop closes the stream before the turn reports its context; the salvaged reply still stores it (SKY-1334).
 
@@ -1393,6 +1423,42 @@ async def test_a_cli_turn_keeps_its_commentary_todo_list_and_compaction_for_a_re
         assert conversation is not None
         message = conversation_detail(session, conversation).messages[-1]
     assert (message.commentary, message.todos) == (meta["commentary"], meta["todos"])
+
+
+async def test_a_cli_turn_saves_its_commentary_cut_at_the_tool_calls(wrapper_engine: Engine) -> None:
+    """A reload heads each step group with the commentary written before its first call.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded conversation.
+    """
+
+    async def _cli_turn() -> AsyncIterator[dict[str, Any]]:
+        """Stream commentary, a call, more commentary and a second call, then reply.
+
+        Yields:
+            The turn's stream events.
+        """
+        yield {"event": "message_patch", "data": {"chunk": "Reading fi", "phase": "commentary"}}
+        yield {"event": "message_patch", "data": {"chunk": "files", "phase": "commentary", "replace": 2}}
+        yield {"event": "tool_start", "data": {"id": "t1", "tool": "Read", "arguments": {}}}
+        yield {"event": "tool_end", "data": {"id": "t1", "status": "ok", "result": "ok"}}
+        yield {"event": "message_patch", "data": {"chunk": "Now the tests", "phase": "commentary"}}
+        yield {"event": "tool_start", "data": {"id": "t2", "tool": "Bash", "arguments": {}}}
+        yield {"event": "tool_end", "data": {"id": "t2", "status": "ok", "result": "ok"}}
+        yield {"event": "message_patch", "data": {"chunk": "Done"}}
+        yield {"event": "done", "data": {"assistant_message": "Done", "model": "test-model"}}
+
+    await _drain(_cli_turn(), wrapper_engine)
+
+    meta = _assistant_rows(wrapper_engine)[0].router_metadata or {}
+    assert meta["narration"] == [
+        {"text": "Reading files", "toolsBefore": 0},
+        {"text": "Now the tests", "toolsBefore": 1},
+    ]
+    with Session(wrapper_engine) as session:
+        conversation = session.get(AgentConversationModel, _CONV_ID)
+        assert conversation is not None
+        assert conversation_detail(session, conversation).messages[-1].narration == meta["narration"]
 
 
 async def test_a_stopped_turn_saves_only_its_reply_text(wrapper_engine: Engine) -> None:

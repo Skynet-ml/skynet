@@ -38,7 +38,7 @@ MAX_DESCRIPTION_CHARS = 1536
 LISTING_BUDGET_CHARS = 8000
 FALLBACK_DESCRIPTION_CHARS = 100
 LISTING_HEADER = "The following skills are available for use with the Skill tool:"
-_PLUGIN_NAME_RE = re.compile(r"[^a-zA-Z0-9_-]")
+_PLUGIN_NAME_RE = re.compile(r"[^a-zA-Z0-9._-]")
 _FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.DOTALL)
 _OVERRIDE_OFF = "off"
 _OVERRIDE_NAME_ONLY = "name-only"
@@ -376,7 +376,46 @@ def _project_dirs(project: Path | None, home: Path, config_dir: Path) -> list[Pa
     return folders
 
 
-def _load_plugin(found: _Found, root: Path, default_name: str, overrides: Mapping[str, Any]) -> None:
+def _marketplace_entry(marketplaces: Mapping[str, Any], plugin_id: str) -> dict[str, Any]:
+    """Read what a marketplace says about one of its plugins.
+
+    Args:
+        marketplaces: The user's known marketplaces, by name.
+        plugin_id: The plugin as ``name@marketplace``.
+
+    Returns:
+        The plugin's marketplace entry, or an empty mapping when there is none.
+    """
+    name, _, marketplace = plugin_id.partition("@")
+    known = marketplaces.get(marketplace)
+    if not isinstance(known, dict) or not known.get("installLocation"):
+        return {}
+    plugins = _read_json(Path(known["installLocation"]) / ".claude-plugin" / "marketplace.json").get("plugins")
+    for entry in plugins if isinstance(plugins, list) else []:
+        if isinstance(entry, dict) and entry.get("name") == name:
+            return entry
+    return {}
+
+
+def _paths(value: object) -> list[str]:
+    """Read a manifest field that holds one path or a list of paths.
+
+    Args:
+        value: The field value.
+
+    Returns:
+        The paths.
+    """
+    return [str(path) for path in (value if isinstance(value, list) else [value]) if path]
+
+
+def _load_plugin(
+    found: _Found,
+    root: Path,
+    default_name: str,
+    overrides: Mapping[str, Any],
+    entry: Mapping[str, Any] | None = None,
+) -> None:
     """Add the skills and commands of one plugin folder.
 
     Args:
@@ -384,14 +423,21 @@ def _load_plugin(found: _Found, root: Path, default_name: str, overrides: Mappin
         root: The plugin folder.
         default_name: The plugin name when its manifest has none.
         overrides: The ``skillOverrides`` setting.
+        entry: What the plugin's marketplace says about it.
     """
+    entry = entry or {}
     manifest = _read_json(root / ".claude-plugin" / "plugin.json") or _read_json(root / "plugin.json")
     plugin = _PLUGIN_NAME_RE.sub("-", str(manifest.get("name") or default_name))
     if (root / SKILL_FILE).is_file():
         # A plugin with a root SKILL.md is itself one skill.
         _add(found, plugin, root / SKILL_FILE, overrides)
-    extra = manifest.get("skills")
-    roots = [root / "skills", *(root / str(p) for p in (extra if isinstance(extra, list) else [extra]) if p)]
+    listed = _paths(entry.get("skills"))
+    # Many plugins can share one repository. Then the marketplace entry, not the
+    # folder, says which skills belong to this plugin.
+    if listed and (not manifest or entry.get("strict") is False):
+        roots = [root / path for path in listed]
+    else:
+        roots = [root / "skills", *(root / path for path in [*_paths(manifest.get("skills")), *listed])]
     for skills_root in roots:
         if (skills_root / SKILL_FILE).is_file():
             _add(found, f"{plugin}:{_PLUGIN_NAME_RE.sub('-', skills_root.name)}", skills_root / SKILL_FILE, overrides)
@@ -435,22 +481,24 @@ def _plugin_skills(
     installed = _read_json(config_dir / "plugins" / "installed_plugins.json").get("plugins")
     if not isinstance(installed, dict):
         installed = {}
+    marketplaces = _read_json(config_dir / "plugins" / "known_marketplaces.json")
     for plugin_id, records in sorted(installed.items()):
         if enabled.get(plugin_id) is False:
             continue
         record = records[0] if isinstance(records, list) and records else records
         if isinstance(record, dict) and record.get("installPath"):
-            _load_plugin(found, Path(record["installPath"]), plugin_id.split("@", 1)[0], overrides)
+            entry = _marketplace_entry(marketplaces, plugin_id)
+            _load_plugin(found, Path(record["installPath"]), plugin_id.split("@", 1)[0], overrides, entry)
     if (synced := _synced_root(config_dir, state_file)) is None:
         return
-    for entry in sorted(path for path in synced.iterdir() if path.is_dir()):
-        meta = _read_json(synced / f"{entry.name}.meta.json")
-        name = entry.name.split("~", 1)[0]
+    for folder in sorted(path for path in synced.iterdir() if path.is_dir()):
+        meta = _read_json(synced / f"{folder.name}.meta.json")
+        name = folder.name.split("~", 1)[0]
         if meta.get("installation_preference") == "disabled":
             continue
         if enabled.get(f"{name}@{meta.get('marketplace_name')}") is False:
             continue
-        _load_plugin(found, entry, name, overrides)
+        _load_plugin(found, folder, name, overrides)
 
 
 def discover_skills(
@@ -551,12 +599,20 @@ def skills_prompt(skills: Iterable[Skill], budget: int = LISTING_BUDGET_CHARS) -
     full = lines(MAX_DESCRIPTION_CHARS)
     if sum(len(line) + 1 for line in full) <= budget:
         return "\n".join([LISTING_HEADER, *full])
-    # Over budget, the descriptions get shorter and every name stays.
+    # Over budget, the descriptions get shorter first, and names go only when they alone do not fit.
     names = sum(len(skill.name) + 5 for skill in skills)
     share = (budget - names) // len(skills)
     shortened = lines(share) if share >= 20 else lines(0)
     note = "Some descriptions are shortened. Call the Skill tool by name to read a skill in full."
-    return "\n".join([LISTING_HEADER, *shortened, note])
+    kept, used = [], 0
+    for line in shortened:
+        used += len(line) + 1
+        if used > budget:
+            break
+        kept.append(line)
+    if left_out := len(shortened) - len(kept):
+        note += f" {left_out} more skills are not listed. The Skill tool runs them too, by name."
+    return "\n".join([LISTING_HEADER, *kept, note])
 
 
 def _fill_arguments(body: str, args: str, names: tuple[str, ...]) -> str:

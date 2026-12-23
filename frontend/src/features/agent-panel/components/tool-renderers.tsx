@@ -6,7 +6,7 @@ import type { ActivityKind } from "@/shared/lib/activity-summary";
 import { TERMS } from "@/shared/lib/terms";
 
 import { UUID_RE } from "../lib/entry-format";
-import { isArtifactTool } from "../lib/tool-meta";
+import { isArtifactTool, nativeToolVerb } from "../lib/tool-meta";
 import { hostOf } from "../lib/tool-results";
 
 import { AnalyticsSummaryCard } from "./AnalyticsSummaryCard";
@@ -154,12 +154,16 @@ const TOOL_KINDS: Record<string, ActivityKind> = {
  *   tool: The tool's name.
  *
  * Returns:
- *   Its kind; get_/list_ tools read, an unknown tool is a generic one.
+ *   Its kind; get_/list_ tools read, a local CLI's tool has its verb's kind,
+ *   and an unknown tool is a generic one.
  */
 export function getToolKind(tool: string): ActivityKind {
   const kind = TOOL_KINDS[tool];
   if (kind) return kind;
-  return /^(get|list)_/.test(tool) ? "read" : "tool";
+  if (/^(get|list)_/.test(tool)) return "read";
+  const verb = nativeToolVerb(tool);
+  if (verb === "list") return "read";
+  return verb === "web" ? "search" : (verb ?? "tool");
 }
 
 function getArgs(call: AgentToolCall): Record<string, unknown> {
