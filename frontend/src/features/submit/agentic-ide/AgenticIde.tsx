@@ -755,15 +755,15 @@ export function AgenticIde({
   // while the composer stays.
   React.useEffect(() => {
     setChatFloat?.(
-      floating ? { expanded: chatExpanded, onExpand: setChatExpanded, onDock: leaveFull } : null,
+      floating
+        ? { expanded: chatExpanded, onExpand: setChatExpanded, onDock: leaveFull }
+        : null,
     );
   }, [setChatFloat, floating, chatExpanded, leaveFull]);
   React.useEffect(() => () => setChatFloat?.(null), [setChatFloat]);
   // The chat's width in percent; null when the tabs or the full view set it.
   const pctAt = (s: number) =>
-    tabs || floating
-      ? null
-      : !showPane || snap === "end"
+    tabs || floating ? null : !showPane || snap === "end"
         ? 100
         : snap === "start" || fullMove === "enter" || fullMove === "leave"
           ? 0

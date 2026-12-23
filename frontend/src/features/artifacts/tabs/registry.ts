@@ -157,8 +157,7 @@ function isTabKind(value: unknown): value is TabKind {
  *   The kind for a fixed tab and Setup, `<kind>:<ref>` for the others.
  */
 export function tabId(kind: TabKind, ref: string | null): string {
-  if (kind === "data" || kind === "artifact" || kind === "file")
-    return ref ? `${kind}:${ref}` : kind;
+  if (kind === "data" || kind === "artifact" || kind === "file") return ref ? `${kind}:${ref}` : kind;
   return kind;
 }
 
@@ -220,7 +219,7 @@ export function openTab(state: PaneTabs, request: TabRequest): PaneTabs {
       existing.preview && !request.preview
         ? state.tabs.map((t) => (t.id === id ? { ...t, preview: false } : t))
         : state.tabs;
-    // The Subagents tab has one id, so an open of another subagent selects it in that tab.
+    // An automatic open uses the first Subagents tab, so another subagent shows in that tab.
     if (request.kind === "subagents" && existing.ref !== request.ref)
       return setTabRef({ tabs, active: id }, id, request.ref);
     return { tabs, active: id };

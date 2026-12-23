@@ -41,7 +41,7 @@ void it("offers Cancel on an active or paused run the user can edit (SKY-827)", 
 });
 
 void it("the row menu gates its Cancel item on canCancelRun (SKY-827)", () => {
-  // JobRow is not exported and needs the whole sidebar context, so check the call site.
+  // JobRow needs the whole sidebar context, so check the call site.
   const source = readFileSync(new URL("./Sidebar.tsx", import.meta.url), "utf8").replace(
     /\s+/g,
     " ",

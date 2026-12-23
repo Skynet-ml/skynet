@@ -144,9 +144,7 @@ function toMessage(raw: RawMessage): AgentMessage {
     ...(compaction ? { compaction } : {}),
     ...(media ? { media } : {}),
     ...(typeof raw.id === "number" ? { id: raw.id } : {}),
-    ...(typeof raw.side_cents === "number" && raw.side_cents > 0
-      ? { sideCents: raw.side_cents }
-      : {}),
+    ...(typeof raw.side_cents === "number" && raw.side_cents > 0 ? { sideCents: raw.side_cents } : {}),
   };
 }
 
@@ -292,9 +290,7 @@ export async function patchConversation(
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(
-        patch.workspace === undefined
-          ? patch
-          : { ...patch, workspace: rawWorkspace(patch.workspace) },
+        patch.workspace === undefined ? patch : { ...patch, workspace: rawWorkspace(patch.workspace) },
       ),
     });
     if (!res.ok) return null;
