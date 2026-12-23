@@ -50,6 +50,7 @@ import {
   stopCliSubagent,
   submitUserInput,
   type ReconnectProgress,
+  type SavedTimes,
 } from "../lib/stream";
 import {
   chatWindow,
@@ -96,6 +97,12 @@ export interface SessionEventContext {
   isActive: boolean;
   /** The session's conversation id at event time (null before meta arrives). */
   conversationId: string | null;
+}
+
+/** A chat's saved messages and the server's saved time that belongs to them. */
+export interface SavedMessages {
+  messages: AgentMessage[];
+  updatedAt: string;
 }
 
 export interface GeneralistAgentState {
@@ -182,13 +189,19 @@ export interface GeneralistAgentState {
    * Open a conversation as the displayed session. A null id shows messages
    * the server has no copy of: the next turn saves a new conversation.
    */
-  openConversation: (id: string | null, messages: AgentMessage[], options?: { moveQueue?: boolean }) => void;
+  openConversation: (
+    id: string | null,
+    messages: AgentMessage[],
+    options?: { moveQueue?: boolean; savedAt?: string },
+  ) => void;
   /**
    * Show the saved messages that `read` returns in the live session of this conversation, which
    * keeps its goal, queue, context use and Stop state. Resolves false when the chat did not
    * take them: the read failed, a turn runs, or a failed turn or an unsaved edit waits for the user.
    */
-  reloadConversation: (id: string, read: () => Promise<AgentMessage[] | null>) => Promise<boolean>;
+  reloadConversation: (id: string, read: () => Promise<SavedMessages | null>) => Promise<boolean>;
+  /** The server's saved time of the messages on view; null when the tab does not know it. */
+  savedAt: string | null;
   /** Drop a conversation's session (aborting its stream) after deletion. */
   discardConversation: (id: string) => void;
   /** Drop the displayed session (aborting its stream), even one with no server id yet. */
@@ -223,7 +236,7 @@ export interface UseGeneralistAgentArgs {
   workspace?: ChatWorkspace | null;
   onToolStart?: (ev: ToolStartPayload, ctx: SessionEventContext) => void;
   onToolEnd?: (ev: ToolEndPayload, ctx: SessionEventContext) => void;
-  onConversationMeta?: (id: string, title: string, ctx: SessionEventContext) => void;
+  onConversationMeta?: (id: string, title: string, ctx: SessionEventContext, updatedAt?: string) => void;
   /** The server ran a turn of this chat by itself just before this one. */
   onAfterWake?: (id: string) => void;
   /** A model title for a new chat. It never settles the turn. */
@@ -270,6 +283,8 @@ const INITIAL_SESSION_KEY = "session-0";
 interface SessionView {
   key: string;
   conversationId: string | null;
+  /** See ``GeneralistAgentState.savedAt``. */
+  savedAt: string | null;
   status: AgentStatus;
   statusLabel: string;
   messages: AgentMessage[];
@@ -400,10 +415,25 @@ function withUnsentTurn(shown: AgentMessage[], saved: AgentMessage[]): AgentMess
   return turns(shown) > turns(saved) ? [...saved, ...shown.slice(at)] : saved;
 }
 
+/**
+ * The saved time of the state on view after a write of this tab's turn.
+ *
+ * A write that replaced another state than the one on view leaves the time as
+ * it is: something that this tab does not show was saved in between.
+ */
+function savedTimeAfter(shown: string | null, { updated_from: from, updated_at: at }: SavedTimes): string | null {
+  if (!at) return shown;
+  // A stored chat whose time was never read, so any saved time is newer.
+  if (shown === null && from) return new Date(0).toISOString();
+  const same = shown === null || (from && Date.parse(from) === Date.parse(shown));
+  return same ? at : shown;
+}
+
 function blankSession(key: string): SessionView {
   return {
     key,
     conversationId: null,
+    savedAt: null,
     status: "idle",
     statusLabel: "",
     messages: [],
@@ -1050,7 +1080,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               startComputerTurn(id);
               // The server starts a title only for a new chat with a cut title.
               if (savedId === null && ev.title && !titleWait) titleWait = { id, cutTitle: ev.title };
-              patchSession(key, { conversationId: id });
+              patchSession(key, {
+                conversationId: id,
+                savedAt: savedTimeAfter(sessionsRef.current.get(key)?.savedAt ?? null, ev),
+              });
               const messageId = ev.user_message_id;
               if (messageId !== undefined) {
                 patchMessages(key, (prev) =>
@@ -1063,6 +1096,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 id,
                 ev.title,
                 eventContext(key),
+                ev.updated_at,
               );
               if (ev.after_wake) callbacksRef.current.onAfterWake?.(id);
             },
@@ -1328,6 +1362,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               );
               patchSession(key, {
                 status: "done",
+                savedAt: savedTimeAfter(sessionsRef.current.get(key)?.savedAt ?? null, result),
                 statusLabel: "",
                 capacityFailures: 0,
                 // The stream that would act on an answer is over.
@@ -2060,7 +2095,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   );
 
   const openConversation = React.useCallback(
-    (id: string | null, loaded: AgentMessage[], options?: { moveQueue?: boolean }) => {
+    (id: string | null, loaded: AgentMessage[], options?: { moveQueue?: boolean; savedAt?: string }) => {
       const from = options?.moveQueue ? steerQueues.get(activeKeyRef.current) : undefined;
       const moved = (from?.getSnapshot().queued ?? []).flatMap((item) => from?.take(item.id) ?? []);
       const key = nextKey();
@@ -2068,6 +2103,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         draft.set(key, {
           ...blankSession(key),
           conversationId: id,
+          savedAt: options?.savedAt ?? null,
           messages: loaded,
         });
         pruneInactive(draft, key);
@@ -2083,7 +2119,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   );
 
   const reloadConversation = React.useCallback(
-    async (id: string, read: () => Promise<AgentMessage[] | null>): Promise<boolean> => {
+    async (id: string, read: () => Promise<SavedMessages | null>): Promise<boolean> => {
       const settled = () => {
         const session = [...sessionsRef.current.values()].find((s) => s.conversationId === id);
         if (!session || isBusy(session) || session.status === "error") return null;
@@ -2096,12 +2132,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         if (!now) return false;
         // A turn that began and ended during the read is not in this answer, so read again.
         if (now.messages !== before.messages) continue;
-        patchMessages(now.key, (prev) => withUnsentTurn(prev, loaded));
+        patchMessages(now.key, (prev) => withUnsentTurn(prev, loaded.messages));
+        patchSession(now.key, { savedAt: loaded.updatedAt });
         return true;
       }
       return false;
     },
-    [patchMessages],
+    [patchMessages, patchSession],
   );
 
   const discardSession = React.useCallback(
@@ -2214,6 +2251,14 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             ? prev
             : withBackgroundEnd(prev, end),
         );
+        return;
+      }
+      // The work can be over although this tab did not get its end, so the row takes the saved one.
+      const { detail } = await loadConversation(session.conversationId);
+      const saved = detail?.messages.flatMap((m) => m.toolCalls ?? []).find((c) => c.id === callId)?.payload;
+      if (typeof saved?.backgroundEnd === "string") {
+        const end = { ...saved, id: callId, backgroundEnd: saved.backgroundEnd };
+        patchMessages(key, (prev) => withBackgroundEnd(prev, end));
       } else if (outcome !== "ended") toast.error(msg("agent.background.stop_failed"));
     },
     [patchMessages],
@@ -2382,6 +2427,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     promptSuggestions: active.promptSuggestions,
     goal: active.goal,
     conversationId: active.conversationId,
+    savedAt: active.savedAt,
     // Stays the same when a new chat gets its id from its first turn.
     sessionKey: activeKey,
     model,
