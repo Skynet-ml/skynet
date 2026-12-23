@@ -238,23 +238,26 @@ class ChatScheduleRunner:
             result: Its result.
         """
         started = kept_at = time.monotonic()
+        lost = False
         while not turn.done():
             await asyncio.wait({turn}, timeout=self._beat_seconds)
             if turn.done():
                 break
             try:
                 go_on = await asyncio.to_thread(self._keep, run)
+                lost = False
                 kept_at = time.monotonic()
             except Exception:
                 logger.warning("Could not renew the lease of a scheduled run", exc_info=True)
                 # Past the lease another worker may count this run as lost.
                 go_on = time.monotonic() - kept_at < LEASE.total_seconds() / 2
+                lost = True
             timed_out = time.monotonic() - started > MAX_RUN_SECONDS
             if go_on and not timed_out:
                 continue
             turn.cancel()
             await asyncio.gather(turn, return_exceptions=True)
-            result.outcome = "failed" if timed_out else "stopped"
+            result.outcome = "failed" if timed_out else "interrupted" if lost else "stopped"
             result.error = "timeout" if timed_out else None
 
     async def _drain(self, run: ClaimedRun, result: RunResult) -> None:
@@ -274,9 +277,7 @@ class ChatScheduleRunner:
                 await response.close()
         except DomainError as error:
             code = str(error.code)
-            result.outcome = (
-                "busy" if code == BUSY_CODE else "balance" if code == _BALANCE_CODE else "failed"
-            )
+            result.outcome = "busy" if code == BUSY_CODE else "balance" if code == _BALANCE_CODE else "failed"
             result.error = str(error.detail)
         except Exception as error:
             logger.exception("Scheduled chat run %s failed", run.schedule_id)

@@ -1309,8 +1309,8 @@ class _ApprovalGatedTool:
                 :func:`_needs_approval`.
             approval_owner: Username of the stream's caller. When set, pending
                 approvals are keyed to it so only that account can confirm.
-            describe_schedule: Tells the approval card which chat and permission
-                mode a schedule tool's call is about.
+            describe_schedule: Tells the approval card which chat, permission
+                mode, timing and prompt a schedule tool's call is about.
         """
         self._describe_schedule = describe_schedule
         self._original = original
@@ -1893,7 +1893,7 @@ def _wrap_tool_with_approval(
         needs_approval: Optional gating policy override; defaults to the
             wizard-tool classifier when omitted.
         approval_owner: Username pending approvals are bound to, if known.
-        describe_schedule: Adds a schedule's home chat and mode to the approval card.
+        describe_schedule: Adds a schedule's home chat, mode, timing and prompt to the approval card.
 
     Returns:
         The same ``tool`` instance with its ``func`` replaced.
@@ -6436,7 +6436,7 @@ async def _drive_generalist_agent(
                     wizard_state=wizard_state,
                     authoring_flag=authoring_flag,
                     approval_owner=approval_owner,
-                    describe_schedule=partial(schedule_approval, schedule),
+                    describe_schedule=partial(schedule_approval, schedule, str(tool.name)),
                 )
                 for tool in schedule_tools(schedule)
             ]

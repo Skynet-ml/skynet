@@ -257,9 +257,10 @@ def next_runs(rule: ScheduleRule, after: datetime, *, anchor: datetime | None = 
         moments = set()
         for at in _day_times(rule, day, anchor_day, skipped, added):
             moments.add(datetime.combine(day, at, tzinfo=zone).astimezone(UTC))
-            if rule.frequency == "hourly":
-                # On the fall-back day one wall-clock hour happens twice; an hourly
-                # rule checks in both, so its checks stay an hour apart.
+            if rule.frequency == "hourly" and rule.every == 1:
+                # On the fall-back day one wall-clock hour happens twice; a rule
+                # for every hour checks in both, so its checks stay an hour apart. A rule
+                # for every few hours must not: the second one comes before its time.
                 moments.add(datetime.combine(day, at, tzinfo=zone).replace(fold=1).astimezone(UTC))
         for when in sorted(moments):
             if when > after and (not found or when > found[-1]):

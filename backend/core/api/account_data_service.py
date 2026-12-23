@@ -89,6 +89,7 @@ from ..storage.models import (
     BillingOpenRouterKeyModel,
     BillingProviderKeyModel,
     ChatMediaModel,
+    ChatScheduleModel,
     ChatShareGrantModel,
     ChatShareLinkModel,
     ConversationEmbeddingModel,
@@ -880,6 +881,7 @@ def delete_account(
         _run_delete(delete(AgentScratchFileModel).where(AgentScratchFileModel.conversation_id.in_(conversation_ids)))
         _run_delete(delete(ChatShareLinkModel).where(ChatShareLinkModel.conversation_id.in_(conversation_ids)))
         _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.conversation_id.in_(conversation_ids)))
+    _run_delete(delete(ChatScheduleModel).where(ChatScheduleModel.username == username))
     _run_delete(delete(ChatShareLinkModel).where(ChatShareLinkModel.created_by == username))
     _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.grantee_username == username))
     _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.created_by == username))

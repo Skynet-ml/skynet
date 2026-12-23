@@ -47,6 +47,9 @@ MAX_ONCE_AHEAD = timedelta(days=366)
 DEFAULT_MAX_RUNS = 100
 DEFAULT_LOOP_LIFE = timedelta(days=7)
 DEFAULT_CALENDAR_LIFE = timedelta(days=30)
+# A calendar rule whose first slot is later than that ends this long after it: the
+# slot, or its catch-up after a restart, still runs, and no second one does.
+CALENDAR_FIRST_RUN_ROOM = timedelta(days=1)
 DEFAULT_DAILY_LIMIT_CENTS = 500
 MAX_ACTIVE_PER_CHAT = 5
 MAX_ACTIVE_PER_USER = 20
@@ -268,7 +271,9 @@ def _end_if_used_up(row: ChatScheduleModel, now: datetime) -> bool:
     """
     if row.max_runs is not None and row.run_count >= row.max_runs:
         _end(row, "max_runs")
-    elif row.ends_at is not None and (now >= as_utc(row.ends_at) or (row.next_at and as_utc(row.next_at) > as_utc(row.ends_at))):
+    elif row.ends_at is not None and (
+        now >= as_utc(row.ends_at) or (row.next_at and as_utc(row.next_at) > as_utc(row.ends_at))
+    ):
         _end(row, "end_date")
     elif row.next_at is None:
         _end(row, "done")
@@ -354,6 +359,8 @@ def _check_active_count(session: Session, username: str, conversation_id: str) -
     Raises:
         ScheduleRefusedError: At the chat's or the account's limit.
     """
+    # Two chats, or two resumes in one chat, share no other row: this lock makes their counts see each other.
+    session.execute(select(UserModel.email).where(UserModel.email == username).with_for_update(key_share=True))
     active = select(func.count()).where(ChatScheduleModel.username == username, ChatScheduleModel.status == ACTIVE)
     if (session.scalar(active) or 0) >= MAX_ACTIVE_PER_USER:
         raise ScheduleRefusedError("too_many", f"The user already has {MAX_ACTIVE_PER_USER} active schedules.")
@@ -477,18 +484,22 @@ def create_schedule(
         raise ScheduleRefusedError("invalid", "Give an interval, a calendar rule, a run time or a self-paced loop.")
     if new.kind == KIND_ONCE:
         row.max_runs = 1
+        row.anchor_at = cast(datetime, row.next_at)
     else:
-        life = DEFAULT_CALENDAR_LIFE if new.kind == KIND_CALENDAR else DEFAULT_LOOP_LIFE
+        last_end = now + DEFAULT_LOOP_LIFE
+        if new.kind == KIND_CALENDAR:
+            last_end = now + DEFAULT_CALENDAR_LIFE
+            if row.next_at is not None:
+                last_end = max(last_end, row.next_at + CALENDAR_FIRST_RUN_ROOM)
         row.max_runs = min(new.max_runs or DEFAULT_MAX_RUNS, DEFAULT_MAX_RUNS)
-        row.ends_at = min(new.ends_at or now + life, now + life)
+        row.ends_at = min(new.ends_at or last_end, last_end)
     row.daily_limit_cents = min(new.daily_limit_cents or DEFAULT_DAILY_LIMIT_CENTS, DEFAULT_DAILY_LIMIT_CENTS)
     if min(new.max_runs or 1, new.daily_limit_cents or 1) < 1:
         raise ScheduleRefusedError("invalid", "The number of runs and the daily limit must be above zero.")
     if row.next_at is None or (row.ends_at is not None and row.next_at > row.ends_at):
         raise ScheduleRefusedError(
             "invalid",
-            f"The first run is after the end of the schedule. A schedule ends after at most {life.days} days "
-            "until the user sets a later end."
+            "The first run is after the end of the schedule. Give a later end or an earlier first run."
             if new.kind != KIND_ONCE
             else "The run time is not valid.",
         )
@@ -541,7 +552,7 @@ def list_schedules(session: Session, username: str, conversation_id: str | None 
 def delete_chat_schedules(session: Session, conversation_ids: list[str]) -> None:
     """Delete the schedules of chats the user deletes; a running turn then loses its lease and stops.
 
-    The foreign key does the same on PostgreSQL; the Mac app's SQLite does not enforce it.
+    The foreign key does the same on PostgreSQL; the SQLite of the tests does not enforce it.
 
     Args:
         session: The open session.
@@ -567,7 +578,12 @@ def schedule_marks(session: Session, conversation_ids: list[str]) -> dict[str, L
             ChatScheduleModel.status,
             ChatScheduleModel.reason,
             ChatScheduleModel.needs_user,
-        ).where(ChatScheduleModel.conversation_id.in_(conversation_ids))
+        )
+        .join(AgentConversationModel, AgentConversationModel.id == ChatScheduleModel.conversation_id)
+        .where(
+            ChatScheduleModel.conversation_id.in_(conversation_ids),
+            ChatScheduleModel.username == AgentConversationModel.username,
+        )
     )
     for conversation_id, status, reason, needs_user in rows:
         if needs_user or (status == PAUSED and reason != "user"):
@@ -608,19 +624,23 @@ def resume_schedule(session: Session, row: ChatScheduleModel, now: datetime) -> 
     _check_not_shared(session, row.conversation_id)
     _check_active_count(session, row.username, row.conversation_id)
     if row.kind == KIND_ONCE:
-        # The single run is lost or was cut; it starts again soon, once.
+        # A waiting run keeps its time; one that was lost or cut starts again soon, once.
         if row.reason == "done":
             raise ScheduleRefusedError("finished", "The run is done. Create a new schedule for another run.")
-        row.run_count = 0
-        next_at: datetime | None = now + MIN_WAIT
+        if not is_running(row, now):
+            # A run that still goes on keeps its count, so nothing can plan a second one beside it.
+            row.run_count = 0
+        next_at: datetime | None = max(as_utc(row.anchor_at), now + MIN_WAIT)
     else:
         next_at = now + MIN_WAIT if row.kind == KIND_SELF_PACED else _next_slot(row, now)
     if (
         next_at is None
-        or (row.max_runs is not None and row.run_count >= row.max_runs)
+        or (row.max_runs is not None and row.run_count >= row.max_runs and row.kind != KIND_ONCE)
         or (row.ends_at is not None and next_at > as_utc(row.ends_at))
     ):
-        raise ScheduleRefusedError("finished", "The schedule reached its end. The user can set a later end on its card.")
+        raise ScheduleRefusedError(
+            "finished", "The schedule reached its end. The user can set a later end on its card."
+        )
     row.status = ACTIVE
     row.reason = None
     row.next_at = next_at
@@ -670,7 +690,9 @@ def set_limits(row: ChatScheduleModel, changes: dict[str, Any], now: datetime) -
         elif row.reason == "daily_limit":
             row.reason = None
             row.next_at = now + MIN_WAIT
-        _end_if_used_up(row, now)
+        # A single run counts from its start, so its count says nothing about its end.
+        if row.kind != KIND_ONCE:
+            _end_if_used_up(row, now)
     row.updated_at = now
 
 
@@ -700,11 +722,15 @@ def change_timing(
         slot: datetime | None = _check_first_run(KIND_ONCE, run_at, now)
         if row.run_count:
             raise ScheduleRefusedError("finished", "The run is done. Create a new schedule for another run.")
+        row.anchor_at = run_at
     else:
         row.kind = KIND_INTERVAL if interval is not None else KIND_CALENDAR
         row.interval_seconds = _check_interval(interval) if interval is not None else None
         row.rule = rule.model_dump() if rule is not None else None
+        # The new zone may call this moment another day; the money of today moves along.
+        spent = spent_today(row, now)
         row.timezone = rule.timezone if rule is not None else row.timezone
+        row.spent_cents, row.spent_day = spent, _local_day(row, now)
         row.anchor_at = now
         slot = _next_slot(row, now)
     if slot is None or (row.ends_at is not None and slot > as_utc(row.ends_at)):
@@ -763,7 +789,7 @@ def end_own_schedule(session: Session, claimed_token: str, schedule_id: str, now
     ).first()
     if row is None:
         raise ScheduleRefusedError("not_found", "This run no longer holds the schedule.")
-    if row.status == ACTIVE:
+    if row.status != ENDED:
         _end(row, "done")
         row.updated_at = now
 
@@ -1064,6 +1090,10 @@ def _settle_row(row: ChatScheduleModel, result: RunResult, now: datetime) -> Non
             row.last_error = "interrupted"
         else:
             row.failure_streak = 0
+    # Done is done, also when the user paused, stopped or edited it meanwhile: a resume would pay twice.
+    if row.kind == KIND_ONCE and result.outcome == "ok":
+        _end(row, "done")
+        return
     # The user, or the turn itself, may have paused or ended it while the run went on.
     if row.status != ACTIVE:
         return

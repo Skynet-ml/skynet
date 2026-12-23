@@ -9,7 +9,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
@@ -21,29 +21,36 @@ from uuid import uuid4
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import create_engine, delete, inspect, text, update
+from sqlalchemy import create_engine, delete, func, inspect, select, text, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from ...api.routers.agent_history import purge_stale_conversations
 from ...storage.models import AgentConversationModel, Base, ChatScheduleModel, ChatShareGrantModel, UserModel
 from ..chat_schedules import (
     LEASE,
     MAX_ACTIVE_PER_CHAT,
+    MAX_ACTIVE_PER_USER,
     ClaimedRun,
     NewSchedule,
     RunResult,
     ScheduleRefusedError,
+    change_timing,
     claim_run,
     create_schedule,
     due_schedules,
+    end_own_schedule,
     keep_run,
+    list_schedules,
     note_user_turn,
     pause_schedule,
     pause_shared_schedules,
     resume_schedule,
+    schedule_marks,
     set_limits,
     set_next_run,
     settle_run,
+    stop_schedule,
     wider_mode,
 )
 from ..continuous_schedule import ScheduleRule
@@ -487,3 +494,289 @@ def test_the_migration_builds_the_table_of_the_model(engine: Engine) -> None:
             }
             migration.downgrade()
         assert not inspect(connection).has_table("chat_schedules")
+
+
+def _change(engine: Engine, schedule_id: str, work: Callable[[Session, ChatScheduleModel], Any]) -> None:
+    """Change one row the way a request does, in its own transaction.
+
+    Args:
+        engine: The database.
+        schedule_id: The schedule.
+        work: What to do with the open session and the row.
+    """
+    with Session(engine) as session:
+        row = session.get(ChatScheduleModel, schedule_id)
+        assert row is not None
+        work(session, row)
+        session.commit()
+
+
+@pytest.mark.parametrize("how", ["pause", "stop", "share"])
+def test_a_resumed_single_run_keeps_its_time(engine: Engine, how: str) -> None:
+    """A single run set for a later day does not start when the user resumes it."""
+    at = _START + timedelta(days=3)
+    schedule_id = _add(engine, kind="once", interval=None, first_at=at)
+    halt: dict[str, Callable[[Session, ChatScheduleModel], None]] = {
+        "pause": lambda _session, row: pause_schedule(row, _START),
+        "stop": lambda _session, row: stop_schedule(row, _START),
+        "share": lambda session, _row: pause_shared_schedules(session, "chat", _START),
+    }
+    _change(engine, schedule_id, halt[how])
+    _change(engine, schedule_id, lambda session, row: resume_schedule(session, row, _START + timedelta(minutes=5)))
+    assert _next(engine, schedule_id) == at
+
+
+def test_a_resumed_single_run_keeps_its_changed_time(engine: Engine) -> None:
+    """The time that the user set last counts, not the first one."""
+    at = _START + timedelta(days=3)
+    schedule_id = _add(engine, kind="once", interval=None, first_at=_START + timedelta(hours=1))
+    _change(engine, schedule_id, lambda _session, row: change_timing(row, _START, run_at=at))
+    _change(engine, schedule_id, lambda _session, row: pause_schedule(row, _START))
+    _change(engine, schedule_id, lambda session, row: resume_schedule(session, row, _START + timedelta(minutes=5)))
+    assert _next(engine, schedule_id) == at
+
+
+def test_a_single_run_resumed_after_its_time_starts_soon(engine: Engine) -> None:
+    """A single run whose time passed while it was paused starts once, a minute later."""
+    schedule_id = _add(engine, kind="once", interval=None, first_at=_START + timedelta(hours=1))
+    _change(engine, schedule_id, lambda _session, row: pause_schedule(row, _START))
+    late = _START + timedelta(hours=2)
+    _change(engine, schedule_id, lambda session, row: resume_schedule(session, row, late))
+    assert _next(engine, schedule_id) == late + timedelta(minutes=1)
+
+
+@pytest.mark.parametrize("how", ["pause", "stop", "share", "limits", "pause_and_resume"])
+def test_a_finished_single_run_never_runs_again(engine: Engine, how: str) -> None:
+    """Whatever the user does during a single run, a run that finished is not paid twice."""
+    at = _START + timedelta(hours=1)
+    schedule_id = _add(engine, kind="once", interval=None, first_at=at)
+    run = _claim(engine, schedule_id, at)
+    assert run is not None
+    during: dict[str, Callable[[Session, ChatScheduleModel], None]] = {
+        "pause": lambda _session, row: pause_schedule(row, at),
+        "stop": lambda _session, row: stop_schedule(row, at),
+        "share": lambda session, _row: pause_shared_schedules(session, "chat", at),
+        "limits": lambda _session, row: set_limits(row, {}, at),
+        "pause_and_resume": lambda _session, row: pause_schedule(row, at),
+    }
+    _change(engine, schedule_id, during[how])
+    if how == "pause_and_resume":
+        soon = at + timedelta(minutes=1)
+        _change(engine, schedule_id, lambda session, row: resume_schedule(session, row, soon))
+        with pytest.raises(ScheduleRefusedError):
+            _change(
+                engine,
+                schedule_id,
+                lambda _session, row: change_timing(row, soon, run_at=at + timedelta(days=1)),
+            )
+    _settle(engine, run, at + timedelta(minutes=2), cents=40)
+    row = _row(engine, schedule_id)
+    assert (row.status, row.reason) == ("ended", "done")
+    with pytest.raises(ScheduleRefusedError):
+        _change(engine, schedule_id, lambda session, row: resume_schedule(session, row, at + timedelta(minutes=5)))
+
+
+def test_a_goal_reached_while_paused_ends_the_loop(engine: Engine) -> None:
+    """The running turn can end its loop also after the user paused it."""
+    schedule_id = _add(engine, kind="self_paced", interval=None)
+    at = _START + timedelta(minutes=1)
+    run = _claim(engine, schedule_id, at)
+    assert run is not None
+    _change(engine, schedule_id, lambda _session, row: pause_schedule(row, at))
+    _change(engine, schedule_id, lambda session, _row: end_own_schedule(session, run.token, schedule_id, at))
+    _settle(engine, run, at + timedelta(minutes=1))
+    row = _row(engine, schedule_id)
+    assert (row.status, row.reason) == ("ended", "done")
+
+
+def _race(engine: Engine, count: int, work: Callable[[Session, int], Any]) -> list[str]:
+    """Do one piece of work in parallel transactions that start together.
+
+    Args:
+        engine: The database.
+        count: How many transactions.
+        work: Gets the session and its number.
+
+    Returns:
+        "ok" or the name of the error, one per transaction.
+    """
+    barrier = threading.Barrier(count)
+
+    def go(number: int) -> str:
+        """Run one transaction.
+
+        Args:
+            number: Its number.
+
+        Returns:
+            Its outcome.
+        """
+        with Session(engine) as session:
+            session.connection()
+            barrier.wait()
+            try:
+                work(session, number)
+                session.commit()
+            except Exception as error:
+                return type(error).__name__
+            return "ok"
+
+    with ThreadPoolExecutor(count) as pool:
+        return list(pool.map(go, range(count)))
+
+
+def _active(engine: Engine) -> int:
+    """Count the active schedules.
+
+    Args:
+        engine: The database.
+
+    Returns:
+        The count.
+    """
+    with Session(engine) as session:
+        return session.scalar(select(func.count()).where(ChatScheduleModel.status == "active")) or 0
+
+
+def test_parallel_creations_in_different_chats_keep_the_account_limit(engine: Engine) -> None:
+    """Chats do not share a row lock, so the account's limit needs its own."""
+    if engine.dialect.name == "sqlite":
+        pytest.skip("SQLite has no row locks.")
+    racers = 6
+    with Session(engine) as session:
+        for number in range(racers + MAX_ACTIVE_PER_USER // MAX_ACTIVE_PER_CHAT):
+            session.add(AgentConversationModel(id=f"c{number}", username=_USER, title="Chat"))
+        session.commit()
+    new = NewSchedule(title="Loop", prompt="Check.", kind="interval", trust_mode="auto", interval=timedelta(minutes=10))
+    with Session(engine) as session:
+        for number in range(MAX_ACTIVE_PER_USER - 1):
+            create_schedule(session, _USER, f"c{racers + number // MAX_ACTIVE_PER_CHAT}", new, _START)
+        session.commit()
+    outcomes = _race(engine, racers, lambda session, number: create_schedule(session, _USER, f"c{number}", new, _START))
+    assert sorted(outcomes) == ["ScheduleRefusedError"] * (racers - 1) + ["ok"]
+    assert _active(engine) == MAX_ACTIVE_PER_USER
+
+
+def test_parallel_resumes_in_one_chat_keep_the_chat_limit(engine: Engine) -> None:
+    """A resume locks only its own schedule, so two of them must still count each other."""
+    if engine.dialect.name == "sqlite":
+        pytest.skip("SQLite has no row locks.")
+    paused = []
+    for _ in range(4):
+        paused.append(_add(engine))
+        _change(engine, paused[-1], lambda _session, row: pause_schedule(row, _START))
+    for _ in range(MAX_ACTIVE_PER_CHAT - 1):
+        _add(engine)
+
+    def resume(session: Session, number: int) -> None:
+        """Resume one of the paused schedules.
+
+        Args:
+            session: The open session.
+            number: Which one.
+        """
+        row = session.get(ChatScheduleModel, paused[number], with_for_update=True)
+        assert row is not None
+        resume_schedule(session, row, _START)
+
+    outcomes = _race(engine, len(paused), resume)
+    assert sorted(outcomes) == ["ScheduleRefusedError"] * (len(paused) - 1) + ["ok"]
+    assert _active(engine) == MAX_ACTIVE_PER_CHAT
+
+
+def test_a_new_owner_sees_no_mark_of_the_old_owners_schedule(engine: Engine) -> None:
+    """After a chat changes hands, its mark counts only the new owner's schedules."""
+    _add(engine)
+    with Session(engine) as session:
+        assert schedule_marks(session, ["chat"]) == {"chat": "active"}
+        session.add(UserModel(email="bob@example.com", name="Bob", password_hash="x"))
+        session.flush()
+        session.execute(update(AgentConversationModel).values(username="bob@example.com"))
+        pause_shared_schedules(session, "chat", _START)
+        session.commit()
+        assert list_schedules(session, "bob@example.com") == []
+        assert schedule_marks(session, ["chat"]) == {}
+
+
+@pytest.mark.parametrize(
+    ("status", "age_days", "kept"),
+    [("active", 31, True), ("paused", 31, True), ("ended", 1, True), ("ended", 31, False)],
+)
+def test_the_purge_keeps_a_chat_with_a_schedule(engine: Engine, status: str, age_days: int, kept: bool) -> None:
+    """The cleanup of old chats takes no chat whose schedule waits or ended lately."""
+    Base.metadata.create_all(engine, tables=[Base.metadata.tables["jobs"]])
+    now = datetime.now(UTC)
+    old = now - timedelta(days=31)
+    schedule_id = _add(engine, old, kind="once", interval=None, first_at=now + timedelta(days=9), target="new_chat")
+    with Session(engine) as session:
+        session.execute(update(AgentConversationModel).values(updated_at=old, pinned=False))
+        session.execute(update(ChatScheduleModel).values(status=status, updated_at=now - timedelta(days=age_days)))
+        session.commit()
+    purge_stale_conversations(engine, threshold_days=30)
+    with Session(engine) as session:
+        assert (session.get(AgentConversationModel, "chat") is not None) is kept
+        # Only PostgreSQL enforces the foreign key that removes the row with its chat.
+        if kept or engine.dialect.name == "postgresql":
+            assert (session.get(ChatScheduleModel, schedule_id) is not None) is kept
+
+
+def test_a_new_time_zone_does_not_forget_what_today_cost(engine: Engine) -> None:
+    """A change of the zone moves the day, not the money that the day used."""
+    schedule_id = _add(engine, kind="calendar", interval=None, rule=ScheduleRule(frequency="hourly", timezone="UTC"))
+    at = datetime(2027, 3, 1, 20, 0, tzinfo=UTC)
+    _change(engine, schedule_id, lambda _session, row: setattr(row, "next_at", at))
+    run = _claim(engine, schedule_id, at)
+    assert run is not None
+    _settle(engine, run, at + timedelta(minutes=1), cents=600)
+    tokyo = ScheduleRule(frequency="hourly", timezone="Asia/Tokyo")
+    _change(engine, schedule_id, lambda _session, row: change_timing(row, at + timedelta(minutes=2), rule=tokyo))
+    following = _next(engine, schedule_id)
+    assert following is not None
+    assert _claim(engine, schedule_id, following) is None
+
+
+@pytest.mark.parametrize(
+    ("created", "rule", "first"),
+    [
+        ("2027-01-01T10:00", {"frequency": "monthly", "month_day": 1}, "2027-02-01T09:00"),
+        ("2027-12-01T10:00", {"frequency": "monthly", "month_day": 1}, "2028-01-01T09:00"),
+        ("2027-12-31T10:00", {"frequency": "monthly", "month_day": 31}, "2028-01-31T09:00"),
+        ("2027-01-29T10:00", {"frequency": "monthly", "month_day": 29}, "2027-02-28T09:00"),
+        ("2027-01-31T10:00", {"frequency": "monthly", "month_day": 30}, "2027-02-28T09:00"),
+        ("2027-02-28T10:00", {"frequency": "monthly", "month_day": 31}, "2027-03-31T09:00"),
+        ("2027-11-30T10:00", {"frequency": "monthly", "month_day": 30, "every": 2}, "2028-01-30T09:00"),
+        ("2027-05-01T10:00", {"frequency": "monthly", "month_day": 1, "every": 12}, "2028-05-01T09:00"),
+        ("2027-12-15T10:00", {"frequency": "daily", "every": 30}, "2028-01-14T09:00"),
+    ],
+)
+def test_a_sparse_calendar_rule_starts_once_and_then_ends(
+    engine: Engine, created: str, rule: dict[str, Any], first: str
+) -> None:
+    """A rule whose first day is more than 30 days ahead is accepted, runs then, and ends by itself."""
+    now = datetime.fromisoformat(created).replace(tzinfo=UTC)
+    schedule_id = _add(
+        engine, now, kind="calendar", interval=None, rule=ScheduleRule(time="09:00", timezone="UTC", **rule)
+    )
+    slot = datetime.fromisoformat(first).replace(tzinfo=UTC)
+    assert _next(engine, schedule_id) == slot
+    # An hour late, as after a restart: the end leaves room for the catch-up run.
+    run = _claim(engine, schedule_id, slot + timedelta(hours=1))
+    assert run is not None
+    _settle(engine, run, slot + timedelta(hours=1, minutes=1))
+    row = _row(engine, schedule_id)
+    assert (row.status, row.reason, row.run_count) == ("ended", "end_date", 1)
+
+
+def test_a_dense_calendar_rule_still_ends_after_thirty_days(engine: Engine) -> None:
+    """The room for a sparse rule does not make a daily rule longer."""
+    schedule_id = _add(
+        engine,
+        kind="calendar",
+        interval=None,
+        rule=ScheduleRule(frequency="daily", timezone="UTC"),
+        ends_at=_START + timedelta(days=90),
+    )
+    ends_at = _row(engine, schedule_id).ends_at
+    assert ends_at is not None
+    ends_at = ends_at.astimezone(UTC) if ends_at.tzinfo else ends_at.replace(tzinfo=UTC)
+    assert ends_at == _START + timedelta(days=30)

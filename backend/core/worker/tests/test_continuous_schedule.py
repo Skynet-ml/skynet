@@ -167,6 +167,15 @@ def test_hourly_checks_both_hours_of_the_fall_back_day() -> None:
     assert gaps == {timedelta(hours=1)}
 
 
+@pytest.mark.parametrize(("every", "start"), [(2, "00:15"), (3, "02:15"), (12, "02:15")])
+def test_a_rule_for_every_few_hours_never_runs_early_on_the_fall_back_day(every: int, start: str) -> None:
+    """The repeated hour gives no extra run to a rule whose runs are more than an hour apart."""
+    rule = ScheduleRule(frequency="hourly", every=every, time=start, timezone="Europe/Berlin")
+    after = datetime(2027, 10, 30, 12, 0, tzinfo=BERLIN).astimezone(UTC)
+    runs = next_runs(rule, after, anchor=after, count=8)
+    assert min(later - earlier for earlier, later in pairwise(runs)) >= timedelta(hours=every)
+
+
 def _run_request(model: dict[str, object]) -> BlackboxRunRequest:
     """Validate a repository run request with one reflection model.
 

@@ -68,6 +68,7 @@ from ...storage.models import (
     AgentMessageModel,
     AgentScratchFileModel,
     ChatMediaModel,
+    ChatScheduleModel,
     JobModel,
 )
 from ...storage.scratch_files import carry_scratch_files
@@ -153,7 +154,8 @@ class ConversationSummary(BaseModel):
         default=0, description="Commands and CLI tasks that still run after their tool call; the Mac app only."
     )
     schedule: Literal["active", "needs_user"] | None = Field(
-        default=None, description="Whether a loop or a scheduled run is set up on the chat, and whether it needs the user."
+        default=None,
+        description="Whether a loop or a scheduled run is set up on the chat, and whether it needs the user.",
     )
 
 
@@ -487,9 +489,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                     ordered = [rows_by_id[i] for i in page_ids if i in rows_by_id]
                     previews = _fetch_previews(session, list(rows_by_id.keys()))
                     marks = schedule_marks(session, page_ids)
-                    return [
-                        _row_to_summary(r, previews.get(r.id), marks.get(r.id)) for r in ordered
-                    ]
+                    return [_row_to_summary(r, previews.get(r.id), marks.get(r.id)) for r in ordered]
             query = session.query(AgentConversationModel).filter(AgentConversationModel.username == user.username)
             if pinned is not None:
                 query = query.filter(AgentConversationModel.pinned == pinned)
@@ -1234,6 +1234,8 @@ def purge_stale_conversations(engine: Engine, *, threshold_days: int) -> int:
     Pinned conversations are preserved regardless of age — the user explicitly
     marked them as worth keeping. The setup chat of a run is preserved too,
     because the chat's own user and admins still read it from the run.
+    The home chat of a schedule is preserved while the schedule can still run,
+    and for ``threshold_days`` after its last change.
     Messages cascade via the ``ON DELETE CASCADE`` FK on
     :class:`AgentMessageModel.conversation_id`.
 
@@ -1254,6 +1256,12 @@ def purge_stale_conversations(engine: Engine, *, threshold_days: int) -> int:
                 # NOT IN over a NULL matches nothing, so unbound runs stay out of the subquery.
                 AgentConversationModel.id.not_in(
                     session.query(JobModel.conversation_id).filter(JobModel.conversation_id.isnot(None))
+                ),
+                # A schedule works without a new message in its home chat: it may wait or write to new chats.
+                AgentConversationModel.id.not_in(
+                    session.query(ChatScheduleModel.conversation_id).filter(
+                        or_(ChatScheduleModel.status.in_(("active", "paused")), ChatScheduleModel.updated_at >= cutoff)
+                    )
                 ),
                 AgentConversationModel.updated_at < cutoff,
             )

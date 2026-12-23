@@ -11,6 +11,7 @@ import json
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -22,7 +23,6 @@ from pydantic import SecretStr
 from sqlalchemy import create_engine, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
-from sqlalchemy.pool import StaticPool
 
 from ...service_gateway.agents import generalist, schedule_tools
 from ...service_gateway.tests.test_pi_react import _ScriptedLM, _Session
@@ -35,7 +35,9 @@ from ...storage.models import (
     ChatScheduleModel,
     UserModel,
 )
+from ...worker import chat_schedule_runner as runner_mod
 from ...worker.chat_schedule_runner import ChatScheduleRunner
+from ...worker.chat_schedules import MAX_PROMPT_CHARS
 from .. import auth as auth_mod
 from ..errors import DomainError
 from ..routers import chat_schedules as routes_mod
@@ -220,16 +222,19 @@ def _tools(model: _ScriptedLM) -> set[str]:
 
 
 @pytest.fixture
-def world(monkeypatch: pytest.MonkeyPatch) -> _World:
+def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _World:
     """Build the app over SQLite, with a funded user.
 
     Args:
         monkeypatch: Replaces the model, the MCP session and the clock.
+        tmp_path: Holds the database.
 
     Returns:
         The world.
     """
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    # A file gives each thread its own connection: with a shared one, the lease
+    # renewal can commit or roll back in the middle of a request.
+    engine = create_engine(f"sqlite:///{tmp_path / 'world.db'}", connect_args={"timeout": 60})
     Base.metadata.create_all(engine)
     with Session(engine) as session:
         for email in (_ALICE, "mallory@example.com"):
@@ -715,12 +720,142 @@ async def test_the_approval_names_the_home_chat_and_the_mode(world: _World) -> N
     change = ("update_schedule", {"schedule_id": world.rows()[0].id, "max_runs": 3})
     response = await world.say("Change it", change, "No.", trust="supervised")
     answer.cancel()
-    block = response.text.split("event: pending_approval", 1)[1].split("data: ", 1)[1].split("\n", 1)[0]
-    pending = json.loads(block)
+    pending = _pending(response.text)
     assert pending["id"].startswith("schedule-")
-    assert pending["schedule"] == {
+    shown = {key: pending["schedule"][key] for key in ("title", "chat_title", "this_chat", "trust_mode")}
+    assert shown == {
         "title": "Build",
         "chat_title": "Release",
         "this_chat": False,
         "trust_mode": "supervised",
     }
+
+
+def _pending(stream: str) -> dict[str, Any]:
+    """Read the first approval card of a reply.
+
+    Args:
+        stream: The server-sent events.
+
+    Returns:
+        The card's payload.
+    """
+    block = stream.split("event: pending_approval", 1)[1].split("data: ", 1)[1].split("\n", 1)[0]
+    return json.loads(block)
+
+
+async def test_the_approval_of_a_new_schedule_shows_what_it_would_store(world: _World) -> None:
+    """The rule and the prompt on the card come from the tool itself, and the card stores nothing."""
+    weekly = {"title": "Report", "prompt": "Write the report.", "repeat": "weekly", "weekdays": [0], "time": "08:30"}
+    answer = asyncio.create_task(_answer_cards(False))
+    response = await world.say("Each Monday", ("create_schedule", weekly), "No.", trust="supervised")
+    answer.cancel()
+    card = _pending(response.text)["schedule"]
+    assert (card["title"], card["kind"], card["prompt"]) == ("Report", "calendar", "Write the report.")
+    assert (card["rule"]["frequency"], card["rule"]["weekdays"], card["rule"]["time"]) == ("weekly", [0], "08:30")
+    assert card["timezone"] == "Europe/Berlin"
+    assert card["this_chat"] is True
+    assert world.rows() == []
+
+
+@pytest.mark.parametrize(
+    ("call", "interval", "prompt"),
+    [
+        (("update_schedule", {"repeat": "every_minutes", "every": 30, "prompt": "Check both."}), 1800, "Check both."),
+        (("update_schedule", {"max_runs": 3}), 600, "Check the build."),
+        (("resume_schedule", {}), 600, "Check the build."),
+    ],
+)
+async def test_the_approval_of_a_change_shows_the_result(
+    world: _World, call: tuple[str, dict[str, Any]], interval: int, prompt: str
+) -> None:
+    """A change or a resume shows the rule and the prompt as they are after it, and changes nothing yet."""
+    await _loop_chat(world)
+    with Session(world.engine) as session:
+        session.execute(update(ChatScheduleModel).values(trust_mode="supervised", status="paused", reason="user"))
+        session.commit()
+    before = world.rows()[0]
+    name, arguments = call
+    answer = asyncio.create_task(_answer_cards(False))
+    response = await world.say("Change it", (name, {"schedule_id": before.id, **arguments}), "No.", trust="supervised")
+    answer.cancel()
+    card = _pending(response.text)["schedule"]
+    assert (card["kind"], card["interval_seconds"], card["prompt"]) == ("interval", interval, prompt)
+    after = world.rows()[0]
+    assert (after.interval_seconds, after.prompt, after.max_runs, after.status) == (
+        before.interval_seconds,
+        before.prompt,
+        before.max_runs,
+        "paused",
+    )
+
+
+async def test_a_lost_database_interrupts_the_run_and_keeps_the_loop(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lease that cannot be renewed is not a Stop of the user: the loop goes on after it."""
+    await _loop_chat(world)
+    world.now = _next(world)
+    world.hold = asyncio.Event()
+
+    def broken(_run: Any) -> bool:
+        """Fail as a database that is away does.
+
+        Args:
+            _run: Unused.
+
+        Raises:
+            ConnectionError: Always.
+        """
+        raise ConnectionError("The database is away.")
+
+    monkeypatch.setattr(world.runner, "_keep", broken)
+    monkeypatch.setattr(runner_mod, "LEASE", timedelta(seconds=0.2))
+    assert await world.sweep("Never said.") == 1
+    row = world.rows()[0]
+    assert (row.status, row.last_error, row.failure_streak) == ("active", "interrupted", 0)
+
+
+async def test_a_too_long_new_prompt_is_refused_and_not_cut(world: _World) -> None:
+    """An agent hears that its new prompt is too long; the runs keep the old one whole."""
+    chat = await _loop_chat(world)
+    target = {"schedule_id": world.rows()[0].id, "prompt": "x" * (MAX_PROMPT_CHARS + 1)}
+    response = await world.say("Change it", ("update_schedule", target), "Too long.", chat=chat)
+    assert f"at most {MAX_PROMPT_CHARS} characters" in response.text
+    assert world.rows()[0].prompt == "Check the build."
+
+
+async def test_the_tool_promises_no_exact_daily_amount(world: _World) -> None:
+    """The daily limit stops the next run, not a run that goes on, and the agent must not say more."""
+    await world.say("Hello", "Hi.")
+    tools = json.dumps(world.models[-1].requests[0], default=str)
+    assert "starts no new run after it spends $5.00 in a day" in tools
+    assert "spends at most" not in tools
+
+
+async def test_a_users_message_in_a_stricter_mode_narrows_the_schedule(world: _World) -> None:
+    """The user's own turn carries its stricter mode over to the chat's schedules."""
+    chat = await _loop_chat(world)
+    assert world.rows()[0].trust_mode == "full_access"
+    assert (await world.say("Hello", "Hi.", chat=chat, trust="supervised")).status_code == 200
+    assert world.rows()[0].trust_mode == "supervised"
+
+
+async def test_a_run_of_this_worker_is_not_lost_after_sleep(world: _World) -> None:
+    """After the Mac slept past the lease, the worker does not count its own live run as lost."""
+    await _loop_chat(world)
+    world.now = _next(world)
+    world.hold = asyncio.Event()
+    world.turns.append(["Done."])
+    world.runner._beat_seconds = 60
+    tasks = await world.runner.sweep()
+    await world.held.wait()
+    token = world.rows()[0].lease_token
+    assert token is not None
+    world.now += timedelta(minutes=9)
+    assert await world.runner.sweep() == []
+    row = world.rows()[0]
+    assert (row.lease_token, row.failure_streak) == (token, 0)
+    world.hold.set()
+    await asyncio.gather(*tasks)
+    assert world.rows()[0].last_error is None

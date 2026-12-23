@@ -56,6 +56,7 @@ from ...storage.models import (
     BillingCustomerModel,
     BillingProviderKeyModel,
     ChatMediaModel,
+    ChatScheduleModel,
     DatasetModel,
     EmailVerificationAttemptModel,
     ExecutionBudgetModel,
@@ -400,6 +401,43 @@ def test_delete_removes_every_setup_draft_of_the_account(harness: SimpleNamespac
     assert resp.status_code == 200
     with Session(harness.engine) as session:
         assert session.scalars(select(SetupDraftModel.conversation_id)).all() == ["chat-other"]
+
+
+def test_delete_removes_a_schedule_whose_chat_belongs_to_another_user(harness: SimpleNamespace) -> None:
+    """A schedule keeps its owner when its chat changes hands, so the owner's deletion must find it.
+
+    Args:
+        harness: The test client and its engine.
+    """
+    now = datetime.now(UTC)
+    with Session(harness.engine) as session:
+        session.add(AgentConversationModel(id="chat-given", username=_OTHER, title="Chat"))
+        session.flush()
+        for username in (_EMAIL, _OTHER):
+            session.add(
+                ChatScheduleModel(
+                    id=f"schedule-{username}",
+                    username=username,
+                    conversation_id="chat-given",
+                    title="Build",
+                    prompt="Check.",
+                    kind="self_paced",
+                    target="chat",
+                    timezone="UTC",
+                    trust_mode="auto",
+                    status="paused",
+                    anchor_at=now,
+                    daily_limit_cents=500,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+        session.commit()
+
+    assert harness.client.post("/account/delete").status_code == 200
+
+    with Session(harness.engine) as session:
+        assert session.scalars(select(ChatScheduleModel.username)).all() == [_OTHER]
 
 
 def _seed_feedback_report(engine: Engine, username: str) -> None:
