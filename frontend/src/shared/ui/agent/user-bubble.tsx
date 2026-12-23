@@ -22,7 +22,7 @@ import { PastedTextCard } from "./pasted-text-card";
 import { TileRow, type MediaAttachment } from "./media-attachments";
 import { FileTile } from "./file-tiles";
 import { SentAttachments } from "./sent-attachments";
-import { ModelTagChips } from "./model-tag-chips";
+import { withStoredTags } from "./model-tags";
 import type { ModelTag } from "./types";
 import { joinPastes, shouldAttachPaste, splitPastes, type SplitMessage } from "./pasted-text";
 import { joinLineComments, splitLineComments, type LineComment } from "./line-comments";
@@ -109,8 +109,9 @@ export function UserBubble({
   // Memoized so the sent file tiles do not parse their text again on every render.
   const parts = React.useMemo(() => {
     const { rest, comments } = splitLineComments(content);
-    return { comments, ...splitSent(rest) };
-  }, [content]);
+    const split = splitSent(rest);
+    return { comments, ...split, text: withStoredTags(split.text, modelTags) };
+  }, [content, modelTags]);
   if (automatic !== null) return <AutomaticBubble body={automatic} createdAt={createdAt} />;
   const { comments, text, pastes, files } = parts;
 
@@ -118,7 +119,6 @@ export function UserBubble({
     <div className="flex justify-end group/user">
       <div className="flex max-w-[80%] flex-col items-end gap-1.5">
         <SentAttachments media={media} files={files} />
-        {Boolean(modelTags?.length) && <ModelTagChips tags={modelTags!} />}
         {pastes.length > 0 && (
           <div className="flex flex-wrap gap-2">
             {pastes.map((paste, i) => (
@@ -140,7 +140,7 @@ export function UserBubble({
           >
             <CollapsibleMessage>
               <React.Suspense fallback={<span className="whitespace-pre-wrap">{text}</span>}>
-                <MessageMarkdown content={text} tone="user-message" />
+                <MessageMarkdown content={text} tone="user-message" modelTags={modelTags} />
               </React.Suspense>
             </CollapsibleMessage>
             <svg

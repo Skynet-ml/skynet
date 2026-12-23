@@ -103,7 +103,7 @@ _LEGACY_DECISIONS: dict[ApprovalDecision, Any] = {
     ApprovalDecision.CANCEL: "abort",
 }
 # Codex's ``ReasoningEffort`` values; Skynet's retired ``ultra`` and ``ultracode`` levels are left out.
-_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh"})
+_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
 # T3's isProviderSendTurnSupportedImageMimeType: the images Codex takes inline.
 _NATIVE_IMAGE_TYPES = {"image/gif", "image/jpeg", "image/png", "image/webp"}
 # T3's MAX_THREAD_GOAL_OBJECTIVE_CHARS.

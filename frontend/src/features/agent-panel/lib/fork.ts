@@ -1,17 +1,20 @@
 // /fork and the "Fork from here" button: start a new chat from a point in
-// this one. The tests map its two `@/` imports, so `node --test` loads it.
+// this one. The tests map its `@/` imports, so `node --test` loads it.
 
 import { splitLineComments } from "@/shared/ui/agent/line-comments";
 import type { MediaAttachment } from "@/shared/ui/agent/media-attachments";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
-import type { AgentMessage, ModelTag } from "@/shared/ui/agent/types";
+import type { TagPins } from "@/shared/ui/agent/model-tags";
+import { sentPins, taggedContent } from "@/shared/ui/agent/tagged-content";
+import type { AgentMessage } from "@/shared/ui/agent/types";
 
-/** What a fork opens: the new chat's messages, and the composer's text, media and tagged models. */
+/** What a fork opens: the new chat's messages, and the composer's text and media. */
 export interface ForkSlice {
   history: AgentMessage[];
   draft: string;
+  /** The model each tag in the draft was sent to. */
+  pins: TagPins;
   media: readonly MediaAttachment[];
-  modelTags: readonly ModelTag[];
 }
 
 /**
@@ -27,15 +30,15 @@ export function forkSlice(messages: readonly AgentMessage[], index: number): For
   if (target.role === "user")
     return {
       history: messages.slice(0, index).map(withoutCost),
-      draft: splitLineComments(target.content).rest,
+      draft: taggedContent(splitLineComments(target.content).rest, target.modelTags),
+      pins: sentPins(target),
       media: target.media ?? [],
-      modelTags: target.modelTags ?? [],
     };
   return {
     history: messages.slice(0, index + 1).map(withoutCost),
     draft: "",
+    pins: {},
     media: [],
-    modelTags: [],
   };
 }
 

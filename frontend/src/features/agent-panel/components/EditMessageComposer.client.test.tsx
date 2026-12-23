@@ -33,6 +33,7 @@ Object.assign(globalThis, {
   Event: dom.window.Event,
   KeyboardEvent: dom.window.KeyboardEvent,
   MouseEvent: dom.window.MouseEvent,
+  DOMRect: dom.window.DOMRect,
   // The media tiles and the viewer need these.
   MutationObserver: dom.window.MutationObserver,
   CustomEvent: dom.window.CustomEvent,
@@ -116,9 +117,24 @@ const skills = [
   { name: "deploy", description: "Deploy" },
 ] as unknown as React.ComponentProps<typeof Composer>["skills"];
 const models = [
-  { value: "codex-cli/gpt", label: "GPT", name: "GPT", group: "g" },
-  { value: "claude-cli/opus", label: "Opus", name: "Opus", group: "g" },
-] as unknown as React.ComponentProps<typeof Composer>["models"];
+  {
+    value: "codex-cli/gpt",
+    label: "GPT · Codex",
+    name: "GPT",
+    source: "Codex",
+    efforts: ["low", "medium", "high"],
+    defaultEffort: "medium",
+  },
+  { value: "claude-cli/opus", label: "Opus · Claude", name: "Opus", source: "Claude" },
+] as unknown as NonNullable<React.ComponentProps<typeof Composer>["models"]>;
+/** The same model name on another host. */
+const otherGpt = {
+  ...models[0]!,
+  value: "cursor-cli/gpt",
+  label: "GPT · Cursor",
+  source: "Cursor",
+};
+const gptHigh = { value: "codex-cli/gpt", label: "GPT · Codex", effort: "high" };
 
 interface Saved {
   index: number;
@@ -228,10 +244,21 @@ async function mountChat(
       [...form()!.querySelectorAll("button")].find(
         (b) => b.textContent === label || b.getAttribute("aria-label") === label,
       ),
-    press: (key: string) =>
+    /** The text of the model chips in the edit. */
+    chips: () =>
+      [...form()!.querySelectorAll("[data-skill-at^='model-']:not([data-model-icon])")]
+        .map((e) => e.textContent)
+        .join(""),
+    options: () => [...form()!.querySelectorAll('[role="option"]')],
+    press: (key: string, init: KeyboardEventInit = {}) =>
       React.act(async () => {
         editor().dispatchEvent(
-          new dom.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+          new dom.window.KeyboardEvent("keydown", {
+            key,
+            bubbles: true,
+            cancelable: true,
+            ...init,
+          }),
         );
       }),
     type: (text: string) =>
@@ -268,10 +295,11 @@ void test("an edit opens with the skill, tag, files and comments of the message,
       image("old"),
       { id: "doc", name: "my report.pdf", kind: "document", url: "/d", card: card.id },
     ],
-    modelTags: [{ value: "codex-cli/gpt", label: "GPT" }],
+    modelTags: [gptHigh],
   });
-  assert.equal(chat.text(), "$review the change", "the blocks are cards, not text");
-  assert.equal(chat.form()!.querySelectorAll("[data-model-tag]").length, 1);
+  assert.match(chat.text(), /\$review the change/, "the blocks are cards, not text");
+  assert.doesNotMatch(chat.text(), /attached_file|line_comment/);
+  assert.match(chat.chips(), /GPT.*High/s);
   assert.match(chat.form()!.textContent!, /report\.pdf/);
   assert.match(chat.form()!.textContent!, /why\?/);
   assert.ok(chat.form()!.querySelector("[data-controls]"), "mode and model controls show");
@@ -279,7 +307,7 @@ void test("an edit opens with the skill, tag, files and comments of the message,
   assert.equal(chat.saved.length, 1);
   const { index, content, options } = chat.saved[0]!;
   assert.equal(index, 0);
-  assert.match(content, /^\$review the change/);
+  assert.match(content, /\$review the change/);
   assert.match(content, /<line_comment path="a\.ts" line="3">\nwhy\?/);
   assert.equal(splitPastes(content).files[0]!.id, card.id);
   assert.ok(content.includes("path: attachments/doc/report.pdf\n"), "the stored path stays");
@@ -292,7 +320,7 @@ void test("an edit opens with the skill, tag, files and comments of the message,
   );
   assert.equal(uploads, 0, "no file of the message uploads again");
   assert.deepEqual(deleted, []);
-  assert.deepEqual(options.modelTags, [{ value: "codex-cli/gpt", label: "GPT" }]);
+  assert.deepEqual(options.modelTags, [gptHigh]);
   assert.equal(chat.form(), null, "the edit closed");
   assert.equal(chat.mainDraft(), "half written");
   await chat.unmount();
@@ -306,10 +334,147 @@ void test("@ picks a skill and tags a model in an edit", async () => {
   assert.equal(chat.saved.length, 0, "the pick does not send");
   await chat.type("$deploy it @Opu");
   await chat.press("Enter");
-  assert.equal(chat.form()!.querySelectorAll("[data-model-tag]").length, 1);
+  assert.match(chat.chips(), /Opus/);
   await chat.press("Enter");
   assert.match(chat.saved[0]!.content, /^\$deploy it/);
   assert.equal(chat.saved[0]!.options.modelTags![0]!.value, "claude-cli/opus");
+  await chat.unmount();
+});
+
+void test("an edit opens with the model, host and effort of each tag as chips", async () => {
+  // Another host has the same name now, and one message is from before the tags were text.
+  for (const content of ["ask @GPT\u00a0High now", "ask now"]) {
+    const chat = await mountChat(
+      { content, modelTags: [gptHigh] },
+      { models: [...models, otherGpt] },
+    );
+    assert.match(chat.chips(), /GPT.*High/s);
+    await chat.type(`${chat.text()} please`);
+    await chat.press("Enter");
+    assert.deepEqual(chat.saved[0]!.options.modelTags, [gptHigh]);
+    await chat.unmount();
+  }
+});
+
+void test("@ tags a model in two steps in an edit, and a click or Alt+Down changes the effort", async () => {
+  const chat = await mountChat({ content: "old words" });
+  const selected = () =>
+    chat.options().find((o) => o.getAttribute("aria-selected") === "true")?.textContent;
+  await chat.type("ask @GP");
+  await chat.press("Enter");
+  assert.match(selected()!, /Medium/, "the effort step opens on the default");
+  await chat.press("ArrowDown");
+  await chat.press("Enter");
+  assert.match(chat.text(), /ask @GPT\u00a0High/);
+  assert.equal(chat.options().length, 0);
+
+  await React.act(async () =>
+    chat.form()!.querySelector<HTMLElement>("[data-skill-at='model-0']")!.click(),
+  );
+  assert.match(selected()!, /High/, "a click opens the chip's own effort");
+  const low = chat.options().find((o) => /Low/.test(o.textContent!))!;
+  await React.act(async () => {
+    low.dispatchEvent(new dom.window.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+  });
+  assert.match(chat.text(), /@GPT\u00a0Low/);
+
+  await React.act(async () => {
+    const view = chat.editor().pmView;
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 8)));
+  });
+  await chat.press("ArrowDown", { altKey: true });
+  assert.match(selected()!, /Low/);
+  await chat.press("ArrowDown");
+  await chat.press("Enter");
+  assert.match(chat.text(), /@GPT\u00a0Medium/);
+  assert.equal(chat.saved.length, 0);
+  await chat.press("Enter");
+  assert.deepEqual(chat.saved[0]!.options.modelTags, [{ ...gptHigh, effort: "medium" }]);
+  await chat.unmount();
+});
+
+void test("Save keeps an unchanged tag's host, gives a new tag its own, and refuses an unclear tag", async () => {
+  const chat = await mountChat(
+    { content: "ask @GPT\u00a0High now", modelTags: [gptHigh], media: [image("old")] },
+    { models: [...models, otherGpt] },
+  );
+  await chat.type("ask @GPT\u00a0Max now");
+  await chat.press("Enter");
+  assert.equal(chat.saved.length, 0);
+  assert.match(notes.join(), /@GPT\u00a0Max/);
+  assert.equal(chat.text(), "ask @GPT\u00a0Max now", "the edit stays open with its text");
+  await chat.type("ask @GPT\u00a0High, @GPT · Cursor\u00a0Low and @Opus now");
+  await chat.press("Enter");
+  const { options } = chat.saved[0]!;
+  assert.deepEqual(options.modelTags, [
+    gptHigh,
+    { value: "cursor-cli/gpt", label: "GPT · Cursor", effort: "low" },
+    { value: "claude-cli/opus", label: "Opus · Claude" },
+  ]);
+  assert.deepEqual(
+    options.media!.map((m) => m.id),
+    ["old"],
+    "the refused Save lost no file",
+  );
+  await chat.unmount();
+});
+
+void test("a tag whose host left stops the Save until the user picks another host", async () => {
+  const chat = await mountChat(
+    { content: "ask @GPT\u00a0High now", modelTags: [gptHigh] },
+    { models: [otherGpt] },
+  );
+  await chat.type("ask @GPT\u00a0High again");
+  await chat.press("Enter");
+  assert.equal(chat.saved.length, 0, "the other host does not get the tag");
+  assert.match(notes.join(), /@GPT/);
+  await chat.type("ask");
+  await chat.type("ask @GP");
+  await chat.press("Enter");
+  await chat.press("Enter");
+  await chat.press("Enter");
+  assert.equal(chat.saved[0]!.options.modelTags![0]!.value, "cursor-cli/gpt");
+  await chat.unmount();
+});
+
+void test("a command keeps the host of the message's tag, also after a file was removed", async () => {
+  const chat = await mountChat(
+    {
+      content: joinPastes({
+        text: "ask @GPT\u00a0High now",
+        files: [attachedFile("a.txt", "words")],
+        pastes: [],
+      }),
+      modelTags: [gptHigh],
+    },
+    { models: [otherGpt] },
+  );
+  const remove = [...chat.form()!.querySelectorAll("button")].find((b) =>
+    /remove/i.test(b.getAttribute("aria-label") ?? ""),
+  )!;
+  await React.act(async () => remove.click());
+  await chat.type("/settings");
+  await chat.press("Enter");
+  assert.equal(chat.text(), "ask @GPT\u00a0High now");
+  await chat.press("Enter");
+  assert.equal(chat.saved.length, 0, "the other host does not get the tag");
+  await chat.unmount();
+});
+
+void test("Cancel keeps the tags of the message", async () => {
+  const message = { content: "ask @GPT\u00a0High now", modelTags: [gptHigh] };
+  const chat = await mountChat(message);
+  await chat.type("ask @Opus now");
+  await React.act(async () => chat.button("Cancel")!.click());
+  assert.equal(chat.form(), null);
+  assert.equal(chat.saved.length, 0);
+  assert.deepEqual(message.modelTags, [gptHigh]);
+  assert.equal(chat.mainDraft(), "half written");
+  const edit = chat.container.querySelector<HTMLElement>('[aria-label="Edit and resend"]')!;
+  await React.act(async () => edit.click());
+  await flush();
+  assert.match(chat.chips(), /GPT.*High/s);
+  assert.doesNotMatch(chat.chips(), /Opus/);
   await chat.unmount();
 });
 

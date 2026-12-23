@@ -74,8 +74,10 @@ export interface AgentMessage {
 export interface ModelTag {
   /** The model id a request sends. */
   value: string;
-  /** The name the chip shows, with its CLI or key when it has one. */
+  /** The model's name, with its CLI or key when it has one. */
   label: string;
+  /** The reasoning effort the user chose; without it the model runs at its default. */
+  effort?: string;
 }
 
 /** One step of a local CLI's to-do list. */

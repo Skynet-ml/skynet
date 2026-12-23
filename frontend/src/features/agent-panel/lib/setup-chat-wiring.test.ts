@@ -1010,6 +1010,7 @@ test("Send reads the ready media and the wait reason for the draft's own file ca
     }),
     datasetDraft: {},
     modelTags: [],
+    unclearModel: null,
     compacting: false,
     chatMedia: {
       ready: (files: { id: string }[]) => (calls.push(`ready ${cards(files)}`), null),
@@ -1063,6 +1064,7 @@ function datasetSubmit(options: {
   compacting?: boolean;
   media?: { kind: string }[];
   modelTags?: { value: string; label: string }[];
+  unclearModel?: string;
   noCard?: boolean;
   sendFails?: boolean;
 }) {
@@ -1071,7 +1073,7 @@ function datasetSubmit(options: {
   const submit = expression(panel, "handleSubmit", {
     draft: "use it <card>",
     modelTags: options.modelTags ?? [],
-    setModelTags: (tags: unknown[]) => tags.length && calls.push(["setModelTags", tags]),
+    unclearModel: options.unclearModel ?? null,
     lineComments: [],
     chatMedia: {
       ready: () => options.media ?? [],
@@ -1084,6 +1086,9 @@ function datasetSubmit(options: {
       withFilePaths: (text: string) => text,
       joinLineComments: (text: string) => text,
       toast,
+      MAX_MODEL_TAGS: 8,
+      formatMsg: (key: string, params: { count?: number; tag?: string }) =>
+        `${key}:${params.count ?? params.tag}`,
       msg: (key: string) => key,
     }),
     toast,
@@ -1671,39 +1676,27 @@ test("a tagged model holds a message during a reply, but not the answer to a CLI
       chatMedia: { tiles: [] },
       draftFiles: [],
       modelTags: [],
+      unclearModel: null,
       pendingInput: undefined,
       ...over,
     });
   const modelTags = [{ value: "codex-cli/gpt", label: "GPT" }];
   assert.equal(waits({}), false);
   assert.equal(waits({ modelTags }), true);
+  assert.equal(waits({ unclearModel: "@GPT" }), true);
   assert.equal(waits({ modelTags, pendingInput: { requestId: "r" } }), false);
   assert.equal(waits({ draftFiles: ["a.csv"], pendingInput: { requestId: "r" } }), true);
 });
 
-test("a message takes eight tagged models, each one time, and says why it takes no ninth", () => {
-  const limit = Number(source(composeTurnFile).match(/const MAX_MODEL_TAGS = (\d+);/)?.[1]);
-  let modelTags: { value: string; label: string }[] = [];
-  const notes: string[] = [];
-  const addModelTag = expression(composeTurnFile, "addModelTag", {
-    MAX_MODEL_TAGS: limit,
-    toast: { info: (text: string) => notes.push(text) },
-    formatMsg: (key: string, params: { count: number }) => `${key}:${params.count}`,
-  });
-  const tag = (value: string) =>
-    expression(panel, "tagModel", {
-      addModelTag,
-      modelTags,
-      setModelTags: (next: typeof modelTags) => (modelTags = next),
-    })({ value, label: value, group: "g" });
-  for (let i = 1; i <= 8; i += 1) tag(`m${i}`);
-  tag("m1");
-  assert.equal(modelTags.length, 8);
-  assert.deepEqual(modelTags[0], { value: "m1", label: "m1" });
-  assert.deepEqual(notes, []);
-  tag("m9");
-  assert.equal(modelTags.length, 8);
-  assert.deepEqual(notes, ["agent.model_tags.limit:8"]);
+test("Send refuses a message with nine tagged models and keeps the draft", () => {
+  assert.deepEqual(datasetSubmit({ noCard: true, unclearModel: "@GPT" }), [
+    ["toast", "agent.model_tags.unclear:@GPT"],
+  ]);
+  const modelTags = Array.from({ length: 9 }, (_, i) => ({ value: `m${i}`, label: `m${i}` }));
+  assert.deepEqual(datasetSubmit({ noCard: true, modelTags }), [
+    ["toast", "agent.model_tags.limit:8"],
+  ]);
+  assert.equal(datasetSubmit({ noCard: true, modelTags: modelTags.slice(1) })[1]?.[0], "send");
 });
 
 test("the @ list has models in a normal chat and none in the setup chat", () => {

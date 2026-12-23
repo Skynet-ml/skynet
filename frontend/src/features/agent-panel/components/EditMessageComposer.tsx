@@ -4,7 +4,6 @@ import * as React from "react";
 
 import { msg } from "@/shared/lib/messages";
 import { Composer } from "@/shared/ui/agent/composer";
-import type { ModelMention } from "@/shared/ui/agent/file-mentions";
 import { pairOriginals } from "@/shared/ui/agent/file-originals";
 import {
   carryLineCommentId,
@@ -13,13 +12,14 @@ import {
   type LineComment,
 } from "@/shared/ui/agent/line-comments";
 import type { MediaAttachment } from "@/shared/ui/agent/media-attachments";
-import { ModelTagChips } from "@/shared/ui/agent/model-tag-chips";
 import { joinPastes, splitPastes } from "@/shared/ui/agent/pasted-text";
 import type { SlashCommand } from "@/shared/ui/agent/slash-commands";
-import type { AgentMessage, ModelTag } from "@/shared/ui/agent/types";
+import { taggedContent } from "@/shared/ui/agent/tagged-content";
+import type { AgentMessage } from "@/shared/ui/agent/types";
 
-import { addModelTag, composeTurn } from "../hooks/compose-turn";
+import { composeTurn } from "../hooks/compose-turn";
 import { useChatMedia } from "../hooks/use-chat-media";
+import { useDraftTags } from "../hooks/use-draft-tags";
 import type { EditOptions } from "../hooks/use-generalist-agent";
 import type { useWizardStateOptional } from "../hooks/use-wizard-state";
 import {
@@ -39,7 +39,7 @@ function sentDraft(message: AgentMessage): {
   comments: LineComment[];
   media: readonly MediaAttachment[];
 } {
-  const { rest, comments } = splitLineComments(message.content);
+  const { rest, comments } = splitLineComments(taggedContent(message.content, message.modelTags));
   const split = splitPastes(rest);
   const media = [...(message.media ?? [])];
   // A file sent before SKY-782 has no card id: it pairs with its original by name.
@@ -78,6 +78,7 @@ export function EditMessageComposer({
   wizard,
   commands,
   runCommand,
+  models,
   ...lists
 }: {
   message: AgentMessage;
@@ -101,7 +102,8 @@ export function EditMessageComposer({
   const [sent] = React.useState(() => sentDraft(message));
   const [draft, setDraft] = React.useState(sent.draft);
   const [comments, setComments] = React.useState<readonly LineComment[]>(sent.comments);
-  const [modelTags, setModelTags] = React.useState<readonly ModelTag[]>(message.modelTags ?? []);
+  const [opened] = React.useState(() => ({ content: sent.draft, modelTags: message.modelTags }));
+  const { modelTags, unclearModel, composerModels } = useDraftTags(draft, models, opened);
   const chatMedia = useChatMedia({ deleteOnClose: true });
   const { adopt, addOriginals, shownOriginals } = chatMedia;
   React.useEffect(() => adopt(sent.media), [adopt, sent]);
@@ -130,6 +132,7 @@ export function EditMessageComposer({
       staging: datasetDraft.staging,
       lineComments: comments,
       modelTags,
+      unclearModel,
       compacting,
     });
     if (!turn) return;
@@ -155,6 +158,7 @@ export function EditMessageComposer({
   return (
     <Composer
       {...lists}
+      models={composerModels}
       className="w-full border-t-0 px-0 pb-0 pt-0"
       value={draft}
       onChange={setDraft}
@@ -167,32 +171,19 @@ export function EditMessageComposer({
       sendsEmpty={comments.length > 0 || chatMedia.tiles.length > 0}
       media={{ items: chatMedia.tiles, onRemove: chatMedia.remove }}
       chips={
-        (comments.length > 0 || modelTags.length > 0) && (
-          <>
-            {comments.length > 0 && (
-              <QueuedComments
-                comments={comments}
-                onOpen={(c) => wizard?.viewChanges?.(c.path, undefined, lineCommentId(c))}
-                onRemove={(c) => setComments((prev) => prev.filter((o) => o !== c))}
-                onEdit={(c, text) =>
-                  setComments((prev) =>
-                    prev.map((o) => (o === c ? carryLineCommentId(c, { ...c, text }) : o)),
-                  )
-                }
-              />
-            )}
-            {modelTags.length > 0 && (
-              <ModelTagChips
-                tags={modelTags}
-                onRemove={(value) =>
-                  setModelTags((tags) => tags.filter((tag) => tag.value !== value))
-                }
-              />
-            )}
-          </>
+        comments.length > 0 && (
+          <QueuedComments
+            comments={comments}
+            onOpen={(c) => wizard?.viewChanges?.(c.path, undefined, lineCommentId(c))}
+            onRemove={(c) => setComments((prev) => prev.filter((o) => o !== c))}
+            onEdit={(c, text) =>
+              setComments((prev) =>
+                prev.map((o) => (o === c ? carryLineCommentId(c, { ...c, text }) : o)),
+              )
+            }
+          />
         )
       }
-      onPickModel={(model: ModelMention) => setModelTags(addModelTag(modelTags, model))}
       slash={slash}
       onMediaFiles={webChat ? undefined : chatMedia.addFiles}
       onOriginalFiles={webChat ? undefined : addOriginals}

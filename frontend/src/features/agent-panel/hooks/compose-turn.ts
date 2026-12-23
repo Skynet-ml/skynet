@@ -2,27 +2,11 @@ import { toast } from "react-toastify";
 
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { joinLineComments, type LineComment } from "@/shared/ui/agent/line-comments";
-import type { ModelMention } from "@/shared/ui/agent/file-mentions";
+import { MAX_MODEL_TAGS } from "@/shared/ui/agent/model-tags";
 import { splitPastes, withFilePaths, type AttachedFile } from "@/shared/ui/agent/pasted-text";
 import type { AgentMessage, ModelTag } from "@/shared/ui/agent/types";
 
 import type { useChatMedia } from "./use-chat-media";
-
-// The server refuses a message with more tags.
-const MAX_MODEL_TAGS = 8;
-
-/** The tags of a draft after a pick in its "@" menu; a full draft keeps its tags and says why. */
-export function addModelTag(
-  tags: readonly ModelTag[],
-  { value, label }: ModelMention,
-): readonly ModelTag[] {
-  if (tags.some((tag) => tag.value === value)) return tags;
-  if (tags.length >= MAX_MODEL_TAGS) {
-    toast.info(formatMsg("agent.model_tags.limit", { count: MAX_MODEL_TAGS }));
-    return tags;
-  }
-  return [...tags, { value, label }];
-}
 
 /** A draft that is ready to send: its message, its file cards, and its stored files and tags. */
 interface ComposedTurn {
@@ -42,6 +26,7 @@ export function composeTurn({
   staging,
   lineComments,
   modelTags,
+  unclearModel,
   compacting,
 }: {
   draft: string;
@@ -50,6 +35,8 @@ export function composeTurn({
   staging: (draft: string) => boolean;
   lineComments: readonly LineComment[];
   modelTags: readonly ModelTag[];
+  /** The first tag whose model or effort is not available, as written. */
+  unclearModel: string | null;
   /** Whether a manual /compact runs. */
   compacting: boolean;
 }): ComposedTurn | null {
@@ -65,6 +52,14 @@ export function composeTurn({
     return null;
   }
   if (!trimmed && lineComments.length === 0 && media.length === 0) return null;
+  if (unclearModel) {
+    toast.info(formatMsg("agent.model_tags.unclear", { tag: unclearModel }));
+    return null;
+  }
+  if (modelTags.length > MAX_MODEL_TAGS) {
+    toast.info(formatMsg("agent.model_tags.limit", { count: MAX_MODEL_TAGS }));
+    return null;
+  }
   // A manual /compact holds text only, so a turn with files waits in the
   // composer; check it here, as the dataset's send goes after a render.
   if (compacting && media.some((m) => m.kind !== "document")) {

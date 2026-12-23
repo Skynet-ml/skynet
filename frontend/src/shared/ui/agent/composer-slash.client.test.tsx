@@ -10,9 +10,11 @@ import { File as NodeFile } from "node:buffer";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { saveSuggestion, suggestSignature } from "./next-prompt";
+import { withPins } from "./model-tags";
 import { midTurnOf, SteerQueue } from "./steer-queue";
 import { labelsOnlyValue, type SlashCommand, type SlashOption } from "./slash-commands";
 import { attachedFile, joinPastes, splitPastes } from "./pasted-text";
+import { undo } from "prosemirror-history";
 import type { EditorView } from "prosemirror-view";
 import { TextSelection } from "prosemirror-state";
 import { parseMarkdown, serializeMarkdown } from "./rich-markdown/markdown";
@@ -50,6 +52,12 @@ Object.assign(globalThis, {
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
 dom.window.matchMedia = (query: string) =>
   ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as never;
+// The provider logos' package reads these when a model tag loads it.
+Object.assign(globalThis, {
+  matchMedia: dom.window.matchMedia,
+  DOMRect: dom.window.DOMRect,
+  customElements: dom.window.customElements,
+});
 dom.window.HTMLElement.prototype.scrollIntoView = () => {};
 // ProseMirror measures the caret; jsdom has no layout, so every box is empty.
 const emptyRect = () => ({ x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 });
@@ -934,33 +942,200 @@ const TAG_MODELS = [
   { value: "codex-cli/gpt", name: "GPT-6", source: "Codex", label: "GPT-6 · Codex" },
 ];
 
-void test("a model picked in the @ menu goes to onPickModel and leaves its plain name", async () => {
-  const picked: string[] = [];
-  const composer = await mount("", false, undefined, ["src/opus.py"], {
-    models: TAG_MODELS,
-    onPickModel: (model) => picked.push(model.value),
+const EFFORT_MODELS = [
+  { ...TAG_MODELS[0]!, efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+  TAG_MODELS[1]!,
+];
+const options = () => [...document.querySelectorAll<HTMLElement>('[role="option"]')];
+const optionTexts = () => options().map((row) => row.textContent);
+const selectedOption = () =>
+  options().find((row) => row.getAttribute("aria-selected") === "true")?.textContent;
+const tagPieces = (root: ParentNode = document) =>
+  [...root.querySelectorAll<HTMLElement>("[data-skill-at^='model-']:not([data-model-icon])")].map(
+    (piece) => piece.textContent,
+  );
+async function caretAt(composer: Mounted, at: number) {
+  await React.act(async () => {
+    const view = composer.editor.pmView;
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at)));
   });
+}
+
+void test("a tag whose host left the list is no token, and the other host gets its full label", async () => {
+  const other = { ...TAG_MODELS[0]!, value: "copilot/opus", source: "Copilot", label: "Opus 5.5 · Copilot" };
+  const models = withPins([other], { "Opus 5.5": "claude-code/opus" });
+  const composer = await mount("ask @Opus 5.5 ", false, undefined, undefined, { models });
+  await React.act(async () => composer.editor.focus());
+  assert.deepEqual(tagPieces(), []);
+  await composer.type("ask @Opus 5.5 or @op");
+  assert.equal(options().length, 1, "the menu does not list the model that left");
+  await composer.press("Enter");
+  assert.equal(composer.value(), "ask @Opus 5.5 or @Opus 5.5 · Copilot ");
+  assert.deepEqual(tagPieces(), ["Opus 5.5 · Copilot"]);
+  await composer.unmount();
+});
+
+void test("a model without effort levels is tagged at once, as text with its logo", async () => {
+  const composer = await mount("", false, undefined, ["src/gpt.py"], { models: EFFORT_MODELS });
+  await React.act(async () => composer.editor.focus());
+  await composer.type("ask @gp");
+  const list = document.querySelector('[aria-label="Models, skills and files"]');
+  assert.equal(list?.querySelectorAll('[role="option"]').length, 2, "the model and the file match");
+  await composer.press("Enter");
+  assert.equal(composer.value(), "ask @GPT-6 ");
+  assert.equal(listbox(), null, "there is no second step");
+  assert.deepEqual(tagPieces(), ["GPT-6"], "the token starts at the name; the @ is hidden");
+  assert.match(
+    composer.editor.querySelector("[data-skill-at='model-0']:not([data-model-icon])")!.className,
+    /rounded-e-\[4px\] bg-primary\/15 text-foreground/,
+    "the skill token's own look",
+  );
+  // The logo's package loads on the first tag.
+  for (let i = 0; i < 100 && !composer.editor.querySelector("[data-model-icon] svg"); i++)
+    await React.act(() => new Promise<void>((resolve) => setTimeout(resolve, 100)));
+  const logo = composer.editor.querySelector("[data-model-icon]");
+  assert.ok(logo?.querySelector("svg"), "the provider's logo");
+  assert.equal(logo?.nextElementSibling?.textContent, "@");
+  assert.equal(logo?.nextElementSibling?.nextElementSibling?.textContent, "GPT-6");
+  assert.deepEqual(composer.sent, []);
+  await composer.unmount();
+});
+
+void test("a model with effort levels asks for the level; Enter twice takes the default", async () => {
+  const composer = await mount("", false, undefined, undefined, { models: EFFORT_MODELS });
   await React.act(async () => composer.editor.focus());
   await composer.type("ask @op");
-  const list = document.querySelector('[aria-label="Models, skills and files"]');
-  const rows = [...(list?.querySelectorAll('[role="option"]') ?? [])].map((r) => r.textContent);
-  assert.equal(rows.length, 2, "the model and the file both match");
-  assert.match(rows[0]!, /Opus 5\.5.*Claude Code/);
   await composer.press("Enter");
-  assert.equal(composer.value(), "ask Opus 5.5 ");
-  assert.deepEqual(picked, ["claude-code/opus"]);
+  assert.equal(composer.value(), "ask @op", "the first step changes no text");
+  assert.deepEqual(optionTexts(), ["Low", "MediumDefault", "High"]);
+  assert.equal(selectedOption(), "MediumDefault");
+  assert.equal(composer.editor.getAttribute("aria-controls"), listbox()?.id);
+  await composer.press("Enter");
+  assert.equal(composer.value(), "ask @Opus 5.5\u00a0Medium ");
+  assert.equal(listbox(), null);
+  assert.deepEqual(tagPieces(), ["Opus 5.5", "\u00a0Medium"]);
+
+  await composer.type("ask @op");
+  await composer.press("Enter");
+  await composer.press("ArrowDown");
+  await composer.press("Tab");
+  assert.equal(composer.value(), "ask @Opus 5.5\u00a0High ");
+  assert.deepEqual(composer.sent, []);
+  await composer.unmount();
+});
+
+void test("a model whose default level is unknown first offers a tag without a level", async () => {
+  const [opus] = EFFORT_MODELS;
+  const composer = await mount("", false, undefined, undefined, {
+    models: [{ ...opus!, defaultEffort: undefined }],
+  });
+  await React.act(async () => composer.editor.focus());
+  await composer.type("@op");
+  await composer.press("Enter");
+  assert.deepEqual(optionTexts(), ["Default", "Low", "Medium", "High"]);
+  await composer.press("Enter");
+  assert.equal(composer.value(), "@Opus 5.5 ");
+  await composer.unmount();
+});
+
+void test("Escape, Backspace and Back return from the effort step to the models", async () => {
+  const composer = await mount("", false, undefined, undefined, { models: EFFORT_MODELS });
+  await React.act(async () => composer.editor.focus());
+  await composer.type("ask @op");
+  const back = async () =>
+    React.act(async () =>
+      document.querySelector<HTMLElement>('button[aria-label="Back"]')!.click(),
+    );
+  for (const leave of [() => composer.press("Escape"), () => composer.press("Backspace"), back]) {
+    await composer.press("Enter");
+    assert.equal(options().length, 3);
+    await leave();
+    assert.equal(options().length, 1, "the model list is open again");
+    assert.match(optionTexts()[0]!, /^Opus 5\.5/);
+    assert.equal(composer.value(), "ask @op");
+  }
+  await composer.unmount();
+});
+
+void test("a click on a tag, or Alt+ArrowDown in it, changes its effort", async () => {
+  const composer = await mount("", false, undefined, undefined, { models: EFFORT_MODELS });
+  await React.act(async () => composer.editor.focus());
+  await composer.type("ask @Opus 5.5\u00a0High now");
+  assert.equal(listbox(), null);
+  const click = async () =>
+    React.act(async () =>
+      composer.editor.querySelector<HTMLElement>("[data-skill-at='model-0']")!.click(),
+    );
+  await click();
+  assert.equal(selectedOption(), "High", "the menu opens on the tag's own level");
+  await click();
+  assert.equal(listbox(), null, "a second click closes it");
+  await click();
+  await React.act(async () => {
+    options()[0]!.dispatchEvent(
+      new dom.window.MouseEvent("mousedown", { bubbles: true, cancelable: true }),
+    );
+  });
+  assert.equal(composer.value(), "ask @Opus 5.5\u00a0Low now");
+
+  await caretAt(composer, 8);
+  await composer.press("ArrowDown", { altKey: true });
+  assert.equal(selectedOption(), "Low");
+  await composer.press("ArrowDown");
+  await composer.press("Enter");
+  assert.equal(composer.value(), "ask @Opus 5.5\u00a0Medium now");
+  assert.deepEqual(composer.sent, []);
+  await composer.unmount();
+});
+
+void test("Backspace after a tag's effort removes the whole word; undo brings it back", async () => {
+  const composer = await mount("ask @Opus 5.5\u00a0High", false, undefined, undefined, {
+    models: EFFORT_MODELS,
+  });
+  await React.act(async () => composer.editor.focus());
+  await caretAt(composer, composer.editor.pmView.state.doc.content.size - 1);
+  await composer.press("Backspace");
+  assert.equal(composer.value(), "ask @Opus 5.5");
+  assert.deepEqual(tagPieces(), ["Opus 5.5"]);
+  await React.act(async () => {
+    undo(composer.editor.pmView.state, composer.editor.pmView.dispatch);
+  });
+  assert.deepEqual(tagPieces(), ["Opus 5.5", "\u00a0High"]);
+  await composer.unmount();
+});
+
+void test("a copied tag pastes as the same tag", async () => {
+  const composer = await mount("", false, undefined, undefined, { models: EFFORT_MODELS });
+  await composer.type("@Opus 5.5\u00a0High");
+  const view = composer.editor.pmView;
+  const copied = view.serializeForClipboard(view.state.doc.slice(0, view.state.doc.content.size));
+  assert.equal(copied.text, "@Opus 5.5\u00a0High");
+  await composer.type("");
+  await React.act(async () => {
+    view.pasteText(copied.text, new dom.window.Event("paste") as unknown as ClipboardEvent);
+  });
+  assert.deepEqual(tagPieces(), ["Opus 5.5", "\u00a0High"]);
+  await composer.unmount();
+});
+
+void test("a tag's hover card names the source and the effort", async () => {
+  const composer = await mount("", false, undefined, undefined, { models: EFFORT_MODELS });
+  await composer.type("ask @Opus 5.5\u00a0High");
+  const piece = composer.editor.querySelector("[data-skill-at='model-0']")!;
+  await React.act(async () => {
+    piece.dispatchEvent(new dom.window.MouseEvent("pointerover", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 800));
+  });
+  assert.match(document.body.textContent ?? "", /Opus 5\.5 · Claude Code · Effort: High/i);
   await composer.unmount();
 });
 
 void test("a signed-out CLI has one row in the @ menu that no click and no key picks", async () => {
-  const picked: string[] = [];
   const cli = { value: "kiro/", name: "Kiro", source: "Kiro", label: "Kiro", signedOut: true };
   const composer = await mount("", false, undefined, ["src/kirov.py"], {
     models: [...TAG_MODELS, cli],
-    onPickModel: (model) => picked.push(model.value),
   });
   await React.act(async () => composer.editor.focus());
-  const options = () => [...(listbox()?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])];
   await composer.type("ask @kiro");
   assert.equal(options().length, 2, "the CLI and the file both match");
   const row = options()[0]!;
@@ -973,7 +1148,6 @@ void test("a signed-out CLI has one row in the @ menu that no click and no key p
   assert.equal(composer.value(), "ask @kiro");
   await composer.press("Enter");
   assert.match(composer.value(), /src\/kirov\.py/, "Enter picks the file, the first row that can be picked");
-  assert.deepEqual(picked, []);
   await composer.unmount();
 });
 
@@ -991,17 +1165,13 @@ void test("Escape keeps the @ menu closed while the same @query grows", async ()
   await composer.unmount();
 });
 
-void test("typed text that looks like a tag tags nothing", async () => {
-  const picked: string[] = [];
-  const composer = await mount("", false, undefined, undefined, {
-    models: TAG_MODELS,
-    onPickModel: (model) => picked.push(model.value),
-  });
+void test("a typed @name is a tag, as a typed $skill is; inline code is not", async () => {
+  const composer = await mount("", false, undefined, undefined, { models: TAG_MODELS });
   await React.act(async () => composer.editor.focus());
-  await composer.type("ask @GPT-6 now");
+  await composer.type("ask @GPT-6 now, not `@GPT-6` or @GPT-6x");
+  assert.deepEqual(tagPieces(), ["GPT-6"]);
   await composer.press("Enter");
   assert.deepEqual(composer.sent, ["submit"]);
-  assert.deepEqual(picked, []);
   await composer.unmount();
 });
 
