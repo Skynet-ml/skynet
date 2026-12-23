@@ -43,7 +43,7 @@ SWEEP_SECONDS = 5.0
 BEAT_SECONDS = 2.0
 MAX_RUN_SECONDS = 60 * 60
 MAX_RUNS_AT_ONCE = 10
-# The cloud kills the process 120 s after the stop signal. The worker's own stop can block the event loop
+# The cloud kills the process 120 s after the stop signal. An in-process worker can block the event loop
 # for 30 s of them, and a cut turn needs some seconds to report its cost.
 CLOSE_SECONDS = 60.0
 BUSY_CODE = "agent.schedule.busy"
@@ -156,43 +156,61 @@ class ChatScheduleRunner:
         self._runs: dict[str, asyncio.Task[None]] = {}
         self._closing = asyncio.Event()
         self._close_task: asyncio.Task[None] | None = None
+        self._closed_at: float | None = None
+
+    @property
+    def seconds_closed(self) -> float:
+        """Return how long ago the stop signal closed the runner; 0 when none did."""
+        return 0.0 if self._closed_at is None else time.monotonic() - self._closed_at
 
     def start(self) -> None:
         """Start the sweep on the running event loop, when there is a database."""
         if self._engine is not None:
             self._loop_task = asyncio.get_running_loop().create_task(self._sweep_forever())
 
-    def close(self, grace: float = CLOSE_SECONDS) -> None:
+    def close(self, grace: float = CLOSE_SECONDS, then: Callable[[], None] | None = None) -> None:
         """Start no new run from now on, and stop the running ones after a while.
 
-        The first stop signal calls this on the event loop. The server ends only
-        after its last open stream, which can be too late: a killed run loses its
-        cost, and its loop then waits for the next day.
+        The first stop signal calls this on the event loop.
 
         Args:
             grace: Seconds that the running turns get to finish.
+            then: Called when no run is left. The hosted server begins its own stop there: a turn calls
+                its tools through this same server, so it can finish only while the server still answers.
         """
         self._closing.set()
         if self._close_task is None:
-            self._close_task = asyncio.get_running_loop().create_task(self._stop_after(grace))
+            self._closed_at = time.monotonic()
+            self._close_task = asyncio.get_running_loop().create_task(self._stop_after(grace, then))
 
-    async def _stop_after(self, grace: float) -> None:
-        """Stop the runner once the running turns had their time.
+    async def _stop_after(self, grace: float, then: Callable[[], None] | None) -> None:
+        """Stop the runner once the running turns finished or had their time.
 
         Args:
             grace: The seconds.
+            then: Called at the end, also after an error: without it the server would not stop.
         """
-        await asyncio.sleep(grace)
-        await self.stop()
+        try:
+            await self._end_sweep()
+            if self._runs and grace > 0:
+                await asyncio.wait(set(self._runs.values()), timeout=grace)
+            await self.stop()
+        finally:
+            if then is not None:
+                then()
 
-    async def stop(self) -> None:
-        """Stop the sweep, then stop the running turns; each stores what it has."""
-        self._closing.set()
+    async def _end_sweep(self) -> None:
+        """Wait until the sweep ended and each run that it claimed took its first step."""
         if self._loop_task is not None:
             # A cancel would lose the claims that the sweep's thread commits right now.
             await asyncio.wait({self._loop_task})
         # A task that is cancelled before its first step never runs, so it could not give its claim back.
         await asyncio.sleep(0)
+
+    async def stop(self) -> None:
+        """Stop the sweep, then stop the running turns; each stores what it has."""
+        self._closing.set()
+        await self._end_sweep()
         runs = list(self._runs.values())
         for task in runs:
             # A second cancel would cut the write of the first one's result.

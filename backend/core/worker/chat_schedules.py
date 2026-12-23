@@ -259,6 +259,9 @@ def _hold(row: ChatScheduleModel, now: datetime) -> bool:
     does not change the second case; without a limit there is nothing to protect.
     A single run repeats only when the user resumes it, so a lost run never holds it.
 
+    Every change of the money, the limit or the next time calls this, and so does the
+    claim. So the card shows the time at which the claim really lets the schedule run.
+
     Args:
         row: The schedule.
         now: The current time.
@@ -266,7 +269,8 @@ def _hold(row: ChatScheduleModel, now: datetime) -> bool:
     Returns:
         Whether it moved the next run.
     """
-    if row.daily_limit_cents is None:
+    # Without a next run there is nothing to move, for example while a single run goes on.
+    if row.daily_limit_cents is None or row.next_at is None:
         return False
     if row.kind != KIND_ONCE and row.unknown_day == _local_day(row, now):
         reason = "cost_unknown"
@@ -275,7 +279,7 @@ def _hold(row: ChatScheduleModel, now: datetime) -> bool:
     else:
         return False
     midnight = _next_midnight(row, now)
-    if row.next_at is not None and as_utc(row.next_at) >= midnight:
+    if as_utc(row.next_at) >= midnight:
         return False
     # One second before midnight, so a slot at midnight itself still counts.
     slot = _next_slot(row, midnight - timedelta(seconds=1)) if row.kind in (KIND_INTERVAL, KIND_CALENDAR) else None
@@ -285,17 +289,25 @@ def _hold(row: ChatScheduleModel, now: datetime) -> bool:
     return True
 
 
-def _end_hold(row: ChatScheduleModel, now: datetime) -> None:
-    """Let a schedule that waited for the next day run at its next slot, unless a rule still holds it.
+def _check_hold(row: ChatScheduleModel, now: datetime) -> None:
+    """Hold or free an active schedule after its limit or its known cost changed.
+
+    A freed single run keeps its chosen time. A freed self-paced loop runs soon, like
+    after a resume, because the wait that its own turn chose is gone.
 
     Args:
         row: The schedule.
         now: The current time.
     """
-    if row.status != ACTIVE or row.reason not in ("daily_limit", "cost_unknown"):
+    if row.status != ACTIVE:
         return
-    row.reason = None
-    row.next_at = now + MIN_WAIT if row.kind in (KIND_SELF_PACED, KIND_ONCE) else _next_slot(row, now)
+    # A held run whose new day already came is due; a new time would skip it.
+    if row.reason in ("daily_limit", "cost_unknown") and row.next_at is not None and as_utc(row.next_at) > now:
+        row.reason = None
+        if row.kind == KIND_ONCE:
+            row.next_at = max(as_utc(row.anchor_at), now + MIN_WAIT)
+        else:
+            row.next_at = now + MIN_WAIT if row.kind == KIND_SELF_PACED else _next_slot(row, now)
     _hold(row, now)
 
 
@@ -752,8 +764,7 @@ def set_limits(row: ChatScheduleModel, changes: dict[str, Any], now: datetime) -
     ):
         raise ScheduleRefusedError("invalid", "This end is already reached.")
     if row.status == ACTIVE:
-        # A higher limit lets the next slot of today run.
-        _end_hold(row, now)
+        _check_hold(row, now)
         # A single run counts from its start, so its count says nothing about its end.
         if row.kind != KIND_ONCE:
             _end_if_used_up(row, now)
@@ -794,9 +805,11 @@ def change_timing(
         # The new zone may call this moment another day; the money of today moves along.
         spent, unknown = spent_today(row, now), row.unknown_day == _local_day(row, now)
         row.timezone = rule.timezone if rule is not None else row.timezone
-        row.spent_cents, row.spent_day = spent, _local_day(row, now)
-        if unknown:
-            row.unknown_day = row.spent_day
+        today = now.astimezone(ZoneInfo(row.timezone)).date()
+        row.spent_cents, row.spent_day = spent, today.isoformat()
+        if row.unknown_day is not None:
+            # An older unknown cost must not become today's in a zone further west.
+            row.unknown_day = (today if unknown else today - timedelta(days=1)).isoformat()
         row.anchor_at = now
         slot = _next_slot(row, now)
     if slot is None or (row.ends_at is not None and slot > as_utc(row.ends_at)):
@@ -832,9 +845,11 @@ def set_next_run(session: Session, claimed_token: str, schedule_id: str, wait: t
     if row is None or row.status != ACTIVE or row.kind != KIND_SELF_PACED:
         raise ScheduleRefusedError("invalid", "The time of this schedule is fixed.")
     next_at = now + min(max(wait, MIN_WAIT), MAX_WAIT)
-    row.next_at = next_at
+    row.next_at, row.reason = next_at, None
+    # The user may have lowered the limit while this turn goes on.
+    _hold(row, now)
     row.updated_at = now
-    return next_at
+    return as_utc(row.next_at) if row.next_at is not None else next_at
 
 
 def end_own_schedule(session: Session, claimed_token: str, schedule_id: str, now: datetime) -> None:
@@ -971,6 +986,7 @@ def _free_claim(row: ChatScheduleModel, now: datetime) -> None:
         row.run_count = max(0, row.run_count - 1)
         if row.status == ACTIVE:
             row.next_at = now
+            _hold(row, now)
     row.lease_token = None
     row.lease_until = None
     row.started_at = None
@@ -1211,7 +1227,7 @@ def settle_run(session: Session, schedule_id: str, token: str, result: RunResult
         if row.unknown_token == token:
             # The real cost takes the place of the unknown one.
             row.unknown_day = row.unknown_token = None
-            _end_hold(row, now)
+        _check_hold(row, now)
         if row.kind == KIND_ONCE and result.outcome == "ok":
             _end(row, "done")
             row.last_error = None
@@ -1282,3 +1298,5 @@ def _settle_row(row: ChatScheduleModel, result: RunResult, now: datetime) -> Non
             _end(row, "done")
         else:
             _end_if_used_up(row, now)
+    if row.status == ACTIVE:
+        _hold(row, now)

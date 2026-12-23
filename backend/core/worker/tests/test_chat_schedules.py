@@ -1108,3 +1108,234 @@ def test_a_sparse_weekend_rule_starts_once_across_the_clock_change(engine: Engin
     _settle(engine, run, slot + timedelta(minutes=1))
     row = _row(engine, schedule_id)
     assert (row.status, row.reason, row.run_count) == ("ended", "end_date", 1)
+
+
+_NOON = datetime(2027, 3, 1, 12, 0, tzinfo=UTC)
+_TOMORROW = datetime(2027, 3, 2, tzinfo=UTC)
+# What today cost, in cents, and the day of a run with an unknown cost. The first limit is 100.
+_MONEY: dict[str, tuple[float, str | None]] = {
+    "none": (10, None),
+    "limit": (200, None),
+    "unknown": (10, "2027-03-01"),
+    "old": (10, "2027-02-28"),
+    "both": (200, "2027-03-01"),
+}
+# Each edit with the states that wait for the next day after it: for a repeating or self-paced loop, and for a
+# single run, which an unknown cost never holds.
+_HELD_AFTER: dict[str, tuple[set[str], set[str]]] = {
+    "raise": ({"unknown", "both"}, set()),
+    "lower": (set(_MONEY), set(_MONEY)),
+    "remove": (set(), set()),
+    "add": ({"limit", "unknown", "both"}, {"limit", "both"}),
+    "time": ({"limit", "unknown", "both"}, {"limit", "both"}),
+    "resume": ({"limit", "unknown", "both"}, {"limit", "both"}),
+}
+_NEW_LIMIT: dict[str, int | None] = {"raise": 500, "lower": 5, "remove": None, "add": 100}
+# Each kind's next run when it is free and when it waits, first with its own time and then with a new one.
+_TIMES: dict[str, tuple[tuple[datetime, datetime], tuple[datetime, datetime] | None]] = {
+    "interval": (
+        (_NOON + timedelta(minutes=10), _TOMORROW),
+        (_NOON + timedelta(minutes=20), _TOMORROW),
+    ),
+    "calendar": (
+        (_NOON.replace(hour=18), _TOMORROW.replace(hour=18)),
+        (_NOON.replace(hour=19), _TOMORROW.replace(hour=19)),
+    ),
+    "self_paced": ((_NOON + timedelta(minutes=1), _TOMORROW), None),
+    "once": ((_NOON.replace(hour=18), _TOMORROW), (_NOON.replace(hour=19), _TOMORROW)),
+}
+
+
+def _daily(at: str) -> ScheduleRule:
+    """Build a daily rule in UTC.
+
+    Args:
+        at: The time of day.
+
+    Returns:
+        The rule.
+    """
+    return ScheduleRule(frequency="daily", time=at, timezone="UTC")
+
+
+def _pause_and_resume(engine: Engine, schedule_id: str, now: datetime) -> None:
+    """Pause a schedule and resume it.
+
+    Args:
+        engine: The database.
+        schedule_id: The schedule.
+        now: The current time.
+    """
+    _change(engine, schedule_id, lambda _session, row: pause_schedule(row, now))
+    _change(engine, schedule_id, lambda session, row: resume_schedule(session, row, now))
+
+
+def _check_next(engine: Engine, schedule_id: str, now: datetime, expected: datetime, held: bool) -> None:
+    """Check that the card shows the expected time and that a claim runs then, and not before.
+
+    Args:
+        engine: The database.
+        schedule_id: The schedule.
+        now: The current time.
+        expected: The next run.
+        held: Whether the card names a hold.
+    """
+    assert _next(engine, schedule_id) == expected
+    assert (_view(engine, schedule_id, now)["reason"] in ("daily_limit", "cost_unknown")) is held
+    assert _claim(engine, schedule_id, expected - timedelta(seconds=1)) is None
+    assert _next(engine, schedule_id) == expected
+    assert _claim(engine, schedule_id, expected) is not None
+
+
+@pytest.mark.parametrize("state", _MONEY)
+@pytest.mark.parametrize(
+    ("kind", "edit"),
+    [(kind, edit) for kind in _TIMES for edit in _HELD_AFTER if edit != "time" or _TIMES[kind][1] is not None],
+)
+def test_every_edit_against_every_hold(engine: Engine, kind: str, edit: str, state: str) -> None:
+    """The card shows the time at which the next claim really runs (SCH-e-2, SCH-e-3)."""
+    timing: dict[str, dict[str, Any]] = {
+        "interval": {},
+        "calendar": {"interval": None, "rule": _daily("18:00")},
+        "self_paced": {"interval": None},
+        "once": {"interval": None, "first_at": _NOON.replace(hour=18)},
+    }
+    schedule_id = _add(engine, _NOON, kind=kind, **timing[kind])
+    spent, unknown_day = _MONEY[state]
+    values = {
+        "daily_limit_cents": None if edit == "add" else 100,
+        "spent_cents": spent,
+        "spent_day": "2027-03-01",
+        "unknown_day": unknown_day,
+        "unknown_token": "lost" if unknown_day else None,
+    }
+    with Session(engine) as session:
+        session.execute(update(ChatScheduleModel).values(**values))
+        session.commit()
+    _pause_and_resume(engine, schedule_id, _NOON)
+    if edit in _NEW_LIMIT:
+        limits = {"daily_limit_cents": _NEW_LIMIT[edit]}
+        _change(engine, schedule_id, lambda _session, row: set_limits(row, limits, _NOON))
+    elif edit == "time":
+        new: dict[str, dict[str, Any]] = {
+            "interval": {"interval": timedelta(minutes=20)},
+            "calendar": {"rule": _daily("19:00")},
+            "once": {"run_at": _NOON.replace(hour=19)},
+        }
+        _change(engine, schedule_id, lambda _session, row: change_timing(row, _NOON, **new[kind]))
+    else:
+        _pause_and_resume(engine, schedule_id, _NOON)
+    held = state in _HELD_AFTER[edit][kind == "once"]
+    times = _TIMES[kind][edit == "time"]
+    assert times is not None
+    _check_next(engine, schedule_id, _NOON, times[held], held)
+
+
+@pytest.mark.parametrize("state", _MONEY)
+@pytest.mark.parametrize(
+    ("before", "after", "today", "yesterday", "midnight"),
+    [
+        ("Asia/Tokyo", "UTC", "2027-03-02", "2027-03-01", datetime(2027, 3, 2, tzinfo=UTC)),
+        ("UTC", "Asia/Tokyo", "2027-03-01", "2027-02-28", datetime(2027, 3, 2, 15, tzinfo=UTC)),
+    ],
+    ids=["west", "east"],
+)
+def test_a_new_zone_keeps_todays_hold_and_starts_no_old_one(
+    engine: Engine, before: str, after: str, today: str, yesterday: str, midnight: datetime, state: str
+) -> None:
+    """The same moment is another day in the new zone; only what belongs to today moves along (SCH-e-5)."""
+    now = datetime(2027, 3, 1, 20, 0, tzinfo=UTC)
+    old_rule, new_rule = (ScheduleRule(frequency="hourly", timezone=zone) for zone in (before, after))
+    schedule_id = _add(engine, now, kind="calendar", interval=None, rule=old_rule, timezone=before)
+    spent, mark = _MONEY[state]
+    unknown_day = None if mark is None else yesterday if state == "old" else today
+    values = {"daily_limit_cents": 100, "spent_cents": spent, "spent_day": today, "unknown_day": unknown_day}
+    with Session(engine) as session:
+        session.execute(update(ChatScheduleModel).values(**values))
+        session.commit()
+    _pause_and_resume(engine, schedule_id, now)
+    _change(engine, schedule_id, lambda _session, row: change_timing(row, now, rule=new_rule))
+    held = state in ("limit", "unknown", "both")
+    # The card still says that a run's cost is unknown.
+    assert _view(engine, schedule_id, now)["cost_unknown"] is (mark is not None)
+    _check_next(engine, schedule_id, now, midnight if held else now + timedelta(hours=1), held)
+
+
+def test_a_run_over_the_limit_shows_the_next_day_at_once(engine: Engine) -> None:
+    """The card does not show a slot of today that the next claim would move (SCH-e-3)."""
+    schedule_id = _add(engine, _NOON)
+    now = _NOON + timedelta(minutes=10)
+    run = _claim(engine, schedule_id, now)
+    assert run is not None
+    _settle(engine, run, now, cents=600)
+    _check_next(engine, schedule_id, now, _TOMORROW, True)
+
+
+def test_a_late_cost_without_a_mark_also_reaches_the_limit(engine: Engine) -> None:
+    """The money of a run that lost its lease counts, so the card shows the wait at once (SCH-e-3)."""
+    schedule_id = _add(engine, _NOON)
+    run = _claim(engine, schedule_id, _NOON + timedelta(minutes=10))
+    assert run is not None
+    with Session(engine) as session:
+        session.execute(update(ChatScheduleModel).values(lease_token=None, lease_until=None, started_at=None))
+        session.commit()
+    now = _NOON + timedelta(minutes=11)
+    _settle(engine, run, now, cents=600)
+    _check_next(engine, schedule_id, now, _TOMORROW, True)
+
+
+def test_a_lower_limit_during_a_run_plans_no_second_single_run(engine: Engine) -> None:
+    """A single run that goes on has no next time, whatever the user changes."""
+    schedule_id = _add(engine, _NOON, kind="once", interval=None, first_at=_NOON + timedelta(minutes=10))
+    now = _NOON + timedelta(minutes=10)
+    assert _claim(engine, schedule_id, now) is not None
+    _change(engine, schedule_id, lambda _session, row: set_limits(row, {"daily_limit_cents": 0}, now))
+    row = _row(engine, schedule_id)
+    assert (row.status, row.reason, row.next_at) == ("active", None, None)
+
+
+def test_a_lower_limit_during_a_run_also_holds_the_time_its_turn_sets(engine: Engine) -> None:
+    """The loop's own turn cannot show a time that the limit forbids (SCH-e-3)."""
+    schedule_id = _add(engine, _NOON, kind="self_paced", interval=None)
+    now = _next(engine, schedule_id)
+    run = _claim(engine, schedule_id, now)
+    assert run is not None
+    _change(engine, schedule_id, lambda _session, row: set_limits(row, {"daily_limit_cents": 0}, now))
+    with Session(engine) as session:
+        assert set_next_run(session, run.token, schedule_id, timedelta(minutes=5), now) == _TOMORROW
+        session.commit()
+    assert _row(engine, schedule_id).reason == "daily_limit"
+
+
+def test_an_edit_does_not_skip_a_held_run_that_is_due(engine: Engine) -> None:
+    """The new day came, but no worker claimed yet: a new limit must not move the run (SCH-e-2)."""
+    schedule_id = _add(engine, _NOON, kind="calendar", interval=None, rule=_daily("18:00"))
+    with Session(engine) as session:
+        session.execute(update(ChatScheduleModel).values(spent_cents=600, spent_day="2027-03-01"))
+        session.commit()
+    _pause_and_resume(engine, schedule_id, _NOON)
+    due = _TOMORROW.replace(hour=18)
+    later = due + timedelta(seconds=5)
+    _change(engine, schedule_id, lambda _session, row: set_limits(row, {"daily_limit_cents": 900}, later))
+    assert _claim(engine, schedule_id, later) is not None
+
+
+def test_a_late_cost_of_another_run_leaves_the_unknown_one(engine: Engine) -> None:
+    """Only the lost run's own cost ends the wait that its unknown cost began (SCH-e-6)."""
+    schedule_id = _add(engine, _NOON)
+    first = _claim(engine, schedule_id, _NOON + timedelta(minutes=10))
+    assert first is not None
+    with Session(engine) as session:
+        session.execute(update(ChatScheduleModel).values(lease_token=None, lease_until=None, started_at=None))
+        session.commit()
+    second = _claim(engine, schedule_id, _NOON + timedelta(minutes=20))
+    assert second is not None
+    now = _NOON + timedelta(minutes=25)
+    assert _claim(engine, schedule_id, now) is None
+    _settle(engine, first, now, cents=1)
+    view = _view(engine, schedule_id, now)
+    assert (view["reason"], view["cost_unknown"], view["total_cents"]) == ("cost_unknown", True, 1)
+    assert _next(engine, schedule_id) == _TOMORROW
+    _settle(engine, second, now, cents=1)
+    view = _view(engine, schedule_id, now)
+    assert (view["reason"], view["cost_unknown"], view["total_cents"]) == (None, False, 2)

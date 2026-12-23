@@ -924,10 +924,11 @@ async def test_runs_that_time_out_reach_the_daily_limit(world: _World, monkeypat
     tasks = await world.runner.sweep()
     await asyncio.wait_for(world.held.wait(), 60)
     await _cut(world, monkeypatch, "timeout", tasks)
-    assert world.rows()[0].last_error == "timeout"
-    world.now = _next(world)
+    assert (world.rows()[0].last_error, world.rows()[0].reason) == ("timeout", "daily_limit")
+    # The card shows the next day at once, and no slot of today starts a run.
+    assert _next(world) > world.now + timedelta(hours=1)
+    world.now += timedelta(minutes=10)
     assert await world.sweep() == 0
-    assert world.rows()[0].reason == "daily_limit"
 
 
 async def test_a_cut_run_counts_its_cli_and_its_workspace(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1124,21 +1125,37 @@ async def test_a_cut_while_the_start_is_stored_gives_the_slot_back(
 async def test_the_first_stop_signal_ends_new_claims_and_then_the_running_turn(
     world: _World,
 ) -> None:
-    """The server may wait too long for its open streams, so the runs end on their own time."""
+    """Nothing new starts, the running turn gets its grace, and only then the server goes on to stop (SCH-e-7)."""
     await _loop_chat(world)
-    world.now = _next(world)
+    await _loop_chat(world)
+    first = _next(world)
+    with Session(world.engine) as session:
+        # The second chat's loop is due only after the signal.
+        session.get_one(ChatScheduleModel, world.rows()[1].id).next_at = first + timedelta(minutes=5)
+        session.commit()
+    world.now = first
     world.hold = asyncio.Event()
     world.turns.append(["Never said."])
     tasks = await world.runner.sweep()
     await asyncio.wait_for(world.held.wait(), 60)
-    world.runner.close(0.3)
+    ended = asyncio.Event()
+    begin = time.monotonic()
+    world.runner.close(1.0, ended.set)
+    # A second signal neither shortens the grace nor drops the first one's callback.
+    world.runner.close(0.0)
+    world.now = first + timedelta(minutes=6)
     assert await world.runner.sweep() == []
+    await asyncio.sleep(0.5)
     assert not tasks[0].done()
+    assert not ended.is_set()
     # The lifespan's own stop can come at any moment too, and it must not cut the result's write.
-    await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 60)
+    await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 30)
+    assert time.monotonic() - begin >= 1.0
+    await asyncio.wait_for(ended.wait(), 30)
     await world.runner.stop()
-    row = world.rows()[0]
+    row, other = world.rows()
     assert (row.lease_token, row.unknown_day, row.spent_cents) == (None, None, 40)
+    assert (other.lease_token, other.run_count) == (None, 0)
 
 
 async def test_a_second_stop_does_not_cut_the_first_ones_result(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1270,7 +1287,7 @@ async def test_a_cut_during_the_workspace_charge_counts_that_charge(
 
 @pytest.mark.parametrize("local", [False, True])
 async def test_the_stop_signal_closes_the_schedules_at_once(local: bool) -> None:
-    """Both signal handlers close the scheduler on the event loop, before the server waits for its streams."""
+    """Both handlers close the scheduler on the event loop; the hosted server's own stop waits for its runs."""
     closed = asyncio.Event()
     chained: list[int] = []
 
@@ -1287,6 +1304,20 @@ async def test_the_stop_signal_closes_the_schedules_at_once(local: bool) -> None
     if local:
         app_mod._local_stop_handler(loop, closed.set, original, 15, None)
     else:
-        app_mod._graceful_shutdown_handler(None, loop, closed.set, original, 15, None)
+        waiting: list[Any] = []
+
+        def close(then: Any) -> None:
+            """Stand for the runner, whose runs still go on.
+
+            Args:
+                then: The server's own stop.
+            """
+            waiting.append(then)
+            closed.set()
+
+        app_mod._graceful_shutdown_handler(None, loop, close, original, 15, None)
     await asyncio.wait_for(closed.wait(), 10)
+    if not local:
+        assert chained == []
+        waiting[0]()
     assert chained == [15]

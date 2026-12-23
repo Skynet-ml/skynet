@@ -554,15 +554,16 @@ _OPENAPI_TAGS = [
 def _graceful_shutdown_handler(
     worker: BackgroundWorker | None,
     loop: asyncio.AbstractEventLoop,
-    close_schedules: Callable[[], None],
+    close_schedules: Callable[..., None],
     original_handler: Any,
     signum: int,
-    frame: FrameType | None,
+    _frame: FrameType | None,
 ) -> None:
-    """Stop the background worker on SIGTERM, then chain to the original handler.
+    """Stop the background worker on SIGTERM, let the scheduled chats finish, then chain to the original handler.
 
-    Uvicorn waits for open streams before the lifespan ends, and the platform may
-    kill the process first. So the scheduled chats close now, not in the lifespan.
+    Uvicorn's handler closes the server at once, and with it the tools of every running
+    turn. So it waits until the scheduled chats ended or their time is over. Without a
+    running scheduled chat it follows immediately.
 
     Any prior handler that is neither ``SIG_DFL`` nor ``SIG_IGN`` is invoked
     so an outer process supervisor can still respond.
@@ -570,17 +571,17 @@ def _graceful_shutdown_handler(
     Args:
         worker: The background worker to stop, or ``None`` when not yet started.
         loop: The app's event loop.
-        close_schedules: Starts the end of the scheduled chats; runs on the loop.
+        close_schedules: Starts the end of the scheduled chats and calls ``then`` after it; runs on the loop.
         original_handler: The previously installed SIGTERM handler.
         signum: The signal number forwarded by the runtime.
-        frame: The current stack frame at signal delivery, or ``None``.
+        _frame: Unused; the original handler runs later, outside this frame.
     """
     logger.info("SIGTERM received, stopping worker gracefully")
-    loop.call_soon_threadsafe(close_schedules)
+    chained = callable(original_handler) and original_handler not in (signal.SIG_DFL, signal.SIG_IGN)
+    then = partial(original_handler, signum, None) if chained else None
+    loop.call_soon_threadsafe(partial(close_schedules, then=then))
     if worker:
         worker.stop()
-    if callable(original_handler) and original_handler not in (signal.SIG_DFL, signal.SIG_IGN):
-        original_handler(signum, frame)
 
 
 def _local_stop_handler(
@@ -989,7 +990,8 @@ def create_app(
             # A background judge score needs the app's database to store its outcome, so it ends first.
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(
-                    asyncio.to_thread(drain_judge_scores),
+                    # The scores also ran while the scheduled chats finished, and the platform counts that time.
+                    asyncio.to_thread(drain_judge_scores, schedule_runner.seconds_closed),
                     timeout=_LOCAL_STOP_STEP_SECONDS if settings.local_mode else None,
                 )
             if worker:

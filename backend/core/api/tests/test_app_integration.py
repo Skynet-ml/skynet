@@ -136,7 +136,7 @@ def test_lifespan_drains_judge_scores_before_it_stops_the_worker(mock_worker, mo
     with (
         patch("core.api.app.get_job_store", return_value=mock_job_store),
         patch("core.api.app.get_worker", return_value=mock_worker),
-        patch("core.api.app.drain_judge_scores", side_effect=lambda: order.append("drain") or 0),
+        patch("core.api.app.drain_judge_scores", side_effect=lambda _waited: order.append("drain") or 0),
         TestClient(create_app(registry=ServiceRegistry()), raise_server_exceptions=False),
     ):
         pass

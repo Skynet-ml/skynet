@@ -345,6 +345,25 @@ void test("a run of unknown cost shows as such, with the next run and no invente
   );
 });
 
+void test("the unknown cost stays visible beside a later error, pause or run", async () => {
+  const lost = { ...loop, cost_unknown: true, spent_today_cents: 0 } as ChatSchedule;
+  const states: Array<[Partial<ChatSchedule>, RegExp]> = [
+    [{ last_error: "timeout" }, /Next run: /],
+    [{ last_error: "HTTP 500: boom" }, /Next run: /],
+    [{ last_error: null, running: true, reason: "cost_unknown" }, /not known/],
+    [{ last_error: "timeout", status: "paused", reason: "failures" }, /The run took too long/],
+    [{ last_error: "boom", status: "paused", reason: "failures" }, /The run had an error\./],
+    [{ last_error: "boom", status: "paused", reason: "user" }, /The run had an error\./],
+    [{ last_error: "interrupted", status: "ended", reason: "stopped" }, /interrupted/],
+  ];
+  for (const [state, also] of states) {
+    const text = await cardText({ ...lost, ...state } as ChatSchedule);
+    assert.equal(text.split("A run was interrupted. Its cost is not known.").length, 2, text);
+    assert.equal(text.split("interrupted").length, 2, text);
+    assert.match(text, also);
+  }
+});
+
 void test("an untouched limits form sends nothing after the row changed under it", async () => {
   const { container, unmount } = await mount(<ScheduleCard call={call({ schedule: loop })} />);
   await click(button(container, "Change end and limits"));

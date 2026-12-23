@@ -1806,19 +1806,22 @@ def test_the_drain_waits_for_a_background_score_and_the_registry_releases_it(
     _wait_for_thread("repo-judge-score")
 
 
-def test_the_drain_stops_at_its_bound_when_a_score_hangs(judge: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Return at the bound with the count of scores that still run, so the shutdown is not stuck."""
+@pytest.mark.parametrize(("bound", "waited"), [(0.2, 0.0), (60, 59.8), (60, 90.0)])
+def test_the_drain_stops_at_its_bound_when_a_score_hangs(
+    judge: Any, monkeypatch: pytest.MonkeyPatch, bound: float, waited: float
+) -> None:
+    """Return at the bound with the count of scores that still run, so the shutdown is not stuck; earlier waiting counts."""
     client, _engine, _record = judge
     draft_id = _complete_draft(client)
     monkeypatch.setattr(remote_mcp_repo, "_IN_FLIGHT", set())
     monkeypatch.setattr(remote_mcp_repo, "_JUDGE_ANSWER_SECONDS", 0.2)
-    monkeypatch.setattr(remote_mcp_repo, "_DRAIN_SECONDS", 0.2)
+    monkeypatch.setattr(remote_mcp_repo, "_DRAIN_SECONDS", bound)
     slow = _SlowJudge({"status": "scored", "score": 0.75})
     monkeypatch.setattr(remote_mcp_repo, "judge_call", slow)
     assert _payload(_judge(client, draft_id))["status"] == "in_progress"
     assert slow.started.wait(10)
     started = time.monotonic()
-    assert remote_mcp_repo.drain_judge_scores() == 1
+    assert remote_mcp_repo.drain_judge_scores(waited) == 1
     assert time.monotonic() - started < 5
     slow.release.set()
     _wait_for_thread("repo-judge-score")
