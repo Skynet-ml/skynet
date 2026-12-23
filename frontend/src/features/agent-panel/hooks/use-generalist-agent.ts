@@ -1734,11 +1734,11 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     (key: string, text: string, turn?: QueuedTurn, first = false) => {
       let messages = sessionsRef.current.get(key)?.messages ?? [];
       const refused = messages.at(-1);
+      const queue = steerQueueFor(key);
+      queue.release(refused?.unsent ?? false);
       if (refused?.unsent) {
-        const queue = steerQueueFor(key);
         queue.setBusy(true);
         queue.enqueue(text, turn, first);
-        queue.release();
         messages = messages.slice(0, -1);
         text = refused.content;
         turn = queuedTurn(refused);
@@ -1830,7 +1830,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       if (edited?.unsent) {
         // The server has no copy of it, so the new text goes in its place.
         patchMessages(key, (prev) => prev.slice(0, messageIndex));
-        steerQueueFor(key).release();
+        steerQueueFor(key).release(true);
         sendTurn(key, trimmed, queuedTurn({ ...edited, hidden: false }));
         return;
       }
@@ -1844,10 +1844,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const refused = current.at(-1);
       if (refused?.unsent) {
         // The edit cuts the chat, so the refused message waits in the queue and goes after the edit.
+        queue.release(true);
         queue.setBusy(true);
         queue.enqueue(refused.content, queuedTurn(refused), true);
-        queue.release();
-      } else queue.pause();
+      } else {
+        queue.pause();
+        queue.release(false);
+      }
       const rt = runtimesRef.current.get(key);
       if (rt && sessionsRef.current.get(key)?.compacting?.reason === "manual") rt.syncCostAfterTurn = "due";
       // The edit replaces the history, not a hidden request (a wizard Back)
@@ -1889,15 +1892,20 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     const lastUser = current[lastUserIndex];
     if (!lastUser) return;
     const truncated = current.slice(0, lastUserIndex);
+    const queue = steerQueueFor(key);
+    const released = queue.release(true);
     if (lastUser.unsent) {
       // The server has no copy of it, so it goes as a new one.
       patchMessages(key, () => truncated);
-      steerQueueFor(key).release();
       sendTurn(key, lastUser.content, queuedTurn(lastUser));
       return;
     }
     const { regenerate, editUserTurn } = retryMode(runtimesRef.current.get(key)?.unsavedEdit ?? null);
-    steerQueueFor(key).pause();
+    if (!released) {
+      // This replaces a turn that did not fail, so the tray waits for the user, as after an edit.
+      queue.pause();
+      queue.release(false);
+    }
     requestRun(
       key,
       lastUser.content,

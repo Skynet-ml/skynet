@@ -750,7 +750,7 @@ for (const hold of ["failure", "Stop"]) {
     queue.setBusy(false, true);
     await flush();
     assert.deepEqual([sent, queue.getSnapshot().paused], [[], true]);
-    queue.release();
+    queue.release(true);
     queue.setBusy(true);
     queue.setBusy(false);
     await flush();
@@ -777,4 +777,40 @@ test("a message with files goes as its own turn with them, never as text only", 
     await flush();
   }
   assert.deepEqual(sent, [["hidden", { hidden: true }], ["later", undefined], ["", extra]]);
+});
+
+test("each way that a hold ends or stays", async () => {
+  type Queue = SteerQueue;
+  const HOLDS: Record<string, (q: Queue) => void> = {
+    failure: (q) => q.setBusy(false, true),
+    stop: (q) => (q.pause(), q.setBusy(false)),
+  };
+  const EXITS: Record<string, (q: Queue) => void> = {
+    "the failed message goes again": (q) => q.release(true),
+    "another message goes": (q) => q.release(false),
+    "a new follow-up waits": (q) => (q.setBusy(true), q.enqueue("new")),
+    nothing: () => {},
+  };
+  const rows: Record<string, string[]> = {};
+  for (const [hold, start] of Object.entries(HOLDS)) {
+    for (const tray of ["visible", "hidden"]) {
+      const ended = (rows[`${hold}, ${tray}`] = [] as string[]);
+      for (const [exit, leave] of Object.entries(EXITS)) {
+        const { queue } = setup();
+        queue.setBusy(true);
+        queue.enqueue("first", tray === "hidden" ? { hidden: true } : undefined);
+        start(queue);
+        assert.equal(queue.getSnapshot().paused, true);
+        leave(queue);
+        if (!queue.getSnapshot().paused) ended.push(exit);
+      }
+    }
+  }
+  const any = ["the failed message goes again", "another message goes", "a new follow-up waits"];
+  assert.deepEqual(rows, {
+    "failure, visible": ["the failed message goes again"],
+    "failure, hidden": any,
+    "stop, visible": [],
+    "stop, hidden": any,
+  });
 });

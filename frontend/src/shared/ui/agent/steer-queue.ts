@@ -71,7 +71,7 @@ export class SteerQueue {
   private queued: PendingMessage[] = [];
   private steering: SteerEntry[] = [];
   private busy = false;
-  // A failed turn's hold ends when the user sends the failed message again; a Stop's hold does not.
+  // Why the queue is held. `release` states when a hold ends.
   private paused: false | "stop" | "failure" = false;
   private settling = 0;
   private turn = 0;
@@ -449,8 +449,8 @@ export class SteerQueue {
   enqueue(text: string, extra?: QueuedTurn, first = false): void {
     const trimmed = text.trim();
     if (!trimmed && !extra) return;
-    // A Stop held an earlier tray; once that tray is gone, new input is a new intent.
-    if (this.paused && !this.holdsInput()) this.paused = false;
+    // Once the held tray is gone, new input is a new intent.
+    if (!this.showsInput()) this.paused = false;
     const item = { id: this.makeId(), text: trimmed, ...(extra ? { extra } : {}) };
     this.queued = first ? [item, ...this.queued] : [...this.queued, item];
     if (first) this.trayOrder.unshift(item.id);
@@ -459,10 +459,19 @@ export class SteerQueue {
     this.schedulePump();
   }
 
-  /** End the hold of a failed turn: the user sends its message again, and the rest follows it. */
-  release(): void {
-    if (this.paused === "failure") this.paused = false;
+  /**
+   * The user starts a turn; `again` when it sends the failed message again. This is the one rule
+   * for the end of a hold, besides a send from the tray (`promote`, `interrupt`) and `clear`:
+   * - A failed turn's hold ends when its message goes again, and the rest follows that turn.
+   * - A Stop's hold stays, because the tray shows it and the user can send from there.
+   * - A hold with nothing in the tray ends with any turn, because the user cannot see or end it.
+   * Returns whether a hold ended.
+   */
+  release(again: boolean): boolean {
+    const held = this.paused !== false;
+    if ((again && this.paused === "failure") || !this.showsInput()) this.paused = false;
     this.emit();
+    return held && !this.paused;
   }
 
   /** Remove every queued follow-up and return them, to move them to another chat. */
@@ -548,7 +557,13 @@ export class SteerQueue {
   }
 
   private holdsInput(): boolean {
-    return this.hasPending() || this.settling > 0 || this.withdrawals.size > 0;
+    return this.queued.length > 0 || this.showsInput();
+  }
+
+  /** `holdsInput`, without the hidden messages that the tray does not show. */
+  private showsInput(): boolean {
+    return this.queued.some((item) => !item.extra?.hidden) || this.steering.length > 0 ||
+      this.settling > 0 || this.withdrawals.size > 0;
   }
 
   private makeId(): string {

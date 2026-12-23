@@ -2179,6 +2179,14 @@ async function guardedTab(runNow: boolean) {
       tab.store({ role: "assistant", content: "hi" });
       await chat.finish(call, { updated_from: before, updated_at: time(server.now) });
     },
+    /** End the request that waits with a network error. */
+    fail: async () => {
+      const call = calls[served++]!;
+      await chat.act(() => {
+        call.handlers.onError!("network");
+        call.close();
+      });
+    },
     /** Answer the request that waits, and each one that the chat's queue sends after it. */
     serveAll: async () => {
       do await tab.serve();
@@ -2318,5 +2326,139 @@ for (const [what, { act, text, files = 0, edits }] of Object.entries(REFUSED)) {
         }
       });
     }
+  }
+}
+
+/** How the resend of a refused message ends, and what the user does next. `sent` is each request after that resend. */
+const HOLD_EXITS: Record<
+  string,
+  { act: (t: GuardedTab, fail: () => Promise<void>) => Promise<void>; sent: string[]; visibleSent?: string[] }
+> = {
+  "the resend works": { act: (t) => t.serveAll(), sent: ["WAITS"] },
+  "refused again, then Retry": {
+    act: async (t) => {
+      t.runNow = true;
+      await t.serveAll();
+      for (let i = 0; i < 2; i++) await t.chat.poll();
+      await t.again();
+    },
+    sent: ["AAA", "WAITS"],
+  },
+  "network error, then Retry": {
+    act: async (t, fail) => {
+      await fail();
+      await t.again();
+    },
+    sent: ["AAA", "WAITS"],
+  },
+  "two network errors, then Retry": {
+    act: async (t, fail) => {
+      await fail();
+      await t.chat.act(() => t.chat.agent().retry());
+      await fail();
+      await t.again();
+    },
+    sent: ["AAA", "AAA", "WAITS"],
+  },
+  // The tray shows a visible message, so it waits there for the user.
+  "network error, then a new send": {
+    act: async (t, fail) => {
+      await fail();
+      await t.say("NEXT");
+    },
+    sent: ["NEXT", "WAITS"],
+    visibleSent: ["NEXT"],
+  },
+  "network error, then an edit": {
+    act: async (t, fail) => {
+      await fail();
+      await t.edit("AAA", "AAA!");
+    },
+    sent: ["AAA!", "WAITS"],
+    visibleSent: ["AAA!"],
+  },
+  Stop: {
+    act: async (t, fail) => {
+      await t.chat.act(() => t.chat.agent().stop());
+      await fail();
+    },
+    sent: [],
+  },
+  "Stop, then a new send": {
+    act: async (t, fail) => {
+      await t.chat.act(() => t.chat.agent().stop());
+      await fail();
+      await t.say("NEXT");
+    },
+    sent: ["NEXT", "WAITS"],
+    visibleSent: ["NEXT"],
+  },
+  "Stop, then Retry": {
+    act: async (t, fail) => {
+      await t.chat.act(() => t.chat.agent().stop());
+      await fail();
+      await t.again();
+    },
+    sent: ["AAA", "WAITS"],
+    visibleSent: ["AAA"],
+  },
+  "the chat is deleted": {
+    act: async (t, fail) => {
+      await t.chat.act(() => t.chat.agent().discardConversation("c1"));
+      await fail();
+    },
+    sent: [],
+  },
+  "network error, another chat and back, then Retry": {
+    act: async (t, fail) => {
+      await fail();
+      await t.chat.act(() => t.chat.agent().newSession());
+      await t.chat.act(() => t.chat.agent().activateConversation("c1"));
+      await t.again();
+    },
+    sent: ["AAA", "WAITS"],
+  },
+  "another chat while the resend works": {
+    act: async (t) => {
+      await t.chat.act(() => t.chat.agent().newSession());
+      await t.serveAll();
+      await t.chat.act(() => t.chat.agent().activateConversation("c1"));
+    },
+    sent: ["WAITS"],
+  },
+};
+
+for (const [how, { act, sent, visibleSent = sent }] of Object.entries(HOLD_EXITS)) {
+  for (const hidden of [true, false]) {
+    test(`a ${hidden ? "hidden" : "visible"} request behind a refused message: ${how}`, async () => {
+      const tab = await guardedTab(true);
+      const { chat } = tab;
+      const requests = (from: number) => tab.requests.slice(from).map(({ req }) => req.user_message);
+      try {
+        tab.store({ role: "user", content: "one" }, { role: "assistant", content: "hi" });
+        await chat.open();
+        await tab.say("AAA");
+        for (let i = 0; i < 2; i++) await chat.poll();
+        await chat.act(() => chat.agent().send("WAITS", undefined, { hidden }));
+        const from = tab.requests.length;
+        assert.equal(tab.requests.at(-1)!.req.user_message, "AAA");
+        await act(tab, tab.fail);
+        for (let i = 0; i < 2; i++) await chat.poll();
+        const expected = hidden ? sent : visibleSent;
+        assert.deepEqual(requests(from), expected);
+        // The user can always see what is still held.
+        const held = !expected.includes("WAITS") && how !== "the chat is deleted";
+        const { queued, paused } = chat.agent().midTurn;
+        assert.deepEqual([queued.map((m) => m.text), paused], [held && !hidden ? ["WAITS"] : [], held]);
+        if (held || how === "the chat is deleted") return;
+        // Nothing holds a later follow-up.
+        await chat.act(() => chat.agent().send("LAST"));
+        await chat.act(() => chat.agent().midTurn.queue("QQQ"));
+        await tab.serveAll();
+        assert.deepEqual(requests(from), [...expected, "LAST", "QQQ"]);
+      } finally {
+        await chat.unmount();
+      }
+    });
   }
 }
