@@ -87,6 +87,8 @@ class SubagentRun:
         effort: The effort, or ``None``.
         title: The short name of the task.
         stop: Set to stop only this subagent.
+        writes: Whether it can change files in the chat's folder.
+        beside: The other subagents that could change files there while it worked.
         state: What it does now.
         report: Its report, or the reason it has none.
         collected: Whether the main agent got the end.
@@ -102,6 +104,8 @@ class SubagentRun:
     effort: str | None
     title: str
     stop: threading.Event
+    writes: bool = False
+    beside: list[str] = field(default_factory=list)
     state: RunState = "working"
     report: str = ""
     collected: bool = False
@@ -119,6 +123,19 @@ class SubagentRun:
         """
         self.state, self.report, self.ended_at = state, report, time.monotonic()
         self.ended.set()
+
+    def folder_note(self) -> str:
+        """Tell the main agent which other subagents could change the same files at the same time.
+
+        Returns:
+            The note, or an empty string when there was no such subagent.
+        """
+        if not self.beside:
+            return ""
+        return (
+            f"This subagent can change files in the chat's folder, and so can {', '.join(self.beside)} at the same "
+            "time. If their tasks change the same files, run them one after the other, and check the files now."
+        )
 
 
 class SubagentRuns:
@@ -143,6 +160,10 @@ class SubagentRuns:
             run: The task.
         """
         with self._lock:
+            for other in self._runs:
+                if run.writes and other.writes and other.helper != run.helper and not other.ended.is_set():
+                    run.beside.append(other.helper)
+                    other.beside.append(run.helper)
             self._runs.append(run)
 
     def all(self) -> list[SubagentRun]:
@@ -270,6 +291,8 @@ def run_state(run: SubagentRun, room: int | None = None) -> dict[str, Any]:
     }
     if run.ended.is_set():
         state |= cut_result(run.report, room)
+    if note := run.folder_note():
+        state["shared_folder"] = note
     return state
 
 

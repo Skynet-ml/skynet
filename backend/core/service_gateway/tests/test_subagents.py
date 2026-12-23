@@ -66,7 +66,7 @@ from core.storage.models import AgentApprovalModel, Base
 
 
 def _report(text: str) -> str:
-    """Take the helper id off the end of the text that a finished subagent gives its parent.
+    """Take the helper id and the warning about a shared folder off the end of the text that a finished subagent gives its parent.
 
     Args:
         text: The tool's result.
@@ -74,7 +74,9 @@ def _report(text: str) -> str:
     Returns:
         The subagent's report.
     """
-    report, found = re.subn(r"\n\n\(helper id: [0-9a-f]{12}\)$", "", text)
+    report, found = re.subn(
+        r"(\n\n\(This subagent can change files [^)]*\))?\n\n\(helper id: [0-9a-f]{12}\)$", "", text
+    )
     assert found == 1, text
     return report
 

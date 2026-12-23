@@ -198,6 +198,32 @@ async def test_a_long_helper_gives_the_main_cli_its_id_and_state(monkeypatch: py
         assert "did one" in await cli.text(SUBAGENT_TASKS_TOOL, action="wait", helpers=[run.helper])
 
 
+async def test_helpers_that_write_in_one_folder_at_one_time_are_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each result names the other helper, on both kinds of host, so the main agent can use an order."""
+    helpers = _Helpers(monkeypatch)
+    helpers.release.clear()
+    async with _main_cli(helpers) as cli:
+        assert "run them one after the other" not in await cli.text(SUBAGENT_TOOL, task="one", wait=False)
+        second = await cli.text(SUBAGENT_TOOL, task="two", model="codex-cli/gpt", wait=False)
+        one, two = helpers.runs.all()
+        assert f"and so can {one.helper} at the same time" in second
+        assert second.endswith(f"(helper id: {two.helper})")
+        helpers.release.set()
+        rows = [json.loads(line) for line in (await cli.text(SUBAGENT_TASKS_TOOL, action="wait")).splitlines()]
+        assert [run.helper in row["shared_folder"] for run, row in zip((two, one), rows, strict=True)] == [True, True]
+        assert "one after the other" not in await cli.text(SUBAGENT_TOOL, task="three")
+
+
+async def test_helpers_of_a_chat_in_plan_mode_only_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Helpers that cannot change files may work together with no warning."""
+    helpers = _Helpers(monkeypatch, plan=True)
+    helpers.release.clear()
+    async with _main_cli(helpers) as cli:
+        await cli.text(SUBAGENT_TOOL, task="one", wait=False)
+        assert "one after the other" not in await cli.text(SUBAGENT_TOOL, task="two", wait=False)
+        helpers.release.set()
+
+
 async def test_a_failure_reaches_the_main_cli_as_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
     """The reason is a delivered end too."""
     helpers = _Helpers(monkeypatch)

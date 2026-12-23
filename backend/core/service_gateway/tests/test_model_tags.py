@@ -28,6 +28,7 @@ from core.service_gateway.agents.subagents import (
     SUBAGENT_TOOL,
     HelperTask,
     HelperThread,
+    PlanLimits,
     SubagentCatalog,
     SubagentPickError,
     SubagentRouting,
@@ -142,12 +143,15 @@ def test_the_note_lists_each_earlier_helper_once_by_its_first_task() -> None:
 class _Helpers:
     """The ``subagent`` tool over a fake nested Pi turn and a fake child CLI turn."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, earlier: tuple[HelperTask, ...] = ()) -> None:
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, earlier: tuple[HelperTask, ...] = (), plan: bool = False
+    ) -> None:
         """Build the tool.
 
         Args:
             monkeypatch: Replaces the nested Pi turn.
             earlier: The stored chat's finished tasks.
+            plan: Whether the chat is in plan mode.
         """
         self.turn = _Turn()
         self.marks: list[dict[str, Any]] = []
@@ -178,6 +182,7 @@ class _Helpers:
             run_cli=self._cli,
             runs=self.runs,
             owner="ada",
+            plan=PlanLimits(lambda model: True, frozenset()) if plan else None,
         )
 
     async def _work(self, emit: Any) -> None:

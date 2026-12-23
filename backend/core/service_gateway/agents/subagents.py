@@ -1142,6 +1142,19 @@ def _stop_reason(run: SubagentRun) -> str:
     return AGENT_STOPPED_REPORT if run.agent_stopped else STOPPED_REPORT
 
 
+def _helper_end(run: SubagentRun) -> str:
+    """Return what the main agent gets after each result: the folder warning, then the id to continue with.
+
+    Args:
+        run: The task.
+
+    Returns:
+        The text that ends the result.
+    """
+    note = run.folder_note()
+    return (f"\n\n({note})" if note else "") + f"\n\n(helper id: {run.helper})"
+
+
 def subagent_tool(
     *,
     routing: SubagentRouting,
@@ -1471,7 +1484,7 @@ def subagent_tool(
         """
         return (
             f"Subagent {run.helper} works on this task with {run.model}. "
-            f"Get its report with {SUBAGENT_TASKS_TOOL}, action wait.\n\n(helper id: {run.helper})"
+            f"Get its report with {SUBAGENT_TASKS_TOOL}, action wait.{_helper_end(run)}"
         )
 
     def joined(run: SubagentRun) -> str:
@@ -1496,12 +1509,12 @@ def subagent_tool(
             return (
                 f"Subagent {run.helper} still works on this task with {run.model}. It goes on, so do not start it "
                 f"again. Do your other work, then get its report with {SUBAGENT_TASKS_TOOL}, action wait."
-                f"\n\n(helper id: {run.helper})"
+                f"{_helper_end(run)}"
             )
         table.deliver([run])
         if run.state == "failed":
-            raise RuntimeError(f"{run.report}\n\n(helper id: {run.helper})")
-        return f"{run.report}\n\n(helper id: {run.helper})"
+            raise RuntimeError(f"{run.report}{_helper_end(run)}")
+        return f"{run.report}{_helper_end(run)}"
 
     def start_one(
         task: str,
@@ -1641,7 +1654,7 @@ def subagent_tool(
         }
         # Registered before the row shows, so a Stop from the row always finds the subagent.
         stop = get_subagent_stops().add(call_id, owner) if owner else threading.Event()
-        run = SubagentRun(call_id, helper or call_id, picked, picked_effort, title or _short(task), stop)
+        run = SubagentRun(call_id, helper or call_id, picked, picked_effort, title or _short(task), stop, plan is None)
         with lock:
             said[call_id] = ""
         try:
@@ -1720,7 +1733,7 @@ def subagent_tool(
                 keep(run, task, "stopped", _stop_reason(run))
                 future.cancel()
                 end("stopped", _stop_reason(run), "stopped")
-                return f"{_stop_reason(run)}\n\n(helper id: {run.helper})"
+                return f"{_stop_reason(run)}{_helper_end(run)}"
             if failure is not None:
                 raise failure
         except BaseException as error:
@@ -1729,10 +1742,10 @@ def subagent_tool(
                 keep(run, task, state, str(error))
                 end(state, str(error), "error")
                 if state == "failed" and isinstance(error, Exception):
-                    raise RuntimeError(f"{error}\n\n(helper id: {run.helper})") from error
+                    raise RuntimeError(f"{error}{_helper_end(run)}") from error
             raise
         end("done", report, "ok")
-        return f"{report}\n\n(helper id: {run.helper})"
+        return f"{report}{_helper_end(run)}"
 
     return dspy.Tool(
         subagent,
