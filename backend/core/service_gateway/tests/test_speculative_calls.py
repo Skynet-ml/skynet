@@ -12,7 +12,6 @@ import dspy
 import pytest
 
 from ..agents import code_mode as code_mode_module
-from ..agents import code_mode_text as code_mode_text_module
 from ..agents import speculative_calls as module
 from ..agents.code_mode import observe_calls
 from ..agents.generalist import ApprovalRegistry, _wrap_tool_with_approval, approval_key
@@ -551,25 +550,20 @@ async def test_an_early_read_that_needs_the_user_has_one_row_with_its_card(monke
     assert "more" not in outcome
 
 
-def _report_one_call(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make the report of a failed script list one call, so that it names the total.
+def _reported(text: str) -> list[str]:
+    """Give the lines of the ``calls`` part of a script's report.
 
     Args:
-        monkeypatch: Changes the limit.
+        text: The report.
+
+    Returns:
+        One line per call.
     """
-    for module_ in (code_mode_module, code_mode_text_module):
-        monkeypatch.setattr(module_, "REPORTED_CALLS", 1)
+    return text.partition("<calls>\n")[2].partition("\n</calls>")[0].splitlines()
 
 
-async def test_the_report_counts_the_calls_of_the_script_and_not_the_early_reads(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A used read, a thrown away one and one that the script never makes give the total of the script's own calls.
-
-    Args:
-        monkeypatch: Shortens the list.
-    """
-    _report_one_call(monkeypatch)
+async def test_the_report_lists_the_calls_of_the_script_and_not_the_early_reads() -> None:
+    """A used read, a thrown away one and one that the script never makes give only the script's own calls."""
     ran: list[str] = []
 
     def read(path: str) -> str:
@@ -591,12 +585,11 @@ async def test_the_report_counts_the_calls_of_the_script_and_not_the_early_reads
         pass
     await script.guess("used")
     await script.guess("never")
-    assert script.driver.code_mode._scripts["code-1"].made == 0
     for seq, path in enumerate(["used", "old", "late"]):
         assert (await script.driver.call(seq, _READ, path))["ok"]
     error = (await script.driver.end(error="boom"))["error"]
-    assert "The last 1 of 3 calls" in error
-    assert "never" not in error
+    assert _reported(error) == [f"- {_READ} ok"] * 3
+    assert f"Tools called: {_READ} ×3." in error
     assert ran == ["old", "used", "never", "old", "late"]
     assert script.early.hits == 1
     assert script.rows() == [("used", "ok"), ("old", "ok"), ("late", "ok")]
@@ -604,18 +597,14 @@ async def test_the_report_counts_the_calls_of_the_script_and_not_the_early_reads
 
 
 @pytest.mark.parametrize("stop", ["halt", "close"])
-async def test_an_early_read_that_the_end_of_the_script_cancels_has_no_row(
-    monkeypatch: pytest.MonkeyPatch, stop: str
-) -> None:
+async def test_an_early_read_that_the_end_of_the_script_cancels_has_no_row(stop: str) -> None:
     """The real call never took the result, so the chat gets no row for it, also not after the end.
 
-    A stopped script does not wait for the slow read, and its report counts that call once.
+    A stopped script does not wait for the slow read, and its report lists that call once.
 
     Args:
-        monkeypatch: Shortens the list, so the report always names the total.
         stop: What ends the script.
     """
-    _report_one_call(monkeypatch)
     begun, go_on, ended = threading.Event(), threading.Event(), threading.Event()
 
     def read(path: str) -> str:
@@ -644,7 +633,9 @@ async def test_an_early_read_that_the_end_of_the_script_cancels_has_no_row(
     stopped_at = time.monotonic()
     if stop == "halt":
         script.driver.code_mode._scripts["code-1"].halt("Stopped.", "stopped")
-        assert "The last 1 of 2 calls" in (await script.driver.end(stopped="stopped"))["error"]
+        quick, slow = _reported((await script.driver.end(stopped="stopped"))["error"])
+        assert quick.startswith(f"- {_READ} ok")
+        assert slow.startswith(f"- {_READ} was interrupted")
     else:
         await script.driver.code_mode.close()
     assert not (await call)["ok"]
