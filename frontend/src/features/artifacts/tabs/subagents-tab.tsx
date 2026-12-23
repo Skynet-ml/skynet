@@ -25,6 +25,7 @@ import { refreshHostedChatRuns, useHostedChatRuns } from "../hooks/use-hosted-ch
 import type { ChatRun } from "../lib/api";
 import {
   backgroundOf,
+  backgroundReasonLabel,
   elapsedMs,
   runState,
   runningCount,
@@ -37,7 +38,7 @@ import { openPaneTab, type TabContext, type TabProps, type TabView } from "./reg
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 // The chat panel lists its background shell commands with this, and publishes them here.
-export { stableShellLister } from "../lib/background-tasks";
+export { listBackgroundShells, stableShellLister, worksInBackground } from "../lib/background-tasks";
 
 /** One subagent call of the chat, with its own calls. */
 export type SubagentEntry = SubagentItem;
@@ -64,6 +65,8 @@ export interface SubagentsSource {
   defaults?: SubagentFallback;
   /** The chat's shell commands that run in the background, newest first. */
   shells?: readonly BackgroundShell[];
+  /** A shell command's full text and last output, in the chat's own command box. */
+  renderShell?: (shell: BackgroundShell) => React.ReactNode;
 }
 
 let current: SubagentsSource | null = null;
@@ -105,7 +108,7 @@ export function useSubagents(): SubagentsSource | null {
   );
 }
 
-export type SubagentStatus = "running" | "done" | "failed" | "stopped";
+export type SubagentStatus = BackgroundState;
 
 /** What a subagent's row and header show. */
 export interface SubagentInfo {
@@ -265,6 +268,7 @@ const STATUS_LABEL: Record<SubagentStatus, MessageKey> = {
   done: "agent.subagents.status.done",
   failed: "agent.subagents.status.failed",
   stopped: "agent.subagents.status.stopped",
+  lost: "agent.subagents.status.lost",
 };
 
 // The same status colors as optimization and chat rows: a running subagent shows the
@@ -273,6 +277,7 @@ const STATUS_COLOR: Record<Exclude<SubagentStatus, "running">, string> = {
   done: "var(--status-success)",
   failed: "var(--status-failed)",
   stopped: "var(--status-cancelled)",
+  lost: "var(--status-cancelled)",
 };
 
 function StatusDot({ status }: { status: SubagentStatus }) {
@@ -334,10 +339,27 @@ function KindIcon({ kind }: { kind: BackgroundKind }) {
 }
 
 /** A row's state label and time, after its name. */
-function RowFacts({ state, elapsed, format }: { state: BackgroundState; elapsed: number | null; format: (ms: number) => string }) {
+function RowFacts({
+  state,
+  elapsed,
+  format,
+  reason = null,
+}: {
+  state: BackgroundState;
+  elapsed: number | null;
+  format: (ms: number) => string;
+  reason?: string | null;
+}) {
+  const why = state === "running" ? null : backgroundReasonLabel(reason);
   return (
     <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
       <span data-state-label={state}>{msg(STATUS_LABEL[state])}</span>
+      {why && (
+        <>
+          <Dot />
+          <span data-reason>{msg(why)}</span>
+        </>
+      )}
       {elapsed !== null && (
         <>
           <Dot />
@@ -377,7 +399,12 @@ function SubagentRow({
           <span data-name className="min-w-0 flex-1 truncate font-medium">
             {info.name}
           </span>
-          <RowFacts state={info.status} elapsed={info.elapsedMs} format={source.formatElapsed} />
+          <RowFacts
+            state={info.status}
+            elapsed={info.elapsedMs}
+            format={source.formatElapsed}
+            reason={backgroundOf(entry.call).reason}
+          />
         </span>
         {detail && (
           <span data-detail className="truncate ps-3.5 text-xs text-muted-foreground">
@@ -397,7 +424,7 @@ function SubagentRow({
   );
 }
 
-/** A shell command's or an optimization's row. Only a row with `onStop` shows Stop. */
+/** A shell command's or an optimization's row. Only a row with `onStop` shows Stop; `children` open under it. */
 function TaskRow({
   id,
   kind,
@@ -405,7 +432,9 @@ function TaskRow({
   state,
   elapsed,
   format,
+  reason,
   onStop,
+  children,
 }: {
   id: string;
   kind: Exclude<BackgroundKind, "subagent">;
@@ -413,17 +442,38 @@ function TaskRow({
   state: BackgroundState;
   elapsed: number | null;
   format: (ms: number) => string;
+  reason?: string | null;
   onStop?: () => void;
+  children?: React.ReactNode;
 }) {
+  const [open, setOpen] = React.useState(false);
+  const nameClass = "min-w-0 flex-1 truncate font-medium";
   return (
-    <li data-task={id} className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent/50">
+    <li data-task={id} className="flex flex-wrap items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent/50">
       <StatusDot status={state} />
       <KindIcon kind={kind} />
-      <span data-name className="min-w-0 flex-1 truncate font-medium">
-        {name}
-      </span>
-      <RowFacts state={state} elapsed={elapsed} format={format} />
+      {children ? (
+        <button
+          type="button"
+          data-name
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+          className={`${nameClass} cursor-pointer text-start`}
+        >
+          {name}
+        </button>
+      ) : (
+        <span data-name className={nameClass}>
+          {name}
+        </span>
+      )}
+      <RowFacts state={state} elapsed={elapsed} format={format} reason={reason} />
       {state === "running" && onStop && <StopButton name={name} onStop={onStop} />}
+      {open && children && (
+        <div data-command className="min-w-0 basis-full">
+          {children}
+        </div>
+      )}
     </li>
   );
 }
@@ -523,9 +573,10 @@ function BackgroundList({
   const cancel = (id: string) => cancelJob(id, apiSource).then(refresh, refresh);
   const canStop = (row: BackgroundRow) =>
     row.state === "running" &&
-    (row.kind === "optimization" || (row.kind === "subagent" && source !== null && source.canStop(row.entry.call)));
+    (row.kind === "optimization" ||
+      (source !== null && (row.kind === "shell" || source.canStop(row.entry.call))));
   const stopAll = () => {
-    if (active.some((r) => r.kind === "subagent" && canStop(r))) source?.stopAll();
+    if (active.some((r) => r.kind !== "optimization" && canStop(r))) source?.stopAll();
     for (const row of active) if (row.kind === "optimization") void cancel(row.id);
   };
   const render = (row: BackgroundRow) => {
@@ -541,7 +592,11 @@ function BackgroundList({
           state={row.state}
           elapsed={elapsedMs(row.shell.startedAt, row.shell.endedAt, row.state === "running", now)}
           format={format}
-        />
+          reason={row.shell.reason}
+          onStop={() => source?.stop(row.id)}
+        >
+          {source?.renderShell?.(row.shell)}
+        </TaskRow>
       );
     return (
       <TaskRow

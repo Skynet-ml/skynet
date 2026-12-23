@@ -106,3 +106,17 @@ test("a thinking segment keeps its place when placeholders before it drop", () =
   const none = [started("c1", "read", 1)];
   assert.equal(shiftPastDropped(none, segments), segments, "no placeholder keeps the same array");
 });
+
+test("a subagent that nobody saw finish ends as lost, never as done", () => {
+  const agent = { ...started("s1", "Agent", 1), payload: { kind: "subagent" } };
+  const [row, other] = settleToolCalls([agent, started("c1", "search", 1)], 9);
+  assert.equal(row!.status, "done");
+  assert.deepEqual(row!.payload, {
+    kind: "subagent",
+    background: true,
+    backgroundEnd: "lost",
+    backgroundEndedAt: 9,
+    backgroundReason: "turn_ended",
+  });
+  assert.equal(other!.payload, undefined);
+});

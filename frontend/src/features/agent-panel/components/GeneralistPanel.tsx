@@ -77,6 +77,7 @@ import {
 } from "@/shared/ui/agent/slash-commands";
 import { downloadChatMarkdown } from "@/shared/lib/chat-export";
 import { ChatHeader } from "./ChatHeader";
+import { CommandBox } from "./CommandBox";
 import { ChatShareDialog } from "./ChatShareDialog";
 import { cliEffort, liveEffort } from "@/shared/lib/effort-slider";
 import { cachedCatalog, getModelCatalog } from "@/shared/lib/model-catalog";
@@ -119,6 +120,7 @@ import {
   openSubagents,
   publishSubagents,
   stableShellLister,
+  worksInBackground,
   unpublishSubagents,
   type SubagentsSource,
 } from "@/features/artifacts/tabs/subagents-tab";
@@ -1551,7 +1553,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const cliCaps = localMenu.capabilities?.get(cliModel ?? "");
   // T3 shows a subagent's Stop only where a stop can reach it. The server marks each such
   // subagent when it registers the stop, so a CLI or chat that cannot stop it shows no Stop.
-  // The hook stops only the last turn's subagents, so only those offer Stop.
+  // A turn's own subagent stops only in the last turn; one that works on after its launch, at any time.
   const lastTurnCalls = React.useMemo(
     () => new Set((agent.messages.at(-1)?.toolCalls ?? []).map((c) => c.id)),
     [agent.messages],
@@ -1560,9 +1562,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     (call: AgentToolCall) =>
       call.payload?.kind === "subagent" &&
       call.payload?.stoppable === true &&
-      // A launch that ended left its agent in the background, where no stop reaches it.
-      call.status === "running" &&
-      lastTurnCalls.has(call.id),
+      ((call.status === "running" && lastTurnCalls.has(call.id)) || worksInBackground(call)),
     [lastTurnCalls],
   );
   const renderCall = React.useCallback(
@@ -1979,6 +1979,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       stopAll: () => void agentStopAllSubagents(),
       defaults: subagentDefaults,
       shells: shellItems,
+      renderShell: (shell) => (
+        <CommandBox
+          command={shell.command}
+          output={shell.output ?? ""}
+          exitCode={shell.exitCode}
+          isError={shell.state === "failed"}
+        />
+      ),
     };
     publishSubagents(source);
     return () => unpublishSubagents(source);

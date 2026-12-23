@@ -34,7 +34,8 @@ const stubs: Record<string, string> = {
     " return globalThis.approvalOk ?? true; };" +
     "export const submitUserInput = async () => {" +
     " await globalThis.inputGate; return globalThis.inputOk ?? true; };" +
-    "export const stopCliSubagent = async (id) => {" +
+    "export const stopCliSubagent = async (id, _source, chat) => {" +
+    " if (chat) (globalThis.backgroundStops ??= []).push([id, chat]);" +
     " (globalThis.subagentStops ??= []).push(id); await globalThis.subagentGate;" +
     " return globalThis.subagentStopOutcome ?? 'cancelled'; };" +
     "export const prewarmHostCli = async () => {};",
@@ -46,6 +47,10 @@ registerHooks({
   resolve(specifier, context, nextResolve) {
     if (stubs[specifier]) {
       return { shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(stubs[specifier])}` };
+    }
+    // The hook takes only these helpers from the tab, which node cannot load as a .tsx file.
+    if (specifier === "@/features/artifacts/tabs/subagents-tab") {
+      return { shortCircuit: true, url: new URL("features/artifacts/lib/background-tasks.ts", src).href };
     }
     const base = specifier.startsWith("@/")
       ? new URL(specifier.slice(2), src)
@@ -1213,6 +1218,76 @@ test("the end of background work of an earlier turn reaches its call", async () 
     assert.equal(payload?.backgroundEnd, "completed");
     assert.equal(payload?.backgroundEndedAt, 7);
     assert.equal(payload?.result, "launched", "the rest of the call stays");
+  } finally {
+    await unmount();
+  }
+});
+
+test("Stop ends work that an earlier turn left running, and never the turn that runs now", async () => {
+  const g = globalThis as {
+    backgroundStops?: string[][];
+    subagentStops?: string[];
+    subagentStopOutcome?: string;
+    toastErrors?: string[];
+  };
+  g.toastErrors = [];
+  const { agent, calls, act, unmount } = await mount();
+  const left = (id: string, payload: Record<string, unknown>, tool = "Agent") =>
+    ({ id, tool, reason: "", status: "done", startedAt: 1, endedAt: 2, payload }) as const;
+  const shell = { arguments: { cmd: "npm start" }, result: "Process running with session ID 7" };
+  const agentWork = { kind: "subagent", background: true, stoppable: true };
+  const payloadOf = (id: string) =>
+    agent().messages.flatMap((m) => m.toolCalls ?? []).find((c) => c.id === id)?.payload;
+  try {
+    await act(() =>
+      agent().openConversation("c1", [
+        { role: "user", content: "one" },
+        {
+          role: "assistant",
+          content: "",
+          toolCalls: [
+            left("sh", shell, "exec_command"),
+            left("ag", agentWork),
+            left("over", { ...agentWork, backgroundEnd: "completed" }),
+          ],
+        },
+      ]),
+    );
+    await act(() => agent().send("two"));
+
+    g.subagentStopOutcome = "failed";
+    await act(() => agent().stopSubagent("sh"));
+    assert.equal(payloadOf("sh")?.backgroundEnd, undefined, "no confirmed stop, no end");
+    assert.equal(g.toastErrors.length, 1);
+    assert.equal(calls[0]!.handlers.signal.aborted, false, "the turn goes on");
+
+    g.subagentStopOutcome = "cancelled";
+    g.backgroundStops = [];
+    await act(() => agent().stopAllSubagents());
+    assert.deepEqual(g.backgroundStops, [["ag", "c1"], ["sh", "c1"]], "the ended agent gets no stop");
+    for (const id of ["sh", "ag"]) {
+      assert.equal(payloadOf(id)?.backgroundEnd, "cancelled");
+      assert.equal(payloadOf(id)?.backgroundReason, "user");
+    }
+    assert.equal(calls[0]!.handlers.signal.aborted, false);
+  } finally {
+    delete g.backgroundStops;
+    delete g.subagentStops;
+    delete g.subagentStopOutcome;
+    delete g.toastErrors;
+    await unmount();
+  }
+});
+
+test("a mid-turn context report keeps the cost of the last full one", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const numbers = { contextWindow: 1000, inputTokens: null, cachedInputTokens: null, outputTokens: null };
+  try {
+    await act(() => agent().send("one"));
+    await act(() => calls[0]!.handlers.onContextUsage!({ ...numbers, usedTokens: 100, costUsd: 0.5 }));
+    await act(() => calls[0]!.handlers.onContextUsage!({ ...numbers, usedTokens: 150, costUsd: null }, true));
+    assert.equal(agent().contextUsage?.usedTokens, 150);
+    assert.equal(agent().contextUsage?.costUsd, 0.5);
   } finally {
     await unmount();
   }

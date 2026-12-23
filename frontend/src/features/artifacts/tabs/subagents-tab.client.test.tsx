@@ -176,11 +176,13 @@ function publish(
   messages: AgentMessage[],
   defaults?: { modelId: string | null; effort: string | null },
   shells: BackgroundShell[] = [],
+  renderShell?: (shell: BackgroundShell) => React.ReactNode,
 ): Source {
   const seen: Source = { stops: [], stopAlls: 0 };
   tab.publishSubagents({
     items: listSubagents(messages),
     shells,
+    renderShell,
     defaults: defaults && (() => defaults),
     renderToolCall: (c) => <div data-call={c.id}>{c.reason}</div>,
     isStepCall: () => false,
@@ -513,10 +515,45 @@ void it("restores the open tab and its selected subagent after a reload", async 
   assert.ok(text.includes("It sleeps on a real clock."));
 });
 
+const SHELL: BackgroundShell = {
+  id: "sh",
+  name: "",
+  command: "",
+  state: "running",
+  startedAt: T0,
+  endedAt: null,
+  reason: null,
+  exitCode: null,
+  output: null,
+};
+
+void it("stops a shell command, says why one was lost, and opens its command and output", async () => {
+  const seen = publish(
+    [],
+    undefined,
+    [
+      { ...SHELL, id: "run", name: "dev", command: "npm run dev", output: "ready" },
+      { ...SHELL, id: "gone", name: "old", state: "lost", reason: "app_closed" },
+    ],
+    (s) => <pre>{`${s.command}|${s.output}`}</pre>,
+  );
+  const host = await mount(<Pane initial={null} />);
+  const row = (id: string) => host.querySelector(`[data-task="${id}"]`)!;
+  assert.equal(row("gone").querySelector("[data-state-label]")!.textContent, msg("agent.subagents.status.lost"));
+  assert.equal(row("gone").querySelector("[data-reason]")!.textContent, msg("agent.background.reason.app_closed"));
+  assert.equal(row("run").querySelector("[data-command]"), null, "closed at first");
+  await click(row("run").querySelector("button[aria-expanded]"));
+  assert.equal(row("run").querySelector("[data-command]")!.textContent, "npm run dev|ready");
+  await click(row("run").querySelector(`button[aria-label="${formatMsg("agent.background.stop_named", { title: "dev" })}"]`));
+  assert.deepEqual(seen.stops, ["run"]);
+  await click(host.querySelector("[data-stop-all]"));
+  assert.equal(seen.stopAlls, 1, "Stop all reaches commands too");
+});
+
 void it("lists shell commands and optimizations with subagents, running first, and stops only what it can", async () => {
   const shells: BackgroundShell[] = [
-    { id: "sh-run", name: "npm run dev", state: "running", startedAt: T0 + 20_000, endedAt: null },
-    { id: "sh-done", name: "", state: "done", startedAt: T0 + 1_000, endedAt: T0 + 4_000 },
+    { ...SHELL, id: "sh-run", name: "npm run dev", startedAt: T0 + 20_000 },
+    { ...SHELL, id: "sh-done", state: "done", startedAt: T0 + 1_000, endedAt: T0 + 4_000 },
   ];
   const runs: ChatRun[] = [
     { id: "run-1", name: "Tune the prompt", status: "running", message: null, created_at: new Date(T0 + 10_000).toISOString() },
@@ -536,7 +573,7 @@ void it("lists shell commands and optimizations with subagents, running first, a
   const row = (id: string) => host.querySelector(`[data-task="${id}"]`)!;
   assert.equal(row("sh-run").querySelector("[data-kind]")!.getAttribute("data-kind"), "shell");
   assert.equal(row("run-1").querySelector("[data-kind]")!.getAttribute("data-kind"), "optimization");
-  assert.equal(row("sh-run").querySelector("button"), null, "a shell command has no Stop");
+  assert.equal(row("sh-done").querySelector("button"), null, "an ended command has no Stop");
   assert.equal(
     row("run-1").querySelector("button")!.getAttribute("aria-label"),
     formatMsg("agent.background.stop_named", { title: "Tune the prompt" }),
