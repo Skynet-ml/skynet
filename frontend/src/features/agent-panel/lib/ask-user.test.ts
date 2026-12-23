@@ -302,9 +302,11 @@ test("endedQuestions takes a result with no answer as no answer, and a typed ans
   // Any other message to a list of questions is a note, not the user's words.
   assert.deepEqual(read([db], "The dialog closed."), [[""], "The dialog closed."]);
   const tail = ". You can now continue with these answers in mind.";
-  assert.deepEqual(read([files], `Your questions have been answered: "Which files?"=(no option selected)${tail}`), [[""], ""]);
+  // Claude Code writes "(no option selected)" only before the user's notes, so the text must stay.
+  const notes = 'The user answered: "Which files?"=(no option selected) notes: the two in src. Read the answers carefully.';
+  assert.deepEqual(read([files], notes), [[""], notes]);
   assert.deepEqual(
-    read([db, files], `Your questions have been answered: "Which database?"="SQLite", "Which files?"=(no option selected)${tail}`),
+    read([db, files], `Your questions have been answered: "Which database?"="SQLite", "Which files?"=(no option selected) notes: both${tail}`),
     [["SQLite", ""], ""],
   );
   assert.deepEqual(read([db], `Your questions have been answered: "Which database?"="${none}"${tail}`), [[none], ""]);

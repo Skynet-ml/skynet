@@ -237,7 +237,7 @@ function recordedAnswer(answers: unknown, keys: readonly unknown[]): string {
  */
 const NO_ANSWERS = "The user did not answer the questions.";
 
-/** Claude Code's text after a question whose list the user sent with nothing picked. */
+/** Claude Code's text after a question that got notes and no picked option. The notes come after it. */
 const NOTHING_PICKED = "=(no option selected)";
 
 /** The answer to one question out of a CLI's `"question"="answer"` text. */
@@ -308,7 +308,6 @@ export function endedQuestions(
       note: "",
     };
   }
-  // "No answer" already says these.
-  const unanswered = body === NO_ANSWERS || asked.some((q) => body.includes(`"${q.raw}"${NOTHING_PICKED}`));
-  return { items, declined, note: answered || declined || unanswered ? "" : body };
+  // The row's "No answer" already says `NO_ANSWERS`.
+  return { items, declined, note: answered || declined || body === NO_ANSWERS ? "" : body };
 }
