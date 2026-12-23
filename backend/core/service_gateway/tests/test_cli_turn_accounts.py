@@ -149,10 +149,10 @@ async def test_a_switch_starts_a_new_session_with_the_chats_text(
 
 
 @pytest.mark.parametrize("rewind", [False, True])
-async def test_a_switch_lets_the_turn_end_the_old_cli(
+async def test_a_switch_ends_the_old_cli_before_the_new_session(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rewind: bool
 ) -> None:
-    """The turn gets the old session, whose CLI can owe a reply; a turn that takes a part back does not want it."""
+    """The old session ends once, with its reason, and the new turn starts after that."""
     steps: list[Any] = []
 
     async def script(config: SessionConfig, _provider: Any) -> Any:
@@ -165,7 +165,7 @@ async def test_a_switch_lets_the_turn_end_the_old_cli(
         Yields:
             The turn's end.
         """
-        steps.append((config.resume_id, config.leaves))
+        steps.append((config.resume_id, "turn"))
         yield TurnCompleted(resume_id="s-1", stop_reason="end_turn")
 
     monkeypatch.setattr(cli_turn, "end_session", lambda session, reason=None: steps.append((session, reason)))
@@ -175,12 +175,8 @@ async def test_a_switch_lets_the_turn_end_the_old_cli(
     work = cli_accounts.add("claude-code", "Work").id
     for account in (None, None, work):
         await _send("claude-code", tmp_path / "chat", tmp_path, account=account, rewind=rewind and account == work)
-    before = [(None, None), ("s-1", None)]
-    if rewind:
-        assert steps == [*before, ("s-1", "chat_rewound"), (None, None)]
-    else:
-        # The end after the turn stops a CLI that the turn did not take.
-        assert steps == [*before, (None, "s-1"), ("s-1", "settings_changed")]
+    reason = "chat_rewound" if rewind else "settings_changed"
+    assert steps == [(None, "turn"), ("s-1", "turn"), ("s-1", reason), (None, "turn")]
 
 
 async def test_a_switch_whose_turn_fails_first_still_ends_the_old_cli(

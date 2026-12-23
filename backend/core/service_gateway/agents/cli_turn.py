@@ -1780,21 +1780,22 @@ def _keep_account(
     account: cli_accounts.CliAccount,
     state_file: Path,
     conversation_id: str | None,
-    left: list[str],
+    *,
+    rewind: bool,
 ) -> None:
     """Keep a turn's account for the chat, and start a new session when it is a switch.
 
     A session belongs to one account, so a switch forgets the session: the turn then starts a new one
-    with the earlier chat text. The caller ends the old session's kept CLI, because that CLI can still
-    owe a reply. Every check comes before the first change, so a refused switch leaves the chat as it
-    was. Call it under the chat's lock.
+    with the earlier chat text. The old session's kept CLI ends, and the chat learns what it lost: the
+    chat's route waited for a reply that was due. Every check comes before the first change, so a refused
+    switch leaves the chat as it was. Call it under the chat's lock.
 
     Args:
         factory: The CLI's provider factory.
         account: The turn's account.
         state_file: The chat's session file.
         conversation_id: The chat, or ``None`` for a turn of no stored chat.
-        left: Gets the session that the chat left.
+        rewind: Whether the turn takes back a part of the chat.
 
     Raises:
         AccountError: ``signed_out`` for a switch to a signed-out account, or ``chat_unreadable``.
@@ -1810,7 +1811,7 @@ def _keep_account(
     if switched and (read_cli_file(state_file) or {}).get("provider") == provider_id:
         session_id = _own_session_id(state_file)
         if session_id is not None:
-            left.append(session_id)
+            end_session(session_id, LOST_CHAT_REWOUND if rewind else LOST_SETTINGS_CHANGED)
         state_file.unlink(missing_ok=True)
         state_file.with_name(CLI_FORK_FILE).unlink(missing_ok=True)
     if conversation_id is None or not chat_deleted(conversation_id):
@@ -2036,7 +2037,6 @@ async def run_host_cli_turn(
             held.callback(_release_source, source_held)
 
         turn = turn_settings or CliTurnSettings()
-        leaves: str | None = None
         try:
             account = await asyncio.to_thread(
                 cli_accounts.choose,
@@ -2049,16 +2049,9 @@ async def run_host_cli_turn(
             held.enter_context(cli_accounts.using(factory.provider_id, account.id))
             env, generation = await asyncio.to_thread(_account_env, factory, account.id)
             if state_file is not None:
-                # The turn takes the old account's CLI and streams the reply that it owes. This ends a CLI
-                # that no turn took, as when the turn fails first.
-                left: list[str] = []
-                held.callback(_end_left_sessions, left)
-                await asyncio.to_thread(_keep_account, factory, account, state_file, conversation_id, left)
-                if left and turn.rewind:
-                    # The reply belongs to a part of the chat that the user took back.
-                    end_session(left.pop(), LOST_CHAT_REWOUND)
-                elif left:
-                    leaves = left[0]
+                await asyncio.to_thread(
+                    _keep_account, factory, account, state_file, conversation_id, rewind=turn.rewind
+                )
         except AccountError as error:
             raise _account_refusal(factory, error) from error
 
@@ -2086,7 +2079,6 @@ async def run_host_cli_turn(
             typed_commands=typed_commands,
             conversation_id=conversation_id,
             kept=kept,
-            leaves=leaves,
             # The CLI sends events only once its session runs, so the fork exists by its first one.
             on_event=functools.partial(_release_source, source_held),
         )
@@ -2134,16 +2126,6 @@ def _end_deleted_sessions(conversation_id: str | None, kept: list[str]) -> None:
     if conversation_id is not None and chat_deleted(conversation_id):
         for session_id in kept:
             end_session(session_id)
-
-
-def _end_left_sessions(left: list[str]) -> None:
-    """End the CLIs of sessions that a chat left, and tell the chat. A CLI that a turn took is not touched.
-
-    Args:
-        left: The session ids.
-    """
-    for session_id in left:
-        end_session(session_id, LOST_SETTINGS_CHANGED)
 
 
 async def _close_cli(provider: ChatProvider, conversation_id: str | None, kept: list[str]) -> None:
@@ -2225,7 +2207,6 @@ async def _run_host_cli_turn(
     typed_commands: bool = True,
     conversation_id: str | None,
     kept: list[str],
-    leaves: str | None = None,
     on_event: Callable[[], None] | None = None,
 ) -> str:
     """Run one turn on a resolved host CLI while the chat's turn is marked as running.
@@ -2254,7 +2235,6 @@ async def _run_host_cli_turn(
         typed_commands: Whether a message that starts with ``/`` goes to the CLI as its own command.
         conversation_id: The stored chat whose delete stops this CLI.
         kept: Gets the session id of the ended turn, whose CLI can stay up.
-        leaves: The old account's session, whose kept CLI can still owe a reply, or ``None``.
         on_event: Called on each event the CLI sends.
 
     Returns:
@@ -2340,7 +2320,6 @@ async def _run_host_cli_turn(
                     wake=turn.wake,
                     on_wake=turn.on_wake if state_file is not None else None,
                     on_background_end=turn.on_background_end if state_file is not None else None,
-                    leaves=leaves,
                 )
                 provider = factory.create()
                 running = _RunningCli(asyncio.get_running_loop(), provider, helper=state_file is None)

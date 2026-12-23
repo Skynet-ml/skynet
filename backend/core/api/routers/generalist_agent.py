@@ -55,7 +55,7 @@ from ...constants import WAKE_MARK as _WAKE_MARK
 from ...local import cli_accounts, cli_busy
 from ...local.chat_providers import registry
 from ...local.chat_providers.base import LEGACY_TRUST_MODES, BackgroundEnded, Notice
-from ...local.chat_providers.claude import open_background_calls, woken
+from ...local.chat_providers.claude import begins_own_turn, open_background_calls, woken
 from ...local.chat_providers.codex import PROVIDER_ID as CODEX_PROVIDER_ID
 from ...local.chat_providers.registry import is_host_cli_model
 from ...local.cli_catalog import RetiredEffort
@@ -223,6 +223,7 @@ _WIZARD_KICKOFF_MARK = "[The wizard opened this screen; I typed nothing.]"
 _WIZARD_BACK_MARK = "[The wizard went back to this screen for your request; I typed nothing.]"
 # As long as the web app's own session token (``BACKEND_AUTH_TOKEN_TTL_SECONDS`` in ``shared/lib/auth.ts``).
 _WAKE_TOKEN_SECONDS = 900
+_WAKE_FAILED = "Claude Code did not finish its reply to a background task that ended."
 # A wake turn runs with no client, so its task needs a reference until it ends.
 _WAKE_TASKS: set[asyncio.Task[Any]] = set()
 
@@ -1017,6 +1018,19 @@ def _turn_order_lock(conversation_id: str) -> asyncio.Lock:
     return chat_lock(local_workspace(conversation_id) / "turn-order")
 
 
+def _cli_session_id(conversation_id: str) -> str:
+    """Read the CLI session that a chat continues.
+
+    Args:
+        conversation_id: The stored chat.
+
+    Returns:
+        The session id, or an empty string.
+    """
+    session_id = (read_cli_file(local_workspace(conversation_id) / CLI_SESSION_FILE) or {}).get("resume_id")
+    return session_id if isinstance(session_id, str) else ""
+
+
 def _cli_began_a_turn(conversation_id: str) -> bool:
     """Tell whether the chat's kept CLI began a turn by itself that no turn streams yet.
 
@@ -1026,9 +1040,89 @@ def _cli_began_a_turn(conversation_id: str) -> bool:
     Returns:
         Whether a wake turn has something to stream.
     """
-    state = read_cli_file(local_workspace(conversation_id) / CLI_SESSION_FILE) or {}
-    session_id = state.get("resume_id")
-    return isinstance(session_id, str) and woken(session_id)
+    return woken(_cli_session_id(conversation_id))
+
+
+def _left_account_provider(req: GeneralistAgentRequest) -> str | None:
+    """Return the host CLI whose account a message changes for its chat.
+
+    Args:
+        req: The request. A rewind counts as no change: it takes back the reply that the old account owes.
+
+    Returns:
+        The provider id, or ``None`` when the chat stays on its account.
+    """
+    resolved = registry.resolve(req.model)
+    if resolved is None or req.cli_account is None or req.conversation_id is None or _rewinds(req):
+        return None
+    provider_id = resolved[0].provider_id
+    try:
+        before = cli_accounts.recorded(provider_id, local_workspace(req.conversation_id))
+    except cli_accounts.AccountError:
+        # The damaged file names no account that a reply could run on.
+        return None
+    return None if before in (None, req.cli_account) else provider_id
+
+
+def _with_wake_replies(job_store, conversation_id: str, turns: list[ChatTurn]) -> list[ChatTurn]:
+    """Add the replies that a chat's CLI began by itself and that the sending client did not show yet.
+
+    A new session knows only this history, and such a reply can end while the message waits. The client can
+    also have stopped the message before this one, so a reply can belong before the client's last message.
+
+    Args:
+        job_store: Job-store instance whose engine backs the DB session.
+        conversation_id: The chat.
+        turns: The client's earlier turns, oldest first.
+
+    Returns:
+        The turns with the missing replies in their stored order.
+    """
+    merged, at = list(turns), len(turns)
+
+    def known(role: str, content: str) -> int | None:
+        """Find a stored row in the client's turns before ``at``, down to the client's last message there.
+
+        Args:
+            role: The row's role.
+            content: The row's text.
+
+        Returns:
+            The turn's place, or ``None``.
+        """
+        for place in range(at - 1, -1, -1):
+            turn = merged[place]
+            if turn.role == role and turn.content.strip() == content.strip():
+                return place
+            if turn.role == "user" and turn.content != _WAKE_MARK:
+                break
+        return None
+
+    with Session(job_store.engine) as session:
+        rows = session.execute(
+            select(AgentMessageModel.role, AgentMessageModel.content)
+            .where(AgentMessageModel.conversation_id == conversation_id)
+            .order_by(AgentMessageModel.id.desc())
+        )
+        messages, reply = 0, ""
+        for role, content in rows:
+            if role != "user":
+                reply = content or ""
+                continue
+            if content != _WAKE_MARK:
+                place = known("user", content)
+                at = at if place is None else place
+                messages += 1
+                if messages == 2 or at == 0:
+                    break
+            elif reply.strip():
+                place = known("assistant", reply)
+                if place is None:
+                    merged.insert(at, ChatTurn(role="assistant", content=reply))
+                else:
+                    at = place
+            reply = ""
+    return merged
 
 
 class _ChatStreamingResponse(StreamingResponse):
@@ -2514,8 +2608,18 @@ async def _wrap_with_persistence(
                     for end_event in await background_ends.take():
                         yield end_event
                 event = {**event, "data": {**data, **reply_times}}
-            elif name == "error" and background_ends is not None:
-                for end_event in background_ends.held():
+            elif name == "error":
+                if wake and not any(notice.get("kind") == "account_limit" for notice in notices):
+                    # No client reads this stream, so only a notice can tell the user.
+                    notices.append(
+                        {
+                            "level": "warning",
+                            "kind": "other",
+                            "message": f"{_WAKE_FAILED} {data.get('error') or ''}".strip(),
+                            "at": int(datetime.now(UTC).timestamp() * 1000),
+                        }
+                    )
+                for end_event in background_ends.held() if background_ends is not None else ():
                     yield end_event
             elif name == "thinking_summary" and persisted:
                 late_labels = True
@@ -2570,6 +2674,13 @@ async def _wrap_with_persistence(
                     await _finish_in_thread(_delete_message, job_store, user_message_id)
                 except Exception:
                     logger.exception("Failed to delete the wake turn's empty row")
+                for notice in notices:
+                    # The turn has no row for them, so the chat's last reply shows them.
+                    if notice.get("level") != "info" and conversation_id is not None:
+                        try:
+                            await _finish_in_thread(add_reply_notice, job_store.engine, conversation_id, notice)
+                        except Exception:
+                            logger.exception("Failed to save the wake turn's notice")
         finally:
             if background_ends is not None:
                 background_ends.release()
@@ -3877,12 +3988,29 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 order = _turn_order_lock(req.conversation_id)
                 await order.acquire()
                 held.append(order)
-                if _cli_began_a_turn(req.conversation_id):
+                left = await asyncio.to_thread(_left_account_provider, req)
+                # The old account's reply is a turn of its own, with its own row, limit and account lock. An
+                # update refuses this message at once, so it waits for nothing.
+                while (
+                    left is not None
+                    and not cli_busy.is_updating(left)
+                    and await begins_own_turn(_cli_session_id(req.conversation_id))
+                ):
+                    held.pop().release()
+                    await asyncio.sleep(0)
+                    await order.acquire()
+                    held.append(order)
+                if left is None and _cli_began_a_turn(req.conversation_id):
                     # That turn began before this message, so its wake turn stores its rows first.
                     held.pop().release()
                     await asyncio.sleep(0)
                     await order.acquire()
                     held.append(order)
+                elif left is not None and job_store is not None:
+                    history = await asyncio.to_thread(
+                        _with_wake_replies, job_store, req.conversation_id, req.chat_history
+                    )
+                    req = req.model_copy(update={"chat_history": history})
             response = await _start_turn(req, current_user, authorization, held)
             if held and not is_host_cli_model(req.model):
                 # Only a CLI can begin a turn by itself, so only a CLI turn holds the chat until it ends.

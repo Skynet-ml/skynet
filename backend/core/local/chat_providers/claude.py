@@ -1723,7 +1723,8 @@ def _open_calls(calls: Mapping[str, str], tasks: set[str], reason: str) -> list[
 # message, other settings stop, calls lost  wait _LIVE_BEGIN_SECONDS for  stream it, then stop        stop
 #                                           begun, else stop and notice
 # message after a rewind  stop, calls lost  stop and notice               stop and notice             stop
-# message, other account  as other settings, and then a new session
+# message, other account  stop, calls lost  wait _LIVE_BEGIN_SECONDS for  let its own turn end, then  stop
+#                                           begun, else stop and notice stop (``begins_own_turn``)
 # sign-out, removal       stop, calls lost  stop and notice               stop and notice             stop
 # fork of the chat        keep              keep                          keep                        keep
 # delete, app close       stop              stop                          stop                        stop
@@ -2084,6 +2085,25 @@ def woken(session_id: str) -> bool:
     return entry is not None and entry.woke
 
 
+async def begins_own_turn(session_id: str) -> bool:
+    """Tell whether a kept CLI's own reply comes in a wake turn, after a short wait for a reply that is due.
+
+    Args:
+        session_id: The CLI's session id.
+
+    Returns:
+        Whether a wake turn is about to stream it. ``False`` also when that wake turn failed.
+    """
+    entry = _live.get(session_id)
+    if entry is None or entry.loop is not asyncio.get_running_loop():
+        return False
+    if entry.owes and not entry.woke and entry.watcher is not None:
+        # The watcher ends when the CLI begins its turn, and also when the CLI ends.
+        due = min(entry.reply_until - time.monotonic(), _LIVE_BEGIN_SECONDS)
+        await asyncio.wait({entry.watcher}, timeout=due)
+    return _live.get(session_id) is entry and entry.woke and entry.wake is not None and not entry.wake.done()
+
+
 def open_background_calls() -> set[str]:
     """Return the tool calls whose background work still runs in a kept CLI.
 
@@ -2357,15 +2377,10 @@ class ClaudeCodeSession:
                 )
                 return
             reused = True
-        elif before := resume_id or config.leaves:
+        elif resume_id:
             # The table above ``_Live`` gives the decisions. A rollback rewrites the session, so it needs a new CLI.
             fits = None if config.rollback_turns else key
-            if config.leaves:
-                # No CLI fits a session that the chat left, also when the account's folder stays the same.
-                fits = (*key, "left")
-            kept = _live.get(before)
-            if config.leaves and kept is not None and kept.tail_root is not None:
-                self._tail_root = kept.tail_root
+            kept = _live.get(resume_id)
             # The CLI's own turn is in the session even when this turn cannot take that CLI.
             self._joined = kept is not None and kept.woke
             if config.fork:
@@ -2377,50 +2392,37 @@ class ClaudeCodeSession:
             if kept is not None:
                 reason = LOST_CLI_CLOSED if fits == kept.key else LOST_SETTINGS_CHANGED if fits else LOST_CHAT_REWOUND
                 lost = _lost_work(kept.task_calls, kept.open_tasks, kept.owes, reason)
-            live = await _take_live(before, owned) if kept is not None else None
+            live = await _take_live(resume_id, owned) if kept is not None else None
             reused = live is not None and await self._reuse(live, config)
-            if live is not None and reused and owned != fits:
+            if live is not None and reused and owned != key:
                 await self._await_own_turn(min(live.reply_until, time.monotonic() + _LIVE_BEGIN_SECONDS))
             if reused and any(map(_begins_turn, self._early)):
                 self._joined = True
-                said = ""
+                said = False
                 async for event in self._stream_turn():
-                    if config.leaves and isinstance(event, UsageLimitReached):
-                        # It is the limit of the account that the chat left, and this turn runs on the new one.
-                        continue
                     if not isinstance(event, TurnCompleted):
-                        if isinstance(event, TextDelta) and event.parent_call_id is None:
-                            said += event.text
+                        said = said or (isinstance(event, TextDelta) and event.parent_call_id is None)
                         yield event
                     elif event.stop_reason == "interrupted":
                         yield event
                         return
                 if said:
                     yield TextDelta(text="\n\n")
-                    if config.leaves and not prompt.startswith("/"):
-                        # The new session does not hold this reply, and the user can refer to it.
-                        prompt = f"<conversation>\nassistant: {said}\n</conversation>\n\n{prompt}"
                 self._turn_done, self._last_usage = False, {}
-            if reused and (owned != fits or self._proc is None or self._proc.returncode is not None):
+            if reused and (owned != key or self._proc is None or self._proc.returncode is not None):
                 for line in list(self._early):
                     # A task can end during the wait, so its real end counts.
                     if (ended := _note_task(line, self._open_tasks, self._paused_tasks, self._texts)) is not None:
                         self._reply_due = True
                         for event in self._settle_task(ended):
                             yield event
-                reason = LOST_SETTINGS_CHANGED if owned != fits else LOST_CLI_CLOSED
+                reason = LOST_SETTINGS_CHANGED if owned != key else LOST_CLI_CLOSED
                 lost = _lost_work(self._task_calls, self._open_tasks, self._reply_due, reason)
                 await self._stop_process()
                 reused = False
             if not reused:
                 for event in lost:
                     yield event
-            if config.leaves:
-                # Nothing of the old session counts for the new one.
-                self._session_id, self._joined, self._usage, self._spent = None, False, None, 0.0
-                self._spent_before, self._context_window = 0.0, None
-                self._announced_limits.clear()
-                self._tail_root = _task_output_root(env)
         if resume_id and not reused:
             transcript = await asyncio.to_thread(_transcript_path, env, resume_id, config.cwd)
             if transcript is not None and config.fork and transcript.parent.name != project_folder_name(config.cwd):

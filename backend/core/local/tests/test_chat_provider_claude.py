@@ -4056,57 +4056,58 @@ async def test_a_chat_that_leaves_during_a_stop_of_all_clis_keeps_none_up(
     assert not claude._live
 
 
-@pytest.mark.parametrize("state", ["owed", "begun"])
-@pytest.mark.parametrize("text", ["hi", "/compact"])
-async def test_a_chat_that_leaves_its_session_gets_the_due_reply_first(fed: _Fed, state: str, text: str) -> None:
-    """The old CLI's reply comes complete, and a CLI with a new session answers with the reply in its prompt.
-
-    Args:
-        fed: The chat.
-        state: The kept CLI's state.
-        text: The message; a typed command goes to the CLI unchanged.
-    """
-    entry = await fed.reach(state)
-    session = claude.PROVIDER.create()
-    # The settings are equal, so only ``leaves`` tells that the old CLI does not fit.
-    turn = asyncio.create_task(_collect(session, replace(fed.config, leaves="sess-1"), prompt=text))
-    await _until(lambda: claude._live.get("sess-1") is not entry)
-    fed.feed(*([] if state == "begun" else [_INIT]), _said("own"), _RESULT)
-    await _until(lambda: fed.prompts() == 2)
-    fed.feed(_INIT, _said("answer"), _RESULT, _SUGGESTION)
-    events = await asyncio.wait_for(turn, 10)
-    await session.close()
-    assert [event.text for event in events if isinstance(event, TextDelta)] == ["own", "\n\n", "answer"]
-    assert not [event for event in events if isinstance(event, Notice)]
-    assert not events[-1].joined
-    assert await _gone(entry.proc.pid)
-    assert "--resume" not in _log(fed.log, "argv")[-1]
-    sent = json.dumps([m for m in _log(fed.log, "stdin") if m.get("type") == "user"][-1])
-    assert ("assistant: own" in sent) == (text == "hi")
-
-
-@pytest.mark.parametrize(
-    ("state", "calls", "notice"), [("open", ["tu_a"], False), ("owed", [], True), ("idle", [], False)]
-)
-async def test_a_chat_that_leaves_its_session_learns_what_it_lost(
-    fed: _Fed, monkeypatch: pytest.MonkeyPatch, state: str, calls: list[str], notice: bool
+@pytest.mark.parametrize("begins", [True, False])
+async def test_a_leaving_chat_waits_for_a_due_reply_to_begin(
+    fed: _Fed, monkeypatch: pytest.MonkeyPatch, begins: bool
 ) -> None:
-    """A due reply that does not begin gives a notice, and an open task ends as lost.
+    """The CLI's own turn counts once it begins, and a reply that does not come ends the wait.
 
     Args:
         fed: The chat.
-        monkeypatch: Makes the wait for the reply short.
-        state: The kept CLI's state.
-        calls: The calls that end as lost.
-        notice: Whether the turn tells that a reply may be lost.
+        monkeypatch: Makes the wait short for the reply that does not come.
+        begins: Whether the reply comes.
     """
-    monkeypatch.setattr(claude, "_LIVE_BEGIN_SECONDS", 0.3)
-    entry = await fed.reach(state)
-    events = await fed.turn(_INIT, _said("answer"), _RESULT, _SUGGESTION, leaves="sess-1")
-    assert _lost(events) == [(call, "settings_changed") for call in calls]
-    message = f"The settings changed. {_REPLY_LOST}"
-    assert [e.message for e in events if isinstance(e, Notice)] == ([message] if notice else [])
-    assert await _gone(entry.proc.pid)
+    if not begins:
+        monkeypatch.setattr(claude, "_LIVE_BEGIN_SECONDS", 0.3)
+    entry = await fed.reach("owed")
+    wake = asyncio.create_task(asyncio.sleep(60))
+    entry.on_wake = lambda: wake
+    waiting = asyncio.create_task(claude.begins_own_turn("sess-1"))
+    await asyncio.sleep(0.1)
+    assert not waiting.done()
+    if begins:
+        fed.feed(_INIT)
+    assert await asyncio.wait_for(waiting, 5) is begins
+    # The wake turn that failed to start takes nothing more, so the chat does not wait for it.
+    wake.cancel()
+    await asyncio.gather(wake, return_exceptions=True)
+    assert not await claude.begins_own_turn("sess-1")
+
+
+@pytest.mark.parametrize("state", ["open", "idle", "late", "none"])
+async def test_a_leaving_chat_does_not_wait_when_no_reply_is_due(fed: _Fed, state: str) -> None:
+    """A CLI that owes nothing gives no wait.
+
+    Args:
+        fed: The chat.
+        state: The kept CLI's state, or ``none`` for a chat with no kept CLI.
+    """
+    if state != "none":
+        await fed.reach(state)
+    assert not await asyncio.wait_for(claude.begins_own_turn("sess-1"), 0.2)
+
+
+async def test_a_sign_out_ends_the_wait_for_a_due_reply(fed: _Fed) -> None:
+    """The stopped CLI begins no turn, so the chat goes on at once.
+
+    Args:
+        fed: The chat.
+    """
+    await fed.reach("owed")
+    waiting = asyncio.create_task(claude.begins_own_turn("sess-1"))
+    await asyncio.sleep(0.05)
+    await claude.stop_kept_clis()
+    assert await asyncio.wait_for(waiting, 2) is False
 
 
 async def test_a_cli_that_another_one_replaces_ends_its_open_tasks(fed: _Fed) -> None:

@@ -776,15 +776,16 @@ class _WakingChat:
         assert response.status_code == 200, response.text
         return response.text
 
-    async def send_until(self, text: str, conversation_id: str | None, left: asyncio.Event) -> None:
+    async def send_until(self, text: str, conversation_id: str | None, left: asyncio.Event, **extra: Any) -> None:
         """Send one user message on a connection that the client closes.
 
         Args:
             text: The message.
             conversation_id: The chat, or None for a new one.
             left: The client leaves when it is set.
+            **extra: More request fields.
         """
-        body = {"user_message": text, "chat_history": [], "wizard_state": {}, "model": _PICK}
+        body = {"user_message": text, "chat_history": [], "wizard_state": {}, "model": _PICK, **extra}
         payload = json.dumps({**body, "conversation_id": conversation_id}).encode()
         parts = [{"type": "http.request", "body": payload, "more_body": False}]
 
