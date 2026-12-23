@@ -1,0 +1,552 @@
+"""Loops and scheduled chats, end to end: the agent's tools, the scheduler and the real turn route.
+
+The model is scripted and the clock is a variable; everything between them is
+the code that runs in production.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+from pydantic import SecretStr
+from sqlalchemy import create_engine, select, update
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+from ...service_gateway.agents import generalist, schedule_tools
+from ...service_gateway.tests.test_pi_react import _ScriptedLM, _Session
+from ...storage.models import (
+    AgentConversationModel,
+    AgentMessageModel,
+    Base,
+    BillingCustomerModel,
+    ChatScheduleModel,
+    UserModel,
+)
+from ...worker.chat_schedule_runner import ChatScheduleRunner
+from .. import auth as auth_mod
+from ..errors import DomainError
+from ..routers import chat_schedules as routes_mod
+from ..routers import generalist_agent as agent_mod
+from ..routers.agent_history import create_agent_history_router
+from ..routers.chat_schedules import create_chat_schedules_router
+from ..routers.generalist_agent import create_generalist_agent_router
+from .test_generalist_persistence import _SECRET, _session_token, _StubStore
+
+_ALICE = "alice@example.com"
+_START = datetime(2027, 1, 4, 8, 0, tzinfo=UTC)
+_LOOP = {"title": "Build", "prompt": "Check the build.", "repeat": "every_minutes", "every": 10}
+Step = Any
+
+
+class _World:
+    """One app, its scheduler, a scripted model and a clock."""
+
+    def __init__(self, engine: Engine) -> None:
+        """Build the app over an engine.
+
+        Args:
+            engine: The database.
+        """
+        self.engine = engine
+        self.now = _START
+        self.turns: list[list[Step]] = []
+        self.models: list[_ScriptedLM] = []
+        self.hold: asyncio.Event | None = None
+        self.held = asyncio.Event()
+        store = _StubStore(engine)
+        self.runner = ChatScheduleRunner(store, now=lambda: self.now, beat_seconds=0.02)
+        self.app = FastAPI()
+        self.app.state.job_store = store
+        self.app.include_router(create_generalist_agent_router(job_store=store, schedule_runner=self.runner))
+        self.app.include_router(create_chat_schedules_router(job_store=store))
+        self.app.include_router(create_agent_history_router(job_store=store))
+
+        async def refuse(_request: Any, error: Any) -> JSONResponse:
+            """Answer as the app's own handler does, with the code.
+
+            Args:
+                _request: Unused.
+                error: The refusal.
+
+            Returns:
+                The response.
+            """
+            return JSONResponse({"code": str(error.code)}, error.status_code)
+
+        self.app.add_exception_handler(DomainError, refuse)
+
+    def model(self, _config: Any) -> _ScriptedLM:
+        """Give the next turn its scripted model.
+
+        Args:
+            _config: Unused.
+
+        Returns:
+            The model.
+        """
+        self.models.append(_ScriptedLM(self.turns.pop(0)))
+        return self.models[-1]
+
+    async def call(self, method: str, path: str, *, who: str = _ALICE, **kwargs: Any) -> httpx.Response:
+        """Send one request as a user.
+
+        Args:
+            method: HTTP method.
+            path: Path.
+            who: The user.
+            **kwargs: Passed to httpx.
+
+        Returns:
+            The response, read to its end.
+        """
+        transport = httpx.ASGITransport(app=self.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            return await client.request(
+                method, path, headers={"Authorization": f"Bearer {_session_token(who)}"}, **kwargs
+            )
+
+    async def say(
+        self, text: str, *steps: Step, chat: str | None = None, trust: str = "full_access", **extra: Any
+    ) -> httpx.Response:
+        """Send a user message to the agent.
+
+        Args:
+            text: The message.
+            *steps: The model's script for the turn.
+            chat: The chat, or ``None`` for a new one.
+            trust: The permission mode.
+            **extra: More request fields.
+
+        Returns:
+            The turn's stream.
+        """
+        if steps:
+            self.turns.append(list(steps))
+        body = {
+            "user_message": text,
+            "chat_history": [],
+            "wizard_state": {},
+            "trust_mode": trust,
+            "conversation_id": chat,
+            "timezone": "Europe/Berlin",
+            **extra,
+        }
+        return await self.call("POST", "/optimizations/generalist-agent", json=body)
+
+    async def sweep(self, *steps: Step) -> int:
+        """Run what is due now, to its end.
+
+        Args:
+            *steps: The model's script when one turn starts.
+
+        Returns:
+            The number of runs.
+        """
+        if steps:
+            self.turns.append(list(steps))
+        tasks = await self.runner.sweep()
+        await asyncio.gather(*tasks)
+        return len(tasks)
+
+    def rows(self) -> list[ChatScheduleModel]:
+        """Read all schedules.
+
+        Returns:
+            Detached rows.
+        """
+        with Session(self.engine, expire_on_commit=False) as session:
+            return list(session.scalars(select(ChatScheduleModel).order_by(ChatScheduleModel.created_at)))
+
+    def messages(self, chat: str) -> list[tuple[str, str, Any]]:
+        """Read a chat.
+
+        Args:
+            chat: The chat.
+
+        Returns:
+            Role, text and the schedule mark of each message.
+        """
+        with Session(self.engine) as session:
+            rows = session.scalars(
+                select(AgentMessageModel)
+                .where(AgentMessageModel.conversation_id == chat)
+                .order_by(AgentMessageModel.id)
+            )
+            return [(row.role, row.content, (row.router_metadata or {}).get("scheduled")) for row in rows]
+
+
+def _next(world: _World) -> datetime:
+    """Read the first schedule's next run.
+
+    Args:
+        world: The world.
+
+    Returns:
+        The time in UTC.
+    """
+    moment = world.rows()[0].next_at
+    assert moment is not None
+    return moment.replace(tzinfo=UTC)
+
+
+def _tools(model: _ScriptedLM) -> set[str]:
+    """List the schedule tools a turn's model got.
+
+    Args:
+        model: The turn's model.
+
+    Returns:
+        Their names.
+    """
+    names = {tool["function"]["name"] for tool in model.requests[0]["tools"]}
+    return names & schedule_tools.SCHEDULE_TOOLS
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> _World:
+    """Build the app over SQLite, with a funded user.
+
+    Args:
+        monkeypatch: Replaces the model, the MCP session and the clock.
+
+    Returns:
+        The world.
+    """
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        for email in (_ALICE, "mallory@example.com"):
+            session.add(UserModel(email=email, name=email, password_hash="x"))
+            session.add(
+                BillingCustomerModel(
+                    username=email, stripe_customer_id=f"cus_{email}", balance_cents=10_000, grant_remaining=0
+                )
+            )
+        session.commit()
+    built = _World(engine)
+
+    @asynccontextmanager
+    async def session_of(_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_Session]:
+        """Yield an MCP session with no tools; hold the turn while a test wants it running.
+
+        Args:
+            _url: Unused.
+            auth_header: Unused.
+        """
+        if built.hold is not None:
+            built.held.set()
+            await built.hold.wait()
+        yield _Session([])
+
+    class _Clock(datetime):
+        """``datetime`` whose ``now`` is the world's clock."""
+
+        @classmethod
+        def now(cls, tz: Any = None) -> Any:
+            """Read the world's clock.
+
+            Args:
+                tz: Unused; the clock is UTC.
+
+            Returns:
+                The time.
+            """
+            return built.now
+
+    monkeypatch.setattr(auth_mod.settings, "backend_auth_secret", SecretStr(_SECRET))
+    monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
+    monkeypatch.setattr(agent_mod, "estimate_run_cents", lambda *_a, **_k: 40)
+    monkeypatch.setattr(generalist, "_mcp_session", session_of)
+    monkeypatch.setattr(generalist, "build_turn_lm", built.model)
+    monkeypatch.setattr(schedule_tools, "datetime", _Clock)
+    monkeypatch.setattr(routes_mod, "datetime", _Clock)
+    return built
+
+
+async def _loop_chat(world: _World, **changes: Any) -> str:
+    """Let the agent create the ten-minute loop in a new chat.
+
+    Args:
+        world: The world.
+        **changes: Other tool arguments.
+
+    Returns:
+        The chat's id.
+    """
+    response = await world.say(
+        "Check the build every 10 minutes", ("create_schedule", {**_LOOP, **changes}), "It runs every 10 minutes."
+    )
+    assert response.status_code == 200, response.text
+    return world.rows()[-1].conversation_id
+
+
+async def test_plain_words_lead_to_a_schedule_its_runs_and_its_end(world: _World) -> None:
+    """The agent stores the loop, each slot runs once in the chat, and the last run ends it."""
+    chat = await _loop_chat(world, max_runs=2)
+    row = world.rows()[0]
+    assert (row.kind, row.interval_seconds, row.timezone, row.trust_mode) == (
+        "interval", 600, "Europe/Berlin", "full_access",
+    )
+    assert row.daily_limit_cents == 500
+    assert row.ends_at is not None
+    world.now = _START + timedelta(minutes=9)
+    assert await world.sweep() == 0
+    world.now = _START + timedelta(minutes=10)
+    assert await world.sweep("Green.") == 1
+    assert await world.sweep() == 0
+    mark = {"id": row.id, "title": "Build"}
+    assert world.messages(chat)[-2:] == [("user", "Check the build.", mark), ("assistant", "Green.", None)]
+    first = str(world.models[-1].requests[0]["messages"])
+    assert "Check the build every 10 minutes" in first
+    assert "scheduled_run" in first
+    row = world.rows()[0]
+    assert (row.run_count, row.status, row.spent_cents, row.failure_streak) == (1, "active", 40, 0)
+    world.now = _START + timedelta(minutes=20)
+    assert await world.sweep("Still green.") == 1
+    row = world.rows()[0]
+    assert (row.run_count, row.status, row.reason) == (2, "ended", "max_runs")
+    world.now += timedelta(days=1)
+    assert await world.sweep() == 0
+
+
+async def test_automatic_turn_cannot_create_and_only_ends_itself(world: _World) -> None:
+    """A scheduled turn has no creating tool, whatever its prompt says, and may end its own loop."""
+    await _loop_chat(world)
+    assert _tools(world.models[-1]) == schedule_tools.SCHEDULE_TOOLS - {"set_next_run"}
+    world.now += timedelta(minutes=10)
+    await world.sweep(("create_schedule", _LOOP), ("set_next_run", {"done": True}), "Done.")
+    assert _tools(world.models[-1]) == {"list_schedules", "set_next_run"}
+    rows = world.rows()
+    assert [(row.status, row.reason) for row in rows] == [("ended", "done")]
+
+
+def test_subagents_get_no_schedule_tool() -> None:
+    """A subagent never sees a schedule tool."""
+    assert generalist.SUBAGENT_EXCLUDED_TOOLS >= schedule_tools.SCHEDULE_TOOLS
+
+
+async def test_self_paced_loop_sets_its_next_time_inside_the_limits(world: _World) -> None:
+    """The agent's wait is kept inside one minute and one hour, and no call means an hour."""
+    await _loop_chat(world, repeat="self_paced", in_minutes=5)
+    world.now = _START + timedelta(minutes=5)
+    assert await world.sweep(("set_next_run", {"minutes": 7}), "Later.") == 1
+    assert _next(world) == world.now + timedelta(minutes=7)
+    world.now += timedelta(minutes=7)
+    assert await world.sweep(("set_next_run", {"minutes": 0.01}), "Soon.") == 1
+    assert _next(world) == world.now + timedelta(minutes=1)
+    world.now += timedelta(minutes=1)
+    assert await world.sweep("No call.") == 1
+    assert _next(world) == world.now + timedelta(hours=1)
+
+
+async def test_new_chat_for_each_run_lists_the_chat_as_unread(world: _World) -> None:
+    """Each run opens its own chat, and the home chat stays as it was."""
+    home = await _loop_chat(world, new_chat_each_run=True)
+    before = world.messages(home)
+    world.now += timedelta(minutes=10)
+    assert await world.sweep("Report.") == 1
+    row = world.rows()[0]
+    assert row.last_conversation_id not in (None, home)
+    assert world.messages(home) == before
+    assert [text for _, text, _ in world.messages(row.last_conversation_id)] == ["Check the build.", "Report."]
+    with Session(world.engine) as session:
+        chat = session.get(AgentConversationModel, row.last_conversation_id)
+        assert chat is not None
+        assert (chat.title, chat.last_seen_at) == ("Build", None)
+
+
+async def test_creation_waits_for_approval_in_an_asking_mode(world: _World) -> None:
+    """In a mode that asks, nothing is stored when the user declines the card."""
+
+    async def decline() -> None:
+        """Answer the card with no as soon as it is open."""
+        registry = generalist.get_approval_registry()
+        while not registry._pending:  # noqa: ASYNC110 - the registry has no event to wait for
+            await asyncio.sleep(0.01)
+        for key in list(registry._pending):
+            registry.resolve(key, False)
+
+    answer = asyncio.create_task(decline())
+    response = await world.say("Loop", ("create_schedule", _LOOP), "Not set.", trust="auto_accept_edits")
+    await answer
+    assert "pending_approval" in response.text
+    assert world.rows() == []
+
+
+async def test_agent_cannot_raise_a_limit_but_the_user_can(world: _World) -> None:
+    """The tools refuse a higher limit; the card's route sets and removes one."""
+    chat = await _loop_chat(world)
+    schedule_id = world.rows()[0].id
+    await world.say(
+        "Go on",
+        ("update_schedule", {"schedule_id": schedule_id, "max_runs": 500}),
+        ("create_schedule", {**_LOOP, "daily_limit_cents": 9_000}),
+        ("update_schedule", {"schedule_id": schedule_id, "every": 5, "repeat": "every_minutes", "max_runs": 20}),
+        "OK.",
+        chat=chat,
+    )
+    rows = world.rows()
+    assert [(row.max_runs, row.interval_seconds) for row in rows] == [(20, 300)]
+    changed = await world.call("PATCH", f"/chat-schedules/{schedule_id}", json={"max_runs": 500, "ends_at": None})
+    assert (changed.json()["max_runs"], changed.json()["ends_at"], changed.json()["daily_limit_cents"]) == (500, None, 500)
+
+
+async def test_another_users_schedule_is_not_found(world: _World) -> None:
+    """A stranger sees and changes nothing, on every route and with the tools."""
+    await _loop_chat(world)
+    schedule_id = world.rows()[0].id
+    path = f"/chat-schedules/{schedule_id}"
+    calls = [("PATCH", path), ("DELETE", path), *(("POST", f"{path}/{act}") for act in ("pause", "resume", "stop"))]
+    for method, target in calls:
+        body = {"json": {"max_runs": 1}} if method == "PATCH" else {}
+        response = await world.call(method, target, who="mallory@example.com", **body)
+        assert (response.status_code, response.json()["code"]) == (404, "agent.schedule.not_found")
+    assert (await world.call("GET", "/chat-schedules", who="mallory@example.com")).json() == []
+    assert len((await world.call("GET", "/chat-schedules")).json()) == 1
+    assert world.rows()[0].status == "active"
+
+
+@pytest.mark.parametrize("how", ["stop", "delete", "delete_chat"])
+async def test_stop_and_delete_end_a_turn_that_starts(world: _World, how: str) -> None:
+    """Stop during the start cancels the turn and ends the loop; so does a delete."""
+    chat = await _loop_chat(world)
+    schedule_id = world.rows()[0].id
+    world.now += timedelta(minutes=10)
+    world.turns.append(["never"])
+    world.hold = asyncio.Event()
+    tasks = await world.runner.sweep()
+    await asyncio.wait_for(world.held.wait(), 5)
+    refused = await world.say("Hello", chat=chat)
+    assert (refused.status_code, refused.json()["code"]) == (409, "agent.schedule.running")
+    if how == "stop":
+        assert (await world.call("POST", f"/chat-schedules/{schedule_id}/stop")).status_code == 200
+    elif how == "delete":
+        assert (await world.call("DELETE", f"/chat-schedules/{schedule_id}")).status_code == 204
+    else:
+        assert (await world.call("DELETE", f"/agent/conversations/{chat}")).status_code == 204
+    await asyncio.wait_for(asyncio.gather(*tasks), 5)
+    world.hold = None
+    if how == "stop":
+        row = world.rows()[0]
+        assert (row.status, row.reason, row.lease_token) == ("ended", "stopped", None)
+    else:
+        assert world.rows() == []
+    world.now += timedelta(hours=1)
+    assert await world.sweep() == 0
+
+
+async def test_daily_limit_holds_runs_until_the_next_local_day(world: _World) -> None:
+    """After the limit no turn starts that day; the next local day runs again."""
+    await _loop_chat(world, daily_limit_cents=40)
+    world.now += timedelta(minutes=10)
+    assert await world.sweep("One.") == 1
+    world.now += timedelta(minutes=10)
+    assert await world.sweep() == 0
+    row = world.rows()[0]
+    assert (row.status, row.reason, row.run_count) == ("active", "daily_limit", 1)
+    world.now = datetime(2027, 1, 5, 0, 1, tzinfo=UTC)
+    assert await world.sweep("Two.") == 1
+
+
+async def test_empty_balance_waits_and_is_no_failure(world: _World) -> None:
+    """A run that the balance check refuses costs nothing, counts nothing and tries again later."""
+    await _loop_chat(world)
+    with Session(world.engine) as session:
+        session.execute(update(BillingCustomerModel).values(balance_cents=0))
+        session.commit()
+    world.now += timedelta(minutes=10)
+    await world.sweep()
+    row = world.rows()[0]
+    assert (row.status, row.reason, row.run_count, row.failure_streak) == ("active", "balance", 0, 0)
+    assert _next(world) >= world.now + timedelta(hours=1)
+
+
+async def test_three_failures_pause_with_the_reason(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The third failed run in a row pauses the loop, and the chat list shows that it needs the user."""
+    chat = await _loop_chat(world)
+
+    async def broken(**_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Fail as a turn with a broken model does.
+
+        Args:
+            **_kwargs: Unused.
+
+        Yields:
+            The error event.
+        """
+        yield {"event": "error", "data": {"error": "The model broke."}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", broken)
+    for _ in range(3):
+        assert world.rows()[0].status == "active"
+        world.now += timedelta(minutes=10)
+        assert await world.sweep() == 1
+    row = world.rows()[0]
+    assert (row.status, row.reason, row.last_error) == ("paused", "failures", "The model broke.")
+    listed = (await world.call("GET", "/agent/conversations")).json()
+    assert [(item["id"], item["schedule"]) for item in listed] == [(chat, "needs_user")]
+
+
+async def test_an_approval_in_an_automatic_turn_is_declined_and_marks_the_chat(world: _World) -> None:
+    """A scheduled turn keeps the chat's mode: a question to the user is declined, never answered."""
+    await _loop_chat(world)
+    world.now += timedelta(minutes=10)
+    await world.sweep(
+        ("ask_user", {"questions_json": '[{"question": "Which?", "options": [{"label": "A"}, {"label": "B"}]}]'}), "I need you."
+    )
+    row = world.rows()[0]
+    assert (row.needs_user, row.status) == (True, "active")
+    detail = (await world.call("GET", f"/agent/conversations/{row.conversation_id}")).json()
+    assert [m["scheduled"] for m in detail["messages"] if m["role"] == "user"][-1]["title"] == "Build"
+
+
+
+@pytest.mark.parametrize(
+    ("args", "first"),
+    [
+        ({"repeat": "daily", "time": "09:00"}, datetime(2027, 1, 5, 8, tzinfo=UTC)),
+        ({"repeat": "weekly", "time": "09:30", "weekdays": [2]}, datetime(2027, 1, 6, 8, 30, tzinfo=UTC)),
+        ({"repeat": "once", "run_at": "2027-01-04T18:00"}, datetime(2027, 1, 4, 17, tzinfo=UTC)),
+        ({"repeat": "once", "in_minutes": 20}, _START + timedelta(minutes=20)),
+    ],
+)
+async def test_calendar_and_single_runs_use_the_users_clock(
+    world: _World, args: dict[str, Any], first: datetime
+) -> None:
+    """Times the user names are in the browser's zone, Berlin here.
+
+    Args:
+        world: The world.
+        args: The tool's timing arguments.
+        first: The first run.
+    """
+    response = await world.say("Schedule", ("create_schedule", {"title": "T", "prompt": "P", **args}), "Set.")
+    assert world.rows(), response.text[-1500:]
+    assert _next(world) == first
+
+
+@pytest.mark.parametrize("local", [False, True])
+async def test_the_mac_app_tells_the_agent_that_it_must_stay_open(
+    world: _World, monkeypatch: pytest.MonkeyPatch, local: bool
+) -> None:
+    """Only the Mac app's tool result carries the fact.
+
+    Args:
+        world: The world.
+        monkeypatch: Sets the mode.
+        local: Whether this is the Mac app.
+    """
+    monkeypatch.setattr(schedule_tools, "settings", SimpleNamespace(local_mode=local))
+    await _loop_chat(world)
+    assert ("runs_only_while_app_open" in str(world.models[-1].requests[-1]["messages"])) is local
