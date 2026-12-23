@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { ApiError, startLiveTranscription, transcribeAudio } from "@/shared/lib/api";
+import { chosenMicrophone } from "@/shared/lib/microphones";
 import { msg } from "@/shared/lib/messages";
 
 import {
@@ -166,7 +167,7 @@ export function useDictation({
     setStarting(true);
     let stream: MediaStream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: await chosenMicrophone() });
     } catch {
       if (take === takeRef.current) fail(msg("agent.composer.mic_unavailable"));
       return;

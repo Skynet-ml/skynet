@@ -64,7 +64,7 @@ from ..config import LOCAL_MODE_LOOPBACK_HOSTS, settings
 from ..connectors.registry import oauth_config_problems
 from ..error_reporting import capture_exception
 from ..exceptions import AppError
-from ..local import app_terminal
+from ..local import app_terminal, cli_update
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
 from ..notifications import configure_notification_preferences, start_notification_hold_sweeper
 from ..registry import ServiceRegistry
@@ -109,6 +109,7 @@ from .routers.admin import create_admin_router
 from .routers.admin_dashboard import create_admin_dashboard_router
 from .routers.agent_history import create_agent_history_router
 from .routers.agent_ide_completion import create_agent_ide_completion_router
+from .routers.agent_instructions import create_agent_instructions_router
 from .routers.agent_settings import create_agent_settings_router
 from .routers.agent_tabs import create_agent_tabs_router
 from .routers.analytics import create_analytics_router
@@ -970,6 +971,7 @@ def create_app(
             # First, because the Mac app kills a backend that takes too long to stop.
             await asyncio.to_thread(app_terminal.close_all)
             await asyncio.to_thread(quit_commands)
+            await asyncio.to_thread(cli_update.stop_updates)
             # A background judge score needs the app's database to store its outcome, so it ends first.
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(
@@ -1494,6 +1496,7 @@ def create_app(
     app.include_router(create_notifications_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_experience_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_model_privacy_router(job_store=job_store), tags=["Settings"])
+    app.include_router(create_agent_instructions_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_setup_billing_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_scorer_dependencies_router(job_store=job_store), tags=["Wizard"])
     app.include_router(create_datasets_router(job_store=job_store), tags=["Datasets"])

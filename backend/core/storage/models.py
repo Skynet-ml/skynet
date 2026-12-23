@@ -311,6 +311,8 @@ class UserModel(Base):
     # rerun) the onboarding intake, so every pre-existing account sees it once.
     intake_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     intake_profile: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
+    # What the user wants the agent to know in every chat; NULL means nothing.
+    agent_instructions: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Two-factor state for password sign-ins. A non-null ``totp_secret`` means
     # TOTP is enabled; ``totp_pending_secret`` holds the secret between setup
     # and the first verified code, so an abandoned setup never locks the

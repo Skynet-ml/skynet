@@ -15,6 +15,7 @@ import { composerSeed, rememberComposerPick } from "@/features/settings";
 import { listBackgroundShells, worksInBackground } from "@/features/artifacts/tabs/subagents-tab";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { I18N_KEY } from "@/shared/lib/i18n";
+import { knownErrorCodeMessage } from "@/shared/lib/user-error";
 import { getActiveLocale } from "@/shared/lib/runtime-locale";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { webPicked } from "@/shared/lib/api";
@@ -1406,7 +1407,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 return next;
               });
             },
-            onError: (message, code) => {
+            onError: (message, code, params) => {
               if (ended()) return;
               // The server can still hold the stream open for the title.
               settled = true;
@@ -1430,7 +1431,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                         : code === "model_tools_unsupported"
                           ? // The host's own words name the real cause.
                             `${msg("agent.error.model_tools_unsupported")} ${message}`
-                          : message),
+                          : ((params && knownErrorCodeMessage(code, params)) ?? message)),
                 errorCode: code ?? null,
                 capacityFailures:
                   code === CAPACITY_ERROR_CODE && !ranTools

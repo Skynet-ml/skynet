@@ -209,6 +209,7 @@
     "agent.cli.account_choice_unreadable": "O Skynet não consegue ler que conta {cli} esta conversa usa. O ficheiro de contas da conversa está danificado ou bloqueado. Escolha uma conta no menu de modelos.",
     "agent.cli.accounts_unreadable": "O Skynet não consegue ler a lista guardada de contas CLI, por isso o {cli} não foi iniciado. O ficheiro accounts.json na pasta de dados do Skynet está danificado ou bloqueado. O Skynet não o alterou.",
     "agent.conversation.fork_accounts": "O Skynet não criou a cópia porque não consegue copiar as contas CLI desta conversa. Escolha uma conta no menu de modelos desta conversa, envie uma mensagem e tente novamente.",
+    "agent.cli.updating": "O {cli} está a ser atualizado. Envie a mensagem novamente quando a atualização terminar.",
     "agent.media.changed": "Um ficheiro foi alterado enquanto a conversa era guardada. Tente novamente.",
     "agent.steer_pending_full": "O limite de mensagens pendentes foi atingido. Adicione esta mensagem à fila.",
     "agent.status.tool_end": "Ferramenta concluída.",

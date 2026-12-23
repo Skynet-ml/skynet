@@ -37,6 +37,7 @@ import threading
 from collections.abc import AsyncIterator, Callable, Generator, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from time import monotonic
 from typing import Any, Protocol
@@ -47,6 +48,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
+from ...async_tasks import cancel_and_wait, log_failure
 from .code import _NativeSubmitArgExtractor
 from .tool_pending import TOOL_PENDING_CLEAR_EVENT, TOOL_PENDING_EVENT
 
@@ -409,10 +411,15 @@ class _BridgeApp:
             Yields:
                 Body bytes.
             """
-            while not task.done():
-                done, _ = await asyncio.wait({task}, timeout=_KEEPALIVE_SECONDS)
-                if not done:
-                    yield b" "
+            try:
+                while not task.done():
+                    done, _ = await asyncio.wait({task}, timeout=_KEEPALIVE_SECONDS)
+                    if not done:
+                        yield b" "
+            except (asyncio.CancelledError, GeneratorExit):
+                # The server dropped the stream, so nobody reads the call's failure.
+                task.add_done_callback(partial(log_failure, level=logging.WARNING))
+                raise
             reply: dict[str, Any]
             try:
                 outcome = task.result()
@@ -896,17 +903,18 @@ async def _drive(pi: _PiProcess, app: _BridgeApp, translator: PiEventTranslator,
     await pi.send({"type": "prompt", "message": prompt})
     records = pi.records().__aiter__()
     failed = asyncio.ensure_future(app.failed.wait())
+    next_record: asyncio.Future[dict[str, Any]] | None = None
     try:
         while True:
             next_record = asyncio.ensure_future(records.__anext__())
             done, _ = await asyncio.wait({next_record, failed}, return_when=asyncio.FIRST_COMPLETED)
             if failed in done:
-                next_record.cancel()
                 with contextlib.suppress(Exception, asyncio.CancelledError):
                     await pi.send({"type": "abort"})
                 return
+            step, next_record = next_record, None
             try:
-                record = next_record.result()
+                record = step.result()
             except StopAsyncIteration:
                 raise PiBridgeError(f"Pi exited before the turn finished: {pi.stderr_tail()}") from None
             if record.get("type") == "response":
@@ -918,6 +926,9 @@ async def _drive(pi: _PiProcess, app: _BridgeApp, translator: PiEventTranslator,
                 return
     finally:
         failed.cancel()
+        if next_record is not None:
+            # The turn ends before Pi, and nobody else reads this step.
+            await cancel_and_wait(next_record)
 
 
 __all__ = [

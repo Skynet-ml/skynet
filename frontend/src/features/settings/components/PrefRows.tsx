@@ -1,0 +1,96 @@
+"use client";
+
+import * as React from "react";
+
+import { cn } from "@/shared/lib/utils";
+import type { Icon } from "@/shared/ui/icons";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/shared/ui/primitives/select";
+import { Switch } from "@/shared/ui/primitives/switch";
+import { SettingsRow } from "@/shared/ui/settings-row";
+import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
+
+export interface PrefOption<T extends string> {
+  value: T;
+  label: string;
+  icon: Icon;
+}
+
+/** A settings row with a menu of named choices, one icon for each. A pick applies at once. */
+export function PrefSelect<T extends string>({
+  icon,
+  label,
+  description,
+  value,
+  options,
+  onChange,
+  onOpenChange,
+}: {
+  icon: Icon;
+  label: string;
+  description: string;
+  value: T;
+  options: Array<PrefOption<T>>;
+  onChange: (next: T) => void;
+  onOpenChange?: (open: boolean) => void;
+}) {
+  return (
+    <SettingsRow icon={icon} label={label} description={description}>
+      <Select value={value} onValueChange={(v) => onChange(v as T)} onOpenChange={onOpenChange}>
+        <SelectTrigger
+          size="sm"
+          aria-label={label}
+          className={cn(TOUCH_FIELD_SM, "w-full min-w-0 sm:w-auto sm:min-w-[180px]")}
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {options.map(({ value: option, label: text, icon: OptionIcon }) => (
+            <SelectItem key={option} value={option}>
+              <span className="flex min-w-0 items-center gap-2">
+                <OptionIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                <span className="truncate">{text}</span>
+              </span>
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </SettingsRow>
+  );
+}
+
+/** A settings row with an on/off switch that applies at once. */
+export function PrefSwitch({
+  icon,
+  label,
+  description,
+  checked,
+  onChange,
+}: {
+  icon: Icon;
+  label: string;
+  description: string;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  const id = React.useId();
+  return (
+    <SettingsRow
+      icon={icon}
+      label={<span id={id}>{label}</span>}
+      description={<span id={`${id}-hint`}>{description}</span>}
+    >
+      <Switch
+        checked={checked}
+        onCheckedChange={onChange}
+        aria-labelledby={id}
+        aria-describedby={`${id}-hint`}
+      />
+    </SettingsRow>
+  );
+}

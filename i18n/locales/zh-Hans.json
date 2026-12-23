@@ -209,6 +209,7 @@
     "agent.cli.account_choice_unreadable": "Skynet 无法读取此对话使用的 {cli} 账户。对话的账户文件已损坏或被锁定。请在模型菜单中选择一个账户。",
     "agent.cli.accounts_unreadable": "Skynet 无法读取已保存的 CLI 账户列表，因此 {cli} 未启动。Skynet 数据文件夹中的 accounts.json 已损坏或被锁定。Skynet 未更改该文件。",
     "agent.conversation.fork_accounts": "Skynet 未创建副本，因为无法复制此对话的 CLI 账户。请在此对话的模型菜单中选择一个账户并发送一条消息，然后重试。",
+    "agent.cli.updating": "{cli} 正在更新。请在更新结束后重新发送消息。",
     "agent.media.changed": "保存对话时有文件发生了更改。请重试。",
     "agent.steer_pending_full": "待处理消息已达上限。请将这条消息加入队列。",
     "agent.status.tool_end": "工具已完成。",

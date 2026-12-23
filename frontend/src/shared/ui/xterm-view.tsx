@@ -15,6 +15,7 @@ import {
   safeFontFamily,
   useCodeAppearance,
 } from "@/shared/lib/code-appearance";
+import { readDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
 import { cn } from "@/shared/lib/utils";
 import { type CommandTracker, trackCommands } from "./xterm-commands";
 
@@ -238,6 +239,7 @@ export function XtermView({
     [],
   );
   const { palette, codeFont, fontSize } = useTerminalLook();
+  const { cursorStyle, cursorBlink, scrollback } = useDevicePrefs();
   const look = React.useRef({ palette, codeFont, fontSize });
   React.useEffect(() => {
     look.current = { palette, codeFont, fontSize };
@@ -265,15 +267,17 @@ export function XtermView({
       await document.fonts?.ready;
       if (!alive) return;
       const { palette, codeFont, fontSize } = look.current;
+      const prefs = readDevicePrefs();
       const term = new Terminal({
         theme: terminalTheme(palette),
         fontFamily: terminalFont(host, codeFont),
         fontSize,
         lineHeight: 1.5,
-        cursorBlink: true,
+        cursorStyle: prefs.cursorStyle,
+        cursorBlink: prefs.cursorBlink,
         cursorInactiveStyle: "outline",
         macOptionIsMeta: true,
-        scrollback: 5000,
+        scrollback: prefs.scrollback,
         // Decorations draw the rail beside a failed command's output.
         allowProposedApi: true,
       });
@@ -298,6 +302,12 @@ export function XtermView({
       observer.observe(host);
       term.onData((data) => {
         keys = keys.then(() => latest.current.io.send(data).catch(() => {}));
+      });
+      // Read on each selection, so the setting applies to a terminal that is already open.
+      term.onSelectionChange(() => {
+        const text = term.getSelection();
+        if (text && readDevicePrefs().copyOnSelect)
+          void navigator.clipboard?.writeText(text).catch(() => undefined);
       });
       term.focus();
 
@@ -362,8 +372,10 @@ export function XtermView({
     const term = termRef.current;
     if (!term) return;
     term.options.disableStdin = !running;
-    term.options.cursorBlink = running;
-  }, [running]);
+    term.options.cursorStyle = cursorStyle;
+    term.options.cursorBlink = running && cursorBlink;
+    term.options.scrollback = scrollback;
+  }, [running, cursorStyle, cursorBlink, scrollback]);
 
   React.useEffect(() => {
     if (!running) return;

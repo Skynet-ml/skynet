@@ -98,7 +98,8 @@ export function worksInBackground(call: AgentToolCall): boolean {
  * when Skynet's `exec_command` returned while it still ran. The backend saves
  * the end of each on its call, and that end wins. A later read or stop call of
  * the agent gives the end only when no end is saved, or when the saved one is
- * `lost`: a chat from before the saved ends has no other sign.
+ * `lost`: a chat from before the saved ends has no other sign. The output is
+ * the newest one: a read replaces saved output only when it came later.
  *
  * Args:
  *   messages: The chat's messages.
@@ -111,6 +112,7 @@ export function listBackgroundShells(messages: readonly AgentMessage[]): Backgro
   const byClaudeId = new Map<string, BackgroundShell>();
   const bySession = new Map<string, BackgroundShell>();
   const started: Array<{ shell: BackgroundShell; saved: BackgroundWork }> = [];
+  const savedOutputAt = new Map<BackgroundShell, number>();
   const start = (call: AgentToolCall): BackgroundShell => {
     const saved = backgroundOf(call);
     const shell: BackgroundShell = {
@@ -125,6 +127,8 @@ export function listBackgroundShells(messages: readonly AgentMessage[]): Backgro
     };
     shells.push(shell);
     started.push({ shell, saved });
+    const at = saved.endedAt ?? call.payload?.backgroundOutputAt;
+    if (saved.output !== null && typeof at === "number") savedOutputAt.set(shell, at);
     return shell;
   };
   const end = (shell: BackgroundShell | undefined, state: BackgroundState, call: AgentToolCall) => {
@@ -136,7 +140,8 @@ export function listBackgroundShells(messages: readonly AgentMessage[]): Backgro
     for (const call of m.toolCalls ?? []) {
       const a = args(call);
       const text = result(call);
-      if (a.run_in_background === true && call.status !== "error") {
+      // A launch that still runs can wait for an approval, so no command runs yet.
+      if (a.run_in_background === true && call.status === "done") {
         // A background subagent has its own row.
         if (call.payload?.kind === "subagent") continue;
         const shell = start(call);
@@ -174,14 +179,21 @@ export function listBackgroundShells(messages: readonly AgentMessage[]): Backgro
           if (shell.state === "running") shell.exitCode = Number(code);
           end(shell, code === "0" ? "done" : "failed", call);
         } else if (EXEC_UNKNOWN.test(text)) end(shell, "lost", call);
-        // A read gives newer output than the start did.
-        shell.output = EXEC_OUTPUT.exec(text)?.[1] || shell.output;
+        // A read that saw the end is the last one, whatever the browser's clock says.
+        if (code !== undefined || (call.endedAt ?? call.startedAt) > (savedOutputAt.get(shell) ?? 0))
+          shell.output = EXEC_OUTPUT.exec(text)?.[1] || shell.output;
       }
     }
   }
   for (const { shell, saved } of started) {
-    if (saved.state === "running" || (saved.state === "lost" && shell.state !== "running")) continue;
-    Object.assign(shell, saved, { output: saved.output ?? shell.output });
+    if (saved.state === "running") continue;
+    const lost = shell.state === "lost";
+    // Only a read that tells a real end knows more than a saved lost end.
+    if (saved.state === "lost" && !lost && shell.state !== "running") continue;
+    Object.assign(shell, saved, {
+      output: saved.output ?? shell.output,
+      endedAt: saved.endedAt ?? (saved.state === "lost" && lost ? shell.endedAt : null),
+    });
   }
   return shells.reverse();
 }

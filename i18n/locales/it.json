@@ -209,6 +209,7 @@
     "agent.cli.account_choice_unreadable": "Skynet non può leggere quale account {cli} usa questa chat. Il file degli account della chat è danneggiato o bloccato. Scegli un account nel menu dei modelli.",
     "agent.cli.accounts_unreadable": "Skynet non può leggere l'elenco salvato degli account CLI, quindi {cli} non è stato avviato. Il file accounts.json nella cartella dati di Skynet è danneggiato o bloccato. Skynet non lo ha modificato.",
     "agent.conversation.fork_accounts": "Skynet non ha creato la copia perché non può copiare gli account CLI di questa chat. Scegli un account nel menu dei modelli di questa chat, invia un messaggio e riprova.",
+    "agent.cli.updating": "{cli} si sta aggiornando. Invia di nuovo il messaggio quando l'aggiornamento finisce.",
     "agent.media.changed": "Un file è cambiato durante il salvataggio della chat. Riprova.",
     "agent.steer_pending_full": "È stato raggiunto il limite dei messaggi in attesa. Aggiungi questo messaggio alla coda.",
     "agent.status.tool_end": "Strumento terminato.",

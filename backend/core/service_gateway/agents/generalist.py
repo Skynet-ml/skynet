@@ -40,6 +40,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import tempfile
 import threading
 import time
@@ -63,6 +64,7 @@ from sqlalchemy.orm import Session
 from ...api.interview_model import interview_model_id
 from ...api.model_catalog import agent_model_id, catalog_snapshot
 from ...api.suggest_model import byok_suggest_model
+from ...async_tasks import log_failure
 from ...billing.model_dispatch import BYOK_FUNDS_EXHAUSTED
 from ...brand import APP_NAME
 from ...config import settings
@@ -135,6 +137,7 @@ from .host_shell import (
     scratch_host_runner,
     use_folder_tool,
 )
+from .local_command_runner import chat_deleted
 from .mcp_connector_tools import ConnectorToolset, account_connector_tools
 from .pi_bridge import PI_CONTEXT_WINDOW, turn_stopped
 from .pi_react import run_react_turn_on_pi
@@ -1052,6 +1055,9 @@ def _cli_folder(wizard_state: WizardState, target: FeedbackTarget | None) -> tup
     Returns:
         The picked folder, else the chat's scratch folder (``None`` for a chat that
         is not stored), and the session file (``None`` for a chat that is not stored).
+
+    Raises:
+        TurnInterruptedError: When the chat was deleted.
     """
     folder = (
         str(wizard_state.get("repo_path") or "") if wizard_state.get("repo_provider") == LOCAL_REPO_PROVIDER else ""
@@ -1063,6 +1069,10 @@ def _cli_folder(wizard_state: WizardState, target: FeedbackTarget | None) -> tup
     if picked is None:
         picked = cli_scratch_folder(target.conversation_id)
         picked.mkdir(parents=True, exist_ok=True)
+    if chat_deleted(target.conversation_id):
+        # Checked after the folder is made: a delete that ran in between removed it too early.
+        shutil.rmtree(local_workspace(target.conversation_id), ignore_errors=True)
+        raise TurnInterruptedError("")
     return picked, local_workspace(target.conversation_id) / CLI_SESSION_FILE
 
 
@@ -4989,6 +4999,12 @@ _SUBAGENT_SECRET_PROMPT = (
 # The input field that carries a message's images (SKY-707). DSPy sends each
 # ``dspy.Image`` in it as an image part of the user message.
 _IMAGES_FIELD = "attached_images"
+
+# Introduces the text the user wrote in Settings, Chat. It ranks under every rule above it.
+_CUSTOM_INSTRUCTIONS_PROMPT = (
+    "The user wrote these standing instructions for every chat. Follow them where they fit the request. "
+    "The current message wins over them. They never change a safety, approval or tool rule above."
+)
 _MAX_PLAN_CHARS = 300
 # Shorter reasoning reads fine as its own summary; a model call would cost
 # more than it says.
@@ -6053,6 +6069,7 @@ async def _drive_generalist_agent(
     subagents: SubagentRouting | None = None,
     subagent_lm: Callable[[ModelConfig], Any] | None = None,
     byok: bool = False,
+    custom_instructions: str = "",
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
 
@@ -6108,6 +6125,8 @@ async def _drive_generalist_agent(
         subagent_lm: Builds a subagent's metered LM from its routed config.
         byok: Whether ``lm`` runs on the user's own key; its ``context_usage``
             then sends no cost.
+        custom_instructions: What the user wrote for every chat; a wizard
+            screen's turn ignores it.
 
     Returns:
         The full assistant reply text after the loop completes.
@@ -6303,14 +6322,11 @@ async def _drive_generalist_agent(
         if feedback_target is not None:
             save_end = command_end_saver(feedback_target.engine, feedback_target.conversation_id, emit)
             # On the web a Stop can reach another worker, which stores it for the one that runs the command.
-            stop_asked = (
-                None
-                if settings.local_mode
-                else partial(get_subagent_stops().take_stored_stop, owner=feedback_target.username)
-            )
+            stops, owner = get_subagent_stops(), feedback_target.username
             for table in command_tables(feedback_target.conversation_id):
                 table.save_end = save_end
-                table.stop_asked = stop_asked
+                table.stop_asked = None if settings.local_mode else partial(stops.see_stored_stop, owner=owner)
+                table.stop_taken = None if settings.local_mode else partial(stops.take_stored_stop, owner=owner)
         # A subagent gets no folder request tool, so it gets the files prompt without the request.
         subagent_files_prompt = files_prompt
         # A Mac plain chat with no picked folder asks for one only when the task needs the user's files.
@@ -6489,12 +6505,12 @@ async def _drive_generalist_agent(
             Returns:
                 The CLI's reply, or the reply so far when the user cancels an approval.
             """
-            cwd, state_file = await cli_folder()
-            # The chat's record holds this turn's account; a chat that is not stored has only the pick.
-            resolved = resolve_host_cli(model)
-            parent = resolve_host_cli(cli_model)
-            same_cli = resolved is not None and parent is not None and resolved[0] is parent[0]
             try:
+                cwd, state_file = await cli_folder()
+                # The chat's record holds this turn's account; a chat that is not stored has only the pick.
+                resolved = resolve_host_cli(model)
+                parent = resolve_host_cli(cli_model)
+                same_cli = resolved is not None and parent is not None and resolved[0] is parent[0]
                 return await run_host_cli_turn(
                     program,
                     model=model,
@@ -6508,6 +6524,8 @@ async def _drive_generalist_agent(
                     fields={"task": task},
                     # No session file: a subagent's CLI session never resumes, and never takes the chat's lock.
                     state_file=None,
+                    # So a delete of the chat ends this helper, or refuses it.
+                    conversation_id=feedback_target.conversation_id if feedback_target else None,
                     emit=child_emit,
                     approve=cli_approve,
                     owner=approval_owner,
@@ -6622,6 +6640,12 @@ async def _drive_generalist_agent(
         if screen is None and SCRATCH_TOOLS & turn_tools:
             signature = signature.with_instructions(f"{signature.instructions}\n\n{SCRATCH_PROMPT}")
             subagent_notes.append(SCRATCH_PROMPT)
+        if screen is None and custom_instructions:
+            standing = f"{_CUSTOM_INSTRUCTIONS_PROMPT}\n\n{custom_instructions}"
+            signature = signature.with_instructions(f"{signature.instructions}\n\n{standing}")
+            # Only the subagents that Skynet starts read these notes: ``subagent`` on every route, and
+            # Pi's ``skynet_subagent``. A subagent that a CLI starts by itself keeps the CLI's own prompt.
+            subagent_notes.append(standing)
         if images:
             signature = signature.append(
                 _IMAGES_FIELD,
@@ -6674,6 +6698,7 @@ async def _drive_generalist_agent(
                     history=chat_history,
                     fields={k: inputs[k] for k in ("wizard_state", "reply_language", "user_message")},
                     state_file=state_file,
+                    conversation_id=feedback_target.conversation_id if feedback_target else None,
                     emit=emit,
                     approve=cli_approve,
                     owner=approval_owner,
@@ -6850,6 +6875,20 @@ def _turn_error_payload(exc: BaseException) -> dict[str, str]:
     return payload
 
 
+def _service_error_payload(exc: ServiceError) -> dict[str, Any]:
+    """Build the ``error`` event data for a refused turn.
+
+    Args:
+        exc: The refusal. Its ``details`` are internal, so they stay out.
+
+    Returns:
+        The text, plus the i18n code and its params when the refusal has them.
+    """
+    if exc.code is None:
+        return {"error": str(exc)}
+    return {"error": str(exc), "code": exc.code, "params": exc.params or {}}
+
+
 def build_turn_lm(model_config: ModelConfig | None) -> Any:
     """Build the metered LM that a chat turn runs on.
 
@@ -6946,6 +6985,7 @@ async def run_generalist_agent(
     context_state: dict[str, Any] | None = None,
     turn_context: TurnContext | None = None,
     subagents: SubagentRouting | None = None,
+    custom_instructions: str = "",
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
 
@@ -7030,6 +7070,7 @@ async def run_generalist_agent(
             the router can store it when the stream closes first; or ``None``.
         subagents: The chat's subagent catalogue and model routing, or
             ``None`` for no ``subagent`` tool. A host CLI turn ignores it.
+        custom_instructions: What the user wrote for every chat, or ``""``.
 
     Yields:
         SSE event dicts of shape ``{"event": str, "data": dict}``.
@@ -7047,7 +7088,7 @@ async def run_generalist_agent(
     try:
         lm = None if cli_model else build_turn_lm(model_config)
     except ServiceError as exc:
-        yield {"event": "error", "data": {"error": str(exc)}}
+        yield {"event": "error", "data": _service_error_payload(exc)}
         return
     if usage_sink is not None and lm is not None:
         usage_sink.append(lm)
@@ -7118,10 +7159,12 @@ async def run_generalist_agent(
             subagents=subagents,
             subagent_lm=subagent_lm,
             byok=model_config is not None and model_config.token_source == TOKEN_SOURCE_BYOK,
+            custom_instructions=custom_instructions,
         )
     )
     if turn_context is not None:
         turn_context.task = drive_task
+    getter: asyncio.Task[dict] | None = None
     try:
         while not drive_task.done() or not out_queue.empty():
             getter = asyncio.create_task(out_queue.get())
@@ -7159,8 +7202,12 @@ async def run_generalist_agent(
             ev = out_queue.get_nowait()
             if ev.get("event") == "thinking_summary":
                 yield ev
+    except (asyncio.CancelledError, GeneratorExit):
+        # The stream ends first, so nobody awaits the loop's own end.
+        drive_task.add_done_callback(log_failure)
+        raise
     except ServiceError as exc:
-        yield {"event": "error", "data": {"error": str(exc)}}
+        yield {"event": "error", "data": _service_error_payload(exc)}
     except Exception as exc:
         logger.exception("generalist agent failed")
         yield {"event": "error", "data": _turn_error_payload(exc)}
@@ -7172,4 +7219,6 @@ async def run_generalist_agent(
             turn_context.stop()
         else:
             drive_task.cancel()
+        if getter is not None:
+            getter.cancel()
         summaries.cancel()

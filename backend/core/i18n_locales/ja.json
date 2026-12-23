@@ -209,6 +209,7 @@
     "agent.cli.account_choice_unreadable": "このチャットが使う {cli} アカウントを読み込めません。チャットのアカウントファイルが破損しているか、ロックされています。モデルメニューでアカウントを選んでください。",
     "agent.cli.accounts_unreadable": "保存された CLI アカウントの一覧を読み込めないため、{cli} は起動しませんでした。Skynet のデータフォルダーにある accounts.json が破損しているか、ロックされています。Skynet はこのファイルを変更していません。",
     "agent.conversation.fork_accounts": "このチャットの CLI アカウントをコピーできないため、コピーは作成されませんでした。このチャットのモデルメニューでアカウントを選び、メッセージを送信してから、もう一度お試しください。",
+    "agent.cli.updating": "{cli} は更新中です。更新が終わったら、メッセージをもう一度送信してください。",
     "agent.media.changed": "チャットの保存中にファイルが変更されました。もう一度お試しください。",
     "agent.steer_pending_full": "保留中のメッセージ数が上限に達しました。このメッセージをキューに追加してください。",
     "agent.status.tool_end": "ツールが完了しました。",

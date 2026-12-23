@@ -34,7 +34,8 @@ export function BackgroundStateLabel({
   /** On where no status dot stands beside the label. */
   colored?: boolean;
 }) {
-  const why = state === "running" ? null : backgroundReasonLabel(reason);
+  // A later real end can keep the reason of an older lost end.
+  const why = state === "lost" ? backgroundReasonLabel(reason) : null;
   return (
     <>
       <span data-state-label={state} style={colored ? { color: BACKGROUND_STATES[state].color } : undefined}>

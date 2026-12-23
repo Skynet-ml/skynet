@@ -50,6 +50,7 @@ class I18nKey(StrEnum):
     AGENT_CLI_ACCOUNT_SIGNED_OUT = 'agent.cli.account_signed_out'
     AGENT_CLI_ACCOUNTS_UNREADABLE = 'agent.cli.accounts_unreadable'
     AGENT_CLI_ROLLBACK_UNAVAILABLE = 'agent.cli.rollback_unavailable'
+    AGENT_CLI_UPDATING = 'agent.cli.updating'
     AGENT_CONVERSATION_FORK_ACCOUNTS = 'agent.conversation.fork_accounts'
     AGENT_MEDIA_CHANGED = 'agent.media.changed'
     AGENT_STATUS_TOOL_END = 'agent.status.tool_end'

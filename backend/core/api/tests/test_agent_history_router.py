@@ -36,7 +36,7 @@ from ...config import settings
 from ...constants import WAKE_MARK
 from ...local import cli_accounts
 from ...local.picked_folders import PICKED_FOLDERS_FILE
-from ...service_gateway.agents import attachment_sandbox, cli_turn, command_groups, host_shell
+from ...service_gateway.agents import attachment_sandbox, chat_stop, cli_turn, command_groups, host_shell
 from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ...service_gateway.agents.cli_turn import CLI_FORK_FILE, CLI_SESSION_FILE
 from ...service_gateway.agents.generalist import WizardState, cli_scratch_folder
@@ -808,8 +808,8 @@ def test_delete_and_bulk_delete_stop_the_chats_command_runner(monkeypatch: pytes
     """Deleting a chat stops its file workspace and its Terminal tab shell; a skipped id stops nothing."""
     stopped: list[str] = []
     closed: list[str] = []
-    monkeypatch.setattr(agent_history, "stop_chat_runner", stopped.append)
-    monkeypatch.setattr(agent_history.app_terminal, "close", closed.append)
+    monkeypatch.setattr(chat_stop, "stop_chat_runner", stopped.append)
+    monkeypatch.setattr(chat_stop.app_terminal, "close", closed.append)
     client, store = _client(_ALICE)
     _seed(store, ("c-1", "alice"), ("c-2", "alice"), ("c-3", "bob"))
     assert client.delete("/agent/conversations/c-1").status_code < 300
@@ -977,6 +977,32 @@ def test_a_reload_ends_the_shells_that_the_chats_runner_no_longer_holds(
     }
     both = _shell_ends(monkeypatch, _shells(None), _shells(None), age=now)
     assert (both["old"], both["new"], both["two"]) == (None, "lost", "lost")
+
+
+def test_a_reload_dates_the_newest_output_of_a_running_shell(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The panel compares this time with the agent's reads, so an older read never replaces newer output."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    table = _shells(None)
+    table.held()[0].append("newest")
+    before = int(time.time() * 1000)
+    monkeypatch.setitem(cast(Any, attachment_sandbox._RUNNERS), "c-1", table)
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    payload = {"result": "Process running with session ID 1\nOutput:\n"}
+    with store._session_factory() as session:
+        session.add(
+            AgentMessageModel(
+                conversation_id="c-1",
+                role="assistant",
+                content="ok",
+                tool_calls=[{"id": "old", "tool": "exec_command", "status": "done", "payload": payload}],
+            )
+        )
+        session.commit()
+    read = client.get("/agent/conversations/c-1").json()["messages"][0]["tool_calls"][0]["payload"]
+    assert read["backgroundOutput"] == "newest"
+    assert before <= read["backgroundOutputAt"] <= time.time() * 1000
 
 
 def test_a_reload_on_the_web_ends_a_shell_only_when_its_box_is_surely_gone(monkeypatch: pytest.MonkeyPatch) -> None:

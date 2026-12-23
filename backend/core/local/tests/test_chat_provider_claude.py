@@ -158,6 +158,19 @@ def ask(tool, tool_input, call_id):
         if answer.get("type") == "control_response":
             return answer["response"]["response"]
 
+def stopped(task_id):
+    # A stopped subagent that waits for its own agents gets a "killed" update and no notification.
+    task = {"type": "system", "session_id": "sess-1", "task_id": task_id}
+    if not os.environ.get("FAKE_PAUSED"):
+        out({**task, "subtype": "task_notification", "status": "stopped"})
+        return
+    out({**task, "subtype": "task_notification", "status": "completed", "waiting_on_agents": True})
+    killed = {"status": "killed"}
+    out({**task, "subtype": "task_updated", **(killed if os.environ["FAKE_PAUSED"] == "top" else {"patch": killed})})
+    if os.environ["FAKE_PAUSED"] == "twice":
+        out({**task, "subtype": "task_notification", "status": "stopped"})
+
+
 if scenario == "text":
     delta("thinking_delta", "thinking", "hmm")
     delta("text_delta", "text", "Hel")
@@ -292,8 +305,7 @@ elif scenario == "stop_task":
             break
     out({"type": "control_response", "response": {"subtype": "success",
          "request_id": message["request_id"], "response": {}}})
-    out({"type": "system", "subtype": "task_notification", "session_id": "sess-1", "task_id": "t9",
-         "status": "stopped"})
+    stopped("t9")
     tool_result("toolu_agent", "stopped", is_error=True)
     result()
     finish()
@@ -427,8 +439,7 @@ elif scenario == "multi":
     while True:
         message = read()
         if message.get("request", {}).get("subtype") == "stop_task":
-            out({"type": "system", "subtype": "task_notification", "session_id": "sess-1",
-                 "task_id": message["request"]["task_id"], "status": "stopped"})
+            stopped(message["request"]["task_id"])
         if message.get("type") == "user":
             turns += 1
             if turns > 1 and os.environ.get("FAKE_BG_LATE"):
@@ -1405,21 +1416,27 @@ async def test_task_output_tail(fake_cli: Path, tmp_path: Path) -> None:
     assert events.index(deltas[-1]) < events.index(finished)
 
 
-async def test_stop_subagent(fake_cli: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize("paused", ["", "patch", "top", "twice"])
+async def test_stop_subagent(fake_cli: Path, tmp_path: Path, paused: str) -> None:
     """A subagent stop sends T3's ``stop_task`` and returns the task's native outcome.
 
     Args:
         fake_cli: The log file that the fake ``claude`` writes.
         tmp_path: The test's temporary folder.
+        paused: How a subagent that waits for its own agents ends: a ``killed`` update, with or without a
+            notification after it (BG-a-7).
     """
     session = claude.PROVIDER.create()
     assert await session.stop_subagent("toolu_agent") is None
-    stops = [
-        asyncio.create_task(session.stop_subagent("toolu_agent"))
-        async for event in session.run_turn(_config(tmp_path, "stop_task"), "hi")
-        if event == TextDelta(text="running")
-    ]
+    stops, ends = [], []
+    env = {"FAKE_SCENARIO": "stop_task", "FAKE_PAUSED": paused}
+    async for event in session.run_turn(_config(tmp_path, "stop_task", env=env), "hi"):
+        if event == TextDelta(text="running"):
+            stops.append(asyncio.create_task(session.stop_subagent("toolu_agent")))
+        if isinstance(event, BackgroundEnded):
+            ends.append(event)
     assert await stops[0] == "cancelled"
+    assert ends == [BackgroundEnded(call_id="toolu_agent", outcome="cancelled")]
     assert await session.stop_subagent("toolu_agent") == "cancelled"
     assert await session.stop_subagent("toolu_other") is None
     await session.close()
@@ -2546,9 +2563,11 @@ async def test_a_kept_cli_that_ends_with_background_work_tells_its_chat(
     assert lost == ([] if how in ("delete", "no work") else [(False, ends)])
 
 
-@pytest.mark.parametrize("session_id", ["sess-1", "another"])
+@pytest.mark.parametrize(
+    ("session_id", "paused"), [("sess-1", ""), ("another", ""), ("sess-1", "patch"), ("sess-1", "twice")]
+)
 async def test_a_user_stops_one_task_of_a_kept_cli(
-    fake_cli: Path, tmp_path: Path, no_live: None, session_id: str
+    fake_cli: Path, tmp_path: Path, no_live: None, session_id: str, paused: str
 ) -> None:
     """A stop between turns ends one task and keeps the CLI; the chat hears of the end (B-3).
 
@@ -2557,10 +2576,11 @@ async def test_a_user_stops_one_task_of_a_kept_cli(
         tmp_path: The test's temporary folder.
         no_live: Clears the kept CLIs.
         session_id: The session that the stop names; another chat's session stops nothing.
+        paused: How a subagent that waits for its own agents ends (BG-a-7).
     """
     ends: list[BackgroundEnded] = []
     session = claude.PROVIDER.create()
-    env = {"FAKE_SCENARIO": "multi", "FAKE_TASK": "open"}
+    env = {"FAKE_SCENARIO": "multi", "FAKE_TASK": "open", "FAKE_PAUSED": paused}
     await _collect(session, _kept_config(tmp_path, env=env, on_wake=lambda: None, on_background_end=ends.extend))
     await session.close()
     own = session_id == "sess-1"
@@ -2569,6 +2589,23 @@ async def test_a_user_stops_one_task_of_a_kept_cli(
     assert ends == ([BackgroundEnded(call_id="toolu_bg", outcome="cancelled")] if own else [])
     assert claude._live["sess-1"].open_tasks == (set() if own else {"bg1"})
     assert claude._live["sess-1"].proc.returncode is None
+    if paused:
+        await asyncio.sleep(0.1)
+        assert len(ends) == 1
+        session = claude.PROVIDER.create()
+        later = await _collect(session, _kept_config(tmp_path, env=env, resume_id="sess-1"))
+        await session.close()
+        assert [event.outcome for event in later if isinstance(event, BackgroundEnded)] == ["cancelled"]
+
+
+def test_a_killed_update_of_a_task_that_does_not_wait_ends_nothing() -> None:
+    """Only a paused subagent ends with a ``killed`` update; any other task gets its notification (BG-a-7)."""
+    started = {"type": "system", "subtype": "task_started", "task_id": "t1", "tool_use_id": "c1"}
+    killed = {"type": "system", "subtype": "task_updated", "task_id": "t1", "patch": {"status": "killed"}}
+    tasks: set[str] = set()
+    paused: set[str] = set()
+    assert [claude._note_task(json.dumps(line).encode(), tasks, paused, {}) for line in (started, killed)] == [None] * 2
+    assert tasks == {"t1"}
 
 
 @pytest.mark.parametrize(

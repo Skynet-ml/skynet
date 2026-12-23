@@ -157,7 +157,7 @@ export function WaitedAgentsBody({
                   {agent.id}
                 </bdi>
               )}
-              {agent.state && <AgentState state={agent.state} />}
+              {agent.state && <AgentState state={agent.state} reason={agent.reason} />}
             </div>
             {(agent.report || agent.state === "running" || (lost && !agent.rest)) && (
               <Report text={agent.report} state={agent.state} />

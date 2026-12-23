@@ -46,7 +46,9 @@ from core.local.picked_folders import is_picked
 from core.service_gateway.agents import cli_turn as cli_turn_module
 from core.service_gateway.agents import docs_tools, mcp_connector_tools, pi_bridge, pi_react
 from core.service_gateway.agents import generalist as generalist_module
+from core.service_gateway.agents import subagents as subagents_module
 from core.service_gateway.agents.agent_program import SUBMIT_TOOL, AgentProgram
+from core.service_gateway.agents.attachment_sandbox import local_workspace, stop_chat_runner
 from core.service_gateway.agents.cli_turn import TurnInterruptedError, _ToolServer
 from core.service_gateway.agents.code import (
     AgentStoppedError,
@@ -2858,6 +2860,172 @@ async def test_a_cli_turn_offers_the_subagent_tool_and_the_clis_own_subagents_do
     assert SUBAGENT_TOOL in seen["excluded"]
 
 
+@pytest.mark.parametrize(
+    ("screen", "text", "sent"),
+    [(None, "Always answer in haiku.", True), ("brief", "Always answer in haiku.", False), (None, "", False)],
+)
+async def test_the_users_instructions_reach_the_chat_and_no_setup_screen(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, screen: str | None, text: str, sent: bool
+) -> None:
+    """The text from Settings joins the chat's prompt and that of the subagents Skynet starts for it.
+
+    A setup screen and an empty text add nothing.
+
+    Args:
+        monkeypatch: Replaces the MCP session and the CLI turn.
+        tmp_path: The CLI turn's folder.
+        screen: The setup screen of the turn, or ``None`` for a chat.
+        text: What the user wrote in Settings.
+        sent: Whether the prompt has the text.
+    """
+    prompts: list[str] = []
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield the fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession(["list_models_for_agent"])
+
+    async def cli_turn(react: Any, **kwargs: Any) -> str:
+        """Record the prompts of the chat and of its subagents.
+
+        Args:
+            react: The turn's program.
+            **kwargs: The turn's options.
+
+        Returns:
+            The CLI's reply.
+        """
+        prompts.extend([kwargs["system_prompt"], kwargs["subagent_prompt"]])
+        return "Done."
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name)))
+    monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, None))
+    monkeypatch.setattr(generalist_module, "run_host_cli_turn", cli_turn)
+
+    await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=WizardState(wizard_screen=screen) if screen else WizardState(),
+        chat_history=[],
+        user_message="hi",
+        trust_mode="supervised",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        lm=None,
+        reply_language="English",
+        cli_model="claude-code/sonnet",
+        custom_instructions=text,
+    )
+
+    assert len(prompts) == 2
+    for prompt in prompts:
+        assert prompt.count("Always answer in haiku.") == int(sent)
+        assert prompt.count(generalist_module._CUSTOM_INSTRUCTIONS_PROMPT) == int(sent)
+
+
+@pytest.mark.parametrize("model", ["codex-cli/gpt-5", "openrouter/a/child"])
+async def test_a_subagent_that_skynet_starts_gets_the_users_instructions_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, model: str
+) -> None:
+    """A subagent on a host CLI and one on a routed model both follow the text from Settings.
+
+    Args:
+        monkeypatch: Replaces the MCP session, the CLI turn and the nested Pi turn.
+        tmp_path: The CLI turns' folder.
+        model: The subagent's model.
+    """
+    prompts: list[str] = []
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield the fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession(["list_models_for_agent"])
+
+    async def cli_turn(react: Any, **kwargs: Any) -> str:
+        """Start one subagent as the parent CLI, or record the child CLI's prompt.
+
+        Args:
+            react: The turn's program.
+            **kwargs: The turn's options.
+
+        Returns:
+            The CLI's reply.
+        """
+        if "task" in kwargs["fields"]:
+            prompts.append(kwargs["system_prompt"])
+            return "child report"
+        return await asyncio.to_thread(react.tools[SUBAGENT_TOOL], task="look", model=model)
+
+    async def nested_pi(program: AgentProgram, *_: Any, **__: Any) -> dict[str, Any]:
+        """Record the nested Pi turn's prompt.
+
+        Args:
+            program: The subagent's program.
+            *_: Ignored.
+            **__: Ignored.
+
+        Returns:
+            The subagent's report.
+        """
+        prompts.append(program.signature.instructions)
+        return {"report": "child report"}
+
+    async def route(picked: str | None, effort: str | None) -> Any:
+        """Route the pick to a config that only names the model.
+
+        Args:
+            picked: The picked model.
+            effort: Ignored.
+
+        Returns:
+            The config.
+        """
+        return SimpleNamespace(name=picked)
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name)))
+    monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, None))
+    monkeypatch.setattr(generalist_module, "run_host_cli_turn", cli_turn)
+    monkeypatch.setattr(subagents_module, "run_react_program_on_pi", nested_pi)
+    cli_models = frozenset({"claude-code/sonnet", "codex-cli/gpt-5"})
+    catalog = SubagentCatalog(
+        dict.fromkeys([*cli_models, "openrouter/a/child"], ()), "claude-code/sonnet", None, cli_models=cli_models
+    )
+
+    reply = await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=WizardState(),
+        chat_history=[],
+        user_message="send a subagent",
+        trust_mode="full_access",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        lm=None,
+        reply_language="English",
+        cli_model="claude-code/sonnet",
+        custom_instructions="Always answer in haiku.",
+        subagents=SubagentRouting(catalog, route=route),
+        subagent_lm=lambda config: None,
+    )
+
+    assert reply == "child report"
+    [prompt] = prompts
+    assert prompt.count("Always answer in haiku.") == 1
+    assert prompt.count(generalist_module._CUSTOM_INSTRUCTIONS_PROMPT) == 1
+
+
 async def test_a_claude_turn_with_an_unreadable_account_loads_no_skills(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -3166,6 +3334,7 @@ async def _run_cli_subagent(
     task: str = "look around",
     model: str = "codex-cli/gpt-5",
     events: list[dict[str, Any]] | None = None,
+    chat: FeedbackTarget | None = None,
     state_file: Path | None = None,
     cli_settings: cli_turn_module.CliTurnSettings | None = None,
 ) -> str:
@@ -3180,7 +3349,8 @@ async def _run_cli_subagent(
         task: The subagent's task.
         model: The subagent's host CLI model.
         events: Receives the turn's events, or ``None``.
-        state_file: The chat's CLI session file, or ``None`` for a chat that is not stored.
+        chat: The stored chat, whose own scratch folder the turns then use, or ``None``.
+        state_file: The session file of the replaced folder pick, when there is no ``chat``.
         cli_settings: The parent turn's picks, or ``None``.
 
     Returns:
@@ -3237,7 +3407,8 @@ async def _run_cli_subagent(
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
     monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name)))
-    monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, state_file))
+    if chat is None:
+        monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, state_file))
     monkeypatch.setattr(generalist_module, "run_host_cli_turn", cli_turn)
     cli_models = frozenset({"claude-code/sonnet", model})
     catalog = SubagentCatalog(dict.fromkeys(cli_models, ()), "claude-code/sonnet", None, cli_models=cli_models)
@@ -3255,8 +3426,128 @@ async def _run_cli_subagent(
         cli_model="claude-code/sonnet",
         subagents=SubagentRouting(catalog, route=route, hold=hold),
         subagent_lm=lambda config: None,
+        feedback_target=chat,
         cli_settings=cli_settings,
     )
+
+
+async def _delete_mac_chat(conversation_id: str) -> None:
+    """Stop a deleted Mac chat, and wait until its folder is gone.
+
+    Args:
+        conversation_id: The chat.
+    """
+    cli_turn_module.end_chat_cli(conversation_id)
+    closing = stop_chat_runner(conversation_id)
+    assert closing is not None
+    await asyncio.to_thread(closing.join, 5)
+
+
+@pytest.fixture
+def mac_chat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FeedbackTarget:
+    """Return a stored chat of the Mac app.
+
+    Args:
+        monkeypatch: Sets the Mac app's settings.
+        tmp_path: The app's state folder.
+
+    Returns:
+        The chat.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", tmp_path)
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    return FeedbackTarget(engine=engine, username="bob", conversation_id="c-helper", user_message_id=1)
+
+
+def test_the_cli_folder_of_a_deleted_chat_does_not_come_back(mac_chat: FeedbackTarget) -> None:
+    """A CLI that would start after the delete gets no folder, and makes none (BG-j-1).
+
+    Args:
+        mac_chat: The stored chat.
+    """
+    asyncio.run(_delete_mac_chat(mac_chat.conversation_id))
+    with pytest.raises(TurnInterruptedError):
+        generalist_module._cli_folder(WizardState(), mac_chat)
+    assert not local_workspace(mac_chat.conversation_id).exists()
+
+
+async def test_a_deleted_chat_starts_no_new_cli_subagent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mac_chat: FeedbackTarget
+) -> None:
+    """A subagent that the turn starts after the delete runs no CLI prompt (BG-j-1).
+
+    Args:
+        monkeypatch: Installs the fake provider and replaces the parent's CLI turn.
+        tmp_path: The app's state folder.
+        mac_chat: The stored chat.
+    """
+    factory = _install_fake_cli(monkeypatch, _fake_cli_events(TurnCompleted(resume_id="s", stop_reason="end_turn")))
+    run = cli_turn_module.run_host_cli_turn
+
+    async def child(react: Any, **kwargs: Any) -> str:
+        """Delete the chat, then run the child's turn.
+
+        Args:
+            react: The child's program.
+            **kwargs: The child turn's options.
+
+        Returns:
+            The child's reply.
+        """
+        await _delete_mac_chat(mac_chat.conversation_id)
+        return await run(react, **kwargs)
+
+    await asyncio.wait_for(_run_cli_subagent(monkeypatch, tmp_path, child, model="fake/m1", chat=mac_chat), 10)
+
+    assert [prompt for session in factory.sessions for prompt in session.prompts] == []
+    assert not local_workspace(mac_chat.conversation_id).exists()
+
+
+async def test_a_deleted_chat_ends_its_running_cli_subagent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mac_chat: FeedbackTarget
+) -> None:
+    """The delete interrupts the subagent's CLI, which has no session file (BG-j-1).
+
+    Args:
+        monkeypatch: Installs the fake provider and replaces the parent's CLI turn.
+        tmp_path: The app's state folder.
+        mac_chat: The stored chat.
+    """
+    started, interrupted = asyncio.Event(), asyncio.Event()
+
+    async def script(_config: SessionConfig, provider: Any) -> AsyncIterator[ProviderEvent]:
+        """Run until the interrupt.
+
+        Args:
+            _config: Unused.
+            provider: The fake session.
+
+        Yields:
+            The turn's end.
+        """
+
+        async def interrupt() -> None:
+            """End the turn."""
+            interrupted.set()
+
+        provider.interrupt = interrupt
+        started.set()
+        await interrupted.wait()
+        yield TurnCompleted(resume_id="s", stop_reason="interrupted")
+
+    _install_fake_cli(monkeypatch, script)
+    turn = asyncio.create_task(
+        _run_cli_subagent(monkeypatch, tmp_path, cli_turn_module.run_host_cli_turn, model="fake/m1", chat=mac_chat)
+    )
+    await asyncio.wait_for(started.wait(), 10)
+    await _delete_mac_chat(mac_chat.conversation_id)
+    try:
+        await asyncio.wait_for(interrupted.wait(), 3)
+    finally:
+        interrupted.set()
+        await asyncio.wait_for(turn, 10)
 
 
 async def test_a_cli_subagent_runs_as_a_child_cli_turn_with_no_hold_and_no_session_file(

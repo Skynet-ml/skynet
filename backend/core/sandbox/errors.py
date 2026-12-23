@@ -72,6 +72,13 @@ class SandboxInfraError(SandboxError):
     group = ErrorGroup.INFRA
 
 
+class KillUnconfirmedError(SandboxInfraError):
+    """Report that nothing proved the end of a cancelled command's processes.
+
+    It is the cause of the ``CancelledError`` that ``exec`` raises then.
+    """
+
+
 class SandboxTransientError(SandboxError):
     """Report a transient provider failure: rate limit, 5xx or connection."""
 
