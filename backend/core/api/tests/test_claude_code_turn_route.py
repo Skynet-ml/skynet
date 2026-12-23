@@ -29,6 +29,7 @@ from ...local import cli_busy
 from ...local.chat_providers import acp_registry
 from ...local.chat_providers.base import BackgroundEnded
 from ...models import ModelConfig
+from ...service_gateway.agents.background_calls import as_utc, end_background_call
 from ...service_gateway.agents.cli_turn import CLI_SESSION_FILE, AttachedFile, CliTurnSettings, background_end_data
 from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatMediaModel
 from ..auth import AuthenticatedUser, _verify_hs256, get_authenticated_user
@@ -1557,6 +1558,77 @@ async def test_an_end_before_the_reply_is_stored_reaches_the_open_chat_and_the_r
     data = stream.split("event: background_end\n", 1)[1].split("data: ", 1)[1].split("\n", 1)[0]
     assert (json.loads(data)["id"], json.loads(data)["backgroundEnd"]) == ("tu_a", outcome)
     assert _stored_end(waking_chat) == outcome
+
+
+def _event(stream: str, name: str) -> dict[str, Any]:
+    """Read the data of one streamed event.
+
+    Args:
+        stream: The turn's response.
+        name: The event's name.
+
+    Returns:
+        The data of the first such event.
+    """
+    return json.loads(stream.split(f"event: {name}\n", 1)[1].split("data: ", 1)[1].split("\n", 1)[0])
+
+
+async def test_the_turn_events_name_the_saved_times_that_their_writes_join(
+    waking_chat: _WakingChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tab can tell from the times that an end was stored after ``done``, or between two writes.
+
+    Args:
+        waking_chat: The chat.
+        monkeypatch: Replaces the agent.
+    """
+
+    async def turn(**_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Start background work and finish.
+
+        Args:
+            **_kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        yield {
+            "event": "tool_start",
+            "data": {"id": "tu_a", "tool": "Bash", "arguments": {"command": "x", "run_in_background": True}},
+        }
+        yield {
+            "event": "tool_end",
+            "data": {"id": "tu_a", "tool": "Bash", "status": "ok", "result": "started", "background": True},
+        }
+        yield await _done()
+
+    def saved() -> str:
+        """Read the chat's saved time.
+
+        Returns:
+            The time as the events write it.
+        """
+        with Session(waking_chat.engine) as session:
+            return as_utc(session.query(AgentConversationModel).one().updated_at).isoformat()
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    before = saved()
+    stream = await waking_chat.send("go")
+    meta, done = _event(stream, "conversation_meta"), _event(stream, "done")
+    assert meta["updated_from"] == before
+    assert done["updated_from"] == meta["updated_at"]
+    assert done["updated_at"] == saved()
+    assert meta["updated_at"] < done["updated_at"]
+
+    end = {"backgroundEnd": "completed"}
+    assert end_background_call(waking_chat.engine, waking_chat.conversation_id, "tu_a", end)
+    ended = saved()
+    assert ended > done["updated_at"]
+    assert _event(await waking_chat.send("next"), "conversation_meta")["updated_from"] == ended
+
+    new_chat = _event(await waking_chat.send("new", conversation_id=None), "conversation_meta")
+    assert new_chat["updated_from"] is None
+    assert new_chat["updated_at"] > ended
 
 
 async def test_an_end_before_a_failed_turn_is_stored_reaches_the_open_chat_and_the_reply(

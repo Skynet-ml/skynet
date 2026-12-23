@@ -140,8 +140,12 @@ def end_background_call(engine: Engine, conversation_id: str, call_id: str, end:
             ),
             None,
         )
+        if found is None:
+            return False
+        # Locked like a turn's write, chat first, so the change time never falls behind a reply stored now.
+        row = session.get(AgentConversationModel, conversation_id, with_for_update={"key_share": True})
         # Several ends of one reply come at the same time, so the row is locked before it is read again.
-        reply = session.get(AgentMessageModel, found, with_for_update=True) if found is not None else None
+        reply = session.get(AgentMessageModel, found, with_for_update=True)
         if reply is None:
             return False
         calls = list(reply.tool_calls or [])
@@ -156,7 +160,6 @@ def end_background_call(engine: Engine, conversation_id: str, call_id: str, end:
             ):
                 calls[index] = {**call, "payload": ended_payload(payload, end, tools)}
                 reply.tool_calls = cast(Any, calls)
-                row = session.get(AgentConversationModel, conversation_id)
                 if row is not None:
                     mark_changed(row)
         session.commit()

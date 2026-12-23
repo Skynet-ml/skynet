@@ -151,7 +151,7 @@ import { useLinkedAccount } from "@/shared/hooks/use-linked-account";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { SessionStatsCard, useSessionCard } from "./SessionStatsCard";
 import { HotkeysCard } from "./HotkeysCard";
-import { useGeneralistAgent, type SessionEventContext } from "../hooks/use-generalist-agent";
+import { useGeneralistAgent, type SavedMessages, type SessionEventContext } from "../hooks/use-generalist-agent";
 import { useGeneralistPanelState } from "../hooks/use-panel-state";
 import { useChatDeepLinks } from "../hooks/use-chat-deep-links";
 import {
@@ -609,8 +609,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
 
   const shownChatRef = React.useRef<string | null>(null);
   const handleConversationMeta = React.useCallback(
-    (id: string, title: string, ctx: SessionEventContext) => {
-      store.upsertFromMeta(id, title);
+    (id: string, title: string, ctx: SessionEventContext, updatedAt?: string) => {
+      store.upsertFromMeta(id, title, updatedAt);
       const adopted = adoptedSetupChatId(setupChatRef.current, id, ctx.isActive);
       if (adopted) keepSetupChat(adopted);
       if (!ctx.isActive) return;
@@ -709,7 +709,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       if (!agent.activateConversation(id)) {
         const detail = await getConversation(id);
         if (!detail) return;
-        agent.openConversation(id, hideKickoffs(detail.messages));
+        agent.openConversation(id, hideKickoffs(detail.messages), { savedAt: detail.updatedAt });
         setWorkspaceOverride({ id, workspace: detail.workspace ?? null });
       } else {
         // The server may have run a turn of the kept chat while another chat showed.
@@ -816,7 +816,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const settleSetupLoad = React.useCallback(
     (
       opened: { id: string; messages: AgentMessage[] },
-      load: { detail: { messages: AgentMessage[] } | null; missing: boolean },
+      load: { detail: SavedMessages | null; missing: boolean },
     ) => {
       const live = liveChatRef.current;
       if (load.detail) {
@@ -824,6 +824,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           openConversation(
             opened.id,
             keepHiddenTurns(hideKickoffs(load.detail.messages), opened.messages),
+            { savedAt: load.detail.updatedAt },
           );
         }
       } else if (
@@ -1195,7 +1196,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     async (id: string) => {
       const taken = await reloadLiveChat(id, async () => {
         const detail = await getConversation(id);
-        return detail && hideKickoffs(detail.messages);
+        return detail && { messages: hideKickoffs(detail.messages), updatedAt: detail.updatedAt };
       });
       if (!taken) noteMissedReply(id);
     },
@@ -1206,6 +1207,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     activeBusy,
     store.serverActivity.busy,
     store.conversations,
+    agent.savedAt,
     reloadShownChat,
   );
   // An error stays on view with its Retry, so the read waits for a turn that ends well.
