@@ -341,6 +341,19 @@ async def test_a_call_cannot_change_the_tagged_effort(monkeypatch: pytest.Monkey
     assert helpers.cli_efforts == []
 
 
+async def test_a_call_without_a_model_keeps_the_tagged_effort_of_the_chats_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No model means the chat's own model, so a tag on it sets the level there too."""
+    parent = _CATALOG.parent_model
+    helpers = _Helpers(monkeypatch, tags=({"value": parent, "label": "P", "effort": "high"},))
+    await helpers.run("look")
+    assert [effort for _, effort in helpers.turn.routed] == ["high"]
+    with pytest.raises(SubagentPickError, match="'high'"):
+        await helpers.run("look", effort="low")
+    assert len(helpers.turn.routed) == 1
+
+
 async def test_one_model_tagged_at_two_efforts_is_two_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each call names its level, and each gets its own helper."""
     tags = tuple({"value": "codex-cli/gpt", "label": "GPT", "effort": effort} for effort in ("low", "high"))

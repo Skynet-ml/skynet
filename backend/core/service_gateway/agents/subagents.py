@@ -1190,13 +1190,13 @@ def _helper_end(run: SubagentRun) -> str:
 
 
 def _tagged_effort(
-    tags: Sequence[Mapping[str, str]], model: str | None, effort: str | None, own: str | None = None
+    tags: Sequence[Mapping[str, str]], model: str, effort: str | None, own: str | None = None
 ) -> str | None:
     """Hold a subagent call to the effort that the user tagged its model with.
 
     Args:
         tags: The tagged models of this message.
-        model: The call's model, or ``None``.
+        model: The model that the call runs on.
         effort: The call's effort, or ``None``.
         own: The effort of the subagent's earlier task, for a follow-up.
 
@@ -1515,7 +1515,7 @@ def subagent_tool(
             """
             try:
                 picked, own_effort = continued(helper, model) if helper else (model, None)
-                picked_effort = _tagged_effort(tags, picked, effort, own_effort)
+                picked_effort = _tagged_effort(tags, picked or routing.catalog.parent_model, effort, own_effort)
                 return start_one(task, picked, picked_effort, helper or None, title or "", started)
             except BaseException as error:
                 if not started.done():
