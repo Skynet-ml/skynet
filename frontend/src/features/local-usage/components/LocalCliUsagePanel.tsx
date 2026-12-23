@@ -865,9 +865,7 @@ export function LocalCliUsageView({
             iconOnly
             controls={PANEL_ID}
           />
-          {entry && (entry.quota.status === "ok" || entry.quota.account) && !terminal && (
-            <AccountInfo cli={entry.cli} account={entry.quota.account ?? null} />
-          )}
+          <AccountInfo tab={shown} account={entry?.quota.account ?? null} />
           <div className="ms-auto flex items-center gap-1 empty:hidden">
             {update.button}
             {!terminal && access.button}

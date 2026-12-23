@@ -100,6 +100,16 @@ export async function runUpdate(id: string): Promise<void> {
   }
   // "idle" means that the backend restarted during the update, so nobody knows how it ended.
   const known = progress.status !== "running" && progress.status !== "idle";
+  if (progress.status === "updated") {
+    // The next check can be slow or fail; the update itself already tells the installed version.
+    const { version } = progress;
+    set({
+      ...state,
+      updates: state.updates.map((item) =>
+        item.id === id ? { ...item, current: version ?? item.current, status: "current" } : item,
+      ),
+    });
+  }
   setProgress(id, known ? progress : FAILED);
   if (progress.status === "busy") return;
   // The new version can have other models and another sign-in state.

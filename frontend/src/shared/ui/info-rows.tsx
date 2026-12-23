@@ -1,10 +1,11 @@
-import { Fragment, type ReactNode } from "react";
+import { Fragment, isValidElement, type ReactElement, type ReactNode } from "react";
 
 import { cn } from "@/shared/lib/utils";
 import type { Icon } from "@/shared/ui/icons";
 
 export type InfoRow = {
-  icon: Icon;
+  /** An icon, or a brand logo element at 14 px, the size of the icons. */
+  icon: Icon | ReactElement;
   label: string;
   value: ReactNode;
   /** `ltr` for emails, paths and other Latin-only values. */
@@ -13,6 +14,17 @@ export type InfoRow = {
   truncate?: boolean;
 };
 
+function RowMark({ icon }: { icon: InfoRow["icon"] }) {
+  if (isValidElement(icon))
+    return (
+      <span className="inline-flex shrink-0" aria-hidden="true">
+        {icon}
+      </span>
+    );
+  const RowIcon = icon as Icon;
+  return <RowIcon className="size-3.5 shrink-0" aria-hidden="true" />;
+}
+
 /**
  * The one layout for an info tooltip's facts: an icon and a muted label at
  * the start, the value at the end. `text-end` mirrors the value side in RTL.
@@ -20,10 +32,10 @@ export type InfoRow = {
 export function InfoRows({ rows, className }: { rows: readonly InfoRow[]; className?: string }) {
   return (
     <dl className={cn("grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1", className)}>
-      {rows.map(({ icon: RowIcon, label, value, dir, truncate }) => (
+      {rows.map(({ icon, label, value, dir, truncate }) => (
         <Fragment key={label}>
           <dt className="flex items-center gap-1.5 whitespace-nowrap text-muted-foreground">
-            <RowIcon className="size-3.5 shrink-0" aria-hidden="true" />
+            <RowMark icon={icon} />
             {label}
           </dt>
           <dd
