@@ -155,6 +155,13 @@ type Run = (command: BrowserCommand) => void;
 /** Pages whose tab opened behind. Such a tab knows its page before its first show, so it closes when the page is gone. */
 const openedBehind = new Set<string>();
 
+/** The chances to put the cursor in the address bar that are used: one for each new tab, by page id, and one for each tab key in a page. */
+const greeted = new Set<string>();
+
+/** Whether the user types somewhere, such as in the chat box. */
+const typing = () =>
+  document.activeElement?.matches("input, textarea, [contenteditable='true']") === true;
+
 /** Pages that the user closed here and the desktop app still lists. The pane treats them as gone. */
 export const closing = new Set<string>();
 
@@ -269,19 +276,44 @@ function usePageBinding(
   }, [bridge, state, loaded, shown, tab.id, tab.ref]);
 }
 
-/** The Chrome-style address bar: the host strong and the rest muted until the user edits it. */
-function Omnibox({ url, onNavigate }: { url: string; onNavigate: (url: string) => void }) {
-  const [address, setAddress] = React.useState("");
-  const [editing, setEditing] = React.useState(false);
-  React.useEffect(() => {
-    if (!editing) setAddress(addressText(url));
-  }, [url, editing]);
-  const parts = editing ? null : splitAddress(url);
+/**
+ * The Chrome-style address bar: the host strong and the rest muted until the cursor is in it.
+ * It always shows the page's address, except while it holds text that the user typed.
+ */
+function Omnibox({
+  url,
+  onNavigate,
+  inputRef,
+}: {
+  url: string;
+  onNavigate: (url: string) => void;
+  inputRef: React.RefObject<HTMLInputElement | null>;
+}) {
+  const [focused, setFocused] = React.useState(false);
+  // The user's own text; null while there is none.
+  const [typed, setTyped] = React.useState<string | null>(null);
+  const address = typed ?? addressText(url);
+  // A page can arrive while the cursor waits here, as a home page does. The next key must
+  // replace its address, as after a click in the bar. An emptied bar holds no text to keep.
+  React.useLayoutEffect(() => setTyped((text) => text || null), [url]);
+  React.useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (typed === null && input && document.activeElement === input) input.select();
+  }, [url, typed, inputRef]);
+  // Another tab comes in front: a hidden bar has no cursor, and the browser may send no blur for it.
+  React.useLayoutEffect(
+    () => () => {
+      setFocused(false);
+      setTyped(null);
+    },
+    [],
+  );
+  const parts = focused || typed !== null ? null : splitAddress(url);
   const go = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const next = address.trim();
     if (!next) return;
-    setEditing(false);
+    setTyped(null);
     (document.activeElement as HTMLElement | null)?.blur();
     onNavigate(next);
   };
@@ -295,7 +327,7 @@ function Omnibox({ url, onNavigate }: { url: string; onNavigate: (url: string) =
       )}
     >
       <span className="grid size-7 shrink-0 place-items-center text-muted-foreground">
-        {parts && url.startsWith("https:") ? (
+        {typed === null && url.startsWith("https:") ? (
           <Lock aria-hidden className="size-3.5" />
         ) : (
           <Info aria-hidden className="size-3.5" />
@@ -303,16 +335,17 @@ function Omnibox({ url, onNavigate }: { url: string; onNavigate: (url: string) =
       </span>
       <div className="relative min-w-0 flex-1">
         <input
+          ref={inputRef}
           value={address}
-          onChange={(event) => {
-            setEditing(true);
-            setAddress(event.target.value);
-          }}
+          onChange={(event) => setTyped(event.target.value)}
           onFocus={(event) => {
-            setEditing(true);
+            setFocused(true);
             event.currentTarget.select();
           }}
-          onBlur={() => setEditing(false)}
+          onBlur={() => {
+            setFocused(false);
+            setTyped(null);
+          }}
           placeholder={msg("agent.browser.address")}
           aria-label={msg("agent.browser.address")}
           spellCheck={false}
@@ -387,10 +420,36 @@ function BrowserPane({
     !cardHidden;
   // The page is a native view over the window, so it hides while a menu, card or dialog must show.
   const floating = useFloatingOpen();
-  const overlay = menuOpen || importOpen || clearOpen || cardShown || floating;
+  const covered = menuOpen || importOpen || clearOpen || floating;
+  const overlay = covered || cardShown;
   const page = tab.ref ? (state.tabs.find((t) => t.tabId === tab.ref) ?? null) : null;
+  // A tab with no page yet shows the New tab page here, not the browser's empty white page.
+  const blank = !page || !pageLabel(page);
   // Until the desktop app selects this tab's page, it would draw another tab's page in the box.
-  usePageBounds(bridge, box, shown && !overlay && page?.active === true);
+  usePageBounds(bridge, box, shown && !overlay && !blank && page?.active === true);
+  const addressBar = React.useRef<HTMLInputElement>(null);
+  // The user's new tab takes the cursor when it shows. A menu that opened the tab gives the cursor
+  // back as it closes, so the tab waits for that. The import card has no use for the cursor, so
+  // nothing waits for the card: the cursor would jump when the card closes.
+  const greet = shown && !covered && blank && page?.active === true ? page.tabId : null;
+  const uninvited = page?.agent === true || page?.addressed === true;
+  React.useEffect(() => {
+    if (!greet || greeted.has(greet)) return;
+    greeted.add(greet);
+    if (!uninvited && !typing()) addressBar.current?.focus();
+  }, [greet, uninvited]);
+  // The user pressed the key in a page, so the cursor in the chat box is an old one. The desktop
+  // app sends the next keys to this window, and they must not go to the chat. So this waits for
+  // nothing; an open dialog keeps the cursor by itself.
+  const ask = shown && page?.active === true ? state.typeIn : null;
+  const askTab = ask && ask.tabId === page?.tabId ? ask.tabId : null;
+  const askKey = askTab && `${askTab} ${ask?.turn}`;
+  React.useEffect(() => {
+    if (!askTab || !askKey || greeted.has(askKey)) return;
+    // The key is also the one chance of its new tab.
+    greeted.add(askKey).add(askTab);
+    addressBar.current?.focus();
+  }, [askTab, askKey]);
 
   const run = React.useCallback<Run>(
     (command) => void bridge.command(command).catch(() => undefined),
@@ -488,7 +547,11 @@ function BrowserPane({
             <ArrowClockwise aria-hidden />
           </Button>
         )}
-        <Omnibox url={page?.url ?? ""} onNavigate={(url) => run({ type: "navigate", url })} />
+        <Omnibox
+          url={page?.url ?? ""}
+          onNavigate={(url) => run({ type: "navigate", url })}
+          inputRef={addressBar}
+        />
         {(canImport || canClear) && (
           <DropdownMenu open={menuOpen} onOpenChange={onMenuOpenChange}>
             <DropdownMenuTrigger asChild>
@@ -554,8 +617,14 @@ function BrowserPane({
       ) : (
         <div aria-hidden className="h-px shrink-0 bg-border" />
       )}
-      <div ref={box} data-browser-page className="relative min-h-0 flex-1">
-        {!page && <EmptyState icon={Globe} text={msg("agent.browser.empty")} />}
+      <div ref={box} data-browser-page className="relative flex min-h-0 flex-1 flex-col">
+        {blank && (
+          <EmptyState
+            icon={Globe}
+            text={msg("artifacts.new_tab")}
+            description={msg("agent.browser.empty")}
+          />
+        )}
       </div>
       {cardShown && info && (
         <ImportCard onImport={() => openImport("list")} onSnooze={snooze} onTimeout={hideCard} />
@@ -589,20 +658,44 @@ function BrowserBody({ active, ctx, tab }: TabProps) {
   return <BrowserPane key={ctx.paneChat} bridge={bridge} shown={active} tab={tab} ctx={ctx} />;
 }
 
-function PageTitle({ bridge, pageId }: { bridge: BrowserBridge; pageId: string | null }) {
+/** The icon of the page's site, or the globe when there is none or it does not draw. */
+function SiteIcon({ icon }: { icon: string | null }) {
+  const [broken, setBroken] = React.useState<string | null>(null);
+  if (!icon || icon === broken) return <Globe className="size-3.5 shrink-0" aria-hidden />;
+  return (
+    <img
+      src={icon}
+      alt=""
+      draggable={false}
+      onError={() => setBroken(icon)}
+      // Many site icons are dark on a clear background, so the dark theme puts a light tile behind them.
+      className="size-3.5 shrink-0 rounded-[3px] object-contain dark:bg-foreground/85"
+    />
+  );
+}
+
+/** The icon and the title come from one state of the page, so they always name the same site. */
+function PageName({ bridge, pageId }: { bridge: BrowserBridge; pageId: string | null }) {
   const { state } = useBrowserState(bridge);
   const page = pageId ? state.tabs.find((t) => t.tabId === pageId) : undefined;
+  const name = page ? pageLabel(page) : "";
   return (
-    <span className="max-w-40 truncate">{page ? pageLabel(page) : msg("agent.browser.tab")}</span>
+    <>
+      <SiteIcon icon={(name && page?.icon) || null} />
+      <span className="max-w-40 truncate">
+        {name || msg(page || !pageId ? "artifacts.new_tab" : "agent.browser.tab")}
+      </span>
+    </>
   );
 }
 
 function BrowserLabel({ tab }: TabProps) {
   const bridge = React.useMemo(browserBridge, []);
+  if (bridge) return <PageName bridge={bridge} pageId={tab.ref} />;
   return (
     <>
       <Globe className="size-3.5 shrink-0" aria-hidden />
-      {bridge ? <PageTitle bridge={bridge} pageId={tab.ref} /> : msg("agent.browser.tab")}
+      {msg("agent.browser.tab")}
     </>
   );
 }

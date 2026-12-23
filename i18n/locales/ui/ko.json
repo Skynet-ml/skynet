@@ -4173,7 +4173,7 @@
   "settings.chat.browser_home": "브라우저 홈페이지",
   "settings.chat.browser_home.description": "내장 브라우저의 새 탭에서 이 페이지를 엽니다.",
   "settings.chat.browser_home.invalid": "https://example.com 같은 웹 주소를 입력하세요.",
-  "settings.chat.browser_home.placeholder": "빈 페이지",
+  "settings.chat.browser_home.placeholder": "새 탭",
   "settings.code.wrap": "긴 줄 바꿈",
   "settings.code.wrap.description": "코드 블록의 긴 줄을 옆으로 스크롤하는 대신 줄바꿈합니다.",
   "settings.terminal.title": "터미널",

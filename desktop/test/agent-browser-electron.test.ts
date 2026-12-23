@@ -1,5 +1,7 @@
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import { createServer } from "node:http";
+import net, { type AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,6 +13,7 @@ const fake = vi.hoisted(() => ({
   loadError: null as Error | null,
   handlers: new Map<string, (event: unknown, raw?: unknown) => unknown>(),
   appEvents: new Map<string, (...args: unknown[]) => void>(),
+  request: vi.fn(),
 }));
 
 class FakeDebugger extends EventEmitter {
@@ -60,6 +63,7 @@ class FakeContents extends EventEmitter {
 vi.mock("electron", () => ({
   app: { getPath: () => fake.userData, on: (name: string, fn: (...args: unknown[]) => void) => fake.appEvents.set(name, fn) },
   ipcMain: { handle: (name: string, fn: (event: unknown, raw?: unknown) => unknown) => fake.handlers.set(name, fn) },
+  net: { request: fake.request },
   session: { fromPartition: () => fake.session },
   WebContentsView: class {
     webContents = new FakeContents();
@@ -192,6 +196,115 @@ describe("setupAgentBrowser", () => {
     expect(Object.keys(sent)).toContain("Network.enable");
     expect(sent["Emulation.setDeviceMetricsOverride"]).toMatchObject({ width: 375, height: 812, mobile: true });
     expect(sent["Emulation.setEmulatedMedia"]).toEqual({ features: [{ name: "prefers-color-scheme", value: "dark" }] });
+  });
+
+  it("gets a page's icon in the browser's own session, without cookies", async () => {
+    const body = Buffer.alloc(24);
+    body.write("\x89PNG\r\n\x1a\n\0\0\0\rIHDR", "latin1");
+    body.writeUInt32BE(16, 16);
+    body.writeUInt32BE(16, 20);
+    const answer = { chunks: [body.subarray(0, 10), body.subarray(10)] };
+    const abort = vi.fn();
+    fake.request.mockImplementation(() => {
+      const request = Object.assign(new EventEmitter(), {
+        abort,
+        end: () => {
+          const response = Object.assign(new EventEmitter(), { statusCode: 200 });
+          request.emit("response", response);
+          for (const chunk of answer.chunks) response.emit("data", chunk);
+          response.emit("end");
+        },
+      });
+      return request;
+    });
+    const icons = async () => ((await call("browser:state")) as { tabs: { icon: string | null }[] }).tabs.map((tab) => tab.icon);
+    await tool("navigate", { url: "https://docs.test/" });
+    const page = fake.views[0].webContents;
+    page.emit("did-navigate", {}, "https://docs.test/");
+    expect(await icons()).toEqual([null]);
+    page.emit("page-favicon-updated", {}, ["https://docs.test/icon.png"]);
+    await vi.waitFor(async () => expect(await icons()).toEqual([`data:image/png;base64,${body.toString("base64")}`]));
+    expect(fake.request).toHaveBeenCalledWith({ url: "https://docs.test/icon.png", session: fake.session, credentials: "omit", redirect: "manual" });
+    // Another server's icon goes to a checked address, which a proxy would choose by itself.
+    const resolveProxy = vi.fn(async () => "PROXY proxy.test:8080; DIRECT");
+    const resolveHost = vi.fn(async () => ({ endpoints: [{ address: "93.184.216.34" }] }));
+    Object.assign(fake.session, { resolveProxy, resolveHost });
+    fake.request.mockClear();
+    page.emit("page-favicon-updated", {}, ["https://cdn.test/icon.png"]);
+    await vi.waitFor(() => expect(fake.request).toHaveBeenCalledTimes(1));
+    expect(resolveProxy).toHaveBeenCalledWith("https://cdn.test/icon.png");
+    // The name would leave the proxy's path.
+    expect(resolveHost).not.toHaveBeenCalled();
+    expect(fake.request.mock.lastCall?.[0]).toMatchObject({ url: "https://docs.test/favicon.ico" });
+    page.emit("did-fail-load", {}, -3, "", "https://docs.test/file", true);
+    page.emit("did-fail-load", {}, -105, "", "https://ads.test/", false);
+    expect(await icons()).not.toEqual([null]);
+    page.emit("did-fail-load", {}, -105, "", "https://docs.test/", true);
+    expect(await icons()).toEqual([null]);
+    // The answer is over the limit: the request stops and the tab keeps no icon.
+    answer.chunks = Array.from({ length: 5 }, () => Buffer.alloc(40_000));
+    abort.mockClear();
+    page.emit("did-navigate", {}, "https://docs.test/");
+    page.emit("did-stop-loading");
+    await vi.waitFor(() => expect(abort).toHaveBeenCalled());
+    expect(fake.request.mock.lastCall?.[0]).toMatchObject({ url: "https://docs.test/favicon.ico" });
+    expect(await icons()).toEqual([null]);
+  }, 2_000);
+
+  it.each([
+    [
+      "the user closes",
+      async () => {
+        const { tabs } = (await call("browser:state")) as { tabs: { tabId: string }[] };
+        await call("browser:command", { type: "close", tabId: tabs[0]?.tabId });
+      },
+    ],
+    [
+      "closes itself",
+      async (page: FakeContents) => {
+        page.emit("destroyed");
+      },
+    ],
+  ])("stops the icon request of a tab that %s, and asks for no other icon", async (_how, end) => {
+    const abort = vi.fn();
+    // This server never answers.
+    fake.request.mockReset().mockImplementation(() => Object.assign(new EventEmitter(), { abort, end: () => undefined }));
+    await tool("navigate", { url: "https://docs.test/" });
+    const page = fake.views[0].webContents;
+    page.emit("did-navigate", {}, "https://docs.test/");
+    page.emit("page-favicon-updated", {}, ["https://docs.test/a.png", "https://docs.test/b.png"]);
+    await vi.waitFor(() => expect(fake.request).toHaveBeenCalledTimes(1));
+    await end(page);
+    expect(abort).toHaveBeenCalledTimes(1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(fake.request).toHaveBeenCalledTimes(1);
+  }, 2_000);
+
+  it("asks another server for an icon with the user agent of the browser's own session", async () => {
+    const seen: unknown[] = [];
+    const server = createServer((request, response) => {
+      seen.push(request.headers["user-agent"]);
+      response.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    // The checked address is public, and the connection must not leave this machine.
+    const { port } = server.address() as AddressInfo;
+    const connect = vi.spyOn(net.Socket.prototype, "connect").mockImplementation(function (this: net.Socket) {
+      connect.mockRestore();
+      return this.connect(port, "127.0.0.1");
+    });
+    Object.assign(fake.session, { resolveProxy: async () => "DIRECT", resolveHost: async () => ({ endpoints: [{ address: "93.184.216.34" }] }), getUserAgent: () => "Session/1" });
+    try {
+      await call("browser:command", { type: "navigate", url: "https://docs.test/" });
+      const page = fake.views[0].webContents;
+      page.emit("did-navigate", {}, "https://docs.test/");
+      page.emit("page-favicon-updated", {}, ["http://cdn.test/icon.png"]);
+      await vi.waitFor(() => expect(seen).toEqual(["Session/1"]));
+    } finally {
+      connect.mockRestore();
+      server.closeAllConnections();
+      server.close();
+    }
   });
 
   it("sends no client certificate from the agent's pages", () => {
@@ -334,6 +447,88 @@ describe("setupAgentBrowser", () => {
     await waiting;
     press();
     expect((call("browser:state") as { tabs: unknown[] }).tabs).toHaveLength(1);
+  });
+
+  it("sends the keys to the web app when a tab key shows an empty tab", async () => {
+    const focus = vi.fn();
+    appWindow = { isDestroyed: () => false, contentView: { children: [], addChildView() {}, removeChildView() {} }, webContents: { isDestroyed: () => false, send() {}, focus } };
+    await call("browser:command", { type: "new" });
+    await call("browser:command", { type: "navigate", url: "https://docs.test/" });
+    const mac = process.platform === "darwin";
+    const press = (key: string) => fake.views[0].webContents.emit("before-input-event", { preventDefault() {} }, { type: "keyDown", key, meta: mac, control: !mac, shift: false, alt: false });
+    press("1");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(focus).not.toHaveBeenCalled();
+    press("t");
+    await vi.waitFor(() => expect(focus).toHaveBeenCalledTimes(1));
+  });
+
+  it("asks for the cursor only for the user's key in a page, and once for each key", async () => {
+    type Sent = { tabs: { tabId: string; active: boolean }[]; typeIn: { tabId: string; turn: number } | null };
+    const sent: Sent[] = [];
+    let atFocus: Sent["typeIn"] | undefined;
+    const send = (_name: string, state: Sent) => sent.push(state);
+    const focus = () => (atFocus = sent.at(-1)?.typeIn);
+    appWindow = { isDestroyed: () => false, contentView: { children: [], addChildView() {}, removeChildView() {} }, webContents: { isDestroyed: () => false, send, focus } };
+    const state = () => call("browser:state") as Sent;
+    const front = () => state().tabs.find((tab) => tab.active)?.tabId;
+    const mac = process.platform === "darwin";
+    const press = async (key: string, shift = false) => {
+      atFocus = undefined;
+      fake.views[0].webContents.emit("before-input-event", { preventDefault() {} }, { type: "keyDown", key, meta: mac, control: !mac, shift, alt: false });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    };
+    // The web app's own new tab, and the agent's, never ask.
+    await call("browser:command", { type: "navigate", url: "https://docs.test/" });
+    await call("browser:command", { type: "new" });
+    expect(state().typeIn).toBeNull();
+    await tool("tabs_create", {});
+    expect(state().typeIn).toBeNull();
+    await press("t");
+    const first = state().typeIn;
+    expect(first?.tabId).toBe(front());
+    // The web app knows before the keys go to it.
+    expect(atFocus).toEqual(first);
+    // Another way to the front tab ends the ask.
+    await press("1");
+    expect(state().typeIn).toBeNull();
+    await press("2");
+    expect(state().typeIn).toMatchObject({ tabId: front() });
+    expect(state().typeIn?.turn).not.toBe(first?.turn);
+    // The user comes back to the tab with the mouse: the old key is over.
+    await call("browser:command", { type: "select-index", index: 1 });
+    await call("browser:command", { type: "select-index", index: 2 });
+    expect(state()).toMatchObject({ typeIn: null, tabs: [{}, { active: true }, {}, {}] });
+    await press("2");
+    expect(state().typeIn).not.toBeNull();
+    // A new page of the web app must not take the cursor for an old key.
+    appPage.emit("did-navigate");
+    expect(state().typeIn).toBeNull();
+    // A tab key that closes the page can also show an empty tab.
+    await press("1");
+    await press("w");
+    expect(state().typeIn).toMatchObject({ tabId: front() });
+  });
+
+  it("does not ask for the cursor when a reopened page ends its load", async () => {
+    await call("browser:command", { type: "navigate", url: "https://docs.test/" });
+    await call("browser:command", { type: "new" });
+    await call("browser:command", { type: "navigate", url: "https://two.test/" });
+    await call("browser:command", { type: "close" });
+    let finish = () => {};
+    const load = vi.spyOn(FakeContents.prototype, "loadURL").mockImplementation((url) => (url === "https://two.test/" ? new Promise<void>((resolve) => (finish = resolve)) : Promise.resolve()));
+    try {
+      const mac = process.platform === "darwin";
+      fake.views[0].webContents.emit("before-input-event", { preventDefault() {} }, { type: "keyDown", key: "t", meta: mac, control: !mac, shift: true, alt: false });
+      await vi.waitFor(() => expect(load).toHaveBeenCalledWith("https://two.test/"));
+      // The user goes on in a new tab before the page answers.
+      await call("browser:command", { type: "new" });
+      finish();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(call("browser:state")).toMatchObject({ typeIn: null });
+    } finally {
+      load.mockRestore();
+    }
   });
 
   it("ends a stop when the app reports the end of the turn", async () => {

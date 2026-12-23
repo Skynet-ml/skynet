@@ -32,29 +32,44 @@ test("the desktop state is read and malformed parts are dropped", () => {
         tabId: "tab_1",
         url: "https://a.test/",
         title: "A",
+        icon: null,
         active: true,
         loading: false,
         agent: false,
+        addressed: false,
       },
       {
         tabId: "tab_2",
         url: "",
         title: "",
+        icon: null,
         active: false,
         loading: false,
         agent: false,
+        addressed: false,
       },
     ],
     canGoBack: true,
     canGoForward: false,
     driving: null,
+    typeIn: null,
   });
+});
+
+test("the page that waits for an address is read, and an older desktop app names none", () => {
+  const tabs = [{ tabId: "tab_1", url: "about:blank" }];
+  const typeIn = (raw: unknown) => parseBrowserState({ tabs, typeIn: raw }).typeIn;
+  assert.deepEqual(typeIn({ tabId: "tab_1", turn: 2, more: 1 }), { tabId: "tab_1", turn: 2 });
+  assert.equal(parseBrowserState({ tabs }).typeIn, null);
+  for (const raw of [null, "tab_1", { tabId: "tab_1" }, { tabId: "tab_9", turn: 1 }]) {
+    assert.equal(typeIn(raw), null);
+  }
 });
 
 test("the agent's pages and the page it drives are read", () => {
   const tabs = [
-    { tabId: "tab_1", url: "https://a.test/", agent: true },
-    { tabId: "tab_2", url: "https://b.test/", agent: "yes" },
+    { tabId: "tab_1", url: "https://a.test/", agent: true, addressed: true },
+    { tabId: "tab_2", url: "https://b.test/", agent: "yes", addressed: "yes" },
   ];
   const state = parseBrowserState({ tabs, driving: "tab_1" });
   assert.deepEqual(
@@ -78,18 +93,40 @@ test("an address splits into the host and the rest, like Chrome shows it", () =>
   assert.equal(splitAddress("not a url"), null);
 });
 
+test("a site icon is read only as small image data", () => {
+  const read = (icon: unknown) =>
+    parseBrowserState({ tabs: [{ tabId: "t", url: "https://a.test/", icon }] }).tabs[0]?.icon;
+  for (const icon of ["data:image/png;base64,iVBORw0KGgo=", "data:image/x-icon;base64,AAABAA=="])
+    assert.equal(read(icon), icon);
+  for (const icon of [
+    undefined,
+    5,
+    "",
+    "https://a.test/favicon.ico",
+    "data:text/html;base64,AAAA",
+    "data:image/svg+xml;base64,PHN2Zy8+",
+    "data:image/jpeg;base64,/9j/",
+    'data:image/png;base64,AA"A',
+    `data:image/png;base64,${"A".repeat(200_000)}`,
+  ])
+    assert.equal(read(icon), null);
+});
+
 test("a page label falls back from the title to the host and the address", () => {
   const page = {
     tabId: "t",
     url: "https://example.test/a",
     title: "  ",
+    icon: null,
     active: true,
     loading: false,
     agent: false,
   };
   assert.equal(pageLabel({ ...page, title: " Docs " }), "Docs");
   assert.equal(pageLabel(page), "example.test");
-  assert.equal(pageLabel({ ...page, url: "about:blank" }), "about:blank");
+  assert.equal(pageLabel({ ...page, title: "about:blank" }), "example.test");
+  assert.equal(pageLabel({ ...page, url: "about:blank", title: "about:blank" }), "");
+  assert.equal(pageLabel({ ...page, url: "about:blank" }), "");
   assert.equal(pageLabel({ ...page, url: "" }), "");
   assert.equal(addressText("about:blank"), "");
   assert.equal(addressText("https://x.test/"), "https://x.test/");

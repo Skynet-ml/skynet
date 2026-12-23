@@ -122,6 +122,9 @@ class FakeTab implements PageTab {
   title() {
     return this.pageTitle;
   }
+  icon() {
+    return "data:image/png;base64,AAAA";
+  }
   loading() {
     return false;
   }
@@ -296,7 +299,12 @@ describe("AgentBrowser", () => {
     await browser.run(CHAT, "tabs_create", {});
     await browser.run(CHAT, "tabs_create", { foreground: false });
     expect(browser.state().tabs.find((t) => t.active)?.tabId).toBe(tabs[0].id);
-    expect(textOf(await browser.run(CHAT, "tabs_context", {}))).toContain(tabs[1].id);
+    const context = textOf(await browser.run(CHAT, "tabs_context", {}));
+    expect(context).toContain(tabs[1].id);
+    // The user's tab strip shows the icon; the agent reads the true address of an empty tab and no image data.
+    expect(browser.state().tabs[0]?.icon).toBe("data:image/png;base64,AAAA");
+    expect(context).toContain('"url": "about:blank"');
+    expect(context).not.toContain("icon");
     await browser.run(CHAT, "tabs_close", { tabId: tabs[0].id });
     expect(tabs[0].closed).toBe(true);
     expect(browser.state().tabs).toHaveLength(1);
@@ -779,6 +787,21 @@ describe("Chrome tab strip", () => {
     expect(tabShortcut("Tab", { ...mods, control: true, shift: true })).toEqual({ type: "select-step", step: -1 });
     expect(tabShortcut("t", mods)).toBeNull();
     expect(tabShortcut("w", { ...mods, primary: true, shift: true })).toBeNull();
+  });
+
+  it("names the tabs that open for one address, and not the user's own new tab", async () => {
+    const { browser } = makeBrowser();
+    const last = () => browser.state().tabs.at(-1)?.addressed;
+    await browser.command({ type: "home", url: "https://home.example/" });
+    await browser.command({ type: "new" });
+    expect(last()).toBe(false);
+    await browser.command({ type: "new", url: "https://link.example/" });
+    expect(last()).toBe(true);
+    await browser.openPopup(browser.activeTab()?.id ?? "", "https://popup.example/");
+    expect(last()).toBe(true);
+    await browser.command({ type: "close", tabId: activeId(browser) });
+    await browser.command({ type: "reopen" });
+    expect(last()).toBe(true);
   });
 
   it("opens no tab for a popup to a refused address", async () => {

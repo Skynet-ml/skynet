@@ -67,6 +67,8 @@ export interface PageTab {
   readonly id: string;
   url(): string;
   title(): string;
+  /** The icon of the site as a small data URL, or null. */
+  icon(): string | null;
   loading(): boolean;
   canGoBack(): boolean;
   canGoForward(): boolean;
@@ -98,10 +100,14 @@ export interface TabSummary {
   tabId: string;
   url: string;
   title: string;
+  /** The icon of the site as a small data URL, or null. */
+  icon: string | null;
   active: boolean;
   loading: boolean;
   /** The tab is in the agent's "Skynet" tab group: the agent opened or used it. */
   agent: boolean;
+  /** The tab opened for one address, such as a link or a popup, so the user has no address to type. */
+  addressed: boolean;
 }
 
 /** What the Browser tab of the web app shows. */
@@ -111,6 +117,8 @@ export interface BrowserState {
   canGoForward: boolean;
   /** The tab that the agent uses now, or null. */
   driving: string | null;
+  /** The tab in front that waits for the user to type an address, after a tab key in a page. Each key has its own `turn`. */
+  typeIn: { tabId: string; turn: number } | null;
 }
 
 /**
@@ -462,7 +470,7 @@ export class AgentBrowser {
   /** The tab ids in strip order. The agent's tabs stay next to each other. */
   private order: string[] = [];
   private active: string | null = null;
-  /** The page that the user's own new tab opens; empty is a blank page. */
+  /** The page that the user's own new tab opens; empty is the web app's New tab page. */
   private home = "";
   private readonly frames = new WeakMap<PageTab, Size>();
   private readonly listeners = new Set<() => void>();
@@ -471,6 +479,8 @@ export class AgentBrowser {
   /** The closed tabs that Reopen closed tab brings back, newest last. */
   private readonly closed: ClosedTab[] = [];
   private readonly held = new Set<string>();
+  /** The tabs that opened for one address. */
+  private readonly addressed = new Set<string>();
   /** The chat that opened each agent tab. A tab that is not here is the user's. */
   private readonly owner = new Map<string, string>();
   /** The tab that each chat used last. */
@@ -479,6 +489,8 @@ export class AgentBrowser {
   private readonly popupRoot = new Map<string, string>();
   private readonly calls = new Set<Call>();
   private driving: string | null = null;
+  private typeIn: BrowserState["typeIn"] = null;
+  private turn = 0;
   /** The chat that drove a tab last: the one that Stop means between two tool calls. */
   private driver: string | null = null;
   private busy = 0;
@@ -512,9 +524,11 @@ export class AgentBrowser {
           tabId: tab.id,
           url: tab.url(),
           title: tab.title(),
+          icon: tab.icon(),
           active: tab.id === this.active,
           loading: tab.loading(),
           agent: this.isAgentTab(tab.id),
+          addressed: this.addressed.has(tab.id),
         },
       ];
     });
@@ -523,7 +537,23 @@ export class AgentBrowser {
       canGoBack: current?.canGoBack() ?? false,
       canGoForward: current?.canGoForward() ?? false,
       driving: this.driving && this.tabs.has(this.driving) ? this.driving : null,
+      typeIn: this.typeIn?.tabId === this.active ? this.typeIn : null,
     };
+  }
+
+  /**
+   * The user pressed a tab key in a page, and the tab in front has no page: its address bar must take the cursor.
+   * Only the user's own key may ask, because the cursor can be in the chat box.
+   */
+  askAddress(): void {
+    if (!this.active) return;
+    this.typeIn = { tabId: this.active, turn: ++this.turn };
+    this.changed();
+  }
+
+  /** The web app's page is gone. Its next page must not take the cursor for an old key. */
+  dropAddressAsk(): void {
+    this.typeIn = null;
   }
 
   /** True while a running call uses the tab, and for a short time after the last call. */
@@ -615,17 +645,18 @@ export class AgentBrowser {
    *
    * Args:
    *   agent: True when the agent opens it, so it joins the agent's tab group.
-   *   at: Where the tab goes: its strip index (the end by default), the chat that owns it, and
-   *     `behind` to leave the tab in front there.
+   *   at: Where the tab goes: its strip index (the end by default), the chat that owns it,
+   *     `behind` to leave the tab in front there, and `addressed` when it opens for one address.
    *
    * Returns:
    *   The new tab.
    */
-  newTab(agent = false, at: { index?: number; owner?: string; behind?: boolean } = {}): PageTab {
+  newTab(agent = false, at: { index?: number; owner?: string; behind?: boolean; addressed?: boolean } = {}): PageTab {
     if (this.tabs.size >= MAX_TABS) throw new ToolError(`The browser has ${MAX_TABS} tabs, the most it keeps. Close one first.`);
     const tab = this.host.create();
     this.tabs.set(tab.id, tab);
     if (at.owner !== undefined) this.owner.set(tab.id, at.owner);
+    if (at.addressed) this.addressed.add(tab.id);
     this.order.splice(at.index ?? this.order.length, 0, tab.id);
     if (agent) this.agentTabs.add(tab.id);
     this.normalize();
@@ -638,6 +669,7 @@ export class AgentBrowser {
   select(id: string): void {
     const tab = this.get(id);
     this.active = id;
+    this.typeIn = null;
     this.host.show(tab);
     this.changed();
   }
@@ -670,6 +702,7 @@ export class AgentBrowser {
     this.order.splice(index, 1);
     this.agentTabs.delete(id);
     this.held.delete(id);
+    this.addressed.delete(id);
     this.owner.delete(id);
     this.popupRoot.delete(id);
     if (this.active === id) {
@@ -689,7 +722,7 @@ export class AgentBrowser {
   async reopenClosed(): Promise<PageTab | null> {
     const last = this.closed.at(-1);
     if (!last) return null;
-    const tab = this.newTab(last.agent && this.agentTabs.size > 0, { index: Math.min(last.index, this.order.length) });
+    const tab = this.newTab(last.agent && this.agentTabs.size > 0, { index: Math.min(last.index, this.order.length), addressed: true });
     this.closed.pop();
     await this.open(tab, last.url);
     return tab;
@@ -707,7 +740,7 @@ export class AgentBrowser {
     const url = this.allowedUrl(raw);
     const root = this.popupRoot.get(opener) ?? opener;
     if ([...this.popupRoot.values()].filter((other) => other === root).length >= MAX_POPUPS) throw new ToolError("too many popups");
-    const tab = this.newTab(this.isAgentTab(opener), { owner: this.owner.get(opener), behind: this.active !== opener });
+    const tab = this.newTab(this.isAgentTab(opener), { owner: this.owner.get(opener), behind: this.active !== opener, addressed: true });
     this.popupRoot.set(tab.id, root);
     try {
       await tab.load(url);
@@ -740,7 +773,8 @@ export class AgentBrowser {
           : home && "url" in home
             ? home.url
             : null;
-        const fresh = this.newTab();
+        // After the user's own new tab, also one with a home page, the user can type an address at once.
+        const fresh = this.newTab(false, { addressed: Boolean(command.url) });
         // The tab shows at once; a slow or broken page must not hold back the pane.
         if (allowed) void fresh.load(allowed).then(() => this.changed(), () => this.changed());
         return;
@@ -940,7 +974,7 @@ export class AgentBrowser {
     call.signal.throwIfAborted();
     switch (name) {
       case "tabs_context": {
-        const tabs = this.state().tabs.map((tab) => ({ ...tab, url: maskUrl(tab.url, SECRET_PARAM), title: pageTitle(tab.title, tab.url), openedBy: !this.owner.has(tab.tabId) ? "user" : this.isForeign(tab.tabId, call.chat) ? "another chat" : "you" }));
+        const tabs = this.state().tabs.map(({ icon: _icon, ...tab }) => ({ ...tab, url: maskUrl(tab.url, SECRET_PARAM), title: pageTitle(tab.title, tab.url), openedBy: !this.owner.has(tab.tabId) ? "user" : this.isForeign(tab.tabId, call.chat) ? "another chat" : "you" }));
         return ok(text(JSON.stringify({ tabs }, null, 2)));
       }
       case "tabs_create": {

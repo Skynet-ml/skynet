@@ -4173,7 +4173,7 @@
   "settings.chat.browser_home": "ブラウザのホームページ",
   "settings.chat.browser_home.description": "内蔵ブラウザの新しいタブでこのページを開きます。",
   "settings.chat.browser_home.invalid": "ウェブアドレスを入力してください (例: https://example.com)。",
-  "settings.chat.browser_home.placeholder": "空白のページ",
+  "settings.chat.browser_home.placeholder": "新しいタブ",
   "settings.code.wrap": "長い行を折り返す",
   "settings.code.wrap.description": "コードブロックの長い行を、横スクロールの代わりに折り返します。",
   "settings.terminal.title": "ターミナル",
