@@ -204,67 +204,65 @@ export function ConversationList({
   }
   return (
     <div className="swap-in">
-      {groupConversationsByRecency(conversations, sortBy, Boolean(onReorder) || flat).map(
-        (group) => {
-          const ids = group.rows.map((row) => row.id);
-          const move = (id: string, delta: number) => {
-            const from = ids.indexOf(id);
-            const to = from + delta;
-            if (!onReorder || to < 0 || to >= ids.length) return;
-            const next = [...ids];
-            next[from] = ids[to]!;
-            next[to] = id;
-            onReorder(next);
-            setMoveStatus(
-              formatMsg("sidebar.chats.moved_position", { position: to + 1, count: ids.length }),
-            );
-          };
-          const rows = group.rows.map((row) => (
-            <ConversationRow
-              key={row.id}
-              row={row}
-              active={row.id === activeId}
-              unread={unreadIds.has(row.id)}
-              busy={busyIds.has(row.id)}
-              waiting={waitingIds?.has(row.id) ?? false}
-              hideWorkspace={hideWorkspace}
-              onMove={onReorder ? (delta) => move(row.id, delta) : undefined}
-              onPick={onPick}
-              onTogglePin={onTogglePin}
-              renaming={renaming?.id === row.id}
-              onRenameStart={() => setRenaming(row)}
-              onRenameEnd={(title) => {
-                if (title && title !== row.title) onRename(row.id, title);
-                setRenaming(null);
-              }}
-              onToggleRead={(read) => onToggleRead(row.id, read)}
-              onFork={() => onFork(row.id)}
-              onDelete={() => setDeleting(row)}
-            />
-          ));
-          return (
-            <div key={group.key} className="mt-2 first:mt-0">
-              {group.label && !flat && (
-                <div className="flex items-center gap-1.5 px-2 py-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
-                  {group.key === "pinned" ? (
-                    <PushPin className="size-3 shrink-0" aria-hidden="true" />
-                  ) : (
-                    <CalendarDots className="size-3 shrink-0" aria-hidden="true" />
-                  )}
-                  {group.label}
-                </div>
-              )}
-              {onReorder ? (
-                <Reorder.Group axis="y" values={ids} onReorder={onReorder}>
-                  {rows}
-                </Reorder.Group>
-              ) : (
-                <ul>{rows}</ul>
-              )}
-            </div>
+      {groupConversationsByRecency(conversations, sortBy, Boolean(onReorder) || flat).map((group) => {
+        const ids = group.rows.map((row) => row.id);
+        const move = (id: string, delta: number) => {
+          const from = ids.indexOf(id);
+          const to = from + delta;
+          if (!onReorder || to < 0 || to >= ids.length) return;
+          const next = [...ids];
+          next[from] = ids[to]!;
+          next[to] = id;
+          onReorder(next);
+          setMoveStatus(
+            formatMsg("sidebar.chats.moved_position", { position: to + 1, count: ids.length }),
           );
-        },
-      )}
+        };
+        const rows = group.rows.map((row) => (
+          <ConversationRow
+            key={row.id}
+            row={row}
+            active={row.id === activeId}
+            unread={unreadIds.has(row.id)}
+            busy={busyIds.has(row.id)}
+            waiting={waitingIds?.has(row.id) ?? false}
+            hideWorkspace={hideWorkspace}
+            onMove={onReorder ? (delta) => move(row.id, delta) : undefined}
+            onPick={onPick}
+            onTogglePin={onTogglePin}
+            renaming={renaming?.id === row.id}
+            onRenameStart={() => setRenaming(row)}
+            onRenameEnd={(title) => {
+              if (title && title !== row.title) onRename(row.id, title);
+              setRenaming(null);
+            }}
+            onToggleRead={(read) => onToggleRead(row.id, read)}
+            onFork={() => onFork(row.id)}
+            onDelete={() => setDeleting(row)}
+          />
+        ));
+        return (
+          <div key={group.key} className="mt-2 first:mt-0">
+            {group.label && !flat && (
+              <div className="flex items-center gap-1.5 px-2 py-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
+                {group.key === "pinned" ? (
+                  <PushPin className="size-3 shrink-0" aria-hidden="true" />
+                ) : (
+                  <CalendarDots className="size-3 shrink-0" aria-hidden="true" />
+                )}
+                {group.label}
+              </div>
+            )}
+            {onReorder ? (
+              <Reorder.Group axis="y" values={ids} onReorder={onReorder}>
+                {rows}
+              </Reorder.Group>
+            ) : (
+              <ul>{rows}</ul>
+            )}
+          </div>
+        );
+      })}
       {onReorder && (
         <div role="status" aria-live="polite" className="sr-only">
           {moveStatus}
@@ -291,7 +289,8 @@ export function ConversationList({
 const STATUS_LABEL = {
   question: () => msg("sidebar.chats.waiting_indicator"),
   working: () => msg("agent.parallel.busy_indicator"),
-  unread: () => msg("auto.features.agent.panel.components.conversationdrawer.unread_indicator"),
+  unread: () =>
+    msg("auto.features.agent.panel.components.conversationdrawer.unread_indicator"),
 } as const;
 
 interface RowProps {

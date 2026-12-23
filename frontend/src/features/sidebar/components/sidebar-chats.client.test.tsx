@@ -804,6 +804,93 @@ void test("a failed delete of a group's chats shows how many stay", async () => 
   }
 });
 
+/** Open the menu of a focused group heading with Shift+F10, then with the menu key. */
+async function assertHeadingMenuOpensByKey(heading: HTMLElement, item: string) {
+  await React.act(async () => heading.focus());
+  assert.ok(document.activeElement === heading, heading.outerHTML);
+  for (const init of [{ key: "F10", shiftKey: true }, { key: "ContextMenu" }]) {
+    await React.act(async () => {
+      heading.dispatchEvent(
+        new window.KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true }),
+      );
+    });
+    menuItem(item);
+    await closeMenu();
+    assert.equal(document.querySelectorAll('[role="menuitem"]').length, 0);
+  }
+}
+
+void test("a chat group heading opens its own menu by keyboard", async () => {
+  const server = serveChats(200);
+  const view = await mount(true, { groupBy: "folder" });
+  try {
+    await settle();
+    const heading = [...view.container.querySelectorAll<HTMLElement>("button[aria-expanded]")].find(
+      (b) => b.textContent === "No folder",
+    );
+    assert.ok(heading, view.container.innerHTML);
+    await assertHeadingMenuOpensByKey(heading, "Delete all chats (1)");
+  } finally {
+    await closeMenu();
+    view.unmount();
+    server.restore();
+  }
+});
+
+void test("the Optimizations heading opens its menu by keyboard", async () => {
+  const view = await mountRunsHeader();
+  try {
+    const heading = view.container.querySelector<HTMLElement>("button[aria-expanded]");
+    assert.ok(heading, view.container.innerHTML);
+    await assertHeadingMenuOpensByKey(heading, "Sort by");
+  } finally {
+    await closeMenu();
+    view.unmount();
+  }
+});
+
+void test("the group delete dialog names only the shown chats, and deletes only them", async () => {
+  const server = serveChats(200);
+  const old = { ...rawChat("b", "Old"), updated_at: "2026-01-01T00:00:00Z", last_seen_at: NOW };
+  const deleted: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (init?.method === "DELETE") {
+      deleted.push(url.split("/").at(-1)!);
+      return new Response(null, { status: 204 });
+    }
+    return url.includes("/agent/conversations")
+      ? new Response(JSON.stringify([rawChat("a", "New"), old]), { status: 200 })
+      : new Response("null", { status: 404 });
+  }) as typeof fetch;
+  // The activity filter hides the old chat of the same group.
+  const view = await mount(true, { groupBy: "folder", activity: "7" });
+  try {
+    await settle();
+    await groupAction(view.container, "No folder", "Delete all chats (1)");
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"], [role="alertdialog"]');
+    assert.ok(dialog, document.body.innerHTML);
+    assert.ok(
+      dialog.textContent!.includes("Delete the chats shown in this group (1)?"),
+      dialog.textContent!,
+    );
+    assert.ok(
+      dialog.textContent!.includes("This deletes only the chats shown in this group"),
+      dialog.textContent!,
+    );
+    const confirm = [...dialog.querySelectorAll<HTMLElement>("button")].find((b) =>
+      b.textContent?.startsWith("Delete"),
+    );
+    assert.ok(confirm, dialog.innerHTML);
+    await React.act(async () => confirm.click());
+    await settle();
+    assert.deepEqual(deleted, ["a"]);
+  } finally {
+    view.unmount();
+    server.restore();
+  }
+});
+
 void test("a moved group is not the default view, and Reset puts the groups back in order", async () => {
   const server = serveChats(200);
   const view = await mount(true, undefined, ["folder:/tmp/a"]);
