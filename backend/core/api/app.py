@@ -111,6 +111,7 @@ from .routers.agent_settings import create_agent_settings_router
 from .routers.agent_tabs import create_agent_tabs_router
 from .routers.analytics import create_analytics_router
 from .routers.api_tokens import create_api_tokens_router
+from .routers.app_theme import create_app_theme_router
 from .routers.artifact_bridge import create_artifact_bridge_router
 from .routers.artifact_jobs import create_artifact_jobs_router
 from .routers.artifact_library import create_artifact_library_router
@@ -150,6 +151,7 @@ from .routers.mcp_probe import create_mcp_probe_router
 from .routers.mcp_proxy import create_mcp_proxy_router
 from .routers.model_privacy import create_model_privacy_router
 from .routers.models import create_models_router
+from .routers.mods import create_mods_router
 from .routers.notification_preferences import create_notification_preferences_router
 from .routers.notifications import create_notifications_router
 from .routers.optimizations import create_optimizations_router
@@ -1499,6 +1501,8 @@ def create_app(
     app.include_router(create_usage_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_user_preferences_router(), tags=["Settings"])
     app.include_router(create_agent_settings_router(job_store=job_store), tags=["Settings"])
+    app.include_router(create_app_theme_router(job_store=job_store), tags=["Settings"])
+    app.include_router(create_mods_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_agent_tabs_router(job_store=job_store), tags=["Wizard"])
     app.include_router(create_telemetry_router(job_store=job_store), tags=["Telemetry"])
     app.include_router(create_wizard_router(), tags=["Wizard"])

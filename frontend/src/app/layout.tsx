@@ -31,6 +31,7 @@ import { getPublishedCatalog, setServerMessages } from "@/shared/lib/runtime-mes
 import { getSiteUrl } from "@/shared/lib/site-config";
 import { resolveActiveCatalog, resolveRequestLocale } from "./request-locale";
 import { COLOR_THEME_INIT_SCRIPT } from "@/shared/lib/color-theme";
+import { CUSTOM_THEME_INIT_SCRIPT } from "@/shared/lib/custom-theme";
 import { LEGACY_NAMES_SCRIPT } from "@/shared/lib/legacy-names";
 import { auth } from "@/shared/lib/auth";
 import "@fontsource-variable/heebo/index.css";
@@ -188,6 +189,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         {/* Sets the .dark class before anything paints, so a dark-mode visitor
             never sees a light flash. */}
         <script id="app-color-theme" dangerouslySetInnerHTML={{ __html: COLOR_THEME_INIT_SCRIPT }} />
+        {/* Paints the account's cached custom colors before first render. */}
+        <script id="app-custom-theme-init" dangerouslySetInnerHTML={{ __html: CUSTOM_THEME_INIT_SCRIPT }} />
         {/* Plain <script> tags, not next/script: `beforeInteractive` with inline
             children makes React 19 warn ("scripts inside components are never
             executed when rendering on the client"). These run straight from the

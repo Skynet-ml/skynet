@@ -846,7 +846,7 @@ function toolEnd(wizardScreen: string | null, wizardInPane = false) {
   const handle = expression(panel, "handleToolEnd", {
     parseAgentNavigation: (result: any) => result.navigate, opensSetup, setupHandoffRef,
     router: { push: (path: string) => pushed.push(path) },
-    SUBMIT_TOOLS: new Set(), wizardCtx: wizardScreen === null ? null : { wizardScreen, wizardInPane },
+    SUBMIT_TOOLS: new Set(), CUSTOM_THEME_TOOLS: new Set(), wizardCtx: wizardScreen === null ? null : { wizardScreen, wizardInPane },
     extractWizardPatch: () => ({}), parseScreenNav: () => null,
     paneTabAction: () => null, openPaneTab: () => {}, requestSetupLaunch: () => {},
   });
@@ -854,6 +854,23 @@ function toolEnd(wizardScreen: string | null, wizardInPane = false) {
 }
 
 const openSubmit = { id: "t1", tool: "open_page", status: "ok", result: { navigate: { kind: "route", path: "/submit" } } };
+
+test("a chat in the background applies the colors that the account already holds", () => {
+  const applied: unknown[] = [];
+  let reads = 0;
+  const handle = expression(panel, "handleToolEnd", {
+    CUSTOM_THEME_TOOLS: new Set(["set_theme"]),
+    reloadMods: () => (reads += 1),
+    parseCustomThemePatch: (result: any) => result.theme,
+    setCustomTheme: (theme: unknown) => applied.push(theme),
+  });
+  const background = { isActive: false, conversationId: "c1" };
+  handle({ id: "t1", tool: "set_theme", status: "ok", result: { theme: null } }, background);
+  handle({ id: "t2", tool: "set_theme", status: "ok", result: {} }, background);
+  handle({ id: "t3", tool: "set_theme", status: "error", result: { theme: null } }, background);
+  assert.deepEqual(applied, [null]);
+  assert.equal(reads, 2);
+});
 
 test("the agent's open_page to the wizard marks its chat for the setup", () => {
   const run = toolEnd(null);
@@ -1215,7 +1232,7 @@ function paneMove(options: {
     const handle = expression(panel, "handleToolEnd", {
       ...refs,
       parseAgentNavigation: () => null, opensSetup, setupHandoffRef: { current: null },
-      router: { push: () => {} }, SUBMIT_TOOLS: new Set(),
+      router: { push: () => {} }, SUBMIT_TOOLS: new Set(), CUSTOM_THEME_TOOLS: new Set(),
       wizardCtx: {
         wizardScreen: options.from, wizardInPane: true,
         navigateScreen: (nav: unknown) => options.navigated?.push(nav),
@@ -1494,7 +1511,7 @@ test("a done start with a queued Setup tab is a card; a running or refused start
     isWizardWrite: () => false,
     isWizardWriteStep: () => true,
     writeBefore: undefined,
-    SUBMIT_TOOLS: new Set(),
+    SUBMIT_TOOLS: new Set(), CUSTOM_THEME_TOOLS: new Set(),
   });
   const queued = { result: { status: "queued", tab: { kind: "setup", ref: null, preview: true } } };
   const refused = { result: { status: "error", code: "setup_in_progress" } };
@@ -1526,7 +1543,7 @@ function setupStart(options: {
   const handle = expression(panel, "handleToolEnd", {
     setupStartRef, paneMoveRef: { current: null }, screenOpeningRef: { current: null },
     parseAgentNavigation: () => null, opensSetup, setupHandoffRef: { current: null },
-    router: { push: () => {} }, SUBMIT_TOOLS: new Set(),
+    router: { push: () => {} }, SUBMIT_TOOLS: new Set(), CUSTOM_THEME_TOOLS: new Set(),
     wizardCtx: { wizardScreen: null, wizardInPane: false, noteSetupStart: () => {} },
     extractWizardPatch: () => ({}), parseScreenNav: () => null,
     paneTabAction: () => ({ type: "open", tab: "setup" }), openPaneTab: () => {}, requestSetupLaunch: () => {},

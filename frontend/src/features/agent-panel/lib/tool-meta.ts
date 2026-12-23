@@ -39,6 +39,7 @@ import {
   MagnifyingGlass,
   Megaphone,
   Package,
+  Palette,
   Pause,
   PencilSimple,
   Play,
@@ -375,6 +376,34 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     confirmLabel: () => msg("agent.tool.change_setting.confirm"),
     severity: "warning",
     icon: Gear,
+  },
+  set_app_theme: {
+    title: () => msg("agent.tool.set_app_theme.title"),
+    description: () => msg("agent.tool.set_app_theme.description"),
+    confirmLabel: () => msg("agent.tool.set_app_theme.confirm"),
+    severity: "info",
+    icon: Palette,
+  },
+  write_mod: {
+    title: () => msg("agent.tool.write_mod.title"),
+    description: () => msg("agent.tool.write_mod.description"),
+    confirmLabel: () => msg("agent.tool.write_mod.confirm"),
+    severity: "info",
+    icon: Palette,
+  },
+  set_mod_enabled: {
+    title: () => msg("agent.tool.set_mod_enabled.title"),
+    description: () => msg("agent.tool.set_mod_enabled.description"),
+    confirmLabel: () => msg("agent.tool.set_mod_enabled.confirm"),
+    severity: "info",
+    icon: Palette,
+  },
+  delete_mod: {
+    title: () => msg("agent.tool.delete_mod.title"),
+    description: () => msg("agent.tool.delete_mod.description"),
+    confirmLabel: () => msg("agent.tool.delete_mod.confirm"),
+    severity: "destructive",
+    icon: Trash,
   },
   // Asks in every chat mode, Full access included (backend _ALWAYS_CONFIRM_TOOLS).
   change_protected_setting: {

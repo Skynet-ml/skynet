@@ -16,6 +16,7 @@ import {
   HardDrives,
   Key,
   Lock,
+  Palette,
   Plug,
   Shapes,
   ShieldCheck,
@@ -35,6 +36,7 @@ const SETTINGS_TAB_ORDER = [
   "security",
   "privacy",
   "notifications",
+  "mods",
   "wizard",
   "code",
   "providers",
@@ -81,6 +83,12 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     labelKey: "settings.tab.code",
     keywordsKey: "app.shell.search.kw.code",
     group: "workflows",
+  },
+  mods: {
+    icon: Palette,
+    labelKey: "settings.tab.mods",
+    keywordsKey: "app.shell.search.kw.mods",
+    group: "account",
   },
   security: {
     icon: Lock,

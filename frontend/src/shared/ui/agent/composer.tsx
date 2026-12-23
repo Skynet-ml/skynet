@@ -795,7 +795,7 @@ export function Composer({
     <form
       onSubmit={handleSubmit}
       className={cn(
-        "border-t border-border/40 px-3 pt-3 shrink-0",
+        "app-own-colors border-t border-border/40 px-3 pt-3 shrink-0",
         hasBar ? "pb-1.5" : "pb-3",
         className,
       )}

@@ -51,6 +51,7 @@ from ...storage.models import (
     AgentFeedbackReportModel,
     AgentStepModel,
     ApiTokenModel,
+    AppThemePreferenceModel,
     Base,
     BillingCustomerModel,
     BillingProviderKeyModel,
@@ -77,6 +78,7 @@ from ...storage.models import (
     TreeObjectModel,
     UserConnectorModel,
     UserModel,
+    UserModModel,
     WalletLedgerModel,
     WorkspaceModel,
 )
@@ -247,6 +249,42 @@ def test_export_returns_owned_data_without_secrets(harness: SimpleNamespace) -> 
     assert body["account"]["intake_profile"] is None
     # No other account's rows leak into this export.
     assert all(job["optimization_id"] != f"job-{_OTHER}" for job in body["optimizations"])
+
+
+def test_export_carries_the_custom_theme_and_the_look_mods(harness: SimpleNamespace) -> None:
+    """Export holds the account's own colors and mods, and no other account's.
+
+    Args:
+        harness: The test client and its engine.
+    """
+    body = harness.client.get("/account/export").json()
+    assert body["app_theme"] is None
+    assert body["mods"] == []
+
+    look = {"dark": {"surface_0": "#0f1720", "text_primary": "#f2efe8"}}
+    with Session(harness.engine) as session:
+        for username in (_EMAIL, _OTHER):
+            session.add(AppThemePreferenceModel(username=username, theme={"label": username}, mod_name="ocean"))
+            session.add(
+                UserModModel(
+                    username=username,
+                    name="ocean",
+                    version="1.0.0",
+                    description=f"Look of {username}",
+                    manifest={"look": look},
+                    derived_look={"label": username},
+                )
+            )
+        session.commit()
+    body = harness.client.get("/account/export").json()
+    assert body["app_theme"]["theme"] == {"label": _EMAIL}
+    assert body["app_theme"]["mod"] == "ocean"
+    [mod] = body["mods"]
+    assert mod["name"] == "ocean"
+    assert mod["description"] == f"Look of {_EMAIL}"
+    assert mod["look"] == look
+    for export_format in EXPORT_FORMATS:
+        assert harness.client.get("/account/export", params={"format": export_format}).status_code == 200
 
 
 def test_export_marks_a_removed_provider_key(harness: SimpleNamespace) -> None:

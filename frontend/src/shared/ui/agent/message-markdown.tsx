@@ -43,8 +43,7 @@ import {
   repairStreamingMarkdown,
   svgDataUrl,
 } from "./markdown-source";
-import { fileIconId } from "@/shared/ui/file-icons";
-import { FileTypeIcon } from "@/shared/ui/file-tree";
+import { fileIcon, fileIconId } from "@/shared/ui/file-icons";
 import {
   FileLinkCode,
   FileLinkContext,
@@ -237,6 +236,19 @@ function codeIconName(language: string): string {
   return codeBlockFileNames(language).find((name) => fileIconId(name) !== "file") ?? "code";
 }
 
+/** The language's file icon as a one-colour shape, in the header label's grey. */
+function CodeLanguageIcon({ name }: { name: string }) {
+  const mask = `url(${JSON.stringify(fileIcon(name).src)}) center / contain no-repeat`;
+  return (
+    <span
+      aria-hidden="true"
+      data-testid="code-language-icon"
+      className="size-4 shrink-0 bg-current text-foreground/70"
+      style={{ mask, WebkitMask: mask }}
+    />
+  );
+}
+
 function CodeBlock({
   language,
   guessed,
@@ -265,10 +277,10 @@ function CodeBlock({
   const runCommand = React.useContext(UiActionsContext)?.runCommand;
   const runLine = runCommand && !open ? runnableLine(language, code) : null;
   return (
-    <div ref={root} className="md-code">
+    <div ref={root} className="md-code app-own-colors">
       <CodeThemeStyle />
       <div className="sticky top-0 z-10 flex min-h-12 items-center gap-2 bg-[var(--md-code-bg,var(--surface-2))] ps-4 pe-1.5 text-sm font-medium">
-        <FileTypeIcon name={codeIconName(language || guessed || "")} className="size-4" />
+        <CodeLanguageIcon name={codeIconName(language || guessed || "")} />
         <span className="min-w-0 flex-1 truncate text-foreground/70">
           {language
             ? codeBlockLabel(language) || msg("shared.agent.plain_text")
@@ -441,7 +453,6 @@ function TableCopyButton({
     <Button
       variant="ghost"
       size="icon-xs"
-      autoTooltip={false}
       aria-label={msg("shared.agent.copy_table")}
       onClick={async () => {
         const table = tableRef.current;
@@ -786,7 +797,8 @@ function LiveVisualization({ code }: { code: string }) {
 }
 
 function PreBlock({ end, children }: { end?: number; children?: React.ReactNode }) {
-  const { userTone, openFenceEnd, uiBlocks, visualizations, uiHost } = React.useContext(MarkdownContext);
+  const { userTone, openFenceEnd, uiBlocks, visualizations, uiHost } =
+    React.useContext(MarkdownContext);
   const [svgFailed, setSvgFailed] = React.useState(false);
   const [mathFailed, setMathFailed] = React.useState(false);
   const onMathError = React.useCallback(() => setMathFailed(true), []);

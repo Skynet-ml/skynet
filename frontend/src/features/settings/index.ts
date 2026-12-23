@@ -8,3 +8,4 @@ export {
   rememberComposerPick,
 } from "./lib/prefs";
 export { SETTINGS_TABS, visibleSettingsTabs } from "./lib/tabs";
+export { reloadMods } from "./lib/mods-resource";
