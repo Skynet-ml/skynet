@@ -159,7 +159,10 @@ class SessionConfig:
         wake: Stream the turn that the chat's kept CLI began by itself, with no user message.
         on_wake: Called when the kept CLI begins a turn by itself, as after its background tasks end.
             Returns the task that streams it, if there is one.
-        on_background_end: Called with the background work that ended between turns, or was lost with the kept CLI.
+        on_background_end: Called with the background work that ended between turns, or was lost with the kept CLI,
+            and with a notice when the kept CLI's own reply was lost.
+        leaves: The session that the chat left for a new one, as on an account switch. The provider streams the
+            reply that its kept CLI still owes, stops that CLI, and then starts the new session.
     """
 
     model: str
@@ -180,7 +183,8 @@ class SessionConfig:
     login_generation: int | None = None
     wake: bool = False
     on_wake: Callable[[], asyncio.Task[None] | None] | None = field(default=None, compare=False)
-    on_background_end: Callable[[list[BackgroundEnded]], None] | None = field(default=None, compare=False)
+    on_background_end: Callable[[list[BackgroundEnded | Notice]], None] | None = field(default=None, compare=False)
+    leaves: str | None = None
 
 
 @dataclass(frozen=True)

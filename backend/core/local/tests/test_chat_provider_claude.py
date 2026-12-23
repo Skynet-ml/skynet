@@ -9,6 +9,7 @@ import shutil
 import signal
 import stat
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Awaitable, Callable
@@ -570,19 +571,22 @@ def _stdin_if_logged(path: Path) -> list[Any]:
     return _log(path, "stdin") if path.exists() else []
 
 
-async def _collect(session: claude.ClaudeCodeSession, config: SessionConfig, on_approval: Any = None) -> list[Any]:
+async def _collect(
+    session: claude.ClaudeCodeSession, config: SessionConfig, on_approval: Any = None, prompt: str = "hi"
+) -> list[Any]:
     """Run one turn and collect its events.
 
     Args:
         session: The session.
         config: The session config.
         on_approval: A coroutine function called with each approval request.
+        prompt: The message.
 
     Returns:
         The events.
     """
     events = []
-    async for event in session.run_turn(config, "hi"):
+    async for event in session.run_turn(config, prompt):
         events.append(event)
         if isinstance(event, ApprovalRequested) and on_approval is not None:
             await on_approval(event)
@@ -3348,6 +3352,7 @@ def tail():
         seen = len(lines)
         time.sleep(0.01)
 threading.Thread(target=tail, daemon=True).start()
+log("argv", sys.argv[1:])
 log("pid", os.getpid())
 for line in sys.stdin:
     message = json.loads(line)
@@ -3403,7 +3408,7 @@ class _Fed:
         _save_session(folder)
         self.log = log
         self.wakes: list[int] = []
-        self.ends: list[BackgroundEnded] = []
+        self.ends: list[BackgroundEnded | Notice] = []
         self.config = _kept_config(
             folder, env={}, on_wake=lambda: self.wakes.append(1), on_background_end=self.ends.extend
         )
@@ -3926,6 +3931,182 @@ async def test_only_an_ended_session_with_a_reason_tells_its_chat(fed: _Fed, rea
     assert await _gone(entry.proc.pid)
     assert _lost(fed.ends) == ([("tu_a", reason)] if reason else [])
     assert not claude.open_background_calls()
+
+
+@pytest.mark.parametrize(
+    ("state", "calls", "notice"),
+    [("open", ["tu_a"], False), ("owed", [], True), ("begun", [], True), ("late", [], False), ("idle", [], False)],
+)
+@pytest.mark.parametrize("way", ["sign_out", "session", "too_many", "time_limit"])
+async def test_a_kept_cli_that_stops_between_turns_tells_what_it_lost(
+    fed: _Fed, monkeypatch: pytest.MonkeyPatch, way: str, state: str, calls: list[str], notice: bool
+) -> None:
+    """The chat gets the end of an open task, and a notice about a reply that was due; an idle CLI lost nothing.
+
+    Args:
+        fed: The chat.
+        monkeypatch: Allows no kept CLI.
+        way: What stops the CLI.
+        state: The kept CLI's state.
+        calls: The calls that end as lost.
+        notice: Whether the chat gets the notice.
+    """
+    entry = await fed.reach(state)
+    fed.ends.clear()
+    if way == "sign_out":
+        reason, text = "signed_out", "The account was signed out."
+        await claude.stop_kept_clis()
+    elif way == "session":
+        reason, text = "settings_changed", "The settings changed."
+        await asyncio.to_thread(claude.end_session, "sess-1", reason)
+    elif way == "time_limit":
+        reason, text = "time_limit", "Claude Code reached its time limit."
+        claude._expire_live("sess-1", entry)
+    else:
+        reason, text = "too_many", "Too many chats kept Claude Code open."
+        claude._lose_live(claude._live.pop("sess-1"), reason)
+    assert await _gone(entry.proc.pid)
+    await asyncio.sleep(0)
+    assert _lost(fed.ends) == [(call, reason) for call in calls]
+    assert [e.message for e in fed.ends if isinstance(e, Notice)] == ([f"{text} {_REPLY_LOST}"] if notice else [])
+
+
+async def _three_kept(fed: _Fed) -> dict[str, claude._Live]:
+    """Keep the CLIs of three chats.
+
+    Args:
+        fed: The chat that starts them.
+
+    Returns:
+        The kept CLIs by session id.
+    """
+    entries = {}
+    for name in "abc":
+        await fed.turn(_INIT, _said("first"), _RESULT, _SUGGESTION)
+        # The fake gives every chat the same session id.
+        entries[name] = claude._live[name] = claude._live.pop("sess-1")
+    return entries
+
+
+@pytest.mark.parametrize("stop", ["sign_out", "update", "exit"])
+async def test_one_failing_stop_leaves_no_other_cli_up(fed: _Fed, monkeypatch: pytest.MonkeyPatch, stop: str) -> None:
+    """The folder of one CLI cannot be removed, and the CLIs after it stop all the same.
+
+    Args:
+        fed: The chat.
+        monkeypatch: Breaks the removal of one folder.
+        stop: What stops the CLIs.
+    """
+    entries = await _three_kept(fed)
+    folder = tempfile.TemporaryDirectory()
+    remove = folder.cleanup
+
+    def fail() -> None:
+        """Fail as a folder in use does.
+
+        Raises:
+            OSError: Always.
+        """
+        raise OSError("in use")
+
+    monkeypatch.setattr(folder, "cleanup", fail)
+    entries["a"].tmpdir = folder
+    if stop == "sign_out":
+        await claude.stop_kept_clis()
+    elif stop == "update":
+        await claude.retire_kept_clis()
+    else:
+        claude._kill_all_live()
+    remove()
+    for entry in entries.values():
+        assert await _gone(entry.proc.pid)
+    assert not claude._live
+
+
+@pytest.mark.parametrize("stop", [claude.stop_kept_clis, claude.retire_kept_clis])
+async def test_a_chat_that_leaves_during_a_stop_of_all_clis_keeps_none_up(
+    fed: _Fed, monkeypatch: pytest.MonkeyPatch, stop: Any
+) -> None:
+    """Chat b ends its session in a thread while chat a's CLI stops, and chat c's CLI stops all the same.
+
+    Args:
+        fed: The chat.
+        monkeypatch: Ends chat b's session at the first stop.
+        stop: What stops the CLIs.
+    """
+    entries = await _three_kept(fed)
+    kill = claude._kill_live
+
+    def leave(entry: claude._Live) -> None:
+        """Stop a CLI, and end chat b's session with the first one.
+
+        Args:
+            entry: The CLI.
+        """
+        if entry is entries["a"]:
+            thread = threading.Thread(target=claude.end_session, args=("b", "settings_changed"))
+            thread.start()
+            thread.join()
+        kill(entry)
+
+    monkeypatch.setattr(claude, "_kill_live", leave)
+    await stop()
+    for entry in entries.values():
+        assert await _gone(entry.proc.pid)
+    assert not claude._live
+
+
+@pytest.mark.parametrize("state", ["owed", "begun"])
+@pytest.mark.parametrize("text", ["hi", "/compact"])
+async def test_a_chat_that_leaves_its_session_gets_the_due_reply_first(fed: _Fed, state: str, text: str) -> None:
+    """The old CLI's reply comes complete, and a CLI with a new session answers with the reply in its prompt.
+
+    Args:
+        fed: The chat.
+        state: The kept CLI's state.
+        text: The message; a typed command goes to the CLI unchanged.
+    """
+    entry = await fed.reach(state)
+    session = claude.PROVIDER.create()
+    # The settings are equal, so only ``leaves`` tells that the old CLI does not fit.
+    turn = asyncio.create_task(_collect(session, replace(fed.config, leaves="sess-1"), prompt=text))
+    await _until(lambda: claude._live.get("sess-1") is not entry)
+    fed.feed(*([] if state == "begun" else [_INIT]), _said("own"), _RESULT)
+    await _until(lambda: fed.prompts() == 2)
+    fed.feed(_INIT, _said("answer"), _RESULT, _SUGGESTION)
+    events = await asyncio.wait_for(turn, 10)
+    await session.close()
+    assert [event.text for event in events if isinstance(event, TextDelta)] == ["own", "\n\n", "answer"]
+    assert not [event for event in events if isinstance(event, Notice)]
+    assert not events[-1].joined
+    assert await _gone(entry.proc.pid)
+    assert "--resume" not in _log(fed.log, "argv")[-1]
+    sent = json.dumps([m for m in _log(fed.log, "stdin") if m.get("type") == "user"][-1])
+    assert ("assistant: own" in sent) == (text == "hi")
+
+
+@pytest.mark.parametrize(
+    ("state", "calls", "notice"), [("open", ["tu_a"], False), ("owed", [], True), ("idle", [], False)]
+)
+async def test_a_chat_that_leaves_its_session_learns_what_it_lost(
+    fed: _Fed, monkeypatch: pytest.MonkeyPatch, state: str, calls: list[str], notice: bool
+) -> None:
+    """A due reply that does not begin gives a notice, and an open task ends as lost.
+
+    Args:
+        fed: The chat.
+        monkeypatch: Makes the wait for the reply short.
+        state: The kept CLI's state.
+        calls: The calls that end as lost.
+        notice: Whether the turn tells that a reply may be lost.
+    """
+    monkeypatch.setattr(claude, "_LIVE_BEGIN_SECONDS", 0.3)
+    entry = await fed.reach(state)
+    events = await fed.turn(_INIT, _said("answer"), _RESULT, _SUGGESTION, leaves="sess-1")
+    assert _lost(events) == [(call, "settings_changed") for call in calls]
+    message = f"The settings changed. {_REPLY_LOST}"
+    assert [e.message for e in events if isinstance(e, Notice)] == ([message] if notice else [])
+    assert await _gone(entry.proc.pid)
 
 
 async def test_a_cli_that_another_one_replaces_ends_its_open_tasks(fed: _Fed) -> None:

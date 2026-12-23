@@ -148,14 +148,65 @@ async def test_a_switch_starts_a_new_session_with_the_chats_text(
     assert [folder.items() <= config.env.items() for config in configs] == [False, False, True, True]
 
 
-async def test_a_switch_ends_the_old_cli_with_a_reason(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """The chat stays, so it must learn how the background work of its old account's CLI ended."""
+@pytest.mark.parametrize("rewind", [False, True])
+async def test_a_switch_lets_the_turn_end_the_old_cli(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rewind: bool
+) -> None:
+    """The turn gets the old session, whose CLI can owe a reply; a turn that takes a part back does not want it."""
+    steps: list[Any] = []
+
+    async def script(config: SessionConfig, _provider: Any) -> Any:
+        """Record the sessions that the turn gets.
+
+        Args:
+            config: The turn's config.
+            _provider: Unused.
+
+        Yields:
+            The turn's end.
+        """
+        steps.append((config.resume_id, config.leaves))
+        yield TurnCompleted(resume_id="s-1", stop_reason="end_turn")
+
+    monkeypatch.setattr(cli_turn, "end_session", lambda session, reason=None: steps.append((session, reason)))
+    # The fake CLI declares no rollback.
+    monkeypatch.setattr(cli_turn, "rollback_refused", lambda *_args: False)
+    _install(monkeypatch, "claude-code", script)
+    work = cli_accounts.add("claude-code", "Work").id
+    for account in (None, None, work):
+        await _send("claude-code", tmp_path / "chat", tmp_path, account=account, rewind=rewind and account == work)
+    before = [(None, None), ("s-1", None)]
+    if rewind:
+        assert steps == [*before, ("s-1", "chat_rewound"), (None, None)]
+    else:
+        # The end after the turn stops a CLI that the turn did not take.
+        assert steps == [*before, (None, "s-1"), ("s-1", "settings_changed")]
+
+
+async def test_a_switch_whose_turn_fails_first_still_ends_the_old_cli(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The chat left the session, so no CLI of it stays up when the new account is not stored."""
     ended: list[tuple[str, str | None]] = []
     monkeypatch.setattr(cli_turn, "end_session", lambda session, reason=None: ended.append((session, reason)))
     _install(monkeypatch, "claude-code")
     work = cli_accounts.add("claude-code", "Work").id
-    for account in (None, None, work):
-        await _send("claude-code", tmp_path / "chat", tmp_path, account=account)
+    await _send("claude-code", tmp_path / "chat", tmp_path)
+
+    def fail(*_args: Any) -> None:
+        """Fail as a full disk does.
+
+        Args:
+            *_args: Unused.
+
+        Raises:
+            OSError: Always.
+        """
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cli_accounts, "remember", fail)
+    with pytest.raises(OSError, match="disk full"):
+        await _send("claude-code", tmp_path / "chat", tmp_path, account=work)
     assert ended == [("s-1", "settings_changed")]
 
 

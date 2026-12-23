@@ -54,7 +54,7 @@ from ...constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ...constants import WAKE_MARK as _WAKE_MARK
 from ...local import cli_accounts, cli_busy
 from ...local.chat_providers import registry
-from ...local.chat_providers.base import LEGACY_TRUST_MODES, BackgroundEnded
+from ...local.chat_providers.base import LEGACY_TRUST_MODES, BackgroundEnded, Notice
 from ...local.chat_providers.claude import open_background_calls, woken
 from ...local.chat_providers.codex import PROVIDER_ID as CODEX_PROVIDER_ID
 from ...local.chat_providers.registry import is_host_cli_model
@@ -72,6 +72,7 @@ from ...service_gateway.agents.attachment_sandbox import (
 )
 from ...service_gateway.agents.auto_review import send_protected_review
 from ...service_gateway.agents.background_calls import (
+    add_reply_notice,
     as_utc,
     command_tables,
     end_background_call,
@@ -89,6 +90,7 @@ from ...service_gateway.agents.cli_turn import (
     chat_lock,
     forget_cli_session,
     get_subagent_stops,
+    notice_data,
     read_cli_file,
     rollback_refused,
     stop_cli_background_call,
@@ -1945,7 +1947,8 @@ class _TurnEnds:
     """The ends of background work that a turn's kept CLI reports outside the turn's stream.
 
     An end is stored on the call that started the work, and that call can be in the reply of the turn that
-    still runs. So the ends wait here until the turn has stored its reply, or never will.
+    still runs. So the ends wait here until the turn has stored its reply, or never will. A notice about a
+    reply that was lost with the CLI waits with them, and goes to the chat's last reply: its call id is ``None``.
     """
 
     def __init__(self, engine: Engine, conversation_id: str) -> None:
@@ -1958,17 +1961,20 @@ class _TurnEnds:
         self._engine = engine
         self._conversation_id = conversation_id
         # ``None`` once the reply is saved or never will be. Only the event loop changes it, so no end falls between.
-        self._held: list[tuple[str, dict[str, Any]]] | None = []
+        self._held: list[tuple[str | None, dict[str, Any]]] | None = []
 
-    def record(self, ends: list[BackgroundEnded]) -> None:
+    def record(self, ends: list[BackgroundEnded | Notice]) -> None:
         """Take ends from the CLI: hold them while the turn runs, and save them after it.
 
         Args:
-            ends: The ended work.
+            ends: The ended work, and the notice about a lost reply.
         """
         now = int(time.time() * 1000)
-        rows = []
+        rows: list[tuple[str | None, dict[str, Any]]] = []
         for ended in ends:
+            if isinstance(ended, Notice):
+                rows.append((None, {**notice_data(ended), "at": now}))
+                continue
             data = background_end_data(ended)
             call_id, outcome = data.pop("id"), data.pop("outcome")
             rows.append((call_id, {"backgroundEnd": outcome, "backgroundEndedAt": now, **data}))
@@ -2001,7 +2007,7 @@ class _TurnEnds:
             self._save_soon(rows)
 
     @staticmethod
-    def _events(rows: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
+    def _events(rows: list[tuple[str | None, dict[str, Any]]]) -> list[dict[str, Any]]:
         """Word ends as the stream's events.
 
         Args:
@@ -2010,10 +2016,15 @@ class _TurnEnds:
         Returns:
             The events.
         """
-        return [{"event": "background_end", "data": {"id": call_id, **end}} for call_id, end in rows]
+        return [
+            {"event": "provider_notice", "data": end}
+            if call_id is None
+            else {"event": "background_end", "data": {"id": call_id, **end}}
+            for call_id, end in rows
+        ]
 
-    def _save(self, rows: list[tuple[str, dict[str, Any]]]) -> list[tuple[str, dict[str, Any]]]:
-        """Store each end on the call that started the work; never raise.
+    def _save(self, rows: list[tuple[str | None, dict[str, Any]]]) -> list[tuple[str | None, dict[str, Any]]]:
+        """Store each end on the call that started the work, and a notice on the last reply; never raise.
 
         Args:
             rows: The call ids and their ends.
@@ -2024,13 +2035,17 @@ class _TurnEnds:
         saved = []
         for call_id, end in rows:
             try:
-                if end_background_call(self._engine, self._conversation_id, call_id, end):
+                if (
+                    add_reply_notice(self._engine, self._conversation_id, end)
+                    if call_id is None
+                    else end_background_call(self._engine, self._conversation_id, call_id, end)
+                ):
                     saved.append((call_id, end))
             except Exception:
                 logger.exception("The end of the background work was not saved")
         return saved
 
-    def _save_soon(self, rows: list[tuple[str, dict[str, Any]]]) -> None:
+    def _save_soon(self, rows: list[tuple[str | None, dict[str, Any]]]) -> None:
         """Save off the event loop, with nobody that waits.
 
         Args:
