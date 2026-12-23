@@ -77,7 +77,7 @@ import { optimizationsTab } from "../tabs/optimizations-tab";
 import { tasksTab } from "../tabs/tasks-tab";
 import { adoptTerminals, terminalTab, useMovedShells } from "../tabs/terminal-tab";
 import { needsOwnShell, newPaneChat, terminalId, terminalsFull } from "../tabs/terminal-tabs";
-import { browserBridge, parseBrowserState } from "../tabs/browser-state";
+import { browserBridge, browsersFull, parseBrowserState } from "../tabs/browser-state";
 import { browserTab, closing, markFreshBrowserTab } from "../tabs/browser-tab";
 
 // The record type makes every tab kind register a view.
@@ -129,18 +129,14 @@ export interface FilePickerProps {
 // These tabs run on this Mac, so a hosted chat does not offer or restore them.
 const LOCAL_ONLY_KINDS: readonly TabKind[] = ["terminal", "browser"];
 
-// The chats whose agent Terminal tab the user closed. The last tab's close unmounts the pane,
+// The chats whose agent Terminal tab the user closed. A chat switch mounts a new pane,
 // so this lives outside it.
 const closedShells = new Set<string | number>();
 
 // The Overview page's choices, in the row's order. Each pick opens one more tab, as in Chrome.
 const LAUNCH_TILES: ReadonlyArray<{ kind: TabKind; Icon: typeof X; label: () => string }> = [
   { kind: "tasks", Icon: Pulse, label: () => msg("artifacts.jobs_tab.label") },
-  {
-    kind: "optimizations",
-    Icon: ChartLineUp,
-    label: () => msg("artifacts.optimizations_tab.label"),
-  },
+  { kind: "optimizations", Icon: ChartLineUp, label: () => msg("artifacts.optimizations_tab.label") },
   { kind: "changes", Icon: FolderOpen, label: () => msg("artifacts.files_tab") },
   { kind: "library", Icon: Books, label: () => msg("artifacts.library.tab") },
   { kind: "data", Icon: Table, label: () => msg("artifacts.data_tab") },
@@ -517,6 +513,7 @@ export function PaneHost({
     if (adoptedChatKey !== null) onAdopted?.();
     if (adopt) {
       touched.current = true;
+      if (conversationId && closedShells.has(paneChat)) closedShells.add(conversationId);
       if (conversationId) void adoptTerminals(paneChat, conversationId);
       return;
     }
@@ -563,7 +560,8 @@ export function PaneHost({
     const target = keepSelection || ownActive ? before : (fixed ?? artifact ?? CHANGES_TAB);
     dispatch({ type: "select", key: target });
     // A saved selection replaces the New tab page that the chat opened on.
-    if (!keepSelection && saved.active && saved.active !== "new") setOverview(false);
+    if (!keepSelection && saved.active && saved.active !== "new")
+      setOverview(false);
     // A merge differs from the saved tabs, so it saves at once; a plain restore does not.
     reported.current = keepSelection ? "" : null;
     setRestored({ chat: chatKey, tabs: saved });
@@ -684,22 +682,15 @@ export function PaneHost({
       if (hosted) return { text: msg("artifacts.overview.local_only") };
       const running = background.jobs.filter(isActiveJob).length;
       if (running > 0)
-        return {
-          text: formatMsg("artifacts.overview.active", { count: running }),
-          mark: "working",
-        };
+        return { text: formatMsg("artifacts.overview.active", { count: running }), mark: "working" };
       if (background.jobsDot) return { text: msg("artifacts.jobs_tab.ended"), mark: "unread" };
     }
     if (kind === "optimizations") {
       if (hosted) return { text: msg("artifacts.overview.local_only") };
       const running = background.runs.filter(isActiveRun).length;
       if (running > 0)
-        return {
-          text: formatMsg("artifacts.overview.active", { count: running }),
-          mark: "working",
-        };
-      if (background.runsDot)
-        return { text: msg("artifacts.optimizations_tab.ended"), mark: "unread" };
+        return { text: formatMsg("artifacts.overview.active", { count: running }), mark: "working" };
+      if (background.runsDot) return { text: msg("artifacts.optimizations_tab.ended"), mark: "unread" };
     }
     // Shown only while a background task runs; ended tasks need no note on the row.
     if (kind === "subagents" && backgroundRunning > 0)
@@ -845,8 +836,7 @@ export function PaneHost({
   // The request opens the tab one render after Overview closes, so it waits for that tab's kind.
   const launched = React.useRef<TabKind | null>(null);
   React.useLayoutEffect(() => {
-    const kind =
-      current === "changes" ? "changes" : opened.tabs.find((t) => t.id === current)?.kind;
+    const kind = current === "changes" ? "changes" : opened.tabs.find((t) => t.id === current)?.kind;
     if (!launched.current || kind !== launched.current) return;
     launched.current = null;
     const body = Array.from(root.current?.children ?? [])
@@ -1025,7 +1015,8 @@ export function PaneHost({
               (t) =>
                 (hasFiles || t.kind !== "changes") &&
                 (!LOCAL_ONLY_KINDS.includes(t.kind) || localTabs) &&
-                (t.kind !== "terminal" || !terminalsFull(opened.tabs)),
+                (t.kind !== "terminal" || !terminalsFull(opened.tabs)) &&
+                (t.kind !== "browser" || !browsersFull(opened.tabs)),
             ).map(({ kind, Icon, label }) => {
               const status = overviewStatus(kind);
               return (

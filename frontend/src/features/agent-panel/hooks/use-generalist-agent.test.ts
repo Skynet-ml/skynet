@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
+import ts from "typescript";
+
+import { useReloadOnServerTurn } from "./use-seen-on-leave.ts";
 
 const stubs: Record<string, string> = {
   "react-toastify": "export const toast = { info() {}, error(m) { (globalThis.toastErrors ??= []).push(m); } };",
@@ -1089,6 +1092,101 @@ test("a turn tells the Mac app once, when its chat id is known", async () => {
     await unmount();
   }
 });
+
+/** The panel's own ``reloadShownChat`` body, run without mounting the panel. */
+function panelReload(): (context: Record<string, unknown>) => (id: string) => Promise<void> {
+  const text = readFileSync(new URL("../components/GeneralistPanel.tsx", import.meta.url), "utf8");
+  const tree = ts.createSourceFile("panel.tsx", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let body = "";
+  const visit = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && node.name.getText(tree) === "reloadShownChat") {
+      body = (node.initializer as ts.CallExpression).arguments[0]!.getText(tree);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  assert.ok(body);
+  const code = ts.transpileModule(`(${body})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  return (context) => new Function(...Object.keys(context), `return ${code}`)(...Object.values(context));
+}
+
+for (const end of ["error", "stop"] as const) {
+  const reply = end === "error" ? "waits behind the error" : "still shows";
+  test(`a pin of the open chat after a turn ends by ${end} keeps its session, and a server reply ${reply}`, async () => {
+    const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
+    Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
+    const calls: Call[] = [];
+    Object.assign(globalThis, { agentTestCalls: calls });
+    const idle = new Set<string>();
+    const reloadWith = panelReload();
+    const missed: string[] = [];
+    let saved: Agent["messages"] = [];
+    let reads = 0;
+    let agent!: Agent;
+    function Probe({ at }: { at: string }) {
+      agent = useGeneralistAgent({ wizardState: {} as never, trustMode: "supervised" });
+      const { conversationId: id, status, messages, reloadConversation, openConversation } = agent;
+      const busy = status === "streaming" || status === "queued";
+      const reload = reloadWith({
+        reloadLiveChat: reloadConversation,
+        openShownChat: openConversation,
+        liveChatRef: { current: { id, messages, busy } },
+        getConversation: async () => (reads++, { messages: saved }),
+        hideKickoffs: (m: unknown) => m,
+        noteMissedReply: (chat: string) => missed.push(chat),
+      });
+      const rows = React.useMemo(() => [{ id: "c1", updatedAt: at }], [at]);
+      useReloadOnServerTurn(id, busy, idle, rows, reload);
+      return null;
+    }
+    const root = createRoot(document.getElementById("root")!);
+    const savedAt = (at: string) => React.act(async () => root.render(React.createElement(Probe, { at })));
+    const session = () => ({
+      key: agent.sessionKey,
+      error: agent.error,
+      goal: agent.goal?.objective,
+      queued: agent.midTurn.queued.map((q) => q.text),
+      paused: agent.midTurn.paused,
+      usage: agent.contextUsage,
+    });
+    try {
+      await savedAt("1");
+      await React.act(async () => agent.send("one"));
+      const h = calls[0]!.handlers;
+      await React.act(async () => {
+        h.onConversationMeta!({ conversation_id: "c1", title: "one" });
+        h.onGoalUpdate!({ objective: "Ship it", status: "active" });
+        h.onContextUsage!({ used_tokens: 10, max_tokens: 100 });
+      });
+      await React.act(async () => agent.midTurn.queue("later"));
+      await React.act(async () => (end === "error" ? h.onError!("model failed") : agent.stop()));
+      await savedAt("2");
+      const before = session();
+      assert.equal(Boolean(before.error), end === "error");
+      assert.equal(before.goal, "Ship it");
+      assert.deepEqual(before.queued, ["later"]);
+      assert.ok(before.usage);
+
+      // A pin moves the saved time and adds no message.
+      saved = [{ role: "user", content: "one" }];
+      await savedAt("3");
+      assert.deepEqual(session(), before);
+
+      saved = [...saved, { role: "assistant", content: "server reply" }];
+      await savedAt("4");
+      assert.deepEqual(session(), before);
+      if (end === "stop") {
+        assert.equal(reads, 2);
+        assert.equal(agent.messages.at(-1)?.content, "server reply");
+      } else {
+        // The error and its Retry stay on view, so the panel notes the chat for a later read.
+        assert.deepEqual(missed, ["c1", "c1"]);
+      }
+    } finally {
+      await React.act(async () => root.unmount());
+    }
+  });
+}
 
 test("a live turn's plan is no proposal and the turn sends no plan mode", async () => {
   const { agent, calls, act, unmount } = await mount();

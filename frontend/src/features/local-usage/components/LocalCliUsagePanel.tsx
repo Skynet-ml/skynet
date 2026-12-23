@@ -1,15 +1,6 @@
 "use client";
 
-import {
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ComponentType,
-  type ReactNode,
-} from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
 import { motion, useReducedMotion } from "motion/react";
 
 import type { CliProvider } from "@/features/billing";
@@ -282,9 +273,7 @@ function CodexCredits({
             <p className="text-sm font-medium">{msg("localUsage.creditsLeft")}</p>
             <p className="text-xs text-muted-foreground">{msg("localUsage.creditsNote")}</p>
           </div>
-          <span className="text-sm tabular-nums text-muted-foreground">
-            {formatCredits(credits.balance, locale)}
-          </span>
+          <span className="text-sm tabular-nums text-muted-foreground">{formatCredits(credits.balance, locale)}</span>
         </div>
       )}
       {count > 0 && (
@@ -296,7 +285,9 @@ function CodexCredits({
             <p className="text-sm font-medium">
               {msg("localUsage.reset.count", { count: formatCount(count, locale) })}
             </p>
-            <p className="text-xs text-muted-foreground">{msg("localUsage.reset.note")}</p>
+            <p className="text-xs text-muted-foreground">
+              {msg("localUsage.reset.note")}
+            </p>
           </div>
           {onReset && (
             <Button
@@ -321,11 +312,7 @@ function CodexCredits({
           <span
             className={cn(
               "flex items-center gap-1.5 text-sm",
-              success
-                ? "text-[var(--success)]"
-                : outcome === "error"
-                  ? "text-[var(--warning)]"
-                  : "text-muted-foreground",
+              success ? "text-[var(--success)]" : outcome === "error" ? "text-[var(--warning)]" : "text-muted-foreground",
             )}
           >
             {success ? (
@@ -450,12 +437,7 @@ function useCliAccess(
     setSignOutFailed(status !== "signed_out");
   };
   const button = signedIn && onSignOut && (
-    <AccessButton
-      icon={SignOut}
-      label={msg("localUsage.signOut")}
-      onClick={() => void signOut()}
-      disabled={pending}
-    />
+    <AccessButton icon={SignOut} label={msg("localUsage.signOut")} onClick={() => void signOut()} disabled={pending} />
   );
   // A signed-out CLI's card is the connect terminal, which says it is signed out.
   const notes = (
@@ -486,9 +468,7 @@ function CliQuota({
 }) {
   const name = cliLabel(entry.cli);
   const { quota } = entry;
-  const windows = CLI_QUOTA_WINDOWS.flatMap((window) =>
-    quota.windows.filter((item) => item.window === window),
-  );
+  const windows = CLI_QUOTA_WINDOWS.flatMap((window) => quota.windows.filter((item) => item.window === window));
   const models = quota.models ?? [];
   const credits = entry.cli === "codex" ? (quota.credits ?? null) : null;
   return (
@@ -551,9 +531,7 @@ function ProviderQuotaView({
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
   const { quota, name } = entry;
-  const windows = CLI_QUOTA_WINDOWS.flatMap((window) =>
-    quota.windows.filter((item) => item.window === window),
-  );
+  const windows = CLI_QUOTA_WINDOWS.flatMap((window) => quota.windows.filter((item) => item.window === window));
   const models = quota.models ?? [];
   const allow = async () => {
     if (!onAllow) return;
@@ -599,17 +577,10 @@ function ProviderQuotaView({
       )}
       {quota.status === "ok" &&
         windows.map((item) => (
-          <QuotaRow
-            key={item.window}
-            label={msg(WINDOW_KEYS[item.window])}
-            quota={item}
-            locale={locale}
-          />
+          <QuotaRow key={item.window} label={msg(WINDOW_KEYS[item.window])} quota={item} locale={locale} />
         ))}
       {quota.status === "ok" &&
-        models.map((model) => (
-          <QuotaRow key={model.name} label={model.name} quota={model} locale={locale} />
-        ))}
+        models.map((model) => <QuotaRow key={model.name} label={model.name} quota={model} locale={locale} />)}
     </div>
   );
 }
@@ -823,8 +794,7 @@ export function LocalCliUsageView({
     : [];
   // A tab that the new read or period no longer has falls back, so the screen is never empty.
   const providerEntry = providers.find((item) => item.id === selected) ?? null;
-  const shown =
-    isCli(selected) || extra.includes(selected) || providerEntry ? selected : defaultCli;
+  const shown = isCli(selected) || extra.includes(selected) || providerEntry ? selected : defaultCli;
   const cli = isCli(shown) ? shown : null;
   const added = cli ? null : providerEntry;
   const entryOf = (each: CliProvider) => report?.clis.find((item) => item.cli === each);
@@ -1019,15 +989,12 @@ export function LocalCliUsagePanel() {
   }, [readyKey, reload]);
   // The usage rows sign in and out too: when an account state changes, read the setup rows again.
   // The setup reads the folders when it mounts, so the first report needs no read of its own.
-  const accounts = report?.clis
-    .map((entry) => `${entry.cli}:${entry.quota.status === "reconnect"}`)
-    .join(",");
+  const accounts = report?.clis.map((entry) => `${entry.cli}:${entry.quota.status === "reconnect"}`).join(",");
   const lastAccounts = useRef(accounts);
   useEffect(() => {
     const before = lastAccounts.current;
     lastAccounts.current = accounts;
-    if (before !== undefined && accounts !== undefined && accounts !== before)
-      void loadLoginFolders(true);
+    if (before !== undefined && accounts !== undefined && accounts !== before) void loadLoginFolders(true);
   }, [accounts]);
   if (!isLocalMode()) return null;
   const onCodexReset = async () => {
@@ -1058,8 +1025,7 @@ export function LocalCliUsagePanel() {
   };
   return (
     <div className="flex flex-col gap-4" data-setup="cli-subscriptions">
-      <LocalCliUsageView
-        autoConnect={fresh}
+      <LocalCliUsageView autoConnect={fresh}
         report={report}
         tokens={{
           report: tokenUsage.report,
