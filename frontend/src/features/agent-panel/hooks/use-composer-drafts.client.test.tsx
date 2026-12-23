@@ -1,0 +1,245 @@
+/*
+ * Mounts useComposerDrafts with the real composer in jsdom, as the chat panel does.
+ * use-composer-drafts.render.test.ts runs this file through jiti inside
+ * `npm run test:unit`. To run it by hand from frontend/:
+ * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
+ */
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import * as React from "react";
+import { JSDOM } from "jsdom";
+import { undo } from "prosemirror-history";
+import type { EditorView } from "prosemirror-view";
+import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import type { DraftView } from "../lib/composer-drafts";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "https://example.test/",
+  pretendToBeVisual: true,
+});
+Object.assign(globalThis, {
+  React,
+  window: dom.window,
+  self: dom.window,
+  document: dom.window.document,
+  HTMLElement: dom.window.HTMLElement,
+  HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
+  Element: dom.window.Element,
+  Node: dom.window.Node,
+  Event: dom.window.Event,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  MouseEvent: dom.window.MouseEvent,
+  // The media tiles and the viewer need these.
+  MutationObserver: dom.window.MutationObserver,
+  CustomEvent: dom.window.CustomEvent,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+  cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+  localStorage: dom.window.localStorage,
+  IS_REACT_ACT_ENVIRONMENT: true,
+  ResizeObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+});
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
+dom.window.matchMedia = (query: string) =>
+  ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as never;
+dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+// ProseMirror measures the caret; jsdom has no layout, so every box is empty.
+const emptyRect = () => ({ x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 });
+for (const proto of [dom.window.Range.prototype, dom.window.Element.prototype] as never[]) {
+  Object.assign(proto, { getClientRects: () => [], getBoundingClientRect: emptyRect });
+}
+dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
+
+const { createRoot } = await import("react-dom/client");
+const { Composer } = await import("@/shared/ui/agent/composer");
+const { LocaleProvider } = await import("@/shared/providers/locale-provider");
+const { UserPrefsProvider } = await import("@/features/settings/hooks/use-user-prefs");
+const { forgetChatDraft } = await import("../lib/composer-drafts");
+const { useComposerDrafts } = await import("./use-composer-drafts");
+
+after(() => dom.window.close());
+
+const chat = (id: string | null): DraftView => ({
+  owner: "ann",
+  conversationId: id,
+  sessionKey: id ?? "new",
+  blank: id === null,
+  setup: false,
+});
+
+type Extra = Partial<React.ComponentProps<typeof Composer>>;
+
+async function mountPanel(first: DraftView, extra: Extra = {}) {
+  window.localStorage.clear();
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const dropped: string[] = [];
+  let drafts!: ReturnType<typeof useComposerDrafts>;
+  function Panel({ view }: { view: DraftView }) {
+    drafts = useComposerDrafts(view, (id) => dropped.push(id));
+    return (
+      <Composer
+        chatKey={drafts.draftId}
+        value={drafts.draft}
+        onChange={drafts.setDraft}
+        onUpdate={drafts.setDraft}
+        onSubmit={() => {}}
+        sendAriaLabel="send"
+        {...extra}
+      />
+    );
+  }
+  const show = (view: DraftView) =>
+    React.act(async () =>
+      root.render(
+        <LocaleProvider initialLocale="en">
+          <UserPrefsProvider>
+            <Panel view={view} />
+          </UserPrefsProvider>
+        </LocaleProvider>,
+      ),
+    );
+  await show(first);
+  const view = () =>
+    (container.querySelector(".ProseMirror") as HTMLElement & { pmView: EditorView }).pmView;
+  return {
+    show,
+    container,
+    dropped,
+    view,
+    drafts: () => drafts,
+    type: (text: string) =>
+      React.act(async () => view().dispatch(view().state.tr.insertText(text))),
+    unmount: async () => {
+      await React.act(async () => root.unmount());
+      container.remove();
+    },
+  };
+}
+
+void test("the composer shows each chat's own text, and Undo does not cross chats", async () => {
+  const p = await mountPanel(chat("a"));
+  await p.type("alpha");
+  assert.equal(p.drafts().draft, "alpha");
+  await p.show(chat("b"));
+  assert.equal(p.view().state.doc.textContent, "");
+  await React.act(async () => void undo(p.view().state, p.view().dispatch));
+  assert.equal(p.drafts().draft, "", "Undo brings no text from the other chat");
+  await p.type("beta");
+  await p.show(chat("a"));
+  assert.equal(p.view().state.doc.textContent, "alpha");
+  await React.act(async () => void undo(p.view().state, p.view().dispatch));
+  assert.equal(p.drafts().draft, "alpha");
+  await p.show(chat("b"));
+  assert.equal(p.view().state.doc.textContent, "beta");
+  await p.unmount();
+});
+
+void test("a new chat keeps its editor and its text when it gets its id", async () => {
+  const p = await mountPanel(chat(null));
+  const editor = p.view();
+  await p.show({ ...chat(null), blank: false });
+  await p.type("typed during the reply");
+  await p.show({ ...chat("a"), sessionKey: "new" });
+  assert.equal(p.view(), editor, "the editor does not remount");
+  assert.equal(p.drafts().draft, "typed during the reply");
+  await p.show({ ...chat(null), sessionKey: "next" });
+  assert.equal(p.drafts().draft, "");
+  await p.unmount();
+});
+
+void test("a chat change in an open option picker clears only the filter of the chat before", async () => {
+  const p = await mountPanel(chat("b"), {
+    slash: {
+      commands: [
+        { name: "model", description: "Model", options: [{ value: "a/one", label: "One" }] },
+      ],
+      onRun: () => {},
+    } as unknown as Extra["slash"],
+  });
+  await p.type("beta");
+  await p.show(chat("a"));
+  await React.act(async () => p.view().focus());
+  await p.type("/model");
+  await React.act(async () => {
+    p.view().dom.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+    );
+  });
+  await p.type("on");
+  assert.equal(p.drafts().draft, "on", "the picker filters by the draft");
+  await p.show(chat("b"));
+  assert.equal(p.drafts().draft, "beta");
+  await p.show(chat("a"));
+  assert.equal(p.drafts().draft, "");
+  await p.unmount();
+});
+
+void test("a deleted chat drops its draft in the panel and in the storage", async () => {
+  const p = await mountPanel(chat("a"));
+  await p.type("gone soon");
+  const id = p.drafts().draftId;
+  await p.show(chat("b"));
+  assert.equal(window.localStorage.length, 1);
+  await React.act(async () => forgetChatDraft("a"));
+  assert.deepEqual(p.dropped, [id]);
+  assert.equal(p.drafts().hasDraft(id), false);
+  assert.equal(window.localStorage.length, 0);
+  await p.unmount();
+});
+
+void test("a fork fills the draft of the chat it opens, and keeps text that is there", async () => {
+  const p = await mountPanel(chat("a"));
+  await p.type("mine");
+  let filled: string | null = null;
+  await React.act(async () => {
+    filled = p.drafts().fillChat("f", { text: "forked", modelTags: [] });
+  });
+  assert.equal(p.drafts().draft, "mine");
+  assert.match(
+    [...Array(window.localStorage.length).keys()]
+      .map((i) => window.localStorage.getItem(window.localStorage.key(i)!))
+      .join(),
+    /forked/,
+  );
+  await p.show(chat("f"));
+  assert.equal(p.drafts().draftId, filled);
+  assert.equal(p.drafts().draft, "forked");
+  await React.act(async () => {
+    assert.equal(p.drafts().fillChat("a", { text: "no", modelTags: [] }), null);
+  });
+  await p.show(chat("a"));
+  assert.equal(p.drafts().draft, "mine");
+  await p.unmount();
+});
+
+void test("a queued message taken back after a chat change goes to its own chat", async () => {
+  let give: (text: string) => void = () => {};
+  const p = await mountPanel(chat("a"), {
+    streaming: true,
+    midTurn: {
+      steering: [],
+      queued: [{ id: "q1", text: "queued words" }],
+      queue: () => {},
+      steer: () => {},
+      remove: () => {},
+      edit: () => new Promise<string>((resolve) => (give = resolve)),
+    } as unknown as Extra["midTurn"],
+  });
+  const edit = [...p.container.querySelectorAll("button")].find((b) =>
+    /edit/i.test(b.getAttribute("aria-label") ?? b.textContent ?? ""),
+  );
+  assert.ok(edit, "the queued message has an Edit button");
+  await React.act(async () => edit.click());
+  await p.show(chat("b"));
+  await React.act(async () => give("queued words"));
+  assert.equal(p.drafts().draft, "");
+  await p.show(chat("a"));
+  assert.equal(p.drafts().draft, "queued words");
+  await p.unmount();
+});

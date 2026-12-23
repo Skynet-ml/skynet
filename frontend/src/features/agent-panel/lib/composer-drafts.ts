@@ -1,0 +1,249 @@
+/**
+ * The composer drafts, one for each chat.
+ *
+ * A draft has an opaque id that async work (an upload, a take, a dataset read)
+ * keeps, and a slot that says which chat it belongs to. A new chat that gets
+ * its first message, and then its server id, moves its draft to a new slot.
+ * The id stays, so work that started before the move still finds the draft.
+ */
+import type { ModelTag } from "@/shared/ui/agent/types";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { DRAFT_KEY_PREFIX, clearStoredDrafts } from "../../../shared/lib/composer-draft-storage.ts";
+import type { DraftStorage } from "@/shared/lib/composer-draft-storage";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { joinPastes, splitPastes } from "../../../shared/ui/agent/pasted-text.ts";
+
+export interface ComposerDraft {
+  text: string;
+  /** Stored whole, so a field that a tag gains later survives a reload. */
+  modelTags: readonly ModelTag[];
+}
+
+export interface DraftView {
+  /** Who the drafts belong to; null while the session loads. */
+  owner: string | null;
+  conversationId: string | null;
+  /** The open chat's local key, which a new chat keeps when it gets its id. */
+  sessionKey: string;
+  /** The chat has no message yet. */
+  blank: boolean;
+  /** The setup chat is open; its blank draft is not the new chat's draft. */
+  setup: boolean;
+}
+
+export interface DraftsState {
+  owner: string | null;
+  sessionKey: string;
+  /** The slot on screen, and the id of its draft. */
+  slot: string;
+  shown: string;
+  slots: Readonly<Record<string, string>>;
+  drafts: Readonly<Record<string, ComposerDraft>>;
+  /** The number of the next draft id. Ids are never used again. */
+  next: number;
+}
+
+/** Tells the open panel that a chat is gone, with the chat's id as detail. */
+export const DRAFT_DELETED_EVENT = "composer-draft:deleted";
+
+/** A longer draft stays in memory only, so one chat cannot fill the storage. */
+const MAX_STORED_CHARS = 100_000;
+const EMPTY: ComposerDraft = { text: "", modelTags: [] };
+
+export const NEW_CHAT_SLOT = "new";
+const SETUP_SLOT = "setup";
+export const chatSlot = (conversationId: string) => `c:${conversationId}`;
+const sessionSlot = (sessionKey: string) => `s:${sessionKey}`;
+/** Only these slots mean the same chat after a reload. */
+const isStoredSlot = (slot: string) => slot === NEW_CHAT_SLOT || slot.startsWith("c:");
+
+function viewSlot(view: DraftView): string {
+  if (view.conversationId) return chatSlot(view.conversationId);
+  // The setup has one chat, which can come back under another session key.
+  if (view.setup) return SETUP_SLOT;
+  return view.blank ? NEW_CHAT_SLOT : sessionSlot(view.sessionKey);
+}
+
+/** A short hash, so the storage keys do not show the account's email. */
+function ownerKey(owner: string): string {
+  let a = 0xdeadbeef;
+  let b = 0x41c6ce57;
+  for (let i = 0; i < owner.length; i++) {
+    const code = owner.charCodeAt(i);
+    a = Math.imul(a ^ code, 2654435761);
+    b = Math.imul(b ^ code, 1597334677);
+  }
+  return (a >>> 0).toString(36) + (b >>> 0).toString(36);
+}
+
+const recordKey = (owner: string, slot: string) => `${DRAFT_KEY_PREFIX}${ownerKey(owner)}:${slot}`;
+
+function readDraft(
+  storage: DraftStorage | null,
+  owner: string | null,
+  slot: string,
+): ComposerDraft {
+  if (!storage || !owner || !isStoredSlot(slot)) return EMPTY;
+  try {
+    const saved: unknown = JSON.parse(storage.getItem(recordKey(owner, slot)) ?? "null");
+    if (!saved || typeof saved !== "object") return EMPTY;
+    const { text, modelTags } = saved as { text?: unknown; modelTags?: unknown };
+    return {
+      text: typeof text === "string" ? text : "",
+      modelTags: Array.isArray(modelTags)
+        ? modelTags.filter(
+            (tag): tag is ModelTag =>
+              typeof tag?.value === "string" && typeof tag?.label === "string",
+          )
+        : [],
+    };
+  } catch {
+    return EMPTY;
+  }
+}
+
+function writeDraft(
+  storage: DraftStorage | null,
+  owner: string,
+  slot: string,
+  draft: ComposerDraft,
+): void {
+  if (!storage || !isStoredSlot(slot)) return;
+  // A file card holds the file's whole text, and its dataset or original does
+  // not survive a reload, so the stored text leaves it out.
+  const parts = splitPastes(draft.text);
+  const text = parts.files.length ? joinPastes({ ...parts, files: [] }) : draft.text;
+  try {
+    // First, so a write that fails leaves no older draft to come back.
+    storage.removeItem(recordKey(owner, slot));
+    if ((!text.trim() && !draft.modelTags.length) || text.length > MAX_STORED_CHARS) return;
+    storage.setItem(recordKey(owner, slot), JSON.stringify({ text, modelTags: draft.modelTags }));
+  } catch {
+    // Full or blocked storage: the draft stays in memory for this page.
+  }
+}
+
+/** Delete the drafts that another account left in this browser. */
+export function clearOtherOwners(owner: string, storage?: DraftStorage | null): void {
+  const own = recordKey(owner, "");
+  clearStoredDrafts((key) => !key.startsWith(own), storage);
+}
+
+/** Delete a deleted chat's draft, from the storage and from the open panel. */
+export function forgetChatDraft(conversationId: string): void {
+  clearStoredDrafts((key) => key.endsWith(`:${chatSlot(conversationId)}`));
+  if (typeof window !== "undefined")
+    window.dispatchEvent(new CustomEvent(DRAFT_DELETED_EVENT, { detail: conversationId }));
+}
+
+/** Give a slot a draft, from the storage when it has none yet. */
+export function openSlot(
+  state: DraftsState,
+  slot: string,
+  storage: DraftStorage | null,
+): DraftsState {
+  if (state.slots[slot]) return state;
+  const id = `draft-${state.next}`;
+  return {
+    ...state,
+    next: state.next + 1,
+    slots: { ...state.slots, [slot]: id },
+    drafts: { ...state.drafts, [id]: readDraft(storage, state.owner, slot) },
+  };
+}
+
+function moveSlot(state: DraftsState, from: string, to: string): DraftsState {
+  const { [from]: id, ...slots } = state.slots;
+  return id ? { ...state, slots: { ...slots, [to]: id } } : state;
+}
+
+function show(state: DraftsState, slot: string, view: DraftView, storage: DraftStorage | null) {
+  const opened = openSlot(state, slot, storage);
+  return { ...opened, slot, sessionKey: view.sessionKey, shown: opened.slots[slot]! };
+}
+
+export function startDrafts(view: DraftView, storage: DraftStorage | null, next = 0): DraftsState {
+  const state = {
+    owner: view.owner,
+    sessionKey: "",
+    slot: "",
+    shown: "",
+    slots: {},
+    drafts: {},
+    next,
+  };
+  return show(state, viewSlot(view), view, storage);
+}
+
+/** The state for the chat on screen. The same object when nothing changed. */
+export function followView(
+  state: DraftsState,
+  view: DraftView,
+  storage: DraftStorage | null,
+): DraftsState {
+  // Another account signed in on this page: nothing of the first one stays.
+  if (view.owner && state.owner && view.owner !== state.owner)
+    return startDrafts(view, storage, state.next);
+  let next = state;
+  if (view.owner && !state.owner) {
+    // The session loaded after the panel. Text typed meanwhile stays.
+    const drafts = { ...state.drafts };
+    for (const [slot, id] of Object.entries(state.slots))
+      if (drafts[id] === EMPTY) drafts[id] = readDraft(storage, view.owner, slot);
+    next = { ...state, owner: view.owner, drafts };
+  }
+  const slot = viewSlot(view);
+  if (slot === state.slot && view.sessionKey === state.sessionKey) return next;
+  const sameChat = view.sessionKey === state.sessionKey;
+  // The first message makes a real chat of the blank one, so the draft goes with it.
+  if (sameChat && state.slot === NEW_CHAT_SLOT && !view.setup)
+    next = moveSlot(next, state.slot, slot);
+  if (view.conversationId) {
+    // The chat got its server id, on screen or while another chat showed.
+    next = moveSlot(next, sessionSlot(view.sessionKey), slot);
+    const setupText = next.drafts[next.slots[SETUP_SLOT] ?? ""]?.text;
+    if (view.setup && !next.slots[slot] && (sameChat || setupText))
+      next = moveSlot(next, SETUP_SLOT, slot);
+  }
+  return show(next, slot, view, storage);
+}
+
+/** Change one draft. A draft that is gone stays gone. */
+export function patchDraft(
+  state: DraftsState,
+  id: string,
+  patch: (draft: ComposerDraft) => Partial<ComposerDraft>,
+): DraftsState {
+  const draft = state.drafts[id];
+  if (!draft) return state;
+  return { ...state, drafts: { ...state.drafts, [id]: { ...draft, ...patch(draft) } } };
+}
+
+/** Drop a deleted chat's draft. The chat on screen gets an empty one. */
+export function dropSlot(state: DraftsState, slot: string): DraftsState {
+  const { [slot]: id, ...slots } = state.slots;
+  if (!id) return state;
+  const { [id]: _gone, ...drafts } = state.drafts;
+  const next = { ...state, slots, drafts };
+  if (state.slot !== slot) return next;
+  const opened = openSlot(next, slot, null);
+  return { ...opened, shown: opened.slots[slot]! };
+}
+
+/** Write the drafts that changed since `before`, and delete those that left their slot. */
+export function saveDrafts(
+  before: DraftsState | null,
+  state: DraftsState,
+  storage: DraftStorage | null,
+): void {
+  if (!state.owner) return;
+  const saved = before?.owner === state.owner ? before : null;
+  for (const [slot, id] of Object.entries(state.slots)) {
+    const draft = state.drafts[id]!;
+    const old = saved?.slots[slot];
+    if (old ? saved!.drafts[old] !== draft : draft !== EMPTY)
+      writeDraft(storage, state.owner, slot, draft);
+  }
+  for (const slot of Object.keys(saved?.slots ?? {}))
+    if (!state.slots[slot]) writeDraft(storage, state.owner, slot, EMPTY);
+}

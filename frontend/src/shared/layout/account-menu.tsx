@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { clearStoredDrafts } from "@/shared/lib/composer-draft-storage";
 import { Desktop, DownloadSimple, Gear, SignOut } from "@/shared/ui/icons";
 import { signOut, useSession } from "next-auth/react";
 import { toast } from "react-toastify";
@@ -273,6 +274,7 @@ export function AccountMenu({
               onClick={() => {
                 close();
                 if (!local) {
+                  clearStoredDrafts();
                   void signOut({ callbackUrl: "/login" });
                   return;
                 }

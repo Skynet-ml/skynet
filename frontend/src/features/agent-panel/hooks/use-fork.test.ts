@@ -41,6 +41,8 @@ const { createRoot } = await import("react-dom/client");
 interface Harness {
   forks: Array<{ id: string; turns: number; resolve: (v: unknown) => void }>;
   calls: string[];
+  /** The chats whose drafts the fork filled; null is the new chat. */
+  filled: Array<string | null>;
   toasts: string[];
   fork: () => ReturnType<typeof useFork>;
   draft: () => string;
@@ -54,7 +56,7 @@ const chat = [
   { role: "user" as const, content: "two" },
 ];
 
-// Mounts useFork on `messages`, with `typed` already in the composer.
+// Mounts useFork on `messages`, with `typed` already in the draft of the chat that the fork opens.
 async function mountFork(typed: string, messages: unknown[] = chat): Promise<Harness> {
   const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
   const forks: Harness["forks"] = [];
@@ -67,6 +69,7 @@ async function mountFork(typed: string, messages: unknown[] = chat): Promise<Har
     forkTestToasts: toasts,
   });
   const calls: string[] = [];
+  const filled: Array<string | null> = [];
   const agent = {
     conversationId: "src",
     messages,
@@ -84,20 +87,23 @@ async function mountFork(typed: string, messages: unknown[] = chat): Promise<Har
   };
   const state: { fork: ReturnType<typeof useFork> | null; draft: string } = {
     fork: null,
-    draft: "",
+    draft: typed,
   };
   function Probe() {
-    const [draft, setDraft] = React.useState(typed);
-    state.draft = draft;
     state.fork = useFork({
       agent,
       store,
       liveChatRef,
-      draft,
-      setDraft,
-      restoreMedia: (media) => void calls.push(`media:${media.map((m) => m.id).join(",")}`),
-      restoreModelTags: (tags) => {
-        if (tags.length) calls.push(`tags:${tags.map((tag) => tag.value).join(",")}`);
+      fillChat: (chat, { text, modelTags }) => {
+        filled.push(chat);
+        if (state.draft.trim()) return null;
+        state.draft = text;
+        if (modelTags.length) calls.push(`tags:${modelTags.map((tag) => tag.value).join(",")}`);
+        return `draft of ${chat}`;
+      },
+      restoreMedia: (media, draftId) => {
+        assert.equal(draftId, `draft of ${filled.at(-1)}`);
+        calls.push(`media:${media.map((m) => m.id).join(",")}`);
       },
     });
     return null;
@@ -107,6 +113,7 @@ async function mountFork(typed: string, messages: unknown[] = chat): Promise<Har
   return {
     forks,
     calls,
+    filled,
     toasts,
     fork: () => state.fork!,
     draft: () => state.draft,
@@ -153,6 +160,7 @@ test("a fork at the first message opens a new chat with that message in the comp
     await forkAt(h, 0, null);
     assert.equal(h.forks.length, 0);
     assert.deepEqual(h.calls, ["newSession", "active:null", "media:"]);
+    assert.deepEqual(h.filled, [null]);
     assert.equal(h.draft(), "one");
   } finally {
     await h.unmount();
@@ -203,6 +211,7 @@ test("a fork opens the saved copy and restores the forked message into an empty 
       "media:",
     ]);
     assert.equal(h.draft(), "two");
+    assert.deepEqual(h.filled, ["forked"], "the text goes to the fork, not to the source chat");
     assert.equal(h.fork().forking, false);
   } finally {
     await h.unmount();
@@ -245,13 +254,13 @@ test("a fork at a tagged message puts its models back into the composer, unless 
     { ...chat[2], modelTags: [{ value: "codex-cli/gpt", label: "GPT" }] },
   ];
   for (const [typed, last] of [
-    ["", "tags:codex-cli/gpt"],
+    ["", "tags:codex-cli/gpt media:"],
     ["my own words", "seen:forked"],
   ] as const) {
     const h = await mountFork(typed, tagged);
     try {
       await forkAt(h, 2, { id: "forked", title: "Fork" });
-      assert.equal(h.calls.at(-1), last);
+      assert.ok(h.calls.join(" ").endsWith(last));
     } finally {
       await h.unmount();
     }

@@ -86,7 +86,7 @@ import {
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import type { CatalogModel } from "@/shared/types/api";
 import { AskQuestions } from "@/shared/ui/agent/question-choices";
-import type { AgentMessage, AgentToolCall, AskAnswer, ModelTag } from "@/shared/ui/agent/types";
+import type { AgentMessage, AgentToolCall, AskAnswer } from "@/shared/ui/agent/types";
 import type { ModelMention } from "@/shared/ui/agent/file-mentions";
 import { ModelTagChips } from "@/shared/ui/agent/model-tag-chips";
 import { SubmitSplashOverlay, SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
@@ -129,6 +129,7 @@ import { useColorTheme } from "@/shared/providers/theme-provider";
 import { isMarkedUnread, useConversationStore } from "../hooks/use-conversation-store";
 import { useFork } from "../hooks/use-fork";
 import { useChatMedia } from "../hooks/use-chat-media";
+import { useComposerDrafts } from "../hooks/use-composer-drafts";
 import { freeChatMediaUrls, resolveChatMediaUrl } from "../lib/chat-media";
 import { latestCompactionIndex } from "../lib/compaction";
 import { rollbackRefused } from "../lib/edit-turn";
@@ -1233,9 +1234,27 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     return () => window.removeEventListener(CONVERSATION_DELETED_EVENT, onDeleted);
   }, [agent, store]);
 
-  const [draft, setDraft] = React.useState("");
-  // The models the draft tags. They stay with the draft, as its files do.
-  const [modelTags, setModelTags] = React.useState<readonly ModelTag[]>([]);
+  // Each chat has its own text, model tags and files. The Mac app has one user.
+  const discardMediaRef = React.useRef<(draftId: string) => void>(() => {});
+  const {
+    draftId,
+    draft,
+    setDraft,
+    modelTags,
+    setModelTags,
+    setDraftOf,
+    hasDraft,
+    fillChat,
+  } = useComposerDrafts(
+    {
+      owner: isLocalMode() ? "local" : account,
+      conversationId: agent.conversationId,
+      sessionKey: agent.sessionKey,
+      blank: agent.messages.length === 0,
+      setup: setupChat,
+    },
+    (id) => discardMediaRef.current(id),
+  );
   const tagModel = React.useCallback(
     ({ value, label }: ModelMention) => {
       if (modelTags.some((tag) => tag.value === value)) return;
@@ -1245,7 +1264,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       }
       setModelTags([...modelTags, { value, label }]);
     },
-    [modelTags],
+    [modelTags, setModelTags],
   );
   const {
     open: sessionCardOpen,
@@ -1257,15 +1276,17 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     show: showHotkeysCard,
     close: closeHotkeysCard,
   } = useSessionCard(chatView.key);
-  const chatMedia = useChatMedia();
+  const chatMedia = useChatMedia(draftId);
+  const discardMedia = chatMedia.discard;
+  React.useEffect(() => {
+    discardMediaRef.current = discardMedia;
+  }, [discardMedia]);
   const { forking, handleFork } = useFork({
     agent,
     store,
     liveChatRef,
-    draft,
-    setDraft,
+    fillChat,
     restoreMedia: chatMedia.restore,
-    restoreModelTags: setModelTags,
   });
   // A fork during a manual /compact would copy the rows without the summary.
   const canFork = !setupChat && !activeBusy && !compacting && !forking && !!agent.conversationId;
@@ -1305,37 +1326,40 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [],
   );
   const datasetDraft = useDatasetDraft({
+    draftId,
     draft,
-    setDraft,
+    setDraft: setDraftOf,
     stage: stageDataset,
     wizard: wizardCtx,
     onRelease: reopenDatasetCard,
   });
   const addOriginals = chatMedia.addOriginals;
   const handleDatasetConfirm = React.useCallback(
-    (callId: string | undefined, confirmed: ConfirmedDataset, file: File) => {
-      // A web chat must not stage rows or change the Mac's wizard.
-      if (webChat) return;
+    (callId: string | undefined, confirmed: ConfirmedDataset, file: File, chat = draftId) => {
+      // A web chat must not stage rows or change the Mac's wizard. A file that
+      // another chat read is that chat's: a web chat starts no read.
+      if (webChat && chat === draftId) return;
       // A composer attach has no tool card to mark or reopen.
       if (callId) {
         setConfirmedUploadCalls((calls) => new Set(calls).add(callId));
       }
       // The file waits in the composer as a card, as a PDF does (SKY-780).
-      const card = datasetDraft.attach(confirmed, callId);
+      const card = datasetDraft.attach(confirmed, callId, chat);
       // The card keeps its original as every attached file does (SKY-782),
       // so the viewer shows the real workbook of an XLSX.
-      addOriginals([{ file, card }]);
+      addOriginals([{ file, card }], chat);
     },
-    [webChat, datasetDraft, addOriginals],
+    [webChat, datasetDraft, addOriginals, draftId],
   );
 
-  // A switch to a hosted chat also drops a read under way, so its toast closes
-  // instead of the file vanishing in handleDatasetConfirm.
+  // A read that ends after a chat change puts the file in the chat it started in.
   const attachComposerDataset = useComposerDatasetAttach(
-    `${agent.sessionKey}:${webChat}`,
+    draftId,
     React.useCallback(
-      (confirmed: ConfirmedDataset, file: File) => handleDatasetConfirm(undefined, confirmed, file),
-      [handleDatasetConfirm],
+      (confirmed: ConfirmedDataset, file: File, chat: string) => {
+        if (hasDraft(chat)) handleDatasetConfirm(undefined, confirmed, file, chat);
+      },
+      [hasDraft, handleDatasetConfirm],
     ),
   );
 
@@ -1416,6 +1440,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   }, [
     agent,
     draft,
+    setDraft,
+    setModelTags,
     lineComments,
     clearLineComments,
     chatMedia,
@@ -2466,10 +2492,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       <Composer
         // Claude's composer dock: the chat column's box, with no rule above it.
         className={cn(CHAT_COLUMN, "border-t-0")}
-        chatKey={chatView.key}
+        chatKey={draftId}
         value={draft}
         streamingHue={hue}
         onChange={setDraft}
+        onUpdate={setDraft}
         onSubmit={handleSubmit}
         onStop={agent.stop}
         placeholder={

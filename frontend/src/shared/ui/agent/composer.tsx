@@ -76,11 +76,22 @@ const NO_SKILLS: readonly SkillMention[] = [];
 const COMPOSER_ACTION =
   "size-7 [@media(hover:none)_and_(pointer:coarse)]:size-11 shrink-0 rounded-[8px] p-0 transition-[box-shadow] duration-[60ms] ease-[cubic-bezier(0.165,0.84,0.44,1)] active:scale-100";
 
+const NO_CURSOR: CursorBlock = { text: "", offset: 0, base: 1 };
+
 interface ComposerProps {
-  /** The chat this draft belongs to. A change drops a send that waits for a take's words. */
+  /**
+   * The chat this draft belongs to. A change gives the editor a new Undo
+   * history, closes its menus, and drops a send that waits for a take's words.
+   */
   chatKey?: string | number;
   value: string;
   onChange: (v: string) => void;
+  /**
+   * Changes the draft from its latest text. The composer keeps the function it
+   * had when a take or a queued message's edit started, so a host with one per
+   * chat gets the words in that chat after a chat change.
+   */
+  onUpdate?: (update: (text: string) => string) => void;
   onSubmit: () => void;
   onStop?: () => void;
   placeholder?: string;
@@ -286,6 +297,7 @@ function tabIsEditing(view: EditorView): boolean {
  */
 export function Composer({
   chatKey,
+  onUpdate,
   value,
   onChange,
   onSubmit,
@@ -338,17 +350,19 @@ export function Composer({
     sendAfterTake.current = false;
     takeDraft.current = null;
   };
-  // The pending send of a take that ends after a chat change must not send in the other chat.
-  React.useEffect(dropTakeSend, [chatKey]);
+  const updateDraft =
+    onUpdate ?? ((update: (text: string) => string) => onChange(update(valueRef.current)));
+  // The draft the running take started in.
+  const takeUpdate = React.useRef(updateDraft);
   const dictation = useDictation({
     language: locale,
     onText: (text, incomplete) => {
       // The user checks cut-off words before they go out.
       if (incomplete) dropTakeSend();
-      const prev = valueRef.current;
-      const next = prev.trim() ? `${prev.replace(/\s+$/, "")} ${text}` : text;
-      if (sendAfterTake.current) takeDraft.current = next;
-      onChange(next);
+      const add = (prev: string) =>
+        prev.trim() ? `${prev.replace(/\s+$/, "")} ${text}` : text;
+      if (sendAfterTake.current) takeDraft.current = add(valueRef.current);
+      takeUpdate.current(add);
       // The editor remounts from the live text on this same commit —
       // focus it once it's back in the tree.
       requestAnimationFrame(() => editorRef.current?.focus());
@@ -379,7 +393,10 @@ export function Composer({
       : null;
   // A command whose options the menu lists after a pick: the draft is then
   // the options' filter, not "/name value" typed out.
-  const [picking, setPicking] = React.useState<string | null>(null);
+  // It belongs to one chat, so a chat change never clears the next chat's draft as its filter.
+  const [picker, setPicker] = React.useState<{ name: string; chat: typeof chatKey } | null>(null);
+  const picking = picker && picker.chat === chatKey ? picker.name : null;
+  const setPicking = (name: string | null) => setPicker(name ? { name, chat: chatKey } : null);
   const { suggestion, dismiss: dismissSuggestion } = useNextPrompt({
     messages: suggest?.messages,
     model: suggest?.model,
@@ -446,7 +463,7 @@ export function Composer({
         ? slashMenu(draft.text, slash.commands)
         : null;
   // The cursor decides which "@query" the file menu filters by.
-  const [cursor, setCursor] = React.useState<CursorBlock>({ text: "", offset: 0, base: 1 });
+  const [cursor, setCursor] = React.useState<CursorBlock>(NO_CURSOR);
   const [mentionIndex, setMentionIndex] = React.useState(0);
   // Escape hides the file menu for the "@" at this position until the cursor leaves that "@query".
   const [mentionDismissed, setMentionDismissed] = React.useState<number | null>(null);
@@ -544,6 +561,34 @@ export function Composer({
     dropDepth.current = 0;
     setDropping(false);
   }, [canDrop]);
+
+  // Another chat's draft is on screen. What the composer holds beside the text
+  // belongs to the chat before it.
+  const leaveChat = React.useEffectEvent((updateLeft: typeof updateDraft) => {
+    // The pending send of a take that ends after a chat change must not send in the other chat.
+    dropTakeSend();
+    if (recording) dictation.finish();
+    // The microphone is not on yet, so all the words come in this chat.
+    else if (dictation.starting) takeUpdate.current = updateDraft;
+    // In a picker the draft is only the options' filter, not a message to keep.
+    if (picker && onUpdate) updateLeft(() => "");
+    setPicker(null);
+    setSlashIndex(0);
+    setSlashDismissed(null);
+    setMentionIndex(0);
+    setMentionDismissed(null);
+    setCursor(NO_CURSOR);
+    setLengthNotice(null);
+    historyNav.current = HISTORY_IDLE;
+    // The new editor mounts without the focus that the old one had.
+    if (focused) editorRef.current?.focus();
+  });
+  const shownChat = React.useRef({ key: chatKey, update: updateDraft });
+  React.useLayoutEffect(() => {
+    const left = shownChat.current;
+    shownChat.current = { key: chatKey, update: updateDraft };
+    if (left.key !== chatKey) leaveChat(left.update);
+  });
 
   // A paste that clears the draft passes "": `valueRef` updates only after the next render.
   const attachFiles = (picked: File[], base = valueRef.current) => {
@@ -731,9 +776,10 @@ export function Composer({
   }, [dictationKind, value]);
 
   const editPending = async (id: string) => {
+    const update = updateDraft;
     const text = await midTurn?.edit(id);
     if (text == null) return;
-    onChange(appendToDraft(valueRef.current, text));
+    update((prev) => appendToDraft(prev, text));
     refocus();
   };
 
@@ -1251,6 +1297,7 @@ export function Composer({
               onKeyDown={skillHover.onKeyDown}
             >
               <RichMarkdownEditor
+                key={chatKey}
                 handleRef={editorRef}
                 value={draft.text}
                 onChange={(text) => {
@@ -1405,6 +1452,7 @@ export function Composer({
                       keyboardStart.current = e.detail === 0;
                       // A send that never found its words must not fire after a later take.
                       dropTakeSend();
+                      takeUpdate.current = updateDraft;
                       void dictation.start();
                     }}
                     disabled={

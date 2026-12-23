@@ -514,7 +514,13 @@ void test("a dataset card wired as the panel wires it sends only its own origina
     const [draft, setDraft] = React.useState("my text");
     text = draft;
     media = useChatMedia();
-    api = useDatasetDraft({ draft, setDraft, stage: async () => "staged", wizard: null });
+    api = useDatasetDraft({
+      draftId: "",
+      draft,
+      setDraft: (_id, update) => setDraft(update),
+      stage: async () => "staged",
+      wizard: null,
+    });
     return null;
   }
   const root = createRoot(document.createElement("div"));
@@ -547,6 +553,46 @@ void test("a dataset card wired as the panel wires it sends only its own origina
   const before = deleted.length;
   await React.act(async () => media!.clear(files));
   assert.deepEqual(deleted.slice(before), [first!.id]);
+  await React.act(async () => root.unmount());
+});
+
+void test("each chat keeps its own files, and an upload that ends after a chat change stays in its chat", async () => {
+  let media!: ReturnType<typeof useChatMedia>;
+  function Panel({ chat }: { chat: string }) {
+    media = useChatMedia(chat);
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  const show = (chat: string) => React.act(async () => root.render(<Panel chat={chat} />));
+  await show("a");
+  let finish: (r: Response) => void = () => {};
+  nextUpload = new Promise((resolve) => (finish = resolve));
+  await React.act(async () => media.addFiles([image(1)]));
+  assert.equal(media.ready([]), null, "the upload runs");
+
+  await show("b");
+  assert.equal(media.tiles.length, 0);
+  assert.deepEqual(media.ready([]), [], "another chat's upload does not hold this Send");
+  await React.act(async () => finish(Response.json({ id: "late", name: "f-1.png", kind: "image" })));
+  await flush();
+  assert.equal(media.tiles.length, 0, "the upload does not show in the open chat");
+  await React.act(async () => media.addFiles([image(2)]));
+  await flush();
+  await React.act(async () => media.clear([]));
+
+  await show("a");
+  assert.deepEqual(
+    media.ready([])!.map((m) => m.id),
+    ["late"],
+    "a send in the other chat takes no file from here",
+  );
+
+  await show("b");
+  const before = deleted.length;
+  await React.act(async () => media.discard("a"));
+  assert.deepEqual(deleted.slice(before), ["late"], "a deleted chat's file leaves the server");
+  await show("a");
+  assert.equal(media.tiles.length, 0);
   await React.act(async () => root.unmount());
 });
 

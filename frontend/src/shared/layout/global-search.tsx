@@ -1,5 +1,6 @@
 "use client";
 
+import { clearStoredDrafts } from "@/shared/lib/composer-draft-storage";
 import { Kbd } from "@/shared/ui/kbd";
 import * as React from "react";
 import { useRouter } from "next/navigation";
@@ -141,12 +142,16 @@ export function GlobalSearch() {
               label: msg("app.shell.logout"),
               keywords: splitKeywords(msg("app.shell.search.kw.sign_out")),
               icon: SignOut,
-              run: () =>
-                isLocalMode()
-                  ? void unlinkHostedAccount().catch(() =>
-                      toast.error(msg("local_identity.sign_out_failed")),
-                    )
-                  : void signOut({ callbackUrl: "/login" }),
+              run: () => {
+                if (isLocalMode()) {
+                  void unlinkHostedAccount().catch(() =>
+                    toast.error(msg("local_identity.sign_out_failed")),
+                  );
+                  return;
+                }
+                clearStoredDrafts();
+                void signOut({ callbackUrl: "/login" });
+              },
             },
           ]
         : []),

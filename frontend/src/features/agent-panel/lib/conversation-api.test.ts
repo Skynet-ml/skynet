@@ -207,20 +207,26 @@ test("an adoption holds until the pane takes it", () => {
   assert.equal(readPaneTabs().adopted, null);
 });
 
-test("a deleted chat ends its computer access, and a failed delete does not", async () => {
+test("a deleted chat ends its computer access and drops its draft, and a failed delete does not", async () => {
   const ended: string[] = [];
+  const forgotten: string[] = [];
   const realFetch = globalThis.fetch;
   let status = 500;
   Object.assign(globalThis, {
     fetch: async () => new Response(null, { status }),
-    window: { skynetDesktop: { computer: { chatEnded: async (chat: string) => ended.push(chat) } } },
+    window: {
+      skynetDesktop: { computer: { chatEnded: async (chat: string) => ended.push(chat) } },
+      dispatchEvent: (e: CustomEvent<string>) => forgotten.push(`${e.type} ${e.detail}`),
+    },
   });
   try {
     assert.equal(await deleteConversation("c1"), false);
     assert.deepEqual(ended, []);
+    assert.deepEqual(forgotten, [], "a failed delete keeps the draft");
     status = 204;
     assert.equal(await deleteConversation("c1"), true);
     assert.deepEqual(ended, ["c1"]);
+    assert.deepEqual(forgotten, ["composer-draft:deleted c1"]);
   } finally {
     globalThis.fetch = realFetch;
     Reflect.deleteProperty(globalThis, "window");

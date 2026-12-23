@@ -8,6 +8,7 @@ import {
 } from "next-auth/react";
 import type { ComponentProps } from "react";
 import * as React from "react";
+import { clearStoredDrafts } from "@/shared/lib/composer-draft-storage";
 import { setApiAuthToken, setApiAuthTokenRefresher } from "@/shared/lib/api";
 import { ACCOUNT_MISSING_EVENT, signOutOnce } from "@/shared/lib/account-missing";
 
@@ -56,7 +57,10 @@ function ApiAuthTokenBridge() {
   // never provisioned). No token refresh can fix that, so end the session and
   // send the user to sign in rather than leaving every request failing.
   React.useEffect(() => {
-    const onAccountMissing = signOutOnce(() => signOut({ callbackUrl: "/login" }));
+    const onAccountMissing = signOutOnce(() => {
+      clearStoredDrafts();
+      return signOut({ callbackUrl: "/login" });
+    });
     window.addEventListener(ACCOUNT_MISSING_EVENT, onAccountMissing);
     return () => window.removeEventListener(ACCOUNT_MISSING_EVENT, onAccountMissing);
   }, []);

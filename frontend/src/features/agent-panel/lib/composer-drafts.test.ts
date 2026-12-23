@@ -1,0 +1,237 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  type DraftView,
+  type DraftsState,
+  clearOtherOwners,
+  dropSlot,
+  followView,
+  patchDraft,
+  saveDrafts,
+  startDrafts,
+} from "./composer-drafts.ts";
+import {
+  clearStoredDrafts,
+  type DraftStorage,
+} from "../../../shared/lib/composer-draft-storage.ts";
+import { attachedFile, joinPastes, splitPastes } from "../../../shared/ui/agent/pasted-text.ts";
+
+function memoryStorage(): DraftStorage & { map: Map<string, string> } {
+  const map = new Map<string, string>();
+  return {
+    map,
+    get length() {
+      return map.size;
+    },
+    key: (i) => [...map.keys()][i] ?? null,
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => void map.set(key, value),
+    removeItem: (key) => void map.delete(key),
+  };
+}
+
+const NEW: DraftView = {
+  owner: "ann",
+  conversationId: null,
+  sessionKey: "1",
+  blank: true,
+  setup: false,
+};
+const saved = (id: string, sessionKey = id): DraftView => ({
+  ...NEW,
+  conversationId: id,
+  sessionKey,
+  blank: false,
+});
+
+/** A page: it shows chats, takes text, and saves after each change as the hook does. */
+function page(view: DraftView, storage: DraftStorage | null = memoryStorage()) {
+  let before: DraftsState | null = null;
+  let state = startDrafts(view, storage);
+  const save = () => {
+    saveDrafts(before, state, storage);
+    before = state;
+  };
+  save();
+  return {
+    show(next: DraftView) {
+      state = followView(state, next, storage);
+      save();
+    },
+    type(text: string, id = state.shown) {
+      state = patchDraft(state, id, () => ({ text }));
+      save();
+    },
+    patch(draft: Parameters<Parameters<typeof patchDraft>[2]>[0]) {
+      state = patchDraft(state, state.shown, () => draft);
+      save();
+    },
+    drop(slot: string) {
+      state = dropSlot(state, slot);
+      save();
+    },
+    id: () => state.shown,
+    draft: () => state.drafts[state.shown]!,
+    text: () => state.drafts[state.shown]!.text,
+  };
+}
+
+test("each chat shows its own draft, and a return shows the first draft as it was", () => {
+  const p = page(saved("a"));
+  p.type("for a");
+  p.show(saved("b"));
+  assert.equal(p.text(), "");
+  p.type("for b");
+  p.show(NEW);
+  assert.equal(p.text(), "");
+  p.type("for the new chat");
+  p.show(saved("a", "9"));
+  assert.equal(p.text(), "for a");
+  p.show(saved("b", "10"));
+  assert.equal(p.text(), "for b");
+  p.show({ ...NEW, sessionKey: "11" });
+  assert.equal(p.text(), "for the new chat");
+});
+
+test("a new chat keeps its draft id when it becomes a saved chat, and the next new chat is empty", () => {
+  const p = page(NEW);
+  const id = p.id();
+  p.type("");
+  p.show({ ...NEW, blank: false });
+  p.type("typed during the reply");
+  p.show({ ...saved("a"), sessionKey: "1" });
+  assert.equal(p.id(), id);
+  assert.equal(p.text(), "typed during the reply");
+  p.show({ ...NEW, sessionKey: "2" });
+  assert.equal(p.text(), "");
+});
+
+test("a chat that gets its id while another chat shows still has its draft", () => {
+  const p = page(NEW);
+  p.show({ ...NEW, blank: false });
+  p.type("waits");
+  p.show(saved("b"));
+  p.show({ ...saved("a"), sessionKey: "1" });
+  assert.equal(p.text(), "waits");
+});
+
+test("work that ends after a chat change writes to its own chat, and to none once that is deleted", () => {
+  const p = page(saved("a"));
+  const a = p.id();
+  p.show(saved("b"));
+  p.type("late words", a);
+  assert.equal(p.text(), "");
+  p.show(saved("a"));
+  assert.equal(p.text(), "late words");
+  p.show(saved("b"));
+  p.drop("c:a");
+  p.type("too late", a);
+  p.show(saved("a"));
+  assert.equal(p.text(), "");
+});
+
+test("the setup chat's draft is not the new chat's draft", () => {
+  const p = page(NEW);
+  p.type("new chat");
+  p.show({ ...NEW, setup: true });
+  assert.equal(p.text(), "");
+  p.type("setup");
+  p.show(NEW);
+  assert.equal(p.text(), "new chat");
+  p.show({ ...NEW, setup: true, sessionKey: "7" });
+  assert.equal(p.text(), "setup");
+});
+
+test("a reload brings back the drafts of saved chats and of the new chat, with every tag field", () => {
+  const storage = memoryStorage();
+  const before = page(saved("a"), storage);
+  const tag = { value: "m/one", label: "One", effort: "high" };
+  before.patch({ text: "for a", modelTags: [tag] });
+  before.show(NEW);
+  before.type("new");
+  const after = page(saved("a"), storage);
+  assert.deepEqual(after.draft(), { text: "for a", modelTags: [tag] });
+  after.show(NEW);
+  assert.equal(after.text(), "new");
+  after.type("");
+  assert.equal(page(NEW, storage).text(), "", "a sent draft does not return");
+});
+
+test("a deleted chat leaves no draft in the storage", () => {
+  const storage = memoryStorage();
+  const p = page(saved("a"), storage);
+  p.type("secret plan");
+  assert.equal(storage.map.size, 1);
+  p.drop("c:a");
+  assert.equal(storage.map.size, 0);
+  assert.equal(p.text(), "");
+});
+
+test("another user sees no draft, and a sign-out deletes them all", () => {
+  const storage = memoryStorage();
+  const p = page(NEW, storage);
+  p.type("ann's text");
+  assert.ok(
+    ![...storage.map.keys()].some((key) => key.includes("ann")),
+    "the key names no account",
+  );
+  p.show({ ...NEW, owner: "bob" });
+  assert.equal(p.text(), "");
+  assert.equal(page({ ...NEW, owner: "bob" }, storage).text(), "");
+  storage.setItem("another-key", "stays");
+  clearOtherOwners("bob", storage);
+  assert.deepEqual([...storage.map.keys()], ["another-key"]);
+  p.type("bob's text");
+  clearStoredDrafts(undefined, storage);
+  assert.deepEqual([...storage.map.keys()], ["another-key"]);
+});
+
+test("text typed before the session loads stays, and an untouched draft loads then", () => {
+  const storage = memoryStorage();
+  page(NEW, storage).type("from last time");
+  const loading = { ...NEW, owner: null };
+  const quiet = page(loading, storage);
+  assert.equal(quiet.text(), "");
+  quiet.show(NEW);
+  assert.equal(quiet.text(), "from last time");
+  const typed = page(loading, storage);
+  typed.type("typed early");
+  typed.show(NEW);
+  assert.equal(typed.text(), "typed early");
+});
+
+test("full or blocked storage keeps the drafts in memory and leaves no older text", () => {
+  const storage = memoryStorage();
+  page(saved("a"), storage).type("old");
+  storage.setItem = () => {
+    throw new Error("QuotaExceededError");
+  };
+  const p = page(saved("a"), storage);
+  p.type("new text");
+  p.show(saved("b"));
+  p.show(saved("a"));
+  assert.equal(p.text(), "new text");
+  assert.equal(storage.map.size, 0, "a reload does not bring the older text back");
+  const none = page(saved("a"), null);
+  none.type("x");
+  none.show(saved("b"));
+  none.show(saved("a"));
+  assert.equal(none.text(), "x");
+});
+
+test("the storage gets no file text and no very long draft", () => {
+  const storage = memoryStorage();
+  const p = page(saved("a"), storage);
+  const text = joinPastes({
+    ...splitPastes("look at this"),
+    files: [attachedFile("notes.txt", "FILE BODY")],
+  });
+  p.type(text);
+  const record = [...storage.map.values()].join();
+  assert.match(record, /look at this/);
+  assert.doesNotMatch(record, /FILE BODY/);
+  assert.equal(p.text(), text, "the open page keeps the card");
+  p.type("x".repeat(100_001));
+  assert.equal(storage.map.size, 0);
+});

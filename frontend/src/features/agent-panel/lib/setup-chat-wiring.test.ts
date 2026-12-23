@@ -605,7 +605,7 @@ test("the panel starts a new setup chat through newSetupChatStart", () => {
 });
 
 test("the panel tells the composer which chat it shows, so a waiting voice send never goes to another chat", () => {
-  assert.match(source(panel), /<Composer\n(?:(?!\/>)[\s\S])*?\bchatKey=\{chatView\.key\}/);
+  assert.match(source(panel), /<Composer\n(?:(?!\/>)[\s\S])*?\bchatKey=\{draftId\}/);
 });
 
 test("the wizard keeps its setup on the server only, under the chat's id", () => {
@@ -1023,8 +1023,9 @@ test("a confirmed dataset card stores its file's original under the card's id (S
       webChat,
       setConfirmedUploadCalls: (update: (c: ReadonlySet<string>) => ReadonlySet<string>) =>
         (uploads = update(uploads)),
+      draftId: "d-1",
       datasetDraft: { attach: (...args: unknown[]) => (calls.push(["attach", ...args]), "card-1") },
-      addOriginals: (files: unknown) => calls.push(["addOriginals", files]),
+      addOriginals: (...args: unknown[]) => calls.push(["addOriginals", ...args]),
     });
     confirm("call-1", { fileName: "qa.xlsx" }, file);
     assert.deepEqual(
@@ -1032,19 +1033,24 @@ test("a confirmed dataset card stores its file's original under the card's id (S
       webChat
         ? []
         : [
-            ["attach", { fileName: "qa.xlsx" }, "call-1"],
-            ["addOriginals", [{ file, card: "card-1" }]],
+            ["attach", { fileName: "qa.xlsx" }, "call-1", "d-1"],
+            ["addOriginals", [{ file, card: "card-1" }], "d-1"],
           ],
     );
     // The turn drops a confirmed upload card, so it does not split the steps (SKY-783).
     assert.deepEqual([...uploads], webChat ? [] : ["call-1"]);
+    // A file that another chat read goes to that chat, also while a web chat shows.
+    calls.length = 0;
+    confirm(undefined, { fileName: "qa.xlsx" }, file, "d-2");
+    assert.deepEqual(calls, [
+      ["attach", { fileName: "qa.xlsx" }, undefined, "d-2"],
+      ["addOriginals", [{ file, card: "card-1" }], "d-2"],
+    ]);
   }
   assert.match(source(panel), /if \(confirmedUploadCalls\.has\(call\.id\)\) return null;/);
-  // A switch to a hosted chat drops a composer read under way, as a chat switch does.
-  assert.match(
-    source(panel),
-    /useComposerDatasetAttach\(\s*`\$\{agent\.sessionKey\}:\$\{webChat\}`/,
-  );
+  // A read belongs to the draft it started in, and a deleted chat gets none.
+  assert.match(source(panel), /useComposerDatasetAttach\(\s*draftId,/);
+  assert.match(source(panel), /if \(hasDraft\(chat\)\) handleDatasetConfirm\(/);
   // The composer reads a dataset file itself, except in a hosted chat, where it
   // stays a plain file card (SKY-783).
   assert.match(source(panel), /claimsFile=\{webChat \? undefined : isDatasetFile\}/);

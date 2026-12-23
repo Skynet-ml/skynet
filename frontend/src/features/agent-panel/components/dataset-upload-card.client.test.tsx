@@ -44,7 +44,6 @@ const {
   readDatasetFile,
   useComposerDatasetAttach,
   useDatasetDraft,
-  useLatestDatasetRead,
   useSendAfterRender,
 } = await import("./DatasetUploadCard");
 
@@ -209,15 +208,10 @@ void test("a composer attach keeps only the newest read", async () => {
     }).then(readLate);
 
   const attached: string[] = [];
-  let errors = 0;
   let attach: (file: File) => void = () => {};
   function Probe({ chat }: { chat: string }) {
-    attach = useLatestDatasetRead(
-      chat,
-      (d) => attached.push(d.fileName),
-      () => {
-        errors += 1;
-      },
+    attach = useComposerDatasetAttach(chat, (d, _file, from) =>
+      attached.push(`${from}:${d.fileName}`),
     );
     return null;
   }
@@ -236,17 +230,19 @@ void test("a composer attach keeps only the newest read", async () => {
   await settle();
   finishSlow();
   await settle();
-  assert.deepEqual(attached, ["qa.csv"], "the older, slower read does not replace the newer pick");
+  assert.deepEqual(attached, ["a:qa.csv"], "the older, slower read does not replace the newer pick");
 
   attach(late);
   await React.act(async () => root.render(<Probe chat="b" />));
+  attach(new File([csv], "own.csv", { type: "text/csv" }));
+  await settle();
   finishLate();
   await settle();
-  assert.deepEqual(attached, ["qa.csv"], "a read from the earlier chat does not reach the new one");
-
-  attach(new File([""], "empty.csv", { type: "text/csv" }));
-  await settle();
-  assert.equal(errors, 1, "an unreadable file reports one error");
+  assert.deepEqual(
+    attached,
+    ["a:qa.csv", "b:own.csv", "a:late.csv"],
+    "a read that ends after a chat change goes to the chat it started in",
+  );
 
   await React.act(async () => root.unmount());
   container.remove();
@@ -326,7 +322,9 @@ void test("a composer attach shows one loading toast until the newest read ends"
     attach(slow);
     assert.equal(shown.size, 1);
     await React.act(async () => root.render(<Probe chat="b" />));
-    assert.equal(shown.size, 0, "a chat switch closes the toast");
+    finish();
+    await settle();
+    assert.equal(shown.size, 0, "a read that ends after a chat switch closes its toast");
 
     attach(slow);
     assert.equal(shown.size, 1, "a pick in the new chat shows a toast");
@@ -577,8 +575,9 @@ async function mountDatasetDraft(stage: () => Promise<string | undefined>) {
     live.draft = draft;
     live.setDraft = setDraft;
     live.api = useDatasetDraft({
+      draftId: "d-1",
       draft,
-      setDraft,
+      setDraft: (_id, update) => setDraft(update),
       stage,
       wizard,
       onRelease: (owner) => released.push(owner),
@@ -648,6 +647,37 @@ void test("attach gives the new card a fixed id, and a new card takes out only t
   assert.ok(live.draft.includes(`id="${second}"`));
   assert.ok(live.draft.includes(PASTED));
   await unmount();
+});
+
+void test("each chat holds its own dataset, also when staging ends in another chat", async () => {
+  const finish: Array<(id: string) => void> = [];
+  let api!: ReturnType<typeof useDatasetDraft>;
+  let texts: Record<string, string> = {};
+  function Panel({ chat }: { chat: string }) {
+    const [drafts, setDrafts] = React.useState<Record<string, string>>({ a: "one", b: "two" });
+    texts = drafts;
+    api = useDatasetDraft({
+      draftId: chat,
+      draft: drafts[chat]!,
+      setDraft: (id, update) => setDrafts((all) => ({ ...all, [id]: update(all[id]!) })),
+      stage: () => new Promise((resolve) => finish.push(resolve)),
+      wizard: null,
+    });
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  await React.act(async () => root.render(<Panel chat="a" />));
+  await React.act(async () => void api.attach(QA_DATASET));
+  await React.act(async () => root.render(<Panel chat="b" />));
+  assert.equal(texts.b, "two");
+  assert.equal(api.take(texts.b!), null, "the other chat sends no dataset");
+  await React.act(async () => void api.attach(QA_DATASET, undefined, "a"));
+  assert.equal(texts.b, "two", "a late card goes to its own chat");
+  await React.act(async () => finish.at(-1)!("staged-a"));
+  await React.act(async () => root.render(<Panel chat="a" />));
+  assert.equal(api.staging(texts.a!), false);
+  assert.equal(api.take(texts.a!)?.override?.staged_dataset_id, "staged-a");
+  await React.act(async () => root.unmount());
 });
 
 void test("Send waits while the rows stage", async () => {
