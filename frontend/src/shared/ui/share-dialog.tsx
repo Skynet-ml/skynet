@@ -218,8 +218,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
     setSavingAccess(true);
     try {
       setState(await target.put({ general_access: value }));
-      if (value !== "restricted")
-        track(TelemetryEvent.ShareCreated, { kind: target.kind, mode: "link" });
+      if (value !== "restricted") track(TelemetryEvent.ShareCreated, { kind: target.kind, mode: "link" });
       toast.success(msg("share.access_updated"));
     } catch (err) {
       toast.error(userErrorMessage(err, msg("share.save_failed")));
@@ -333,10 +332,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                 // An item that is only on this Mac cannot be shared, so a run keeps only its Explore row.
                 <div className="shrink-0 px-4 py-4 sm:px-6">
                   {extra || (
-                    <LocalVisibilityStatus
-                      failed={loadFailed}
-                      onRetry={() => setLoadFailed(false)}
-                    />
+                    <LocalVisibilityStatus failed={loadFailed} onRetry={() => setLoadFailed(false)} />
                   )}
                 </div>
               ) : (
@@ -747,7 +743,11 @@ function InvitePeople({
             aria-label={msg("share.invite")}
             className="shrink-0 text-muted-foreground hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground focus-visible:ring-0"
           >
-            {inviting ? <Spinner /> : <UserPlus className="size-4" />}
+            {inviting ? (
+              <Spinner />
+            ) : (
+              <UserPlus className="size-4" />
+            )}
           </Button>
         </div>
         {open && query.trim().length > 0 && (
