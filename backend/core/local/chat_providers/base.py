@@ -151,6 +151,7 @@ class SessionConfig:
         options: The composer's effort and fast mode.
         interaction_mode: ``plan`` asks for a plan only.
         code_mode: Turn on the CLI's own code mode. ``False`` leaves the CLI as the user set it up.
+        resume_code_mode: ``resume_id``'s session ran in code mode, and the turn may go to a new session instead.
         attachments: The turn's files; providers without ``attachments`` get them as paths in the prompt.
         fork: Open a new session that copies ``resume_id``'s history, so the old session stays as it is.
         rollback_turns: Drop this many of the last turns from ``resume_id`` before the prompt.
@@ -175,6 +176,7 @@ class SessionConfig:
     options: TurnOptions = field(default_factory=TurnOptions)
     interaction_mode: InteractionMode = "default"
     code_mode: bool = False
+    resume_code_mode: bool = False
     attachments: tuple[Attachment, ...] = ()
     fork: bool = False
     rollback_turns: int = 0

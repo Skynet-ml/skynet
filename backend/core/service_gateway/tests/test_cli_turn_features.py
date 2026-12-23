@@ -1773,6 +1773,7 @@ async def test_a_failed_resume_runs_the_turn_again_in_a_new_session_with_the_his
     assert "earlier question" in factory.sessions[1].prompts[0]
     assert [s.calls for s in factory.sessions] == [["close"], ["close"]]
     assert json.loads((tmp_path / "cli-session.json").read_text())["resume_id"] == "new"
+    assert not (tmp_path / cli_turn.CLI_FORK_FILE).exists()
 
 
 @pytest.mark.parametrize("stores", [True, False])
@@ -1844,7 +1845,6 @@ async def test_a_failed_resume_gives_the_taken_steers_to_the_new_session(
     session = json.loads((tmp_path / "cli-session.json").read_text())
     assert session["resume_id"] == "new"
     assert "steered" not in session
-    assert not (tmp_path / cli_turn.CLI_FORK_FILE).exists()
 
 
 async def test_a_wake_turn_whose_cli_is_gone_starts_no_new_session(

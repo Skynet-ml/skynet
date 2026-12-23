@@ -774,12 +774,14 @@ class SessionStart:
         fork_rollback: For a fork's first turn, how many of the source session's last turns to drop.
         session: The key of the session's turn count, or ``None`` when the count is unknown.
         turns: The session's completed turns after the fork's rollback, or ``None`` when unknown.
+        code_mode: Whether the session ran in code mode.
     """
 
     resume_id: str | None
     fork_rollback: int | None = None
     session: str | None = None
     turns: int | None = None
+    code_mode: bool = False
 
 
 def read_session_start(state_file: Path | None, provider_id: str, cwd: Path) -> SessionStart:
@@ -810,7 +812,8 @@ def read_session_start(state_file: Path | None, provider_id: str, cwd: Path) -> 
     if not isinstance(resume_id, str) or not resume_id:
         return SessionStart(None)
     session = state.get("session") if isinstance(state.get("session"), str) else None
-    plain = SessionStart(resume_id, None, session, _count(state.get("turns")) if session else None)
+    turns = _count(state.get("turns")) if session else None
+    plain = SessionStart(resume_id, None, session, turns, state.get("code_mode") is True)
     marker_file = state_file.with_name(CLI_FORK_FILE)
     if not marker_file.exists():
         return plain
@@ -839,7 +842,7 @@ def read_session_start(state_file: Path | None, provider_id: str, cwd: Path) -> 
     # counts, so the fork replays its history instead.
     if source_turns is None or source_turns < keep or (_count(source.get("steered")) or 0) > keep:
         return SessionStart(None)
-    return SessionStart(resume_id, source_turns - keep, key, keep)
+    return SessionStart(resume_id, source_turns - keep, key, keep, source.get("code_mode") is True)
 
 
 def _write_resume_id(
@@ -851,6 +854,7 @@ def _write_resume_id(
     turns: int | None = None,
     steered: int = 0,
     conversation_id: str | None = None,
+    code_mode: bool = False,
 ) -> None:
     """Store the provider session id for the next turn, or forget it, and end a pending fork.
 
@@ -866,6 +870,7 @@ def _write_resume_id(
         turns: The session's completed turns.
         steered: The last of those turns that took a steer, or 0 for none.
         conversation_id: The chat, or ``None`` for a turn of no stored chat.
+        code_mode: Whether the session ran in code mode.
     """
     if state_file is None or (conversation_id is not None and chat_deleted(conversation_id)):
         # A write for a deleted chat would create its folder again.
@@ -879,6 +884,8 @@ def _write_resume_id(
             state |= {"session": session, "turns": turns}
             if steered:
                 state["steered"] = steered
+        if code_mode:
+            state["code_mode"] = True
         state_file.write_text(json.dumps(state), encoding="utf-8")
     state_file.with_name(CLI_FORK_FILE).unlink(missing_ok=True)
 
@@ -2098,6 +2105,8 @@ async def _run_host_cli_turn(
     if factory.binary == "claude" and (login_token := await asyncio.to_thread(claude_login_token, settings)):
         env["CLAUDE_CODE_OAUTH_TOKEN"] = login_token
     lost_steer = took_steer = False
+    # Claude Code, the only CLI that needs this mark, runs with no code mode in Auto mode.
+    code_mode = turn.code_mode and mode is not ChatMode.AUTO
     taken: list[str] = []
     if steer_inbox is not None:
         store_steer = steer_inbox.on_taken
@@ -2154,6 +2163,8 @@ async def _run_host_cli_turn(
                     options=_options(capabilities, turn),
                     interaction_mode=turn.interaction_mode if "plan_mode" in capabilities else "default",
                     code_mode=turn.code_mode,
+                    # A new session would get a slash command as text for the model.
+                    resume_code_mode=start.code_mode and resume is not None and not message.startswith("/"),
                     attachments=attachments,
                     fork=resume is not None and start.fork_rollback is not None,
                     rollback_turns=rollback if resume else 0,
@@ -2196,7 +2207,15 @@ async def _run_host_cli_turn(
                 except asyncio.CancelledError:
                     await asyncio.shield(
                         asyncio.to_thread(
-                            _write_stopped_turn, state_file, factory, cwd, start, resume, rollback, conversation_id
+                            _write_stopped_turn,
+                            state_file,
+                            factory,
+                            cwd,
+                            start,
+                            resume,
+                            rollback,
+                            conversation_id,
+                            code_mode,
                         )
                     )
                     raise
@@ -2229,7 +2248,9 @@ async def _run_host_cli_turn(
     if completed is not None and completed.stop_reason == "interrupted":
         # The user's Cancel on an approval interrupts the CLI; it ends the turn as a stop does, with no error,
         # as T3 marks the turn interrupted.
-        await asyncio.to_thread(_write_stopped_turn, state_file, factory, cwd, start, resume, rollback, conversation_id)
+        await asyncio.to_thread(
+            _write_stopped_turn, state_file, factory, cwd, start, resume, rollback, conversation_id, code_mode
+        )
         raise TurnInterruptedError(reply)
     if turn.wake and completed is not None and completed.resume_failed:
         # The kept CLI ended before this turn could take it. The user typed nothing, so there is nothing to
@@ -2237,7 +2258,7 @@ async def _run_host_cli_turn(
         # its own turn to the session, so the old count is not trusted.
         if resume is not None:
             await asyncio.to_thread(
-                _write_stopped_turn, state_file, factory, cwd, start, resume, rollback, conversation_id
+                _write_stopped_turn, state_file, factory, cwd, start, resume, rollback, conversation_id, code_mode
             )
         logger.info("%s: the kept CLI ended before its wake turn", factory.label)
         raise TurnInterruptedError(reply)
@@ -2269,6 +2290,7 @@ async def _run_host_cli_turn(
         turns,
         steered,
         conversation_id,
+        code_mode or (resumed and start.code_mode),
     )
     if session is not None and turns is not None:
         emit({"event": "cli_session", "data": {"session": session, "turns": turns}})
@@ -2283,6 +2305,7 @@ def _write_stopped_turn(
     resume: str | None,
     rollback: int,
     conversation_id: str | None = None,
+    code_mode: bool = False,
 ) -> None:
     """Store the session of a turn that the user stopped.
 
@@ -2297,9 +2320,17 @@ def _write_stopped_turn(
         resume: The session id the turn resumed, or ``None`` for a new session.
         rollback: How many of the session's last turns the turn dropped.
         conversation_id: The chat, or ``None`` for a turn of no stored chat.
+        code_mode: Whether the stopped turn ran in code mode.
     """
     plain = resume is not None and not rollback and start.fork_rollback is None
-    _write_resume_id(state_file, factory.provider_id, cwd, resume if plain else None, conversation_id=conversation_id)
+    _write_resume_id(
+        state_file,
+        factory.provider_id,
+        cwd,
+        resume if plain else None,
+        conversation_id=conversation_id,
+        code_mode=code_mode or start.code_mode,
+    )
 
 
 def _rewind_turns(start: SessionStart, turn: CliTurnSettings) -> int | None:

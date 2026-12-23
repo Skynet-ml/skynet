@@ -3085,6 +3085,30 @@ async def test_a_user_turn_that_meets_the_clis_own_turn_loses_no_reply(
     assert kept_clis.open_background_calls() == set()
 
 
+async def test_a_reply_of_a_code_mode_cli_is_not_lost_when_the_switch_goes_off(
+    fake_cli: Path, tmp_path: Path, no_live: None
+) -> None:
+    """A turn that already showed the CLI's own reply does not move to a new session, which would drop that reply.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+    """
+    _save_session(tmp_path)
+    woke = asyncio.Event()
+    config = partial(_kept_config, tmp_path, env={"FAKE_SCENARIO": "multi", "FAKE_TASK": "wake"}, on_wake=woke.set)
+    session = claude.PROVIDER.create()
+    await _collect(session, config(code_mode=True))
+    await session.close()
+    await asyncio.wait_for(woke.wait(), 5)
+    session = claude.PROVIDER.create()
+    events = await _collect(session, config(resume_id="sess-1", resume_code_mode=True))
+    await session.close()
+    assert next(event.text for event in events if isinstance(event, TextDelta)) == "woke"
+    assert not events[-1].resume_failed
+
+
 _REPORT = {"summary": "The report.", "summary_is_report": True}
 
 
@@ -3393,45 +3417,58 @@ async def test_a_spare_with_the_other_code_mode_stays_parked(fake_cli: Path, tmp
 
 
 @pytest.mark.parametrize("code_mode", [False, True])
-@pytest.mark.parametrize("scenario", ["refuse", "refuse_usage"])
-async def test_an_error_before_the_first_model_call_of_a_resumed_chat_is_a_failed_resume(
-    fake_cli: Path, tmp_path: Path, scenario: str, code_mode: bool
+@pytest.mark.parametrize(
+    ("scenario", "resume_id"),
+    [("refuse", "old-sess"), ("refuse_usage", "old-sess"), ("paid_error", "old-sess"), ("refuse", None)],
+)
+async def test_an_error_of_a_started_cli_is_not_a_failed_resume(
+    fake_cli: Path, tmp_path: Path, scenario: str, resume_id: str | None, code_mode: bool
 ) -> None:
-    """Any refusal lets the chat go on in a new session, whatever its text and form are.
-
-    Args:
-        fake_cli: The log file that the fake ``claude`` writes.
-        tmp_path: The test's temporary folder.
-        scenario: How the CLI refuses.
-        code_mode: The switch.
-    """
-    _save_transcript(tmp_path, claude.project_folder_name(tmp_path))
-    session = claude.PROVIDER.create()
-    events = await _collect(session, _config(tmp_path, scenario, resume_id="old-sess", code_mode=code_mode))
-    await session.close()
-    [done] = [event for event in events if isinstance(event, TurnCompleted)]
-    assert (done.stop_reason, done.resume_failed, done.resume_id) == ("error", True, None)
-    assert done.error
-
-
-@pytest.mark.parametrize(("scenario", "resume_id"), [("paid_error", "old-sess"), ("refuse", None)])
-async def test_an_error_after_a_model_call_or_in_a_new_chat_is_not_a_failed_resume(
-    fake_cli: Path, tmp_path: Path, scenario: str, resume_id: str | None
-) -> None:
-    """A turn that the model already worked on, or that resumed nothing, never runs again.
+    """A CLI that got the prompt may have run a part of it, so the turn never runs again.
 
     Args:
         fake_cli: The log file that the fake ``claude`` writes.
         tmp_path: The test's temporary folder.
         scenario: How the turn fails.
         resume_id: The session to resume, if any.
+        code_mode: The switch.
     """
     _save_transcript(tmp_path, claude.project_folder_name(tmp_path))
     session = claude.PROVIDER.create()
-    events = await _collect(session, _config(tmp_path, scenario, resume_id=resume_id))
+    events = await _collect(session, _config(tmp_path, scenario, resume_id=resume_id, code_mode=code_mode))
     await session.close()
-    assert events[-1].stop_reason == "error"
-    assert not events[-1].resume_failed
+    [done] = [event for event in events if isinstance(event, TurnCompleted)]
+    assert (done.stop_reason, done.resume_failed) == ("error", False)
+    assert done.error
+
+
+@pytest.mark.parametrize(
+    ("code_mode", "mode", "refused"),
+    [
+        (False, ChatMode.SUPERVISED, True),
+        (True, ChatMode.AUTO, True),
+        (True, ChatMode.SUPERVISED, False),
+    ],
+)
+async def test_a_code_mode_session_is_not_resumed_with_code_mode_off(
+    fake_cli: Path, tmp_path: Path, code_mode: bool, mode: ChatMode, refused: bool
+) -> None:
+    """The adapter reports the failed resume before a CLI starts, so nothing can run twice.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        code_mode: The switch.
+        mode: The runtime mode.
+        refused: Whether the session cannot be resumed.
+    """
+    _save_transcript(tmp_path, claude.project_folder_name(tmp_path))
+    session = claude.PROVIDER.create()
+    config = _config(tmp_path, "text", resume_id="old-sess", code_mode=code_mode, mode=mode, resume_code_mode=True)
+    events = await _collect(session, config)
+    await session.close()
+    assert events[-1].resume_failed is refused
+    assert bool(_stdin_if_logged(fake_cli)) is not refused
 
 
 @pytest.mark.parametrize("interaction_mode", ["default", "plan"])

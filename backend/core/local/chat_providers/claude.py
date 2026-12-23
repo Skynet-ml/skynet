@@ -1916,8 +1916,6 @@ class ClaudeCodeSession:
         self._ended: set[str] = set()
         self._ends: list[ToolFinished] = []
         self._scripts: set[str] = set()
-        # The CLI called the model in this turn, so a failed resume must not send the prompt again.
-        self._model_called = False
         self._tails: dict[str, _Tail] = {}
         self._subagents: dict[str, str] = {}
         self._task_outcomes: dict[str, SubagentOutcome] = {}
@@ -2034,7 +2032,7 @@ class ClaudeCodeSession:
         resume_id, resume_at = config.resume_id, None
         key = _live_key(binary, config, env)
         self._keep_key = key if config.keep_alive else None
-        reused = False
+        reused = own_turn = False
         if config.wake:
             # The kept CLI began this turn by itself; it streams here with no user message.
             woken = _live(resume_id or "")
@@ -2073,7 +2071,7 @@ class ClaudeCodeSession:
             if live is not None and reused and owned != key:
                 await self._await_own_turn(min(live.reply_until, time.monotonic() + _LIVE_BEGIN_SECONDS))
             if reused and any(map(_begins_turn, self._early)):
-                self._joined = True
+                self._joined = own_turn = True
                 said = False
                 async for event in self._stream_turn():
                     if not isinstance(event, TurnCompleted):
@@ -2100,6 +2098,16 @@ class ClaudeCodeSession:
                 for event in lost:
                     yield event
         if resume_id and not reused:
+            if config.resume_code_mode and not _code_mode(config) and not own_turn:
+                # Claude Code refuses to resume a code mode session with code mode off. No CLI started here, so
+                # the new session is the only one that gets the message.
+                yield TurnCompleted(
+                    resume_id=None,
+                    stop_reason="error",
+                    error="Claude Code cannot resume a code mode session with code mode off.",
+                    resume_failed=True,
+                )
+                return
             transcript = await asyncio.to_thread(_transcript_path, env, resume_id, config.cwd)
             if transcript is not None and config.fork and transcript.parent.name != project_folder_name(config.cwd):
                 transcript = await asyncio.to_thread(_fork_transcript, env, transcript, config.cwd)
@@ -2175,10 +2183,6 @@ class ClaudeCodeSession:
             else:
                 yield event
         assert final is not None
-        if resume_id and not reused and not self._model_called and not self._joined and final.stop_reason == "error":
-            # Claude Code refuses to resume a code mode session with code mode off, and its text and form are
-            # not documented. An error before the first model call costs nothing, so a new session can answer.
-            final = TurnCompleted(resume_id=None, stop_reason="error", error=final.error, resume_failed=True)
         if final.stop_reason == "end_turn":
             await self._ask_context_usage()
             for event in await self._read_after_result(prompt, bool(config.attachments)):
@@ -3004,11 +3008,6 @@ class ClaudeCodeSession:
         if isinstance(record.get("session_id"), str) and record["session_id"]:
             self._session_id = record["session_id"]
         parent = record.get("parent_tool_use_id") or None
-        if kind in ("assistant", "stream_event", "rate_limit_event") or (
-            # A retry follows a model call, and a compaction is one.
-            kind == "system" and (record.get("subtype") == "api_retry" or record.get("status") == "compacting")
-        ):
-            self._model_called = True
         if kind == "stream_event":
             # T3 shows a subagent's text from its whole messages, not from its partial stream.
             return self._stream_event(record) if parent is None else []
@@ -3434,7 +3433,6 @@ class ClaudeCodeSession:
         call_id = str(tool_use_id or "")
         script = self._script_of(call_id, request)
         events = [] if tool_name == "Agent" else self._tool_started(call_id, tool_name, tool_input, script)
-        self._model_called = True
         if events and self._code_mode:
             self._asked[call_id] = script
         reason = _strip_vt(request.get("decision_reason"))
