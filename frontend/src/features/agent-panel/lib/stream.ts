@@ -214,14 +214,22 @@ interface ErrorBody {
   code?: string;
 }
 
-/** Read the `detail` and `code` of a Skynet JSON error body; an edge page gives neither. */
+/**
+ * Read the `detail` and `code` of a Skynet JSON error body; an edge page gives neither.
+ * A `detail` that is not text (a validation error) is no message for the user.
+ */
 async function readErrorBody(res: Response): Promise<ErrorBody> {
   const text = await res.text().catch(() => "");
   try {
     const body = JSON.parse(text);
     const raw = body?.detail;
     return {
-      detail: typeof raw === "string" ? raw : raw != null ? JSON.stringify(raw) : undefined,
+      detail:
+        typeof raw === "string"
+          ? raw
+          : raw != null
+            ? formatMsg("auto.features.agent.panel.lib.stream.template.1", { p1: res.status })
+            : undefined,
       code: typeof body?.code === "string" ? body.code : undefined,
     };
   } catch {

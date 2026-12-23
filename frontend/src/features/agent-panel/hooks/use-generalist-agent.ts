@@ -40,7 +40,7 @@ import { splitPastes } from "@/shared/ui/agent/pasted-text";
 import { withApprovalResolved, withAutoReviewDenied } from "@/shared/ui/agent/denied-count";
 import { parseTurnStats } from "@/shared/ui/agent/turn-stats";
 import { CAPACITY_ERROR_CODE, PROVIDER_QUOTA_ERROR_CODE } from "@/shared/ui/agent/capacity-retry";
-import { midTurnOf, SteerQueue, type MidTurnQueue } from "@/shared/ui/agent/steer-queue";
+import { midTurnOf, SteerQueue, type MidTurnQueue, type QueuedTurn } from "@/shared/ui/agent/steer-queue";
 import { agentSteerChannel, newSteerKey } from "@/shared/ui/agent/use-steer-queue";
 
 import {
@@ -75,7 +75,7 @@ import {
   settleToolCalls,
   stopToolCalls,
 } from "../lib/pending-tool-calls";
-import { editMode, retryMode, rollbackRefused } from "../lib/edit-turn";
+import { editMode, editTarget, retryMode, rollbackRefused } from "../lib/edit-turn";
 import { askedQuestions } from "../lib/ask-user";
 import { BACKGROUND_WAKE } from "../lib/screen-agent";
 import type {
@@ -412,25 +412,19 @@ function turnFastMode(fast: boolean, sent: string | null): boolean {
 /** The server's refusal of a turn while a scheduled run works, or whose history lacks that run's reply. */
 export const SCHEDULE_RUNNING_CODE = "agent.schedule.running";
 
-/** One message with the words and files of `turns`, oldest first, for the next send. */
-function joinUnsent(turns: readonly AgentMessage[]): AgentMessage {
-  const media = turns.flatMap((m) => m.media ?? []);
-  return {
-    role: "user",
-    content: turns.flatMap((m) => m.content || []).join("\n\n"),
-    createdAt: turns.at(-1)?.createdAt,
-    ...(turns.every((m) => m.hidden) ? { hidden: true } : {}),
-    ...(media.length ? { media } : {}),
-    unsent: true,
-  };
+/** The part of a refused message that its text does not hold; undefined when there is none. */
+function queuedTurn(m: Partial<QueuedTurn>): QueuedTurn | undefined {
+  const { hidden, media, compaction, editOf, wizardState } = m;
+  return hidden || media?.length || compaction || editOf || wizardState
+    ? { hidden, media, compaction, editOf, wizardState }
+    : undefined;
 }
 
 /**
  * The saved messages, plus the user turns at the chat's end that the server did not save: the user
  * stopped them early, or the server refused them for a scheduled run. Such a turn has no id and no
  * reply. One without the `unsent` mark can be saved all the same, so it counts only when the shown
- * chat has it once more than the saved one. After a refusal they become one message, so a Retry
- * sends all of them.
+ * chat has it once more than the saved one. After a refusal the last one is the refused message.
  */
 function withUnsentTurns(shown: AgentMessage[], saved: AgentMessage[], refused: boolean): AgentMessage[] {
   const same = (list: AgentMessage[], content: string) =>
@@ -441,7 +435,7 @@ function withUnsentTurns(shown: AgentMessage[], saved: AgentMessage[], refused: 
   for (let at = shown.length - 1; at >= 0; at--) {
     const m = shown[at]!;
     if (m.role === "assistant" && !m.content && !m.toolCalls?.length) {
-      reply = refused ? [] : [m];
+      reply = [m];
       continue;
     }
     if (m.role !== "user" || m.scheduled || m.id !== undefined) break;
@@ -450,7 +444,8 @@ function withUnsentTurns(shown: AgentMessage[], saved: AgentMessage[], refused: 
     reply = [];
   }
   if (!kept.length) return saved;
-  return [...saved, ...(refused ? [joinUnsent(kept)] : kept)];
+  const last = kept.at(-1)!;
+  return [...saved, ...kept.slice(0, -1), refused && last.role === "user" ? { ...last, unsent: true } : last];
 }
 
 /**
@@ -1498,10 +1493,11 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               });
               // A retry of a saved message stays that message. Any other refused turn is only here.
               if (code === SCHEDULE_RUNNING_CODE && (!run.regenerate || run.editUserTurn)) {
-                // The chat changed, so the next send adds the edited text and deletes no saved message.
+                // The message keeps its own edit target from here.
                 rt.unsavedEdit = null;
+                const editOf = run.editUserTurn ?? undefined;
                 patchMessages(key, (prev) =>
-                  prev.map((m, i) => (i === run.userIndex ? { ...m, unsent: true } : m)),
+                  prev.map((m, i) => (i === run.userIndex ? { ...m, unsent: true, editOf } : m)),
                 );
               }
               patchThinking(key, (segments) => closeThinking(segments, Date.now()));
@@ -1639,14 +1635,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       compaction: AgentMessage["compaction"] = undefined,
       sentMedia: AgentMessage["media"] = undefined,
     ) => {
-      const waiting = history.at(-1);
-      if (waiting?.unsent && !regenerate && !editUserTurn) {
-        const both = joinUnsent([waiting, { role: "user", content: userMessage, hidden, media: sentMedia }]);
-        history = history.slice(0, -1);
-        userMessage = both.content;
-        hidden = both.hidden ?? false;
-        sentMedia = both.media;
-      }
       // An edit may take a file out of the message; its original stays out too.
       const media = messageMedia(sentMedia, userMessage);
       // A resend within the same session replaces its own in-flight or queued
@@ -1738,6 +1726,46 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     [abortSession, commit, getRuntime, patchSession, startStream],
   );
 
+  /**
+   * Send one new or refused message as its own turn. A refused message at the chat's end goes
+   * first, and this one waits in the chat's queue: at its end, or before the rest with `first`.
+   */
+  const sendTurn = React.useCallback(
+    (key: string, text: string, turn?: QueuedTurn, first = false) => {
+      let messages = sessionsRef.current.get(key)?.messages ?? [];
+      const refused = messages.at(-1);
+      if (refused?.unsent) {
+        const queue = steerQueueFor(key);
+        queue.setBusy(true);
+        queue.enqueue(text, turn, first);
+        queue.release();
+        messages = messages.slice(0, -1);
+        text = refused.content;
+        turn = queuedTurn(refused);
+      }
+      // An edit cuts the chat before the message that it replaces, as the server does.
+      const target = turn?.editOf;
+      const at = target
+        ? messages.findIndex((m, i) => {
+            if (m.role !== "user" || m.content !== target.text) return false;
+            return editTarget(messages, i).occurrence === target.occurrence;
+          })
+        : -1;
+      requestRun(
+        key,
+        text,
+        at < 0 ? messages : messages.slice(0, at),
+        turn?.wizardState as WizardState | undefined,
+        false,
+        turn?.hidden ?? false,
+        target ?? null,
+        turn?.compaction,
+        turn?.media,
+      );
+    },
+    [requestRun, steerQueueFor],
+  );
+
   const send = React.useCallback(
     (
       message: string,
@@ -1777,21 +1805,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         queue.enqueue(trimmed);
         return true;
       }
-      const history = sessionsRef.current.get(key)?.messages ?? [];
-      requestRun(
-        key,
-        trimmed,
-        history,
-        wizardStateOverride,
-        false,
-        options?.hidden ?? false,
-        null,
-        undefined,
-        options?.media,
-      );
+      sendTurn(key, trimmed, queuedTurn({ ...options, wizardState: wizardStateOverride }));
       return true;
     },
-    [getRuntime, requestRun, steerQueueFor],
+    [getRuntime, sendTurn, steerQueueFor],
   );
 
   const editAndResend = React.useCallback(
@@ -1809,12 +1826,28 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         return false;
       }
       const current = sessionsRef.current.get(key)?.messages ?? [];
+      const edited = current[messageIndex];
+      if (edited?.unsent) {
+        // The server has no copy of it, so the new text goes in its place.
+        patchMessages(key, (prev) => prev.slice(0, messageIndex));
+        steerQueueFor(key).release();
+        sendTurn(key, trimmed, queuedTurn({ ...edited, hidden: false }));
+        return;
+      }
       const truncated = current.slice(0, messageIndex);
-      // The server has no copy of an unsent message, so it goes as a new one.
-      const { regenerate, editUserTurn } = current[messageIndex]?.unsent
-        ? { regenerate: false, editUserTurn: null }
-        : editMode(current, messageIndex, runtimesRef.current.get(key)?.unsavedEdit ?? null);
-      steerQueueFor(key).pause();
+      const { regenerate, editUserTurn } = editMode(
+        current,
+        messageIndex,
+        runtimesRef.current.get(key)?.unsavedEdit ?? null,
+      );
+      const queue = steerQueueFor(key);
+      const refused = current.at(-1);
+      if (refused?.unsent) {
+        // The edit cuts the chat, so the refused message waits in the queue and goes after the edit.
+        queue.setBusy(true);
+        queue.enqueue(refused.content, queuedTurn(refused), true);
+        queue.release();
+      } else queue.pause();
       const rt = runtimesRef.current.get(key);
       if (rt && sessionsRef.current.get(key)?.compacting?.reason === "manual") rt.syncCostAfterTurn = "due";
       // The edit replaces the history, not a hidden request (a wizard Back)
@@ -1833,7 +1866,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       );
       if (rt && held) rt.afterCompact = held;
     },
-    [requestRun, steerQueueFor],
+    [patchMessages, requestRun, sendTurn, steerQueueFor],
   );
 
   // Re-run the most recent user turn (used by the error-banner retry button
@@ -1856,10 +1889,14 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     const lastUser = current[lastUserIndex];
     if (!lastUser) return;
     const truncated = current.slice(0, lastUserIndex);
-    // The server has no copy of an unsent message, so it goes as a new one.
-    const { regenerate, editUserTurn } = lastUser.unsent
-      ? { regenerate: false, editUserTurn: null }
-      : retryMode(runtimesRef.current.get(key)?.unsavedEdit ?? null);
+    if (lastUser.unsent) {
+      // The server has no copy of it, so it goes as a new one.
+      patchMessages(key, () => truncated);
+      steerQueueFor(key).release();
+      sendTurn(key, lastUser.content, queuedTurn(lastUser));
+      return;
+    }
+    const { regenerate, editUserTurn } = retryMode(runtimesRef.current.get(key)?.unsavedEdit ?? null);
     steerQueueFor(key).pause();
     requestRun(
       key,
@@ -1872,7 +1909,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       lastUser.compaction,
       lastUser.media,
     );
-  }, [requestRun, steerQueueFor]);
+  }, [patchMessages, requestRun, sendTurn, steerQueueFor]);
 
   const stopSession = React.useCallback((key: string) => {
     steerQueueFor(key).pause();
@@ -2015,10 +2052,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           // purpose: it starts in the same commit that ends the compaction, so
           // the queue sees a busy chat. A wizard Back or a screen kickoff must
           // reach the agent before the replies that the user typed after it.
-          if (held && now) requestRun(key, held.message, now.messages, held.override, false, true);
+          if (held && now) sendTurn(key, held.message, queuedTurn({ hidden: true, wizardState: held.override }));
         });
     },
-    [getRuntime, patchMessages, patchSession, requestRun],
+    [getRuntime, patchMessages, patchSession, sendTurn],
   );
 
   // A stop during a summary call leaves its cost unknown here; the server
@@ -2062,9 +2099,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const held = rt?.afterCompact;
       if (!rt || !held || isBusy(session) || session.status === "error") continue;
       rt.afterCompact = null;
-      requestRun(key, held.message, session.messages, held.override, false, true);
+      sendTurn(key, held.message, queuedTurn({ hidden: true, wizardState: held.override }));
     }
-  }, [sessions, requestRun]);
+  }, [sessions, sendTurn]);
 
   // A /compact typed during a reply runs when the reply ends, before the messages that wait
   // in the queue. A stop or a new run drops it (`abortSession`).
@@ -2084,10 +2121,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // queue run its next follow-up.
   React.useEffect(() => {
     for (const [key, queue] of steerQueues) {
-      queue.setSend((text) => {
-        const session = sessionsRef.current.get(key);
-        if (!session) return false;
-        requestRun(key, text, session.messages);
+      queue.setSend((text, turn) => {
+        if (!sessionsRef.current.has(key)) return false;
+        sendTurn(key, text, turn, true);
         return true;
       });
       // Read from the ref: a /compact that the effect above just started holds the queue.
@@ -2096,7 +2132,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const busy = session ? isBusy(session) : false;
       queue.setBusy(busy, session?.status === "error");
     }
-  }, [sessions, steerQueues, requestRun, activeKey]);
+  }, [sessions, steerQueues, sendTurn, activeKey]);
 
   /**
    * Drop background sessions that are safely re-openable: idle/done ones whose
@@ -2155,7 +2191,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   const openConversation = React.useCallback(
     (id: string | null, loaded: AgentMessage[], options?: { moveQueue?: boolean; savedAt?: string }) => {
       const from = options?.moveQueue ? steerQueues.get(activeKeyRef.current) : undefined;
-      const moved = (from?.getSnapshot().queued ?? []).flatMap((item) => from?.take(item.id) ?? []);
+      const moved = from?.drain() ?? [];
       const key = nextKey();
       commit((draft) => {
         draft.set(key, {
@@ -2170,7 +2206,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       if (moved.length === 0) return;
       // Held, as on the old chat, so no follow-up runs ahead of a resent turn.
       const queue = steerQueueFor(key);
-      for (const text of moved) queue.enqueue(text);
+      for (const { text, extra } of moved) queue.enqueue(text, extra);
       queue.pause();
     },
     [commit, nextKey, pruneInactive, setActive, steerQueues, steerQueueFor],

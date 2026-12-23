@@ -325,3 +325,20 @@ test("a connection that drops after the send while it was online does not resend
   assert.equal(calls, 1);
   assert.equal(errors.length, 1);
 });
+
+test("a validation error shows a message, never its JSON", async () => {
+  for (const status of [422, 503]) {
+    const errors: string[] = [];
+    let calls = 0;
+    await withFetch(
+      async () => {
+        calls += 1;
+        return new Response(JSON.stringify({ detail: [{ loc: ["body", "media_ids"], msg: "too long" }] }), { status });
+      },
+      () => streamGeneralistAgent({} as never, { onError: (message: string) => errors.push(message) } as never),
+    );
+    assert.equal(calls, 1);
+    assert.equal(errors.length, 1);
+    assert.doesNotMatch(errors[0]!, /[{[]|media_ids/);
+  }
+});

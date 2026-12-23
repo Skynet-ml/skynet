@@ -2002,7 +2002,13 @@ type Saved = Agent["messages"][number];
 /** What the user does before the refused text is sent again, and the user's texts that the server then holds. */
 const GUARDED: Record<
   string,
-  { act: (tab: GuardedTab) => Promise<void>; saved: string[]; afterRun?: string[]; seen?: true }
+  {
+    act: (tab: GuardedTab) => Promise<void>;
+    saved: string[];
+    /** The user's texts on view after a refusal, when an edit still has to replace its message. */
+    shown?: string[];
+    seen?: true;
+  }
 > = {
   send: { act: (t) => t.say("AAA"), saved: ["one", "two", "AAA"] },
   "send with a file": {
@@ -2015,7 +2021,6 @@ const GUARDED: Record<
       await t.say("BBB");
     },
     saved: ["one", "two", "AAA", "BBB"],
-    afterRun: ["one", "two", "AAA\n\nBBB"],
   },
   "two sends while the chat cannot reload": {
     act: async (t) => {
@@ -2025,7 +2030,6 @@ const GUARDED: Record<
       await t.say("BBB");
     },
     saved: ["one", "two", "AAA", "BBB"],
-    afterRun: ["one", "two", "AAA\n\nBBB"],
   },
   "a hidden send, then a send": {
     act: async (t) => {
@@ -2033,7 +2037,6 @@ const GUARDED: Record<
       await t.say("BBB");
     },
     saved: ["one", "two", "Kickoff", "BBB"],
-    afterRun: ["one", "two", "Kickoff\n\nBBB"],
   },
   "queued message": {
     act: async (t) => {
@@ -2051,8 +2054,7 @@ const GUARDED: Record<
   edit: {
     act: (t) => t.edit("two", "two!"),
     saved: ["one", "two!"],
-    // The run follows the old message, so the edit is a new message after it.
-    afterRun: ["one", "two", "two!"],
+    shown: ["one", "two", "two!"],
   },
   "edit, then a send": {
     act: async (t) => {
@@ -2062,7 +2064,7 @@ const GUARDED: Record<
       await t.say("NEW");
     },
     saved: ["one", "two!", "NEW"],
-    afterRun: ["one", "two", "two!\n\nNEW"],
+    shown: ["one", "two", "two!", "NEW"],
   },
   "edit of the refused message": {
     act: async (t) => {
@@ -2074,7 +2076,7 @@ const GUARDED: Record<
   "edit that deletes later messages": {
     act: (t) => t.edit("one", "two"),
     saved: ["two"],
-    afterRun: ["one", "two", "two"],
+    shown: ["one", "two", "two"],
   },
   "try again": { act: (t) => t.again(), saved: ["one", "two"] },
   "try again on a message with a compaction and a run on view": {
@@ -2160,7 +2162,9 @@ async function guardedTab(runNow: boolean) {
       } else if (req.regenerate && users.at(-1)?.content === req.user_message) from = users.at(-1);
       if (from) server.messages = server.messages.slice(0, server.messages.indexOf(from));
       const user_message_id = nextId;
-      const media = (req.media_ids as string[] | undefined)?.length ? { media: [FILE] } : {};
+      const ids = (req.media_ids as string[] | undefined) ?? [];
+      assert.ok(ids.length <= 20, "the server takes 20 files");
+      const media = ids.length ? { media: ids.map((id) => ({ ...FILE, id })) } : {};
       tab.store({ role: "user", content: req.user_message as string, ...media });
       await chat.act(() =>
         call.handlers.onConversationMeta!({
@@ -2175,25 +2179,30 @@ async function guardedTab(runNow: boolean) {
       tab.store({ role: "assistant", content: "hi" });
       await chat.finish(call, { updated_from: before, updated_at: time(server.now) });
     },
+    /** Answer the request that waits, and each one that the chat's queue sends after it. */
+    serveAll: async () => {
+      do await tab.serve();
+      while (calls.length > served);
+    },
     say: async (text: string, options?: { hidden?: boolean; media?: Saved["media"] }) => {
       await chat.act(() => chat.agent().send(text, undefined, options));
-      await tab.serve();
+      await tab.serveAll();
     },
     edit: async (text: string, next: string) => {
       const at = chat.agent().messages.findLastIndex((m) => m.role === "user" && m.content === text);
       await chat.act(() => chat.agent().editAndResend(at, next));
-      await tab.serve();
+      await tab.serveAll();
     },
     again: async () => {
       await chat.act(() => chat.agent().retry());
-      await tab.serve();
+      await tab.serveAll();
     },
   };
   return tab;
 }
 type GuardedTab = Awaited<ReturnType<typeof guardedTab>>;
 
-for (const [how, { act, saved, afterRun = saved, seen }] of Object.entries(GUARDED)) {
+for (const [how, { act, saved, shown = saved, seen }] of Object.entries(GUARDED)) {
   for (const run of [false, true]) {
     test(`${how} ${run ? "with" : "without"} a scheduled run in between loses nothing and sends nothing twice`, async () => {
       const tab = await guardedTab(run && !seen);
@@ -2210,7 +2219,8 @@ for (const [how, { act, saved, afterRun = saved, seen }] of Object.entries(GUARD
         for (let i = 0; i < 2; i++) await chat.poll();
         if (chat.agent().error) {
           // The chat shows the run, and each refused text after it.
-          assert.deepEqual(texts(chat.agent().messages), afterRun);
+          const tray = chat.agent().midTurn.queued.map((m) => m.text);
+          assert.deepEqual([...texts(chat.agent().messages), ...tray], shown);
           assert.equal(chat.agent().messages.at(-2)?.content, "Run report.");
           const { refusals } = tab;
           await tab.again();
@@ -2218,13 +2228,95 @@ for (const [how, { act, saved, afterRun = saved, seen }] of Object.entries(GUARD
         }
         for (let i = 0; i < 2; i++) await chat.poll();
         assert.equal(chat.agent().error, null);
-        assert.deepEqual(texts(chat.server.messages), run ? afterRun : saved);
-        assert.deepEqual(texts(chat.agent().messages), run ? afterRun : saved);
-        assert.equal(chat.server.messages.filter((m) => m.scheduled).length, run ? 1 : 0);
+        assert.deepEqual(texts(chat.server.messages), saved);
+        assert.deepEqual(texts(chat.agent().messages), saved);
+        // An edit of an earlier message replaces all that follows it, also the run that is now on view.
+        assert.equal(chat.server.messages.filter((m) => m.scheduled).length, run && shown === saved ? 1 : 0);
         assert.equal(chat.server.messages.some((m) => m.media), how === "send with a file");
       } finally {
         await chat.unmount();
       }
     });
+  }
+}
+
+const FILES = Array.from({ length: 20 }, (_, i) => ({ ...FILE, id: `f${i}`, name: `${i}.png` }));
+/** The refused message under test: how the user sends it, and the request that must carry it. */
+const REFUSED: Record<string, { act: (t: GuardedTab) => Promise<void>; text: string; files?: number; edits?: string }> = {
+  message: { act: (t) => t.say("MMM"), text: "MMM" },
+  "/command": { act: (t) => t.say("/review now"), text: "/review now" },
+  "message with 20 files": { act: (t) => t.say("MMM", { media: FILES }), text: "MMM", files: 20 },
+  "edit of an earlier message": { act: (t) => t.edit("two", "two!"), text: "two!", edits: "two" },
+};
+
+for (const [what, { act, text, files = 0, edits }] of Object.entries(REFUSED)) {
+  for (const waiting of [0, 1, 2]) {
+    for (const next of ["Retry", "Edit", "new send", "reload"]) {
+      test(`refused ${what}, ${waiting} unsent before it, then ${next}: each goes alone, once and in order`, async () => {
+        const tab = await guardedTab(true);
+        const { chat } = tab;
+        const plain = (content: string) => ({ text: content, files: 0, edits: undefined as string | undefined });
+        const expected = [
+          ...["U1", "U2"].slice(0, waiting).map(plain),
+          { text, files, edits },
+        ];
+        // An edit cuts the chat, so it goes before the messages that wait.
+        if (edits) expected.unshift(expected.pop()!);
+        const onView = () => [
+          ...chat.agent().messages.filter((m) => m.role === "user" && m.unsent).map((m) => m.content),
+          ...chat.agent().midTurn.queued.map((m) => m.text),
+        ];
+        try {
+          tab.store({ role: "user", content: "one" }, { role: "assistant", content: "hi" });
+          tab.store({ role: "user", content: "two" }, { role: "assistant", content: "hi" });
+          await chat.open();
+          for (const before of ["U1", "U2"].slice(0, waiting)) {
+            await tab.say(before);
+            // The chat shows the last run by now, so another one must refuse the next turn.
+            tab.runNow = true;
+          }
+          await act(tab);
+          for (let i = 0; i < 2; i++) await chat.poll();
+          assert.deepEqual(onView(), expected.map((m) => m.text));
+          if (next === "reload") {
+            // A second run refuses the first Retry, and the chat loads again. Only the user starts a turn.
+            tab.runNow = true;
+            await tab.again();
+            const { length } = tab.requests;
+            for (let i = 0; i < 3; i++) await chat.poll();
+            assert.equal(tab.requests.length, length, "a load starts no turn");
+            assert.deepEqual(onView(), expected.map((m) => m.text));
+          }
+          const from = tab.requests.length;
+          const { refusals } = tab;
+          if (next === "Edit") {
+            const [first] = expected;
+            await tab.edit(first!.text, `${first!.text}?`);
+            expected[0] = { ...first!, text: `${first!.text}?` };
+          } else if (next === "new send") {
+            await tab.say("NEW");
+            expected.push(plain("NEW"));
+          } else await tab.again();
+          assert.equal(tab.refusals, refusals);
+          assert.deepEqual(
+            tab.requests.slice(from).map(({ req }) => ({
+              text: req.user_message,
+              files: (req.media_ids as string[] | undefined)?.length ?? 0,
+              edits: req.edit_user_text,
+            })),
+            expected,
+          );
+          for (let i = 0; i < 2; i++) await chat.poll();
+          const saved = [...(edits ? ["one"] : ["one", "two"]), ...expected.map((m) => m.text)];
+          const texts = (messages: Saved[]) =>
+            messages.filter((m) => m.role === "user" && !m.scheduled).map((m) => m.content);
+          assert.deepEqual(texts(chat.server.messages), saved);
+          assert.deepEqual(texts(chat.agent().messages), saved);
+          assert.deepEqual([chat.agent().error, chat.agent().midTurn.queued.length], [null, 0]);
+        } finally {
+          await chat.unmount();
+        }
+      });
+    }
   }
 }

@@ -6,10 +6,22 @@
  * Kept free of runtime imports so the unit-test runner can load it.
  */
 
+import type { AgentMessage } from "./types";
+
+/** What a message carries besides its text. The queue only keeps it for `send`. */
+export type QueuedTurn = Pick<AgentMessage, "hidden" | "media" | "compaction" | "editOf"> & {
+  wizardState?: object;
+};
+
+/** Starts a follow-up's turn; false when it cannot. */
+type SendTurn = (text: string, extra?: QueuedTurn) => boolean | void;
+
 /** A message the user sent while a turn was running. */
 export interface PendingMessage {
   id: string;
   text: string;
+  /** Such a message goes only as its own turn: a steer or an edit in the composer holds text only. */
+  extra?: QueuedTurn;
   uncertain?: boolean;
   serverId?: string | null;
   pulling?: boolean;
@@ -59,7 +71,8 @@ export class SteerQueue {
   private queued: PendingMessage[] = [];
   private steering: SteerEntry[] = [];
   private busy = false;
-  private paused = false;
+  // A failed turn's hold ends when the user sends the failed message again; a Stop's hold does not.
+  private paused: false | "stop" | "failure" = false;
   private settling = 0;
   private turn = 0;
   private channel: SteerChannel | null = null;
@@ -74,20 +87,20 @@ export class SteerQueue {
   // Posts go out one after another so the agent reads steers in list order.
   private postChain: Promise<void> = Promise.resolve();
   private withdrawals = new Set<Promise<unknown>>();
-  private send: (text: string) => boolean | void;
+  private send: SendTurn;
   private maxLength = 20_000;
   private pullOperations = new Map<string, Promise<boolean>>();
   private settlingOperations = new Map<string, Promise<void>>();
   private trayOrder: string[] = [];
 
-  constructor(send: (text: string) => boolean | void = () => {}, maxLength = 20_000) {
+  constructor(send: SendTurn = () => {}, maxLength = 20_000) {
     this.send = send;
     this.maxLength = maxLength;
     this.snapshot = { ...EMPTY, maxLength };
   }
 
   /** Replace what starts a follow-up's turn (the owner's latest `send`). */
-  setSend(send: (text: string) => boolean | void): void {
+  setSend(send: SendTurn): void {
     this.send = send;
   }
 
@@ -118,7 +131,10 @@ export class SteerQueue {
    * turns on its own.
    */
   setBusy(busy: boolean, failed = false): void {
-    if (!busy && failed && this.busy) this.pause();
+    if (!busy && failed && this.busy && !this.paused && this.holdsInput()) {
+      this.paused = "failure";
+      this.emit();
+    }
     if (!busy && this.channel) {
       this.endTurn();
       return;
@@ -367,8 +383,11 @@ export class SteerQueue {
   reorderQueued(ids: readonly string[]): void {
     const byId = new Map(this.queued.map((q) => [q.id, q]));
     const next = ids.map((id) => byId.get(id)).filter((q): q is PendingMessage => q !== undefined);
-    if (next.length !== this.queued.length) return;
-    this.queued = next;
+    // The tray does not show a hidden message, so its id is not in `ids`.
+    const unlisted = this.queued.filter((q) => q.extra?.hidden && !ids.includes(q.id));
+    if (next.length + unlisted.length !== this.queued.length) return;
+    ids = [...unlisted.map((q) => q.id), ...ids];
+    this.queued = [...unlisted, ...next];
     let index = 0;
     this.trayOrder = this.trayOrder.map((id) => byId.has(id) ? ids[index++]! : id);
     this.emit();
@@ -426,17 +445,32 @@ export class SteerQueue {
     this.postChain = operation;
   }
 
-  /** Hold `text` until the chat is idle, then send it as its own turn. */
-  enqueue(text: string): void {
+  /** Hold `text` until the chat is idle, then send it as its own turn; `first` puts it before the rest. */
+  enqueue(text: string, extra?: QueuedTurn, first = false): void {
     const trimmed = text.trim();
-    if (!trimmed) return;
+    if (!trimmed && !extra) return;
     // A Stop held an earlier tray; once that tray is gone, new input is a new intent.
     if (this.paused && !this.holdsInput()) this.paused = false;
-    const item = { id: this.makeId(), text: trimmed };
-    this.queued = [...this.queued, item];
-    this.trayOrder.push(item.id);
+    const item = { id: this.makeId(), text: trimmed, ...(extra ? { extra } : {}) };
+    this.queued = first ? [item, ...this.queued] : [...this.queued, item];
+    if (first) this.trayOrder.unshift(item.id);
+    else this.trayOrder.push(item.id);
     this.emit();
     this.schedulePump();
+  }
+
+  /** End the hold of a failed turn: the user sends its message again, and the rest follows it. */
+  release(): void {
+    if (this.paused === "failure") this.paused = false;
+    this.emit();
+  }
+
+  /** Remove every queued follow-up and return them, to move them to another chat. */
+  drain(): readonly PendingMessage[] {
+    const items = this.queued;
+    this.queued = [];
+    this.emit();
+    return items;
   }
 
   /** Remove a queued follow-up and return its text (null when gone). */
@@ -456,6 +490,7 @@ export class SteerQueue {
     const item = this.queued.find((entry) => entry.id === id);
     if (!item || item.uncertain || item.text.length > this.maxLength) return;
     if (this.channel && this.busy) {
+      if (item.extra) return;
       const text = this.take(id);
       if (text !== null) this.steer(text);
       return;
@@ -492,7 +527,7 @@ export class SteerQueue {
   /** Pull the last queued follow-up back out for editing. */
   recallLast(): string | null {
     const last = this.queued[this.queued.length - 1];
-    return last ? this.take(last.id) : null;
+    return last && !last.extra ? this.take(last.id) : null;
   }
 
   /** Drop everything (a new chat or a reset). */
@@ -508,7 +543,7 @@ export class SteerQueue {
   /** Hold pending input after a user Stop, including steers still being withdrawn. */
   pause(): void {
     // An empty tray has nothing to hold; pausing it would hold later Tab input.
-    if (this.holdsInput()) this.paused = true;
+    if (this.holdsInput()) this.paused = "stop";
     this.emit();
   }
 
@@ -533,10 +568,10 @@ export class SteerQueue {
     this.trayOrder = this.trayOrder.filter((id) => liveIds.has(id));
     this.snapshot = {
       maxLength: this.maxLength,
-      queued: this.queued,
+      queued: this.queued.filter((item) => !item.extra?.hidden),
       steering: this.steering.map(({ id, text, pulling }) => ({ id, text, pulling })),
       canSteer: this.busy && this.channel !== null,
-      paused: this.paused,
+      paused: this.paused !== false,
     };
     for (const listener of this.listeners) listener();
   }
@@ -565,7 +600,7 @@ export class SteerQueue {
     const head = this.queued.find((item) => !item.uncertain);
     if (!head) return;
     if (head.text.length > this.maxLength) {
-      this.paused = true;
+      this.paused = "stop";
       this.emit();
       return;
     }
@@ -578,17 +613,17 @@ export class SteerQueue {
     const order = this.trayOrder;
     this.queued = this.queued.filter((entry) => entry !== item);
     this.emit();
-    if (!this.startSend(item.text)) {
+    if (!this.startSend(item)) {
       this.queued = queued;
       this.trayOrder = order;
-      this.paused = true;
+      this.paused = "stop";
       this.emit();
     }
   }
 
-  private startSend(text: string): boolean {
+  private startSend({ text, extra }: PendingMessage): boolean {
     this.busy = true;
-    if (this.send(text) !== false) return true;
+    if (this.send(text, extra) !== false) return true;
     this.busy = false;
     return false;
   }

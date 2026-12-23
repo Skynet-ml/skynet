@@ -740,3 +740,41 @@ test("a failed steerable turn returns unread steers to the held tray", async () 
   assert.deepEqual(queue.getSnapshot().queued.map((q) => q.text), ["unread"]);
   assert.equal(queue.getSnapshot().paused, true);
 });
+
+for (const hold of ["failure", "Stop"]) {
+  test(`release ends the hold of a failed turn, not of a Stop (${hold})`, async () => {
+    const { queue, sent } = setup();
+    queue.setBusy(true);
+    queue.enqueue("first");
+    if (hold === "Stop") queue.pause();
+    queue.setBusy(false, true);
+    await flush();
+    assert.deepEqual([sent, queue.getSnapshot().paused], [[], true]);
+    queue.release();
+    queue.setBusy(true);
+    queue.setBusy(false);
+    await flush();
+    assert.deepEqual(sent, hold === "Stop" ? [] : ["first"]);
+  });
+}
+
+test("a message with files goes as its own turn with them, never as text only", async () => {
+  const sent: unknown[] = [];
+  const queue = new SteerQueue((text, extra) => void sent.push([text, extra]));
+  const extra = { media: [{ id: "f1", name: "a.png", kind: "image" }] } as never;
+  queue.openTurn({ post: async () => assert.fail("steered"), withdraw: async () => ({ ids: [] }) });
+  queue.enqueue("later");
+  queue.enqueue("", extra, true);
+  queue.enqueue("hidden", { hidden: true });
+  const [first] = queue.getSnapshot().queued;
+  queue.promote(first!.id);
+  assert.equal(queue.recallLast(), null);
+  assert.deepEqual(queue.getSnapshot().queued.map((m) => m.text), ["", "later"]);
+  queue.reorderQueued(queue.getSnapshot().queued.map((m) => m.id).reverse());
+  assert.deepEqual(queue.getSnapshot().queued.map((m) => m.text), ["later", ""]);
+  for (let i = 0; i < 3; i++) {
+    queue.setBusy(false);
+    await flush();
+  }
+  assert.deepEqual(sent, [["hidden", { hidden: true }], ["later", undefined], ["", extra]]);
+});
