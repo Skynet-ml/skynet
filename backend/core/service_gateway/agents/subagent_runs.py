@@ -30,6 +30,8 @@ SUBAGENT_TASKS_TOOL = "subagent_tasks"
 SUBAGENT_COLLECTED_EVENT = "subagent_collected"
 # The stream event that says the turn's message carried the notices of these calls. Also not streamed.
 SUBAGENT_NOTICES_EVENT = "subagent_notices"
+# The stream event that says a queued subagent task began. Also not streamed.
+SUBAGENT_BEGAN_EVENT = "subagent_began"
 # A CLI's own limit for one tool call can be a minute, so one wait stays under it.
 MAX_WAIT_SECONDS = 45
 _POLL_SECONDS = 0.25
@@ -88,7 +90,9 @@ class SubagentRun:
         title: The short name of the task.
         stop: Set to stop only this subagent.
         writes: Whether it can change files in the chat's folder.
-        beside: The other subagents that could change files there while it worked.
+        beside: The tasks of other subagents that can change files there and did not end before this one was asked for.
+        began: Whether its model started. A task that only waited for its place changed nothing.
+        end_note: The folder note of its end, or an empty string.
         state: What it does now.
         report: Its report, or the reason it has none.
         collected: Whether the main agent got the end.
@@ -105,7 +109,9 @@ class SubagentRun:
     title: str
     stop: threading.Event
     writes: bool = False
-    beside: list[str] = field(default_factory=list)
+    beside: list[SubagentRun] = field(default_factory=list, repr=False)
+    began: bool = False
+    end_note: str = ""
     state: RunState = "working"
     report: str = ""
     collected: bool = False
@@ -122,19 +128,42 @@ class SubagentRun:
             report: Its report, or the reason it has none.
         """
         self.state, self.report, self.ended_at = state, report, time.monotonic()
+        # Kept here, because the others can end before the main agent reads this end.
+        self.end_note = self._folder_note("When it ended", "worked", "waited") if self.began else ""
         self.ended.set()
 
     def folder_note(self) -> str:
-        """Tell the main agent which other subagents could change the same files at the same time.
+        """Tell the main agent which other subagents can change the same files.
+
+        Of two tasks that worked at the same time, the one that ends first names the other.
 
         Returns:
-            The note, or an empty string when there was no such subagent.
+            The note, or an empty string when there is no such subagent.
         """
-        if not self.beside:
+        return self.end_note if self.ended.is_set() else self._folder_note("Now", "work", "wait")
+
+    def _folder_note(self, when: str, work: str, wait: str) -> str:
+        """Name each other subagent once, by what it does at this moment.
+
+        Args:
+            when: The words for the moment.
+            work: The verb for a subagent that works.
+            wait: The verb for a subagent that waits to start.
+
+        Returns:
+            The note, or an empty string when no other subagent works or waits.
+        """
+        others = [run for run in list(self.beside) if not run.ended.is_set()]
+        working = list(dict.fromkeys(run.helper for run in others if run.began))
+        queued = [helper for helper in dict.fromkeys(run.helper for run in others) if helper not in working]
+        if not others:
             return ""
+        parts = [f"these subagents also {work} there: {', '.join(working)}"] if working else []
+        if queued:
+            parts.append(f"these {wait} to start and can change files there later: {', '.join(queued)}")
         return (
-            f"This subagent can change files in the chat's folder, and so can {', '.join(self.beside)} at the same "
-            "time. If their tasks change the same files, run them one after the other, and check the files now."
+            f"This subagent can change files in the chat's folder. {when}, {'; '.join(parts)}. "
+            "If their tasks change the same files, run them one after the other, and check the files now."
         )
 
 
@@ -162,8 +191,8 @@ class SubagentRuns:
         with self._lock:
             for other in self._runs:
                 if run.writes and other.writes and other.helper != run.helper and not other.ended.is_set():
-                    run.beside.append(other.helper)
-                    other.beside.append(run.helper)
+                    run.beside.append(other)
+                    other.beside.append(run)
             self._runs.append(run)
 
     def all(self) -> list[SubagentRun]:
@@ -193,6 +222,15 @@ class SubagentRuns:
             The tasks, oldest first.
         """
         return [run for run in self.all() if not run.ended.is_set()]
+
+    def begin(self, run: SubagentRun) -> None:
+        """Record that a queued task got its place, so from now on it can change files.
+
+        Args:
+            run: The task.
+        """
+        run.began = True
+        self._emit({"event": SUBAGENT_BEGAN_EVENT, "data": {"id": run.call_id}})
 
     def collect(self, runs: Iterable[SubagentRun]) -> None:
         """Mark ended tasks as known to the main agent.
@@ -508,6 +546,7 @@ __all__ = [
     "AGENT_STOPPED_REPORT",
     "LOST_REPORT",
     "MAX_WAIT_SECONDS",
+    "SUBAGENT_BEGAN_EVENT",
     "SUBAGENT_COLLECTED_EVENT",
     "SUBAGENT_NOTICES_EVENT",
     "SUBAGENT_TASKS_TOOL",

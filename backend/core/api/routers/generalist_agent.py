@@ -106,6 +106,7 @@ from ...service_gateway.agents.steering import (
     get_steer_store,
 )
 from ...service_gateway.agents.subagent_runs import (
+    SUBAGENT_BEGAN_EVENT,
     SUBAGENT_COLLECTED_EVENT,
     SUBAGENT_NOTICES_EVENT,
     SubagentNotice,
@@ -2214,6 +2215,12 @@ async def _wrap_with_persistence(
                     collected["payload"].pop("uncollected", None)
                     await _save_helpers()
                 continue
+            elif name == SUBAGENT_BEGAN_EVENT:
+                begun = tool_calls.get(str(data.get("id", "")))
+                if begun is not None:
+                    begun["payload"].pop("not_started", None)
+                    await _save_helpers()
+                continue
             elif name == SUBAGENT_NOTICES_EVENT:
                 await _save_on_user_row({"helper_notices": list(data.get("ids") or ())})
                 continue
@@ -2246,6 +2253,8 @@ async def _wrap_with_persistence(
                         child_tools[parent] = child_tools.get(parent, 0) + 1
                     elif data.get("uncollected"):
                         tool_calls[tid]["payload"]["uncollected"] = True
+                        if data.get("not_started"):
+                            tool_calls[tid]["payload"]["not_started"] = True
                         await _save_helpers()
             elif name == "tool_end":
                 tid = str(data.get("id", ""))

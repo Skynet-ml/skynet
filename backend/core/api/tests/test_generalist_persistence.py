@@ -503,6 +503,35 @@ async def test_a_running_subagent_is_stored_before_the_reply(wrapper_engine: Eng
     assert [call["payload"].get("uncollected") for call in calls] == [None, True]
 
 
+async def test_a_stopped_turn_stores_which_subagent_never_started(wrapper_engine: Engine) -> None:
+    """The next message must know that a queued task did nothing, so the row keeps its mark until the task begins."""
+    began, queued = "a" * 12, "b" * 12
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Start one subagent, queue another, then work on."""
+        for call_id in (began, queued):
+            start = _helper_start(call_id)
+            start["data"]["not_started"] = True
+            start["data"]["arguments"] = {"task": "x", "model": "codex-cli/gpt"}
+            yield start
+        yield {"event": "subagent_began", "data": {"id": began}}
+        yield {"event": "message_patch", "data": {"chunk": "ok"}}
+        await asyncio.sleep(3600)
+
+    wrapped, user_id = await _helper_turn(wrapper_engine, turn())
+    names = []
+    async for event in wrapped:
+        names.append(event["event"])
+        if event["event"] == "message_patch":
+            break
+    assert "subagent_began" not in names
+    during = _user_meta(wrapper_engine, user_id)["helpers"]
+    assert [call["payload"].get("not_started") for call in during] == [None, True]
+    await wrapped.aclose()
+    earlier, _ = agent_mod._chat_helpers(wrapper_engine, _CONV_ID)
+    assert [(task.helper, task.began) for task in earlier] == [(began, True), (queued, False)]
+
+
 async def test_a_stopped_turn_keeps_the_subagent_that_still_worked(wrapper_engine: Engine) -> None:
     """The user's Stop stores the subagent's row with an end, although the turn wrote no text."""
 

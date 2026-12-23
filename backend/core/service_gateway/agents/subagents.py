@@ -364,6 +364,7 @@ class HelperTask:
         task: The task.
         report: Its report. For a task that ended early, the reason and the text so far.
         end: How the task ended.
+        began: Whether its model started. A task that only waited is in no session and changed nothing.
     """
 
     helper: str
@@ -372,6 +373,7 @@ class HelperTask:
     task: str
     report: str
     end: Literal["done", "stopped", "failed"] = "done"
+    began: bool = True
 
 
 @dataclass(frozen=True)
@@ -447,6 +449,7 @@ def stored_helpers(calls: Iterable[Any]) -> tuple[HelperTask, ...]:
         if not isinstance(helper, str) or not _HELPER_ID.fullmatch(helper) or not isinstance(model, str):
             continue
         end: Literal["done", "stopped", "failed"] = "done"
+        began = payload.get("not_started") is not True
         if payload.get("stopped") or status == "error":
             end = "stopped" if payload.get("stopped") else "failed"
             said = [
@@ -454,8 +457,10 @@ def stored_helpers(calls: Iterable[Any]) -> tuple[HelperTask, ...]:
                 for entry in payload.get("transcript") or []
                 if isinstance(entry, dict) and entry.get("kind") == "text"
             ]
-            report = _early_report(report if isinstance(report, str) and report else _NO_REPORT, "\n\n".join(said))
-        tasks.append(HelperTask(helper, model, arguments.get("effort"), str(arguments.get("task") or ""), report, end))
+            reason = report if isinstance(report, str) and report else _NO_REPORT
+            report = _early_report(reason, "\n\n".join(said)) if began else f"This task did not start: {reason}"
+        task = str(arguments.get("task") or "")
+        tasks.append(HelperTask(helper, model, arguments.get("effort"), task, report, end, began))
     return tuple(tasks)
 
 
@@ -594,7 +599,8 @@ def helpers_note(
             *(
                 f"- helper {task.helper}: model {json.dumps(task.model)}, "
                 f"first task {_one_line(first[task.helper].task, _HELPER_TASK_CHARS)}"
-                + ("" if task.end == "done" else f" (its last task {task.end} before it finished)")
+                + ("" if task.end == "done" else f" (its last task {task.end} before it ")
+                + ("" if task.end == "done" else "finished)" if task.began else "started)")
                 for task in list(latest.values())[-_LISTED_HELPERS:]
             ),
         ]
@@ -1203,8 +1209,11 @@ def subagent_tool(
     places = asyncio.Semaphore(SUBAGENT_MAX_RUNNING)
     one_task_each: dict[str, asyncio.Lock] = {}
     threads: dict[str, tuple[HelperTask, ...]] = {}
+    # The newest stored task of each subagent. One whose only task never started has no thread, but can go on.
+    known = {task.helper: task for task in routing.earlier}
     for done in routing.earlier:
-        threads[done.helper] = (*threads.get(done.helper, ()), done)
+        if done.began:
+            threads[done.helper] = (*threads.get(done.helper, ()), done)
     requests: dict[str, concurrent.futures.Future[SubagentRun]] = {}
     # The text of each running task by its call id, for a follow-up on a task that ends early.
     said: dict[str, str] = {}
@@ -1213,12 +1222,16 @@ def subagent_tool(
     def keep(run: SubagentRun, task: str, end: Literal["done", "stopped", "failed"], report: str) -> None:
         """Keep an ended task once, so a follow-up knows it.
 
+        A task that never began is not kept: the subagent's session does not have it, and it changed no file.
+
         Args:
             run: The task's record.
             task: The task.
             end: How it ended.
             report: Its report, or the reason it has none.
         """
+        if not run.began:
+            return
         with lock:
             # Both the run and the thread that waits for it can see the end first.
             text = said.pop(run.call_id, None)
@@ -1245,10 +1258,9 @@ def subagent_tool(
         run = table.of(helper)
         with lock:
             earlier = threads.get(helper)
-        if earlier is None and run is None:
+        last = earlier[-1] if earlier else run or known.get(helper)
+        if last is None:
             raise SubagentPickError(f"No subagent {helper!r} is in this chat. Start a new one.")
-        last = earlier[-1] if earlier else run
-        assert last is not None
         if model and model != last.model:
             raise SubagentPickError(
                 f"Subagent {helper!r} runs on {last.model!r}. Leave model out, or start a new subagent."
@@ -1595,8 +1607,12 @@ def subagent_tool(
             # Kept before the lock is free, so the subagent's next task always knows this one.
             try:
                 async with places:
+                    # A stop ends the tasks that work first, and their places must start no queued task.
+                    if turn_stopped():
+                        raise RuntimeError("The agent turn stopped before the subagent started")
                     with lock:
                         earlier = threads.get(run.helper, ())
+                    table.begin(run)
                     report = (await start(run.call_id, HelperThread(run.helper, earlier, restarted.set))).strip()
             except BaseException as error:
                 if isinstance(error, asyncio.CancelledError):
@@ -1671,6 +1687,8 @@ def subagent_tool(
                         "stoppable": owner is not None,
                         # True until the parent gets the end; a stored true becomes a notice.
                         "uncollected": True,
+                        # True until its model starts; a stored true is a task that did nothing.
+                        "not_started": True,
                     },
                 }
             )

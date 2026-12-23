@@ -41,7 +41,7 @@ from core.service_gateway.agents import generalist, pi_bridge, pi_react, subagen
 from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.host_shell import SCRATCH_PATH_REFUSAL, request_folder_tool, use_folder_tool
 from core.service_gateway.agents.secret_request import secret_request_tool
-from core.service_gateway.agents.subagent_runs import SUBAGENT_COLLECTED_EVENT
+from core.service_gateway.agents.subagent_runs import SUBAGENT_BEGAN_EVENT, SUBAGENT_COLLECTED_EVENT
 from core.service_gateway.agents.subagents import (
     BALANCE_RAN_OUT,
     STOPPED_REPORT,
@@ -591,7 +591,7 @@ async def _report_ok(program: AgentProgram, inputs: dict[str, Any], lm: Any, **_
 
 
 class _Events(list[dict[str, Any]]):
-    """The turn's streamed events, without the internal mark that the router keeps off the stream."""
+    """The turn's streamed events, without the internal marks that the router keeps off the stream."""
 
     def append(self, event: dict[str, Any], /) -> None:
         """Record one event that the client can get.
@@ -599,7 +599,7 @@ class _Events(list[dict[str, Any]]):
         Args:
             event: The event.
         """
-        if event["event"] != SUBAGENT_COLLECTED_EVENT:
+        if event["event"] not in {SUBAGENT_BEGAN_EVENT, SUBAGENT_COLLECTED_EVENT}:
             super().append(event)
 
 
@@ -751,6 +751,7 @@ async def test_subagent_runs_nested_with_metering_and_nested_rows(monkeypatch: p
         "kind": "subagent",
         "stoppable": False,
         "uncollected": True,
+        "not_started": True,
     }
     assert inner["data"]["parent_id"] == start["data"]["id"]
     assert end["data"] == {"id": start["data"]["id"], "tool": SUBAGENT_TOOL, "status": "ok", "result": _report(report)}

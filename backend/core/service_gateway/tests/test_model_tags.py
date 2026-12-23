@@ -293,6 +293,17 @@ async def test_a_cli_helper_of_this_turn_continues_in_the_same_turn(monkeypatch:
     ]
 
 
+async def _until_true(check: Any) -> None:
+    """Wait until a condition holds.
+
+    Args:
+        check: Returns whether it holds.
+    """
+    async with asyncio.timeout(10):
+        while not check():  # noqa: ASYNC110 -- the state is a thread's, which sets no asyncio event
+            await asyncio.sleep(0.01)
+
+
 async def _end_first_task(helpers: _Helpers, model: str, end: str) -> str:
     """Start a helper and end its first task early.
 
@@ -340,6 +351,123 @@ async def test_a_helper_that_ended_early_continues_with_its_first_task(
     assert ("limit reached" if end == "failed" else "stopped") in known
     assert ("started again" in text) is says_so
     assert text.endswith(f"(helper id: {helper})")
+
+
+async def test_a_stopped_follow_up_that_never_started_leaves_the_helpers_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The next follow-up counts only the task that the session holds, and no note says that the stopped one worked."""
+    helpers = _Helpers(monkeypatch)
+    text = await helpers.run("one", model="codex-cli/gpt")
+    helper = text.rsplit(" ", 1)[1].rstrip(")")
+    helpers.release.clear()
+    others = [asyncio.create_task(helpers.run(f"busy {index}")) for index in range(SUBAGENT_MAX_RUNNING)]
+    await _until_true(lambda: helpers.running == SUBAGENT_MAX_RUNNING)
+    queued = asyncio.create_task(helpers.run("two", helper=helper))
+    await _until_true(lambda: len(helpers.runs.all()) == SUBAGENT_MAX_RUNNING + 2)
+    run = helpers.runs.all()[-1]
+    assert subagents.get_subagent_stops().stop(run.call_id, "ada") == "stopped"
+    assert "work there" not in await queued
+    assert not run.began
+    helpers.release.set()
+    await asyncio.gather(*others)
+    assert (await helpers.run("three", helper=helper)).startswith("cli did three")
+    assert [task.task for task in helpers.threads[-1].earlier] == ["one"]
+    assert len(helpers.threads) == 2
+
+
+async def test_stop_of_the_turn_keeps_the_session_of_a_queued_follow_up(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The user stops the chat while a follow-up waits: the next message resumes the session of its first task."""
+    events: list[dict[str, Any]] = []
+    seen: list[tuple[str, bool, int]] = []
+    working = 0
+    first = HelperTask("a" * 12, "codex-cli/gpt", None, "one", "did one")
+
+    async def child(_react: Any, **kwargs: Any) -> str:
+        """Record the session of the task, and hold the tasks that keep every place.
+
+        Args:
+            _react: Unused.
+            **kwargs: The turn's options.
+
+        Returns:
+            The report.
+        """
+        nonlocal working
+        task = kwargs["fields"]["task"]
+        seen.append((task, kwargs["state_file"].exists(), len(kwargs["history"])))
+        if task.startswith("busy"):
+            working += 1
+            await asyncio.sleep(3600)
+        return "looked"
+
+    async def busy(react: Any) -> str:
+        """Fill every place, queue the follow-up, then work on.
+
+        Args:
+            react: The main turn's program.
+
+        Returns:
+            Nothing.
+        """
+        tool = react.tools[SUBAGENT_TOOL]
+        for index in range(SUBAGENT_MAX_RUNNING):
+            await asyncio.to_thread(tool, task=f"busy {index}", model="codex-cli/gpt", wait=False)
+        await _until_true(lambda: working == SUBAGENT_MAX_RUNNING)
+        await asyncio.to_thread(tool, task="two", helper=first.helper, wait=False)
+        await asyncio.sleep(3600)
+        return ""
+
+    async def follow_up(react: Any) -> str:
+        """Send the helper on.
+
+        Args:
+            react: The main turn's program.
+
+        Returns:
+            The tool's text.
+        """
+        return await asyncio.to_thread(react.tools[SUBAGENT_TOOL], task="three", helper=first.helper)
+
+    chat_file = tmp_path / "chat" / cli_turn.CLI_SESSION_FILE
+    session = cli_turn.helper_session_file(chat_file, first.helper, 0)
+    _write_state(session, provider="codex-cli", cwd=str(tmp_path), resume_id="s1")
+    cli_turn.mark_helper_done(session, 1)
+
+    turn = asyncio.create_task(_tagged_turn(monkeypatch, tmp_path, "ask GPT", busy, child, (first,), events=events))
+    starts = lambda: [event["data"] for event in events if event["event"] == "tool_start"]  # noqa: E731
+    await _until_true(lambda: any(data["arguments"].get("task") == "two" for data in starts()))
+    turn.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(turn, 20)
+
+    queued = next(data for data in starts() if data["arguments"].get("task") == "two")
+    assert queued["not_started"]
+    assert queued["id"] not in [event["data"]["id"] for event in events if event["event"] == "subagent_began"]
+    stored = _stored(queued["id"], "codex-cli/gpt", status="error", helper=first.helper, task="two")
+    stored["payload"]["not_started"] = True
+    earlier = (first, *stored_helpers([stored]))
+    text = await _tagged_turn(monkeypatch, tmp_path, "go on", follow_up, child, earlier)
+    assert "looked" in text["reply"]
+    assert "two" not in [task for task, *_ in seen]
+    assert seen[-1] == ("three", True, 2)
+
+
+async def test_a_helper_whose_only_task_never_started_can_still_get_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The next task runs on the same model and effort, and it is the first in the helper's session."""
+    call = _stored("a" * 12, "codex-cli/gpt", status="error", effort="high", result="The user stopped it.")
+    call["payload"]["not_started"] = True
+    earlier = stored_helpers([call])
+    assert (earlier[0].began, "did not start" in earlier[0].report) == (False, True)
+    assert "before it started" in helpers_note((), earlier, _CATALOG)
+    helpers = _Helpers(monkeypatch, earlier)
+    text = await helpers.run("go on", helper="a" * 12)
+    assert text.startswith("cli did go on")
+    assert helpers.threads[0].earlier == ()
+    start = helpers.turn.events[0]["data"]["arguments"]
+    assert (start["model"], start["effort"]) == ("codex-cli/gpt", "high")
 
 
 def test_a_stored_task_that_ended_with_no_report_can_continue() -> None:

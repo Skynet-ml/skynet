@@ -14,12 +14,14 @@ import pytest
 from core.service_gateway.agents import cli_turn, pi_bridge
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.subagent_runs import (
+    SUBAGENT_BEGAN_EVENT,
     SUBAGENT_COLLECTED_EVENT,
     SUBAGENT_NOTICES_EVENT,
     SUBAGENT_TASKS_TOOL,
     SubagentNotice,
     SubagentRun,
     SubagentRuns,
+    ToolRequest,
     subagent_notices,
     subagent_tasks_tool,
 )
@@ -89,9 +91,64 @@ async def test_a_call_without_wait_returns_at_once_and_its_result_comes_later(mo
     helpers.release.set()
     ended = _lines(await asyncio.to_thread(tasks, action="wait"))
     assert [(line["state"], line["result"]) for line in ended] == [("done", "did look")]
-    assert [mark["event"] for mark in helpers.marks] == [SUBAGENT_COLLECTED_EVENT]
+    assert [mark["event"] for mark in helpers.marks] == [SUBAGENT_BEGAN_EVENT, SUBAGENT_COLLECTED_EVENT]
     assert "every result" in await asyncio.to_thread(tasks, action="wait")
     assert _lines(await asyncio.to_thread(tasks, action="wait", helpers=[helper]))[0]["result"] == "did look"
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_an_answer_counts_as_read_only_when_the_cli_is_still_there(gone: bool) -> None:
+    """A CLI that hung up before its answer did not get the result, so the result stays for later."""
+    request, told = ToolRequest(), []
+    request.receipts.append(lambda: told.append("read"))
+    if gone:
+        request.gone.set()
+    request.answered()
+    assert told == ([] if gone else ["read"])
+    assert request.receipts == []
+
+
+def test_the_folder_note_names_each_helper_once_and_says_who_works_and_who_waits() -> None:
+    """A helper with two tasks is one name, and a task that ended or never began is no danger."""
+    runs = SubagentRuns(lambda _event: None)
+
+    def add(call: str, helper: str, begin: bool = True, writes: bool = True) -> SubagentRun:
+        """Add one task.
+
+        Args:
+            call: The call's id.
+            helper: The helper's id.
+            begin: Whether the task works, or waits for its place.
+            writes: Whether it can change files.
+
+        Returns:
+            The task.
+        """
+        run = SubagentRun(call, helper, "m", None, "t", threading.Event(), writes=writes)
+        runs.add(run)
+        if begin:
+            runs.begin(run)
+        return run
+
+    done, twice = add("c1", "done"), add("c2", "twice")
+    done.finish("done", "")
+    never = add("c3", "never", begin=False)
+    add("c4", "twice", begin=False)
+    add("c8", "twice")
+    add("c5", "reader", writes=False)
+    waits = add("c6", "waits", begin=False)
+    add("c9", "waits", begin=False)
+    one = add("c7", "one")
+    never.finish("stopped", "")
+    note = one.folder_note()
+    assert "Now, these subagents also work there: twice; these wait to start" in note
+    assert "later: waits." in note
+    assert [note.count(name) for name in ("twice", "waits", "done", "never", "reader")] == [1, 1, 0, 0, 0]
+    assert never.folder_note() == ""
+    one.finish("done", "")
+    twice.finish("done", "")
+    waits.finish("stopped", "")
+    assert "When it ended, these subagents also worked there: twice; these waited to start" in one.folder_note()
 
 
 async def test_the_main_agent_stops_one_subagent_and_the_other_goes_on(monkeypatch: pytest.MonkeyPatch) -> None:

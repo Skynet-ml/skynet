@@ -206,11 +206,14 @@ async def test_helpers_that_write_in_one_folder_at_one_time_are_named(monkeypatc
         assert "run them one after the other" not in await cli.text(SUBAGENT_TOOL, task="one", wait=False)
         second = await cli.text(SUBAGENT_TOOL, task="two", model="codex-cli/gpt", wait=False)
         one, two = helpers.runs.all()
-        assert f"and so can {one.helper} at the same time" in second
+        assert f"these subagents also work there: {one.helper}." in second
         assert second.endswith(f"(helper id: {two.helper})")
         helpers.release.set()
         rows = [json.loads(line) for line in (await cli.text(SUBAGENT_TASKS_TOOL, action="wait")).splitlines()]
-        assert [run.helper in row["shared_folder"] for run, row in zip((two, one), rows, strict=True)] == [True, True]
+        # The first that ended names the other, which worked still. The other then worked alone.
+        assert len(rows) == 2
+        notes = {row["helper"]: row.get("shared_folder", "") for row in rows}
+        assert [two.helper in notes[one.helper], one.helper in notes[two.helper]].count(True) == 1
         assert "one after the other" not in await cli.text(SUBAGENT_TOOL, task="three")
 
 
