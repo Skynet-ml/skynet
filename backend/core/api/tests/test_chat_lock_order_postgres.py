@@ -19,12 +19,13 @@ from uuid import uuid4
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, create_engine, event, select, text, update
+from sqlalchemy import Engine, create_engine, delete, event, select, text, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from ...storage.models import AgentConversationModel, Base, ChatScheduleModel, ChatShareGrantModel, UserModel
 from ...worker.chat_schedules import NewSchedule, create_schedule
+from .. import account_data_service
 from ..account_data_service import delete_account
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -47,6 +48,11 @@ _LOCKS = re.compile(
     r"|(DELETE FROM|UPDATE) (agent_conversations|chat_schedules)\b"
     r"|UPDATE chat_share_grants\b",
     re.DOTALL,
+)
+
+# The rows of a chat that its old owner still has after a transfer: a schedule and a grant.
+_GIVEN_LOCKS = re.compile(
+    r"SELECT .* FROM chat_schedules\b.* FOR UPDATE|(DELETE FROM|UPDATE) (chat_schedules|chat_share_grants)\b", re.DOTALL
 )
 
 _Act = Callable[[Engine], int]
@@ -110,13 +116,14 @@ def database() -> Iterator[Engine]:
         admin.dispose()
 
 
-def _call(engine: Engine, method: str, path: str, **body: Any) -> int:
-    """Send one request of the owner to the real chat and sharing routes.
+def _call(engine: Engine, method: str, path: str, caller: str = _OWNER, **body: Any) -> int:
+    """Send one request to the real chat and sharing routes.
 
     Args:
         engine: The database.
         method: The HTTP method.
         path: The path below ``/agent/conversations``.
+        caller: Who sends it.
         **body: The JSON body.
 
     Returns:
@@ -127,7 +134,7 @@ def _call(engine: Engine, method: str, path: str, **body: Any) -> int:
     app.include_router(create_agent_history_router(job_store=store))
     app.include_router(create_chat_share_router(job_store=store))
     app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
-        username=_OWNER, role="user", groups=()
+        username=caller, role="user", groups=()
     )
     try:
         return TestClient(app).request(method, f"/agent/conversations{path}", json=body or None).status_code
@@ -226,7 +233,7 @@ def _promote(engine: Engine) -> int:
     return _call(engine, "PATCH", f"/{_CHAT}/sharing/members/{_MEMBER}", role="editor")
 
 
-def _together(engine: Engine, first: _Act, second: _Act) -> tuple[int, int]:
+def _together(engine: Engine, first: _Act, second: _Act, locks: re.Pattern[str] = _LOCKS) -> tuple[int, int]:
     """Run two transactions that both hold their first lock, when the lock order lets them.
 
     The second starts when the first has a lock. Each then waits until the other
@@ -236,6 +243,7 @@ def _together(engine: Engine, first: _Act, second: _Act) -> tuple[int, int]:
         engine: The database.
         first: The transaction that gets its lock first.
         second: The other one.
+        locks: The statements that count as the first lock.
 
     Returns:
         The result of each.
@@ -254,7 +262,7 @@ def _together(engine: Engine, first: _Act, second: _Act) -> tuple[int, int]:
         """
         # A route runs in another thread than its caller, so the connection's own mark names the transaction.
         name = connection.info.get("side")
-        if name is None or name in paused or not _LOCKS.search(statement):
+        if name is None or name in paused or not locks.search(statement):
             return
         paused.add(name)
         held[name].set()
@@ -423,3 +431,180 @@ def test_a_delete_of_many_chats_locks_them_in_id_order(database: Engine, delete:
             holder.rollback()
         assert deleting.result(timeout=30) == done
     assert _owner(database) is None
+
+
+def _as_member(act: str, **body: Any) -> _Act:
+    """Name a request of the member, who owns the chat after the transfer.
+
+    Args:
+        act: The method and the path below the chat.
+        **body: The JSON body.
+
+    Returns:
+        The transaction.
+    """
+    method, _, path = act.partition(" ")
+    return lambda engine: _call(engine, method, f"/{_CHAT}{path}", caller=_MEMBER, **body)
+
+
+def _member_turn(engine: Engine) -> int:
+    """Claim the chat for a turn of its new owner.
+
+    Args:
+        engine: The database.
+
+    Returns:
+        200; a refusal raises instead.
+    """
+    _turn_owner(SimpleNamespace(engine=engine), _CHAT, _MEMBER, attaches_media=False, trust_mode="supervised")
+    return 200
+
+
+def _member_bulk_delete(engine: Engine) -> int:
+    """Delete the chat as its new owner, in a request for many.
+
+    Args:
+        engine: The database.
+
+    Returns:
+        The status code.
+    """
+    return _call(engine, "POST", "/bulk-delete", caller=_MEMBER, ids=[_CHAT])
+
+
+def _delete_member_account(engine: Engine) -> int:
+    """Delete the new owner's account.
+
+    Args:
+        engine: The database.
+
+    Returns:
+        204, as the route does.
+    """
+    with Session(engine) as session:
+        delete_account(session, _MEMBER, registry_for=lambda: None)
+        session.commit()
+    return 204
+
+
+@pytest.mark.parametrize("other", [_member_turn, _as_member("POST /sharing/members", username=_GUEST, role="editor")])
+def test_a_given_chat_is_free_while_its_old_owners_account_goes(
+    database: Engine, monkeypatch: pytest.MonkeyPatch, other: _Act
+) -> None:
+    """The new owner works in the chat while the account delete waits for the image registry (SCH-n-1)."""
+    assert _transfer(database) == 200
+    asked, answer = threading.Event(), threading.Event()
+
+    def delete_repository(_owner_name: str) -> None:
+        """Wait, as a slow registry does.
+
+        Args:
+            _owner_name: Not used.
+        """
+        asked.set()
+        answer.wait(30)
+
+    monkeypatch.setattr(account_data_service, "delete_copies", lambda _owner_name: None)
+    registry: Any = SimpleNamespace(region=None, delete_repository=delete_repository)
+
+    def delete() -> None:
+        """Delete the old owner's account."""
+        with Session(database) as session:
+            delete_account(session, _OWNER, registry_for=lambda: registry)
+            session.commit()
+
+    with ThreadPoolExecutor(2) as pool:
+        deleting = pool.submit(delete)
+        try:
+            assert asked.wait(30)
+            assert pool.submit(other, database).result(timeout=5) == 200
+            assert not deleting.done()
+        finally:
+            answer.set()
+        deleting.result(30)
+    assert (_owner(database), _schedules(database)) == (_MEMBER, 0)
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("PUT", "/sharing", {"general_access": "restricted"}),
+        ("POST", "/sharing/members", {"username": _MEMBER, "role": "viewer"}),
+        ("PATCH", f"/sharing/members/{_MEMBER}", {"role": "viewer"}),
+        ("POST", "/sharing/transfer", {"username": _MEMBER}),
+    ],
+)
+def test_a_stranger_does_not_wait_for_the_chat(database: Engine, method: str, path: str, body: dict[str, str]) -> None:
+    """A stranger's 404 comes at once while the chat is locked, as for a chat that does not exist (SCH-n-2)."""
+    with ThreadPoolExecutor(1) as pool, Session(database) as holder:
+        holder.execute(select(AgentConversationModel.id).with_for_update())
+        asking = pool.submit(lambda: _call(database, method, f"/{_CHAT}{path}", caller=_GUEST, **body))
+        try:
+            assert asking.result(timeout=5) == 404
+        finally:
+            holder.rollback()
+
+
+@pytest.mark.parametrize(
+    ("change", "done"), [(_delete, 204), (_bulk_delete, 200), (_delete_account, 204), (_promote, 200), (_transfer, 200)]
+)
+def test_many_schedules_are_locked_in_id_order(database: Engine, change: _Act, done: int) -> None:
+    """While the lowest schedule is locked elsewhere, the change holds no later one."""
+    with Session(database) as session:
+        # The higher id is stored first, so the stored order is not the id order.
+        for chat_id, schedule_id in ((_CHAT, "schedule-2"), ("chat-b", "schedule-1")):
+            session.execute(
+                update(ChatScheduleModel)
+                .where(ChatScheduleModel.conversation_id == chat_id)
+                .values(id=schedule_id, conversation_id=_CHAT)
+                .execution_options(synchronize_session=False)
+            )
+        session.commit()
+    with ThreadPoolExecutor(1) as pool, Session(database) as holder, Session(database) as probe:
+        holder.execute(select(ChatScheduleModel.id).where(ChatScheduleModel.id == "schedule-1").with_for_update())
+        changing = pool.submit(change, database)
+        with pytest.raises(TimeoutError):
+            changing.result(timeout=1)
+        try:
+            probe.execute(
+                select(ChatScheduleModel.id).where(ChatScheduleModel.id == "schedule-2").with_for_update(nowait=True)
+            )
+        except OperationalError as error:
+            pytest.fail(f"The change holds a later schedule: {error.orig}")
+        finally:
+            probe.rollback()
+            holder.rollback()
+        assert changing.result(timeout=30) == done
+
+
+@pytest.mark.parametrize("account_first", [True, False])
+@pytest.mark.parametrize(
+    ("other", "after", "before"),
+    [
+        (_as_member("DELETE "), 204, 204),
+        (_member_bulk_delete, 200, 200),
+        (_delete_member_account, 204, 204),
+        (_purge, 1, 1),
+        (_as_member(f"PATCH /sharing/members/{_OWNER}", role="editor"), 404, 200),
+    ],
+)
+def test_an_account_delete_and_the_new_owners_change_do_not_deadlock(
+    database: Engine, other: _Act, after: int, before: int, account_first: bool
+) -> None:
+    """The old owner's schedule and grant in the chat go in one order, without a lock on the chat."""
+    assert _transfer(database) == 200
+    old = datetime.now(UTC) - timedelta(days=60)
+    with Session(database) as session:
+        session.execute(delete(AgentConversationModel).where(AgentConversationModel.id != _CHAT))
+        session.execute(update(AgentConversationModel).values(updated_at=old))
+        # The purge takes a chat with an ended schedule; an old owner who may only read can resume theirs.
+        session.execute(
+            update(ChatScheduleModel).values(status="ended" if other is _purge else "active", updated_at=old)
+        )
+        session.execute(update(ChatShareGrantModel).values(role="viewer"))
+        session.commit()
+    if account_first:
+        assert _together(database, _delete_account, other, _GIVEN_LOCKS) == (204, after)
+    else:
+        assert _together(database, other, _delete_account, _GIVEN_LOCKS) == (before, 204)
+    assert _schedules(database) == 0

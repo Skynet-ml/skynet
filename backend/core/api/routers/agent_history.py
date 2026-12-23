@@ -1268,6 +1268,7 @@ def purge_stale_conversations(engine: Engine, *, threshold_days: int) -> int:
             ),
             AgentConversationModel.updated_at < cutoff,
         )
+        delete_chat_schedules(session, list(stale))
         deleted = (
             session.query(AgentConversationModel)
             .filter(AgentConversationModel.id.in_(list(stale)))
