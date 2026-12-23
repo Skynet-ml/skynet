@@ -109,10 +109,11 @@ function trialTools(early, guess, signal) {
  * Watches the replies of a turn for a script.
  *
  * `tool` is the name of the script tool, `early` maps the script name of each allowed tool to its
- * own name, `others` lists the script names of all other tools, `guess` asks the backend for a call, and `trial(program, call, {signal, timeoutMs})`
- * runs a program in a machine of its own whose tools are `call(name, args)`.
+ * own name, `others` lists the script names of all other tools, and `guess` asks the backend for a
+ * call. `trials` is the machine for the trials (early-trial.mjs), and `saved` gives the state that
+ * they start from.
  */
-export function watchScripts(pi, { tool, early, others, guess, trial }) {
+export function watchScripts(pi, { tool, early, others, guess, trials, saved }) {
   const names = new Set(early.keys());
   const allowed = new Set(early.values());
   let index = null;
@@ -135,6 +136,7 @@ export function watchScripts(pi, { tool, early, others, guess, trial }) {
       index = event.contentIndex;
       last = "";
       read = 0;
+      trials.warm();
     }
     // Only the first script of a reply: a later one can depend on what the first one does.
     if (event.contentIndex !== index || typeof block?.arguments?.code !== "string") return;
@@ -148,13 +150,15 @@ export function watchScripts(pi, { tool, early, others, guess, trial }) {
     stop();
     const control = new AbortController();
     running = control;
-    // A trial that fails only means that no call starts early.
-    void trial(program, trialTools(allowed, guess, control.signal), {
+    trials.run(saved(), program, trialTools(allowed, guess, control.signal), {
       signal: control.signal,
       timeoutMs: TRIAL_MS,
-    }).catch(() => {});
+    });
   });
   // The real script runs now, or the turn is over.
   pi.on("tool_execution_start", stop);
-  pi.on("agent_end", stop);
+  pi.on("agent_end", () => {
+    stop();
+    trials.close();
+  });
 }

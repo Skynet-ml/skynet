@@ -16,6 +16,7 @@ import { Worker } from "node:worker_threads";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { watchScripts } from "./early-calls.mjs";
+import { TrialMachine } from "./early-trial.mjs";
 
 type ToolSpec = { name: string; description?: string; parameters?: Record<string, unknown> };
 type Reply = { ok: boolean; error?: string; [key: string]: any };
@@ -77,11 +78,23 @@ function find(path: string): string {
   return found;
 }
 
+/** Starts the thread of one machine. */
+function startThread(sizes: { memoryBytes: number; stateBytes: number }, stopFlag: Int32Array): Worker {
+  return new Worker(new URL("./code-mode-machine.mjs", import.meta.url), {
+    env: {},
+    workerData: {
+      ...sizes,
+      quickjs: pathToFileURL(find("quickjs-wasi/dist/index.js")).href,
+      wasmPath: find("quickjs-wasi/quickjs.wasm"),
+      jiti: pathToFileURL(find("jiti/lib/jiti.mjs")).href,
+      stopFlag,
+    },
+  });
+}
+
 /** The worker thread with the machine. A thread that dies or hangs gives way to one with the last saved state. */
 class Machine {
   private worker?: Worker;
-  private closed = false;
-  private end?: () => void;
   private stopFlag = new Int32Array(new SharedArrayBuffer(4));
   private script?: Script & { run: string };
 
@@ -92,32 +105,10 @@ class Machine {
     public saved: Saved,
   ) {}
 
-  /** Gives a machine that starts from the same state. What it does never comes back here. */
-  copy(): Machine {
-    return new Machine(this.sizes, this.tools, this.saved);
-  }
-
-  /** Ends the thread at once, for a machine whose state nobody needs. */
-  close() {
-    this.closed = true;
-    this.end?.();
-  }
-
   /** Starts the thread. Returns whether the variables of earlier scripts came back. */
   async open(): Promise<boolean> {
-    if (this.closed) throw new Error("The machine is closed");
-    const worker = new Worker(new URL("./code-mode-machine.mjs", import.meta.url), {
-      env: {},
-      workerData: {
-        ...this.sizes,
-        quickjs: pathToFileURL(find("quickjs-wasi/dist/index.js")).href,
-        wasmPath: find("quickjs-wasi/quickjs.wasm"),
-        jiti: pathToFileURL(find("jiti/lib/jiti.mjs")).href,
-        stopFlag: this.stopFlag,
-      },
-    });
+    const worker = startThread(this.sizes, this.stopFlag);
     worker.unref();
-    this.end = () => void worker.terminate();
     Atomics.store(this.stopFlag, 0, 0);
     let key = "";
     return await new Promise<boolean>((resolve, reject) => {
@@ -351,37 +342,16 @@ export default async function (pi: ExtensionAPI) {
 
     if (ready.early) {
       const byName = new Map(declared.map(({ name, js }) => [name, js]));
+      // It keeps no state of its own, so it sends none back.
+      const sizes = { memoryBytes, stateBytes: 0 };
+      const flag = () => new Int32Array(new SharedArrayBuffer(4));
       watchScripts(pi, {
         tool: ready.spec.name,
         early: new Map(ready.early.filter((name: string) => byName.has(name)).map((name: string) => [byName.get(name), name])),
         others: declared.filter(({ name }) => !ready.early.includes(name)).map(({ js }) => js),
         guess: (body: Record<string, unknown>) => step("guess", body),
-        /** Runs a program beside the real scripts, in a machine that starts from their state and then goes away. */
-        trial: async (
-          code: string,
-          call: (name: string, args: unknown) => Promise<unknown>,
-          { signal, timeoutMs }: { signal: AbortSignal; timeoutMs: number },
-        ) => {
-          const copy = machine.copy();
-          const close = () => copy.close();
-          signal.addEventListener("abort", close, { once: true });
-          const timer = setTimeout(close, timeoutMs);
-          try {
-            await copy.open();
-            if (signal.aborted) return;
-            await copy.run("early", code, timeoutMs, (message) => {
-              // Every other request leaves the machine, so it gets no answer.
-              if (message.type !== "call" || message.kind !== "call") return;
-              void call(message.name, JSON.parse(message.args)).then((value) =>
-                copy.settle("early", message.id, JSON.stringify({ ok: true, value })),
-              );
-            });
-          } finally {
-            clearTimeout(timer);
-            signal.removeEventListener("abort", close);
-            close();
-          }
-        },
+        trials: new TrialMachine(() => startThread(sizes, flag()), declared),
+        saved: () => machine.saved,
       });
     }
   } catch (error) {
