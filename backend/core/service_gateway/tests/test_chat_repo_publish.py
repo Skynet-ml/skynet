@@ -5,12 +5,15 @@ from __future__ import annotations
 import asyncio
 import base64
 import subprocess
+import sys
+import unicodedata
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
+import regex
 
 from core.connectors import github_publish
 from core.connectors.github_publish import PublishedChange
@@ -425,19 +428,35 @@ def test_a_long_diff_is_cut_with_every_file_still_listed(chat: Chat) -> None:
     assert notice < change.detail.index("a.txt") < change.detail.index("diff --git")
 
 
-@pytest.mark.parametrize(
-    "char",
-    [
-        "\u034f", "\u115f", "\u1160", "\u2800", "\u3164", "\uffa0", "\ufe00", "\ufe0f", "\U000e0100",
-        "\U000e01ef", "\ue000", "\u0378", "\u200b", "\u202e",
-    ],
-)  # fmt: skip
-def test_no_blank_character_passes(char: str) -> None:
-    """Check that a name with a character that shows as nothing is refused, and that the diff shows its number."""
+def test_no_code_point_that_a_reader_cannot_see_passes() -> None:
+    """Check every code point: a hidden or blank one is refused in a path and escaped in the diff, and no other is."""
+    ignorable = regex.compile(r"\p{Default_Ignorable_Code_Point}")
+    # Assigned as letters, marks or symbols, but drawn as empty space.
+    blank = {0x2800, 0x13441, 0x13442, 0x16FE4, 0x1D159}
+    wrong = []
+    for number in range(sys.maxunicode + 1):
+        char = chr(number)
+        category = unicodedata.category(char)
+        hidden = (
+            number in blank
+            or category[0] == "C"
+            or (category[0] == "Z" and char != " ")
+            or ignorable.match(char) is not None
+        )
+        if chat_repo_publish._odd(char) != (hidden or char == "\\"):
+            wrong.append(f"path {number:x}")
+        if char == "\r":
+            shown = "\u240d"
+        elif not hidden or char in "\n\t":
+            shown = char
+        else:
+            shown = f"\\u{number:04x}" if number < 0x10000 else f"\\U{number:08x}"
+        if chat_repo_publish._visible(char) != shown:
+            wrong.append(f"diff {number:x}")
+
+    assert wrong == []
     with pytest.raises(ChangeRefusedError, match="cannot send"):
-        chat_repo_publish._check_path(f"src/a{char}.py")
-    number = f"\\u{ord(char):04x}" if ord(char) < 0x10000 else f"\\U{ord(char):08x}"
-    assert chat_repo_publish._visible(f"a{char}b") == f"a{number}b"
+        chat_repo_publish._check_path("src/a\u180d.py")
 
 
 def test_letters_of_every_script_pass() -> None:

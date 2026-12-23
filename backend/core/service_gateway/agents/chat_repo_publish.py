@@ -65,11 +65,19 @@ _TOO_LARGE_EXIT = 73
 _OUT = ".skynet-upload/changes"
 _NO_GIT = r"\( -iname .git -prune \) -o"
 _ATTRIBUTE_FILES = (".gitignore", ".gitattributes")
-# Control, format, line and paragraph separator, surrogate, private and unassigned characters: they hide or
-# reorder text on the card, or show as nothing or as a box.
-_UNSEEN = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs", "Co", "Cn"})
-# These count as letters, marks or symbols, but show as nothing: joiner, Hangul fillers, blank Braille.
-_BLANK = frozenset("\u034f\u115f\u1160\u2800\u3164\uffa0")
+# Every control, format, separator, surrogate, private and unassigned character: they hide or reorder text on
+# the card, or show as nothing, as a box or as a common space. Only the common space itself is fine.
+_UNSEEN = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp", "Zs"})
+# The whole Default_Ignorable_Code_Point property of Unicode 17.0 (DerivedCoreProperties.txt), which Python's
+# unicodedata does not have. Some of these count as letters or marks, but a font shows nothing for them.
+_IGNORABLE = (
+    (0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F),
+    (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF),
+)  # fmt: skip
+# Not in that property, but drawn as empty space: blank Braille, two Egyptian blanks, the Khitan filler and the
+# null notehead.
+_BLANK = frozenset("\u2800\U00013441\U00013442\U00016fe4\U0001d159")
 # The first line, so a reader who does not scroll sees it.
 _CUT_NOTICE = (
     f"DIFF TRUNCATED: only the first {MAX_SHOWN_DIFF_BYTES // 1000} KB of the diff show here. The pull request holds "
@@ -245,12 +253,12 @@ def _unseen(char: str) -> bool:
     Returns:
         Whether the card must not show it as it is.
     """
+    if char == " ":
+        return False
     return (
         unicodedata.category(char) in _UNSEEN
         or char in _BLANK
-        # The variation selectors.
-        or "\ufe00" <= char <= "\ufe0f"
-        or "\U000e0100" <= char <= "\U000e01ef"
+        or any(first <= ord(char) <= last for first, last in _IGNORABLE)
     )
 
 
