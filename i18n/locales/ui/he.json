@@ -4945,6 +4945,7 @@
   "agent.subagents.open_named": "פתיחת סוכן המשנה: {title}",
   "agent.subagents.stop": "עצירה",
   "agent.subagents.stop_all": "עצירת הכול",
+  "agent.subagents.working_count": "פעילים: {working}",
   "agent.subagents.status.running": "פועל",
   "agent.subagents.status.done": "הסתיים",
   "agent.subagents.status.failed": "נכשל",

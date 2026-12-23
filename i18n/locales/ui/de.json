@@ -4945,6 +4945,7 @@
   "agent.subagents.open_named": "Subagent öffnen: {title}",
   "agent.subagents.stop": "Stoppen",
   "agent.subagents.stop_all": "Alle stoppen",
+  "agent.subagents.working_count": "aktiv: {working}",
   "agent.subagents.status.running": "Läuft",
   "agent.subagents.status.done": "Fertig",
   "agent.subagents.status.failed": "Fehlgeschlagen",

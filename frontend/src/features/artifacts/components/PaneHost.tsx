@@ -657,6 +657,12 @@ export function PaneHost({
       if (background.runsDot)
         return { text: msg("artifacts.optimizations_tab.ended"), mark: "unread" };
     }
+    if (kind === "subagents" && subagents?.items.length) {
+      // Shown only while a subagent works; idle subagents need no note on the row.
+      const counts = subagentCounts(subagents.items);
+      if (counts.working > 0)
+        return { text: formatMsg("agent.subagents.working_count", { working: counts.working }), mark: "working" };
+    }
     if (kind === "library" && library.shares.length > 0)
       return { text: formatMsg("artifacts.overview.shared", { count: library.shares.length }) };
     return null;

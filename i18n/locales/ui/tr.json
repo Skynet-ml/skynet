@@ -4945,6 +4945,7 @@
   "agent.subagents.open_named": "Alt ajanı aç: {title}",
   "agent.subagents.stop": "Durdur",
   "agent.subagents.stop_all": "Tümünü durdur",
+  "agent.subagents.working_count": "çalışan: {working}",
   "agent.subagents.status.running": "Çalışıyor",
   "agent.subagents.status.done": "Bitti",
   "agent.subagents.status.failed": "Başarısız",

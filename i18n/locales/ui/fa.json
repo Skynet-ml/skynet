@@ -4945,6 +4945,7 @@
   "agent.subagents.open_named": "باز کردن زیرعامل: {title}",
   "agent.subagents.stop": "توقف",
   "agent.subagents.stop_all": "توقف همه",
+  "agent.subagents.working_count": "فعال: {working}",
   "agent.subagents.status.running": "در حال کار",
   "agent.subagents.status.done": "پایان یافت",
   "agent.subagents.status.failed": "ناموفق",

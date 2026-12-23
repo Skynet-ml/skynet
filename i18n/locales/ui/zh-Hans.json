@@ -4945,6 +4945,7 @@
   "agent.subagents.open_named": "打开子代理：{title}",
   "agent.subagents.stop": "停止",
   "agent.subagents.stop_all": "全部停止",
+  "agent.subagents.working_count": "进行中：{working}",
   "agent.subagents.status.running": "进行中",
   "agent.subagents.status.done": "已完成",
   "agent.subagents.status.failed": "失败",

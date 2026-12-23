@@ -4945,6 +4945,7 @@
   "agent.subagents.open_named": "하위 에이전트 열기: {title}",
   "agent.subagents.stop": "중지",
   "agent.subagents.stop_all": "모두 중지",
+  "agent.subagents.working_count": "실행 중: {working}",
   "agent.subagents.status.running": "실행 중",
   "agent.subagents.status.done": "완료",
   "agent.subagents.status.failed": "실패",

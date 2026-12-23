@@ -4945,6 +4945,7 @@
   "agent.subagents.open_named": "Відкрити субагента: {title}",
   "agent.subagents.stop": "Зупинити",
   "agent.subagents.stop_all": "Зупинити всі",
+  "agent.subagents.working_count": "у роботі: {working}",
   "agent.subagents.status.running": "У роботі",
   "agent.subagents.status.done": "Завершено",
   "agent.subagents.status.failed": "Збій",

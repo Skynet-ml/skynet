@@ -4945,6 +4945,7 @@
   "agent.subagents.open_named": "فتح الوكيل الفرعي: {title}",
   "agent.subagents.stop": "إيقاف",
   "agent.subagents.stop_all": "إيقاف الكل",
+  "agent.subagents.working_count": "قيد العمل: {working}",
   "agent.subagents.status.running": "قيد العمل",
   "agent.subagents.status.done": "انتهى",
   "agent.subagents.status.failed": "فشل",

@@ -4945,6 +4945,7 @@
   "agent.subagents.open_named": "サブエージェントを開く: {title}",
   "agent.subagents.stop": "停止",
   "agent.subagents.stop_all": "すべて停止",
+  "agent.subagents.working_count": "実行中: {working}",
   "agent.subagents.status.running": "実行中",
   "agent.subagents.status.done": "完了",
   "agent.subagents.status.failed": "失敗",

@@ -409,6 +409,30 @@ const OPEN_CHIP = '[role="group"] > div';
 const artifactTabs = (host: HTMLElement) =>
   [...host.querySelectorAll(TAB)].map((t) => t.textContent);
 
+void it("the Overview page's Subagents row shows a status while a subagent works", async () => {
+  const { publishSubagents } = await import("../tabs/subagents-tab");
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  const status = () => view.host.querySelector('[data-status="subagents"]');
+  const publish = (over: Record<string, unknown>) =>
+    act(async () =>
+      publishSubagents({
+        items: [{ call: call({ tool: "spawn_subagent", payload: {}, ...over }), children: [] }],
+        formatElapsed: () => "",
+        canStop: () => false,
+        stop() {},
+        stopAll() {},
+      } as never),
+    );
+  assert.equal(status(), null);
+  await publish({ status: "running" });
+  assert.ok(status()?.textContent?.includes(formatMsg("agent.subagents.working_count", { working: 1 })));
+  // An idle subagent needs no note on the row.
+  await publish({ status: "done", endedAt: 1 });
+  assert.equal(status(), null);
+  await act(async () => publishSubagents(null));
+  await view.unmount();
+});
+
 void it("a failed call ends its draft: a new artifact shows the failure, a rewrite reverts", () => {
   const draft = (artifactId: string | null) =>
     ({
