@@ -45,6 +45,16 @@ const UNIT_KEYS: Record<ScheduleFrequency, MessageKey> = {
   monthly: "continuous_tab.schedule.unit.monthly",
 };
 
+/** What a kind of schedule calls its own things; every other word of the editor is the same for all. */
+export interface ScheduleWords {
+  /** The name of the setting. */
+  label: string;
+  /** A day without a run. */
+  none: string;
+  /** The number of runs on a day. */
+  count: (count: number) => string;
+}
+
 /** The rule in words, with its time zone. */
 export function describeSchedule(rule: ScheduleRule): string {
   const { key, params } = scheduleSummary(rule, getActiveIntlLocale());
@@ -55,18 +65,23 @@ export function describeSchedule(rule: ScheduleRule): string {
 }
 
 /**
- * When a continuous plan checks, edited in one calendar card: the schedule
- * in words, one-click presets, a month calendar where the check days are
+ * When a schedule runs, edited in one calendar card: the schedule in
+ * words, one-click presets, a month calendar where the days are
  * picked by clicking dates, and the time and time zone along its foot.
  */
 export function ScheduleEditor({
   value,
   onChange,
   idPrefix,
+  words,
+  compact = false,
 }: {
   value: ScheduleRule;
   onChange: (rule: ScheduleRule) => void;
   idPrefix: string;
+  words: ScheduleWords;
+  /** For a place that is narrow on a wide screen too, such as a chat. */
+  compact?: boolean;
 }) {
   const locale = getActiveIntlLocale();
   const preset = presetOf(value, locale);
@@ -98,9 +113,9 @@ export function ScheduleEditor({
         <Segmented
           value={showCustom ? "custom" : preset}
           onChange={pickPreset}
-          label={msg("continuous_tab.schedule.label")}
+          label={words.label}
           size="sm"
-          className="hidden w-full sm:grid"
+          className={cn("hidden w-full", !compact && "sm:grid")}
           segmentClassName="px-1"
           options={PRESETS.map((p) => ({ value: p, label: msg(PRESET_KEYS[p]) }))}
         />
@@ -109,8 +124,8 @@ export function ScheduleEditor({
           onValueChange={(next) => pickPreset(next as SchedulePreset)}
         >
           <SelectTrigger
-            className="w-full sm:hidden"
-            aria-label={msg("continuous_tab.schedule.label")}
+            className={cn("w-full", !compact && "sm:hidden")}
+            aria-label={words.label}
           >
             <SelectValue />
           </SelectTrigger>
@@ -122,7 +137,7 @@ export function ScheduleEditor({
             ))}
           </SelectContent>
         </Select>
-        <ScheduleCalendar value={value} onChange={onChange} />
+        <ScheduleCalendar value={value} onChange={onChange} words={words} />
       </div>
 
       <div className="flex flex-wrap items-end gap-x-3 gap-y-3 border-t border-border/60 bg-muted/40 px-4 py-3 sm:px-5">

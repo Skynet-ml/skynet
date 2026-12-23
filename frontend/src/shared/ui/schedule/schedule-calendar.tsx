@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { CaretLeft, CaretRight } from "@/shared/ui/icons";
-import { formatMsg, msg } from "@/shared/lib/messages";
+import { msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import type { ScheduleRule } from "@/shared/types/continuous";
 import { cn } from "@/shared/lib/utils";
@@ -21,22 +21,25 @@ import {
   weekdayOf,
   weekdayOrder,
 } from "@/shared/lib/schedule-rule";
+import type { ScheduleWords } from "./schedule-editor";
 
 /** Six rows cover every month, so the grid keeps its height while paging. */
 const CELLS = 42;
 
 /**
  * A month calendar that both shows and sets the schedule: lit dates are the
- * check days, a click on a date turns that one date on or off (on an hourly
+ * days with a run, a click on a date turns that one date on or off (on an hourly
  * rule it opens a clock to pick that date's hours), a weekday heading
- * changes the repeat, and hovering a date reads out its check times.
+ * changes the repeat, and hovering a date reads out its times.
  */
 export function ScheduleCalendar({
   value,
   onChange,
+  words,
 }: {
   value: ScheduleRule;
   onChange: (rule: ScheduleRule) => void;
+  words: ScheduleWords;
 }) {
   const locale = getActiveIntlLocale();
   const reduceMotion = useReducedMotion() ?? false;
@@ -87,10 +90,10 @@ export function ScheduleCalendar({
     const times = hovered < today ? [] : checkTimesOn(value, hovered, today);
     const when =
       times.length === 0
-        ? msg("continuous_tab.schedule.calendar.no_check")
+        ? words.none
         : times.length === 1
           ? formatClock(times[0] ?? value.time, locale)
-          : formatMsg("continuous_tab.schedule.calendar.checks", { count: times.length });
+          : words.count(times.length);
     return `${dayLabel(hovered)} · ${when}`;
   })();
 
@@ -261,6 +264,7 @@ export function ScheduleCalendar({
                     <HourClock
                       title={dayLabel(day)}
                       checks={checks}
+                      words={words}
                       minute={value.time.slice(3)}
                       onToggle={(time) => onChange(toggleSlot(value, day, time, today))}
                     />
@@ -286,11 +290,13 @@ const RING = 108;
 function HourClock({
   title,
   checks,
+  words,
   minute,
   onToggle,
 }: {
   title: string;
   checks: string[];
+  words: ScheduleWords;
   minute: string;
   onToggle: (time: string) => void;
 }) {
@@ -302,7 +308,7 @@ function HourClock({
       <div className="relative mx-auto rounded-full bg-muted/50" style={{ width: DIAL, height: DIAL }}>
         <div className="absolute inset-[34%] grid place-items-center rounded-full bg-background text-center shadow-xs">
           <span className="text-[11px] font-medium leading-tight text-muted-foreground">
-            {msg("continuous_tab.schedule.calendar.checks", { count: checks.length })}
+            {words.count(checks.length)}
           </span>
         </div>
         {Array.from({ length: 24 }, (_, hour) => {

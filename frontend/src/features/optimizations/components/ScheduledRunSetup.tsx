@@ -12,6 +12,7 @@ import type {
   ScheduleRule,
 } from "@/shared/types/continuous";
 import { cn } from "@/shared/lib/utils";
+import { checkWords } from "../lib/check-words";
 import { enableProblem } from "../lib/continuous";
 import { browserTimeZone, defaultRule, scheduleProblem } from "@/shared/lib/schedule-rule";
 import { ScheduleEditor } from "@/shared/ui/schedule/schedule-editor";
@@ -168,7 +169,12 @@ export function ScheduledRunSetup({
             )}
 
             {step === "schedule" && (
-              <ScheduleEditor value={schedule} onChange={setSchedule} idPrefix={idPrefix} />
+              <ScheduleEditor
+                value={schedule}
+                onChange={setSchedule}
+                idPrefix={idPrefix}
+                words={checkWords()}
+              />
             )}
           </motion.div>
         </AnimatePresence>

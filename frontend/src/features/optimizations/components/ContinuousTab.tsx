@@ -12,14 +12,11 @@ import {
   Eye,
   Hourglass,
   type Icon,
-  Info,
   LinkSimple,
   MinusCircle,
   Pause,
-  PencilSimple,
   Play,
   Repeat,
-  Trash,
   TrendUp,
   Trophy,
   Warning,
@@ -60,7 +57,6 @@ import type {
   ContinuousPermitted,
   ContinuousPlan,
   ContinuousState,
-  ScheduleRule,
 } from "@/shared/types/continuous";
 import { modelProviderSlug } from "@/shared/lib/model-provider";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
@@ -76,8 +72,16 @@ import {
   scoreGain,
   type CycleTone,
 } from "../lib/continuous";
-import { browserTimeZone, defaultRule, scheduleProblem } from "@/shared/lib/schedule-rule";
-import { ScheduleEditor, describeSchedule } from "@/shared/ui/schedule/schedule-editor";
+import { describeSchedule } from "@/shared/ui/schedule/schedule-editor";
+import {
+  DeleteButton,
+  ScheduleNote,
+  ScheduleState,
+  ScheduleTimes,
+  SettingRow,
+  StatusLabel,
+} from "@/shared/ui/schedule/schedule-parts";
+import { checkWords } from "../lib/check-words";
 import { ScheduledRunSetup } from "./ScheduledRunSetup";
 
 const STATUS_KEYS: Record<ContinuousCycle["status"], MessageKey> = {
@@ -260,34 +264,19 @@ export function ContinuousTab({
     return (
       <Card className="mt-4 overflow-hidden py-0">
         <CardContent className="divide-y divide-border/50 p-0">
-          <div className="flex items-center justify-between gap-4 p-5 sm:p-6">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <StatusLabel tone="muted">
-                {msg(turnedOn ? "continuous_tab.status.setup" : "continuous_tab.status.off")}
-              </StatusLabel>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
-                    aria-label={msg(
-                      turnedOn ? "continuous_tab.setup_hint" : "continuous_tab.off_hint",
-                    )}
-                  >
-                    <Info className="size-4" aria-hidden="true" />
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent className="max-w-none whitespace-nowrap">
-                  {msg(turnedOn ? "continuous_tab.setup_hint" : "continuous_tab.off_hint")}
-                </TooltipContent>
-              </Tooltip>
-            </div>
-            <Switch
-              checked={turnedOn}
-              disabled={busy}
-              onCheckedChange={setTurnedOn}
-              aria-label={msg("continuous_tab.toggle")}
-            />
+          <div className="p-5 sm:p-6">
+            <ScheduleState
+              tone="muted"
+              label={msg(turnedOn ? "continuous_tab.status.setup" : "continuous_tab.status.off")}
+              hint={msg(turnedOn ? "continuous_tab.setup_hint" : "continuous_tab.off_hint")}
+            >
+              <Switch
+                checked={turnedOn}
+                disabled={busy}
+                onCheckedChange={setTurnedOn}
+                aria-label={msg("continuous_tab.toggle")}
+              />
+            </ScheduleState>
           </div>
           {turnedOn && (
             <ScheduledRunSetup
@@ -307,26 +296,6 @@ export function ContinuousTab({
     return <NotStartedView plan={state.plan} busy={busy} remove={remove} />;
   }
   return <PlanView plan={state.plan} busy={busy} act={act} source={source} minimize={minimize} />;
-}
-
-function StatusLabel({ tone, children }: { tone: "success" | "muted"; children: React.ReactNode }) {
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-1.5 text-sm font-medium",
-        tone === "success" ? "text-[var(--success)]" : "text-muted-foreground",
-      )}
-    >
-      <span
-        aria-hidden
-        className={cn(
-          "size-1.5 rounded-full",
-          tone === "success" ? "bg-[var(--success)]" : "bg-muted-foreground",
-        )}
-      />
-      {children}
-    </span>
-  );
 }
 
 function SectionTitle({ children }: { children: React.ReactNode }) {
@@ -366,7 +335,7 @@ function NotStartedView({
               )}
             </p>
           </div>
-          <DeleteButton busy={busy} remove={remove} />
+          <DeleteButton busy={busy} onDelete={() => void remove()} />
         </div>
         <dl>
           <SettingRow icon={CalendarBlank} label={msg("continuous_tab.schedule.label")}>
@@ -378,30 +347,6 @@ function NotStartedView({
   );
 }
 
-/** Deletes the plan after a second click, so one stray click keeps it. */
-function DeleteButton({ busy, remove }: { busy: boolean; remove: Remove }) {
-  const [confirming, setConfirming] = useState(false);
-  if (!confirming) {
-    return (
-      <Button variant="ghost" size="sm" disabled={busy} onClick={() => setConfirming(true)}>
-        <Trash className="size-4" aria-hidden />
-        {msg("continuous_tab.delete")}
-      </Button>
-    );
-  }
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <Button variant="destructive" size="sm" disabled={busy} onClick={() => void remove()}>
-        <Trash className="size-4" aria-hidden />
-        {msg("continuous_tab.delete.confirm")}
-      </Button>
-      <Button variant="ghost" size="sm" disabled={busy} onClick={() => setConfirming(false)}>
-        {msg("continuous_tab.schedule.cancel")}
-      </Button>
-    </div>
-  );
-}
-
 function PlanView({ plan, busy, act, source, minimize }: {
   plan: ContinuousPlan;
   busy: boolean;
@@ -410,7 +355,6 @@ function PlanView({ plan, busy, act, source, minimize }: {
   minimize: boolean;
 }) {
   const paused = plan.status === "paused";
-  const [editing, setEditing] = useState<ScheduleRule | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const pending = plan.cycles.filter(canReview);
   const pauseKey = paused && plan.pause_reason ? PAUSE_KEYS[plan.pause_reason] : undefined;
@@ -430,32 +374,17 @@ function PlanView({ plan, busy, act, source, minimize }: {
         ))}
 
         <div className="space-y-2 p-5 sm:p-6">
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <StatusLabel tone={paused ? "muted" : "success"}>
-                {msg(paused ? "continuous_tab.status.paused" : "continuous_tab.status.active")}
-              </StatusLabel>
-              {!paused && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
-                      aria-label={formatMsg("continuous_tab.next_check_on", {
-                        when: formatWhen(plan.next_check_at),
-                      })}
-                    >
-                      <Info className="size-4" aria-hidden="true" />
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent className="max-w-none whitespace-nowrap">
-                    {formatMsg("continuous_tab.next_check_on", {
-                      when: formatWhen(plan.next_check_at),
-                    })}
-                  </TooltipContent>
-                </Tooltip>
-              )}
-            </div>
+          <ScheduleState
+            tone={paused ? "muted" : "success"}
+            label={msg(paused ? "continuous_tab.status.paused" : "continuous_tab.status.active")}
+            hint={
+              paused
+                ? null
+                : formatMsg("continuous_tab.next_check_on", {
+                    when: formatWhen(plan.next_check_at),
+                  })
+            }
+          >
             <Switch
               checked={!paused}
               disabled={busy}
@@ -467,73 +396,25 @@ function PlanView({ plan, busy, act, source, minimize }: {
               }
               aria-label={msg("continuous_tab.toggle")}
             />
-          </div>
-          {pauseKey && (
-            <p className="max-w-prose text-sm text-muted-foreground animate-in fade-in-0 slide-in-from-top-1 duration-200 motion-reduce:animate-none">
-              {msg(pauseKey)}
-            </p>
-          )}
+          </ScheduleState>
+          {pauseKey && <ScheduleNote>{msg(pauseKey)}</ScheduleNote>}
         </div>
 
         <dl className="divide-y divide-border/50">
-          <SettingRow
-            icon={CalendarBlank}
-            label={msg("continuous_tab.schedule.label")}
-            action={
-              editing === null && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      disabled={busy}
-                      onClick={() => setEditing(plan.schedule)}
-                      aria-label={msg("continuous_tab.schedule.edit")}
-                    >
-                      <PencilSimple className="size-4" aria-hidden />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>{msg("continuous_tab.schedule.edit")}</TooltipContent>
-                </Tooltip>
-              )
+          <ScheduleTimes
+            words={checkWords()}
+            text={describeSchedule(plan.schedule)}
+            rule={plan.schedule}
+            busy={busy}
+            idPrefix="continuous-edit"
+            onSave={(rule, close) =>
+              void act(async () => {
+                const next = await updateContinuousSchedule(plan.id, rule, source);
+                close();
+                return next;
+              }, "continuous_tab.toast.schedule_saved")
             }
-          >
-            {editing === null ? (
-              <p className="text-sm font-medium">{describeSchedule(plan.schedule)}</p>
-            ) : (
-              <div className="space-y-4 animate-in fade-in-0 duration-200 motion-reduce:animate-none">
-                <ScheduleEditor value={editing} onChange={setEditing} idPrefix="continuous-edit" />
-                {/* Matches the editor's width so the two buttons split it evenly beneath it. */}
-                <div className="grid w-full max-w-xl grid-cols-2 gap-2">
-                  <Button
-                    variant="outline"
-                    size="icon-sm"
-                    className="w-full"
-                    aria-label={msg("continuous_tab.schedule.cancel")}
-                    disabled={busy}
-                    onClick={() => setEditing(null)}
-                  >
-                    <X className="size-4" aria-hidden />
-                  </Button>
-                  <Button
-                    size="icon-sm"
-                    className="w-full"
-                    aria-label={msg("continuous_tab.schedule.save")}
-                    disabled={busy || scheduleProblem(editing) != null}
-                    onClick={() =>
-                      act(async () => {
-                        const next = await updateContinuousSchedule(plan.id, editing, source);
-                        setEditing(null);
-                        return next;
-                      }, "continuous_tab.toast.schedule_saved")
-                    }
-                  >
-                    <Check className="size-4" aria-hidden />
-                  </Button>
-                </div>
-              </div>
-            )}
-          </SettingRow>
+          />
 
           <SettingRow icon={Trophy} label={msg("continuous_tab.version_label")}>
             <span className="inline-flex items-center gap-1.5 text-sm font-medium">
@@ -589,34 +470,6 @@ function PlanView({ plan, busy, act, source, minimize }: {
         </section>
       </CardContent>
     </Card>
-  );
-}
-
-function SettingRow({
-  icon: RowIcon,
-  label,
-  hint,
-  action,
-  children,
-}: {
-  icon: Icon;
-  label: string;
-  hint?: string;
-  action?: React.ReactNode;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="grid gap-x-8 gap-y-2 px-5 py-4 sm:px-6 lg:grid-cols-[13rem_minmax(0,1fr)_auto]">
-      <dt className="space-y-0.5">
-        <span className="flex items-center gap-2 text-sm text-muted-foreground">
-          <RowIcon className="size-4 shrink-0" aria-hidden />
-          {label}
-        </span>
-        {hint && <p className="ps-6 text-xs text-muted-foreground/80">{hint}</p>}
-      </dt>
-      <dd className="min-w-0">{children}</dd>
-      {action && <div className="-my-1 lg:justify-self-end">{action}</div>}
-    </div>
   );
 }
 
