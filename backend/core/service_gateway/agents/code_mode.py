@@ -41,10 +41,13 @@ from .code_mode_text import (
     MAX_OUTPUT_CHARS,
     OUTPUT_FOLDER,
     REPORTED_CALLS,
+    EndedCall,
     as_text,
     call_report,
     cut,
+    name_list,
     plain,
+    report_notes,
     result_text,
     row_outcome,
     short_arguments,
@@ -252,6 +255,8 @@ class _Call:
     failed: bool = False
     # What the script got, for the report of a script that stopped.
     result: str = ""
+    # How long all of it was; ``result`` is only its start.
+    result_length: int = 0
     # The row's events while the chat does not show the call; ``None`` when it does.
     hidden: list[dict[str, Any]] | None = None
     # A thread sends the hidden events now, so new events wait behind them.
@@ -324,6 +329,14 @@ class _Call:
         if self.open:
             self.state = "skipped" if self.state == "waiting" or self.held else "unsure"
 
+    def keep_result(self, text: str) -> None:
+        """Keep the start of what the script got.
+
+        Args:
+            text: All of it.
+        """
+        self.result, self.result_length = text[:2_000], len(text)
+
     def report(self) -> str:
         """Say what became of the call, for the model.
 
@@ -345,7 +358,8 @@ class _Script:
     loop: asyncio.AbstractEventLoop
     # Only the open calls: a script can make thousands.
     calls: dict[int, _Call] = field(default_factory=dict)
-    ended_calls: deque[tuple[str, str]] = field(default_factory=lambda: deque(maxlen=REPORTED_CALLS))
+    # For the report, by their place: the last calls, and each earlier one that may have taken effect.
+    ended_calls: dict[int, EndedCall] = field(default_factory=dict)
     used: Counter[str] = field(default_factory=Counter)
     next_seq: int = 0
     # The calls that arrived. ``next_seq`` misses those that a stop cancelled before their turn.
@@ -433,6 +447,19 @@ class _Script:
         for call in self.calls.values():
             if call.open and call.work is not None:
                 call.work.cancel()
+
+    def keep(self, call: _Call) -> None:
+        """Keep what the script's report needs of a call that ended.
+
+        Args:
+            call: The call.
+        """
+        unsure = call.state == "unsure" and not call.reads
+        self.ended_calls[call.seq] = EndedCall(call.report(), unsure, call.result, call.result_length)
+        # Calls end in any order, and the report names the last ones of the script.
+        for seq in sorted(self.ended_calls)[:-REPORTED_CALLS]:
+            if not self.ended_calls[seq].unsure:
+                del self.ended_calls[seq]
 
     def refuse(self, name: str, why: str) -> None:
         """Note a call that was refused, for the script's result.
@@ -947,7 +974,7 @@ class CodeMode:
         finally:
             call.interrupt()
             del script.calls[seq]
-            script.ended_calls.append((call.report(), call.result))
+            script.keep(call)
             with script.rows_lock:
                 self._note_end(call)
 
@@ -1045,7 +1072,7 @@ class CodeMode:
             detail = data.get("error") if isinstance(data, dict) else None
             return self._failed(call, as_text(detail or data), data)
         call.state = "ok"
-        call.result = as_text(data)[:2_000]
+        call.keep_result(as_text(data))
         if self._images:
             found = result_images(value)
             room = MAX_IMAGES - len(script.images)
@@ -1118,7 +1145,7 @@ class CodeMode:
             An error value, or an exception for a connector's tool.
         """
         call.state = "unsure" if call.script.stop.is_set() else "error"
-        call.result = error[:2_000]
+        call.keep_result(error)
         if call.name not in self._connectors:
             return {"ok": False, "error": error}
         return {**_throw(f"{call.name}: {error}"), "tool": call.name, "detail": detail if detail is not None else error}
@@ -1136,9 +1163,11 @@ class CodeMode:
         """
         script.ended = True
         report = body.get("report") or {}
-        waited = [call.name for call in script.calls.values() if call.state == "waiting"]
+        # Requests can arrive in the wrong order.
+        still_open = [call for _, call in sorted(script.calls.items())]
+        waited = [call.name for call in still_open if call.state == "waiting"]
         unsent = [str(name) for name in body.get("unsent") or []]
-        awaited = [call.name for call in script.calls.values() if call.state == "running"]
+        awaited = [call.name for call in still_open if call.state == "running"]
         await self._settle(script, stopped=bool(script.reason or report.get("stopped")))
         self._keep_state(body.get("state"))
         printed = [part for part in body.get("output") or [] if isinstance(part, dict)]
@@ -1149,8 +1178,9 @@ class CodeMode:
         notes: list[str] = [self._notice] if self._notice else []
         self._notice = ""
         if awaited and not failed:
-            names = ", ".join(awaited)
-            notes.append(f"The script ended while these calls still ran, so this result waited: {names}. Add `await`.")
+            these = "this call" if len(awaited) == 1 else "these calls"
+            names = name_list(awaited)
+            notes.append(f"The script ended while {these} still ran, so this result waited: {names}. Add `await`.")
         notes += self._notes(script, report, waited, unsent, failed, printed, int(body.get("hidden") or 0))
         value = None if failed else report.get("value")
         main = (script.reason or error or "The script was stopped.") if failed else (value or {}).get("text", "")
@@ -1225,7 +1255,8 @@ class CodeMode:
                 script.ends[call.seq] = call.state
         await self._store_ends(script)
         # Only now: a call that ended during the write noted itself.
-        script.ended_calls.extend((call.report(), call.result) for call in script.calls.values())
+        for call in script.calls.values():
+            script.keep(call)
 
     def _keep_state(self, state: Any) -> None:
         """Remember the machine that a script left, for the next turn.
@@ -1264,28 +1295,21 @@ class CodeMode:
         """
         notes = list(script.comments)
         if failed:
-            calls = [*script.ended_calls, *((f"{name} did not run", "") for name in unsent[:REPORTED_CALLS])]
+            ended = [call for _, call in sorted(script.ended_calls.items())]
+            calls = [*ended, *(EndedCall(f"{name} did not run") for name in unsent[-REPORTED_CALLS:])]
             total = script.made + len(unsent)
             if listed := call_report(calls, total, results=bool(script.reason or report.get("stopped"))):
                 notes.append(listed)
         elif missed := [*waited, *unsent]:
-            names = ", ".join(missed[:REPORTED_CALLS])
-            notes.append(f"The script ended before these calls started, so they did not run: {names}. Add `await`.")
-        if unset := report.get("unset"):
-            notes.append(f"These names have no value, because the script ended before it set them: {', '.join(unset)}.")
-        if rejections := report.get("rejections"):
-            notes.append(f"Errors that the script did not handle: {'; '.join(rejections)}")
+            these, they = ("this call", "it") if len(missed) == 1 else ("these calls", "they")
+            names = name_list(missed)
+            notes.append(f"The script ended before {these} started, so {they} did not run: {names}. Add `await`.")
+        quiet = not printed and not report.get("value")
+        notes += report_notes(report, quiet=quiet, hidden=hidden, more_images=script.more_images)
         if report.get("reset") in _RESETS:
             notes.append(_RESETS[report["reset"]])
-        if (lines := report.get("consoleLines")) and not printed and not report.get("value"):
-            notes.append(f"{lines} lines went to the console buffer. `log(console.tail(50))` shows the last ones.")
-        if hidden:
-            notes.append(f"{hidden} more logs are not shown, because the script logged too much.")
-        if script.more_images:
-            notes.append(f"{script.more_images} more images are not shown.")
         if script.used:
-            most = script.used.most_common(REPORTED_CALLS)
-            used = ", ".join(name if count == 1 else f"{name} ×{count}" for name, count in most)
+            used = name_list([name if n == 1 else f"{name} ×{n:,}" for name, n in script.used.most_common()])
             notes.append(f"Tools: {used}. Time: {time.monotonic() - script.started:.1f} s.")
         return notes
 

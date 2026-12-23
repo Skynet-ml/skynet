@@ -286,6 +286,34 @@ def test_a_script_gets_the_record_only_for_changes_with_no_row(
     assert stored["result"] == result
 
 
+@pytest.mark.parametrize(
+    ("made", "expected"),
+    [
+        (1, "Check this change before you repeat it. The script made 1 call that can change something:\n"),
+        (30, "before you repeat one. The script made 30 calls that can change something:\n"),
+        (31, "before you repeat one. The script made 31 calls that can change something. The last 30:\n"),
+    ],
+)
+def test_the_model_reads_how_many_changes_a_lost_script_made(engine: Engine, made: int, expected: str) -> None:
+    """The text says when it does not name each change.
+
+    Args:
+        engine: The database.
+        made: How many changes the script made.
+        expected: What the model reads before the list.
+    """
+    with Session(engine) as session:
+        session.add_all(_change(seq) for seq in range(made))
+        session.flush()
+        assert restore_lost_calls(session, "a")
+        session.flush()
+        [message] = session.scalars(select(AgentMessageModel))
+        text = (message.tool_calls or [])[0]["payload"]["result"]
+    assert expected in text
+    assert text.count("write_workspace_file") == min(made, 30)
+    assert f"'{made - 1}'" in text
+
+
 @pytest.mark.parametrize(("made", "hidden"), [(3, None), (4, {"changes": 1})])
 def test_a_lost_script_shows_its_last_changes(
     engine: Engine, monkeypatch: pytest.MonkeyPatch, made: int, hidden: dict[str, int] | None

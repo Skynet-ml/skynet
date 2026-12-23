@@ -64,7 +64,9 @@ function fitReport(report: Report, room: number): Report {
     // The data repeats the text for the chat row, so it leaves first.
     value: value && (bytes(value) <= room ? value : { text: fit(value.text, room) }),
     error: error === undefined ? undefined : fit(String(error), room),
-    rejections: rejections.slice(0, REJECTIONS).map((text) => text.slice(0, REJECTION_CHARS)),
+    rejections: rejections
+      .slice(0, REJECTIONS)
+      .map((text) => (text.length > REJECTION_CHARS ? text.slice(0, REJECTION_CHARS) + CUT : text)),
   };
 }
 

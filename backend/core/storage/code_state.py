@@ -20,11 +20,11 @@ from sqlalchemy.orm import Session
 from ..service_gateway.agents.code_mode import (
     CODE_ROW_KIND,
     MAX_STATE_BYTES,
-    REPORTED_CALLS,
     RUN_CODE_TOOL,
     STATE_DAYS,
     SavedMachine,
 )
+from ..service_gateway.agents.code_mode_text import REPORTED_CALLS, counted
 from .artifacts import make_storable
 from .models import AgentCodeCallModel, AgentCodeStateModel, AgentConversationModel, AgentMessageModel
 
@@ -324,8 +324,9 @@ def _lost_text(record: list[list[Any]], *, of_subagent: bool = False) -> str:
     ]
     return (
         f"This script{' of a subagent' if of_subagent else ''} was cut off before it ended. "
-        "Check these changes before you repeat one. "
-        f"The script made {len(record)} calls that can change something. The last ones:\n" + "\n".join(lines)
+        f"{'Check this change before you repeat it.' if len(record) == 1 else 'Check these changes before you repeat one.'} "
+        f"The script made {counted(len(record), 'call', 'calls')} that can change something"
+        f"{f'. The last {len(lines)}' if len(record) > len(lines) else ''}:\n" + "\n".join(lines)
     )
 
 
