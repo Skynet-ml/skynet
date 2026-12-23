@@ -3332,6 +3332,7 @@ async def test_a_cli_slash_command_leaves_the_job_notices_for_the_next_turn(
     """
     taken: list[object] = []
     sent: list[str] = []
+    replaced: list[tuple[object, ...]] = []
 
     @asynccontextmanager
     async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
@@ -3342,6 +3343,15 @@ async def test_a_cli_slash_command_leaves_the_job_notices_for_the_next_turn(
             auth_header: Ignored.
         """
         yield _FakeSession(["update_wizard_state"])
+
+    async def end_replaced(*args: object) -> None:
+        """Record that the chat's old CLI ended, which the notices must report in this turn.
+
+        Args:
+            *args: The session file, the model, the folder and whether the turn rewinds.
+        """
+        assert not taken
+        replaced.append(args)
 
     def notices(target: object) -> str:
         """Record that the turn took the notices.
@@ -3373,6 +3383,7 @@ async def test_a_cli_slash_command_leaves_the_job_notices_for_the_next_turn(
     monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name)))
     monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, None))
     monkeypatch.setattr(generalist_module, "job_notices_block", notices)
+    monkeypatch.setattr(generalist_module, "end_replaced_cli", end_replaced)
     monkeypatch.setattr(generalist_module, "run_host_cli_turn", cli_turn)
 
     await generalist_module._drive_generalist_agent(
@@ -3389,6 +3400,7 @@ async def test_a_cli_slash_command_leaves_the_job_notices_for_the_next_turn(
     )
 
     assert bool(taken) is takes_notices
+    assert [args[1:] for args in replaced] == [("claude-code/sonnet", tmp_path, False)]
     assert sent[0].endswith(message)
     assert sent[0].startswith("<job_notices>") is takes_notices
 

@@ -70,6 +70,7 @@ from ...service_gateway.agents.background_calls import (
     end_background_call,
     ended_payload,
     left_work_running,
+    note_cli_ends,
     save_command_ends,
 )
 from ...service_gateway.agents.chat_title import with_title_event, write_chat_title
@@ -2413,7 +2414,7 @@ def _card_end(data: dict[str, Any]) -> dict[str, Any]:
         data: The ``tool_end`` data.
 
     Returns:
-        ``changes`` and ``exitCode`` when the event has them.
+        ``changes``, ``exitCode``, ``background`` and ``stoppable`` when the event has them.
     """
     fields: dict[str, Any] = {}
     changes = [
@@ -2433,6 +2434,8 @@ def _card_end(data: dict[str, Any]) -> dict[str, Any]:
         fields["exitCode"] = exit_code
     if data.get("background") is True:
         fields["background"] = True
+    if data.get("stoppable") is False:
+        fields["stoppable"] = False
     return fields
 
 
@@ -3645,25 +3648,38 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 The callback for the ends.
             """
 
-            def save(ends: list[BackgroundEnded]) -> None:
+            def save(ends: list[BackgroundEnded], now: int) -> list[BackgroundEnded]:
                 """Store each end on the call that started the work.
 
                 Args:
                     ends: The ended work.
+                    now: When it ended, in milliseconds.
+
+                Returns:
+                    The ends whose reply is not stored yet.
                 """
                 if job_store is None:
-                    return
+                    return []
+                missed = []
+                for end in ends:
+                    data = background_end_data(end)
+                    call_id, outcome = data.pop("id"), data.pop("outcome")
+                    stored = {"backgroundEnd": outcome, "backgroundEndedAt": now, **data}
+                    if not end_background_call(job_store.engine, conversation_id, call_id, stored):
+                        missed.append(end)
+                return missed
+
+            async def record(ends: list[BackgroundEnded]) -> None:
+                """Save the ends; work can end before the turn that started it stores its reply.
+
+                Args:
+                    ends: The ended work.
+                """
                 now = int(time.time() * 1000)
                 try:
-                    for end in ends:
-                        data = background_end_data(end)
-                        call_id, outcome = data.pop("id"), data.pop("outcome")
-                        end_background_call(
-                            job_store.engine,
-                            conversation_id,
-                            call_id,
-                            {"backgroundEnd": outcome, "backgroundEndedAt": now, **data},
-                        )
+                    if missed := await asyncio.to_thread(save, ends, now):
+                        async with _turn_order_lock(conversation_id):
+                            await asyncio.to_thread(save, missed, now)
                 except Exception:
                     logger.exception("The end of the background work was not saved")
 
@@ -3673,7 +3689,8 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 Args:
                     ends: The ended work.
                 """
-                task = asyncio.get_running_loop().create_task(asyncio.to_thread(save, ends))
+                note_cli_ends(conversation_id, ends)
+                task = asyncio.get_running_loop().create_task(record(ends))
                 _WAKE_TASKS.add(task)
                 task.add_done_callback(_WAKE_TASKS.discard)
 

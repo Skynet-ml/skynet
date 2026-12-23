@@ -524,9 +524,10 @@ function BackgroundList({
   const canStop = (row: BackgroundRow) =>
     row.state === "running" &&
     (row.kind === "optimization" ||
-      (source !== null && (row.kind === "shell" || source.canStop(row.entry.call))));
+      (source !== null && (row.kind === "shell" ? row.shell.canStop : source.canStop(row.entry.call))));
+  // Stop all also reaches the rows with no Stop of their own: it ends the reply that runs them.
   const stopAll = () => {
-    if (active.some((r) => r.kind !== "optimization" && canStop(r))) source?.stopAll();
+    if (active.some((r) => r.kind !== "optimization")) source?.stopAll();
     for (const row of active) if (row.kind === "optimization") void cancel(row.id);
   };
   const render = (row: BackgroundRow) => {
@@ -543,7 +544,7 @@ function BackgroundList({
           elapsed={elapsedMs(row.shell.startedAt, row.shell.endedAt, row.state === "running", now)}
           format={format}
           reason={row.shell.reason}
-          onStop={() => source?.stop(row.id)}
+          onStop={canStop(row) ? () => source?.stop(row.id) : undefined}
         >
           {source?.renderShell?.(row.shell)}
         </TaskRow>
@@ -576,7 +577,7 @@ function BackgroundList({
         active,
         <h3 className="flex items-center justify-between gap-2 px-2 text-xs font-medium text-muted-foreground">
           {formatMsg("agent.background.running_count", { count: active.length })}
-          {active.some(canStop) && (
+          {active.length > 0 && (
             <Button type="button" variant="ghost" size="xs" data-stop-all onClick={stopAll} className="text-foreground/80">
               <Square aria-hidden="true" />
               {msg("agent.background.stop_all")}

@@ -70,6 +70,27 @@ test("a stopped turn leaves no row running", () => {
   );
 });
 
+test("a stopped turn ends the background work that its CLI runs only during the reply", () => {
+  const left = (id: string, extra: Record<string, unknown>): AgentToolCall => ({
+    ...started(id, "bash", 1),
+    status: "done",
+    endedAt: 2,
+    payload: { background: true, ...extra },
+  });
+  const over = { stoppable: false, backgroundEnd: "completed" };
+  assert.deepEqual(
+    stopToolCalls([left("kept", {}), left("bound", { stoppable: false }), left("over", over)], 9).map((row) => [
+      row.payload?.backgroundEnd,
+      row.payload?.backgroundReason,
+    ]),
+    [
+      [undefined, undefined],
+      ["lost", "cli_closed"],
+      ["completed", undefined],
+    ],
+  );
+});
+
 test("a finished turn ends a row that lost its end event, and keeps the others", () => {
   const failed: AgentToolCall = { ...started("c0", "fetch", 1), status: "error", endedAt: 2 };
   assert.deepEqual(

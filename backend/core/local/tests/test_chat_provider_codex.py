@@ -1317,7 +1317,7 @@ async def test_open_command_goes_on_after_the_reply(
 
     _next(tmp_path, str(code))
     await _until(lambda: bool(ends))
-    assert ends == [BackgroundEnded("c1", outcome, exit_code=code, output="one\ntwo\n")]
+    assert ends == [BackgroundEnded("c1", outcome, exit_code=code, output="one\ntwo\n", title="npm run dev")]
     # Nothing is left to wait for, so the process ends too.
     await _until(lambda: entry.proc.returncode is not None)
     assert not kept_clis.kept
@@ -1339,7 +1339,7 @@ async def test_open_subagent_goes_on_after_the_reply(
     assert events[-2] == ToolFinished("s1", "", False, background=True)
     _next(tmp_path, "0")
     await _until(lambda: bool(ends))
-    assert ends == [BackgroundEnded("s1", "completed", report="all green")]
+    assert ends == [BackgroundEnded("s1", "completed", report="all green", title="check tests")]
     await _until(lambda: not kept_clis.kept)
 
 
@@ -1417,7 +1417,7 @@ async def test_kept_codex_that_ends_loses_its_work(
     entry = kept_clis.kept["thr_1"]
     _next(tmp_path, word)
     await _until(lambda: bool(ends))
-    assert ends == [BackgroundEnded("c1", "lost", "cli_closed")]
+    assert ends == [BackgroundEnded("c1", "lost", "cli_closed", title="npm run dev")]
     assert not kept_clis.kept
     await _until(lambda: entry.proc.returncode is not None)
     child = next(m["child"] for m in _log(tmp_path) if "child" in m)
@@ -1457,7 +1457,7 @@ async def test_next_turn_ends_the_kept_codex_first(
     finally:
         await session.close()
     assert events[-1] == TurnCompleted("thr_1")
-    assert ends == [BackgroundEnded("c1", "lost", "next_message")]
+    assert ends == [BackgroundEnded("c1", "lost", "next_message", title="npm run dev")]
     assert entry.proc.returncode is not None
     methods = [m.get("method") for m in _log(tmp_path)]
     assert methods.index("thread/backgroundTerminals/clean") < methods.index("thread/resume")
@@ -1539,4 +1539,4 @@ async def test_sign_out_during_the_turn_keeps_no_codex(
     await kept_clis.stop_provider("codex-cli")
     await session.close()
     assert not kept_clis.kept
-    assert ends == [BackgroundEnded("c1", "lost", "signed_out")]
+    assert ends == [BackgroundEnded("c1", "lost", "signed_out", title="npm run dev")]

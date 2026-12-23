@@ -106,7 +106,7 @@ from .attachment_sandbox import (
 from .auto_review import AutoReviewer
 from .background_calls import command_end_saver, command_notices_block, command_tables
 from .browser_tools import browser_needs_approval, browser_tools, read_control
-from .cli_turn import CLI_SESSION_FILE, CliTurnSettings, TurnInterruptedError, run_host_cli_turn
+from .cli_turn import CLI_SESSION_FILE, CliTurnSettings, TurnInterruptedError, end_replaced_cli, run_host_cli_turn
 from .code import _agent_error_payload, _format_agent_error, _reply_language, _require_answer
 from .compaction import IMAGE_TOKENS, compact_threshold, context_rows, split_system_and_tools
 from .computer_tools import computer_available, computer_needs_approval, computer_tools
@@ -6622,6 +6622,10 @@ async def _drive_generalist_agent(
         # prefix, so the notices wait for the next chat turn. A CLI slash command
         # must start the text the CLI gets, so its notices wait too.
         slash = bool(cli_model) and user_message.startswith("/")
+        if cli_model:
+            cwd, state_file = await cli_folder()
+            rewinds = cli_settings is not None and cli_settings.rewind
+            await end_replaced_cli(state_file, cli_model, cwd, rewinds)
         notices = ""
         if screen is None and not slash:
             notices = await asyncio.to_thread(job_notices_block, feedback_target)
@@ -6636,7 +6640,6 @@ async def _drive_generalist_agent(
             inputs[_IMAGES_FIELD] = [dspy.Image(url=uri) for uri in images]
         try:
             if cli_model:
-                cwd, state_file = await cli_folder()
                 reply_text = await run_host_cli_turn(
                     react,
                     model=cli_model,

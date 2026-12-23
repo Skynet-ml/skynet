@@ -728,6 +728,12 @@ class _WakingChat:
             if self.break_first:
                 raise RuntimeError("the turn broke")
             self.store_session()
+        if kwargs["user_message"] == "early end":
+            yield {"event": "tool_start", "data": {"id": "c1", "tool": "bash", "arguments": {}}}
+            yield {"event": "tool_end", "data": {"id": "c1", "tool": "bash", "status": "ok", "background": True}}
+            # The kept CLI reports the end before the server stores this reply.
+            self.lost([BackgroundEnded("c1", "completed", exit_code=0)])
+            await asyncio.sleep(0.2)
         reply = self.wake_reply if cli.wake else f"re: {kwargs['user_message']}"
         yield {"event": "done", "data": {"assistant_message": reply, "model": _PICK}}
 
@@ -853,6 +859,22 @@ def waking_chat(client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPa
     session_file.parent.mkdir(parents=True, exist_ok=True)
     session_file.write_text(json.dumps({"provider": "claude-code", "cwd": "/r", "resume_id": "s-1"}), encoding="utf-8")
     return chat
+
+
+async def test_an_end_before_the_reply_is_stored_still_reaches_the_row(waking_chat: _WakingChat) -> None:
+    """Work can end while its turn's reply is on the way to the database, and the row still gets that end.
+
+    Args:
+        waking_chat: The chat.
+    """
+    await waking_chat.send("early end")
+    await waking_chat.settle()
+    with Session(waking_chat.engine) as session:
+        last = session.query(AgentMessageModel).order_by(AgentMessageModel.id.desc()).first()
+        assert last is not None
+        [call] = last.tool_calls or []
+    assert call["payload"]["backgroundEnd"] == "completed"
+    assert call["payload"]["backgroundExitCode"] == 0
 
 
 async def test_a_message_sent_during_a_wake_turn_is_stored_and_runs_after_it(waking_chat: _WakingChat) -> None:

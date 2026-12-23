@@ -17,6 +17,7 @@ import tempfile
 from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 
 from core.local.chat_providers.base import BackgroundEnded, SubagentOutcome
 from core.service_gateway.agents.command_groups import end_session as end_session_processes
@@ -54,6 +55,8 @@ class KeptCli:
     open_tasks: set[str] = field(default_factory=set)
     # The call that started each task whose end no turn streamed yet, by task id.
     task_calls: dict[str, str] = field(default_factory=dict)
+    # What each call runs, by call id, when the CLI does not tell its own model how the work ended.
+    titles: dict[str, str] = field(default_factory=dict)
     # Reads stdout while the CLI is kept with open tasks.
     watcher: asyncio.Task[None] | None = None
     on_wake: Callable[[], None] | None = None
@@ -109,19 +112,24 @@ def record_cli(proc: asyncio.subprocess.Process) -> None:
     task.add_done_callback(_exits.discard)
 
 
-def open_calls(calls: Mapping[str, str], tasks: set[str], reason: str) -> list[BackgroundEnded]:
+def open_calls(
+    calls: Mapping[str, str], tasks: set[str], reason: str, titles: Mapping[str, str] = MappingProxyType({})
+) -> list[BackgroundEnded]:
     """End the calls whose background tasks stop with their CLI.
 
     Args:
         calls: The call that started each task, by task id.
         tasks: The open task ids.
         reason: Why the CLI ends.
+        titles: What each call runs, by call id.
 
     Returns:
         One ``BackgroundEnded`` for each call.
     """
     return [
-        BackgroundEnded(call_id=call, outcome="lost", reason=reason) for task, call in calls.items() if task in tasks
+        BackgroundEnded(call_id=call, outcome="lost", reason=reason, title=titles.get(call, ""))
+        for task, call in calls.items()
+        if task in tasks
     ]
 
 
@@ -189,7 +197,7 @@ def tell_lost(entry: KeptCli, reason: str) -> None:
         entry: The kept CLI that ends.
         reason: Why it ends.
     """
-    lost = open_calls(entry.task_calls, entry.open_tasks, reason)
+    lost = open_calls(entry.task_calls, entry.open_tasks, reason, entry.titles)
     if entry.on_background_end is not None and lost:
         with contextlib.suppress(RuntimeError):
             entry.loop.call_soon_threadsafe(entry.on_background_end, lost)
@@ -209,18 +217,19 @@ def lose(session_id: str, entry: KeptCli, reason: str) -> None:
         tell_lost(entry, reason)
 
 
-async def end_before_turn(session_id: str, reason: str = LOST_NEXT_MESSAGE) -> None:
+async def end_before_turn(session_id: str, reason: str = LOST_NEXT_MESSAGE, *, resumes: bool = True) -> None:
     """End the kept CLI of a chat whose next turn needs a new process, and tell the chat.
 
     Args:
         session_id: The CLI's session id.
         reason: Why it ends.
+        resumes: Whether the turn continues this session.
     """
     entry = kept.get(session_id)
-    if entry is None or entry.takes_turns:
+    if entry is None or (resumes and entry.takes_turns):
         return
     del kept[session_id]
-    lost = open_calls(entry.task_calls, entry.open_tasks, reason)
+    lost = open_calls(entry.task_calls, entry.open_tasks, reason, entry.titles)
     await end(entry)
     if entry.loop is not asyncio.get_running_loop():
         tell_lost(entry, reason)

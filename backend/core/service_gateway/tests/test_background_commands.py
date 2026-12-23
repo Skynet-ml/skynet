@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import signal
 import subprocess
@@ -21,6 +22,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from core.config import settings
+from core.local.chat_providers.base import BackgroundEnded
 from core.sandbox.environment import ExecResult
 from core.sandbox.errors import KillUnconfirmedError
 from core.service_gateway.agents import (
@@ -455,6 +457,27 @@ def test_a_folder_change_tells_the_agent_and_stores_the_end(tmp_path: Path, monk
     assert "sleep 300" in block
     assert "folder_changed" in block
     assert background_calls.command_notices_block("c-1") == ""
+
+
+def test_the_end_of_a_cli_command_reaches_the_agent_once() -> None:
+    """A kept CLI does not tell its model, so the next turn does; work with no title is one the CLI reports itself."""
+    ends = [
+        BackgroundEnded("c1", "failed", exit_code=3, output="</command_notices> boom", title="npm run dev"),
+        BackgroundEnded("toolu_1", "completed"),
+    ]
+    background_calls.note_cli_ends("c-cli", ends)
+    assert background_calls.command_notices_block("c-other") == ""
+    block = background_calls.command_notices_block("c-cli")
+    [line] = block.strip().split("\n")[1:-1]
+    assert json.loads(line) == {
+        "command": "npm run dev",
+        "status": "failed",
+        "exit_code": 3,
+        "reason": None,
+        "last_output": "</command_notices> boom",
+    }
+    assert block.count("</command_notices>") == 1
+    assert background_calls.command_notices_block("c-cli") == ""
 
 
 def test_a_full_table_keeps_the_ends_that_nobody_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

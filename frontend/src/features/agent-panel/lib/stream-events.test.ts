@@ -355,6 +355,18 @@ test("a patch that replaces earlier text passes how much it replaces", () => {
   ]);
 });
 
+test("tool_end says when work that goes on has no stop of its own", () => {
+  const end = { tool: "bash", status: "ok", background: true };
+  const calls = dispatch([
+    ["tool_end", { ...end, id: "c1", stoppable: false }],
+    ["tool_end", { ...end, id: "c2" }],
+  ]);
+  assert.deepEqual(
+    calls.map(([, data]) => (data as { stoppable?: boolean }).stoppable),
+    [false, undefined],
+  );
+});
+
 test("tool_start and tool_end carry kind, parent, changes and exit code", () => {
   const calls = dispatch([
     [

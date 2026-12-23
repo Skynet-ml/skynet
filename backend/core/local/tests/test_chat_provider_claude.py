@@ -373,6 +373,9 @@ elif scenario == "multi":
     # A kept CLI: it answers each next message on the same stdin; a ".mute" file silences mcp_set_servers.
     turns = 1
     task = os.environ.get("FAKE_TASK")
+    if os.environ.get("FAKE_BG_ROW"):
+        assistant([{"type": "tool_use", "id": "toolu_bg", "name": "Agent", "input": {"prompt": "look"}}])
+        tool_result("toolu_bg", "launched", detail={"status": "async_launched"})
     if task:
         out({"type": "system", "subtype": "task_started", "session_id": "sess-1", "task_id": "bg1",
              "task_type": "local_agent", "tool_use_id": "toolu_bg"})

@@ -1415,6 +1415,30 @@ test("Stop ends work that an earlier turn left running, and never the turn that 
   }
 });
 
+test("Stop all ends the reply when work in it has no stop of its own", async () => {
+  const g = globalThis as { backgroundStops?: string[][]; subagentStops?: string[] };
+  g.backgroundStops = [];
+  g.subagentStops = [];
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("one"));
+    const { handlers } = calls[0]!;
+    await act(() => {
+      handlers.onToolStart!({ id: "sh", tool: "bash", reason: "", arguments: { command: "npm start" }, kind: "command" });
+      handlers.onToolEnd!({ id: "sh", tool: "bash", status: "ok", result: "", background: true, stoppable: false });
+    });
+    await act(() => agent().stopAllSubagents());
+    assert.equal(handlers.signal.aborted, true);
+    assert.deepEqual([g.backgroundStops, g.subagentStops], [[], []], "no stop call that cannot work");
+    const payload = agent().messages.at(-1)!.toolCalls![0]!.payload!;
+    assert.equal(payload.backgroundEnd, "lost");
+  } finally {
+    delete g.backgroundStops;
+    delete g.subagentStops;
+    await unmount();
+  }
+});
+
 test("a mid-turn context report keeps the cost of the last full one", async () => {
   const { agent, calls, act, unmount } = await mount();
   const numbers = { contextWindow: 1000, inputTokens: null, cachedInputTokens: null, outputTokens: null };

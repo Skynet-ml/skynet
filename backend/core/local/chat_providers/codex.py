@@ -833,6 +833,8 @@ class CodexChatSession:
         self._reports: dict[str, str] = {}
         # Each open command's thread and Codex process id, and the tail of its output.
         self._commands: dict[str, tuple[str, str | None]] = {}
+        # What each command and subagent runs, by call id.
+        self._titles: dict[str, str] = {}
         self._tails: dict[str, str] = {}
         self._outcomes: dict[str, SubagentOutcome] = {}
         self._stops: dict[str, asyncio.Future[SubagentOutcome]] = {}
@@ -986,6 +988,8 @@ class CodexChatSession:
         Args:
             event: The event.
         """
+        if isinstance(event, ToolStarted) and event.kind in ("command", "subagent"):
+            self._titles[event.call_id] = event.title
         self._events.put_nowait(event)
 
     def _on_notification(self, method: str, params: dict[str, Any]) -> None:
@@ -1911,7 +1915,9 @@ class CodexChatSession:
         if proc is None or proc.returncode is not None or thread is None or self._interrupting or signed_out:
             reason = kept_clis.LOST_SIGNED_OUT if signed_out else kept_clis.LOST_CLI_CLOSED
             if self._on_background_end is not None:
-                self._on_background_end([BackgroundEnded(call, "lost", reason) for call in self._handed])
+                self._on_background_end(
+                    [BackgroundEnded(call, "lost", reason, title=self._titles.get(call, "")) for call in self._handed]
+                )
             return False
         entry = _KeptCodex(
             provider_id=PROVIDER_ID,
@@ -1920,6 +1926,7 @@ class CodexChatSession:
             loop=asyncio.get_running_loop(),
             open_tasks=set(self._handed),
             task_calls={call: call for call in self._handed},
+            titles={call: self._titles.get(call, "") for call in self._handed},
             on_background_end=self._on_background_end,
             session=self,
         )
@@ -1961,6 +1968,7 @@ class CodexChatSession:
                     exit_code=event.exit_code,
                     output="" if is_agent else event.output[-_END_OUTPUT_CHARS:],
                     report=(self._reports.get(call) or event.output)[:_REPORT_CHARS] if is_agent else "",
+                    title=entry.titles.get(call, ""),
                 )
                 if entry.on_background_end is not None:
                     entry.on_background_end([ended])

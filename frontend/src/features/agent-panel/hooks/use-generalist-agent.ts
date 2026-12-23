@@ -1216,6 +1216,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 ...(ev.changes ? { changes: ev.changes } : {}),
                 ...(ev.exitCode !== undefined ? { exitCode: ev.exitCode } : {}),
                 ...(ev.background ? { background: true } : {}),
+                ...(ev.stoppable === false ? { stoppable: false } : {}),
                 ...(stopped ? { stopped: true } : {}),
               });
               // A call that ends can no longer be approved: a stopped subagent ends its waiting call with no
@@ -1788,7 +1789,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     patchThinking(key, (segments) => closeThinking(segments, Date.now()));
     patchMessages(key, (prev) => {
       const last = prev[prev.length - 1];
-      if (!last || last.role !== "assistant" || !last.toolCalls?.some((t) => t.status === "running")) {
+      if (!last || last.role !== "assistant" || !last.toolCalls?.length) {
         return prev;
       }
       const next = prev.slice();
@@ -2262,13 +2263,27 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   );
 
   const stopAllSubagents = React.useCallback(async () => {
-    const messages = sessionsRef.current.get(activeKeyRef.current)?.messages ?? [];
-    const running = listSubagents(messages.slice(-1)).filter(
-      (s) => s.call.status === "running" && s.call.payload?.stoppable === true,
-    );
+    const key = activeKeyRef.current;
+    const session = sessionsRef.current.get(key);
+    const messages = session?.messages ?? [];
+    const calls = new Map(messages.flatMap((m) => m.toolCalls ?? []).map((c) => [c.id, c]));
+    // A command says only when it cannot stop alone; a subagent says when it can.
+    const alone = (id: string) => {
+      const payload = calls.get(id)?.payload;
+      return payload?.kind === "subagent" ? payload.stoppable === true : payload?.stoppable !== false;
+    };
+    const running = listSubagents(messages.slice(-1))
+      .filter((s) => s.call.status === "running")
+      .map((s) => s.call.id);
+    const left = leftRunning(messages);
+    // Only the end of the reply stops work in it that has no stop of its own.
+    const endsReply =
+      session !== undefined && isBusy(session) && ![...running, ...leftRunning(messages.slice(-1))].every(alone);
+    if (endsReply) stopSession(key);
     // In parallel: a CLI can take seconds to confirm each stop.
-    await Promise.all([...running.map(({ call }) => call.id), ...leftRunning(messages)].map((id) => stopSubagent(id)));
-  }, [stopSubagent]);
+    const ids = endsReply ? left : [...running, ...left];
+    await Promise.all(ids.filter(alone).map((id) => stopSubagent(id)));
+  }, [stopSession, stopSubagent]);
 
   const answerInput = React.useCallback(
     async (requestId: string, answers: Record<string, string[]>) => {

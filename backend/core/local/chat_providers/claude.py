@@ -1295,6 +1295,7 @@ async def prewarm(config: SessionConfig) -> bool:
             home.cleanup()
             _spare_misses.append(now)
             return False
+        kept_clis.record_cli(proc)
         loop = asyncio.get_running_loop()
         _spare = _Spare(key, proc, home, loop, now)
         loop.call_later(_SPARE_TTL_SECONDS, _expire_spare, _spare)
@@ -2498,6 +2499,7 @@ class ClaudeCodeSession:
             start_new_session=True,
             limit=_LINE_LIMIT,
         )
+        kept_clis.record_cli(self._proc)
         self._stderr_task = asyncio.create_task(self._drain_stderr())
 
     async def _drain_stderr(self) -> None:

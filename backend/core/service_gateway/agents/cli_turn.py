@@ -102,10 +102,14 @@ from ...local.chat_providers.base import (
     UsageUpdated,
     UserInputRequested,
 )
-from ...local.chat_providers.claude import PROVIDER_ID as CLAUDE_PROVIDER_ID
 from ...local.chat_providers.claude import login_generation
 from ...local.chat_providers.kept_clis import (
+    LOST_CHAT_REWOUND,
     LOST_CLI_CLOSED,
+    LOST_ENDS_WITH_REPLY,
+    LOST_NEXT_MESSAGE,
+    LOST_SETTINGS_CHANGED,
+    end_before_turn,
     end_session,
     running_background_calls,
     stop_background_call,
@@ -149,8 +153,9 @@ CLI_FORK_FILE = "cli-fork.json"
 
 # The session files of the turns that run now. A fork never counts a source turn that has not ended.
 _RUNNING_TURNS: set[str] = set()
-# The CLI of each of those turns with its event loop, so a deleted chat can stop its turn.
-_RUNNING_PROVIDERS: dict[str, tuple[asyncio.AbstractEventLoop, ChatProvider]] = {}
+# The CLI of each of those turns with its event loop, so a deleted chat can stop its turn, and whether the CLI
+# runs work past a turn.
+_RUNNING_PROVIDERS: dict[str, tuple[asyncio.AbstractEventLoop, ChatProvider, bool]] = {}
 # The session files of the chats that this process deleted: a turn that was still in its setup finds its chat here.
 _DELETED_CHATS: set[str] = set()
 _RUNNING_LOCK = threading.Lock()
@@ -575,9 +580,9 @@ async def stop_cli_background_call(conversation_id: str, call_id: str) -> Subage
     state_file = local_workspace(conversation_id) / CLI_SESSION_FILE
     with _RUNNING_LOCK:
         running = _RUNNING_PROVIDERS.get(str(state_file))
-    # Only Claude Code runs work past a turn; Pi answers "completed" for a call that it does not know.
-    if running is not None and running[1].provider_id == CLAUDE_PROVIDER_ID:
-        loop, provider = running
+    # Pi, which runs no work past a turn, answers "completed" for a call that it does not know.
+    if running is not None and running[2]:
+        loop, provider, _ = running
         future = asyncio.run_coroutine_threadsafe(cast(SubagentStopper, provider).stop_subagent(call_id), loop)
         outcome = await asyncio.wrap_future(future)
         if outcome is not None:
@@ -603,7 +608,7 @@ def end_chat_cli(conversation_id: str) -> None:
     session_id = _own_session_id(state_file)
     if running is not None:
         # An interrupted turn stops its CLI instead of keeping it.
-        loop, provider = running
+        loop, provider, _ = running
         with contextlib.suppress(RuntimeError):
             asyncio.run_coroutine_threadsafe(provider.interrupt(), loop)
     if session_id is not None:
@@ -639,6 +644,29 @@ def _own_session_id(state_file: Path) -> str | None:
         if marker is None or marker.get("resume_id") == session_id:
             return None
     return session_id if isinstance(session_id, str) else None
+
+
+async def end_replaced_cli(state_file: Path | None, model: str, cwd: Path, rewinds: bool) -> None:
+    """End the chat's kept CLI when the next turn runs on another process.
+
+    Call it before the turn's prompt is built, so the prompt can say what was lost.
+
+    Args:
+        state_file: The chat's session file, or ``None``.
+        model: The turn's host CLI model.
+        cwd: The turn's folder.
+        rewinds: Whether the turn replaces earlier turns.
+    """
+    session_id = _own_session_id(state_file) if state_file is not None else None
+    resolved = registry.resolve(model)
+    if state_file is None or session_id is None or resolved is None:
+        return
+    state = read_cli_file(state_file) or {}
+    # A session belongs to one CLI and one folder.
+    if state.get("provider") != resolved[0].provider_id or state.get("cwd") != str(cwd):
+        await end_before_turn(session_id, LOST_SETTINGS_CHANGED, resumes=False)
+    else:
+        await end_before_turn(session_id, LOST_CHAT_REWOUND if rewinds else LOST_NEXT_MESSAGE)
 
 
 def running_cli_calls(conversation_id: str) -> set[str]:
@@ -1372,6 +1400,7 @@ async def _stream_turn(
     on_event: Callable[[], None] | None = None,
     allowed: set[str] | None = None,
     on_title: Callable[[str], Awaitable[None]] | None = None,
+    lost_reason: str = LOST_CLI_CLOSED,
 ) -> tuple[str, TurnCompleted | None]:
     """Run the provider's turn and map its events to the chat's stream events.
 
@@ -1388,6 +1417,7 @@ async def _stream_turn(
         on_event: Called on each event the CLI sends, before it is handled.
         allowed: The actions the user allowed for the chat's session, or ``None`` for this turn only.
         on_title: Saves the session title the CLI writes, or ``None``.
+        lost_reason: Why work that is still open at the turn's end is lost.
 
     Returns:
         The reply text and the provider's last event, or ``None`` when it sent none.
@@ -1403,6 +1433,8 @@ async def _stream_turn(
     names: dict[str, str] = {}
     # The commands and subagents that got no end yet, each with the last output it sent.
     unended: dict[str, str] = {}
+    # The calls whose work the CLI moved to the background and that got no end yet.
+    moved: set[str] = set()
     skynet_calls: set[str] = set()
     helpers: set[asyncio.Task[None]] = set()
     completed: TurnCompleted | None = None
@@ -1526,6 +1558,10 @@ async def _stream_turn(
                     result["exit_code"] = event.exit_code
                 if event.background:
                     result["background"] = True
+                    if lost_reason == LOST_ENDS_WITH_REPLY:
+                        # No stop reaches this work alone, so its row shows no Stop.
+                        result["stoppable"] = False
+                    moved.add(event.call_id)
                 emit({"event": "tool_end", "data": result})
             elif isinstance(event, ApprovalRequested):
                 ask(event.request_id, _answer(provider, event, tools, approve, waiting, session_allowed, cards))
@@ -1565,6 +1601,8 @@ async def _stream_turn(
             else:
                 if isinstance(event, ProposedPlan):
                     plan = event.markdown
+                elif isinstance(event, BackgroundEnded):
+                    moved.discard(event.call_id)
                 if (payload := _event_payload(event)) is not None:
                     emit(payload)
         text.flush()
@@ -1578,7 +1616,11 @@ async def _stream_turn(
                         "data": {"id": call_id, "tool": tool, "status": "ok", "result": "", "background": True},
                     }
                 )
-                lost = BackgroundEnded(call_id=call_id, outcome="lost", reason=LOST_CLI_CLOSED, output=output)
+                lost = BackgroundEnded(call_id=call_id, outcome="lost", reason=lost_reason, output=output)
+                emit({"event": "background_end", "data": background_end_data(lost)})
+            # A kept CLI reports these ends later; any other CLI ends them with its process.
+            for call_id in sorted(moved) if lost_reason == LOST_ENDS_WITH_REPLY else ():
+                lost = BackgroundEnded(call_id=call_id, outcome="lost", reason=lost_reason)
                 emit({"event": "background_end", "data": background_end_data(lost)})
     except asyncio.CancelledError:
         text.flush()
@@ -2036,7 +2078,11 @@ async def _run_host_cli_turn(
                     with _RUNNING_LOCK:
                         deleted = str(state_file) in _DELETED_CHATS
                         if not deleted:
-                            _RUNNING_PROVIDERS[str(state_file)] = (asyncio.get_running_loop(), provider)
+                            _RUNNING_PROVIDERS[str(state_file)] = (
+                                asyncio.get_running_loop(),
+                                provider,
+                                "background_work" in capabilities,
+                            )
                     if deleted:
                         break
                 try:
@@ -2055,6 +2101,7 @@ async def _run_host_cli_turn(
                         if state_file
                         else None,
                         on_title=turn.on_title,
+                        lost_reason=LOST_CLI_CLOSED if "background_work" in capabilities else LOST_ENDS_WITH_REPLY,
                     )
                 except asyncio.CancelledError:
                     await asyncio.shield(

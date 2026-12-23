@@ -3,29 +3,113 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import signal
+import sys
 from collections.abc import AsyncIterator
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import get_args
+from typing import Any, get_args
 
+import dspy
 import httpx
 import pytest
 from fastapi import FastAPI
 
 from core.api.auth import AuthenticatedUser, get_authenticated_user
+from core.api.routers import agent_history, generalist_agent
 from core.api.routers import local_cli_usage as local_cli_usage_router
 from core.config import settings
-from core.local.chat_providers import kept_clis, registry
-from core.local.chat_providers.base import BackgroundEnded
+from core.local.chat_providers import acp_registry, kept_clis, registry
+from core.local.chat_providers.base import BackgroundEnded, ChatMode, ChatProvider, ProviderFactory, SessionConfig
 from core.local.cli_catalog import CLI_PROVIDER_IDS, CliProvider
+from core.local.tests import test_chat_provider_acp as acp_fakes
 from core.local.tests import test_chat_provider_claude as claude_fakes
 from core.local.tests import test_chat_provider_codex as codex_fakes
+from core.local.tests import test_chat_provider_fx as fx_fakes
+from core.local.tests import test_chat_provider_muse as muse_fakes
+from core.local.tests import test_chat_provider_opencode_v2 as opencode_fakes
+from core.local.tests import test_chat_provider_pi as pi_fakes
+from core.service_gateway.agents import cli_turn
+from core.service_gateway.agents.agent_program import SUBMIT_TOOL
 
 fake_cli = claude_fakes.fake_cli
 fake_codex = codex_fakes.fake_codex
 
-# The CLIs that stay up for their open work.
-KEPT = ("claude-code", "codex-cli")
+
+@dataclass(frozen=True)
+class _Cli:
+    """What one chat provider does with open work, and how its fake CLI plays it."""
+
+    # Whether the CLI stays up for its open work after the reply. Without it the work ends with the reply.
+    keeps: bool
+    # The fake CLI's program; Claude Code and Codex bring their own fixture.
+    program: str = ""
+    # The variable that names the fake's log, and the variables of a turn that ends its work and one that leaves it.
+    log: str = ""
+    ended: dict[str, str] = field(default_factory=dict)
+    left: dict[str, str] = field(default_factory=dict)
+    # The prompts of these two turns, for a fake that reads its scenario from the prompt.
+    prompts: tuple[str, str] | None = None
+    # The model of the turns.
+    model: str = "default"
+    # The calls that the second turn leaves open. A CLI that ends a plain tool with its prompt leaves subagents.
+    calls: tuple[str, ...] = ("o1",)
+
+
+_ACP = _Cli(False, acp_fakes._FAKE_AGENT, "FAKE_LOG", prompts=("hello", "open-subagent"), calls=("c1",))
+# Any agent of the ACP registry runs the same session class, so one stands for all of them.
+_REGISTRY_AGENT = "acp:any-agent"
+# Every chat provider. A new provider without an entry fails the first test.
+CLIS = {
+    "claude-code": _Cli(
+        True,
+        log="FAKE_LOG",
+        ended={"FAKE_SCENARIO": "multi", "FAKE_TASK": "done", "FAKE_BG_ROW": "1"},
+        left={"FAKE_SCENARIO": "multi", "FAKE_TASK": "open", "FAKE_BG_ROW": "1"},
+        calls=("toolu_bg",),
+    ),
+    "codex-cli": _Cli(
+        True,
+        log="FAKE_CODEX_LOG",
+        ended={"FAKE_CODEX_SCENARIO": "background_in_turn"},
+        left={"FAKE_CODEX_SCENARIO": "background"},
+        calls=("c1",),
+    ),
+    "antigravity": _ACP,
+    "kiro": _ACP,
+    "copilot": _ACP,
+    _REGISTRY_AGENT: _ACP,
+    "opencode": _Cli(
+        False,
+        opencode_fakes._FAKE,
+        "FAKE_OC_LOG",
+        {"FAKE_OC_SCENARIO": "text"},
+        {"FAKE_OC_SCENARIO": "shells"},
+        model="opencode/big-pickle",
+        calls=("call_p",),
+    ),
+    "pi": _Cli(False, pi_fakes._FAKE, "FAKE_PI_LOG", {"FAKE_PI_SCENARIO": "text"}, {"FAKE_PI_SCENARIO": "opentool"}),
+    "muse": _Cli(
+        False,
+        muse_fakes._FAKE,
+        "FAKE_MUSE_LOG",
+        {"FAKE_MUSE_SCENARIO": "text"},
+        {"FAKE_MUSE_SCENARIO": "open"},
+        calls=("s1", "s2"),
+    ),
+    "fx": _Cli(
+        False,
+        fx_fakes._FAKE,
+        "FAKE_FX_LOG",
+        {"FAKE_FX_SCENARIO": "text"},
+        {"FAKE_FX_SCENARIO": "opensubagent"},
+        calls=("s1",),
+    ),
+}
+KEPT = tuple(name for name, cli in CLIS.items() if cli.keeps)
 
 
 @pytest.fixture
@@ -69,12 +153,354 @@ async def _keep(provider_id: str, request: pytest.FixtureRequest, tmp_path: Path
     return entry.proc.pid
 
 
+class _AnyAgent:
+    """A registry catalog whose one agent is already installed."""
+
+    def __init__(self, program: Path) -> None:
+        """Take the agent's program.
+
+        Args:
+            program: The fake agent.
+        """
+        self._program = program
+
+    async def resolve(self, _agent_id: str) -> tuple[str, list[str], dict[str, str], str | None]:
+        """Return the agent's command.
+
+        Args:
+            _agent_id: Unused.
+
+        Returns:
+            The program, with no arguments, environment or folder.
+        """
+        return str(self._program), [], {}, None
+
+
+class _Chat:
+    """A stored chat that runs its turns on one real adapter with a fake CLI."""
+
+    def __init__(self, provider_id: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, program: Path) -> None:
+        """Put the adapter in the registry, with its sessions on the fake CLI.
+
+        Args:
+            provider_id: The provider.
+            tmp_path: The chat's folder.
+            monkeypatch: Replaces the registry's provider.
+            program: The fake CLI.
+        """
+        self.cli = CLIS[provider_id]
+        self.provider_id = provider_id
+        self.tmp_path = tmp_path
+        self.leaves = True
+        self.rows: dict[str, dict[str, Any]] = {}
+        self.ends: list[BackgroundEnded] = []
+        self.started: list[int] = []
+        self.state_file = tmp_path / cli_turn.CLI_SESSION_FILE
+        if provider_id == _REGISTRY_AGENT:
+            catalog: Any = _AnyAgent(program)
+            self.factory: ProviderFactory = acp_registry.RegistryProviderFactory(
+                catalog, {"id": "any-agent", "name": "Any agent"}
+            )
+        else:
+            self.factory = registry.PROVIDERS[provider_id]
+        fake: Any = SimpleNamespace(
+            provider_id=provider_id,
+            label=self.factory.label,
+            binary=self.factory.binary,
+            capabilities=self.factory.capabilities,
+            available=lambda: True,
+            create=lambda: self._session(program),
+        )
+        monkeypatch.setitem(registry.PROVIDERS, provider_id, fake)
+        monkeypatch.setattr(cli_turn, "local_workspace", lambda _chat: tmp_path)
+        monkeypatch.setattr(cli_turn, "claude_login_token", lambda _settings: None)
+        monkeypatch.setattr(kept_clis, "remember", self.started.append)
+
+    def _session(self, program: Path) -> ChatProvider:
+        """Create a real session that starts the fake CLI with the turn's scenario.
+
+        Args:
+            program: The fake CLI.
+
+        Returns:
+            The session.
+        """
+        session: Any = self.factory.create()
+        if self.provider_id != "claude-code":
+            session._binary = str(program)
+        run_turn = session.run_turn
+
+        def scripted(config: SessionConfig, prompt: str) -> Any:
+            """Run the turn of the fake's script.
+
+            Args:
+                config: The turn's config.
+                prompt: The turn's prompt.
+
+            Returns:
+                The events.
+            """
+            script = self.cli.left if self.leaves else self.cli.ended
+            env = {**config.env, **script, self.cli.log: str(self.tmp_path / "log.jsonl")}
+            if self.cli.prompts:
+                prompt = self.cli.prompts[self.leaves]
+                config = replace(config, system_prompt="")
+            return run_turn(replace(config, env=env), prompt)
+
+        session.run_turn = scripted
+        return session
+
+    async def turn(self, *, leaves: bool = True) -> None:
+        """Run one turn and store its rows as the chat does.
+
+        Args:
+            leaves: Whether the CLI leaves work open.
+        """
+        self.leaves = leaves
+
+        async def approve(_pending: dict[str, Any]) -> tuple[bool, str]:
+            """Allow an action.
+
+            Args:
+                _pending: Unused.
+
+            Returns:
+                The approval.
+            """
+            return True, ""
+
+        def emit(event: dict[str, Any]) -> None:
+            """Store the row state that an event carries.
+
+            Args:
+                event: The stream event.
+            """
+            data = event["data"]
+            if event["event"] == "tool_start":
+                self.rows[data["id"]] = {"id": data["id"], "status": "running", "payload": {}}
+            elif event["event"] == "tool_end":
+                self.rows[data["id"]]["status"] = "done" if data["status"] == "ok" else "error"
+                self.rows[data["id"]]["payload"] |= generalist_agent._card_end(data)
+            elif event["event"] == "background_end":
+                end = {"backgroundEnd": data["outcome"], "backgroundReason": data.get("backgroundReason")}
+                self.rows[data["id"]]["payload"].update(end)
+
+        submit = dspy.Tool(func=lambda: "done", name=SUBMIT_TOOL, desc="end", args={}, arg_types={}, arg_desc={})
+        program: Any = SimpleNamespace(tools={SUBMIT_TOOL: submit})
+        await cli_turn.run_host_cli_turn(
+            program,
+            model=f"{self.provider_id}/{self.cli.model}",
+            cwd=self.tmp_path,
+            mode=ChatMode.AUTO,
+            system_prompt="Be brief.",
+            history=[],
+            fields={"user_message": "hi"},
+            state_file=self.state_file,
+            emit=emit,
+            approve=approve,
+            turn_settings=cli_turn.CliTurnSettings(on_wake=lambda: None, on_background_end=self.ends.extend),
+        )
+
+    def states(self) -> dict[str, tuple[bool, str | None, str | None]]:
+        """Read the rows as a reload of the chat shows them.
+
+        Returns:
+            For each call: whether it ran in the background, its end and the reason.
+        """
+        rows = [json.loads(json.dumps(row)) for row in self.rows.values()]
+        for row in rows:
+            for end in self.ends:
+                if end.call_id == row["id"]:
+                    row["payload"].update(backgroundEnd=end.outcome, backgroundReason=end.reason)
+        detail: Any = SimpleNamespace(id="c-1", messages=[SimpleNamespace(tool_calls=rows)])
+        agent_history._end_lost_background_calls(detail)
+        payloads = {row["id"]: row["payload"] for row in detail.messages[0].tool_calls}
+        return {
+            call: (payload.get("background", False), payload.get("backgroundEnd"), payload.get("backgroundReason"))
+            for call, payload in payloads.items()
+        }
+
+
+@pytest.fixture
+def chat(
+    provider_id: str,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ends: list[BackgroundEnded],
+) -> _Chat:
+    """Give a chat on the provider's fake CLI.
+
+    Args:
+        provider_id: The provider.
+        request: Gives the fakes of Claude Code and Codex.
+        tmp_path: The chat's folder.
+        monkeypatch: Replaces the registry's provider.
+        ends: Stops the kept CLIs after the test.
+
+    Returns:
+        The chat.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    monkeypatch.setattr(agent_history, "local_workspace", lambda _chat: tmp_path)
+    if provider_id == "claude-code":
+        request.getfixturevalue("fake_cli")
+        program = tmp_path / "claude"
+    elif provider_id == "codex-cli":
+        program = request.getfixturevalue("fake_codex")
+    else:
+        program = tmp_path / "fake-cli"
+        program.write_text(f"#!{sys.executable}\n{CLIS[provider_id].program}")
+        program.chmod(0o755)
+    made = _Chat(provider_id, tmp_path, monkeypatch, program)
+    made.ends = ends
+    return made
+
+
+def test_every_provider_has_an_entry() -> None:
+    """A new adapter must say what it does with open work, and its capability must say the same."""
+    fixed = {
+        name: factory
+        for name, factory in registry.PROVIDERS.items()
+        if not isinstance(factory, acp_registry.RegistryProviderFactory)
+    }
+    assert set(fixed) == set(CLIS) - {_REGISTRY_AGENT}
+    for name, factory in fixed.items():
+        assert ("background_work" in factory.capabilities) is CLIS[name].keeps, name
+    assert "background_work" not in acp_registry.RegistryChatProvider.capabilities
+
+
+@pytest.mark.parametrize("provider_id", CLIS)
+async def test_work_that_ends_in_the_turn_is_no_background_work(chat: _Chat) -> None:
+    """Work that the CLI ends before its reply is a plain finished row, and nothing stays up for it.
+
+    Args:
+        chat: The chat.
+    """
+    await chat.turn(leaves=False)
+    assert chat.rows
+    assert {row["status"] for row in chat.rows.values()} <= {"done", "error"}
+    assert {state[1:] for state in chat.states().values()} <= {(None, None), ("completed", None)}
+    assert not kept_clis.open_background_calls()
+
+
+@pytest.mark.parametrize("provider_id", CLIS)
+async def test_open_work_goes_on_or_says_that_it_ended_with_the_reply(chat: _Chat) -> None:
+    """A kept CLI runs on with its row open; any other CLI is gone, and its rows say why the work is lost.
+
+    Args:
+        chat: The chat.
+    """
+    await chat.turn()
+    left = {call: state for call, state in chat.states().items() if state[0] and state[1] in (None, "lost")}
+    assert chat.started, "the CLI is not in the crash record"
+    if chat.cli.keeps:
+        assert left == dict.fromkeys(chat.cli.calls, (True, None, None))
+        assert kept_clis.open_background_calls() == set(chat.cli.calls)
+        return
+    assert left == dict.fromkeys(chat.cli.calls, (True, "lost", kept_clis.LOST_ENDS_WITH_REPLY))
+    assert not kept_clis.kept
+    for pid in chat.started:
+        assert await claude_fakes._gone(pid)
+    if chat.provider_id == "opencode":
+        # The only one of these CLIs that moves a command to the background while its reply goes on.
+        assert [chat.rows[call]["payload"]["stoppable"] for call in left] == [False]
+    # No Stop acts on such a row.
+    assert await cli_turn.stop_cli_background_call("c-1", chat.cli.calls[0]) is None
+
+
+@pytest.mark.parametrize("provider_id", KEPT)
+async def test_the_end_after_the_reply_reaches_the_row(chat: _Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real end of open work replaces the running state.
+
+    Args:
+        chat: The chat.
+        monkeypatch: Lets the fake Claude Code end its task after the turn.
+    """
+    if chat.provider_id == "claude-code":
+        monkeypatch.setitem(chat.cli.left, "FAKE_TASK", "late")
+        monkeypatch.setitem(chat.cli.left, "FAKE_BG_ENDS", '[{"status": "completed"}]')
+    await chat.turn()
+    [call] = chat.cli.calls
+    if chat.provider_id == "claude-code":
+        # Claude Code tells its own model, so the end streams with the next turn.
+        claude_fakes._save_session(chat.tmp_path)
+        await codex_fakes._until(lambda: not kept_clis.running_background_calls("sess-1"))
+        await chat.turn()
+    else:
+        codex_fakes._next(chat.tmp_path, "0")
+        await codex_fakes._until(lambda: bool(chat.ends))
+    assert chat.states()[call] == (True, "completed", None)
+
+
+@pytest.mark.parametrize("provider_id", KEPT)
+async def test_a_stop_after_the_reply_ends_the_row(chat: _Chat) -> None:
+    """The Stop of one row ends that work as cancelled.
+
+    Args:
+        chat: The chat.
+    """
+    await chat.turn()
+    [call] = chat.cli.calls
+    assert await cli_turn.stop_cli_background_call("c-1", "nobody") is None
+    assert await cli_turn.stop_cli_background_call("c-1", call) == "cancelled"
+    await codex_fakes._until(lambda: bool(chat.ends))
+    assert chat.states()[call] == (True, "cancelled", None)
+
+
+@pytest.mark.parametrize("how", ["death", "restart"])
+@pytest.mark.parametrize("provider_id", KEPT)
+async def test_open_work_is_lost_with_its_cli(chat: _Chat, how: str) -> None:
+    """A CLI that dies, or an app that starts again, leaves no row that seems to run.
+
+    Args:
+        chat: The chat.
+        how: What ends the CLI.
+    """
+    await chat.turn()
+    [call] = chat.cli.calls
+    if how == "death":
+        [entry] = kept_clis.kept.values()
+        os.killpg(entry.proc.pid, signal.SIGKILL)
+        await codex_fakes._until(lambda: bool(chat.ends))
+    else:
+        # A new process of the app holds no kept CLI, and nobody told the chat.
+        kept_clis.kill_all()
+        chat.ends.clear()
+    assert chat.states()[call] == (True, "lost", kept_clis.LOST_CLI_CLOSED)
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"), [("provider", "settings_changed"), ("folder", "settings_changed"), ("none", "next_message")]
+)
+@pytest.mark.parametrize("provider_id", KEPT)
+async def test_a_turn_on_another_process_ends_the_kept_cli_first(chat: _Chat, change: str, reason: str) -> None:
+    """A chat that goes to another CLI or folder never comes back to the kept one, so its work ends with a reason.
+
+    Args:
+        chat: The chat.
+        change: What the next turn changes.
+        reason: The reason in the row; Claude Code takes the next message itself.
+    """
+    await chat.turn()
+    [entry] = kept_clis.kept.values()
+    model = "pi/default" if change == "provider" else f"{chat.provider_id}/default"
+    cwd = chat.tmp_path / "other" if change == "folder" else chat.tmp_path
+    await cli_turn.end_replaced_cli(chat.state_file, model, cwd, False)
+    if change == "none" and entry.takes_turns:
+        assert list(kept_clis.kept.values()) == [entry]
+        assert not chat.ends
+        return
+    assert not kept_clis.kept
+    assert [(end.outcome, end.reason) for end in chat.ends] == [("lost", reason)]
+    assert await claude_fakes._gone(entry.proc.pid)
+
+
 def test_every_cli_with_a_sign_out_names_its_provider() -> None:
     """A CLI that the sign-out route takes has a provider, and each kept CLI has a sign-out that ends it."""
     assert set(CLI_PROVIDER_IDS) == set(get_args(CliProvider))
-    keeps = {name for name, factory in registry.PROVIDERS.items() if "background_work" in factory.capabilities}
-    assert keeps == set(KEPT)
-    assert keeps <= set(CLI_PROVIDER_IDS.values()) <= set(registry.PROVIDERS)
+    assert set(KEPT) <= set(CLI_PROVIDER_IDS.values()) <= set(registry.PROVIDERS)
 
 
 @pytest.mark.parametrize("cli", get_args(CliProvider))
@@ -116,7 +542,8 @@ async def test_a_sign_out_ends_the_kept_cli_of_that_provider_only(
         return
     assert not kept_clis.kept
     await codex_fakes._until(lambda: bool(ends))
-    assert ends == [BackgroundEnded(call, "lost", kept_clis.LOST_SIGNED_OUT) for call in calls]
+    title = "npm run dev" if provider_id == "codex-cli" else ""
+    assert ends == [BackgroundEnded(call, "lost", kept_clis.LOST_SIGNED_OUT, title=title) for call in calls]
     pids = [pid]
     if provider_id == "codex-cli":
         pids += [entry["child"] for entry in codex_fakes._log(tmp_path) if "child" in entry]

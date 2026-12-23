@@ -267,6 +267,7 @@ export function dispatchGeneralistEvent(
         ...(changes.length ? { changes } : {}),
         ...(exitCode !== null ? { exitCode } : {}),
         ...(data.background === true ? { background: true } : {}),
+        ...(data.stoppable === false ? { stoppable: false } : {}),
       });
       break;
     }

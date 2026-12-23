@@ -187,6 +187,10 @@ for line in sys.stdin:
         elif text.startswith("approve"):
             _, kind, *paths = text.split()
             permission(kind, "Run ls" if kind == "execute" else "Edit", {"command": "ls"}, paths)
+        elif text == "open-subagent":
+            update({"sessionUpdate": "subagent_update", "sessionId": "c1", "title": "Explore",
+                    "state": {"state": "running"}})
+            send({"id": rpc_id, "result": {"stopReason": "end_turn"}})
         elif text.startswith("open-tool"):
             update({"sessionUpdate": "tool_call", "toolCallId": "o1", "title": "ls", "kind": "execute",
                     "status": "in_progress", "rawInput": {"command": "ls"}})

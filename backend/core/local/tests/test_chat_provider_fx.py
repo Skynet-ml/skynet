@@ -260,6 +260,10 @@ _FAKE = textwrap.dedent(
                 send({"id": "perm-x", "method": "session/request_permission", "params": {
                     "sessionId": state["session"], "toolCall": {"toolCallId": "x1", "kind": "execute"},
                     "options": [{"optionId": "no", "name": "Reject", "kind": "reject_once"}]}})
+            elif scenario == "opensubagent":
+                update(sessionUpdate="tool_call", toolCallId="s1", name="subagent", title="subagent", kind="other",
+                       status="in_progress", rawInput={"action": "run", "task": "Find bugs"})
+                finish("end_turn")
             elif scenario in ("opentool", "opentool-hang"):
                 update(sessionUpdate="tool_call", toolCallId="o1", title="make", kind="execute", status="in_progress")
                 update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": "started"})

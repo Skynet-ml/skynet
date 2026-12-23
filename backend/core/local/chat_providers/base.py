@@ -431,7 +431,9 @@ class BackgroundEnded:
 
     ``reason`` is a code that says why lost work ended. ``output`` is the end of
     a command's output, or a subagent's summary. ``report`` is what a subagent
-    reported at its end; a host that gives no report leaves it empty.
+    reported at its end; a host that gives no report leaves it empty. ``title``
+    names the work for the agent's next turn; a CLI that tells its own model
+    about the end leaves it empty.
     """
 
     call_id: str
@@ -440,6 +442,7 @@ class BackgroundEnded:
     exit_code: int | None = None
     output: str = ""
     report: str = ""
+    title: str = ""
     type: Literal["background_ended"] = "background_ended"
 
 

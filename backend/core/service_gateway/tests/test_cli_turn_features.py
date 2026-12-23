@@ -1305,7 +1305,7 @@ async def test_a_row_stop_reaches_the_cli_whose_turn_runs(
     monkeypatch.setattr(_Provider, "provider_id", provider_id)
     monkeypatch.setattr(_Provider, "stop_subagent", stop_subagent, raising=False)
     monkeypatch.setattr(cli_turn, "local_workspace", lambda _chat: tmp_path)
-    _install(monkeypatch, script)
+    _install(monkeypatch, script, frozenset({"background_work"}) if outcome else frozenset())
     turn = asyncio.create_task(_turn(tmp_path, []))
     await asyncio.wait_for(started.wait(), 5)
     try:
@@ -2380,6 +2380,41 @@ async def test_work_that_a_cli_leaves_without_an_end_is_lost(
     ends = {event["data"]["id"]: event["data"] for event in events if event["event"] == "tool_end"}
     assert (ends["open"]["background"], ends["open"]["result"]) == (True, "")
     assert "background" not in ends["ended"]
+
+
+@pytest.mark.parametrize(
+    ("capabilities", "reasons"),
+    [
+        (frozenset(), {"open": "ends_with_reply", "moved": "ends_with_reply"}),
+        (frozenset({"background_work"}), {"open": "cli_closed"}),
+    ],
+)
+async def test_the_row_says_that_this_cli_ends_its_work_with_its_reply(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capabilities: frozenset[str], reasons: dict[str, str]
+) -> None:
+    """A CLI that never stays up for its work gives its own reason, also for work it moved to the background.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The working folder.
+        capabilities: The provider's capabilities.
+        reasons: The reason of each lost call; a kept CLI reports the end of "moved" later.
+    """
+    script = _events(
+        ToolStarted(call_id="open", name="bash", title="npm run dev", input={}, kind="command"),
+        ToolStarted(call_id="moved", name="bash", title="npm run dev", input={}, kind="command"),
+        ToolFinished(call_id="moved", output="started", is_error=False, background=True),
+        ToolStarted(call_id="ended", name="bash", title="ls", input={}, kind="command"),
+        ToolFinished(call_id="ended", output="started", is_error=False, background=True),
+        BackgroundEnded(call_id="ended", outcome="completed"),
+        TurnCompleted(resume_id="s", stop_reason="end_turn"),
+    )
+    _install(monkeypatch, script, capabilities)
+    events: list[dict[str, Any]] = []
+    await _turn(tmp_path, events)
+    ends = [event["data"] for event in events if event["event"] == "background_end"]
+    assert {end["id"]: end["backgroundReason"] for end in ends if end["outcome"] == "lost"} == reasons
+    assert [end["id"] for end in ends].count("ended") == 1
 
 
 async def test_work_with_an_end_leaves_no_open_call(tmp_path: Path) -> None:

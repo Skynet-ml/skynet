@@ -151,6 +151,8 @@ export interface ToolEndPayload {
   exitCode?: number;
   /** The call started work that goes on after it ends, such as a background subagent. */
   background?: boolean;
+  /** False when no stop reaches that work alone: its CLI ends it with the reply. */
+  stoppable?: false;
 }
 
 /** One choice of a local CLI question. */
