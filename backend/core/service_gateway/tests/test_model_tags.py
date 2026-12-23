@@ -1024,7 +1024,7 @@ async def test_a_command_with_no_reply_is_silent_when_a_tagged_model_started(
 
 @pytest.mark.parametrize(("provider", "typed"), [("codex-cli", False), ("codex-cli", True), ("fake", False)])
 @pytest.mark.parametrize("resumed", [False, True])
-async def test_only_a_text_that_a_model_wrote_loads_no_codex_skill(
+async def test_only_a_text_that_a_model_wrote_loads_no_skill(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str, typed: bool, resumed: bool
 ) -> None:
     """A helper's task and its replayed tasks and results load no skill. The user's text stays as typed."""
@@ -1051,13 +1051,25 @@ async def test_only_a_text_that_a_model_wrote_loads_no_codex_skill(
     [prompt] = factory.sessions[0].prompts
     assert ("$past" in prompt or "u0024past" in prompt) is not resumed
     marks = [mark for mark in ("$old", "$past", "$deploy", "[@") if mark in prompt]
-    if provider == "codex-cli" and not typed:
+    if not typed:
         assert marks == []
         assert "run \\u0024deploy for $ 5" in prompt
         assert "\\u0024 stands for a dollar sign" in prompt
     else:
-        assert marks == (["$deploy"] if resumed else ["$old", "$past", "$deploy", "[@"])
-        assert "stands for" not in prompt
+        assert marks == (["$deploy"] if resumed else ["$old", "$deploy"])
+        assert ("stands for" in prompt) is not resumed
+
+
+def _sent(text: str) -> str:
+    """Write a text of a model as a CLI gets it.
+
+    Args:
+        text: The text.
+
+    Returns:
+        The text with escapes.
+    """
+    return cli_turn._user_text(cli_turn._model_text(text))
 
 
 def _read_back(sent: str) -> str:
@@ -1082,13 +1094,13 @@ def _read_back(sent: str) -> str:
         (r"replace the string $HOME with \u0024HOME", r"replace the string \u0024HOME with \u005cu0024HOME"),
         (r"$a \u005b \u005c \u005cu0024", r"\u0024a \u005cu005b \u005cu005c \u005cu005cu0024"),
         (r"echo \$HOME \\$HOME", r"echo \\u0024HOME \\\u0024HOME"),
-        (r"C:\users\$me\[@x](plugin://x)", r"C:\users\\u0024me\\u005b@x](plugin://x)"),
-        (r"match ^\$\d+$ or \[@", r"match ^\$\d+$ or \\u005b@"),
+        (r"C:\users\$me\[@x](plugin://x)", r"C:\users\\u0024me\\u005b\u0040x](plugin://x)"),
+        (r"match ^\$\d+$ or \[@", r"match ^\$\d+$ or \\u005b\u0040"),
     ],
 )
 def test_a_codex_escape_can_be_read_back(text: str, escaped: str) -> None:
     """A task about escapes keeps its meaning, also with a backslash in front of a mark."""
-    sent = cli_turn._plain_codex_text(text)
+    sent = _sent(text)
     assert sent == escaped + cli_turn._CODEX_ESCAPE_NOTE
     assert _read_back(sent) == text
 
@@ -1096,15 +1108,15 @@ def test_a_codex_escape_can_be_read_back(text: str, escaped: str) -> None:
 @pytest.mark.parametrize("text", ["", "look", r"C:\users \u0024HOME \u005b \u005c", "$ 5 and ${NAME} [x] ^a$"])
 def test_a_text_with_no_codex_mark_stays_as_it_is(text: str) -> None:
     """A task that names no skill needs no escape and no line about one."""
-    assert cli_turn._plain_codex_text(text) == text
+    assert _sent(text) == text
 
 
 def test_each_character_that_starts_a_codex_name_makes_a_mark() -> None:
     """Codex reads ASCII letters, digits, ``_``, ``:`` and ``-`` as a name. Other text needs no escape."""
     characters = [chr(code) for code in range(128)] + ["é"]
-    escaped = {char for char in characters if cli_turn._plain_codex_text(f"${char}") != f"${char}"}
+    escaped = {char for char in characters if _sent(f"${char}").startswith("\\u0024")}
     assert escaped == set(string.ascii_letters + string.digits + "_:-")
-    assert [char for char in characters if cli_turn._plain_codex_text(f"[{char}") != f"[{char}"] == ["@"]
+    assert [char for char in characters if _sent(f"[{char}") != f"[{char}"] == ["@"]
 
 
 def test_two_texts_never_look_the_same_to_codex() -> None:
@@ -1135,8 +1147,8 @@ def test_two_texts_never_look_the_same_to_codex() -> None:
     note = cli_turn._CODEX_ESCAPE_NOTE
     texts = {"".join(draw.choices(pieces, k=draw.randrange(12))) for _ in range(20_000)}
     texts |= {text + note for text in list(texts)[:2_000]}
-    texts |= {cli_turn._plain_codex_text(text) for text in list(texts)}
-    sent = {text: cli_turn._plain_codex_text(text) for text in texts}
+    texts |= {_sent(text) for text in list(texts)}
+    sent = {text: _sent(text) for text in texts}
     assert [text for text in texts if _read_back(sent[text]) != text] == []
     assert len(set(sent.values())) == len(texts)
     assert [text for text in sent.values() if re.search(r"\$[\w:-]|\[@", text, re.ASCII)] == []

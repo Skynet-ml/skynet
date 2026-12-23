@@ -104,7 +104,6 @@ from ...local.chat_providers.base import (
     UserInputRequested,
 )
 from ...local.chat_providers.claude import end_session, login_generation
-from ...local.chat_providers.codex import PROVIDER_ID as CODEX_PROVIDER_ID
 from ...local.cli_login_folders import claude_login_token
 from ...local.cli_token_pricing import RateTable, estimate_cost_usd, rate_table
 from .agent_program import SUBMIT_TOOL, AgentProgram
@@ -175,7 +174,6 @@ _SUBAGENT_STOP_WAIT_SECONDS = 5.0
 _CODEX_MENTION = re.compile(r"\$(?=[A-Za-z0-9_:-])|\[(?=@)")
 # A text can already hold one of the escapes. Its backslash is then an escape too, so each text can be read back.
 _CODEX_ESCAPE = re.compile(r"\\(?=u0024|u0040|u005b|u005c)")
-_CODEX_ESCAPED = re.compile(f"{_CODEX_MENTION.pattern}|{_CODEX_ESCAPE.pattern}")
 # What a CLI can act on in a text that a model wrote. The Claude CLI attaches the file of an ``@path`` and asks nobody.
 _MODEL_MENTION = re.compile(f"{_CODEX_MENTION.pattern}|@")
 _MODEL_ESCAPED = re.compile(f"{_MODEL_MENTION.pattern}|{_CODEX_ESCAPE.pattern}")
@@ -560,7 +558,8 @@ async def _serve(tools: _ToolServer) -> AsyncGenerator[str]:
 def turn_prompt(history: list[dict], fields: dict[str, Any]) -> str:
     """Write the turn's user message: the earlier turns, then the turn's input fields.
 
-    A turn with no CLI session to resume carries the conversation so far.
+    A turn with no CLI session to resume carries the conversation so far. The app's marks tell the earlier
+    replies from the user's own text.
 
     Args:
         history: Earlier ``{role, content}`` turns, oldest first.
@@ -570,28 +569,10 @@ def turn_prompt(history: list[dict], fields: dict[str, Any]) -> str:
         The prompt text.
     """
     parts = []
-    if turns := "\n\n".join(f"{turn['role']}: {turn.get('content') or ''}" for turn in history):
+    if turns := "\n\n".join(f"{turn['role']}: {_replayed(turn)}" for turn in history):
         parts.append(f"<conversation>\n{turns}\n</conversation>")
     parts += [f"<{name}>\n{value}\n</{name}>" for name, value in fields.items()]
     return "\n\n".join(parts)
-
-
-def _plain_codex_text(prompt: str) -> str:
-    """Keep the names in a text that a model wrote from loading Codex skills and plugins.
-
-    Codex loads a skill for each ``$name`` in a message, and a plugin for each ``[@name](plugin://id)``.
-
-    Args:
-        prompt: The message.
-
-    Returns:
-        The message with those marks as escapes, and a line that tells how to read them. A message with no
-        mark stays as it is. Two different messages never give the same text.
-    """
-    # A message that itself ends with the line would otherwise look like an escaped one.
-    if not _CODEX_MENTION.search(prompt) and not prompt.endswith(_CODEX_ESCAPE_NOTE):
-        return prompt
-    return _CODEX_ESCAPED.sub(lambda part: f"\\u{ord(part[0]):04x}", prompt) + _CODEX_ESCAPE_NOTE
 
 
 def _model_parts(text: str) -> tuple[str, list[bool]]:
@@ -615,6 +596,32 @@ def _model_parts(text: str) -> tuple[str, list[bool]]:
         clean.append(parts[at] + line_break)
         written += [model] * len(parts[at]) + [False] * len(line_break)
     return "".join(clean), written
+
+
+def _model_text(text: str) -> str:
+    """Put the app's marks around each line of a text that a model wrote.
+
+    Args:
+        text: The text. Marks that it holds go away, so a model cannot pass its text off as the user's.
+
+    Returns:
+        The marked text.
+    """
+    lines = _model_parts(text)[0].split("\n")
+    return "\n".join(f"{_MODEL_OPEN}{line}{_MODEL_CLOSE}" if line else line for line in lines)
+
+
+def _replayed(turn: dict) -> str:
+    """Write an earlier turn for a session that does not hold it.
+
+    Args:
+        turn: The ``{role, content}`` turn.
+
+    Returns:
+        The turn's text. Only the user's own text has no marks.
+    """
+    text = turn.get("content") or ""
+    return text if turn["role"] == "user" else _model_text(text)
 
 
 def typed_text(message: str) -> str:
@@ -643,7 +650,9 @@ def _user_text(text: str) -> str:
         The text with no marks. The names that a model wrote are escapes; the user's own ``@path`` or ``$skill`` works.
     """
     clean, written = _model_parts(text)
-    if not any(written[part.start()] for part in _MODEL_MENTION.finditer(clean)):
+    named = any(written[part.start()] for part in _MODEL_MENTION.finditer(clean))
+    # A message that itself ends with the line would otherwise look like an escaped one.
+    if not named and not clean.endswith(_CODEX_ESCAPE_NOTE):
         return clean
     return (
         _MODEL_ESCAPED.sub(
@@ -2002,7 +2011,7 @@ async def run_host_cli_turn(
         subagent_excluded: The served tools that the CLI's subagents do not get.
         subagent_prompt: The instructions of the CLI's subagents, which name none of ``subagent_excluded``.
         command_note: What the CLI must know beside a message that starts with ``/``.
-        typed_commands: Whether the CLI's own marks in the message work: a ``/`` command, or a Codex ``$skill``.
+        typed_commands: Whether the user typed the message, so a ``/`` command, an ``@path`` or a ``$skill`` in it works.
         keep_alive: Whether the CLI of a stored chat may stay up after the turn.
         keep_session: Whether the next turn resumes the CLI's session also after a stop or an error, when
             the session holds this turn's prompt.
@@ -2211,7 +2220,7 @@ async def _run_host_cli_turn(
         subagent_excluded: The served tools that the CLI's subagents do not get.
         subagent_prompt: The instructions of the CLI's subagents.
         command_note: What the CLI must know beside a message that starts with ``/``.
-        typed_commands: Whether the CLI's own marks in the message work: a ``/`` command, or a Codex ``$skill``.
+        typed_commands: Whether the user typed the message, so a ``/`` command, an ``@path`` or a ``$skill`` in it works.
         keep_alive: Whether the CLI of a stored chat may stay up after the turn.
         keep_session: Whether the next turn resumes the CLI's session also after a stop or an error, when
             the session holds this turn's prompt.
@@ -2306,10 +2315,8 @@ async def _run_host_cli_turn(
                 if typed:
                     # The CLI runs its own slash command (T3 sends ``/goal`` and ``/compact`` as typed).
                     prompt = message
-                if factory.provider_id == CODEX_PROVIDER_ID and not typed_commands:
-                    prompt = _plain_codex_text(_model_parts(prompt)[0])
-                else:
-                    prompt = _user_text(prompt)
+                # A model wrote each part of a helper's task.
+                prompt = _user_text(prompt if typed_commands else _model_text(prompt))
                 config = SessionConfig(
                     model=local_model,
                     cwd=cwd,

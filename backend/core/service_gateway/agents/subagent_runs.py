@@ -41,8 +41,9 @@ _STOP_GRACE_SECONDS = 10.0
 _RESULTS_CHARS = 30_000
 _NOTICE_CHARS = 16_000
 _TASK_LINE_CHARS = 200
-# Text from a model could close the block it stands in, and Codex loads a skill for each ``$name`` in a message.
-_QUOTE_ESCAPES = str.maketrans({"<": "\\u003c", ">": "\\u003e", "&": "\\u0026", "$": "\\u0024"})
+# Text from a model could close the block it stands in. Codex loads a skill for each ``$name`` in a message and a
+# plugin for each ``[@name](plugin://id)``, and the Claude CLI attaches the file of an ``@path``.
+_QUOTE_ESCAPES = str.maketrans({"<": "\\u003c", ">": "\\u003e", "&": "\\u0026", "$": "\\u0024", "@": "\\u0040"})
 AGENT_STOPPED_REPORT = "You stopped this subagent before it finished."
 LOST_REPORT = "Skynet closed before this subagent finished, so its result is lost."
 
@@ -407,10 +408,9 @@ def quoted(value: Any) -> str:
         value: The value.
 
     Returns:
-        The JSON. It closes no block and names no Codex skill or plugin.
+        The JSON. It closes no block, and names no Codex skill or plugin and no file.
     """
-    # Codex reads ``[@name](plugin://id)`` as a request for a plugin.
-    return json.dumps(value, ensure_ascii=False).translate(_QUOTE_ESCAPES).replace("[@", "\\u005b@")
+    return json.dumps(value, ensure_ascii=False).translate(_QUOTE_ESCAPES)
 
 
 def subagent_notices(notices: Sequence[SubagentNotice]) -> str:

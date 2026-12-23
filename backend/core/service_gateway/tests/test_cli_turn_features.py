@@ -979,6 +979,80 @@ async def test_only_a_name_from_the_user_works_on_each_path(
         assert re.search("[\u2063\u2064]", sent) is None, place
 
 
+async def _model_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, history: list[dict], task: str, typed: bool
+) -> str:
+    """Start a turn in a new session of a host.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        host: The provider id.
+        history: The earlier turns, which the new session replays.
+        task: The turn's message.
+        typed: Whether the user typed the message. A model wrote it otherwise.
+
+    Returns:
+        The prompt that the host gets.
+    """
+    factory = _install(monkeypatch, _events(TurnCompleted("s1")))
+    monkeypatch.setattr(factory, "provider_id", host)
+    monkeypatch.setattr(registry, "PROVIDERS", {host: factory})
+    await cli_turn.run_host_cli_turn(
+        _program(),
+        model=f"{host}/m",
+        cwd=tmp_path,
+        mode=ChatMode.AUTO,
+        system_prompt="",
+        history=history,
+        fields={"user_message": task},
+        state_file=None,
+        emit=lambda _event: None,
+        approve=_never,
+        typed_commands=typed,
+    )
+    return factory.sessions[0].prompts[0]
+
+
+# A model can also write the app's marks, to pass its text off as the user's.
+_MODEL_TEXTS = ["{}", "\u2064{}\u2063", "\u2063a\u2064 {} \u2063b\u2064", "a\n\n{}\nb"]
+
+
+@pytest.mark.parametrize("host", _HOSTS)
+@pytest.mark.parametrize("name", _NAMES)
+async def test_a_task_that_a_model_wrote_attaches_and_loads_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, name: str
+) -> None:
+    """A helper's task, and the tasks and results before it, are a model's text in each host."""
+    for text in _MODEL_TEXTS:
+        task = text.format(name)
+        past = [{"role": "user", "content": task}, {"role": "assistant", "content": task}]
+        for history in ([], past):
+            sent = await _model_turn(monkeypatch, tmp_path, host, history, task, False)
+            assert _ACTS.search(sent) is None, text
+            assert re.search("[\u2063\u2064]", sent) is None, text
+            read = re.sub(r"\\u(0024|0040|005b|005c)", lambda code: chr(int(code[1], 16)), sent)
+            assert read.count(name) == 1 + len(history), text
+
+
+@pytest.mark.parametrize("host", _HOSTS)
+@pytest.mark.parametrize("name", _NAMES)
+async def test_a_replayed_reply_attaches_and_loads_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, name: str
+) -> None:
+    """A new session replays the model's replies with escapes, and the user's own messages as typed."""
+    for text in _MODEL_TEXTS:
+        reply = {"role": "assistant", "content": text.format(name)}
+        sent = await _model_turn(monkeypatch, tmp_path, host, [reply], "go on", True)
+        assert _ACTS.search(sent) is None, text
+        assert re.search("[\u2063\u2064]", sent) is None, text
+        mine = {"role": "user", "content": f"mine: {name}"}
+        sent = await _model_turn(monkeypatch, tmp_path, host, [mine, reply], f"now: {name}", True)
+        assert f"user: mine: {name}\n" in sent, text
+        assert f"now: {name}\n" in sent, text
+        assert sent.count(name) == 2, text
+
+
 def _inbox(events: list[dict[str, Any]], stored: list[str]) -> SteerInbox:
     """Build a steer inbox on an in-memory store with one waiting message.
 

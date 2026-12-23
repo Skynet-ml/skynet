@@ -3771,8 +3771,8 @@ def scope_artifact_tool(tool: dspy.Tool, conversation_id: str | None, turn_id: s
 
 
 # A job's title comes from an agent or an artifact frame, so a notice escapes
-# the marks that could close its block; its output stays out (job_output reads it).
-_JOB_NOTICE_ESCAPES = str.maketrans({"<": "\\u003c", ">": "\\u003e", "&": "\\u0026"})
+# the marks that could close its block, load a skill or attach a file; its output stays out (job_output reads it).
+_JOB_NOTICE_ESCAPES = str.maketrans({"<": "\\u003c", ">": "\\u003e", "&": "\\u0026", "$": "\\u0024", "@": "\\u0040"})
 
 
 def job_notices_block(target: FeedbackTarget | None) -> str:
