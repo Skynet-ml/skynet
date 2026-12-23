@@ -677,10 +677,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     expandOnAttention(neededUser.current, needsUser, chatFloat);
     neededUser.current = needsUser;
   }, [needsUser, chatFloat]);
+  const computer = useChatComputer(agent.conversationId);
   // Each conversation on view gets fresh turn components, so one chat's
   // timers and "already shown" text never carry into another. A new chat
   // getting its id from its first turn is still the same chat.
-  const computer = useChatComputer(agent.conversationId);
   const [chatView, setChatView] = React.useState({ id: agent.conversationId, key: 0 });
   if (chatView.id !== agent.conversationId) {
     const sameChat = chatView.id === null && streaming;

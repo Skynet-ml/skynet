@@ -44,5 +44,14 @@ export function ChatShareDialog({
       linkRoles: ["viewer"],
     };
   }, [conversationId]);
-  return <ObjectShareDialog target={target} open={open} onOpenChange={onOpenChange} hideTrigger />;
+  return (
+    <ObjectShareDialog
+      // The dialog keeps the state it loaded, so another chat needs a new one.
+      key={conversationId}
+      target={target}
+      open={open}
+      onOpenChange={onOpenChange}
+      hideTrigger
+    />
+  );
 }

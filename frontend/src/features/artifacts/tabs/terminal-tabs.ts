@@ -41,6 +41,21 @@ export const terminalsFull = (tabs: ReadonlyArray<{ kind: string }>) =>
   tabs.filter((t) => t.kind === "terminal").length > MAX_TAB;
 
 /**
+ * Whether a new Terminal tab must have an extra shell number. The agent's shell lives on when
+ * its tab closes, so a new tab after that close gets a shell of its own.
+ *
+ * Args:
+ *   tabs: The pane's opened tabs.
+ *   closed: The user closed the agent's Terminal tab.
+ *
+ * Returns:
+ *   False when the agent's shell is new, or when only its number is free.
+ */
+export const needsOwnShell = (tabs: ReadonlyArray<{ id: string; kind: string }>, closed: boolean) =>
+  tabs.some((t) => t.id === terminalId(0)) ||
+  (closed && tabs.filter((t) => t.kind === "terminal").length < MAX_TAB);
+
+/**
  * The query that picks a tab's shell on the backend; tab 0 needs none.
  *
  * Args:

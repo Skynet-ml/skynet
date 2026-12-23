@@ -18,7 +18,7 @@ import {
   Plus,
 } from "@/shared/ui/icons";
 import { EmptyState } from "@/shared/ui/empty-state";
-import { ignoreForeignPress } from "@/shared/ui/sidebar-row";
+import { ignoreForeignPress, openMenuByKey } from "@/shared/ui/sidebar-row";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   ContextMenu,
@@ -254,6 +254,7 @@ export function SidebarGroupHeader({
           type="button"
           aria-expanded={open}
           onClick={onToggle}
+          onKeyDown={menu ? openMenuByKey : undefined}
           title={title}
           className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-sm text-start hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
         >

@@ -2884,8 +2884,8 @@ export interface SharedOptimizationData {
 }
 
 /** Fetch the current sharing config (general access + members) for an optimization. */
-export function getSharing(optimizationId: string) {
-  return request<SharingState>(`/optimizations/${optimizationId}/sharing`);
+export function getSharing(optimizationId: string, source?: ApiSource) {
+  return request<SharingState>(`/optimizations/${optimizationId}/sharing`, undefined, source);
 }
 
 /**
@@ -2896,11 +2896,13 @@ export function getSharing(optimizationId: string) {
 export function putSharing(
   optimizationId: string,
   body: { general_access: GeneralAccess; general_role?: LinkRole },
+  source?: ApiSource,
 ) {
-  return request<SharingState>(`/optimizations/${optimizationId}/sharing`, {
-    method: "PUT",
-    body: JSON.stringify(body),
-  });
+  return request<SharingState>(
+    `/optimizations/${optimizationId}/sharing`,
+    { method: "PUT", body: JSON.stringify(body) },
+    source,
+  );
 }
 
 /**
@@ -2908,22 +2910,29 @@ export function putSharing(
  * true` hides it from the public corpus; `false` lists it. Independent of the
  * share link's general access. Returns the refreshed sharing state.
  */
-export function setOptimizationVisibility(optimizationId: string, isPrivate: boolean) {
-  return request<SharingState>(`/optimizations/${optimizationId}/visibility`, {
-    method: "PUT",
-    body: JSON.stringify({ is_private: isPrivate }),
-  });
+export function setOptimizationVisibility(
+  optimizationId: string,
+  isPrivate: boolean,
+  source?: ApiSource,
+) {
+  return request<SharingState>(
+    `/optimizations/${optimizationId}/visibility`,
+    { method: "PUT", body: JSON.stringify({ is_private: isPrivate }) },
+    source,
+  );
 }
 
 /** Invite a user (add or replace a member grant). */
 export function addShareMember(
   optimizationId: string,
   body: { username: string; role: MemberRole },
+  source?: ApiSource,
 ) {
-  return request<SharingState>(`/optimizations/${optimizationId}/sharing/members`, {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
+  return request<SharingState>(
+    `/optimizations/${optimizationId}/sharing/members`,
+    { method: "POST", body: JSON.stringify(body) },
+    source,
+  );
 }
 
 /** Change an existing member's tier role. */
@@ -2931,18 +2940,21 @@ export function updateShareMember(
   optimizationId: string,
   username: string,
   body: { role: MemberRole },
+  source?: ApiSource,
 ) {
   return request<SharingState>(
     `/optimizations/${optimizationId}/sharing/members/${encodeURIComponent(username)}`,
     { method: "PATCH", body: JSON.stringify(body) },
+    source,
   );
 }
 
 /** Remove a member's grant from the optimization. */
-export function removeShareMember(optimizationId: string, username: string) {
+export function removeShareMember(optimizationId: string, username: string, source?: ApiSource) {
   return request<SharingState>(
     `/optimizations/${optimizationId}/sharing/members/${encodeURIComponent(username)}`,
     { method: "DELETE" },
+    source,
   );
 }
 
@@ -2953,11 +2965,12 @@ export function removeShareMember(optimizationId: string, username: string) {
  * with the optimization, so this moves control, not billing. Returns the
  * refreshed sharing state (`owner` is now the new owner).
  */
-export function transferOwnership(optimizationId: string, username: string) {
-  return request<SharingState>(`/optimizations/${optimizationId}/sharing/transfer`, {
-    method: "POST",
-    body: JSON.stringify({ username }),
-  });
+export function transferOwnership(optimizationId: string, username: string, source?: ApiSource) {
+  return request<SharingState>(
+    `/optimizations/${optimizationId}/sharing/transfer`,
+    { method: "POST", body: JSON.stringify({ username }) },
+    source,
+  );
 }
 
 /** Autocomplete distinct known usernames by prefix (any authed caller). */

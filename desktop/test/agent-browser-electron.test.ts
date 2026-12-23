@@ -10,6 +10,7 @@ const fake = vi.hoisted(() => ({
   views: [] as { webContents: FakeContents; visible: boolean }[],
   loadError: null as Error | null,
   handlers: new Map<string, (event: unknown, raw?: unknown) => unknown>(),
+  appEvents: new Map<string, (...args: unknown[]) => void>(),
 }));
 
 class FakeDebugger extends EventEmitter {
@@ -57,7 +58,7 @@ class FakeContents extends EventEmitter {
 }
 
 vi.mock("electron", () => ({
-  app: { getPath: () => fake.userData },
+  app: { getPath: () => fake.userData, on: (name: string, fn: (...args: unknown[]) => void) => fake.appEvents.set(name, fn) },
   ipcMain: { handle: (name: string, fn: (event: unknown, raw?: unknown) => unknown) => fake.handlers.set(name, fn) },
   session: { fromPartition: () => fake.session },
   WebContentsView: class {
@@ -191,6 +192,18 @@ describe("setupAgentBrowser", () => {
     expect(Object.keys(sent)).toContain("Network.enable");
     expect(sent["Emulation.setDeviceMetricsOverride"]).toMatchObject({ width: 375, height: 812, mobile: true });
     expect(sent["Emulation.setEmulatedMedia"]).toEqual({ features: [{ name: "prefers-color-scheme", value: "dark" }] });
+  });
+
+  it("sends no client certificate from the agent's pages", () => {
+    const ask = (contents: unknown) => {
+      const event = { preventDefault: vi.fn() };
+      const callback = vi.fn();
+      fake.appEvents.get("select-client-certificate")?.(event, contents, "https://a.test/", [{}], callback);
+      return [event.preventDefault.mock.calls.length, callback.mock.calls];
+    };
+    expect(ask({ session: fake.session })).toEqual([1, [[]]]);
+    expect(ask(null)).toEqual([1, [[]]]);
+    expect(ask({ session: {} })).toEqual([0, []]);
   });
 
   it("gives a popup to the chat whose tab opened it", async () => {
