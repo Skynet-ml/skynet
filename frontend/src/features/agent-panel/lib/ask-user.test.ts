@@ -284,3 +284,31 @@ test("endedQuestions reads the answers in each host's shape and never invents on
   assert.equal(endedQuestions(args, DECLINED_ANSWER)?.declined, true);
   assert.equal(endedQuestions({ path: "a" }, "x"), null);
 });
+
+test("endedQuestions takes a result with no answer as no answer, and a typed answer with the same words as an answer", () => {
+  // The words of Claude Code 2.1.353.
+  const none = "The user did not answer the questions.";
+  const db = { question: "Which database?", options: [{ label: "Postgres" }, { label: "SQLite" }] };
+  const files = { question: "Which files?", options: [{ label: "a.py" }, { label: "b.py" }], multiSelect: true };
+  const read = (questions: unknown[], result: unknown) => {
+    const ended = endedQuestions({ questions }, result);
+    return [ended?.items.map((item) => item.answer), ended?.note];
+  };
+  assert.deepEqual(read([db], none), [[""], ""]);
+  assert.deepEqual(read([db, files], none), [["", ""], ""]);
+  // An empty record needs no words.
+  assert.deepEqual(read([db], { answers: {} }), [[""], ""]);
+  assert.deepEqual(read([db], { answers: { "Which database?": { answers: [] } } }), [[""], ""]);
+  // Any other message to a list of questions is a note, not the user's words.
+  assert.deepEqual(read([db], "The dialog closed."), [[""], "The dialog closed."]);
+  const tail = ". You can now continue with these answers in mind.";
+  assert.deepEqual(read([files], `Your questions have been answered: "Which files?"=(no option selected)${tail}`), [[""], ""]);
+  assert.deepEqual(
+    read([db, files], `Your questions have been answered: "Which database?"="SQLite", "Which files?"=(no option selected)${tail}`),
+    [["SQLite", ""], ""],
+  );
+  assert.deepEqual(read([db], `Your questions have been answered: "Which database?"="${none}"${tail}`), [[none], ""]);
+  assert.deepEqual(read([db], { answers: { "Which database?": none } }), [[none], ""]);
+  // A tool that takes one question gives the answer as its plain result.
+  assert.equal(endedQuestions({ question: "Go on?", options: ["Yes", "No"] }, "Yes")?.items[0]?.answer, "Yes");
+});

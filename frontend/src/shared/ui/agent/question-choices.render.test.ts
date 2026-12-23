@@ -436,10 +436,12 @@ async function renderTests() {
         ["1train.csvTraining rows", true],
         ["2test.csv", false],
         ["3notes.md", true],
+        ["all of them", true],
       ],
     );
+    assert.equal(rows[3]!.className, rows[0]!.className);
+    assert.ok(rows[3]!.querySelector(":scope > svg:last-child"), "the typed text has the check too");
     assert.equal(rows[1]!.getAttribute("aria-hidden"), "true");
-    assert.match(host.textContent!, /all of them/);
     assert.doesNotMatch(host.textContent!, /[{}"]/);
     await React.act(async () => root.unmount());
     host.remove();

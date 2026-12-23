@@ -230,6 +230,16 @@ function recordedAnswer(answers: unknown, keys: readonly unknown[]): string {
   return "";
 }
 
+/**
+ * Claude Code's result for a questions call that got no answers (read in 2.1.332 to 2.1.353). The
+ * CLI gives no other sign of it. A typed answer always stands after its question, so the same words
+ * from the user stay an answer.
+ */
+const NO_ANSWERS = "The user did not answer the questions.";
+
+/** Claude Code's text after a question whose list the user sent with nothing picked. */
+const NOTHING_PICKED = "=(no option selected)";
+
 /** The answer to one question out of a CLI's `"question"="answer"` text. */
 function writtenAnswer(body: string, question: string, others: readonly string[]): string {
   const start = body.indexOf(`"${question}"="`);
@@ -237,10 +247,11 @@ function writtenAnswer(body: string, question: string, others: readonly string[]
   const rest = body.slice(start + question.length + 4);
   // An answer ends at the next question, at the notes Claude Code adds, or at the closing sentence.
   const ends = [
-    ...others.map((q) => rest.indexOf(`", "${q}"="`)),
+    ...others.flatMap((q) => [`", "${q}"="`, `", "${q}"${NOTHING_PICKED}`].map((next) => rest.indexOf(next))),
     rest.indexOf('" selected preview:'),
     rest.indexOf('" user notes:'),
     rest.indexOf('". You can now continue'),
+    rest.indexOf('". Read the answers carefully'),
   ].filter((at) => at >= 0);
   return rest.slice(0, ends.length ? Math.min(...ends) : Math.max(rest.lastIndexOf('"'), 0)).trim();
 }
@@ -287,8 +298,9 @@ export function endedQuestions(
   });
   const declined = body.startsWith(DECLINED_ANSWER);
   const answered = items.some((item) => item.answer);
-  // A single question's plain result is its answer.
-  if (!answered && !declined && body && items.length === 1 && !body.includes('"="')) {
+  // The plain result of a call that takes one question is its answer. A call that takes a list pairs
+  // each answer with its question, so its plain result is a message.
+  if (!answered && !declined && body && !Array.isArray(args.questions)) {
     const only = asked[0]!;
     return {
       items: [answeredItem({ question: only.raw.trim(), header: "", options: only.options, multiSelect: false }, body)],
@@ -296,5 +308,7 @@ export function endedQuestions(
       note: "",
     };
   }
-  return { items, declined, note: answered || declined ? "" : body };
+  // "No answer" already says these.
+  const unanswered = body === NO_ANSWERS || asked.some((q) => body.includes(`"${q.raw}"${NOTHING_PICKED}`));
+  return { items, declined, note: answered || declined || unanswered ? "" : body };
 }

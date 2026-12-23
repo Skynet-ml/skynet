@@ -373,20 +373,21 @@ export function ToolCallRow({
 /**
  * A running command's box. It names the command only when the line above does not show it whole.
  * The line's first measured width decides, so a resize does not move the output while it streams.
+ * A chat that is hidden has no width yet, so its box names the command.
  */
 function LiveCommand({
   inRow,
   cut,
-  wrapped,
+  open,
   ...box
 }: Omit<React.ComponentProps<typeof CommandBox>, "commandShown"> & {
   inRow: boolean;
   cut: boolean | null;
-  wrapped: boolean;
+  open: boolean;
 }) {
   const [firstCut, setFirstCut] = React.useState(cut);
   if (firstCut === null && cut !== null) setFirstCut(cut);
-  return <CommandBox {...box} commandShown={inRow && (wrapped || !firstCut)} />;
+  return <CommandBox {...box} commandShown={inRow && (open || firstCut === false)} />;
 }
 
 /** A subagent row's model chip: the call's own model, or else its turn's. */
