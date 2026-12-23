@@ -137,28 +137,32 @@ class SavedMachine:
 
     # Names the build of the machine that wrote ``data``; another build cannot read it.
     key: str
-    # ``None`` when it was too large to keep or too old.
+    # ``None`` when it was too large to keep or too old, and empty when there were no variables to keep.
     data: bytes | None
+
+
+_NO_VARIABLES = SavedMachine(key="", data=b"")
 
 
 @dataclass(frozen=True)
 class LoadedMachine:
     """What the earlier turns of a chat left."""
 
-    # The last machine that was saved, if any.
+    # The last machine that was saved, or ``None`` when the store does not have the machine of an earlier script.
     machine: SavedMachine | None = None
-    # Whether scripts ran after it whose changes it does not have.
+    # Whether the model does not know yet that it misses changes of earlier scripts.
     unsaved: bool = False
 
 
 class StateStore(Protocol):
     """Where a chat keeps its machine; :class:`core.storage.code_state.CodeState` is the real one."""
 
-    def begin(self, turn: str) -> LoadedMachine:
+    def begin(self, turn: str, *, ran_before: bool = False) -> LoadedMachine:
         """Make a turn the only one that may write the machine, and read what the earlier turns left.
 
         Args:
             turn: The id of the turn that starts.
+            ran_before: Whether the chat's history has a script, for a chat that the store does not know.
 
         Returns:
             What the earlier turns left.
@@ -182,7 +186,7 @@ class StateStore(Protocol):
         Args:
             turn: The turn's id.
             machine: The machine, or ``None`` to leave the one that is there.
-            unsaved: Whether scripts ran whose changes the kept machine does not have.
+            unsaved: Whether the next turn must tell the model that variables can be missing or old.
         """
         ...
 
@@ -241,11 +245,12 @@ class _TurnStore:
         """Start empty."""
         self._outputs: dict[str, str] = {}
 
-    def begin(self, turn: str) -> LoadedMachine:
+    def begin(self, turn: str, *, ran_before: bool = False) -> LoadedMachine:
         """Say that no script ran.
 
         Args:
             turn: The turn's id.
+            ran_before: Whether the chat's history has a script.
 
         Returns:
             Nothing from an earlier turn.
@@ -448,7 +453,7 @@ class _Script:
     # All calls that got no row when they ran, by whether they only read.
     held_back: Counter[bool] = field(default_factory=Counter)
     title: str = ""
-    # Whether it may have changed variables that :class:`CodeMode` does not have yet.
+    # Whether it may have changed variables that :class:`CodeMode` does not have, until the model reads its result.
     unsaved: bool = False
     # The ends that the journal does not have yet.
     ends: dict[int, str] = field(default_factory=dict)
@@ -785,8 +790,8 @@ class CodeMode:
 
     async def close(self) -> None:
         """End the rows of scripts that a stopped turn left open, and keep the machine for the next turn."""
-        # The next turn repeats a note that no script of this one gave.
-        unsaved = self._loaded.unsaved and bool(self._notice)
+        # The next turn tells the model what no result of this one did.
+        unsaved = bool(self._notice)
         for script in list(self._scripts.values()):
             unsaved = unsaved or script.unsaved
             script.cancel_open()
@@ -803,7 +808,7 @@ class CodeMode:
         Args:
             turn: The turn's id.
             machine: The machine of the last script that ended, if any.
-            unsaved: Whether a script ran whose changes the store will not have.
+            unsaved: Whether the next turn must tell the model that variables can be missing or old.
         """
         try:
             await asyncio.to_thread(partial(self._store.save, turn, machine, unsaved=unsaved))
@@ -820,13 +825,13 @@ class CodeMode:
         self._turn, self._loaded, self._mark_sent, self._can_save = "", LoadedMachine(), False, None
         turn = uuid4().hex
         try:
-            self._loaded = await asyncio.to_thread(self._store.begin, turn)
+            self._loaded = await asyncio.to_thread(partial(self._store.begin, turn, ran_before=self._ran_before))
             self._turn = turn
         except Exception:
             logger.exception("Could not load the state of the scripts")
         state = None
         saved = self._loaded.machine
-        if saved is not None and saved.data is not None:
+        if saved is not None and saved.data:
             state = {"key": saved.key, "data": base64.b64encode(saved.data).decode()}
         machine = {"memory_bytes": self._memory, "state_bytes": MAX_STATE_BYTES, "state": state}
         return {"ok": True, "tools": list(self._specs.values()), "machine": machine}
@@ -847,9 +852,10 @@ class CodeMode:
             return {"ok": False, "error": "No tool can run in a script."}
         self._tools = {tool["name"]: tool for tool in known}
         saved = self._loaded.machine
-        if self._loaded.unsaved and (restored or saved is None):
+        lost = not restored and (self._ran_before if saved is None else saved.data != b"")
+        if self._loaded.unsaved and not lost:
             self._notice = OLD_VARIABLES
-        elif not restored and (saved is not None or self._ran_before):
+        elif lost:
             why = "the machine is new"
             if not self._turn:
                 why = "Skynet could not load them"
@@ -1302,14 +1308,13 @@ class CodeMode:
         await self._settle(script, stopped=bool(script.reason or report.get("stopped")))
         # The calls ran, so from here no failure may take the report from the model.
         kept = self._keep_state(body.get("state"))
-        script.unsaved = False
+        script.unsaved = not kept or bool(report.get("reset"))
         printed = [part for part in body.get("output") or [] if isinstance(part, dict)]
         error = "" if report.get("error") is None else str(report["error"])
         if report.get("stopped") == "compute":
             error = f"The script computed too long by itself. Give a longer `timeout` (up to {COMPUTE_MAX_MS} ms) or do less."
         failed = bool(script.reason or error or report.get("stopped"))
         notes: list[str] = [self._notice] if self._notice else []
-        self._notice = ""
         if not kept:
             notes.append(STATE_NOT_KEPT)
         if awaited and not failed:
@@ -1369,6 +1374,7 @@ class CodeMode:
         if not failed:
             text = text or "The script ended and showed nothing. End with a value or use log()."
             self._finish(script, "ok", text, row_outcome("ok", parts))
+            self._notice = ""
             images = [{"mimeType": mime, "data": data} for mime, data in script.images]
             return {"ok": True, "text": text, "images": images}
         state = script.stopped_as or (
@@ -1384,6 +1390,7 @@ class CodeMode:
             self._refused_reply = [("note", f"This script did not run. {script.reason}")]
         row = row_outcome(state, parts, error if state == "error" else "")
         self._finish(script, "stopped" if state in ("declined", "stopped") else "error", text, row)
+        self._notice = ""
         return {"ok": False, "error": text}
 
     async def _settle(self, script: _Script, *, stopped: bool) -> None:
@@ -1428,18 +1435,20 @@ class CodeMode:
         """Remember the machine that a script left, for the next turn.
 
         Args:
-            state: ``{key, data}``, or ``None`` when there is nothing that can be kept.
+            state: ``{key, data}``, without the data when it is too large, or ``None`` when no script left variables.
 
         Returns:
             ``False`` when the state cannot be read.
         """
-        self._machine = SavedMachine(key="", data=None)
-        if isinstance(state, dict):
-            try:
-                self._machine = SavedMachine(key=str(state["key"]), data=base64.b64decode(state["data"]))
-            except (KeyError, TypeError, ValueError):
-                logger.exception("Could not read the state of a script")
-                return False
+        if state is None:
+            self._machine = _NO_VARIABLES
+            return True
+        try:
+            data = None if state["data"] is None else base64.b64decode(state["data"])
+            self._machine = SavedMachine(key=str(state["key"]), data=data)
+        except (KeyError, TypeError, ValueError):
+            logger.exception("Could not read the state of a script")
+            return False
         return True
 
     def _finish(self, script: _Script, status: str, result: str, outcome: dict[str, Any]) -> None:

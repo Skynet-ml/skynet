@@ -94,7 +94,7 @@ def _load(state: CodeState) -> SavedMachine | None:
     Returns:
         The machine.
     """
-    loaded = state.begin("next")
+    loaded = state.begin("next", ran_before=True)
     assert not loaded.unsaved
     return loaded.machine
 
@@ -172,11 +172,26 @@ def test_a_first_script_that_was_never_saved_leaves_only_the_note(engine: Engine
         engine: The database.
     """
     state = CodeState(engine, "a", "alice")
-    assert state.begin("one") == LoadedMachine()
+    empty = SavedMachine("", b"")
+    assert state.begin("one") == LoadedMachine(empty)
     assert state.mark_unsaved("one")
-    assert state.begin("two") == LoadedMachine(None, unsaved=True)
+    assert state.begin("two") == LoadedMachine(empty, unsaved=True)
     state.save("two", None)
-    assert state.begin("three") == LoadedMachine()
+    assert state.begin("three") == LoadedMachine(empty)
+
+
+def test_the_store_keeps_apart_no_variables_and_lost_ones(engine: Engine) -> None:
+    """Time never turns "there were none" into "they are gone", also after the clean-up by another chat.
+
+    Args:
+        engine: The database.
+    """
+    none, unknown = CodeState(engine, "a", "alice"), CodeState(engine, "b", "alice")
+    none.begin("one")
+    assert unknown.begin("one", ran_before=True) == LoadedMachine()
+    _make_old(engine, "a")
+    _save(unknown, SavedMachine("k", b"two"))
+    assert none.begin("two", ran_before=True) == LoadedMachine(SavedMachine("", b""))
 
 
 def test_a_chat_keeps_its_last_outputs(engine: Engine) -> None:

@@ -36,7 +36,7 @@ CHECK_FIRST = "Before you repeat a call that can change something, check the pre
 NOT_STORED = "Skynet could not store the full text of what is cut here, so no file has it."
 NOT_STARTED = "The script did not run, because Skynet could not reach the store of its variables. Try again later."
 OLD_VARIABLES = (
-    "Variables can be missing or old, because Skynet did not store what one or more scripts of an earlier reply "
+    "Variables can be missing or old, because Skynet did not keep what one or more scripts of an earlier reply "
     "changed. Check a variable before you use it."
 )
 REPLY_NOT_KEPT = "Skynet cannot keep the variables of the scripts in this reply for your next reply."

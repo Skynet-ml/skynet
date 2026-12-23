@@ -57,11 +57,13 @@ class CodeState:
         self.conversation_id = conversation_id
         self.username = username
 
-    def begin(self, turn: str) -> LoadedMachine:
+    def begin(self, turn: str, *, ran_before: bool = False) -> LoadedMachine:
         """Make a turn the only one that may write the machine, and read the machine of the turns before it.
 
         Args:
             turn: The id of the turn that starts.
+            ran_before: Whether the chat's history has a script. A chat with no row then lost its machine,
+                for example with a new owner; else it has no variables yet.
 
         Returns:
             What the earlier turns left. A machine that is too old comes without its data.
@@ -72,18 +74,22 @@ class CodeState:
                 return LoadedMachine()
             # The write comes first: SQLite has no row lock, and its write lock keeps other turns out until the commit.
             if not self._write_machine(session, turn=turn):
+                data = None if ran_before else b""
                 session.add(
-                    AgentCodeStateModel(conversation_id=self.conversation_id, name=_MACHINE, turn=turn, updated_at=now)
+                    AgentCodeStateModel(
+                        conversation_id=self.conversation_id, name=_MACHINE, data=data, turn=turn, updated_at=now
+                    )
                 )
-                session.commit()
-                return LoadedMachine()
+                session.flush()
             row = session.get_one(AgentCodeStateModel, (self.conversation_id, _MACHINE))
             # SQLite returns the time without its zone.
             saved = row.updated_at if row.updated_at.tzinfo else row.updated_at.replace(tzinfo=UTC)
             if now - saved >= timedelta(days=STATE_DAYS):
                 # A new time, so that the clean-up of another chat does not delete the row under this turn.
-                row.data, row.updated_at = None, now
-            machine = None if row.key is None else SavedMachine(key=row.key, data=row.data)
+                row.updated_at = now
+                if row.data:
+                    row.data = None
+            machine = None if row.key is None and row.data is None else SavedMachine(key=row.key or "", data=row.data)
             loaded = LoadedMachine(machine, unsaved=row.unsaved)
             session.commit()
             return loaded
@@ -112,7 +118,7 @@ class CodeState:
             turn: The turn's id. After this, no late write of the turn finds it.
             machine: The machine, or ``None`` to leave the one that is there. Data past the size limit is
                 dropped, and the next turn says so.
-            unsaved: Whether scripts ran whose changes the kept machine does not have.
+            unsaved: Whether the next turn must tell the model that variables can be missing or old.
         """
         values: dict[str, Any] = {"turn": None, "unsaved": unsaved}
         if machine is not None:
@@ -124,9 +130,11 @@ class CodeState:
             self._write_machine(session, turn, **values)
             session.commit()
             # Apart from the write above, and only rows that no other save holds, so two saves cannot block each other.
+            # A row with empty data stays: without it, the next turn says that variables are gone.
             old = (
                 select(AgentCodeStateModel.conversation_id, AgentCodeStateModel.name)
                 .where(AgentCodeStateModel.updated_at < datetime.now(UTC) - timedelta(days=STATE_DAYS))
+                .where(AgentCodeStateModel.data.is_distinct_from(b""))
                 .with_for_update(skip_locked=True)
             )
             session.execute(
