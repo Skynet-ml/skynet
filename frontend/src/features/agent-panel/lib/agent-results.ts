@@ -20,6 +20,8 @@ export interface WaitedAgent {
   state: BackgroundState | null;
   /** Empty when the chat holds no report. */
   report: string;
+  /** What else the result told of the agent, as JSON text. */
+  rest: string;
 }
 
 const LAUNCH_RE = /^Async agent launched successfully/;
@@ -114,6 +116,7 @@ function joined(report: AgentReport, item: SubagentItem | undefined): WaitedAgen
     // The agent can end after the wait, so its own end is the newer fact.
     state: own && own !== "running" ? own : (report.state ?? own ?? null),
     report: report.text || (item ? subagentReport(item.call) : ""),
+    rest: report.rest,
   };
 }
 
@@ -145,6 +148,6 @@ export function waitedAgents(
         (status === "running" || (endedAt !== null && endedAt >= call.startedAt))
       );
     })
-    .map((item) => joined({ id: item.call.id, name: "", state: null, text: "" }, item))
+    .map((item) => joined({ id: item.call.id, name: "", state: null, text: "", rest: "" }, item))
     .reverse();
 }

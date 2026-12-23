@@ -160,14 +160,14 @@ void test("a wait or result call lists its agents in each host's shape", () => {
   };
   assert.deepEqual(
     reports("TaskOutput", { task_id: "a1" }, "<task_id>a1</task_id><task_type>local_agent</task_type><status>completed</status><output>It works.</output>"),
-    [{ id: "a1", name: "", state: "done", text: "It works." }],
+    [{ id: "a1", name: "", state: "done", text: "It works.", rest: "" }],
   );
   assert.deepEqual(reports("wait_agent", { ids: ["a", "b"] }, { status: { a: { completed: "Found it." }, b: "running" } }), [
-    { id: "a", name: "", state: "done", text: "Found it." },
-    { id: "b", name: "", state: "running", text: "" },
+    { id: "a", name: "", state: "done", text: "Found it.", rest: "" },
+    { id: "b", name: "", state: "running", text: "", rest: "" },
   ]);
   assert.deepEqual(reports("mcp__skynet__wait_agent", { agent_id: "a" }, "The report."), [
-    { id: "a", name: "", state: null, text: "The report." },
+    { id: "a", name: "", state: null, text: "The report.", rest: "" },
   ]);
   assert.equal(
     reports("TaskOutput", { task_id: "b1" }, "<task_id>b1</task_id><task_type>local_bash</task_type><output>ok</output>"),
@@ -195,24 +195,41 @@ void test("a wait keeps a JSON report and drops an agent's raw JSON log", () => 
   assert.equal(report('{"type":"user"}\n{"type":"assistant"}'), "");
 });
 
-void test("a wait on one agent takes a JSON answer that names no agent as its report", () => {
-  const reports = (result: unknown) => {
-    const view = nativeToolView("wait_agent", "other", { agent_id: "a" }, result);
-    return view?.type === "agents" ? view.reports : view;
+void test("a wait keeps every field of its result: in the agent it names, else in the note", () => {
+  const agents = (result: unknown, ids = ["a"]) => {
+    const view = nativeToolView("wait_agent", "other", { ids }, result);
+    assert.ok(view?.type === "agents");
+    const { reports, note } = view;
+    return { reports: reports.map((r) => [r.id, r.state, r.text, r.rest]), note };
   };
-  const told = (text: string) => [{ id: "a", name: "", state: null, text }];
-  for (const json of ['{"score": 3}', '[{"id": "F-1", "title": "Bug"}]', '{"title": "Audit", "summary": "Good"}']) {
-    assert.deepEqual(reports(json), told(json));
+  const only = (state: string | null, text = "", rest = "") => ({ reports: [["a", state, text, rest]], note: "" });
+  const noted = (note: unknown) => ({ reports: [["a", null, "", ""]], note: JSON.stringify(note) });
+  for (const empty of ["", {}, { content: [] }, "[]", { status: {}, timed_out: false }]) {
+    assert.deepEqual(agents(empty), only(null));
   }
-  assert.deepEqual(reports({ score: 3 }), told('{"score":3}'));
-  assert.deepEqual(reports({ status: {}, timed_out: true }), told(""), "a wait that timed out holds no report");
-  for (const empty of [{}, { content: [] }, "[]"]) assert.deepEqual(reports(empty), told(""));
-  assert.deepEqual(reports({ status: "running" }), [{ id: "a", name: "", state: "running", text: "" }]);
-  const audit = '{"status":"completed","summary":"Good","findings":[1]}';
-  assert.deepEqual(reports(audit), [{ id: "a", name: "", state: "done", text: audit }], "no field is lost");
-  assert.deepEqual(reports({ id: "a", status: "completed", result: "Done." }), [
-    { id: "a", name: "", state: "done", text: "Done." },
-  ]);
+  assert.deepEqual(agents({ status: "running" }), only("running"));
+  assert.deepEqual(agents({ completed: null }), only("done"));
+  assert.deepEqual(agents({ failed: ["t1"] }), only(null, "", '{"failed":["t1"]}'));
+  assert.deepEqual(agents({ score: 3 }), only(null, "", '{"score":3}'));
+  assert.deepEqual(agents("<findings>Two bugs</findings>"), only(null, "", '{"findings":"Two bugs"}'));
+  assert.deepEqual(agents({ status: "completed", summary: "Good", findings: [1] }), only("done", "Good", '{"findings":[1]}'));
+  assert.deepEqual(agents({ id: "a", status: "completed", result: "Done." }), only("done", "Done."));
+  assert.deepEqual(agents({ id: "a", status: "completed", note: "n1" }), only("done", "", '{"note":"n1"}'));
+  // An answer with a name, an id or a list of its own is not about the asked agent.
+  for (const answer of [
+    { name: "Audit", status: "completed", result: "Done." },
+    { id: "T1", status: "failed", note: "n1" },
+    [{ id: "T1", status: "completed", note: "n1" }],
+    { message: "Wait timed out.", timed_out: true },
+    { status: {}, timed_out: true },
+  ]) {
+    assert.deepEqual(agents(answer), noted(answer));
+  }
+  assert.deepEqual(agents({ audit: "clean" }, ["a", "b"]).note, '{"audit":"clean"}');
+  assert.deepEqual(agents({ status: { a: { completed: "ok" } }, timed_out: true }), {
+    reports: [["a", "done", "ok", ""]],
+    note: '{"status":{},"timed_out":true}',
+  });
 });
 
 void test("parseTagText reads whole tag blocks only", () => {

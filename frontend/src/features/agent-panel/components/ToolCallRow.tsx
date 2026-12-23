@@ -149,6 +149,11 @@ export function ToolCallRow({
   // runs, or when it failed, an agent that is only an id explains nothing.
   const explained =
     call.status === "done" ? waited.length > 0 : waited.some((agent) => agent.name || agent.state || agent.report);
+  const lost =
+    call.status === "done" &&
+    view?.type === "agents" &&
+    !view.note &&
+    view.reports.every((r) => !r.state && !r.text && !r.rest);
   const nativeView = view && view.type !== "mcp" && (view.type !== "agents" || explained) ? view : null;
   const task = nativeView?.type === "subagent" ? nativeView.prompt || nativeView.description : "";
   // The arguments of a subagent call that names no task show as they are.
@@ -232,7 +237,7 @@ export function ToolCallRow({
                   showReport={!isError && !dataReport}
                 />
               ) : nativeView?.type === "agents" ? (
-                <WaitedAgentsBody agents={waited} note={nativeView.note} ended={call.status === "done"} />
+                <WaitedAgentsBody agents={waited} note={nativeView.note} lost={lost} />
               ) : nativeView?.type === "message" ? (
                 <MessageBody
                   {...nativeView}

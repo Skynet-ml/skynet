@@ -672,7 +672,8 @@ export function PaneHost({
     const artifact = artifactOf(tab);
     if (fixed) selectPane(fixed);
     else if (artifact) selectPane(artifact.key);
-    else if (tab !== BLANK_OVERVIEW) setOpened((s) => ({ ...s, active: tab.id }));
+    // An empty pane's own Overview is not an open tab until a + click keeps it.
+    else if (opened.tabs.includes(tab)) setOpened((s) => ({ ...s, active: tab.id }));
   };
   // The + button always does something: it brings the open Overview tab to the front, or opens
   // one more when an Overview tab is in front already.

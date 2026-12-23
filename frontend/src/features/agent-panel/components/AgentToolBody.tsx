@@ -139,15 +139,16 @@ export function SubagentActions({
 export function WaitedAgentsBody({
   agents,
   note,
-  ended,
+  lost,
 }: {
   agents: readonly WaitedAgent[];
   note: string;
-  /** Off while the call runs or when it failed: an unknown agent's report is then not lost. */
-  ended: boolean;
+  /** The wait finished and its result told nothing, so a report that is missing did not arrive. */
+  lost: boolean;
 }) {
   return (
     <div className="flex min-w-0 flex-col gap-3" data-testid="tool-native-agents">
+      {note && <AgentText text={note} />}
       <ul className="flex min-w-0 flex-col gap-3">
         {agents.map((agent, i) => (
           <li key={i} className="flex min-w-0 flex-col gap-1">
@@ -162,11 +163,13 @@ export function WaitedAgentsBody({
               )}
               {agent.state && <AgentState state={agent.state} />}
             </div>
-            {(ended || agent.state || agent.report) && <Report text={agent.report} state={agent.state} />}
+            {(agent.report || agent.state === "running" || (lost && !agent.rest)) && (
+              <Report text={agent.report} state={agent.state} />
+            )}
+            {agent.rest && <AgentText text={agent.rest} />}
           </li>
         ))}
       </ul>
-      {note && <ToolProse text={note} />}
     </div>
   );
 }
@@ -192,9 +195,9 @@ export function MessageBody({
       )}
       <AgentText text={text} />
       {outcome && (
-        <p dir="auto" className={cn("wrap-anywhere", failed && "text-[var(--status-failed)]")}>
-          {outcome}
-        </p>
+        <div dir="auto" className={cn("wrap-anywhere", failed && "text-[var(--status-failed)]")}>
+          {parseJsonText(outcome) ? <AgentText text={outcome} /> : outcome}
+        </div>
       )}
     </div>
   );

@@ -26,6 +26,8 @@ export interface AgentReport {
   name: string;
   state: BackgroundState | null;
   text: string;
+  /** The fields that the others do not show, as JSON text. */
+  rest: string;
 }
 
 export type NativeToolView =
@@ -265,40 +267,62 @@ const AGENT_ID_KEYS = ["task_id", "agent_id", "agentId", "subagent_id", "id", "t
 const AGENT_NAME_KEYS = ["description", "name", "title", "nickname"];
 const AGENT_TEXT_KEYS = ["result", "output", "report", "response", "final_message", "summary", "message", "text", "error"];
 
+/** Whether a value tells nothing. The one in entry-format.ts does not load in this file's Node tests. */
+function blank(v: unknown): boolean {
+  if (typeof v === "object") return v === null || Object.values(v).every(blank);
+  return v === undefined || (typeof v === "string" && !v.trim());
+}
+
+const jsonText = (v: unknown): string => (blank(v) ? "" : JSON.stringify(v));
+
 /** One agent's record; null when it names no agent and tells nothing of one. */
 function agentRecord(value: unknown, id = ""): AgentReport | null {
   // Codex gives each agent as "running" or {"completed": "its last message"}.
   if (typeof value === "string") {
     const state = agentState(value);
-    return id && state ? { id, name: "", state, text: "" } : null;
+    return id && state ? { id, name: "", state, text: "", rest: "" } : null;
   }
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const r = value as Record<string, unknown>;
   const [only, ...more] = Object.keys(r);
-  if (id && only && !more.length && agentState(only)) {
-    return { id, name: "", state: agentState(only), text: text(r[only]).trim() };
+  if (id && only && !more.length && agentState(only) && (r[only] === null || typeof r[only] === "string")) {
+    return { id, name: "", state: agentState(only), text: text(r[only]).trim(), rest: "" };
   }
-  const report = {
-    id: firstText(r, AGENT_ID_KEYS) || id,
-    name: firstText(r, AGENT_NAME_KEYS),
-    state: agentState(r.status ?? r.state),
-    text: firstText(r, AGENT_TEXT_KEYS),
+  const keyOf = (keys: readonly string[]) => keys.find((k) => text(r[k]).trim()) ?? "";
+  const idKey = keyOf(AGENT_ID_KEYS);
+  const nameKey = keyOf(AGENT_NAME_KEYS);
+  const textKey = keyOf(AGENT_TEXT_KEYS);
+  const stateKey = ["status", "state"].find((k) => agentState(r[k])) ?? "";
+  if (!id && !idKey && !nameKey) return null;
+  const told = text(r[textKey]).trim();
+  const shown = [idKey, nameKey, textKey, stateKey];
+  return {
+    id: text(r[idKey]).trim() || id,
+    name: text(r[nameKey]).trim(),
+    state: agentState(r[stateKey]),
+    // Older Claude Code versions give the agent's raw JSON log here, which is not its report.
+    text: /^\{"/.test(told) && !parseJsonText(told) ? "" : told,
+    rest: jsonText(Object.fromEntries(Object.entries(r).filter(([k]) => !shown.includes(k)))),
   };
-  return report.id || report.name ? report : null;
 }
 
-/** The agents a JSON result lists: as a list, one record, or a map by agent id. */
-function agentRecords(value: Record<string, unknown> | unknown[]): AgentReport[] {
-  if (Array.isArray(value)) return value.flatMap((v) => agentRecord(v) ?? []);
-  for (const key of ["agents", "results", "tasks", "statuses", "status"]) {
-    const inner = value[key];
-    if (Array.isArray(inner)) return agentRecords(inner);
-    if (typeof inner === "object" && inner !== null) {
-      return Object.entries(inner).flatMap(([id, v]) => agentRecord(v, id) ?? []);
-    }
+/** The agents a JSON result lists, as a list, one record, or a map by agent id, and what else it holds. */
+function agentRecords(value: object): { reports: AgentReport[]; rest: object } {
+  const all = value as Record<string, unknown>;
+  const key = ["agents", "results", "tasks", "statuses", "status"].find((k) => typeof all[k] === "object" && all[k]);
+  if (!key && !Array.isArray(value)) {
+    const one = agentRecord(value);
+    return one ? { reports: [one], rest: {} } : { reports: [], rest: value };
   }
-  const one = agentRecord(value);
-  return one ? [one] : [];
+  const list = key ? all[key] : value;
+  const reports: AgentReport[] = [];
+  const others: Record<string, unknown> = {};
+  for (const [id, v] of Object.entries(list as object)) {
+    const report = agentRecord(v, Array.isArray(list) ? "" : id);
+    if (report) reports.push(report);
+    else others[id] = v;
+  }
+  return { reports, rest: key ? { ...all, [key]: others } : others };
 }
 
 /** The agent ids a wait or result call asks for. */
@@ -311,42 +335,42 @@ function askedAgents(args: Record<string, unknown>): string[] {
   return id ? [id] : [];
 }
 
-/** What a wait or result call tells about its agents; null when it reads a shell command's output. */
+/**
+ * What a wait or result call tells about its agents; null when it reads a shell command's output.
+ * Each part of the result shows once: with the agent it names, else in the note.
+ */
 function agentsView(args: Record<string, unknown>, result: unknown): NativeToolView | null {
   const asked = askedAgents(args);
   const body = resultText(result).trim();
   const tags = parseTagText(body);
   if (tags?.task_type && !tags.task_type.includes("agent")) return null;
-  const json = typeof result === "object" && result !== null && !body ? result : parseJsonText(body);
-  const told = tags ? agentRecords(tags) : json ? agentRecords(json as Record<string, unknown>) : [];
-  const reports = told.map((report) => ({
-    ...report,
-    // Older Claude Code versions give the agent's raw JSON log here, which is not its report.
-    text: /^\{"/.test(report.text) && !parseJsonText(report.text) ? "" : report.text,
-  }));
+  if (tags?.task_id) {
+    // The host's own words about the read, not about the agent.
+    delete tags.retrieval_status;
+    delete tags.task_type;
+  }
+  const json = tags ?? (typeof result === "object" && result !== null && !body ? result : parseJsonText(body));
+  let { reports, rest } = json ? agentRecords(json) : { reports: [], rest: {} };
+  if (json && asked.length && !reports.some((r) => asked.includes(r.id) || asked.includes(r.name))) {
+    // The result names no asked agent. It is the answer of the one asked agent, unless it has
+    // a name or an id of its own, or the host's word on the time.
+    const own = asked.length === 1 && !("timed_out" in json) ? agentRecord(json, asked[0]) : null;
+    const answers = own && own.id === asked[0] && !own.name;
+    reports = answers ? [own] : [];
+    rest = answers ? {} : json;
+  }
   for (const id of asked) {
-    if (!reports.some((r) => r.id === id || r.name === id)) reports.push({ id, name: "", state: null, text: "" });
+    if (!reports.some((r) => r.id === id || r.name === id)) {
+      reports.push({ id, name: "", state: null, text: "", rest: "" });
+    }
   }
-  // Plain text from a call for one agent is that agent's report.
-  const plain = !tags && !json ? body : "";
-  // So is JSON that names no agent, unless it is empty or says that the wait timed out.
-  const [id] = asked;
-  const filled = json && Object.values(json).some((v) => (typeof v === "object" ? v && Object.keys(v).length : v !== ""));
-  if (
-    filled && !tags && id && asked.length === 1 && !("timed_out" in json) &&
-    told.every((r) => r.id !== id && r.name !== id && !r.state)
-  ) {
-    const own = agentRecord(json, id);
-    const report = { id, name: "", state: own?.state ?? null, text: body || JSON.stringify(json) };
-    // A lone status key gives only the state or, from Codex, the last message, so it never shows as JSON.
-    if (own?.state && Object.keys(json).length === 1) report.text = own.text;
-    return { type: "agents", reports: [report], note: "" };
-  }
-  if (plain && asked.length === 1) {
-    reports[0]!.text = plain;
+  if (!json && asked.length === 1) {
+    reports[0]!.text = body;
     return { type: "agents", reports, note: "" };
   }
-  return { type: "agents", reports, note: plain };
+  // Codex says this on each wait; only a timeout is news.
+  if ("timed_out" in rest && rest.timed_out === false) rest = { ...rest, timed_out: null };
+  return { type: "agents", reports, note: json ? jsonText(rest) : body };
 }
 
 /** A message to another agent and what came of it; null when the call carries no text. */
@@ -360,7 +384,7 @@ function messageView(args: Record<string, unknown>, result: unknown): NativeTool
     type: "message",
     to: firstText(args, ["to", "recipient", "target", "agent_id", "agentId", "id"]),
     text: message,
-    outcome: record ? firstText(record, ["message", "error", "status"]) : body,
+    outcome: (record && firstText(record, ["message", "error", "status"])) || (json ? jsonText(json) : body),
     failed: record?.success === false,
   };
 }

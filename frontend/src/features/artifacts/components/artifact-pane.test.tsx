@@ -283,6 +283,11 @@ void it("each + click does something: it selects the open Overview, or adds one 
   await clickPlus(view.host);
   assert.deepEqual(chipIds(view.host), ["overview", "overview#2"]);
   assert.equal(currentChip(view.host), "overview#2");
+  // Both are open tabs, so a click on the first one selects it.
+  await clickChip(view.host, "overview");
+  assert.equal(currentChip(view.host), "overview");
+  await clickChip(view.host, "overview#2");
+  assert.equal(currentChip(view.host), "overview#2");
   await clickTile(view.host, msg("artifacts.jobs_tab.label"));
   assert.deepEqual(chipIds(view.host), ["overview", "tasks"]);
   await clickPlus(view.host);

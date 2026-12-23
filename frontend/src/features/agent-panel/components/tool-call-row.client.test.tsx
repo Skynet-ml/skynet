@@ -537,3 +537,56 @@ void test("a report loses the host's trailer and nothing else", async () => {
   const own = "worktreePath: /tmp/w is stale.\nThe log says agentId: a1 was slow";
   assert.equal(await shown(own), own);
 });
+
+void test("a finished wait shows its raw result once, and says that it is lost only when it is empty", async () => {
+  const shown = async (ids: string[], result: unknown, agents: AgentToolCall[] = []) => {
+    const view = await openWith(call("wait_agent", { kind: "other", arguments: { ids }, result }), agents);
+    const text = view.container.querySelector("[data-testid=tool-native-agents]")?.textContent ?? "";
+    await view.unmount();
+    noJson(text);
+    return text;
+  };
+  const LOST = /did not reach this chat/;
+  for (const empty of ["", {}, "[]"]) assert.match(await shown(["a1"], empty), LOST);
+  const cases: Array<[string[], unknown, RegExp]> = [
+    [["a1"], "<findings>Two bugs</findings>", /FindingsTwo bugs$/],
+    [["a1"], { name: "Audit", status: "completed", result: "Done." }, /^NameAudit.*Done\..*a1$/],
+    [["a1"], { title: "Audit", status: "done", summary: "ok", findings: ["x", "y"] }, /ok.*Findings.*x.*y/],
+    [["a1"], [{ id: "T1", status: "completed", note: "n1" }, { id: "T2", status: "failed", note: "n2" }], /T1.*n1.*T2.*n2.*a1$/],
+    [["a1", "a2"], { audit: "clean", tests: "2 failed" }, /^Auditclean.*2 failed.*a1.*a2$/],
+    [["a1", "a2"], "Both are clean.", /^Both are clean\..*a1.*a2$/],
+    [["a1"], { status: {}, timed_out: true }, /^Timed out.*a1$/],
+    [["a1"], { message: "Wait timed out.", timed_out: true }, /Wait timed out\./],
+    [["a1", "a2"], { status: { a1: { completed: "Fine." } } }, /a1DoneFine\..*a2$/],
+    [["a1", "a2"], { status: { a1: "running" } }, /a1WorkingNo result yet.*a2$/],
+    [["a1"], { id: "a1", status: "completed" }, /a1Done$/],
+  ];
+  for (const [ids, result, want] of cases) {
+    const text = await shown(ids, result);
+    assert.match(text, want);
+    assert.doesNotMatch(text, LOST);
+  }
+  // The host's own fields never hide the report that the chat holds.
+  const known = await shown(["a1b2c3"], { agent_id: "a1b2c3", status: "completed", turns: 4 }, [backgroundAgent()]);
+  assert.match(known, /The parser drops the last line\.Turns4$/);
+});
+
+void test("a message result that is a list or has no message shows as rows", async () => {
+  for (const result of ['[{"ok":true}]', [{ ok: true }], { ok: true }]) {
+    const view = await open(call("SendMessage", { kind: "other", arguments: { to: "a1", message: "hi" }, result }));
+    const text = view.container.querySelector("[data-testid=tool-native-message]")?.textContent ?? "";
+    noJson(text);
+    assert.match(text, /hi.*Ok/);
+    await view.unmount();
+  }
+});
+
+void test("only simple field names read as words", async () => {
+  const kept = { "react-dom": "1", macOS: "2", iPhone: "3", tvOS: "4" };
+  const view = await open(
+    call("frobnicate", { kind: "other", arguments: { ownerName: "a", owner_name: "b", baseURL: "c", userID: "d", ...kept } }),
+  );
+  const labels = [...view.container.querySelectorAll("dt")].map((dt) => dt.textContent);
+  assert.deepEqual(labels, ["Owner name", "Owner name", "Base URL", "User ID", ...Object.keys(kept)]);
+  await view.unmount();
+});

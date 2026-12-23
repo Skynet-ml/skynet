@@ -134,16 +134,16 @@ const KEY_WORDS: Record<string, string> = { id: "ID", ids: "IDs", url: "URL", ur
  * Write a tool's own key as words: "ownerName" and "owner_name" read "Owner name".
  *
  * Args:
- *   key: The key. A number, a path or an ALL_CAPS name is data and stays as it is.
+ *   key: The key. Any other shape, such as "react-dom", "macOS" or "iPhone", is data and stays as it is.
  *
  * Returns:
  *   The label.
  */
 export function humanizeKey(key: string): string {
-  if (!/^[a-z][A-Za-z0-9]*([_-][A-Za-z0-9]+)*$/.test(key)) return key;
+  if (!/^[a-z][a-z0-9]*(_[a-z0-9]+)*$|^[a-z][a-z0-9]+([A-Z][a-z0-9]+|IDs?|URLs?|API)+$/.test(key)) return key;
   const words = key
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .split(/[ _-]/)
+    .split(/[ _]/)
     .map((w) => KEY_WORDS[w.toLowerCase()] ?? w.toLowerCase());
   const label = words.join(" ");
   return label.charAt(0).toUpperCase() + label.slice(1);
