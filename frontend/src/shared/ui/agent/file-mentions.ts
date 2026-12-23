@@ -89,6 +89,13 @@ export interface ModelMention {
   icon?: ReactNode;
 }
 
+/** Lower case without accents, so "é" and "e" match. */
+const plain = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
+/** Whether a word of the text starts with the part; the middle of a word is no match. */
+const startsWord = (text: string, part: string) =>
+  new RegExp(`(^|[^\\p{L}\\p{N}])${part.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}`, "u").test(text);
+
 /**
  * Models that match the query, name matches first, at most `limit`. An empty
  * query lists the first `perSource` of each source, so every CLI shows.
@@ -99,7 +106,7 @@ export function matchModels(
   limit = 8,
   perSource = 2,
 ): ModelMention[] {
-  const q = query.toLowerCase();
+  const q = plain(query);
   if (!q) {
     const seen = new Map<string, number>();
     return models
@@ -110,18 +117,24 @@ export function matchModels(
       })
       .slice(0, limit);
   }
-  const rank = (model: ModelMention) => {
-    const name = model.name.toLowerCase();
-    if (name.startsWith(q)) return 0;
-    // "@opus" means "Claude Opus": a later word counts as well as the first.
-    if (name.split(/[\s-]+/).some((word) => word.startsWith(q))) return 1;
-    if (name.includes(q)) return 2;
-    return `${model.source} ${model.value}`.toLowerCase().includes(q) ? 3 : -1;
+  // Every word of the query must start a word: "@opus:codex" means Opus of Codex. A hyphen splits
+  // only as a second try, so "@gpt-6" finds the name that has it before every "gpt" with a "6".
+  const matches = (separator: RegExp) => {
+    const parts = q.split(separator).filter(Boolean);
+    const rank = (model: ModelMention) => {
+      const name = plain(model.name);
+      const all = plain(`${model.name} ${model.source} ${model.value}`);
+      if (!parts.length || !parts.every((part) => startsWord(all, part))) return -1;
+      if (name.startsWith(parts[0]!)) return 0;
+      return startsWord(name, parts[0]!) ? 1 : 2;
+    };
+    return models
+      .map((model) => ({ model, r: rank(model) }))
+      .filter((x) => x.r >= 0)
+      .sort((a, b) => a.r - b.r)
+      .slice(0, limit)
+      .map((x) => x.model);
   };
-  return models
-    .map((model) => ({ model, r: rank(model) }))
-    .filter((x) => x.r >= 0)
-    .sort((a, b) => a.r - b.r)
-    .slice(0, limit)
-    .map((x) => x.model);
+  const found = matches(/[:/]/);
+  return found.length ? found : matches(/[:/-]/);
 }

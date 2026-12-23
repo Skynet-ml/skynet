@@ -98,3 +98,22 @@ test("matchModels ranks a name start, then a later word, then the source", () =>
   assert.deepEqual(names("codex"), ["GPT-6"]);
   assert.deepEqual(names("zzz"), []);
 });
+
+test("matchModels takes a provider and a model in one query, and only word starts", () => {
+  const two = [
+    model("claude-code/opus", "Claude Opus 5", "Claude Code"),
+    model("opencode/opus", "Claude Opus 5", "OpenCode"),
+    model("codex-cli/gpt-6", "GPT-6", "Codex"),
+    model("vendor/cafe", "Café (large)", "Credits"),
+  ];
+  const values = (query: string) => matchModels(two, query).map((m) => m.value);
+  assert.deepEqual(values("opus"), ["claude-code/opus", "opencode/opus"]);
+  assert.deepEqual(values("opus:opencode"), ["opencode/opus"]);
+  assert.deepEqual(values("opencode/op"), ["opencode/opus"]);
+  assert.deepEqual(values("opencode-opus"), ["opencode/opus"]);
+  assert.deepEqual(values("gpt-6"), ["codex-cli/gpt-6"]);
+  assert.deepEqual(values("cafe"), ["vendor/cafe"]);
+  assert.deepEqual(values("(lar"), ["vendor/cafe"]);
+  assert.deepEqual(values("pus"), []);
+  assert.deepEqual(values(":"), []);
+});

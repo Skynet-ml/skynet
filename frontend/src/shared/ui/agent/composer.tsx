@@ -436,10 +436,10 @@ export function Composer({
   // The cursor decides which "@query" the file menu filters by.
   const [cursor, setCursor] = React.useState<CursorBlock>({ text: "", offset: 0, base: 1 });
   const [mentionIndex, setMentionIndex] = React.useState(0);
-  // Escape hides the file menu for this draft and cursor; typing shows it again.
-  const [mentionDismissed, setMentionDismissed] = React.useState<string | null>(null);
+  // Escape hides the file menu for the "@" at this position until the cursor leaves that "@query".
+  const [mentionDismissed, setMentionDismissed] = React.useState<number | null>(null);
   const mentionListId = React.useId();
-  const mentionKey = `${cursor.base + cursor.offset}:${draft.text}`;
+  const mentionTyped = mentionAt(cursor.text, cursor.offset);
   const mention =
     (mentions?.length || skills?.length || models?.length) &&
     !menu &&
@@ -447,8 +447,9 @@ export function Composer({
     !disabled &&
     !locked &&
     !dictating &&
-    mentionDismissed !== mentionKey
-      ? mentionAt(cursor.text, cursor.offset)
+    mentionTyped &&
+    mentionDismissed !== cursor.base + mentionTyped.start
+      ? mentionTyped
       : null;
   const mentionItems: MentionItem[] = mention
     ? [
@@ -734,7 +735,7 @@ export function Composer({
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        setMentionDismissed(mentionKey);
+        setMentionDismissed(cursor.base + mention.start);
         return;
       }
       if ((e.key === "Tab" || e.key === "Enter") && !e.shiftKey && mentionItems.length) {
@@ -1208,10 +1209,14 @@ export function Composer({
                   setSlashIndex(0);
                   setSlashDismissed(null);
                   setMentionIndex(0);
-                  setMentionDismissed(null);
                   onChange(joinPastes({ ...draft, text }));
                 }}
-                onSelectionChange={(view) => setCursor(cursorBlock(view))}
+                onSelectionChange={(view) => {
+                  const next = cursorBlock(view);
+                  const typed = mentionAt(next.text, next.offset);
+                  setCursor(next);
+                  setMentionDismissed((at) => (typed && at === next.base + typed.start ? at : null));
+                }}
                 onPaste={inline || !attachments ? undefined : handlePaste}
                 onKeyDown={handleKeyDown}
                 onFocus={() => setFocused(true)}

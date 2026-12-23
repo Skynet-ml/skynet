@@ -951,6 +951,20 @@ void test("a model picked in the @ menu goes to onPickModel and leaves its plain
   await composer.unmount();
 });
 
+void test("Escape keeps the @ menu closed while the same @query grows", async () => {
+  const composer = await mount("", false, undefined, undefined, { models: TAG_MODELS });
+  await React.act(async () => composer.editor.focus());
+  await composer.type("ask @o");
+  assert.ok(listbox());
+  await composer.press("Escape");
+  assert.equal(listbox(), null);
+  await composer.type("ask @op");
+  assert.equal(listbox(), null, "the same @query stays closed");
+  await composer.type("ask @op and @gp");
+  assert.ok(listbox(), "a new @ opens the menu again");
+  await composer.unmount();
+});
+
 void test("typed text that looks like a tag tags nothing", async () => {
   const picked: string[] = [];
   const composer = await mount("", false, undefined, undefined, {
