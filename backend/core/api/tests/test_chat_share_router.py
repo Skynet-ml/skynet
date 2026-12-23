@@ -1019,6 +1019,25 @@ class _Overlap:
                 return write_activity(*args)
 
         monkeypatch.setattr(agent_mod, "_write_activity", locked_write)
+        persist_turn = agent_mod._persist_assistant_turn
+
+        def locked_persist(*args: Any, **kwargs: Any) -> int:
+            """Save the reply under the stand-in row lock.
+
+            Without it, another thread's rollback on the shared connection can
+            drop the reply before its commit.
+
+            Args:
+                *args: The ``_persist_assistant_turn`` arguments.
+                **kwargs: The ``_persist_assistant_turn`` keyword arguments.
+
+            Returns:
+                The new message's id.
+            """
+            with self.lock:
+                return persist_turn(*args, **kwargs)
+
+        monkeypatch.setattr(agent_mod, "_persist_assistant_turn", locked_persist)
         monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
         self.store = _MemStore()
         self.chat_id = _chat(self.store)
