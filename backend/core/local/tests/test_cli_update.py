@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import json
 import os
+import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -19,6 +20,10 @@ import pytest
 
 from .. import cli_busy, cli_update
 from ..chat_providers import acp_registry, registry
+
+# The ``home`` fixture replaces both for the update tests.
+_download_size = cli_update._download_size
+_count_bytes = cli_update._count_bytes
 
 
 @pytest.fixture(autouse=True)
@@ -408,6 +413,28 @@ async def test_a_cli_that_updated_itself_first_is_updated(home: Path, monkeypatc
     assert (await _finish("fx"))["status"] == "updated"
 
 
+@pytest.mark.parametrize(("new", "stops"), [("2.1.0", 1), ("2.0.0", 0)])
+async def test_a_claude_update_stops_the_kept_processes(
+    new: str, stops: int, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a version change no kept process runs the old binary; with no change they stay."""
+    version = home / "version"
+    version.write_text("2.0.0", encoding="utf-8")
+    body = f'if [ "$1" = update ]; then printf {new} > "{version}"; else cat "{version}"; fi'
+    _find(monkeypatch, claude=_script(home / ".local/share/claude/versions/claude", body))
+    _newest(monkeypatch, "2.1.0")
+    stopped: list[str] = []
+
+    async def stop() -> None:
+        """Record the version that is installed at the stop."""
+        stopped.append(version.read_text(encoding="utf-8"))
+
+    monkeypatch.setattr(cli_update, "stop_kept_clis", stop)
+    await cli_update.start_update("claude-code")
+    assert (await _finish("claude-code"))["version"] == new
+    assert stopped == [new] * stops
+
+
 def _alive(pid: int) -> bool:
     """Tell whether a process exists.
 
@@ -576,3 +603,82 @@ async def test_a_registry_agent_updates_through_skynets_install(monkeypatch: pyt
 def test_nettop_lines(line: str, found: tuple[int, int] | None) -> None:
     """The process name can hold dots, and headers give nothing."""
     assert cli_update._nettop_bytes(line) == found
+
+
+def test_download_sizes_come_from_the_release_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Claude reads its release manifest; a standalone Codex and a cask read the file size."""
+    monkeypatch.setattr(cli_update.sys, "platform", "darwin")
+    monkeypatch.setattr(cli_update.platform, "machine", lambda: "arm64")
+    claude = "https://downloads.claude.ai/claude-code-releases/2.1.346/manifest.json"
+    codex = "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-package-aarch64-apple-darwin.tar.gz"
+    cask = "https://formulae.brew.sh/api/cask/antigravity-cli.json"
+    agy = "https://storage.googleapis.com/antigravity-public/cli_mac_arm64.tar.gz"
+    bodies = {claude: {"platforms": {"darwin-arm64": {"size": 319535184}}}, cask: {"url": agy}}
+    sizes = {codex: "170807262", agy: "97826582"}
+
+    def plan(source: str, *argv: str) -> cli_update._Plan:
+        """Build an update whose command is ``argv``."""
+        return cli_update._Plan(source=source, source_key="version", argv=argv)
+
+    claude_update = plan("claude", "/bin/claude", "update")
+    codex_update = plan("codex", "/bin/codex", "update")
+    cask_update = plan(cask, "/opt/homebrew/bin/brew", "upgrade", "--cask", "antigravity-cli")
+    monkeypatch.setattr(
+        cli_update, "_cached_latest", lambda source, _key: {"claude": "2.1.346", "codex": "0.177.4"}.get(source)
+    )
+    # The fixture is offline: no size, and no error.
+    assert [
+        _download_size("claude-code", claude_update),
+        _download_size("codex-cli", codex_update),
+        _download_size("agy", cask_update),
+    ] == [None, None, None]
+
+    def get(url: str, **_kwargs: Any) -> httpx.Response:
+        """Answer with a release file's JSON."""
+        return httpx.Response(200, json=bodies[url], request=httpx.Request("GET", url))
+
+    def head(url: str, **_kwargs: Any) -> httpx.Response:
+        """Answer with a download's size."""
+        return httpx.Response(200, headers={"content-length": sizes[url]}, request=httpx.Request("HEAD", url))
+
+    monkeypatch.setattr(httpx, "get", get)
+    monkeypatch.setattr(httpx, "head", head)
+    assert _download_size("claude-code", claude_update) == 319535184
+    assert _download_size("codex-cli", codex_update) == 170807262
+    assert _download_size("agy", cask_update) == 97826582
+    assert _download_size("codex-cli", plan("codex", "/bin/npm", "install", "-g", "@openai/codex")) is None
+    assert _download_size("agy", plan("codex", "/bin/agy", "update")) is None
+    assert _download_size("claude-code", plan("no answer", "/bin/claude", "update")) is None
+
+
+async def test_the_byte_count_covers_the_updater_and_its_children(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The count adds the newest bytes of the updater's processes only, and leaves no watcher."""
+    updater = await asyncio.create_subprocess_exec(
+        "/bin/sh", "-c", "sleep 30 & echo $!; wait", stdout=asyncio.subprocess.PIPE
+    )
+    assert updater.stdout is not None
+    child = int(await updater.stdout.readline())
+    lines = [
+        "time,,bytes_in,",
+        f"21:17:10.1,claude.{updater.pid},100,",
+        f"21:17:10.1,curl.{child},2000,",
+        f"21:17:10.1,Google Chrome.{os.getpid()},50000,",
+        f"21:17:11.1,curl.{child},3000,",
+    ]
+    nettop = _script(home / "nettop", "\n".join([*(f"echo '{line}'" for line in lines), "exec sleep 30"]))
+    monkeypatch.setattr(cli_update.shutil, "which", lambda *_a, **_k: str(nettop))
+    job: dict[str, Any] = {}
+    done = threading.Event()
+    counter = threading.Thread(target=_count_bytes, args=(job, updater.pid, done), daemon=True)
+    try:
+        counter.start()
+        await _until(lambda: job.get("bytes") == 3100)
+        assert len(cli_update._watchers) == 1
+    finally:
+        done.set()
+        await asyncio.to_thread(counter.join, 5)
+        os.kill(child, 9)
+        await updater.wait()
+    assert not counter.is_alive()
+    assert job["bytes"] == 3100
+    assert cli_update._watchers == set()
