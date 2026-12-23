@@ -4,7 +4,7 @@
  * `npm run test:unit`.
  */
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { after, afterEach, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { TextSelection } from "prosemirror-state";
@@ -99,6 +99,13 @@ const { useDraftTags } = await import("../hooks/use-draft-tags");
 const { forkSlice } = await import("../lib/fork");
 
 after(() => dom.window.close());
+
+// A test that fails leaves its chat in the page; the child then hangs and shows no message.
+const open = new Set<() => Promise<void>>();
+afterEach(async () => {
+  for (const unmount of open) await unmount();
+  uploadsWait = null;
+});
 
 const notes: string[] = [];
 toast.info = ((text: string) => (notes.push(text), "")) as typeof toast.info;
@@ -236,6 +243,12 @@ async function mountChat(
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
+  const unmount = async () => {
+    open.delete(unmount);
+    await React.act(async () => root.unmount());
+    container.remove();
+  };
+  open.add(unmount);
   const render = (props: { chat: string; busy: boolean }) =>
     React.act(async () =>
       root.render(
@@ -329,10 +342,7 @@ async function mountChat(
         });
         editor().dispatchEvent(event);
       }),
-    unmount: async () => {
-      await React.act(async () => root.unmount());
-      container.remove();
-    },
+    unmount,
   };
 }
 
