@@ -59,14 +59,14 @@ void test("a subagent stop is cancelled only when confirmed, and fails only when
   delete g.confirmTestResponse;
 });
 
-void test("an answer to a question the CLI no longer waits for does not bring the card back", async () => {
+void test("an answer to a question the CLI no longer waits for is not reported as sent", async () => {
   const answer = async (status: number) => {
     (globalThis as { confirmTestStatus?: number }).confirmTestStatus = status;
     return submitUserInput("q1", { a: ["yes"] });
   };
-  assert.equal(await answer(200), true);
-  // The question timed out or another window answered it: the card stays closed.
-  assert.equal(await answer(404), true);
-  assert.equal(await answer(500), false);
+  assert.equal(await answer(200), "sent");
+  // The question timed out or another window answered it, so the chat must send the answer as a message.
+  assert.equal(await answer(404), "gone");
+  assert.equal(await answer(500), "failed");
   (globalThis as { confirmTestStatus?: number }).confirmTestStatus = undefined;
 });

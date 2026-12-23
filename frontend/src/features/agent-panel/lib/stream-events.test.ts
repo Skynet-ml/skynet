@@ -42,6 +42,7 @@ function recorder(): { calls: Call[]; handlers: GeneralistAgentHandlers } {
       onMediaNotice: record("mediaNotice"),
       onUserInputRequest: record("userInputRequest"),
       onUserInputResolved: record("userInputResolved"),
+      onUserInputUndelivered: record("userInputUndelivered"),
       onTodoUpdate: record("todoUpdate"),
       onContextUsage: record("contextUsage"),
       onCliCompaction: record("cliCompaction"),
@@ -473,6 +474,8 @@ test("user_input_request keeps valid questions and drops empty requests", () => 
     ],
     ["user_input_request", { request_id: "r2", questions: [] }],
     ["user_input_resolved", { request_id: "r1" }],
+    ["user_input_resolved", { request_id: "r3", expired: true }],
+    ["user_input_undelivered", { questions: [{ id: "q1", question: "Which?" }], answers: { q1: ["Go", 3], q2: "x" } }],
     ["user_input_resolved", {}],
   ]);
   assert.deepEqual(calls, [
@@ -491,7 +494,15 @@ test("user_input_request keeps valid questions and drops empty requests", () => 
         ],
       },
     ],
-    ["userInputResolved", "r1"],
+    ["userInputResolved", "r1", false],
+    ["userInputResolved", "r3", true],
+    [
+      "userInputUndelivered",
+      {
+        questions: [{ id: "q1", question: "Which?", header: "", options: [], multiSelect: false }],
+        answers: { q1: ["Go"], q2: [] },
+      },
+    ],
   ]);
 });
 

@@ -37,12 +37,15 @@ function isEditable(target: EventTarget | null): boolean {
  */
 export function UserInputCard({
   request,
+  late = false,
   answers,
   step,
   onChange,
   onSubmit,
 }: {
   request: UserInputRequestPayload;
+  /** The CLI no longer waits, so the answer goes as the next message. */
+  late?: boolean;
   answers: AskAnswer[];
   /** The question on screen. */
   step: number;
@@ -281,7 +284,9 @@ export function UserInputCard({
           )}
           <div className="flex items-center gap-2 pt-1">
             <p className="min-w-0 flex-1 text-xs text-muted-foreground/70">
-              {question.multiSelect ? (
+              {late ? (
+                msg("agent.input.late")
+              ) : question.multiSelect ? (
                 <MultiSelectHint />
               ) : (
                 msg(question.options.length ? "agent.input.hint" : "agent.input.hint_free")

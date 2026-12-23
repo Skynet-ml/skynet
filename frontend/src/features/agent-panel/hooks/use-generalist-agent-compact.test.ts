@@ -33,7 +33,7 @@ const stubs: Record<string, string> = {
     "export const streamCompaction = (req, handlers) => new Promise((resolve) =>" +
     " globalThis.compactTestCalls.push({ req, handlers, close: resolve }));" +
     "export const confirmGeneralistApproval = async () => true;" +
-    "export const submitUserInput = async () => true;" +
+    "export const submitUserInput = async () => 'sent';" +
     "export const stopCliSubagent = async () => 'cancelled';" +
     "export const prewarmHostCli = async () => {};",
   "../lib/chat-media":

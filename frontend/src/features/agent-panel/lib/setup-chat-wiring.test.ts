@@ -46,6 +46,7 @@ const {
   setupTurnFollows,
 } = await import("./screen-agent.ts");
 const { SteerQueue } = await import("../../../shared/ui/agent/steer-queue.ts");
+const { withLatePicks } = await import("./user-input.ts");
 
 const hook = "src/features/agent-panel/hooks/use-generalist-agent.ts";
 const panel = "src/features/agent-panel/components/GeneralistPanel.tsx";
@@ -1083,13 +1084,15 @@ function datasetSubmit(options: {
       take: () => (calls.push(["take"]), options.noCard ? null : { override: { staged_dataset_id: "s1" } }),
     },
     sendAfterRender: (...args: unknown[]) => calls.push(["sendAfterRender", ...args]),
-    agent: { send: (...args: unknown[]) => (calls.push(["send", ...args]), !options.sendFails) },
+    agent: { lateInputs: [], send: (...args: unknown[]) => (calls.push(["send", ...args]), !options.sendFails) },
     setDraft: (text: string) => calls.push(["setDraft", text]),
     clearLineComments: () => {},
     asked: null,
     askAnswers: [],
     streaming: false,
     withAnswersSoFar: (_questions: unknown, _answers: unknown, typed: string) => typed,
+    inputStates: {},
+    withLatePicks,
   });
   submit();
   return calls;
@@ -1156,6 +1159,7 @@ test("a mid-turn Send with the dataset card goes through handleSubmit, not the q
     datasetDraft: { holds: (text: string) => text.includes("<card>") },
     handleSubmit: () => submitted.push("submit"),
     pendingInput: null,
+    inputLate: false,
   });
   assert.equal(accepts("plain text"), true);
   assert.equal(accepts("use it <card>"), false);
@@ -1625,6 +1629,9 @@ function uiButton(options: { uiBusy?: boolean; asked?: boolean; refused?: boolea
     asked: options.asked ? { questions: ["q"] } : null,
     askAnswers: ["a"],
     withAnswersSoFar: (_q: unknown, answers: string[], typed: string) => `${answers.join()} | ${typed}`,
+    lateInputs: [],
+    inputStates: {},
+    withLatePicks,
     agentSend: (text: string) => (calls.push(["send", text]), !options.refused),
     clearLineComments: () => calls.push(["clear comments"]),
     shownChatId: "conv-1",
@@ -1661,12 +1668,15 @@ test("a tagged model holds a message during a reply, but not the answer to a CLI
       draftFiles: [],
       modelTags: [],
       pendingInput: undefined,
+      inputLate: false,
       ...over,
     });
   const modelTags = [{ value: "codex-cli/gpt", label: "GPT" }];
   assert.equal(waits({}), false);
   assert.equal(waits({ modelTags }), true);
   assert.equal(waits({ modelTags, pendingInput: { requestId: "r" } }), false);
+  // Under a late question, typed text is a normal message.
+  assert.equal(waits({ modelTags, pendingInput: { requestId: "r" }, inputLate: true }), true);
   assert.equal(waits({ draftFiles: ["a.csv"], pendingInput: { requestId: "r" } }), true);
 });
 

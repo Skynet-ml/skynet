@@ -140,7 +140,7 @@ import { railItemsOf } from "../lib/rail-items";
 import { sessionStats } from "../lib/session-stats";
 import { stableSubagentLister, subagentChildren } from "../lib/subagent-calls";
 import { noticeRecovered, noticesBeforeCalls } from "../lib/notice-order";
-import { advanceInput, shownInput, userInputAnswers, withCustomAnswer } from "../lib/user-input";
+import { advanceInput, shownInput, userInputAnswers, withCustomAnswer, withLatePicks } from "../lib/user-input";
 import { toolStepLabel } from "../lib/tool-meta";
 import type { CompactBlock, ContextCompactControls } from "./ChatContextPopover";
 import { ChatContextUsage } from "./ChatContextUsage";
@@ -677,7 +677,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const needsUser = chatNeedsUser({
     error: agent.error,
     approvals: agent.pendingApprovals.length + computer.pending.length,
-    inputs: agent.pendingInputs.length,
+    inputs: agent.pendingInputs.length + (streaming ? 0 : agent.lateInputs.length),
     asked: !!asked,
     streaming,
   });
@@ -1358,6 +1358,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     () => shownOriginals(draftFiles),
     [draftFiles, shownOriginals],
   );
+  // Keyed by request id, so a chat the user leaves keeps its half-answered
+  // card. Request ids are unique, and an entry is a few answers, so old
+  // entries stay until the panel unmounts.
+  const [inputStates, setInputStates] = React.useState<
+    Record<string, { answers: AskAnswer[]; step: number }>
+  >({});
   const handleSubmit = React.useCallback(() => {
     const trimmed = draft.trim();
     const files = splitPastes(draft).files;
@@ -1375,7 +1381,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     const paths = chatMedia.filePaths(splitPastes(trimmed).files);
     const typed = joinLineComments(withFilePaths(trimmed, paths), lineComments);
     // Text typed while questions show carries the answers picked so far.
-    const message = asked && !streaming ? withAnswersSoFar(asked.questions, askAnswers, typed) : typed;
+    const withAsked = asked && !streaming ? withAnswersSoFar(asked.questions, askAnswers, typed) : typed;
+    const message = withLatePicks(agent.lateInputs, inputStates, withAsked);
     const options =
       media.length || modelTags.length
         ? {
@@ -1424,13 +1431,16 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     sendAfterRender,
     asked,
     askAnswers,
+    inputStates,
     streaming,
     modelTags,
   ]);
   // A local CLI's questions wait mid-turn; the first one shows its card,
   // except while the user edits an earlier message.
   const [editingTurn, setEditingTurn] = React.useState(false);
-  const pendingInput = shownInput(agent.pendingInputs, editingTurn);
+  // A question the CLI stopped waiting for shows after the live ones.
+  const pendingInput = shownInput([...agent.pendingInputs, ...agent.lateInputs], editingTurn);
+  const inputLate = pendingInput !== null && agent.lateInputs.includes(pendingInput);
   // The context popover's compact button: the same /compact as the slash command.
   // A request that waits for an answer comes first: its turn also counts as busy.
   const compactBlock: CompactBlock | null =
@@ -1453,12 +1463,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     }),
     [agentCompact, compactBlock, agent.compacting, lastCompactedAt],
   );
-  // Keyed by request id, so a chat the user leaves keeps its half-answered
-  // card. Request ids are unique, and an entry is a few answers, so old
-  // entries stay until the panel unmounts.
-  const [inputStates, setInputStates] = React.useState<
-    Record<string, { answers: AskAnswer[]; step: number }>
-  >({});
   const setInputState = React.useCallback(
     (id: string, answers: AskAnswer[], step: number) =>
       setInputStates((states) => ({ ...states, [id]: { answers, step } })),
@@ -1483,7 +1487,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // moves on, as T3 Code's custom answer; the last one sends every answer.
   const acceptsMidTurn = React.useCallback(
     (text: string) => {
-      if (pendingInput && text.trim()) {
+      // Under a late question, typed text is a normal message.
+      if (pendingInput && !inputLate && text.trim()) {
         const { questions, requestId } = pendingInput;
         const answers = withCustomAnswer(inputAnswerList, inputStep, text, questions.length);
         const next = advanceInput(questions, answers, inputStep);
@@ -1497,7 +1502,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       handleSubmit();
       return false;
     },
-    [datasetDraft, handleSubmit, pendingInput, sendInput, inputAnswerList, inputStep, setInputState],
+    [datasetDraft, handleSubmit, pendingInput, inputLate, sendInput, inputAnswerList, inputStep, setInputState],
   );
   const midTurn = React.useMemo(
     () => withLineComments(agent.midTurn, lineComments, clearLineComments),
@@ -1511,12 +1516,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // It is off while the chat shows the agent working: a send would stop that turn.
   const uiBusy = activeBusy || shownStreaming;
   // Like Send, it carries the answers picked in open questions and the line comments.
+  const lateInputs = agent.lateInputs;
   const uiActions = React.useMemo<UiActions>(
     () => ({
       send: (text) => {
         if (uiBusy) return;
         const typed = joinLineComments(text, lineComments);
-        const message = asked ? withAnswersSoFar(asked.questions, askAnswers, typed) : typed;
+        const withAsked = asked ? withAnswersSoFar(asked.questions, askAnswers, typed) : typed;
+        const message = withLatePicks(lateInputs, inputStates, withAsked);
         if (agentSend(message)) clearLineComments?.();
       },
       busy: uiBusy,
@@ -1527,7 +1534,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           ? (command) => void runInTerminal(shownChatId, command)
           : undefined,
     }),
-    [agentSend, uiBusy, lineComments, clearLineComments, asked, askAnswers, shownChatId, webChat],
+    [agentSend, uiBusy, lineComments, clearLineComments, asked, askAnswers, lateInputs, inputStates, shownChatId, webChat],
   );
   React.useEffect(() => {
     const drain = () => {
@@ -2286,6 +2293,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
             agent.statusLabel,
             agent.pendingApprovals.map((pa) => pa.id).join(","),
             agent.pendingInputs.map((p) => p.requestId).join(","),
+            agent.lateInputs.map((p) => p.requestId).join(","),
             agent.promptSuggestions.length,
           ]}
           overlay={(scrollBox) => <UserMessageRail items={railItems} scrollBox={scrollBox} />}
@@ -2390,6 +2398,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                               <UserInputCard
                                 key={pendingInput.requestId}
                                 request={pendingInput}
+                                late={inputLate}
                                 answers={inputAnswerList}
                                 step={inputStep}
                                 onChange={(answers, step) =>
@@ -2551,7 +2560,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         // A file card gets its path only on Send, so it waits for the reply too.
         // A steered message is text only, so tagged models wait as well. An answer to a question takes no tag,
         // so it goes and the tag stays for the next message.
-        mediaWaiting={chatMedia.tiles.length > 0 || draftFiles.length > 0 || (modelTags.length > 0 && !pendingInput)}
+        mediaWaiting={chatMedia.tiles.length > 0 || draftFiles.length > 0 || (modelTags.length > 0 && (!pendingInput || inputLate))}
         sendBlocked={chatMedia.blocked(draftFiles)}
         // The file card in the draft shows the dataset, so nothing else opens (SKY-783).
         onAttachFile={attachComposerDataset}

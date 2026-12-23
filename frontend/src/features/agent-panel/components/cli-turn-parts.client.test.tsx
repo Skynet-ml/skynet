@@ -712,3 +712,18 @@ void test("a CLI question with no header or text is worded in the viewer's langu
   assert.match(text, /Choose an answer/);
   await view.unmount();
 });
+
+void test("a late CLI question says that its answer goes as the next message", async () => {
+  const view = await mount(
+    <UserInputCard
+      request={request}
+      late
+      answers={[{ picks: [], other: "" }]}
+      step={0}
+      onChange={() => {}}
+      onSubmit={() => {}}
+    />,
+  );
+  assert.match(view.container.textContent ?? "", /The agent went on without your answer/);
+  await view.unmount();
+});

@@ -339,7 +339,18 @@ export function dispatchGeneralistEvent(
     }
     case "user_input_resolved": {
       const requestId = text(data.request_id);
-      if (requestId) handlers.onUserInputResolved?.(requestId);
+      if (requestId) handlers.onUserInputResolved?.(requestId, data.expired === true);
+      break;
+    }
+    case "user_input_undelivered": {
+      const questions = inputQuestions(data.questions);
+      const answers = Object.fromEntries(
+        Object.entries(record(data.answers)).map(([id, values]) => [
+          id,
+          list(values).filter((v): v is string => typeof v === "string"),
+        ]),
+      );
+      if (questions.length) handlers.onUserInputUndelivered?.({ questions, answers });
       break;
     }
     case "todo_update":

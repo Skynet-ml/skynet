@@ -73,6 +73,42 @@ export function userInputAnswers(
 }
 
 /**
+ * The chat message that carries answers the CLI can no longer take: each
+ * question as a quote, then its answer.
+ *
+ * Args:
+ *   questions: The request's questions.
+ *   answers: Each question's values, keyed by question id.
+ *   none: The words for a question answered with no option; without it, such a question drops out.
+ */
+export function lateAnswerMessage(
+  questions: readonly UserInputQuestion[],
+  answers: Record<string, string[]>,
+  none = "",
+): string {
+  return questions
+    .flatMap((q) => {
+      const answer = answers[q.id]?.join(", ") || none;
+      if (!answer) return [];
+      const quote = (q.question || q.header).trim().replace(/^/gm, "> ");
+      return [quote === "> " ? answer : `${quote}\n${answer}`];
+    })
+    .join("\n\n");
+}
+
+/** Text typed under late questions carries the answers picked so far, as those cards then close. */
+export function withLatePicks(
+  late: readonly UserInputRequestPayload[],
+  states: Record<string, { answers: AskAnswer[] }>,
+  typed: string,
+): string {
+  const picked = late.map(({ requestId, questions }) =>
+    lateAnswerMessage(questions, userInputAnswers(questions, states[requestId]?.answers ?? [])),
+  );
+  return [...picked, typed].filter(Boolean).join("\n\n");
+}
+
+/**
  * The CLI question whose card shows, or null. An open edit of an earlier
  * message hides the card, and the composer then sends a normal message.
  *

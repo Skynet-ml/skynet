@@ -38,7 +38,7 @@ const stubs: Record<string, string> = {
     " (globalThis.approvalCalls ??= []).push(args); await globalThis.approvalGate;" +
     " return globalThis.approvalOk ?? true; };" +
     "export const submitUserInput = async () => {" +
-    " await globalThis.inputGate; return globalThis.inputOk ?? true; };" +
+    " await globalThis.inputGate; return globalThis.inputOutcome ?? 'sent'; };" +
     "export const stopCliSubagent = async (id) => {" +
     " (globalThis.subagentStops ??= []).push(id); await globalThis.subagentGate;" +
     " return globalThis.subagentStopOutcome ?? 'cancelled'; };" +
@@ -995,12 +995,12 @@ test("a failed answer brings no old card into the next queued turn", async () =>
     approvalCalls?: unknown[][];
     approvalOk?: boolean;
     approvalGate?: Promise<void>;
-    inputOk?: boolean;
+    inputOutcome?: string;
     inputGate?: Promise<void>;
   };
   g.approvalCalls = [];
   g.approvalOk = false;
-  g.inputOk = false;
+  g.inputOutcome = "failed";
   let open!: () => void;
   const gate = new Promise<void>((resolve) => {
     open = resolve;
@@ -1027,12 +1027,139 @@ test("a failed answer brings no old card into the next queued turn", async () =>
     assert.equal(agent().status, "streaming");
     assert.deepEqual(agent().pendingApprovals, []);
     assert.deepEqual(agent().pendingInputs, []);
+    // The answer itself is not lost: it runs after the turn that took its place.
+    await act(() => {
+      calls[1]!.handlers.onDone!(done);
+      calls[1]!.close();
+    });
+    assert.equal(calls[2]?.req.user_message, "> Which?\ny");
   } finally {
     delete g.approvalCalls;
     delete g.approvalOk;
     delete g.approvalGate;
-    delete g.inputOk;
+    delete g.inputOutcome;
     delete g.inputGate;
+    await unmount();
+  }
+});
+
+const lateQuestion = {
+  requestId: "q1",
+  questions: [{ id: "x", question: "Hide the header?", header: "", options: [], multiSelect: false }],
+};
+
+test("an answer after the time limit becomes the next message, once", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("fix it"));
+    const h = calls[0]!.handlers;
+    await act(() => h.onUserInputRequest!(lateQuestion));
+    // The CLI got no answer and goes on, but the card stays.
+    await act(() => h.onUserInputResolved!("q1", true));
+    assert.deepEqual(agent().pendingInputs, []);
+    assert.deepEqual(agent().lateInputs, [lateQuestion]);
+    await act(() => {
+      h.onDone!(done);
+      calls[0]!.close();
+    });
+    assert.deepEqual(agent().lateInputs, [lateQuestion]);
+    await act(() => void agent().answerInput("q1", { x: ["Hide it"] }));
+    await act(() => void agent().answerInput("q1", { x: ["Hide it"] }));
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1]!.req.user_message, "> Hide the header?\nHide it");
+    assert.deepEqual(agent().lateInputs, []);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a late answer while the turn goes on waits for its end", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("fix it"));
+    const h = calls[0]!.handlers;
+    await act(() => h.onUserInputRequest!(lateQuestion));
+    await act(() => h.onUserInputResolved!("q1", true));
+    await act(() => void agent().answerInput("q1", { x: ["Hide it"] }));
+    assert.equal(calls.length, 1, "the running turn is not replaced");
+    await act(() => {
+      h.onDone!(done);
+      calls[0]!.close();
+    });
+    assert.equal(calls[1]?.req.user_message, "> Hide the header?\nHide it");
+  } finally {
+    await unmount();
+  }
+});
+
+test("an answer the server no longer waits for, or that the CLI did not take, becomes the next message", async () => {
+  for (const way of ["gone", "undelivered"]) {
+    const { agent, calls, act, unmount } = await mount();
+    const g = globalThis as { inputOutcome?: string };
+    if (way === "gone") g.inputOutcome = "gone";
+    try {
+      await act(() => agent().send("fix it"));
+      const h = calls[0]!.handlers;
+      await act(() => h.onUserInputRequest!(lateQuestion));
+      await act(() => void agent().answerInput("q1", { x: ["Hide it"] }));
+      if (way === "undelivered") {
+        await act(() => h.onUserInputUndelivered!({ questions: lateQuestion.questions, answers: { x: ["Hide it"] } }));
+      }
+      await act(() => {
+        h.onDone!(done);
+        calls[0]!.close();
+      });
+      assert.equal(calls[1]?.req.user_message, "> Hide the header?\nHide it", way);
+    } finally {
+      delete g.inputOutcome;
+      await unmount();
+    }
+  }
+});
+
+test("a failed answer after a Stop brings the question back instead of starting a turn", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const g = globalThis as { inputOutcome?: string; inputGate?: Promise<void> };
+  g.inputOutcome = "failed";
+  let open!: () => void;
+  g.inputGate = new Promise((resolve) => {
+    open = resolve;
+  });
+  try {
+    await act(() => agent().send("fix it"));
+    await act(() => calls[0]!.handlers.onUserInputRequest!(lateQuestion));
+    let answered!: Promise<unknown>;
+    await act(() => {
+      answered = agent().answerInput("q1", { x: ["Hide it"] });
+    });
+    await act(() => agent().stop());
+    open();
+    await React.act(async () => answered);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(agent().lateInputs, [lateQuestion]);
+  } finally {
+    delete g.inputOutcome;
+    delete g.inputGate;
+    await unmount();
+  }
+});
+
+test("a question outlives a lost stream, and the user's own next message closes it", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("fix it"));
+    await act(() => calls[0]!.handlers.onUserInputRequest!(lateQuestion));
+    await act(() => {
+      calls[0]!.handlers.onError!("boom");
+      calls[0]!.close();
+    });
+    assert.deepEqual(agent().pendingInputs, []);
+    assert.deepEqual(agent().lateInputs, [lateQuestion]);
+    await act(() => agent().send("hidden", undefined, { hidden: true }));
+    assert.deepEqual(agent().lateInputs, [lateQuestion]);
+    await act(() => agent().send("never mind"));
+    assert.deepEqual(agent().lateInputs, []);
+  } finally {
     await unmount();
   }
 });

@@ -10,6 +10,7 @@ import type {
   TodoList,
   ToolEndPayload,
   ToolStartPayload,
+  UserInputQuestion,
   UserInputRequestPayload,
   WizardState,
 } from "./types";
@@ -124,8 +125,13 @@ export interface GeneralistAgentHandlers {
   ) => void;
   /** A local CLI waits for the user's answers. */
   onUserInputRequest?: (ev: UserInputRequestPayload) => void;
-  /** The user-input request `requestId` got its answers or ended. */
-  onUserInputResolved?: (requestId: string) => void;
+  /** The user-input request `requestId` got its answers or ended; `expired` when its time limit passed first. */
+  onUserInputResolved?: (requestId: string, expired: boolean) => void;
+  /** The user answered these questions, but the CLI could no longer take the answers. */
+  onUserInputUndelivered?: (ev: {
+    questions: UserInputQuestion[];
+    answers: Record<string, string[]>;
+  }) => void;
   /** A local CLI's whole to-do list. */
   onTodoUpdate?: (ev: TodoList) => void;
   /** A turn's `context_usage` report: token use, context window and rows. */
@@ -420,12 +426,15 @@ export async function prewarmHostCli(body: CliPrewarmRequest): Promise<void> {
   }
 }
 
-/** Send the user's answers to a local CLI's questions; false only when the answer may not have arrived. */
+/**
+ * Send the user's answers to a local CLI's questions. `gone`: the CLI no longer
+ * waits for them. `failed`: the answers may not have arrived.
+ */
 export async function submitUserInput(
   requestId: string,
   answers: Record<string, string[]>,
   source: ApiSource = "local",
-): Promise<boolean> {
+): Promise<"sent" | "gone" | "failed"> {
   try {
     const res = await fetchWithAuthRetry(
       agentUrl("/optimizations/generalist-agent/input", source),
@@ -435,9 +444,9 @@ export async function submitUserInput(
         body: JSON.stringify({ call_id: requestId, answers }),
       },
     );
-    // 404: the CLI no longer waits for the answer, so the card must not come back.
-    return res.ok || res.status === 404;
+    if (res.status === 404) return "gone";
+    return res.ok ? "sent" : "failed";
   } catch {
-    return false;
+    return "failed";
   }
 }

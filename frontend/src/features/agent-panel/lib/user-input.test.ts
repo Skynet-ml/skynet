@@ -1,8 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const { advanceInput, inputComplete, pickInputOption, shownInput, userInputAnswers, withCustomAnswer } =
-  await import("./user-input.ts");
+const {
+  advanceInput,
+  inputComplete,
+  lateAnswerMessage,
+  pickInputOption,
+  shownInput,
+  userInputAnswers,
+  withCustomAnswer,
+  withLatePicks,
+} = await import("./user-input.ts");
 
 const questions = [
   {
@@ -83,4 +91,26 @@ test("the composer answers a CLI question only while its card shows", () => {
   // An open edit of an earlier message hides the card, so the composer text is a normal message.
   assert.equal(shownInput([request], true), null);
   assert.equal(shownInput([], false), null);
+});
+
+test("a late answer goes as a message that quotes each question", () => {
+  assert.equal(
+    lateAnswerMessage(questions, { lang: ["Go"], checks: ["Lint", "Tests"] }),
+    "> Which language?\nGo\n\n> Which checks?\nLint, Tests",
+  );
+  // A multi-select question answered with nothing says so; an open one drops out.
+  assert.equal(lateAnswerMessage(questions, { checks: [] }, "None of these").split("\n").at(-1), "None of these");
+  assert.equal(lateAnswerMessage(questions, { lang: ["Go"], checks: [] }), "> Which language?\nGo");
+  const plain = { ...questions[0]!, question: "\u05d0\u05d9\u05d6\u05d5 \u201cשפה\u201d?\nPick one" };
+  assert.equal(lateAnswerMessage([plain], { lang: ["Go"] }), "> איזו \u201cשפה\u201d?\n> Pick one\nGo");
+  assert.equal(lateAnswerMessage([{ ...plain, question: "", header: "" }], { lang: ["Go"] }), "Go");
+});
+
+test("text typed under late questions carries the picks so far", () => {
+  const late = [{ requestId: "r", questions }];
+  assert.equal(withLatePicks(late, {}, "go on"), "go on");
+  assert.equal(
+    withLatePicks(late, { r: { answers: [{ picks: ["Go"], other: "" }] } }, "go on"),
+    "> Which language?\nGo\n\ngo on",
+  );
 });
