@@ -1,5 +1,5 @@
 /**
- * The Skynet wordmark for the welcome, sign-in and startup titles; it morphs on the welcome step.
+ * The Skynet wordmark for the welcome, sign-in, startup and About titles; it morphs on the welcome step.
  * The letter shapes come from frontend/src/shared/ui/wordmark-alphabet.ts;
  * the renderer has no React, so this file draws the same SVG by hand.
  */

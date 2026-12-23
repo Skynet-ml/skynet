@@ -6,14 +6,45 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("electron", () => ({
-  app: { isPackaged: false },
+  app: { isPackaged: false, name: "Skynet" },
   autoUpdater: {},
   dialog: {},
   Menu: {},
   net: { fetch: (input: string, init?: RequestInit) => fetch(input, init) },
 }));
 
-const { checkStep, downloadZip, feedUrl, nextUpdateStatus, secondsLeft, serveToSquirrel, hostedApiOrigin, readStamp, teamIdFromCodesign, updateOffReason } = await import("../src/main/updater");
+const { appMenuTemplate, checkStep, downloadZip, feedUrl, nextUpdateStatus, secondsLeft, serveToSquirrel, hostedApiOrigin, readStamp, teamIdFromCodesign, updateOffReason } = await import("../src/main/updater");
+
+describe("appMenuTemplate", () => {
+  type Item = { role?: string; label?: string; click?: () => void; accelerator?: string; submenu?: Item[] };
+  const check = vi.fn();
+  const onAbout = vi.fn();
+  const menu = (downloaded = false) => appMenuTemplate(downloaded, check, onAbout) as Item[];
+
+  it("keeps the standard menus and app items", () => {
+    // The Edit, View and Window roles bring undo, copy, paste, reload, zoom and full screen.
+    expect(menu().slice(1)).toEqual([{ role: "fileMenu" }, { role: "editMenu" }, { role: "viewMenu" }, { role: "windowMenu" }]);
+    expect(menu()[0].submenu?.flatMap((item) => item.role ?? [])).toEqual(["services", "hide", "hideOthers", "unhide", "quit"]);
+  });
+
+  it("opens the Skynet About window from the first app item", () => {
+    const first = menu()[0].submenu?.[0];
+    expect(first?.label).toBe("About Skynet");
+    first?.click?.();
+    expect(onAbout).toHaveBeenCalledOnce();
+    expect(check).not.toHaveBeenCalled();
+  });
+
+  it("shows the restart item only with a downloaded update", () => {
+    const labels = (downloaded: boolean) => menu(downloaded)[0].submenu?.flatMap((item) => item.label ?? []);
+    expect(labels(false)).toEqual(["About Skynet", "Check for Updates…"]);
+    expect(labels(true)).toEqual(["About Skynet", "Restart to Update", "Check for Updates…"]);
+  });
+
+  it("adds no keyboard shortcut of its own", () => {
+    expect(menu(true)[0].submenu?.filter((item) => item.accelerator)).toEqual([]);
+  });
+});
 
 describe("updateOffReason", () => {
   it("runs on a packaged app with a Developer ID", () => {
