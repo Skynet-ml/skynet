@@ -602,7 +602,7 @@ function ProviderKeyRow({
                   aria-label={addLabel}
                 >
                   {hasKeys ? (
-                    <Plus className="size-3.5 group-hover/btn:rotate-90" />
+                    <Plus className="size-3.5" />
                   ) : (
                     <Key className="size-3.5 group-hover/btn:-rotate-45" />
                   )}

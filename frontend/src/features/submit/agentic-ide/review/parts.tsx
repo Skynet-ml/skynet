@@ -422,9 +422,9 @@ function Half({
               type="button"
               onClick={onAdd}
               aria-label={formatMsg("submit.agentic_ide.review.comment_on_line", { line: ref.no })}
-              className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 absolute inset-y-0 start-1 my-auto flex size-[1.125rem] items-center justify-center rounded-[4px] bg-foreground text-background opacity-0 transition-[opacity,background-color] duration-150 ease-out hover:bg-foreground/85 focus-visible:opacity-100 group-hover/line:opacity-100 motion-reduce:transition-none [@media(hover:none)]:opacity-50"
+              className="absolute inset-y-0 start-1 my-auto flex size-[1.125rem] items-center justify-center rounded-[4px] bg-foreground text-background opacity-0 transition-[opacity,background-color] duration-150 ease-out hover:bg-foreground/85 focus-visible:opacity-100 group-hover/line:opacity-100 motion-reduce:transition-none [@media(hover:none)]:opacity-50"
             >
-              <Plus className="size-3 group-hover/btn:rotate-90" weight="bold" aria-hidden />
+              <Plus className="size-3" weight="bold" aria-hidden />
             </button>
           </TooltipButton>
         )}
@@ -781,9 +781,9 @@ function CommentDraft({
                 type="button"
                 aria-label={msg("submit.agentic_ide.review.cancel")}
                 onClick={onCancel}
-                className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex h-7 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground motion-reduce:transition-none"
+                className="flex h-7 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground motion-reduce:transition-none"
               >
-                <X className="size-3.5 group-hover/btn:rotate-90" />
+                <X className="size-3.5" />
               </button>
             </TooltipButton>
             <TooltipButton

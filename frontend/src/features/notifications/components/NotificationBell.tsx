@@ -153,7 +153,7 @@ function ItemRow({
             "group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100",
           )}
         >
-          <X className="size-3.5 group-hover/btn:rotate-90" aria-hidden="true" />
+          <X className="size-3.5" aria-hidden="true" />
         </button>
       </TooltipButton>
     </motion.li>

@@ -1045,9 +1045,9 @@ export function ReviewPane({
                         type="button"
                         onClick={() => setFilter("")}
                         aria-label={msg("submit.agentic_ide.review.clear_filter")}
-                        className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 rounded p-0.5 transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground motion-reduce:transition-none"
+                        className="rounded p-0.5 transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground motion-reduce:transition-none"
                       >
-                        <X className="size-3 group-hover/btn:rotate-90" />
+                        <X className="size-3" />
                       </button>
                     </TooltipButton>
                   )}

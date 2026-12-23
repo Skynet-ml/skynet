@@ -9,12 +9,11 @@ const EASE = "ease-[cubic-bezier(0.16,1,0.3,1)]";
 // Full class strings, so Tailwind finds them in the source.
 const GESTURES = {
   open: "motion-safe:group-hover:animate-[choice-icon-open_520ms_cubic-bezier(0.16,1,0.3,1)]",
-  add: "motion-safe:group-hover:animate-[choice-icon-add_460ms_cubic-bezier(0.16,1,0.3,1)]",
   spin: "motion-safe:group-hover:animate-[choice-icon-spin_800ms_cubic-bezier(0.16,1,0.3,1)]",
   boot: "motion-safe:group-hover:animate-[choice-icon-boot_560ms_cubic-bezier(0.16,1,0.3,1)]",
 } as const;
 
-/** The hover gesture of a choice-card icon: open (folder), add (plus), spin (globe), boot (desktop). */
+/** The hover gesture of a choice-card icon: open (folder), spin (globe), boot (desktop). */
 export type ChoiceIconGesture = keyof typeof GESTURES;
 
 /**
@@ -30,7 +29,8 @@ export type ChoiceIconGesture = keyof typeof GESTURES;
  *
  * Args:
  *   selected: Whether the card is the chosen one.
- *   gesture: The icon's hover gesture, chosen to fit what the icon shows.
+ *   gesture: The icon's hover gesture, chosen to fit what the icon shows. Leave
+ *     it out for a plus icon: the tile and the icon then stay still on hover.
  *   children: The icon. It keeps its own hover pose (tilt, turn or grow).
  *
  * Returns:
@@ -42,7 +42,7 @@ export function ChoiceIconTile({
   children,
 }: {
   selected: boolean;
-  gesture: ChoiceIconGesture;
+  gesture?: ChoiceIconGesture;
   children: ReactNode;
 }) {
   // The animations play when the choice changes, not when the step mounts
@@ -58,7 +58,8 @@ export function ChoiceIconTile({
       className={cn(
         "relative flex size-11 shrink-0 items-center justify-center rounded-lg border",
         `transition-[color,background-color,border-color,box-shadow,translate,scale,rotate] duration-300 ${EASE}`,
-        "group-hover:-translate-y-[3px] group-hover:-rotate-3 group-hover:scale-[1.08] group-active:translate-y-0 group-active:scale-95",
+        gesture && "group-hover:-translate-y-[3px] group-hover:-rotate-3 group-hover:scale-[1.08]",
+        "group-active:translate-y-0 group-active:scale-95",
         "motion-reduce:transition-colors motion-reduce:group-hover:translate-y-0 motion-reduce:group-hover:rotate-0 motion-reduce:group-hover:scale-100 motion-reduce:group-active:scale-100",
         selected
           ? "border-primary-fill/30 bg-primary-fill text-primary-foreground shadow-[0_6px_18px_-6px] shadow-primary-fill/70"
@@ -87,7 +88,7 @@ export function ChoiceIconTile({
           picked && "motion-safe:animate-[choice-icon-settle_480ms_cubic-bezier(0.16,1,0.3,1)]",
         )}
       >
-        <span className={cn("flex items-center justify-center", GESTURES[gesture])}>
+        <span className={cn("flex items-center justify-center", gesture && GESTURES[gesture])}>
           {children}
         </span>
       </span>

@@ -282,7 +282,7 @@ export function SecurityTab() {
           }}
           aria-label={msg("settings.security.passkeys.add")}
         >
-          <Plus className="size-3.5 group-hover/btn:rotate-90" aria-hidden="true" />
+          <Plus className="size-3.5" aria-hidden="true" />
         </Button>
       </SettingsRow>
 

@@ -149,7 +149,7 @@ export function NumberInput({
           type="button"
           onClick={increment}
           disabled={disabled || (max != null && numValue >= max)}
-          className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex items-center justify-center h-full aspect-square shrink-0 text-muted-foreground hover:text-foreground hover:bg-accent/60 transition-colors duration-150 ease-out motion-reduce:transition-none disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+          className="flex items-center justify-center h-full aspect-square shrink-0 text-muted-foreground hover:text-foreground hover:bg-accent/60 transition-colors duration-150 ease-out motion-reduce:transition-none disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
           aria-label={msg("shared.number_input.increase")}
         >
           <Plus className="size-3" />
