@@ -37,7 +37,7 @@ from ...storage.models import (
 )
 from ...worker import chat_schedule_runner as runner_mod
 from ...worker.chat_schedule_runner import ChatScheduleRunner
-from ...worker.chat_schedules import MAX_PROMPT_CHARS
+from ...worker.chat_schedules import MAX_PROMPT_CHARS, RunResult
 from .. import auth as auth_mod
 from ..errors import DomainError
 from ..routers import chat_schedules as routes_mod
@@ -859,3 +859,151 @@ async def test_a_run_of_this_worker_is_not_lost_after_sleep(world: _World) -> No
     world.hold.set()
     await asyncio.gather(*tasks)
     assert world.rows()[0].last_error is None
+
+
+async def _cut(world: _World, monkeypatch: pytest.MonkeyPatch, how: str, tasks: list[asyncio.Task[None]]) -> None:
+    """End a run that still goes on, and wait until it stored its result.
+
+    Args:
+        world: The world.
+        monkeypatch: Shortens the longest run.
+        how: ``stop``, ``timeout`` or ``restart``.
+        tasks: The run's tasks.
+    """
+    if how == "stop":
+        assert (await world.call("POST", f"/chat-schedules/{world.rows()[0].id}/stop")).status_code == 200
+    elif how == "timeout":
+        monkeypatch.setattr(runner_mod, "MAX_RUN_SECONDS", 0)
+    else:
+        await world.runner.stop()
+    await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 60)
+
+
+@pytest.mark.parametrize("how", ["stop", "timeout", "restart"])
+async def test_a_cut_run_still_counts_its_model_cost(world: _World, monkeypatch: pytest.MonkeyPatch, how: str) -> None:
+    """The cost that is known only when the turn's own task ended is in the day's spend (SCH-c-1)."""
+    await _loop_chat(world)
+    world.now = _next(world)
+    inside, ended = asyncio.Event(), asyncio.Event()
+
+    @asynccontextmanager
+    async def slow_end(_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_Session]:
+        """Hold the turn, and take a moment to end it.
+
+        Args:
+            _url: Unused.
+            auth_header: Unused.
+        """
+        try:
+            inside.set()
+            await asyncio.Event().wait()
+            yield _Session([])
+        finally:
+            await asyncio.sleep(0.05)
+            ended.set()
+
+    monkeypatch.setattr(generalist, "_mcp_session", slow_end)
+    monkeypatch.setattr(agent_mod, "estimate_run_cents", lambda *_a, **_k: 40 if ended.is_set() else 0)
+    world.turns.append(["Never said."])
+    tasks = await world.runner.sweep()
+    await asyncio.wait_for(inside.wait(), 60)
+    await _cut(world, monkeypatch, how, tasks)
+    row = world.rows()[0]
+    assert (row.spent_cents, row.total_cents, row.lease_token) == (40, 40, None)
+
+
+async def test_runs_that_time_out_reach_the_daily_limit(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A loop whose runs never end starts no second one after the first used the day's money (SCH-c-1)."""
+    await _loop_chat(world, daily_limit_cents=40)
+    world.now = _next(world)
+    world.hold = asyncio.Event()
+    world.turns.append(["Never said."])
+    tasks = await world.runner.sweep()
+    await asyncio.wait_for(world.held.wait(), 60)
+    await _cut(world, monkeypatch, "timeout", tasks)
+    assert world.rows()[0].last_error == "timeout"
+    world.now = _next(world)
+    assert await world.sweep() == 0
+    assert world.rows()[0].reason == "daily_limit"
+
+
+async def test_a_cut_run_counts_its_cli_and_its_workspace(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stop loses neither the cost a host CLI reported nor the workspace charge (SCH-c-1)."""
+    await _loop_chat(world)
+    world.now = _next(world)
+    inside = asyncio.Event()
+
+    async def turn(**_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Report a cost and a subagent's cost, then go on without an end.
+
+        Args:
+            **_kwargs: The agent's arguments.
+
+        Yields:
+            The two reports.
+        """
+        yield {"event": "context_usage", "data": {"cost_usd": 0.3}}
+        yield {"event": "context_usage", "data": {"cost_usd": 9.0, "parent_id": "child"}}
+        inside.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    monkeypatch.setattr(agent_mod, "estimate_run_cents", lambda *_a, **_k: 0)
+    monkeypatch.setattr(agent_mod, "chat_command_tools", lambda *_a, **_k: (object(), []))
+    monkeypatch.setattr(agent_mod, "charge_chat_sandbox", lambda *_a, **_k: 5)
+    tasks = await world.runner.sweep()
+    await asyncio.wait_for(inside.wait(), 60)
+    await _cut(world, monkeypatch, "stop", tasks)
+    assert world.rows()[0].spent_cents == pytest.approx(35)
+
+
+@pytest.mark.parametrize("how", ["stop", "timeout", "restart", "error"])
+async def test_a_cut_after_the_reply_keeps_the_run_done(
+    world: _World, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """A single run whose reply is complete stays done, so nobody can resume and pay it again (SCH-c-2)."""
+    once = {"title": "Report", "prompt": "Send the report.", "repeat": "once", "run_at": "2027-01-04T12:00"}
+    await world.say("Send the report at noon", ("create_schedule", once), "It runs at noon.")
+    world.now = _next(world)
+    inside = asyncio.Event()
+
+    async def tail(**_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Finish the reply, then go on with the work after it.
+
+        Args:
+            **_kwargs: The agent's arguments.
+
+        Yields:
+            The reply's end.
+
+        Raises:
+            RuntimeError: When the work after the reply fails.
+        """
+        yield {"event": "done", "data": {"assistant_message": "Report sent.", "model": "test-model"}}
+        inside.set()
+        if how == "error":
+            raise RuntimeError("late")
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", tail)
+    tasks = await world.runner.sweep()
+    await asyncio.wait_for(inside.wait(), 60)
+    if how == "error":
+        await asyncio.gather(*tasks)
+    else:
+        await _cut(world, monkeypatch, how, tasks)
+    row = world.rows()[0]
+    assert (row.status, row.reason, row.last_error, row.spent_cents) == ("ended", "done", None, 40)
+    resumed = await world.call("POST", f"/chat-schedules/{row.id}/resume")
+    assert resumed.status_code >= 400, resumed.text
+
+
+def test_an_error_event_after_the_reply_keeps_the_run_done() -> None:
+    """A late error of the labels does not undo a complete reply; an error before it does count (SCH-c-2)."""
+    late = {"event": "error", "data": {"error": "late"}}
+    done = {"event": "done", "data": {"stats": {"cents": 3}}}
+    for events, outcome in (((done, late), "ok"), ((late, done), "failed")):
+        result = RunResult()
+        for event in events:
+            runner_mod.observe(result, event)
+        assert (result.outcome, result.cents) == (outcome, 3)

@@ -10,6 +10,7 @@ as a message the user sends.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections.abc import AsyncIterable, Awaitable, Callable
@@ -22,7 +23,7 @@ from sqlalchemy.orm import Session
 from ..api.errors import DomainError
 from ..api.routers.agent_history import turn_may_run
 from ..local.chat_providers.base import USER_AWAY
-from .chat_schedules import LEASE, ClaimedRun, RunResult, claim_run, due_schedules, keep_run, settle_run
+from .chat_schedules import LEASE, ClaimedRun, Outcome, RunResult, claim_run, due_schedules, keep_run, settle_run
 
 logger = logging.getLogger(__name__)
 
@@ -73,14 +74,29 @@ def observe(result: RunResult, event: dict[str, Any]) -> None:
     elif name == "tool_end" and data.get("result") == USER_AWAY:
         result.needs_user = True
     elif name == "error":
-        result.outcome = "usage_limit" if data.get("code") in _LIMIT_CODES else "failed"
-        result.error = str(data.get("error") or data.get("code") or "")
+        outcome: Outcome = "usage_limit" if data.get("code") in _LIMIT_CODES else "failed"
+        result.end(outcome, str(data.get("error") or data.get("code") or ""))
     elif name in ("done", "turn_stats"):
         stats = data.get("stats")
         if isinstance(stats, dict) and isinstance(stats.get("cents"), int | float):
             result.cents = max(result.cents, float(stats["cents"]))
         if name == "done" and result.error is None:
             result.outcome = "ok"
+
+
+async def _end_turn(turn: asyncio.Task[None]) -> None:
+    """Cancel a turn once, and wait until its stream reported the last cost.
+
+    A shutdown may cancel the wait. The wait then goes on: a second cancel of the
+    turn would cut short the cleanup that reads the cost. The run ends right after.
+
+    Args:
+        turn: The turn.
+    """
+    turn.cancel()
+    while not turn.done():
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.wait({turn})
 
 
 class ChatScheduleRunner:
@@ -222,9 +238,8 @@ class ChatScheduleRunner:
         try:
             await self._watch(run, turn, result)
         except asyncio.CancelledError:
-            turn.cancel()
-            await asyncio.gather(turn, return_exceptions=True)
-            result.outcome = "interrupted"
+            await _end_turn(turn)
+            result.end("interrupted")
             await asyncio.shield(asyncio.to_thread(self._settle, run, result))
             raise
         await asyncio.to_thread(self._settle, run, result)
@@ -255,10 +270,11 @@ class ChatScheduleRunner:
             timed_out = time.monotonic() - started > MAX_RUN_SECONDS
             if go_on and not timed_out:
                 continue
-            turn.cancel()
-            await asyncio.gather(turn, return_exceptions=True)
-            result.outcome = "failed" if timed_out else "interrupted" if lost else "stopped"
-            result.error = "timeout" if timed_out else None
+            await _end_turn(turn)
+            if timed_out:
+                result.end("failed", "timeout")
+            else:
+                result.end("interrupted" if lost else "stopped")
 
     async def _drain(self, run: ClaimedRun, result: RunResult) -> None:
         """Start the turn and read it to its end.
@@ -277,9 +293,9 @@ class ChatScheduleRunner:
                 await response.close()
         except DomainError as error:
             code = str(error.code)
-            result.outcome = "busy" if code == BUSY_CODE else "balance" if code == _BALANCE_CODE else "failed"
-            result.error = str(error.detail)
+            result.end(
+                "busy" if code == BUSY_CODE else "balance" if code == _BALANCE_CODE else "failed", str(error.detail)
+            )
         except Exception as error:
             logger.exception("Scheduled chat run %s failed", run.schedule_id)
-            result.outcome = "failed"
-            result.error = str(error)
+            result.end("failed", str(error))

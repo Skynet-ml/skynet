@@ -1051,11 +1051,11 @@ def _cli_began_a_turn(conversation_id: str) -> bool:
 class _TurnStreamingResponse(StreamingResponse):
     """A turn's SSE response that runs ``on_close`` when it ends, also when the send fails."""
 
-    def __init__(self, content: AsyncIterator[str], on_close: Callable[[], Awaitable[None]], **kwargs: Any) -> None:
+    def __init__(self, content: AsyncIterator[Any], on_close: Callable[[], Awaitable[None]], **kwargs: Any) -> None:
         """Build the response.
 
         Args:
-            content: The SSE body.
+            content: The SSE body, or the plain events of a scheduled turn, which is never sent.
             on_close: Runs once the response ends or fails.
             **kwargs: The :class:`StreamingResponse` options.
         """
@@ -3409,26 +3409,35 @@ def _wake_authorization(username: str, authorization: str | None) -> str | None:
 
 
 async def _followed_by_schedule(
-    events: AsyncIterator[dict[str, Any]], on_event: OnEvent, usage_sink: list
+    events: AsyncIterator[dict[str, Any]], on_event: OnEvent, cents: Callable[[float], float], turn_context: TurnContext
 ) -> AsyncIterator[dict[str, Any]]:
     """Show a scheduled turn's events to its run, and its cost also when the turn stops early.
 
     Args:
         events: The turn's events.
         on_event: Gets each event.
-        usage_sink: The turn's LM objects.
+        cents: Tells what the turn cost so far, from the dollars that a host CLI reported.
+        turn_context: The turn's task.
 
     Yields:
         The same events.
     """
+    cli_cost_usd = 0.0
     try:
         async with contextlib.aclosing(cast(AsyncGenerator[dict[str, Any]], events)) as stream:
             async for event in stream:
+                data = event.get("data")
+                if event.get("event") == "context_usage" and isinstance(data, dict) and not data.get("parent_id"):
+                    cost = data.get("cost_usd")
+                    cli_cost_usd = cost if isinstance(cost, int | float) else cli_cost_usd
                 on_event(event)
                 yield event
     finally:
-        # The list price also for the user's own key: the daily limit guards that spend too, which Skynet never bills.
-        on_event({"event": "turn_stats", "data": {"stats": {"cents": estimate_run_cents(usage_sink)}}})
+        try:
+            # A stopped turn's last model call reports its usage only when the turn's own task ends.
+            await _stop_for_context(turn_context)
+        finally:
+            on_event({"event": "turn_stats", "data": {"stats": {"cents": cents(cli_cost_usd)}}})
 
 
 def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatScheduleRunner | None = None) -> APIRouter:
@@ -4063,6 +4072,7 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
                 )
         auto_review_send = _auto_review_sender(model_config, current_user.username, getattr(job_store, "engine", None))
         compaction_cents: float | None = None
+        sandbox_cents = 0
         turn_context = TurnContext()
         sent_state: dict[str, Any] = {}
         steer_ids: dict[str, int] = {}
@@ -4294,15 +4304,17 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
             Returns:
                 The cents charged.
             """
+            nonlocal sandbox_cents
             if file_runner is None or not conversation_id:
                 return 0
-            return await _finish_in_thread(
+            sandbox_cents = await _finish_in_thread(
                 charge_chat_sandbox,
                 engine,
                 current_user.username,
                 file_runner,
                 settlement_key=f"chat-sandbox:{conversation_id}:{user_message_id}",
             )
+            return sandbox_cents
 
         async def _with_sandbox_charge(events: AsyncIterator[dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:
             """Debit the chat's file workspace after the turn, also when the turn stops early.
@@ -4398,8 +4410,28 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
                 wrapped = _end_title_task(wrapped, title_task)
             wrapped = with_title_event(wrapped, title_task, conversation_id, title or "")
 
+        def _scheduled_cents(cli_cost_usd: float) -> float:
+            """Return the turn's cost for its schedule's daily limit.
+
+            The list price also for the user's own key: the limit guards that spend too, which Skynet never bills.
+
+            Args:
+                cli_cost_usd: The dollars that a host CLI reported.
+
+            Returns:
+                The cents of the model calls and the workspace.
+            """
+            cents = estimate_run_cents(usage_sink)
+            # As in the metering: tracked calls already hold the cost, unless a CLI ran the turn's own calls.
+            return cents + sandbox_cents + (cli_cost_usd * 100 if cli_turn or not cents else 0)
+
+        body: AsyncIterator[Any]
         if schedule is not None:
-            wrapped = _followed_by_schedule(wrapped, schedule.on_event, usage_sink)
+            # The run reads the events themselves, in its own task: a cancel then ends the turn, and
+            # reports its cost, before the run stores its result. The SSE stream would not wait for that.
+            body = _followed_by_schedule(wrapped, schedule.on_event, _scheduled_cents, turn_context)
+        else:
+            body = sse_from_events(wrapped)
 
         async def _release_unstarted() -> None:
             """Put back the claim when the stream never started, so its wrapper never took the claim over."""
@@ -4407,7 +4439,7 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
                 await _finish_in_thread(_release_turn_claim, job_store, req.conversation_id, claim)
 
         return _TurnStreamingResponse(
-            sse_from_events(wrapped),
+            body,
             _release_unstarted,
             media_type="text/event-stream",
             headers={

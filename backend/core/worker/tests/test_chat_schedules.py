@@ -259,7 +259,66 @@ def test_a_run_lost_in_a_restart_is_a_failure_and_never_repeats(engine: Engine) 
     with Session(engine) as session:
         assert keep_run(session, schedule_id, lost.token, later) is False
     assert _settle(engine, lost, later) is False
-    assert _claim(engine, schedule_id, now + timedelta(minutes=10)) is not None
+    # Nobody knows what the lost run cost, so the day's limit counts as used.
+    assert _claim(engine, schedule_id, now + timedelta(minutes=10)) is None
+    assert _row(engine, schedule_id).reason == "daily_limit"
+    assert _claim(engine, schedule_id, _next(engine, schedule_id)) is not None
+
+
+@pytest.mark.parametrize(
+    ("limit", "found", "spent"),
+    [(500, timedelta(minutes=5), 500), (500, timedelta(days=1), 0), (None, timedelta(minutes=5), 0)],
+)
+def test_a_lost_run_uses_up_the_limit_of_its_own_day(
+    engine: Engine, limit: int | None, found: timedelta, spent: int
+) -> None:
+    """A run of unknown cost blocks the day it was lost, not a later day, and shows no invented total (SCH-c-1)."""
+    schedule_id = _add(engine)
+    with Session(engine) as session:
+        session.execute(update(ChatScheduleModel).values(daily_limit_cents=limit))
+        session.commit()
+    now = _START + timedelta(minutes=10)
+    assert _claim(engine, schedule_id, now) is not None
+    assert _claim(engine, schedule_id, now + found) is None
+    row = _row(engine, schedule_id)
+    assert (row.last_error, row.spent_cents, row.total_cents) == ("interrupted", spent, 0)
+
+
+def test_a_late_result_of_a_lost_run_still_counts_its_cost(engine: Engine) -> None:
+    """A run that ends after another worker took the schedule adds its cost and changes nothing else (SCH-c-1)."""
+    schedule_id = _add(engine)
+    now = _START + timedelta(minutes=10)
+    lost = _claim(engine, schedule_id, now)
+    assert lost is not None
+    later = now + timedelta(days=1)
+    assert _claim(engine, schedule_id, later) is None
+    held = _claim(engine, schedule_id, _next(engine, schedule_id))
+    assert held is not None
+    before = _row(engine, schedule_id)
+    assert _settle(engine, lost, later + timedelta(minutes=10), cents=70) is False
+    row = _row(engine, schedule_id)
+    assert (row.spent_cents, row.total_cents) == (70, 70)
+    assert (row.lease_token, row.failure_streak, row.last_error) == (
+        before.lease_token,
+        before.failure_streak,
+        before.last_error,
+    )
+
+
+def test_a_late_reply_of_a_lost_single_run_is_done(engine: Engine) -> None:
+    """A single run that finished after its lease was taken cannot be resumed and paid again (SCH-c-2)."""
+    now = _START + timedelta(minutes=5)
+    schedule_id = _add(engine, kind="once", interval=None, first_at=now)
+    lost = _claim(engine, schedule_id, now)
+    assert lost is not None
+    later = now + LEASE * 2
+    assert _claim(engine, schedule_id, later) is None
+    assert _row(engine, schedule_id).reason == "failed"
+    assert _settle(engine, lost, later, cents=30) is False
+    row = _row(engine, schedule_id)
+    assert (row.status, row.reason, row.last_error, row.total_cents) == ("ended", "done", None, 30)
+    with Session(engine) as session, pytest.raises(ScheduleRefusedError):
+        resume_schedule(session, session.get_one(ChatScheduleModel, schedule_id), later)
 
 
 def test_a_lost_single_run_does_not_start_again(engine: Engine) -> None:
@@ -780,3 +839,17 @@ def test_a_dense_calendar_rule_still_ends_after_thirty_days(engine: Engine) -> N
     assert ends_at is not None
     ends_at = ends_at.astimezone(UTC) if ends_at.tzinfo else ends_at.replace(tzinfo=UTC)
     assert ends_at == _START + timedelta(days=30)
+
+
+def test_a_sparse_weekend_rule_starts_once_across_the_clock_change(engine: Engine) -> None:
+    """Saturday and Sunday are 23 hours apart in spring; a rule past the 30 days still starts once (SCH-c-3)."""
+    now = datetime(2027, 2, 14, 20, tzinfo=UTC)
+    rule = ScheduleRule(frequency="weekly", every=6, weekdays=[5, 6], time="09:00", timezone="Europe/Berlin")
+    schedule_id = _add(engine, now, kind="calendar", interval=None, rule=rule)
+    slot = _next(engine, schedule_id)
+    assert slot == datetime(2027, 3, 27, 8, tzinfo=UTC)
+    run = _claim(engine, schedule_id, slot)
+    assert run is not None
+    _settle(engine, run, slot + timedelta(minutes=1))
+    row = _row(engine, schedule_id)
+    assert (row.status, row.reason, row.run_count) == ("ended", "end_date", 1)

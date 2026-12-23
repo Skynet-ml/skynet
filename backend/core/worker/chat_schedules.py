@@ -47,8 +47,9 @@ MAX_ONCE_AHEAD = timedelta(days=366)
 DEFAULT_MAX_RUNS = 100
 DEFAULT_LOOP_LIFE = timedelta(days=7)
 DEFAULT_CALENDAR_LIFE = timedelta(days=30)
-# A calendar rule whose first slot is later than that ends this long after it: the
-# slot, or its catch-up after a restart, still runs, and no second one does.
+# A calendar rule whose first slot is later than that ends this long after it, or just
+# before its second slot when that comes first: the slot, or its catch-up after a
+# restart, still runs, and no second one does.
 CALENDAR_FIRST_RUN_ROOM = timedelta(days=1)
 DEFAULT_DAILY_LIMIT_CENTS = 500
 MAX_ACTIVE_PER_CHAT = 5
@@ -141,6 +142,19 @@ class RunResult:
     cents: float = 0.0
     needs_user: bool = False
     conversation_id: str | None = None
+
+    def end(self, outcome: Outcome, error: str | None = None) -> None:
+        """Store how the run ended, unless its reply was already complete.
+
+        A turn still streams labels and costs after its reply. A cut there must
+        not make a finished run look unfinished: a resume would pay for it again.
+
+        Args:
+            outcome: How it ended.
+            error: Why, for a failure.
+        """
+        if self.outcome != "ok":
+            self.outcome, self.error = outcome, error
 
 
 def valid_timezone(name: str | None) -> str:
@@ -490,7 +504,11 @@ def create_schedule(
         if new.kind == KIND_CALENDAR:
             last_end = now + DEFAULT_CALENDAR_LIFE
             if row.next_at is not None:
-                last_end = max(last_end, row.next_at + CALENDAR_FIRST_RUN_ROOM)
+                first_end = row.next_at + CALENDAR_FIRST_RUN_ROOM
+                second = _next_slot(row, row.next_at)
+                if second is not None:
+                    first_end = min(first_end, second - timedelta(seconds=1))
+                last_end = max(last_end, first_end)
         row.max_runs = min(new.max_runs or DEFAULT_MAX_RUNS, DEFAULT_MAX_RUNS)
         row.ends_at = min(new.ends_at or last_end, last_end)
     row.daily_limit_cents = min(new.daily_limit_cents or DEFAULT_DAILY_LIMIT_CENTS, DEFAULT_DAILY_LIMIT_CENTS)
@@ -865,14 +883,34 @@ def due_schedules(session: Session, now: datetime, limit: int) -> list[str]:
     )
 
 
-def _free_lost_run(row: ChatScheduleModel, now: datetime) -> None:
+def _add_cost(row: ChatScheduleModel, cents: float, now: datetime) -> None:
+    """Count a run's cost toward the day and the total.
+
+    Args:
+        row: The schedule.
+        cents: The cost.
+        now: The current time.
+    """
+    row.spent_cents = spent_today(row, now) + cents
+    row.spent_day = _local_day(row, now)
+    row.total_cents += cents
+
+
+def _free_lost_run(row: ChatScheduleModel, lost_at: datetime, now: datetime) -> None:
     """Count a run whose process went away as one failure, and never run its slot again.
+
+    Nobody knows what the run cost. So the schedule counts its whole daily limit
+    as spent on the day it was lost, and starts no new run by itself that day. A
+    single run repeats only when the user resumes it, so it needs no such stop.
 
     Args:
         row: The schedule with an expired lease.
+        lost_at: When the lease expired.
         now: The current time.
     """
     _settle_row(row, RunResult(outcome="failed", error="interrupted"), now)
+    if row.kind != KIND_ONCE and row.daily_limit_cents is not None and _local_day(row, lost_at) == _local_day(row, now):
+        row.spent_cents = max(row.spent_cents, row.daily_limit_cents)
 
 
 def claim_run(
@@ -892,7 +930,7 @@ def claim_run(
     row = session.get(ChatScheduleModel, schedule_id)
     if row is None:
         return None
-    seen_token, seen_next = row.lease_token, row.next_at
+    seen_token, seen_next, seen_until = row.lease_token, row.next_at, row.lease_until
     # The conditional write is the claim: two workers that read the same row cannot both match it.
     token = str(uuid4())
     claim = (
@@ -913,7 +951,7 @@ def claim_run(
         return None
     session.refresh(row)
     if seen_token is not None:
-        _free_lost_run(row, now)
+        _free_lost_run(row, as_utc(seen_until) if seen_until is not None else now, now)
         return None
     run = _start_row(session, row, token, now, chat_busy)
     if run is None:
@@ -1034,6 +1072,9 @@ def keep_run(session: Session, schedule_id: str, token: str, now: datetime) -> b
 def settle_run(session: Session, schedule_id: str, token: str, result: RunResult, now: datetime) -> bool:
     """Store what a run ended with and free its lease.
 
+    A run that lost its lease still counts its cost, because that money is spent. A single run that
+    finished is also done then: a resume would pay for it again.
+
     Args:
         session: The open session; the caller commits.
         schedule_id: The schedule.
@@ -1045,11 +1086,15 @@ def settle_run(session: Session, schedule_id: str, token: str, result: RunResult
         False when the run no longer holds the schedule.
     """
     row = session.scalars(
-        select(ChatScheduleModel)
-        .where(ChatScheduleModel.id == schedule_id, ChatScheduleModel.lease_token == token)
-        .with_for_update()
+        select(ChatScheduleModel).where(ChatScheduleModel.id == schedule_id).with_for_update()
     ).first()
     if row is None:
+        return False
+    if row.lease_token != token:
+        _add_cost(row, result.cents, now)
+        if row.kind == KIND_ONCE and result.outcome == "ok":
+            _end(row, "done")
+            row.last_error = None
         return False
     _settle_row(row, result, now)
     return True
@@ -1067,9 +1112,7 @@ def _settle_row(row: ChatScheduleModel, result: RunResult, now: datetime) -> Non
     row.lease_until = None
     row.stop_requested = False
     row.updated_at = now
-    row.spent_cents = spent_today(row, now) + result.cents
-    row.spent_day = _local_day(row, now)
-    row.total_cents += result.cents
+    _add_cost(row, result.cents, now)
     if result.conversation_id is not None:
         row.last_conversation_id = result.conversation_id
     waits = result.outcome in ("busy", "usage_limit", "balance")
