@@ -5289,8 +5289,6 @@
   "settings.agent.code_mode.confirm_title": "कोड मोड चालू करें?",
   "settings.agent.code_mode.confirm_body": "एजेंट ऐसा कोड लिखता है जो कई टूल एक साथ चलाता है। जब आपकी सेटिंग में ज़रूरी हो, हर टूल अब भी आपकी मंज़ूरी माँगता है। यह मोड नई चैट पर लागू होता है।",
   "settings.agent.code_mode.confirm": "चालू करें",
-  "settings.agent.early_calls.label": "टूल पहले शुरू करें",
-  "settings.agent.early_calls.description": "मॉडल के लिखते समय ही एजेंट सुरक्षित रीड शुरू कर देता है, इसलिए जवाब थोड़ा जल्दी आ सकता है। CLI मॉडल में से केवल Claude Code और Pi में यह काम करता है।",
   "agent.tool.section.task": "कार्य",
   "agent.tool.section.steps": "चरण",
   "agent.subagent.no_result_yet": "अभी कोई परिणाम नहीं",

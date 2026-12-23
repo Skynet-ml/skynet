@@ -5289,8 +5289,6 @@
   "settings.agent.code_mode.confirm_title": "Turn on code mode?",
   "settings.agent.code_mode.confirm_body": "The agent writes code that runs several tools together. Each tool still asks for your approval when your settings need it. The mode applies to new chats.",
   "settings.agent.code_mode.confirm": "Turn on",
-  "settings.agent.early_calls.label": "Start tools early",
-  "settings.agent.early_calls.description": "The agent starts safe lookups while the model is still writing, so an answer can come a little sooner. Of the CLI models, only Claude Code and Pi support this.",
   "agent.tool.section.task": "Task",
   "agent.tool.section.steps": "Steps",
   "agent.subagent.no_result_yet": "No result yet",

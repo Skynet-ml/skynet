@@ -988,7 +988,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             fast_mode: turnFastMode(fastRef.current, sentModel) || undefined,
             ultrafast_mode: sentFastMode(ultrafastRef.current, sentModel) || undefined,
             code_mode: readPref("agentCodeMode") || undefined,
-            speculative_calls: readPref("agentEarlyCalls") || undefined,
             steer_key: steerKey,
             compaction_summary: run.compactionSummary,
             chat_allowed_tools: [...rt.chatAllowedTools],

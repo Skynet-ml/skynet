@@ -1,10 +1,9 @@
-"""Start safe reads while the model still writes the call (early tool calls).
+"""Start safe reads of a script while the model still writes it (early tool calls).
 
-A turn holds one :class:`EarlyCalls`. A source that sees a call before it is
-finished asks for a guess: the streamed arguments of a normal call, the partial
-script of code mode, or the partial arguments that a host CLI reports. The real
-call then takes the held result when its name and arguments are the same. When
-no guess fits, the call runs as it does without this module.
+A turn holds one :class:`EarlyCalls`. The trial run of a partial script
+(``pi_extensions/early-calls.mjs``) asks for a guess. The real script's call
+then takes the held result when its name and arguments are the same. When no
+guess fits, or this module fails, the call runs as it does without it.
 
 * **Allowed tools.** Only :data:`EARLY_TOOLS`. A tool that nobody checked is
   not in it.
@@ -21,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import json
 import logging
 import threading
@@ -70,7 +70,7 @@ class Guess:
     epoch: int
     stop: threading.Event = field(default_factory=threading.Event)
     events: list[tuple[Callable[[dict[str, Any]], None], dict[str, Any]]] = field(default_factory=list)
-    commits: list[Callable[[], bool]] = field(default_factory=list)
+    checks: list[Callable[[], bool]] = field(default_factory=list)
     # Set when the tool starts; a guess can wait for a free place first.
     started: float | None = None
     taken: bool = False
@@ -95,6 +95,10 @@ class Guess:
         self.task.cancel()
 
 
+class _ScriptStoppedError(RuntimeError):
+    """The turn or the script stopped while a call waited for its guess."""
+
+
 _GUESS: ContextVar[Guess | None] = ContextVar("early_call_guess", default=None)
 
 
@@ -107,22 +111,16 @@ def guessing() -> bool:
     return _GUESS.get() is not None
 
 
-def on_use(commit: Callable[[], bool]) -> bool:
-    """Hold back a side effect of a guess until a real call takes it.
+def check_on_use(check: Callable[[], bool]) -> None:
+    """Add a check to the current guess. A normal call ignores it.
 
     Args:
-        commit: Applies the effect in the real call's context. It returns
-            ``False`` when the real call must run by itself.
-
-    Returns:
-        ``False`` when the current call is not a guess, so the caller applies
-        the effect now.
+        check: Runs when a real call wants the result. It returns ``False``
+            when the real call must run by itself.
     """
     guess = _GUESS.get()
-    if guess is None:
-        return False
-    guess.commits.append(commit)
-    return True
+    if guess is not None:
+        guess.checks.append(check)
 
 
 def early_events(emit: Callable[[dict[str, Any]], None]) -> Callable[[dict[str, Any]], None]:
@@ -162,7 +160,7 @@ class EarlyCalls:
         """
         self.names = EARLY_TOOLS & set(tools)
         self._run_tool = run_tool
-        self._guesses: dict[str, dict[str, list[Guess]]] = {}
+        self._guesses: dict[str, list[Guess]] = {}
         self._slots = asyncio.Semaphore(MAX_RUNNING)
         self._tasks: set[asyncio.Task[Any]] = set()
         self._epoch = 0
@@ -172,21 +170,20 @@ class EarlyCalls:
         self.hits = 0
         self.wasted = 0
 
-    def guess(self, scope: str, name: str, args: dict[str, Any], nth: int | None = None) -> Guess | None:
+    def guess(self, name: str, args: dict[str, Any], nth: int = 0) -> Guess | None:
         """Start a call early, unless a rule or a limit is against it.
 
         Args:
-            scope: The source of the call. Only a real call of the same source takes the guess.
             name: The tool.
             args: Its complete arguments.
-            nth: The call's place among equal calls, for a source that can
-                see the same call again. That call gets its first guess back.
+            nth: The call's place among equal calls. Each longer part of the
+                script runs again, and its calls get their first guesses back.
 
         Returns:
             The guess, or ``None``.
         """
-        held = self._guesses.setdefault(scope, {}).setdefault(_key(name, args), [])
-        if nth is not None and nth < len(held):
+        held = self._guesses.setdefault(_key(name, args), [])
+        if nth < len(held):
             return held[nth]
         if self._closed or self._writers or name not in self.names or self.started >= MAX_PER_TURN:
             return None
@@ -240,79 +237,91 @@ class EarlyCalls:
             raise LookupError("The early call has no result.")
         return guess.task.result()
 
-    async def run(self, scope: str, name: str, args: dict[str, Any], call: Callable[[], Awaitable[Any]]) -> Any:
-        """Run a real call, or give it the result of the guess that fits.
+    async def run(self, name: str, args: dict[str, Any], call: Callable[[], Awaitable[Any]]) -> Any:
+        """Run a script's call, or give it the result of the guess that fits.
 
         Args:
-            scope: The source of the call.
             name: The tool.
             args: Its arguments.
             call: Runs the call normally.
 
         Returns:
             The tool's value.
+        """
+        guess = None
+        try:
+            guess = await self._ready(name, args)
+        except _ScriptStoppedError:
+            raise
+        except Exception:
+            # The user cannot turn early calls off, so an error in them must not reach the script.
+            logger.warning("The early call of %s failed; the normal call runs", name, exc_info=True)
+        if guess is None:
+            with self.write(name):
+                return await call()
+        self.hits += 1
+        for emit, event in guess.events:
+            emit(event)
+        return guess.task.result()
+
+    async def _ready(self, name: str, args: dict[str, Any]) -> Guess | None:
+        """Wait for the guess of a real call.
+
+        Args:
+            name: The tool.
+            args: Its arguments.
+
+        Returns:
+            The finished guess, or ``None`` when the call must run normally.
 
         Raises:
-            RuntimeError: When the turn or the script stops while the call waits for its guess.
+            _ScriptStoppedError: When the turn or the script stops first.
         """
-        if name not in READ_ONLY_TOOLS:
-            with self.write():
-                return await call()
-        guess = self._take(scope, name, args)
-        if guess is not None:
-            try:
-                while not (await asyncio.wait({guess.task}, timeout=_STOP_POLL_SECONDS))[0]:
-                    # The guess began before the call, so it does not see the stop of the call's script.
-                    if turn_stopped():
-                        raise RuntimeError(f"The agent turn stopped before {name} finished")
-            except (asyncio.CancelledError, RuntimeError):
+        guess = self._take(name, args)
+        if guess is None:
+            return None
+        used = False
+        try:
+            while not (await asyncio.wait({guess.task}, timeout=_STOP_POLL_SECONDS))[0]:
+                # The guess began before the call, so it does not see the stop of the call's script.
+                if turn_stopped():
+                    raise _ScriptStoppedError(f"The agent turn stopped before {name} finished")
+            used = self._fits(guess) and all(check() for check in guess.checks)
+        finally:
+            if not used:
                 guess.cancel()
                 self.wasted += 1
-                raise
-            if self._fits(guess) and all(commit() for commit in guess.commits):
-                self.hits += 1
-                for emit, event in guess.events:
-                    emit(event)
-                return guess.task.result()
-            self.wasted += 1
-        return await call()
+        return guess if used else None
 
     @contextlib.contextmanager
-    def write(self) -> Generator[None]:
-        """Mark a call that can change something, from its start to its end.
+    def write(self, name: str) -> Generator[None]:
+        """Mark a real call from its start to its end. One that can change something makes all guesses old.
+
+        Args:
+            name: The tool.
 
         Yields:
             Nothing. A call that fails can also have changed something.
         """
-        self.begin_write()
-        try:
+        if name in READ_ONLY_TOOLS:
             yield
-        finally:
-            self.end_write()
-
-    def begin_write(self) -> None:
-        """End all held guesses and allow no new one until :meth:`end_write`."""
+            return
         self._writers += 1
         self._epoch += 1
         self.clear()
+        try:
+            yield
+        finally:
+            self._writers -= 1
+            self._epoch += 1
 
-    def end_write(self) -> None:
-        """Allow guesses again; they read what the write left."""
-        self._writers -= 1
-        self._epoch += 1
-
-    def clear(self, scope: str | None = None) -> None:
-        """Cancel the guesses that no real call took.
-
-        Args:
-            scope: Only the guesses of this source, or ``None`` for all.
-        """
-        for source in [scope] if scope is not None else list(self._guesses):
-            for held in self._guesses.pop(source, {}).values():
-                for guess in held:
-                    if not guess.taken:
-                        guess.cancel()
-                        self.wasted += 1
+    def clear(self) -> None:
+        """Cancel the guesses that no real call took."""
+        for guess in itertools.chain.from_iterable(self._guesses.values()):
+            if not guess.taken:
+                guess.cancel()
+                self.wasted += 1
+        self._guesses.clear()
 
     async def close(self) -> None:
         """Cancel every unused guess at the end of the turn and wait a short time for it."""
@@ -323,11 +332,10 @@ class EarlyCalls:
         if self.started:
             logger.info("Early calls: %d started, %d used, %d wasted", self.started, self.hits, self.wasted)
 
-    def _take(self, scope: str, name: str, args: dict[str, Any]) -> Guess | None:
+    def _take(self, name: str, args: dict[str, Any]) -> Guess | None:
         """Take the first free guess for a call.
 
         Args:
-            scope: The source of the call.
             name: The tool.
             args: Its arguments.
 
@@ -337,7 +345,7 @@ class EarlyCalls:
         """
         if self._writers:
             return None
-        held = self._guesses.get(scope, {}).get(_key(name, args), [])
+        held = self._guesses.get(_key(name, args), [])
         guess = next((guess for guess in held if not guess.taken), None)
         if guess is None:
             return None
@@ -362,63 +370,6 @@ class EarlyCalls:
             and guess.started is not None
             and time.monotonic() - guess.started <= MAX_AGE_SECONDS
         )
-
-
-class StreamedCalls:
-    """Watches the tool calls of one streamed reply and starts the safe ones early."""
-
-    def __init__(self, calls: EarlyCalls, scope: str) -> None:
-        """Bind the watcher to a store.
-
-        Args:
-            calls: The turn's store.
-            scope: The source name of the guesses.
-        """
-        self._calls = calls
-        self._scope = scope
-        self._names: dict[int, str] = {}
-        self._texts: dict[int, str] = {}
-        self._done: set[int] = set()
-
-    def feed(self, index: int, name: str | None, text: str | None) -> None:
-        """Take one piece of a tool call.
-
-        Args:
-            index: The call's place in the reply.
-            name: The tool, when the piece names it.
-            text: The next piece of the arguments' JSON.
-        """
-        if name and index not in self._names:
-            self._names[index] = name
-        self._texts[index] = self._texts.get(index, "") + (text or "")
-        tool = self._names.get(index)
-        if index in self._done or tool not in self._calls.names:
-            return
-        # The calls run in this order, so a read after a call that can write must see that write.
-        if any(place < index and other not in READ_ONLY_TOOLS for place, other in self._names.items()):
-            return
-        args = complete_arguments(self._texts[index])
-        if args is not None:
-            self._done.add(index)
-            self._calls.guess(self._scope, tool, args)
-
-
-def complete_arguments(text: str) -> dict[str, Any] | None:
-    """Read a call's arguments once their JSON is complete.
-
-    Args:
-        text: The JSON so far.
-
-    Returns:
-        The arguments, or ``None`` while the object is still open.
-    """
-    if not text.rstrip().endswith("}"):
-        return None
-    try:
-        args = json.loads(text)
-    except ValueError:
-        return None
-    return args if isinstance(args, dict) else None
 
 
 def _key(name: str, args: dict[str, Any]) -> str:

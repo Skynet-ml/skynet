@@ -6158,7 +6158,6 @@ async def _drive_generalist_agent(
     subagent_lm: Callable[[ModelConfig], Any] | None = None,
     byok: bool = False,
     code_mode: bool = False,
-    speculative_calls: bool = False,
     code_journal: CallJournal | None = None,
     custom_instructions: str = "",
 ) -> str:
@@ -6217,7 +6216,6 @@ async def _drive_generalist_agent(
         byok: Whether ``lm`` runs on the user's own key; its ``context_usage``
             then sends no cost.
         code_mode: Whether the model may call its tools from a script.
-        speculative_calls: Whether safe reads start while the model still writes the call.
         code_journal: Keeps each change that a script makes until the turn is stored.
         custom_instructions: What the user wrote for every chat; a wizard
             screen's turn ignores it.
@@ -6852,7 +6850,6 @@ async def _drive_generalist_agent(
                         )
                         if code_mode and screen is None
                         else None,
-                        speculative_calls=speculative_calls,
                     )
                 finally:
                     PI_CONTEXT_WINDOW.reset(window_token)
@@ -7111,7 +7108,6 @@ async def run_generalist_agent(
     turn_context: TurnContext | None = None,
     subagents: SubagentRouting | None = None,
     code_mode: bool = False,
-    speculative_calls: bool = False,
     code_journal: CallJournal | None = None,
     custom_instructions: str = "",
 ) -> AsyncGenerator[dict, None]:
@@ -7200,7 +7196,6 @@ async def run_generalist_agent(
             ``None`` for no ``subagent`` tool. A host CLI turn ignores it.
         code_mode: Whether the model may call its tools from a script. A
             host CLI turn and a setup screen ignore it.
-        speculative_calls: Whether safe reads start while the model still writes the call.
         code_journal: Keeps each change that a script makes until the turn is stored.
         custom_instructions: What the user wrote for every chat, or ``""``.
 
@@ -7294,7 +7289,6 @@ async def run_generalist_agent(
             subagent_lm=subagent_lm,
             byok=model_config is not None and model_config.token_source == TOKEN_SOURCE_BYOK,
             code_mode=code_mode,
-            speculative_calls=speculative_calls,
             code_journal=code_journal,
             custom_instructions=custom_instructions,
         )

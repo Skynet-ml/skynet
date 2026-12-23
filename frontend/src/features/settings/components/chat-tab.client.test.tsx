@@ -203,15 +203,12 @@ void test("the switches save at once and follow a change from another window", a
   assert.equal(rowSwitch(tab, "settings.chat.thinking").getAttribute("aria-checked"), "true");
 });
 
-void test("the code mode and early tool switches are in the Chat tab, off by default, on the web and in the Mac app", async () => {
+void test("the code mode switch is in the Chat tab, off by default, on the web and in the Mac app", async () => {
   for (const localMode of [false, true]) {
     env.localMode = localMode;
     const tab = await mount(<ChatTab />);
-    for (const key of [
-      "settings.agent.code_mode.label",
-      "settings.agent.early_calls.label",
-    ] as const)
-      assert.equal(rowSwitch(tab, key)?.getAttribute("aria-checked"), "false", key);
+    const codeMode = rowSwitch(tab, "settings.agent.code_mode.label");
+    assert.equal(codeMode?.getAttribute("aria-checked"), "false");
   }
 });
 

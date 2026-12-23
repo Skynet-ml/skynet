@@ -31,6 +31,7 @@ from ..agents.repo_browser import (
     checkout_tarball,
     fetch_repo_tarball,
     read_folder_text,
+    script_reads,
 )
 from ..agents.speculative_calls import EarlyCalls
 
@@ -182,43 +183,6 @@ def test_a_repeat_read_in_one_turn_returns_a_note_and_uses_no_read(monkeypatch) 
         "error": "Read limit for this turn reached. Work with what you have read, or ask the user."
     }
     assert browser.files_read == ["evaluation/README.md"]
-
-
-async def test_an_early_read_counts_only_when_a_real_call_uses_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An unused early read uses no read and is not marked as read; a used one counts once, with the note after it.
-
-    Args:
-        monkeypatch: Replaces the host read.
-    """
-    browser, caps = _reading(monkeypatch, "text")
-
-    async def run(_name: str, args: dict[str, Any]) -> Any:
-        """Read a file as the tool does.
-
-        Args:
-            _name: The tool.
-            args: Its arguments.
-
-        Returns:
-            The tool's value.
-        """
-        return browser.read_repo_file(**args)
-
-    args = {"path": "big.py"}
-    calls = EarlyCalls(run, ["read_repo_file"])
-    unused = calls.guess("reply", "read_repo_file", args)
-    assert unused is not None
-    await calls.value(unused)
-    calls.clear()
-    assert (browser._reads, browser.files_read) == (0, [])
-    calls.guess("reply", "read_repo_file", args)
-    first = await calls.run("reply", "read_repo_file", args, lambda: run("", args))
-    assert first == "   1 text"
-    assert (browser._reads, browser.files_read, len(caps)) == (1, ["big.py"], 2)
-    calls.guess("reply", "read_repo_file", args)
-    again = await calls.run("reply", "read_repo_file", args, lambda: run("", args))
-    assert "already read" in again["note"]
-    assert browser._reads == 1
 
 
 def _reading(monkeypatch: pytest.MonkeyPatch, text: str, truncated: bool = False) -> tuple[RepoBrowser, list[int]]:
@@ -439,7 +403,7 @@ async def _early_local_read(
         path: The file; it holds ``old``.
 
     Returns:
-        What the model reads, the folder browser and the turn's early calls.
+        What the script reads, the folder browser and the turn's early calls.
     """
     browser = LocalFolderBrowser(root)
 
@@ -457,11 +421,15 @@ async def _early_local_read(
 
     args = {"path": path}
     calls = EarlyCalls(run, ["read_repo_file"])
-    guess = calls.guess("reply", "read_repo_file", args)
-    assert guess is not None
-    assert await calls.value(guess) == "   1 old"
-    change()
-    return await calls.run("reply", "read_repo_file", args, lambda: run("", args)), browser, calls
+    token = script_reads.set(True)
+    try:
+        guess = calls.guess("read_repo_file", args)
+        assert guess is not None
+        assert await calls.value(guess) == "   1 old"
+        change()
+        return await calls.run("read_repo_file", args, lambda: run("", args)), browser, calls
+    finally:
+        script_reads.reset(token)
 
 
 def _late_writer(release: Path, target: Path) -> subprocess.Popen[bytes]:
@@ -480,7 +448,7 @@ def _late_writer(release: Path, target: Path) -> subprocess.Popen[bytes]:
 
 @pytest.mark.usefixtures("local_mode")
 async def test_an_early_read_is_not_used_after_a_command_that_outlives_its_call_writes(tmp_path: Path) -> None:
-    """A command writes the file after its call returned; the model reads the new text, and the read counts once.
+    """A command writes the file after its call returned; the script reads the new text.
 
     Args:
         tmp_path: The folder.
@@ -500,7 +468,7 @@ async def test_an_early_read_is_not_used_after_a_command_that_outlives_its_call_
         command.kill()
         command.wait()
     assert value == "   1 new text"
-    assert (browser._reads, browser.files_read) == (1, ["a.txt"])
+    assert (browser._reads, browser.files_read) == (0, ["a.txt"])
     assert (calls.hits, calls.wasted) == (0, 1)
 
 
@@ -536,9 +504,9 @@ async def test_an_early_read_is_not_used_after_another_writer(tmp_path: Path, ch
         change: The other writer.
     """
     root = _folder(tmp_path, {"a.txt": "old\n"})
-    value, browser, _ = await _early_local_read(root, lambda: change(root / "a.txt"))
+    value, _, calls = await _early_local_read(root, lambda: change(root / "a.txt"))
     assert value == "   1 new"
-    assert browser._reads == 1
+    assert calls.hits == 0
 
 
 @pytest.mark.usefixtures("local_mode")
@@ -555,9 +523,9 @@ async def test_an_early_read_is_not_used_after_its_folder_became_a_link(tmp_path
         (root / "src").rename(tmp_path / "moved")
         (root / "src").symlink_to(tmp_path / "moved", target_is_directory=True)
 
-    value, browser, calls = await _early_local_read(root, move, "src/a.txt")
+    value, _, calls = await _early_local_read(root, move, "src/a.txt")
     assert "goes through a link" in value["error"]
-    assert (browser._reads, calls.hits) == (1, 0)
+    assert calls.hits == 0
 
 
 @pytest.mark.usefixtures("local_mode")
@@ -568,9 +536,9 @@ async def test_an_early_read_of_an_unchanged_file_is_used(tmp_path: Path) -> Non
         tmp_path: The folder.
     """
     root = _folder(tmp_path, {"a.txt": "old\n", "b.txt": "old\n"})
-    value, browser, calls = await _early_local_read(root, (root / "b.txt").unlink)
+    value, _, calls = await _early_local_read(root, (root / "b.txt").unlink)
     assert value == "   1 old"
-    assert (browser._reads, calls.hits, calls.wasted) == (1, 1, 0)
+    assert (calls.hits, calls.wasted) == (1, 0)
 
 
 def test_a_failed_or_hidden_read_is_not_a_repeat(monkeypatch) -> None:

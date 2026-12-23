@@ -5289,8 +5289,6 @@
   "settings.agent.code_mode.confirm_title": "Code-Modus einschalten?",
   "settings.agent.code_mode.confirm_body": "Der Agent schreibt Code, der mehrere Tools gemeinsam ausführt. Jedes Tool fragt weiterhin nach deiner Freigabe, wenn deine Einstellungen das verlangen. Der Modus gilt für neue Chats.",
   "settings.agent.code_mode.confirm": "Einschalten",
-  "settings.agent.early_calls.label": "Tools früh starten",
-  "settings.agent.early_calls.description": "Der Agent startet sichere Lesezugriffe, während das Modell noch schreibt. So kann eine Antwort etwas früher kommen. Von den CLI-Modellen unterstützen das nur Claude Code und Pi.",
   "agent.tool.section.task": "Aufgabe",
   "agent.tool.section.steps": "Schritte",
   "agent.subagent.no_result_yet": "Noch kein Ergebnis",

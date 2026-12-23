@@ -95,7 +95,6 @@ from ...local.chat_providers.base import (
     SubagentStopper,
     TextDelta,
     ToolFinished,
-    ToolInputDelta,
     ToolOutputDelta,
     ToolStarted,
     TurnCompleted,
@@ -108,7 +107,6 @@ from ...local.cli_login_folders import claude_login_token
 from ...local.cli_token_pricing import RateTable, estimate_cost_usd, rate_table
 from .agent_program import SUBMIT_TOOL, AgentProgram
 from .attachment_sandbox import local_workspace, path_name
-from .cli_early_calls import CLI_SCOPE, HostCallWatcher
 from .deferred_tools import (
     CALL_TOOL,
     CORE_TOOLS,
@@ -121,7 +119,6 @@ from .deferred_tools import (
 from .pi_bridge import _TURN_STOP, _LoopbackServer
 from .pi_react import _in_thread
 from .skills import SKILL_TOOL
-from .speculative_calls import EarlyCalls
 from .steering import STEER_APPLIED_EVENT, SteerInbox
 from .subagents import SUBAGENT_TOOL, run_as_subagent, subagent_of_path
 from .todo_tools import TODO_WRITE_TOOL
@@ -211,8 +208,6 @@ class CliTurnSettings:
             provider turns, and a steer runs inside its turn). ``None`` replays the kept history
             in a new session, because the kept turns cannot be found in the session.
         files: The turn's attached files.
-        speculative_calls: Start Skynet's safe reads while the CLI still writes the call, for a CLI that
-            streams the arguments.
         title_message: The first message of a new chat, for a CLI that names its sessions; empty asks no title.
         on_title: Saves the title the CLI wrote, or ``None`` when the turn asks no title.
         wake: The turn streams what the chat's kept CLI began by itself after its background tasks.
@@ -226,7 +221,6 @@ class CliTurnSettings:
     rewind: bool = False
     keep: tuple[str, int] | None = None
     files: tuple[AttachedFile, ...] = ()
-    speculative_calls: bool = False
     title_message: str = ""
     on_title: Callable[[str], Awaitable[None]] | None = None
     wake: bool = False
@@ -248,7 +242,6 @@ class _ToolServer:
         subagent_excluded: frozenset[str] = frozenset(),
         *,
         tool_search: bool = False,
-        speculative_calls: bool = False,
     ) -> None:
         """Bind the server to one turn.
 
@@ -257,7 +250,6 @@ class _ToolServer:
             token: The bearer token the CLI must send.
             subagent_excluded: The tools that a subagent's calls do not get, as on the remote path.
             tool_search: Whether the CLI defers tools itself, so it gets the full list with the core marked.
-            speculative_calls: Start safe reads while the CLI still writes the call.
         """
         self._token = token
         self._tools = {name: tool for name, tool in react.tools.items() if name != SUBMIT_TOOL}
@@ -270,7 +262,6 @@ class _ToolServer:
         self._lock = asyncio.Lock()
         self.stop = threading.Event()
         self._stops = (*_TURN_STOP.get(), self.stop)
-        self.early = EarlyCalls(self._run_early, self._tools) if speculative_calls else None
         self._server: Server = Server("skynet")
         self._server.list_tools()(self._list_tools)
         self._server.call_tool(validate_input=False)(self._call_tool)
@@ -343,19 +334,6 @@ class _ToolServer:
             for spec in specs
         ]
 
-    async def _run_early(self, name: str, args: dict[str, Any]) -> Any:
-        """Run the tool of an early call, outside the lock that keeps the CLI's calls in order.
-
-        Args:
-            name: The tool name.
-            args: The call's arguments.
-
-        Returns:
-            The tool's value.
-        """
-        _TURN_STOP.set((*_TURN_STOP.get(), self.stop))
-        return await _in_thread(self._tools[name], args, own_thread=True)
-
     async def _call_tool(self, name: str, args: dict[str, Any]) -> types.CallToolResult:
         """Run one tool call with the program's own tool object.
 
@@ -387,10 +365,7 @@ class _ToolServer:
             func = tool if subagent is None else functools.partial(run_as_subagent, subagent, tool)
             try:
                 # Gated tools block on the event loop for approvals, so they run off it.
-                call = functools.partial(_in_thread, func, args)
-                # Only the main agent's calls start early. A subagent's write still ends the early calls.
-                scope = CLI_SCOPE if subagent is None else subagent
-                value = await (call() if self.early is None else self.early.run(scope, name, args, call))
+                value = await _in_thread(func, args)
             except Exception as error:
                 return _result(
                     f"Execution error in {name}: {format_error_for_lm(error, traceback_frames=5)}", is_error=True
@@ -463,8 +438,6 @@ async def _serve(tools: _ToolServer) -> AsyncGenerator[str]:
             finally:
                 # A tool thread does not stop on a cancel; it sees this through ``turn_stopped``.
                 tools.stop.set()
-                if tools.early is not None:
-                    await tools.early.close()
                 server.should_exit = True
                 server.force_exit = True
                 with contextlib.suppress(Exception):
@@ -1333,7 +1306,6 @@ async def _stream_turn(
     on_event: Callable[[], None] | None = None,
     allowed: set[str] | None = None,
     on_title: Callable[[str], Awaitable[None]] | None = None,
-    early: HostCallWatcher | None = None,
 ) -> tuple[str, TurnCompleted | None]:
     """Run the provider's turn and map its events to the chat's stream events.
 
@@ -1350,7 +1322,6 @@ async def _stream_turn(
         on_event: Called on each event the CLI sends, before it is handled.
         allowed: The actions the user allowed for the chat's session, or ``None`` for this turn only.
         on_title: Saves the session title the CLI writes, or ``None``.
-        early: Starts Skynet's safe reads while the CLI still writes the call, or ``None``.
 
     Returns:
         The reply text and the provider's last event, or ``None`` when it sent none.
@@ -1412,10 +1383,6 @@ async def _stream_turn(
         while (event := await queue.get()) is not None:
             if on_event is not None:
                 on_event()
-            if early is not None:
-                early.see(event)
-            if isinstance(event, ToolInputDelta):
-                continue
             if isinstance(event, TextDelta):
                 # A subagent's text shows inside its row; only the main agent's text is the reply.
                 if event.phase != "commentary" and event.parent_call_id is None:
@@ -1942,13 +1909,7 @@ async def _run_host_cli_turn(
 
         steer_inbox = dataclasses.replace(steer_inbox, on_taken=on_taken)
     token = secrets.token_urlsafe(32)
-    server = _ToolServer(
-        react,
-        token,
-        subagent_excluded,
-        tool_search="tool_search" in capabilities,
-        speculative_calls=turn.speculative_calls,
-    )
+    server = _ToolServer(react, token, subagent_excluded, tool_search="tool_search" in capabilities)
     completed: TurnCompleted | None = None
     deleted = False
     resumed = False
@@ -1999,7 +1960,6 @@ async def _run_host_cli_turn(
                             _RUNNING_PROVIDERS[str(state_file)] = (asyncio.get_running_loop(), provider)
                     if deleted:
                         break
-                early = HostCallWatcher(server.early, MCP_SERVER_NAME, set(server.names)) if server.early else None
                 try:
                     reply, completed = await _stream_turn(
                         provider,
@@ -2016,7 +1976,6 @@ async def _run_host_cli_turn(
                         if state_file
                         else None,
                         on_title=turn.on_title,
-                        early=early,
                     )
                 except asyncio.CancelledError:
                     await asyncio.shield(
@@ -2028,8 +1987,6 @@ async def _run_host_cli_turn(
                     await asyncio.to_thread(_write_resume_id, state_file, factory.provider_id, cwd, None)
                     raise
                 finally:
-                    if early is not None:
-                        early.close()
                     # A stop must still end the CLI's process group.
                     await asyncio.shield(provider.close())
                 resumed = resume is not None

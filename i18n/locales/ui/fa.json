@@ -5289,8 +5289,6 @@
   "settings.agent.code_mode.confirm_title": "حالت کد روشن شود؟",
   "settings.agent.code_mode.confirm_body": "عامل کدی می‌نویسد که چند ابزار را با هم اجرا می‌کند. هر ابزار همچنان هر وقت تنظیمات شما لازم بداند تأیید شما را می‌خواهد. این حالت برای گفتگوهای جدید اعمال می‌شود.",
   "settings.agent.code_mode.confirm": "روشن کردن",
-  "settings.agent.early_calls.label": "شروع زودتر ابزارها",
-  "settings.agent.early_calls.description": "عامل خواندن‌های امن را در حالی شروع می‌کند که مدل هنوز می‌نویسد، پس پاسخ ممکن است کمی زودتر برسد. از میان مدل‌های CLI، فقط Claude Code و Pi از این پشتیبانی می‌کنند.",
   "agent.tool.section.task": "وظیفه",
   "agent.tool.section.steps": "مراحل",
   "agent.subagent.no_result_yet": "هنوز نتیجه‌ای نیست",

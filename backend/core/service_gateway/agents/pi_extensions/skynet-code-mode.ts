@@ -15,8 +15,6 @@ import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { watchScripts } from "./early-calls.mjs";
-import { TrialMachine } from "./early-trial.mjs";
 
 type ToolSpec = { name: string; description?: string; parameters?: Record<string, unknown> };
 type Reply = { ok: boolean; error?: string; [key: string]: any };
@@ -342,7 +340,9 @@ export default async function (pi: ExtensionAPI) {
       },
     });
 
-    if (ready.early) {
+    try {
+      const { watchScripts } = await import("./early-calls.mjs");
+      const { TrialMachine } = await import("./early-trial.mjs");
       const byName = new Map(declared.map(({ name, js }) => [name, js]));
       // It keeps no state of its own, so it sends none back.
       const sizes = { memoryBytes, stateBytes: 0 };
@@ -355,6 +355,9 @@ export default async function (pi: ExtensionAPI) {
         trials: new TrialMachine(() => startThread(sizes, flag()), declared),
         saved: () => machine.saved,
       });
+    } catch (error) {
+      // Code mode works without them.
+      console.error(`Early calls are not available: ${error}`);
     }
   } catch (error) {
     console.error(`Code mode is not available: ${error}`);

@@ -5289,8 +5289,6 @@
   "settings.agent.code_mode.confirm_title": "開啟程式碼模式？",
   "settings.agent.code_mode.confirm_body": "代理會寫程式碼，一齊執行多個工具。你嘅設定需要批准嗰陣，每個工具依然會問你。呢個模式適用於新對話。",
   "settings.agent.code_mode.confirm": "開啟",
-  "settings.agent.early_calls.label": "提早開始工具",
-  "settings.agent.early_calls.description": "模型仲寫緊嘅時候，代理就會開始安全嘅讀取，所以答案可能會快少少。CLI 模型入面，只有 Claude Code 同 Pi 支援。",
   "agent.tool.section.task": "任務",
   "agent.tool.section.steps": "步驟",
   "agent.subagent.no_result_yet": "仲未有結果",

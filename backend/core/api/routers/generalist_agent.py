@@ -316,13 +316,6 @@ class GeneralistAgentRequest(BaseModel):
             "the context. A host CLI turn and a setup screen ignore it."
         ),
     )
-    speculative_calls: bool = Field(
-        default=False,
-        description=(
-            "Whether safe reads start while the model still writes the call. A host CLI turn uses it "
-            "only for Skynet's own tools, and only when the CLI streams a call's arguments."
-        ),
-    )
     chat_allowed_tools: list[Annotated[str, Field(max_length=128)]] = Field(
         default_factory=list,
         max_length=CHAT_RULES_MAX_TOOLS,
@@ -2990,7 +2983,6 @@ def _cli_settings(engine: Any, req: GeneralistAgentRequest, media: list[ChatMedi
         fast_mode=req.fast_mode,
         interaction_mode=req.interaction_mode,
         rewind=_rewinds(req),
-        speculative_calls=req.speculative_calls,
         files=tuple(AttachedFile(row.filename, row.mime_type, data[row.id]) for row in media if row.id in data),
     )
 
@@ -4219,7 +4211,6 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 turn_context=turn_context,
                 subagents=subagents,
                 code_mode=req.code_mode,
-                speculative_calls=req.speculative_calls,
                 # An editor's turn is stored in the owner's chat too, so its changes have the same record.
                 code_journal=CodeState(engine, conversation_id, owner)
                 if engine is not None and conversation_id and user_message_id is not None

@@ -239,22 +239,6 @@ class ToolStarted:
 
 
 @dataclass(frozen=True)
-class ToolInputDelta:
-    """A piece of the arguments' JSON of a main-agent call that the model still writes. It shows no row.
-
-    ``done`` marks the last piece; a call with no arguments can end with no text at all.
-    """
-
-    call_id: str
-    text: str
-    kind: ToolKind = "other"
-    mcp_server: str = ""
-    mcp_tool: str = ""
-    done: bool = False
-    type: Literal["tool_input_delta"] = "tool_input_delta"
-
-
-@dataclass(frozen=True)
 class ToolOutputDelta:
     """Live output of a running tool, for example a command's stdout."""
 
@@ -287,8 +271,6 @@ class ToolFinished:
     exit_code: int | None = None
     # The tool started work that goes on after this result, such as a background subagent.
     background: bool = False
-    # A shell command still runs after this result. Only the early calls read this; the chat does not show it.
-    still_runs: bool = False
     type: Literal["tool_finished"] = "tool_finished"
 
 
@@ -488,7 +470,6 @@ ProviderEvent = (
     TextDelta
     | ReasoningDelta
     | ToolStarted
-    | ToolInputDelta
     | ToolOutputDelta
     | ToolFinished
     | ApprovalRequested

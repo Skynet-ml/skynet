@@ -50,7 +50,7 @@ from ...local.folder_tree import (
     open_no_follow,
 )
 from ...models.blackbox import LOCAL_REPO_PROVIDER, REPO_COMMIT_PATTERN
-from .speculative_calls import guessing, on_use
+from .speculative_calls import check_on_use, guessing
 
 logger = logging.getLogger(__name__)
 
@@ -373,18 +373,11 @@ class RepoBrowser:
         Returns:
             The observation, or ``{"error": ...}`` for the read limit or a failed read.
         """
-
-        def counted() -> bool:
-            """Count the read, unless the limit is reached."""
+        try:
             with self._reads_lock:
                 if self._reads >= READS_PER_TURN and not script_reads.get():
-                    return False
+                    return {"error": "Read limit for this turn reached. Work with what you have read, or ask the user."}
                 self._reads += not script_reads.get()
-                return True
-
-        try:
-            if not on_use(counted) and not counted():
-                return {"error": "Read limit for this turn reached. Work with what you have read, or ask the user."}
             return run()
         except Exception as exc:  # a failed read is an observation, not a failed turn
             logger.info("Repository read failed for %s: %s", self.repository, exc)
@@ -534,22 +527,9 @@ class RepoBrowser:
         clean = path.strip().strip("/")
         first = max(start_line, 1)
         count = FILE_LINES if limit is None else min(max(limit, 1), FILE_LINES)
-
-        def shown() -> bool:
-            """Report whether the model already has this part."""
-            return not script_reads.get() and (clean, first, count) in self._shown and clean in self._files
-
-        if not on_use(lambda: not shown()) and shown():
+        if not script_reads.get() and (clean, first, count) in self._shown and clean in self._files:
             part = clean if first == 1 else f"{clean} from line {first}"
             return {"note": f"{part} was already read in this turn. Use the text from that read."}
-
-        def noted() -> bool:
-            """Note that the agent has this part now."""
-            if clean not in self.files_read:
-                self.files_read.append(clean)
-            if not script_reads.get():
-                self._shown.add((clean, first, count))
-            return True
 
         def run() -> RepoRead:
             """Fetch the file and cut one part from it."""
@@ -590,15 +570,17 @@ class RepoBrowser:
                 page.append(line)
             last = first + len(page) - 1
             body = "\n".join(f"{first + i:>4} {line}" for i, line in enumerate(page))
-            came = f"lines {first}-{last} came back"
+            shown = f"lines {first}-{last} came back"
             if last < len(lines):
                 body += (
-                    f"\n... (file cut here; {came}; call read_repo_file with start_line={last + 1} for the next part)"
+                    f"\n... (file cut here; {shown}; call read_repo_file with start_line={last + 1} for the next part)"
                 )
             elif truncated:
-                body += f"\n... (file cut here; {came}; the rest is past the read size limit)"
-            if not on_use(noted):
-                noted()
+                body += f"\n... (file cut here; {shown}; the rest is past the read size limit)"
+            if clean not in self.files_read:
+                self.files_read.append(clean)
+            if not script_reads.get():
+                self._shown.add((clean, first, count))
             return body
 
         return self._tool(run)
@@ -853,9 +835,8 @@ class LocalFolderBrowser(RepoBrowser):
         if guessing():
             clean = path.strip().strip("/")
             before = self._file_state(clean)
-            # The user, another chat or a command that still runs can change the file with no sign in this
-            # turn. This check comes before the ones of the read itself, so a refused read is not counted.
-            on_use(lambda: before is not None and self._file_state(clean) == before)
+            # The user, another chat or a command that still runs can change the file with no sign in this turn.
+            check_on_use(lambda: before is not None and self._file_state(clean) == before)
         return super().read_repo_file(path, start_line, limit)
 
     def _header(self) -> str:

@@ -5287,8 +5287,6 @@
   "agent.code_run.more_reads": "{count, plural, other {以及另外 # 次只读调用}}",
   "agent.code_run.unavailable": "代码模式未能启动，因此智能体在不使用它的情况下回答。",
   "settings.agent.code_mode.confirm_title": "要开启代码模式吗？",
-  "settings.agent.early_calls.label": "提前启动工具",
-  "settings.agent.early_calls.description": "模型还在书写时，智能体就会开始安全的读取，因此回答可能会稍快一些。在 CLI 模型中，只有 Claude Code 和 Pi 支持此功能。",
   "settings.agent.code_mode.confirm_body": "智能体会编写代码来同时运行多个工具。当你的设置需要时，每个工具仍会请求你的批准。此模式适用于新聊天。",
   "settings.agent.code_mode.confirm": "开启",
   "agent.tool.section.task": "任务",

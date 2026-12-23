@@ -21,11 +21,9 @@ from ..agents.read_only_tools import READ_ONLY_TOOLS
 from ..agents.speculative_calls import (
     EARLY_TOOLS,
     EarlyCalls,
-    StreamedCalls,
-    complete_arguments,
+    check_on_use,
     early_events,
     guessing,
-    on_use,
 )
 from .test_code_mode import _Driver, _until
 
@@ -108,9 +106,9 @@ async def test_a_call_takes_the_guess_with_the_same_arguments() -> None:
     """The order of the arguments does not matter, and the tool runs once."""
     files = _Files()
     calls = EarlyCalls(files.run, _ALL)
-    calls.guess("reply", _READ, {"path": "a", "start_line": 1})
+    calls.guess(_READ, {"path": "a", "start_line": 1})
     args = {"start_line": 1, "path": "a"}
-    assert await calls.run("reply", _READ, args, files.real(_READ, args)) == "old"
+    assert await calls.run(_READ, args, files.real(_READ, args)) == "old"
     assert len(files.runs) == 1
     assert (calls.started, calls.hits, calls.wasted) == (1, 1, 0)
 
@@ -119,9 +117,9 @@ async def test_two_equal_calls_do_not_share_one_guess() -> None:
     """One guess serves one call; the second call runs by itself."""
     files = _Files()
     calls = EarlyCalls(files.run, _ALL)
-    calls.guess("reply", _READ, {"path": "a"})
+    calls.guess(_READ, {"path": "a"})
     for _ in range(2):
-        await calls.run("reply", _READ, {"path": "a"}, files.real(_READ, {"path": "a"}))
+        await calls.run(_READ, {"path": "a"}, files.real(_READ, {"path": "a"}))
     assert [early for _, _, early in files.runs] == [True, False]
 
 
@@ -134,7 +132,7 @@ async def test_an_unlisted_tool_never_starts_early(name: str) -> None:
     """
     files = _Files()
     calls = EarlyCalls(files.run, [*_ALL, "a_tool_nobody_checked"])
-    assert calls.guess("reply", name, {}) is None
+    assert calls.guess(name, {}) is None
     await asyncio.sleep(0)
     assert files.runs == []
 
@@ -143,10 +141,10 @@ async def test_a_write_makes_the_guess_old() -> None:
     """A read that began before a write is not used after it."""
     files = _Files()
     calls = EarlyCalls(files.run, _ALL)
-    calls.guess("reply", _READ, {"path": "a"})
+    calls.guess(_READ, {"path": "a"})
     await asyncio.sleep(0.05)
-    await calls.run("reply", _WRITE, {"path": "a"}, files.real(_WRITE, {"path": "a"}))
-    assert await calls.run("reply", _READ, {"path": "a"}, files.real(_READ, {"path": "a"})) == "new"
+    await calls.run(_WRITE, {"path": "a"}, files.real(_WRITE, {"path": "a"}))
+    assert await calls.run(_READ, {"path": "a"}, files.real(_READ, {"path": "a"})) == "new"
     assert (calls.hits, calls.wasted) == (0, 1)
 
 
@@ -154,10 +152,10 @@ async def test_a_write_that_begins_while_the_call_waits_makes_the_guess_old() ->
     """The real call already holds the guess when the write begins."""
     files = _Files(seconds=0.1)
     calls = EarlyCalls(files.run, _ALL)
-    calls.guess("reply", _READ, {"path": "a"})
-    read = asyncio.create_task(calls.run("reply", _READ, {"path": "a"}, files.real(_READ, {"path": "a"})))
+    calls.guess(_READ, {"path": "a"})
+    read = asyncio.create_task(calls.run(_READ, {"path": "a"}, files.real(_READ, {"path": "a"})))
     await asyncio.sleep(0.02)
-    await calls.run("reply", _WRITE, {}, files.real(_WRITE, {}))
+    await calls.run(_WRITE, {}, files.real(_WRITE, {}))
     assert await read == "new"
     assert calls.hits == 0
 
@@ -166,7 +164,7 @@ async def test_a_failed_write_also_makes_the_guess_old() -> None:
     """A call that raises can have changed something first."""
     files = _Files()
     calls = EarlyCalls(files.run, _ALL)
-    calls.guess("reply", _READ, {"path": "a"})
+    calls.guess(_READ, {"path": "a"})
 
     async def broken() -> None:
         """Write, then fail."""
@@ -174,16 +172,16 @@ async def test_a_failed_write_also_makes_the_guess_old() -> None:
         raise RuntimeError("no")
 
     with pytest.raises(RuntimeError):
-        await calls.run("reply", _WRITE, {}, broken)
-    assert await calls.run("reply", _READ, {"path": "a"}, files.real(_READ, {"path": "a"})) == "new"
+        await calls.run(_WRITE, {}, broken)
+    assert await calls.run(_READ, {"path": "a"}, files.real(_READ, {"path": "a"})) == "new"
 
 
 async def test_no_guess_starts_while_a_write_runs() -> None:
     """A read beside an open write could see half of it."""
     calls = EarlyCalls(_Files().run, _ALL)
-    with calls.write():
-        assert calls.guess("reply", _READ, {"path": "a"}) is None
-    assert calls.guess("reply", _READ, {"path": "a"}) is not None
+    with calls.write(_WRITE):
+        assert calls.guess(_READ, {"path": "a"}) is None
+    assert calls.guess(_READ, {"path": "a"}) is not None
     await calls.close()
 
 
@@ -196,10 +194,10 @@ async def test_an_old_guess_is_not_used(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(module, "MAX_AGE_SECONDS", 0.03)
     files = _Files(seconds=0)
     calls = EarlyCalls(files.run, _ALL)
-    calls.guess("reply", _READ, {"path": "a"})
+    calls.guess(_READ, {"path": "a"})
     await asyncio.sleep(0.06)
     files.text = "new"
-    assert await calls.run("reply", _READ, {"path": "a"}, files.real(_READ, {"path": "a"})) == "new"
+    assert await calls.run(_READ, {"path": "a"}, files.real(_READ, {"path": "a"})) == "new"
 
 
 async def test_a_failed_guess_runs_again() -> None:
@@ -220,9 +218,79 @@ async def test_a_failed_guess_runs_again() -> None:
         return {"error": "busy"} if guessing() else "text"
 
     calls = EarlyCalls(run, _ALL)
-    calls.guess("reply", _READ, {})
-    assert await calls.run("reply", _READ, {}, lambda: run(_READ, {})) == "text"
+    calls.guess(_READ, {})
+    assert await calls.run(_READ, {}, lambda: run(_READ, {})) == "text"
     assert seen == [True, False]
+
+
+class _BrokenError(Exception):
+    """What the early path raises in the tests."""
+
+
+def _broken(*_args: Any) -> Any:
+    """Fail as a bug in the early path does.
+
+    Args:
+        *_args: Unused.
+
+    Raises:
+        _BrokenError: Always.
+    """
+    raise _BrokenError
+
+
+@pytest.mark.parametrize("part", ["_take", "_fits", "check"])
+async def test_an_error_of_the_early_path_runs_the_normal_call(monkeypatch: pytest.MonkeyPatch, part: str) -> None:
+    """The script gets the result of the normal call, which runs once, and later calls work too.
+
+    Args:
+        monkeypatch: Breaks one part.
+        part: What raises when the real call asks for its early result.
+    """
+    files = _Files()
+
+    async def run(name: str, args: dict[str, Any]) -> Any:
+        """Run the tool, with a check that can raise.
+
+        Args:
+            name: The tool.
+            args: Its arguments.
+
+        Returns:
+            Its value.
+        """
+        if part == "check":
+            check_on_use(_broken)
+        return await files.run(name, args)
+
+    calls = EarlyCalls(run, _ALL)
+    calls.guess(_READ, {"path": "a"})
+    await asyncio.sleep(0.05)
+    if part != "check":
+        monkeypatch.setattr(calls, part, _broken)
+    for path in ("a", "b"):
+        assert await calls.run(_READ, {"path": path}, files.real(_READ, {"path": path})) == "old"
+    assert [(args["path"], early) for _, args, early in files.runs] == [("a", True), ("a", False), ("b", False)]
+    assert calls.hits == 0
+
+
+async def test_an_error_at_the_start_of_an_early_read_does_not_reach_the_script(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The script's own call runs normally and has one row.
+
+    Args:
+        monkeypatch: Breaks the start of a guess.
+    """
+    script = _Script(lambda path: path)
+    monkeypatch.setattr(script.early, "guess", _broken)
+    await script.driver.start()
+    with pytest.raises(_BrokenError):
+        # The bridge answers this with ``ok: false``, and the trial run gets no value.
+        await script.guess("a")
+    assert (await script.driver.call(0, _READ, "a"))["ok"]
+    await script.driver.end(value=1)
+    assert script.rows() == [("a", "ok")]
 
 
 async def test_the_limits_hold(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -235,7 +303,7 @@ async def test_the_limits_hold(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(module, "MAX_PER_TURN", 5)
     files = _Files()
     calls = EarlyCalls(files.run, _ALL)
-    guesses = [calls.guess("reply", _READ, {"path": str(n)}) for n in range(9)]
+    guesses = [calls.guess(_READ, {"path": str(n)}) for n in range(9)]
     assert [guess is not None for guess in guesses] == [True] * 5 + [False] * 4
     await asyncio.wait({guess.task for guess in guesses if guess})
     assert files.most == 2
@@ -266,21 +334,20 @@ async def test_the_end_of_the_turn_stops_unused_guesses() -> None:
 
     before = asyncio.all_tasks()
     calls = EarlyCalls(run, _ALL)
-    calls.guess("reply", _READ, {})
+    calls.guess(_READ, {})
     await asyncio.sleep(0.05)
     began = time.monotonic()
     await calls.close()
     assert await asyncio.to_thread(ended.wait, 1)
     assert time.monotonic() - began < 2
     assert asyncio.all_tasks() == before
-    assert calls.guess("reply", _READ, {}) is None
+    assert calls.guess(_READ, {}) is None
     assert calls.wasted == 1
 
 
-async def test_the_events_and_effects_of_a_guess_wait_for_the_real_call() -> None:
-    """A used guess shows one row; an unused guess shows nothing and counts nothing."""
+async def test_the_events_of_a_guess_wait_for_the_real_call() -> None:
+    """A used guess shows one row; an unused guess shows nothing."""
     sent: list[dict[str, Any]] = []
-    counted: list[str] = []
     emit = early_events(sent.append)
 
     async def run(name: str, args: dict[str, Any]) -> str:
@@ -293,69 +360,18 @@ async def test_the_events_and_effects_of_a_guess_wait_for_the_real_call() -> Non
         Returns:
             The text.
         """
-
-        def count() -> bool:
-            """Count the read.
-
-            Returns:
-                True.
-            """
-            counted.append(args["path"])
-            return True
-
         emit({"event": "tool_start", "data": {"path": args["path"]}})
-        if not on_use(count):
-            count()
         emit({"event": "tool_end", "data": {"path": args["path"], "status": "ok"}})
         return "text"
 
     calls = EarlyCalls(run, _ALL)
-    calls.guess("reply", _READ, {"path": "used"})
-    calls.guess("reply", _READ, {"path": "unused"})
+    calls.guess(_READ, {"path": "used"})
+    calls.guess(_READ, {"path": "unused"})
     await asyncio.sleep(0.01)
     assert sent == []
-    assert counted == []
-    await calls.run("reply", _READ, {"path": "used"}, lambda: run(_READ, {"path": "used"}))
+    await calls.run(_READ, {"path": "used"}, lambda: run(_READ, {"path": "used"}))
     await calls.close()
     assert [(event["event"], event["data"]["path"]) for event in sent] == [("tool_start", "used"), ("tool_end", "used")]
-    assert counted == ["used"]
-
-
-async def test_a_streamed_call_starts_when_its_arguments_are_complete() -> None:
-    """Half of the JSON starts nothing, also when it ends with a brace inside a text."""
-    files = _Files()
-    calls = EarlyCalls(files.run, _ALL)
-    stream = StreamedCalls(calls, "reply")
-    stream.feed(0, _READ, '{"path": "a}')
-    assert calls.started == 0
-    stream.feed(0, None, '.py"}')
-    assert calls.started == 1
-    stream.feed(0, None, "\n")
-    assert calls.started == 1
-    await calls.close()
-
-
-async def test_a_streamed_read_after_a_write_does_not_start_early() -> None:
-    """The read must see the write that stands before it in the same reply."""
-    calls = EarlyCalls(_Files().run, _ALL)
-    stream = StreamedCalls(calls, "reply")
-    stream.feed(0, _WRITE, '{"path": "a"}')
-    stream.feed(1, _READ, '{"path": "a"}')
-    assert calls.started == 0
-
-
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [("", None), ('{"a": 1', None), ('{"a": {}', None), ("[1]", None), ('{"a": {}}', {"a": {}}), ("{}", {})],
-)
-def test_complete_arguments(text: str, expected: dict[str, Any] | None) -> None:
-    """Only a closed object counts.
-
-    Args:
-        text: The JSON so far.
-        expected: The arguments.
-    """
-    assert complete_arguments(text) == expected
 
 
 async def test_a_guess_that_needs_the_user_shows_no_card() -> None:
@@ -385,7 +401,7 @@ async def test_a_guess_that_needs_the_user_shows_no_card() -> None:
         approval_owner="user",
     )
     calls = EarlyCalls(lambda _name, args: asyncio.to_thread(tool, **args), [_READ])
-    guess = calls.guess("reply", _READ, {"path": "a"})
+    guess = calls.guess(_READ, {"path": "a"})
     assert guess is not None
     with pytest.raises(LookupError):
         await calls.value(guess)
@@ -397,12 +413,11 @@ async def test_a_guess_that_needs_the_user_shows_no_card() -> None:
 class _Script:
     """A script whose reads can start early, with the rows that the chat gets."""
 
-    def __init__(self, read: Callable[[str], Any], *, early: bool = True, asks: bool = False) -> None:
+    def __init__(self, read: Callable[[str], Any], *, asks: bool = False) -> None:
         """Bind code mode and the early calls to one gated read tool.
 
         Args:
             read: The tool's function.
-            early: Whether the setting is on.
             asks: Whether each read waits for the user.
         """
         self.events: list[dict[str, Any]] = []
@@ -429,8 +444,7 @@ class _Script:
             approval_owner="user",
         )
         self.driver = _Driver([tool], self.events)
-        handlers = self.driver.handlers
-        self.early = handlers.early = EarlyCalls(handlers._run_tool, [_READ]) if early else None
+        self.early = self.driver.handlers.early
 
     async def guess(self, path: str) -> dict[str, Any]:
         """Start a read early, as the trial run of the partial script does.
@@ -469,7 +483,7 @@ class _Script:
 async def test_an_early_read_of_a_script_has_the_row_and_the_count_of_a_normal_one(
     monkeypatch: pytest.MonkeyPatch, fails: str, last: int
 ) -> None:
-    """Past the limit of rows too, the chat is the same with the setting on and off, and an unused read adds nothing.
+    """Past the limit of rows too, the chat is the same with and without early reads, and an unused one adds nothing.
 
     Args:
         monkeypatch: Lowers the limits.
@@ -494,7 +508,7 @@ async def test_an_early_read_of_a_script_has_the_row_and_the_count_of_a_normal_o
 
     seen = []
     for on in (False, True):
-        script = _Script(read, early=on)
+        script = _Script(read)
         await script.driver.start()
         for seq in range(6):
             if on:
@@ -505,7 +519,7 @@ async def test_an_early_read_of_a_script_has_the_row_and_the_count_of_a_normal_o
         outcome = script.events[-1]["data"]["outcome"]
         assert outcome["calls"] == len(script.rows()) + sum(outcome.get("more", {}).values()) == 6
         seen.append((script.rows(), outcome))
-        if script.early is not None:
+        if on:
             assert (script.early.started, script.early.hits) == (12, 6 if fails == "never" else 0)
     assert seen[0] == seen[1]
 
@@ -571,10 +585,9 @@ async def test_the_report_counts_the_calls_of_the_script_and_not_the_early_reads
         return path
 
     script = _Script(read)
-    assert script.early is not None
     await script.driver.start()
     await script.guess("old")
-    with script.early.write():
+    with script.early.write(_WRITE):
         pass
     await script.guess("used")
     await script.guess("never")
@@ -583,6 +596,7 @@ async def test_the_report_counts_the_calls_of_the_script_and_not_the_early_reads
         assert (await script.driver.call(seq, _READ, path))["ok"]
     error = (await script.driver.end(error="boom"))["error"]
     assert "The last 1 of 3 calls" in error
+    assert "never" not in error
     assert ran == ["old", "used", "never", "old", "late"]
     assert script.early.hits == 1
     assert script.rows() == [("used", "ok"), ("old", "ok"), ("late", "ok")]

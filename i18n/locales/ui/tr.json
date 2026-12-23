@@ -5289,8 +5289,6 @@
   "settings.agent.code_mode.confirm_title": "Kod modu açılsın mı?",
   "settings.agent.code_mode.confirm_body": "Ajan, birden fazla aracı birlikte çalıştıran kod yazar. Ayarlarınız gerektirdiğinde her araç yine onayınızı ister. Mod yeni sohbetlerde geçerlidir.",
   "settings.agent.code_mode.confirm": "Aç",
-  "settings.agent.early_calls.label": "Araçları erken başlat",
-  "settings.agent.early_calls.description": "Model hâlâ yazarken ajan güvenli okumaları başlatır; böylece yanıt biraz daha erken gelebilir. CLI modellerinden yalnızca Claude Code ve Pi bunu destekler.",
   "agent.tool.section.task": "Görev",
   "agent.tool.section.steps": "Adımlar",
   "agent.subagent.no_result_yet": "Henüz sonuç yok",

@@ -2211,16 +2211,16 @@ async def test_an_unused_early_read_does_not_fix_the_file_list(monkeypatch: pyte
 
     calls = EarlyCalls(run, [READ_REPO_TOOL])
     readme, fresh = {"path": "README.md"}, {"path": "new.txt"}
-    unused = calls.guess("reply", READ_REPO_TOOL, readme)
+    unused = calls.guess(READ_REPO_TOOL, readme)
     assert unused is not None
     await asyncio.wait({unused.task})
-    with calls.write():
+    with calls.write("bash"):
         (tmp_path / "new.txt").write_text("made\n", encoding="utf-8")
-    text = await calls.run("reply", READ_REPO_TOOL, fresh, lambda: run(READ_REPO_TOOL, fresh))
+    text = await calls.run(READ_REPO_TOOL, fresh, lambda: run(READ_REPO_TOOL, fresh))
     assert text == "   1 made"
     # The folder is open now, so the next read starts early.
-    calls.guess("reply", READ_REPO_TOOL, readme)
-    assert "# Shop" in await calls.run("reply", READ_REPO_TOOL, readme, lambda: run(READ_REPO_TOOL, readme))
+    calls.guess(READ_REPO_TOOL, readme)
+    assert "# Shop" in await calls.run(READ_REPO_TOOL, readme, lambda: run(READ_REPO_TOOL, readme))
     assert calls.hits == 1
 
 

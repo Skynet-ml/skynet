@@ -11,8 +11,6 @@ export interface UserPrefs {
   agentTrustMode: ChatMode | LegacyTrustMode;
   // Whether the agent may call its tools from a script (code mode).
   agentCodeMode: boolean;
-  // Whether safe tool calls may start while the model still writes them.
-  agentEarlyCalls: boolean;
   /** Whether the user confirmed code mode once; later switches need no dialog. */
   agentCodeModeConfirmed: boolean;
   // The Mac app's last composer pick that a message used (agent panel):
@@ -77,7 +75,6 @@ export const PREF_KEYS: Record<keyof UserPrefs, string> = {
   wizardSplitMode: "app.prefs.wizard.split-mode",
   agentTrustMode: "app.prefs.agent.trust-mode",
   agentCodeMode: "app.prefs.agent.code-mode",
-  agentEarlyCalls: "app.prefs.agent.early-calls",
   agentCodeModeConfirmed: "app.prefs.agent.code-mode-confirmed",
   composerModel: "app.prefs.composer.model",
   composerEffort: "app.prefs.composer.effort",
@@ -91,7 +88,6 @@ export const DEFAULT_PREFS: UserPrefs = {
   wizardSplitMode: "auto",
   agentTrustMode: "supervised",
   agentCodeMode: false,
-  agentEarlyCalls: false,
   agentCodeModeConfirmed: false,
   // The backend runs the catalog's best-value default, which moves with
   // live prices and benchmarks.
@@ -122,8 +118,7 @@ export function readPref<K extends keyof UserPrefs>(key: K): UserPrefs[K] {
     if (key === "agentTrustMode" && typeof value === "string" && Object.hasOwn(LEGACY_CHAT_MODES, value))
       return LEGACY_CHAT_MODES[value as LegacyTrustMode] as UserPrefs[K];
     // The turn request takes only a boolean here, so a damaged value must not reach it.
-    if (key === "agentCodeMode" || key === "agentEarlyCalls")
-      return (value === true) as UserPrefs[K];
+    if (key === "agentCodeMode") return (value === true) as UserPrefs[K];
     return value as UserPrefs[K];
   } catch {
     return DEFAULT_PREFS[key];

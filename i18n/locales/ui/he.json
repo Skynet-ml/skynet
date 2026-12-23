@@ -5289,8 +5289,6 @@
   "settings.agent.code_mode.confirm_title": "להפעיל מצב קוד?",
   "settings.agent.code_mode.confirm_body": "הסוכן כותב קוד שמפעיל כמה כלים יחד. כל כלי עדיין מבקש את האישור שלך כשההגדרות דורשות זאת. המצב חל על שיחות חדשות.",
   "settings.agent.code_mode.confirm": "הפעלה",
-  "settings.agent.early_calls.label": "הפעלת כלים מוקדמת",
-  "settings.agent.early_calls.description": "הסוכן מתחיל חיפושים וקריאות בטוחים עוד בזמן שהמודל כותב, כך שהתשובה עשויה להגיע מעט מהר יותר. מבין מודלי ה-CLI, רק Claude Code ו-Pi תומכים בכך.",
   "agent.tool.section.task": "משימה",
   "agent.tool.section.steps": "שלבים",
   "agent.subagent.no_result_yet": "אין עדיין תוצאה",

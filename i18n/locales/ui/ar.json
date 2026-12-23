@@ -5289,8 +5289,6 @@
   "settings.agent.code_mode.confirm_title": "هل تريد تفعيل وضع الكود؟",
   "settings.agent.code_mode.confirm_body": "يكتب الوكيل كودًا يشغّل عدة أدوات معًا. تظل كل أداة تطلب موافقتك عندما تتطلب إعداداتك ذلك. ينطبق الوضع على المحادثات الجديدة.",
   "settings.agent.code_mode.confirm": "تفعيل",
-  "settings.agent.early_calls.label": "بدء الأدوات مبكرًا",
-  "settings.agent.early_calls.description": "يبدأ الوكيل عمليات القراءة الآمنة بينما لا يزال النموذج يكتب، فقد تصل الإجابة أسرع قليلًا. من بين نماذج CLI، لا يدعم ذلك سوى Claude Code وPi.",
   "agent.tool.section.task": "المهمة",
   "agent.tool.section.steps": "الخطوات",
   "agent.subagent.no_result_yet": "لا توجد نتيجة بعد",

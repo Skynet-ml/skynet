@@ -60,7 +60,6 @@ from core.local.chat_providers.base import (
     SubagentOutcome,
     TextDelta,
     ToolFinished,
-    ToolInputDelta,
     ToolKind,
     ToolOutputDelta,
     ToolStarted,
@@ -1817,8 +1816,6 @@ class ClaudeCodeSession:
         self._overage_included: str | None = None
         self._usage: UsageUpdated | None = None
         self._last_usage: dict[str, Any] = {}
-        # The tool calls of the reply that streams now: content index to call id and tool name.
-        self._streamed_calls: dict[int, tuple[str, str]] = {}
         # The CLI reports the total spend of its process. A turn costs what it adds to the total before it,
         # which is ``None`` for a resumed session: its first total also counts the session's earlier spend.
         self._spent: float | None = 0.0
@@ -2826,8 +2823,6 @@ class ClaudeCodeSession:
                     is_error=bool(block.get("is_error")),
                     changes=file_changes(name, detail),
                     background=isinstance(detail, dict) and detail.get("status") == "async_launched",
-                    # A shell command has this id when the model asked for the background, and also when it timed out.
-                    still_runs=isinstance(detail, dict) and bool(detail.get("backgroundTaskId")),
                 )
             )
         return events
@@ -3066,21 +3061,13 @@ class ClaudeCodeSession:
                 return [TextDelta(text=block["text"])]
             if block.get("type") == "thinking" and block.get("thinking"):
                 return [ReasoningDelta(text=block["thinking"])]
-            if block.get("type") == "tool_use" and block.get("id"):
-                self._streamed_calls[event.get("index") or 0] = (str(block["id"]), str(block.get("name") or ""))
-                return self._tool_input(event)
         elif kind == "content_block_delta":
             delta = event.get("delta") or {}
             if delta.get("type") == "text_delta" and delta.get("text"):
                 return [TextDelta(text=delta["text"])]
             if delta.get("type") == "thinking_delta" and delta.get("thinking"):
                 return [ReasoningDelta(text=delta["thinking"])]
-            if delta.get("type") == "input_json_delta" and delta.get("partial_json"):
-                return self._tool_input(event, delta["partial_json"])
-        elif kind == "content_block_stop":
-            return self._tool_input(event, done=True)
         elif kind == "message_start":
-            self._streamed_calls.clear()
             usage = (event.get("message") or {}).get("usage")
             if isinstance(usage, dict):
                 self._last_usage = usage
@@ -3089,24 +3076,6 @@ class ClaudeCodeSession:
             self._last_usage = {**self._last_usage, **event["usage"]}
             return [self._usage_event(self._last_usage)]
         return []
-
-    def _tool_input(self, event: dict[str, Any], text: str = "", *, done: bool = False) -> list[ProviderEvent]:
-        """Report a piece of the arguments of a call that the model still writes.
-
-        Args:
-            event: The content block event.
-            text: The next piece of the arguments' JSON.
-            done: Whether the block ended.
-
-        Returns:
-            One piece, or nothing for a block that is no tool call.
-        """
-        call = self._streamed_calls.get(event.get("index") or 0)
-        if call is None:
-            return []
-        call_id, name = call
-        server, tool = mcp_name(name)
-        return [ToolInputDelta(call_id, text, tool_kind(name), server, tool, done)]
 
     def _usage_event(self, usage: dict[str, Any], cost_usd: float | None = None) -> UsageUpdated:
         """Build and remember a usage snapshot.

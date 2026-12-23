@@ -5289,8 +5289,6 @@
   "settings.agent.code_mode.confirm_title": "Включить режим кода?",
   "settings.agent.code_mode.confirm_body": "Агент пишет код, который запускает несколько инструментов вместе. Каждый инструмент по-прежнему запрашивает ваше разрешение, когда этого требуют настройки. Режим действует для новых чатов.",
   "settings.agent.code_mode.confirm": "Включить",
-  "settings.agent.early_calls.label": "Ранний запуск инструментов",
-  "settings.agent.early_calls.description": "Агент начинает безопасное чтение, пока модель ещё пишет, поэтому ответ может прийти немного раньше. Из моделей CLI это поддерживают только Claude Code и Pi.",
   "agent.tool.section.task": "Задача",
   "agent.tool.section.steps": "Шаги",
   "agent.subagent.no_result_yet": "Результата пока нет",

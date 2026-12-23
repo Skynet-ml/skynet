@@ -86,26 +86,25 @@ test("a saved trust mode from before SKY-1293 reads as its new permission mode",
   }
 });
 
-for (const key of ["agentCodeMode", "agentEarlyCalls"] as const)
-  test(`${key} is off until the user turns it on, and a damaged value reads as off`, () => {
-    const store = new Map<string, string>();
-    const g = globalThis as { window?: unknown };
-    g.window = { localStorage: { getItem: (k: string) => store.get(k) ?? null } };
-    try {
-      assert.equal(readPref(key), false);
-      for (const [saved, on] of [
-        ["true", true],
-        ["false", false],
-        ['"yes"', false],
-        ["{", false],
-      ] as const) {
-        store.set(PREF_KEYS[key], saved);
-        assert.equal(readPref(key), on, saved);
-      }
-    } finally {
-      delete g.window;
+test("code mode is off until the user turns it on, and a damaged value reads as off", () => {
+  const store = new Map<string, string>();
+  const g = globalThis as { window?: unknown };
+  g.window = { localStorage: { getItem: (k: string) => store.get(k) ?? null } };
+  try {
+    assert.equal(readPref("agentCodeMode"), false);
+    for (const [saved, on] of [
+      ["true", true],
+      ["false", false],
+      ['"yes"', false],
+      ["{", false],
+    ] as const) {
+      store.set(PREF_KEYS.agentCodeMode, saved);
+      assert.equal(readPref("agentCodeMode"), on, saved);
     }
-  });
+  } finally {
+    delete g.window;
+  }
+});
 
 test("new optimizations default to Auto, and the catalog's models", () => {
   assert.equal(readPref("optimizerEngine"), "auto");

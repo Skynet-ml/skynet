@@ -5289,8 +5289,6 @@
   "settings.agent.code_mode.confirm_title": "Activer le mode code ?",
   "settings.agent.code_mode.confirm_body": "L’agent écrit du code qui exécute plusieurs outils ensemble. Chaque outil demande toujours votre accord quand vos réglages l’exigent. Le mode s’applique aux nouvelles discussions.",
   "settings.agent.code_mode.confirm": "Activer",
-  "settings.agent.early_calls.label": "Démarrer les outils plus tôt",
-  "settings.agent.early_calls.description": "L’agent lance des lectures sans risque pendant que le modèle écrit encore ; la réponse peut donc arriver un peu plus tôt. Parmi les modèles CLI, seuls Claude Code et Pi le permettent.",
   "agent.tool.section.task": "Tâche",
   "agent.tool.section.steps": "Étapes",
   "agent.subagent.no_result_yet": "Pas encore de résultat",

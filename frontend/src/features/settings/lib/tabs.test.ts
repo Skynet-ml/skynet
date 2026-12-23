@@ -73,7 +73,6 @@ const TITLE_FILES: Record<string, Tab[]> = {
   "settings/components/ColorThemeControl.tsx": ["account"],
   "settings/components/ConnectedAccounts.tsx": ["security"],
   "settings/components/CustomThemeNote.tsx": ["account"],
-  "settings/components/EarlyCallsSetting.tsx": ["chat"],
   "settings/components/LinkedMacsSection.tsx": ["security"],
   "settings/components/ModsTab.tsx": ["mods"],
   "settings/components/NotificationsTab.tsx": ["notifications"],

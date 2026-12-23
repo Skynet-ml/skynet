@@ -5289,8 +5289,6 @@
   "settings.agent.code_mode.confirm_title": "コードモードをオンにしますか？",
   "settings.agent.code_mode.confirm_body": "エージェントが複数のツールをまとめて実行するコードを書きます。設定で必要な場合、各ツールは引き続き承認を求めます。このモードは新しいチャットに適用されます。",
   "settings.agent.code_mode.confirm": "オンにする",
-  "settings.agent.early_calls.label": "ツールを早めに開始",
-  "settings.agent.early_calls.description": "モデルがまだ書いている間にエージェントが安全な読み取りを始めるため、回答が少し早く届くことがあります。CLI モデルでは Claude Code と Pi のみ対応しています。",
   "agent.tool.section.task": "タスク",
   "agent.tool.section.steps": "ステップ",
   "agent.subagent.no_result_yet": "結果はまだありません",

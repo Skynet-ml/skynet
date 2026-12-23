@@ -128,16 +128,29 @@ export function watchScripts(pi, { tool, early, others, guess, trials, saved }) 
   let last = "";
   let read = 0;
   let running = null;
+  let broken = false;
 
+  // The real script needs none of this, so an error here only ends the early calls of the turn.
+  const on = (name, handler) =>
+    pi.on(name, (event) => {
+      if (broken) return;
+      try {
+        handler(event);
+      } catch (error) {
+        broken = true;
+        console.error(`Early calls stopped: ${error}`);
+        trials.close();
+      }
+    });
   const stop = () => {
     running?.abort();
     running = null;
   };
-  pi.on("message_start", () => {
+  on("message_start", () => {
     stop();
     index = null;
   });
-  pi.on("message_update", ({ assistantMessageEvent: event }) => {
+  on("message_update", ({ assistantMessageEvent: event }) => {
     if (!event?.type?.startsWith("toolcall_")) return;
     const block = event.partial?.content?.[event.contentIndex];
     if (index === null && block?.name === tool) {
@@ -165,8 +178,8 @@ export function watchScripts(pi, { tool, early, others, guess, trials, saved }) 
     });
   });
   // The real script runs now, or the turn is over.
-  pi.on("tool_execution_start", stop);
-  pi.on("agent_end", () => {
+  on("tool_execution_start", stop);
+  on("agent_end", () => {
     stop();
     trials.close();
   });

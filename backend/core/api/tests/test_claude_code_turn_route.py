@@ -289,41 +289,6 @@ def test_a_mac_app_turn_passes_the_composer_options_to_the_cli(
     ) == CliTurnSettings(effort="high", fast_mode=True, interaction_mode="plan")
 
 
-@pytest.mark.parametrize("sent", [None, False, True])
-def test_the_early_calls_setting_reaches_both_kinds_of_turn(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, sent: bool | None
-) -> None:
-    """The route passes the setting to the agent and to the CLI turn; it is off when the client sends nothing.
-
-    Args:
-        client: The test client.
-        monkeypatch: Turns the Mac app mode on and records the turn.
-        sent: The client's value.
-    """
-    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
-    seen: list[dict[str, Any]] = []
-
-    async def fake_turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
-        """Record the turn's arguments and answer.
-
-        Args:
-            **kwargs: The turn's arguments.
-
-        Yields:
-            The turn's events.
-        """
-        seen.append(kwargs)
-        yield {"event": "done", "data": {"assistant_message": "ok", "model": _PICK}}
-
-    monkeypatch.setattr(agent_mod, "run_generalist_agent", fake_turn)
-    body = {"user_message": "hi", "chat_history": [], "wizard_state": {}, "model": _PICK}
-    if sent is not None:
-        body["speculative_calls"] = sent
-    assert client.post("/optimizations/generalist-agent", json=body).status_code == 200
-    assert seen[0]["speculative_calls"] is bool(sent)
-    assert seen[0]["cli_settings"].speculative_calls is bool(sent)
-
-
 def test_an_edit_rewinds_the_cli_to_the_session_index_of_the_last_kept_turn(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
