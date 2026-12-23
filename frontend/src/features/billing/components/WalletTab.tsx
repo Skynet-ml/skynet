@@ -258,7 +258,11 @@ function AddFundsControls() {
           disabled={buying || (!pack && !customValid)}
           className="h-[44px] rounded-full px-2.5 text-[0.6875rem] font-semibold sm:h-6 [@media(hover:none)_and_(pointer:coarse)]:h-[44px] [&_svg:not([class*='size-'])]:size-3"
         >
-          {buying ? <Spinner /> : <Coins aria-hidden="true" />}
+          {buying ? (
+            <Spinner />
+          ) : (
+            <Coins aria-hidden="true" />
+          )}
           {msg("billing.upgrade.buy")}
         </Button>
       </div>
