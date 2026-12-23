@@ -918,13 +918,19 @@ async def test_a_row_that_ends_at_the_same_moment_as_the_script_keeps_its_end(mo
     assert end["data"]["outcome"]["calls"] == 1
 
 
-async def test_an_approval_and_the_end_of_the_script_show_a_hidden_row_once(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("last_calls", [20, 0])
+async def test_an_approval_and_the_end_of_the_script_show_a_hidden_row_once(
+    monkeypatch: pytest.MonkeyPatch, last_calls: int
+) -> None:
     """The script ends while an approval shows a hidden row. No lock is held then, and the row comes once.
 
     Args:
-        monkeypatch: Lowers the limit, so the row starts hidden.
+        monkeypatch: Lowers the limits, so the row starts hidden.
+        last_calls: How many of the last hidden calls the script's end shows. With none, only the
+            approval shows the row, and the end must not count the call as hidden.
     """
     monkeypatch.setattr(code_mode_module, "SHOWN_CALLS", 0)
+    monkeypatch.setattr(code_mode_module, "LAST_CALLS", last_calls)
     events: list[dict[str, Any]] = []
     sending, go_on = threading.Event(), threading.Event()
 
@@ -952,6 +958,86 @@ async def test_an_approval_and_the_end_of_the_script_show_a_hidden_row_once(monk
     assert [e["event"] for e in events if e["data"].get("id") == "w"] == ["tool_start", "pending_approval", "tool_end"]
     assert outcome["calls"] == 1
     assert "more" not in outcome
+
+
+@pytest.mark.parametrize(
+    "late",
+    [
+        # The approval shows the row a second time.
+        ["pending_approval"],
+        # The decision is an event that no hidden row keeps back by itself.
+        ["pending_approval", "approval_resolved", "tool_end"],
+    ],
+)
+async def test_events_that_come_while_a_hidden_row_is_sent_wait_behind_it(
+    monkeypatch: pytest.MonkeyPatch, late: list[str]
+) -> None:
+    """The script's end sends a hidden row while its tool still runs. The tool's new events come after the row's start.
+
+    Args:
+        monkeypatch: Lowers the limit, so the row starts hidden.
+        late: The events that the tool sends during that send.
+    """
+    monkeypatch.setattr(code_mode_module, "SHOWN_CALLS", 0)
+    events: list[dict[str, Any]] = []
+    begun, sending, arrived = (threading.Event() for _ in range(3))
+
+    def emit(event: dict[str, Any]) -> None:
+        """Take an event, and stop at the row's start until the tool sent its late events.
+
+        Args:
+            event: The event.
+        """
+        if event["event"] == "tool_start" and event["data"]["id"] == "w":
+            sending.set()
+            assert arrived.wait(10)
+        events.append(event)
+
+    observed = observe_calls(emit)
+
+    def asks(path: str) -> str:
+        """Open a row, and send the late events while the script's end sends it.
+
+        Args:
+            path: The row's id.
+
+        Returns:
+            A short note.
+        """
+        observed({"event": "tool_start", "data": {"id": path, "tool": _WRITE}})
+        begun.set()
+        assert sending.wait(10)
+        for kind in late:
+            observed({"event": kind, "data": {"id": path, "tool": _WRITE}})
+        arrived.set()
+        return "done"
+
+    driver = _Driver([dspy.Tool(asks, name=_WRITE)], events)
+    driver.code_mode._emit = emit
+    await driver.start()
+    work = asyncio.create_task(driver.call(0, _WRITE, "w"))
+    assert await asyncio.to_thread(begun.wait, 10)
+    await driver.code_mode.close()
+    await work
+    assert [e["event"] for e in events if e["data"].get("id") == "w"] == ["tool_start", *late]
+
+
+async def test_a_hidden_call_that_asks_twice_sends_all_its_events(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first approval shows the row, and the second one and the row's end still come.
+
+    Args:
+        monkeypatch: Lowers the limit, so the row starts hidden.
+    """
+    monkeypatch.setattr(code_mode_module, "SHOWN_CALLS", 0)
+    events: list[dict[str, Any]] = []
+    own = {"id": "{path}", "tool": _WRITE}
+    ask = [("pending_approval", {"id": "{path}"}), ("approval_resolved", {"id": "{path}", "approved": True})]
+    sent = [("tool_start", own), *ask, *ask, ("tool_end", own)]
+    driver = _Driver([_sending(_WRITE, observe_calls(events.append), *sent)], events)
+    await driver.start()
+    await driver.call(0, _WRITE, "w")
+    await driver.end(value=1)
+    assert [e["event"] for e in events if e["data"].get("id") == "w"] == [kind for kind, _ in sent]
 
 
 async def test_a_cancelled_call_that_still_runs_gets_its_row_end(monkeypatch: pytest.MonkeyPatch) -> None:
