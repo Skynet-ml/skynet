@@ -97,9 +97,11 @@ async def _until(check: Callable[[], Any]) -> None:
     Args:
         check: Tells whether the state is there.
     """
-    async with asyncio.timeout(5):
-        while not check():
-            await asyncio.sleep(0.02)
+    for _ in range(250):
+        if check():
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("the state did not come")
 
 
 async def _drop(call: asyncio.Task[Any]) -> None:
