@@ -77,6 +77,7 @@ const REASON_LABEL: Record<string, MessageKey> = {
   next_message: "agent.background.reason.next_message",
   settings_changed: "agent.background.reason.settings_changed",
   signed_out: "agent.background.reason.signed_out",
+  stays_in_source: "agent.background.reason.stays_in_source",
   time_limit: "agent.background.reason.time_limit",
   too_many: "agent.background.reason.too_many",
   turn_ended: "agent.background.reason.turn_ended",

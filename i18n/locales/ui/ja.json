@@ -5156,6 +5156,7 @@
   "agent.background.reason.next_message": "次のメッセージでCLIが再起動",
   "agent.background.reason.settings_changed": "設定が変更された",
   "agent.background.reason.signed_out": "CLIがサインアウト",
+  "agent.background.reason.stays_in_source": "作業は元のチャットに残っています",
   "agent.background.reason.time_limit": "制限時間に到達",
   "agent.background.reason.too_many": "コマンドが多すぎる",
   "agent.background.reason.turn_ended": "返信が先に終了",

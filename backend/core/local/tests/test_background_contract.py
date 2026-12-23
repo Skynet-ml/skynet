@@ -356,9 +356,9 @@ class _Chat:
                 if end.call_id == row["id"] and cli_turn.runs_in_background(row):
                     data = cli_turn.background_end_data(end)
                     row["payload"].update(backgroundEnd=end.outcome, backgroundReason=data.get("backgroundReason"))
-        detail: Any = SimpleNamespace(id="c-1", messages=[SimpleNamespace(tool_calls=rows)])
-        agent_history._end_lost_background_calls(detail)
-        payloads = {row["id"]: row["payload"] for row in detail.messages[0].tool_calls}
+        message: Any = SimpleNamespace(tool_calls=rows)
+        agent_history._end_lost_background_calls("c-1", [message])
+        payloads = {row["id"]: row["payload"] for row in message.tool_calls}
         return {
             call: (payload.get("background", False), payload.get("backgroundEnd"), payload.get("backgroundReason"))
             for call, payload in payloads.items()
@@ -535,8 +535,7 @@ async def test_open_work_is_lost_with_its_cli(chat: _Chat, how: str) -> None:
         # A new process of the app holds no kept CLI, and nobody told the chat.
         kept_clis.kill_all()
         chat.ends.clear()
-    reason = kept_clis.LOST_CLI_CLOSED if how == "death" else LOST_APP_CLOSED
-    assert chat.states()[call] == (True, "lost", reason)
+    assert chat.states()[call] == (True, "lost", kept_clis.LOST_CLI_CLOSED)
 
 
 @pytest.mark.parametrize("provider_id", KEPT)

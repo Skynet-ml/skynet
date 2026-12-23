@@ -5156,6 +5156,7 @@
   "agent.background.reason.next_message": "sonraki mesajınız CLI'yi yeniden başlattı",
   "agent.background.reason.settings_changed": "ayarlar değişti",
   "agent.background.reason.signed_out": "CLI oturumu kapandı",
+  "agent.background.reason.stays_in_source": "iş özgün sohbette kaldı",
   "agent.background.reason.time_limit": "süre sınırına ulaşıldı",
   "agent.background.reason.too_many": "çok fazla komut",
   "agent.background.reason.turn_ended": "yanıt önce bitti",

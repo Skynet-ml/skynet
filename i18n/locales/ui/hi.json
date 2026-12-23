@@ -5156,6 +5156,7 @@
   "agent.background.reason.next_message": "आपके अगले संदेश ने CLI को फिर से शुरू किया",
   "agent.background.reason.settings_changed": "सेटिंग्स बदल गईं",
   "agent.background.reason.signed_out": "CLI साइन आउट हो गया",
+  "agent.background.reason.stays_in_source": "काम मूल चैट में ही रहा",
   "agent.background.reason.time_limit": "समय सीमा पूरी हुई",
   "agent.background.reason.too_many": "बहुत ज़्यादा कमांड",
   "agent.background.reason.turn_ended": "जवाब पहले समाप्त हुआ",

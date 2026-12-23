@@ -26,7 +26,7 @@ from ...config import settings
 from ...local.chat_providers.base import BackgroundEnded
 from ...storage.models import AgentConversationModel, AgentMessageModel
 from .attachment_sandbox import EXEC_COMMAND_TOOL, held_chat_runner
-from .cli_turn import running_cli_calls, runs_in_background
+from .cli_turn import _CODEX_MENTION, running_cli_calls, runs_in_background
 from .host_shell import held_host_runner
 from .local_command_runner import STOPPED_BY_AGENT, SessionTable
 
@@ -307,4 +307,6 @@ def command_notices_block(conversation_id: str | None) -> str:
     if not notices:
         return ""
     lines = [json.dumps(notice, ensure_ascii=False).translate(_NOTICE_ESCAPES) for notice in notices]
+    # A model wrote the commands, so a name in them must load no Codex skill or plugin. JSON reads the escapes back.
+    lines = [_CODEX_MENTION.sub(lambda mark: f"\\u{ord(mark[0]):04x}", line) for line in lines]
     return "<command_notices>\n" + "\n".join(lines) + "\n</command_notices>\n\n"

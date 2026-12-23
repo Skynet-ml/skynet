@@ -236,6 +236,8 @@ _WIZARD_BACK_MARK = "[The wizard went back to this screen for your request; I ty
 _WAKE_TOKEN_SECONDS = 900
 # A wake turn runs with no client, so its task needs a reference until it ends.
 _WAKE_TASKS: set[asyncio.Task[Any]] = set()
+# The saves of background ends that no turn waits for. A quit waits for them.
+_END_SAVES: set[asyncio.Task[Any]] = set()
 
 _MAX_MODEL_TAGS = 8
 
@@ -2102,8 +2104,20 @@ class _TurnEnds:
             rows: The call ids and their ends.
         """
         task = asyncio.get_running_loop().create_task(asyncio.to_thread(self._save, rows))
-        _WAKE_TASKS.add(task)
-        task.add_done_callback(_WAKE_TASKS.discard)
+        _END_SAVES.add(task)
+        task.add_done_callback(_END_SAVES.discard)
+
+
+async def finish_end_saves(seconds: float) -> None:
+    """Wait for the saves of background ends when the app quits, because the process can end right after its lifespan.
+
+    Args:
+        seconds: The longest wait.
+    """
+    # A kept CLI tells its chat in the loop's next step, and that starts the save.
+    await asyncio.sleep(0)
+    if _END_SAVES:
+        await asyncio.wait(_END_SAVES, timeout=seconds)
 
 
 async def _wrap_with_persistence(
@@ -2759,8 +2773,8 @@ def _mark_stopped(tool_calls: dict[str, dict[str, Any]]) -> None:
 def _end_cut_calls(tool_calls: dict[str, dict[str, Any]], known: set[str]) -> None:
     """End the calls that are still open when a turn is cut off or fails.
 
-    Work that a CLI still ran when the app closed is lost, as after a normal reply. A stop and a failure
-    store their reason now: a later read takes background work with no end for work that the app close ended.
+    Work that a CLI still ran when the app closed is lost, as after a normal reply. The cause is stored now,
+    because a later read does not know it.
 
     Args:
         tool_calls: The turn's stored calls, by id; changed in place.

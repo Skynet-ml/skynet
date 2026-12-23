@@ -5156,6 +5156,7 @@
   "agent.background.reason.next_message": "پیام بعدی شما CLI را دوباره راه انداخت",
   "agent.background.reason.settings_changed": "تنظیمات تغییر کرد",
   "agent.background.reason.signed_out": "CLI از حساب خارج شد",
+  "agent.background.reason.stays_in_source": "کار در گفتگوی اصلی ماند",
   "agent.background.reason.time_limit": "مهلت زمانی تمام شد",
   "agent.background.reason.too_many": "تعداد فرمان‌ها زیاد بود",
   "agent.background.reason.turn_ended": "پاسخ زودتر تمام شد",

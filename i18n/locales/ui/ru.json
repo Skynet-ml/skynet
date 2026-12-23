@@ -5156,6 +5156,7 @@
   "agent.background.reason.next_message": "следующее сообщение перезапустило CLI",
   "agent.background.reason.settings_changed": "настройки изменились",
   "agent.background.reason.signed_out": "CLI вышел из аккаунта",
+  "agent.background.reason.stays_in_source": "работа осталась в исходном чате",
   "agent.background.reason.time_limit": "достигнут лимит времени",
   "agent.background.reason.too_many": "слишком много команд",
   "agent.background.reason.turn_ended": "ответ завершился раньше",

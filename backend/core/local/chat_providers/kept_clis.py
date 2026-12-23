@@ -72,8 +72,8 @@ REPLY_SECONDS = 30.0
 # Stop acts only on a turn that streams: it stops the CLI, and the open calls are lost.
 # Cancel on an approval does the same, also in a turn that the CLI began by itself.
 # No row stops a CLI without the ends of its open calls: the turn gives them in its stream, and ``tell_lost``
-# between turns. Only a deleted chat and an app close tell nobody; a chat with no end for its work reads
-# it as lost with the app.
+# between turns. Only a deleted chat tells nobody. A crash of the app cannot tell, so a chat with no end for
+# its work reads it as lost with its CLI: that is all it knows.
 #
 # Claude Code follows the whole table. Codex (``takes_turns`` is false) is only ever open, and differs so:
 # - The end of its last task with a Stop stops it. Codex begins no turn about that end, so it has no owed or
@@ -151,6 +151,9 @@ class KeptCli:
 
 # The kept CLIs by session id, oldest use first.
 kept: OrderedDict[str, KeptCli] = OrderedDict()
+# The CLIs out of ``kept`` that still exit, or whose chat does not have the ends yet. Their work reads as open
+# until then. A CLI is in here once for each of the two.
+_ending: list[KeptCli] = []
 # How often the user signed out of each provider or updated its CLI. A turn that began before that keeps no
 # CLI, since that CLI may still hold the old login or run the old binary.
 sign_outs: Counter[str] = Counter()
@@ -252,6 +255,8 @@ def end_soon(entry: KeptCli) -> None:
         entry: The kept CLI.
     """
     task = entry.loop.create_task(end(entry))
+    _ending.append(entry)
+    task.add_done_callback(lambda _done: _ending.remove(entry))
     closing.add(task)
     task.add_done_callback(closing.discard)
     task.add_done_callback(log_failure)
@@ -260,16 +265,29 @@ def end_soon(entry: KeptCli) -> None:
 def tell_lost(entry: KeptCli, reason: str) -> None:
     """Tell the chat of a kept CLI that its background work ended with the CLI.
 
-    The caller takes the CLI out of ``kept`` first, so a chat read that follows finds no open work.
+    The caller takes the CLI out of ``kept`` first, so a chat read that follows the ends finds no open work.
 
     Args:
         entry: The kept CLI that ends.
         reason: Why it ends.
     """
     lost = open_calls(entry.task_calls, entry.open_tasks, reason, entry.titles)
-    if entry.on_background_end is not None and lost:
-        with contextlib.suppress(RuntimeError):
-            entry.loop.call_soon_threadsafe(entry.on_background_end, lost)
+    on_background_end = entry.on_background_end
+    if on_background_end is None or not lost:
+        return
+
+    def tell() -> None:
+        """Give the chat the ends, on the CLI's event loop."""
+        try:
+            on_background_end(lost)
+        finally:
+            _ending.remove(entry)
+
+    _ending.append(entry)
+    try:
+        entry.loop.call_soon_threadsafe(tell)
+    except RuntimeError:
+        _ending.remove(entry)
 
 
 def lose(session_id: str, entry: KeptCli, reason: str) -> None:
@@ -299,12 +317,16 @@ async def end_before_turn(session_id: str, reason: str = LOST_NEXT_MESSAGE, *, r
         return
     del kept[session_id]
     lost = open_calls(entry.task_calls, entry.open_tasks, reason, entry.titles)
-    await end(entry)
-    if entry.loop is not asyncio.get_running_loop():
-        tell_lost(entry, reason)
-    elif entry.on_background_end is not None and lost:
-        # Told at once, so the turn that waits for this can put the ends in its prompt.
-        entry.on_background_end(lost)
+    _ending.append(entry)
+    try:
+        await end(entry)
+        if entry.loop is not asyncio.get_running_loop():
+            tell_lost(entry, reason)
+        elif entry.on_background_end is not None and lost:
+            # Told at once, so the turn that waits for this can put the ends in its prompt.
+            entry.on_background_end(lost)
+    finally:
+        _ending.remove(entry)
 
 
 def full_of_work(session_id: str) -> bool:
@@ -374,6 +396,14 @@ def kill_all() -> None:
 atexit.register(kill_all)
 
 
+def quit_all() -> None:
+    """Kill every kept CLI when the app quits, and tell the chats while they can still store it."""
+    for session_id, entry in list(kept.items()):
+        del kept[session_id]
+        kill(entry)
+        tell_lost(entry, LOST_CLI_CLOSED)
+
+
 async def stop_provider(provider_id: str) -> None:
     """Kill every kept CLI of one provider and its spare, so none keeps a login that the user ended or replaced.
 
@@ -433,9 +463,10 @@ def open_background_calls() -> set[str]:
     """Return the tool calls whose background work still runs in a kept CLI.
 
     Returns:
-        The call ids. A call whose end no turn streamed yet counts as open.
+        The call ids. A call whose end no turn streamed yet counts as open, and so does the work of a CLI
+        in ``_ending``.
     """
-    return {call for entry in list(kept.values()) for call in list(entry.task_calls.values())}
+    return {call for entry in [*kept.values(), *_ending] for call in list(entry.task_calls.values())}
 
 
 def works(provider_id: str) -> bool:

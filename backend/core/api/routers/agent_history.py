@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session, load_only
 
 from ...config import settings
 from ...constants import WAKE_MARK
-from ...local.chat_providers.kept_clis import open_background_calls
+from ...local.chat_providers.kept_clis import LOST_CLI_CLOSED, open_background_calls
 from ...models import (
     BulkDeleteByIdsRequest,
     BulkDeleteByIdsResponse,
@@ -47,6 +47,7 @@ from ...service_gateway.agents.background_calls import (
     as_utc,
     command_session_id,
     command_tables,
+    left_work_running,
     mark_changed,
     running_background_count,
 )
@@ -59,7 +60,7 @@ from ...service_gateway.agents.cli_turn import (
     runs_in_background,
 )
 from ...service_gateway.agents.generalist import ASK_USER_TOOL, cli_scratch_folder
-from ...service_gateway.agents.local_command_runner import LOST_APP_CLOSED, LOST_TIME_LIMIT
+from ...service_gateway.agents.local_command_runner import LOST_TIME_LIMIT
 from ...service_gateway.agents.subagents import lost_calls
 from ...service_gateway.embedding_pipeline.embeddings import get_embedder
 from ...storage.artifacts import release_conversation_artifacts
@@ -84,6 +85,8 @@ AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_us
 MAX_LIST = 100
 DEFAULT_LIST = 50
 LOCAL_PROVIDER = "local"
+# The end that a fork gives the copy of a call whose work still runs for the source chat.
+_LOST_SOURCE_CHAT = "stays_in_source"
 ACTIVITY_WORKING = "working"
 ACTIVITY_APPROVAL = "approval"
 ACTIVITY_QUESTION = "question"
@@ -539,9 +542,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             if not may_continue(session, row, user.username):
                 raise DomainError("agent.conversation.forbidden", status=403)
             detail = conversation_detail(session, row)
-            if settings.local_mode:
-                _end_lost_background_calls(detail)
-            _end_lost_shells(detail)
+            _end_lost_work(detail.id, detail.messages)
             if row.username != user.username:
                 # The owner's workspace binding and pane tabs (a local path) stay private.
                 detail = detail.model_copy(update={"workspace": None, "pane_tabs": None})
@@ -770,12 +771,12 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                     role=m.role,
                     # A copy's file paths name the fork's own copies of the files.
                     content=rewrite_paths(m.content, held),
-                    tool_calls=m.tool_calls,
+                    tool_calls=calls,
                     model=m.model,
                     router_metadata=_fork_metadata(m.router_metadata, held),
                     created_at=m.created_at,
                 )
-                for m in kept
+                for m, calls in zip(kept, _forked_tool_calls(source.id, kept), strict=True)
             )
             # The scratch store keys on the chat id, so the fork gets its own
             # copies of the files that its copied turns can name.
@@ -854,18 +855,62 @@ def create_agent_history_router(*, job_store) -> APIRouter:
     return router
 
 
-def _end_lost_background_calls(detail: ConversationDetail) -> None:
-    """Show background work as lost when the app closed with the CLI that ran it.
+def _forked_tool_calls(source_id: str, messages: Sequence[AgentMessageModel]) -> list[list[dict[str, Any]] | None]:
+    """Copy the tool calls of a chat for its fork, with the ends of their background work that are known now.
 
-    Any other end is stored: only an app close kills the kept CLIs and tells no chat.
+    Work that is still open belongs to the source chat, which alone hears how it ends. The copy says so.
 
     Args:
-        detail: The chat, as the reader gets it. The stored rows do not change.
+        source_id: The source chat.
+        messages: The source's stored turns that the fork keeps. They do not change.
+
+    Returns:
+        The calls of each turn.
     """
-    if cli_turn_running(local_workspace(detail.id) / CLI_SESSION_FILE):
+    copies = [
+        ConversationMessage(
+            role=m.role,
+            content="",
+            tool_calls=m.tool_calls,
+            created_at=m.created_at,
+        )
+        for m in messages
+    ]
+    _end_lost_work(source_id, copies)
+    for copy in copies:
+        for index, call in enumerate(copy.tool_calls or []):
+            payload = call.get("payload") or {}
+            if copy.tool_calls and left_work_running(call) and not payload.get("backgroundEnd"):
+                end = {"backgroundEnd": "lost", "backgroundReason": _LOST_SOURCE_CHAT}
+                copy.tool_calls[index] = {**call, "payload": {**payload, **end}}
+    return [copy.tool_calls for copy in copies]
+
+
+def _end_lost_work(conversation_id: str, messages: Sequence[ConversationMessage]) -> None:
+    """Fill in how the background work of a chat stands when its rows have no stored end.
+
+    A missing end names no cause. So a row says that the app closed only when the quit stored that.
+
+    Args:
+        conversation_id: The chat.
+        messages: Its turns, as the reader gets them. The stored rows do not change.
+    """
+    if settings.local_mode:
+        _end_lost_background_calls(conversation_id, messages)
+    _end_lost_shells(conversation_id, messages)
+
+
+def _end_lost_background_calls(conversation_id: str, messages: Sequence[ConversationMessage]) -> None:
+    """Show background work as lost when the CLI that ran it is gone and stored no end.
+
+    Args:
+        conversation_id: The chat.
+        messages: Its turns, as the reader gets them. The stored rows do not change.
+    """
+    if cli_turn_running(local_workspace(conversation_id) / CLI_SESSION_FILE):
         return
     still_open = open_background_calls()
-    for message in detail.messages:
+    for message in messages:
         if message.tool_calls:
             message.tool_calls = [
                 {
@@ -873,7 +918,7 @@ def _end_lost_background_calls(detail: ConversationDetail) -> None:
                     "payload": {
                         **(call.get("payload") or {}),
                         "backgroundEnd": "lost",
-                        "backgroundReason": LOST_APP_CLOSED,
+                        "backgroundReason": LOST_CLI_CLOSED,
                     },
                 }
                 if runs_in_background(call)
@@ -884,7 +929,7 @@ def _end_lost_background_calls(detail: ConversationDetail) -> None:
             ]
 
 
-def _end_lost_shells(detail: ConversationDetail) -> None:
+def _end_lost_shells(conversation_id: str, messages: Sequence[ConversationMessage]) -> None:
     """Fill in how a Skynet command stands when its row has no stored end.
 
     A command that this process runs gets its newest output and the time of
@@ -894,11 +939,12 @@ def _end_lost_shells(detail: ConversationDetail) -> None:
     its box is surely gone: one box lifetime after its turn was saved.
 
     Args:
-        detail: The chat, as the reader gets it. The stored rows do not change.
+        conversation_id: The chat.
+        messages: Its turns, as the reader gets them. The stored rows do not change.
     """
-    sessions = {session.call_id: session for table in command_tables(detail.id) for session in table.held()}
+    sessions = {session.call_id: session for table in command_tables(conversation_id) for session in table.held()}
     box_gone = datetime.now(UTC) - timedelta(seconds=sandbox_lifetime_seconds())
-    for message in detail.messages:
+    for message in messages:
         calls = list(message.tool_calls or [])
         for index, call in enumerate(calls):
             payload = call.get("payload") or {}
@@ -914,7 +960,7 @@ def _end_lost_shells(detail: ConversationDetail) -> None:
                     else {"backgroundOutputAt": at, "backgroundOutput": session.last_output()}
                 )
             elif settings.local_mode:
-                known = {"backgroundEnd": "lost", "backgroundReason": LOST_APP_CLOSED}
+                known = {"backgroundEnd": "lost"}
             elif _aware(message.created_at) < box_gone:
                 known = {"backgroundEnd": "lost", "backgroundReason": LOST_TIME_LIMIT}
             else:

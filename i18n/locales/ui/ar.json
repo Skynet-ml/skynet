@@ -5156,6 +5156,7 @@
   "agent.background.reason.next_message": "رسالتك التالية أعادت تشغيل CLI",
   "agent.background.reason.settings_changed": "تغيّرت الإعدادات",
   "agent.background.reason.signed_out": "سُجّل الخروج من CLI",
+  "agent.background.reason.stays_in_source": "بقي العمل في المحادثة الأصلية",
   "agent.background.reason.time_limit": "انتهت المهلة",
   "agent.background.reason.too_many": "أوامر كثيرة جدًا",
   "agent.background.reason.turn_ended": "انتهى الرد أولًا",

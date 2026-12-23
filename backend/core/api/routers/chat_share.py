@@ -67,6 +67,7 @@ from .agent_history import (
     ConversationSummary,
     _fetch_previews,
     _fork_metadata,
+    _forked_tool_calls,
     _media_ids,
     _row_to_summary,
     conversation_detail,
@@ -644,12 +645,12 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                     conversation_id=row.id,
                     role=m.role,
                     content=rewrite_paths(m.content, held),
-                    tool_calls=m.tool_calls,
+                    tool_calls=calls,
                     model=m.model,
                     router_metadata=_fork_metadata(m.router_metadata, held),
                     created_at=m.created_at,
                 )
-                for m in msgs
+                for m, calls in zip(msgs, _forked_tool_calls(source.id, msgs), strict=True)
             )
             session.commit()
             session.refresh(row)

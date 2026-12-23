@@ -5156,6 +5156,7 @@
   "agent.background.reason.next_message": "your next message restarted the CLI",
   "agent.background.reason.settings_changed": "the settings changed",
   "agent.background.reason.signed_out": "the CLI signed out",
+  "agent.background.reason.stays_in_source": "the work stayed in the original chat",
   "agent.background.reason.time_limit": "time limit reached",
   "agent.background.reason.too_many": "too many commands",
   "agent.background.reason.turn_ended": "the reply ended first",

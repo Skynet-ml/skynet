@@ -64,6 +64,7 @@ from core.api.routers._helpers import sse_from_events
 from core.api.tests.test_app_integration import _make_mock_job_store, _make_mock_worker
 from core.api.tests.test_generalist_persistence import _StubStore, _helper_start
 from core.config import settings
+from core.local.chat_providers import kept_clis
 from core.registry import ServiceRegistry
 from core.storage.models import AgentConversationModel, AgentMessageModel, Base
 
@@ -93,12 +94,27 @@ async def stream():
     )
     return agent._TurnStreamingResponse(sse_from_events(events), "c", (events,), closed, media_type="text/event-stream")
 
+async def keep():
+    call = {"id": "w", "tool": "Bash", "status": "done", "payload": {"background": True}}
+    with Session(engine) as session:
+        session.add(AgentMessageModel(id=2, conversation_id="c", role="assistant", content="ok", tool_calls=[call]))
+        session.commit()
+    ends = agent._TurnEnds(engine, "c")
+    ends.release()
+    proc = await asyncio.create_subprocess_exec("sleep", "300", start_new_session=True)
+    kept_clis.kept["s"] = kept_clis.KeptCli(
+        provider_id="fake", proc=proc, loop=asyncio.get_running_loop(), open_tasks={"t"}, task_calls={"t": "w"},
+        on_background_end=ends.record,
+    )
+    return {"pid": proc.pid}
+
 with (
     patch("core.api.app.get_job_store", return_value=_make_mock_job_store()),
     patch("core.api.app.get_worker", return_value=_make_mock_worker()),
 ):
     app = create_app(registry=ServiceRegistry())
     app.add_api_route("/test-turn", stream)
+    app.add_api_route("/test-keep", keep)
     uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]), log_level="warning", timeout_graceful_shutdown=1)
 """
 
@@ -327,3 +343,17 @@ def test_a_quit_stores_running_work_as_lost(tmp_path: Path, mode: str, written: 
     )
     assert lookup["status"] == "error"
     assert "backgroundEnd" not in (lookup["payload"] or {})
+
+
+def test_a_quit_between_turns_stores_that_the_app_closed(tmp_path: Path) -> None:
+    """The stop signal kills a kept CLI, and its chat stores the cause before the backend exits."""
+    database = tmp_path / "chat.db"
+    with _running(tmp_path, _TURN_SERVER, "local", str(database), "") as server:
+        cli = server.call("/test-keep")["pid"]
+        assert server.stop(signal.SIGTERM) < _LIMIT_SECONDS
+        with pytest.raises(ProcessLookupError):
+            os.kill(cli, 0)
+    with contextlib.closing(sqlite3.connect(database)) as rows:
+        ((stored,),) = rows.execute("SELECT tool_calls FROM agent_messages WHERE role = 'assistant'").fetchall()
+    [call] = json.loads(stored)
+    assert (call["payload"].get("backgroundEnd"), call["payload"].get("backgroundReason")) == ("lost", "app_closed")

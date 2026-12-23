@@ -829,9 +829,9 @@ class _WakingChat:
         await self.app(scope, receive, send)
 
     async def settle(self) -> None:
-        """Wait for the wake turns that the server started."""
-        while agent_mod._WAKE_TASKS:
-            await asyncio.gather(*agent_mod._WAKE_TASKS)
+        """Wait for the wake turns and the saves of ends that the server started."""
+        while tasks := agent_mod._WAKE_TASKS | agent_mod._END_SAVES:
+            await asyncio.gather(*tasks)
 
     def rows(self) -> list[str]:
         """Read the stored messages.
