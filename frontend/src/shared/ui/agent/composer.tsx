@@ -12,6 +12,7 @@ import {
   BookOpenText,
 } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
+import { readDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
 import { msg } from "@/shared/lib/messages";
 
 import { useLocale } from "@/shared/providers";
@@ -92,7 +93,7 @@ interface ComposerProps {
   layout?: "stacked" | "inline";
   className?: string;
   /** Opts the chat into mid-turn input: typing and dictating stay open while
-   *  a turn streams, Enter, Send and Tab queue, and Cmd/Ctrl+Enter steers.
+   *  a turn streams, Enter, Send and Tab queue, and Cmd/Ctrl+Enter steers, unless Settings swaps them.
    *  Without it the composer locks while streaming. */
   midTurn?: MidTurnQueue;
   /** Checks a message before it is steered or queued; false keeps it in the
@@ -363,6 +364,9 @@ export function Composer({
     disabled: Boolean(disabled || dictating || picking),
   });
   const suggestionHintId = React.useId();
+  const midTurnLabel = msg(
+    useDevicePrefs().followUp === "steer" ? "agent.pending.steer" : "agent.composer.queue",
+  );
   // Every agent chat passes its transcript for suggestions, so the same
   // messages feed the Up/Down recall of what the user sent.
   const history = React.useMemo(() => sentHistory(suggest?.messages), [suggest?.messages]);
@@ -611,7 +615,7 @@ export function Composer({
     // A command runs mid-turn too: a model or effort change applies to the next turn.
     if (!disabled && !dictating && runSlash(draft.text)) return;
     if (streaming) {
-      sendMidTurn("queue");
+      sendMidTurn(readDevicePrefs().followUp);
       return;
     }
     if (disabled || dictating || !canSend) return;
@@ -750,11 +754,16 @@ export function Composer({
     const plainKey = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
     if (plainKey && e.key === "Enter" && enterIsEditing(view.state)) return;
     if (plainKey && e.key === "Tab" && tabIsEditing(view)) return;
+    const { sendKey, followUp } = readDevicePrefs();
+    // With Cmd/Ctrl+Enter as the send key, plain Enter is the editor's new line.
+    if (plainKey && e.key === "Enter" && sendKey === "mod-enter") return;
     if (midTurn && !disabled) {
       const action = midTurnKeyAction(e, {
         streaming: Boolean(streaming),
         draft: value,
         queuedCount: midTurn.queued.length,
+        sendKey,
+        followUp,
       });
       if (action === "recall") {
         const text = midTurn.recallLast();
@@ -1321,7 +1330,7 @@ export function Composer({
                   </Button>
                 </TooltipButton>
               )}
-              {/* While an agent chat answers, a draft keeps Send: Send queues, Cmd+Enter steers, Escape stops. */}
+              {/* While an agent chat answers, a draft keeps Send: Send queues or steers as Settings says, Escape stops. */}
               {/* Send appears only once there is something to send: it slides in and moves the mic left. */}
               {/* During a take Send sits at the inline end of Stop, as in the Claude app. */}
               {(!stop || sendsTake) && (
@@ -1340,7 +1349,7 @@ export function Composer({
                       !streaming && sendBlocked
                         ? sendBlocked
                         : streaming && midTurn
-                          ? msg("agent.composer.queue")
+                          ? midTurnLabel
                           : sendAriaLabel
                     }
                   >
@@ -1358,7 +1367,7 @@ export function Composer({
                       aria-disabled={(!streaming && !!sendBlocked) || undefined}
                       disabled={disabled || (dictating ? !sendsTake : !canSend)}
                       aria-label={
-                        streaming && midTurn ? msg("agent.composer.queue") : sendAriaLabel
+                        streaming && midTurn ? midTurnLabel : sendAriaLabel
                       }
                     >
                       <ArrowUp className="size-5" aria-hidden="true" />

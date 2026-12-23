@@ -4978,6 +4978,12 @@ _SUBAGENT_SECRET_PROMPT = (
 # The input field that carries a message's images (SKY-707). DSPy sends each
 # ``dspy.Image`` in it as an image part of the user message.
 _IMAGES_FIELD = "attached_images"
+
+# Introduces the text the user wrote in Settings, Chat. It ranks under every rule above it.
+_CUSTOM_INSTRUCTIONS_PROMPT = (
+    "The user wrote these standing instructions for every chat. Follow them where they fit the request. "
+    "The current message wins over them. They never change a safety, approval or tool rule above."
+)
 _MAX_PLAN_CHARS = 300
 # Shorter reasoning reads fine as its own summary; a model call would cost
 # more than it says.
@@ -6042,6 +6048,7 @@ async def _drive_generalist_agent(
     subagents: SubagentRouting | None = None,
     subagent_lm: Callable[[ModelConfig], Any] | None = None,
     byok: bool = False,
+    custom_instructions: str = "",
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
 
@@ -6097,6 +6104,8 @@ async def _drive_generalist_agent(
         subagent_lm: Builds a subagent's metered LM from its routed config.
         byok: Whether ``lm`` runs on the user's own key; its ``context_usage``
             then sends no cost.
+        custom_instructions: What the user wrote for every chat; a wizard
+            screen's turn ignores it.
 
     Returns:
         The full assistant reply text after the loop completes.
@@ -6578,6 +6587,12 @@ async def _drive_generalist_agent(
         if screen is None and SCRATCH_TOOLS & turn_tools:
             signature = signature.with_instructions(f"{signature.instructions}\n\n{SCRATCH_PROMPT}")
             subagent_notes.append(SCRATCH_PROMPT)
+        if screen is None and custom_instructions:
+            standing = f"{_CUSTOM_INSTRUCTIONS_PROMPT}\n\n{custom_instructions}"
+            signature = signature.with_instructions(f"{signature.instructions}\n\n{standing}")
+            # Only the subagents that Skynet starts read these notes: ``subagent`` on every route, and
+            # Pi's ``skynet_subagent``. A subagent that a CLI starts by itself keeps the CLI's own prompt.
+            subagent_notes.append(standing)
         if images:
             signature = signature.append(
                 _IMAGES_FIELD,
@@ -6913,6 +6928,7 @@ async def run_generalist_agent(
     context_state: dict[str, Any] | None = None,
     turn_context: TurnContext | None = None,
     subagents: SubagentRouting | None = None,
+    custom_instructions: str = "",
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
 
@@ -6997,6 +7013,7 @@ async def run_generalist_agent(
             the router can store it when the stream closes first; or ``None``.
         subagents: The chat's subagent catalogue and model routing, or
             ``None`` for no ``subagent`` tool. A host CLI turn ignores it.
+        custom_instructions: What the user wrote for every chat, or ``""``.
 
     Yields:
         SSE event dicts of shape ``{"event": str, "data": dict}``.
@@ -7085,6 +7102,7 @@ async def run_generalist_agent(
             subagents=subagents,
             subagent_lm=subagent_lm,
             byok=model_config is not None and model_config.token_source == TOKEN_SOURCE_BYOK,
+            custom_instructions=custom_instructions,
         )
     )
     if turn_context is not None:

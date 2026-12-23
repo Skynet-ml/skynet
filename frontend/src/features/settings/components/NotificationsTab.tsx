@@ -58,10 +58,21 @@ import { onLinkChange } from "@/shared/hooks/use-linked-account";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { RESOURCE_MODE_EVENT } from "@/shared/lib/resource-mode";
 import { hostedAppUrl } from "@/shared/lib/share-link";
+import { setDevicePrefs, useDevicePrefs, type DevicePrefs } from "@/shared/lib/device-prefs";
 import { msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
-import { CaretDown, Check, Clock, ListChecks } from "@/shared/ui/icons";
+import {
+  Bell,
+  BellSlash,
+  CaretDown,
+  ChatText,
+  Check,
+  Clock,
+  EyeSlash,
+  ListChecks,
+  SpeakerHigh,
+} from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { InlineWarningRow } from "@/shared/ui/inline-warning-row";
 import { NumberInput } from "@/shared/ui/number-input";
@@ -86,6 +97,7 @@ import {
   TableRow,
 } from "@/shared/ui/primitives/table";
 
+import { PrefSelect, PrefSwitch } from "./PrefRows";
 import { SlackConnectionSection } from "./SlackConnectionSection";
 
 const MIN_HOLD = 0;
@@ -348,6 +360,7 @@ export function prefetchNotifications(): void {
  * which channels. Every change saves at once.
  */
 export function NotificationsTab() {
+  const { notifyChat, notifySound } = useDevicePrefs();
   const { data: session } = useSession();
   const signedOut = !session?.user;
   const key = signedOut ? SIGNED_OUT_KEY : NOTIFICATIONS_KEY;
@@ -832,6 +845,28 @@ export function NotificationsTab() {
             </DropdownMenuContent>
           </DropdownMenu>
         </SettingsRow>
+      </section>
+
+      <section className="border-t border-border/40 pt-2">
+        <PrefSelect<DevicePrefs["notifyChat"]>
+          icon={ChatText}
+          label={msg("settings.notifications.chat")}
+          description={msg("settings.notifications.chat.description")}
+          value={notifyChat}
+          options={[
+            { value: "away", label: msg("settings.notifications.chat.away"), icon: EyeSlash },
+            { value: "always", label: msg("settings.notifications.chat.always"), icon: Bell },
+            { value: "never", label: msg("settings.notifications.chat.never"), icon: BellSlash },
+          ]}
+          onChange={(next) => setDevicePrefs({ notifyChat: next })}
+        />
+        <PrefSwitch
+          icon={SpeakerHigh}
+          label={msg("settings.notifications.sound")}
+          description={msg("settings.notifications.sound.description")}
+          checked={notifySound}
+          onChange={(next) => setDevicePrefs({ notifySound: next })}
+        />
       </section>
     </div>
   );

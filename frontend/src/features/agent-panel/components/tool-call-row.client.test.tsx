@@ -590,3 +590,57 @@ void test("only simple field names read as words", async () => {
   assert.deepEqual(labels, ["Owner name", "Owner name", "Base URL", "User ID", ...Object.keys(kept)]);
   await view.unmount();
 });
+
+void test("links in tool cards and ui blocks open in the built-in browser when Settings says so", async () => {
+  const { registerLinkOpener } = await import("@/shared/lib/in-app-links");
+  const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
+  const { NativeToolBody } = await import("./NativeToolBody");
+  const { LinkResultsCard } = await import("./ToolResultCards");
+  const { UiBlock } = await import("@/shared/ui/agent/ui-block-view");
+  const url = "https://example.com/docs";
+  const call: AgentToolCall = {
+    id: "links",
+    tool: "web_search",
+    reason: "",
+    status: "done",
+    startedAt: 0,
+    endedAt: 1,
+    payload: { arguments: {}, result: [{ title: "Docs", url }] },
+  };
+  const cards: Record<string, React.ReactNode> = {
+    "web hit": (
+      <NativeToolBody
+        status="done"
+        view={{ type: "web", target: "docs", hits: [{ title: "Docs", url }], text: "" }}
+      />
+    ),
+    "tool result": <LinkResultsCard call={call} />,
+    "ui block": <UiBlock source={`<link href="${url}">Docs</link>`} open={false} />,
+  };
+  const opened: string[] = [];
+  const unregister = registerLinkOpener((href) => opened.push(href) > 0);
+  // jsdom logs an error when a link that nobody stops tries to load its page.
+  const quiet = (e: Event) => e.preventDefault();
+  window.addEventListener("click", quiet);
+  try {
+    for (const [name, card] of Object.entries(cards)) {
+      const view = await mount(card);
+      const link = () => view.container.querySelector<HTMLAnchorElement>(`a[href="${url}"]`);
+      if (!link())
+        await React.act(async () => view.container.querySelector<HTMLElement>("button")?.click());
+      assert.ok(link(), `${name}: has a link`);
+      opened.length = 0;
+      setDevicePrefs({ linkTarget: "system" });
+      await React.act(async () => link()!.click());
+      assert.deepEqual(opened, [], `${name}: default`);
+      setDevicePrefs({ linkTarget: "app" });
+      await React.act(async () => link()!.click());
+      assert.deepEqual(opened, [url], name);
+      await view.unmount();
+    }
+  } finally {
+    window.removeEventListener("click", quiet);
+    setDevicePrefs(DEFAULT_DEVICE_PREFS);
+    unregister();
+  }
+});

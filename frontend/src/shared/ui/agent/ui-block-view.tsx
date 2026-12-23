@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { openInApp } from "@/shared/lib/in-app-links";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { Badge } from "@/shared/ui/primitives/badge";
@@ -137,6 +138,7 @@ function UiLink({ node }: { node: UiElement }) {
         title={str(node.props.title)}
         target="_blank"
         rel="noreferrer noopener"
+        onClick={(e) => openInApp(e, href)}
         className="text-primary underline underline-offset-2"
       >
         {node.children.length > 0 ? content : href}
