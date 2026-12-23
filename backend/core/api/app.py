@@ -25,6 +25,7 @@ import logging
 import os
 import signal
 import threading
+import time
 from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
 from copy import deepcopy
@@ -103,6 +104,7 @@ from .observability import (
 from .remote_mcp import mount_remote_mcp
 from .remote_mcp_repo import drain_judge_scores, register_repo_tools
 from .remote_mcp_routes import register_route_tools
+from .routers._helpers import closing_streams
 from .routers.account_data import create_account_data_router
 from .routers.account_security import create_account_security_router
 from .routers.accounts import create_accounts_router
@@ -534,6 +536,9 @@ html[data-app-sidebar="hidden"] .app-sidebar-header {
 # The Mac app kills a backend that still runs 15 s after the stop signal. Uvicorn may wait 5 s
 # (``main.run_server``), so the judge scores and the worker get this long each, in local mode only.
 _LOCAL_STOP_STEP_SECONDS = 3.0
+# The cloud kills the process 120 s after the stop signal (infra/terraform/modules/environment/services.tf,
+# stop_timeout). Every wait at the lifespan's end shares this one deadline, which counts from the signal.
+_STOP_SECONDS = 105.0
 
 _OPENAPI_TAGS = [
     {
@@ -563,7 +568,8 @@ def _graceful_shutdown_handler(
 
     Uvicorn's handler closes the server at once, and with it the tools of every running
     turn. So it waits until the scheduled chats ended or their time is over. Without a
-    running scheduled chat it follows immediately.
+    running scheduled chat it follows immediately. The time counts from here, also while
+    the worker's stop blocks the event loop.
 
     Any prior handler that is neither ``SIG_DFL`` nor ``SIG_IGN`` is invoked
     so an outer process supervisor can still respond.
@@ -571,7 +577,7 @@ def _graceful_shutdown_handler(
     Args:
         worker: The background worker to stop, or ``None`` when not yet started.
         loop: The app's event loop.
-        close_schedules: Starts the end of the scheduled chats and calls ``then`` after it; runs on the loop.
+        close_schedules: Starts the end of the scheduled chats and calls ``then`` after their time; runs on the loop.
         original_handler: The previously installed SIGTERM handler.
         signum: The signal number forwarded by the runtime.
         _frame: Unused; the original handler runs later, outside this frame.
@@ -579,7 +585,7 @@ def _graceful_shutdown_handler(
     logger.info("SIGTERM received, stopping worker gracefully")
     chained = callable(original_handler) and original_handler not in (signal.SIG_DFL, signal.SIG_IGN)
     then = partial(original_handler, signum, None) if chained else None
-    loop.call_soon_threadsafe(partial(close_schedules, then=then))
+    loop.call_soon_threadsafe(partial(close_schedules, then=then, since=time.monotonic()))
     if worker:
         worker.stop()
 
@@ -984,46 +990,47 @@ def create_app(
             for sig, original_handler in original_handlers.items():
                 if original_handler is not None:
                     signal.signal(sig, original_handler)
-            # First, because the Mac app kills a backend that takes too long to stop.
-            await asyncio.to_thread(app_terminal.close_all)
-            await asyncio.to_thread(quit_commands)
-            # A background judge score needs the app's database to store its outcome, so it ends first.
+            stop_at = loop.time() + _STOP_SECONDS - schedule_runner.seconds_closed
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(
-                    # The scores also ran while the scheduled chats finished, and the platform counts that time.
-                    asyncio.to_thread(drain_judge_scores, schedule_runner.seconds_closed),
-                    timeout=_LOCAL_STOP_STEP_SECONDS if settings.local_mode else None,
-                )
+                async with asyncio.timeout_at(stop_at):
+                    # First, because the Mac app kills a backend that takes too long to stop.
+                    await asyncio.to_thread(app_terminal.close_all)
+                    await asyncio.to_thread(quit_commands)
+                    # A background judge score needs the app's database to store its outcome, so it ends first.
+                    await asyncio.wait_for(
+                        # The scores also ran while the scheduled chats finished, and the platform counts that time.
+                        asyncio.to_thread(drain_judge_scores, schedule_runner.seconds_closed),
+                        timeout=_LOCAL_STOP_STEP_SECONDS if settings.local_mode else None,
+                    )
             if worker:
                 if settings.local_mode:
                     worker.stop(timeout=_LOCAL_STOP_STEP_SECONDS)
                 else:
-                    worker.stop()
+                    worker.stop(timeout=min(30.0, max(0.0, stop_at - loop.time())))
                 logger.info("Background worker stopped")
-            if queue_metrics_refresher:
-                queue_metrics_refresher.stop()
-            if orphan_sweeper:
-                orphan_sweeper.stop()
-            if stale_conversation_sweeper:
-                stale_conversation_sweeper.stop()
-            if staged_dataset_sweeper:
-                staged_dataset_sweeper.stop()
-            if openrouter_float_sweeper:
-                openrouter_float_sweeper.stop()
-            if issuing_funding_sweeper:
-                issuing_funding_sweeper.stop()
-            if embedding_sweeper:
-                embedding_sweeper.stop()
-            if notification_hold_sweeper:
-                notification_hold_sweeper.stop()
-            if continuous_sweeper:
-                continuous_sweeper.stop()
-            await schedule_runner.stop()
-            if tree_compactor:
-                tree_compactor.stop()
-            if loop_lag_monitor:
-                loop_lag_monitor.stop()
-            await close_transcription_http_client()
+            # Not ``wait_for``: its cancel would reach the cut turns a second time, while they store their cost.
+            await asyncio.wait(
+                {loop.create_task(schedule_runner.stop()), *closing_streams}, timeout=max(0.0, stop_at - loop.time())
+            )
+            for sweeper in (
+                queue_metrics_refresher,
+                orphan_sweeper,
+                stale_conversation_sweeper,
+                staged_dataset_sweeper,
+                openrouter_float_sweeper,
+                issuing_funding_sweeper,
+                embedding_sweeper,
+                notification_hold_sweeper,
+                continuous_sweeper,
+                tree_compactor,
+                loop_lag_monitor,
+            ):
+                # Each stop can wait 2 s for a daemon thread, which the exit ends anyway.
+                if sweeper and loop.time() < stop_at:
+                    sweeper.stop()
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout_at(stop_at):
+                    await close_transcription_http_client()
 
     app = FastAPI(
         title=APP_NAME,

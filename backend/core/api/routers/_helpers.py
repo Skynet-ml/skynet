@@ -255,6 +255,10 @@ def _turn_stats(
 # connection alive through proxy/LB idle timeouts (commonly 30-60s).
 SSE_KEEPALIVE_SECONDS = 15.0
 
+# The last steps of streams that the client or the server's stop closed. A chat turn stores its reply and
+# its cost there, after its request ended, so the app's stop waits for them.
+closing_streams: set[asyncio.Task] = set()
+
 
 async def sse_from_events(
     source: AsyncIterable[dict[str, Any]],
@@ -305,6 +309,8 @@ async def sse_from_events(
             yield f"{prefix}event: {name}\ndata: {payload}\n\n"
     finally:
         if next_event is not None:
+            closing_streams.add(next_event)
+            next_event.add_done_callback(closing_streams.discard)
             next_event.cancel()
 
 

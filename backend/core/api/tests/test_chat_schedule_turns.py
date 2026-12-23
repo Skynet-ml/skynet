@@ -1158,6 +1158,21 @@ async def test_the_first_stop_signal_ends_new_claims_and_then_the_running_turn(
     assert (other.lease_token, other.run_count) == (None, 0)
 
 
+async def test_a_blocked_worker_stop_does_not_lengthen_the_grace(world: _World) -> None:
+    """The grace counts from the signal, and so does the time that the judge wait gets (SCH-f-1)."""
+    await _loop_chat(world)
+    world.now = _next(world)
+    world.hold = asyncio.Event()
+    world.turns.append(["Never said."])
+    await world.runner.sweep()
+    await asyncio.wait_for(world.held.wait(), 60)
+    told = asyncio.Event()
+    world.runner.close(60.0, told.set, time.monotonic() - 61)
+    await asyncio.wait_for(told.wait(), 10)
+    assert world.runner.seconds_closed >= 61
+    await world.runner.stop()
+
+
 async def test_a_second_stop_does_not_cut_the_first_ones_result(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     """The signal and the lifespan both stop the runner; the run's cost is stored once."""
     await _loop_chat(world)
@@ -1306,12 +1321,14 @@ async def test_the_stop_signal_closes_the_schedules_at_once(local: bool) -> None
     else:
         waiting: list[Any] = []
 
-        def close(then: Any) -> None:
+        def close(then: Any, since: float) -> None:
             """Stand for the runner, whose runs still go on.
 
             Args:
                 then: The server's own stop.
+                since: The time of the signal.
             """
+            assert 0 <= time.monotonic() - since < 10
             waiting.append(then)
             closed.set()
 

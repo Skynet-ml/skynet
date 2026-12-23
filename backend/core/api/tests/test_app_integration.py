@@ -132,7 +132,7 @@ def test_lifespan_calls_get_worker(mock_worker, mock_job_store):
 def test_lifespan_drains_judge_scores_before_it_stops_the_worker(mock_worker, mock_job_store):
     """Shutdown waits for the background judge scores before it stops the worker."""
     order: list[str] = []
-    mock_worker.stop.side_effect = lambda: order.append("stop")
+    mock_worker.stop.side_effect = lambda **_limit: order.append("stop")
     with (
         patch("core.api.app.get_job_store", return_value=mock_job_store),
         patch("core.api.app.get_worker", return_value=mock_worker),

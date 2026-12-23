@@ -1307,6 +1307,37 @@ def test_a_lower_limit_during_a_run_also_holds_the_time_its_turn_sets(engine: En
     assert _row(engine, schedule_id).reason == "daily_limit"
 
 
+def test_a_new_time_that_needs_no_hold_drops_the_old_reason(engine: Engine) -> None:
+    """The card does not blame the limit for a time that the loop's turn set itself (SCH-f-2)."""
+    schedule_id = _add(engine, _NOON, kind="self_paced", interval=None)
+    now = _next(engine, schedule_id)
+    run = _claim(engine, schedule_id, now)
+    assert run is not None
+    _change(engine, schedule_id, lambda _session, row: set_limits(row, {"daily_limit_cents": 0}, now))
+    late = _TOMORROW - timedelta(minutes=10)
+    with Session(engine) as session:
+        assert set_next_run(session, run.token, schedule_id, timedelta(minutes=5), now) == _TOMORROW
+        assert set_next_run(session, run.token, schedule_id, timedelta(minutes=30), late) == late + timedelta(
+            minutes=30
+        )
+        session.commit()
+    assert _row(engine, schedule_id).reason is None
+
+
+def test_a_started_claim_that_is_given_back_shows_when_the_limit_lets_it_run(engine: Engine) -> None:
+    """The slot is due again, but the limit that the user lowered meanwhile holds it (SCH-f-2)."""
+    schedule_id = _add(engine, _NOON, kind="self_paced", interval=None)
+    now = _next(engine, schedule_id)
+    run = _claim(engine, schedule_id, now)
+    assert run is not None
+    _change(engine, schedule_id, lambda _session, row: set_limits(row, {"daily_limit_cents": 0}, now))
+    with Session(engine) as session:
+        release_run(session, schedule_id, run.token, now)
+        session.commit()
+    row = _row(engine, schedule_id)
+    assert (_next(engine, schedule_id), row.reason, row.run_count) == (_TOMORROW, "daily_limit", 0)
+
+
 def test_an_edit_does_not_skip_a_held_run_that_is_due(engine: Engine) -> None:
     """The new day came, but no worker claimed yet: a new limit must not move the run (SCH-e-2)."""
     schedule_id = _add(engine, _NOON, kind="calendar", interval=None, rule=_daily("18:00"))
