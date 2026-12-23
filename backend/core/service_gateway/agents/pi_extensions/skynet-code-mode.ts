@@ -36,10 +36,37 @@ type Script = { onMessage: (message: any) => void; done: (report: Report) => voi
 const START_MS = 20_000;
 // How long a stopped machine may take to report before its thread ends.
 const STOP_MS = 3_000;
-// What a script may print before the rest is only counted.
-const PRINTED_CHARS = 8 * 1024 * 1024;
+// The most bytes that leave a script: its logs, value and errors together, and the arguments of one call.
+// The bridge refuses a body of more than 32 MiB (pi_bridge.py), which also carries the saved machine.
+const SCRIPT_BYTES = 8 * 1024 * 1024;
+// Kept free of logs, so that the value or the error always arrives.
+const END_BYTES = 1024 * 1024;
+const CUT = "\n[The rest was not kept: the text is too long.]";
+const REJECTIONS = 10;
+const REJECTION_CHARS = 2_000;
 const STOPPED = "The script stopped before this call.";
+const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value) ?? "");
 const refusal = (error: string) => JSON.stringify({ ok: false, throws: true, error });
+
+/** Cuts a text until its JSON has at most this many bytes. */
+function fit(text: string, room: number): string {
+  let kept = text;
+  for (let size = bytes(kept); size > room; size = bytes(kept + CUT))
+    kept = kept.slice(0, Math.floor((kept.length * (room - CUT.length - 2)) / size));
+  return kept === text ? text : kept + CUT;
+}
+
+/** Limits what the end of a script adds to its logs. */
+function fitReport(report: Report, room: number): Report {
+  const { value, error, rejections } = report;
+  return {
+    ...report,
+    // The data repeats the text for the chat row, so it leaves first.
+    value: value && (bytes(value) <= room ? value : { text: fit(value.text, room) }),
+    error: error === undefined ? undefined : fit(String(error), room),
+    rejections: rejections.slice(0, REJECTIONS).map((text) => text.slice(0, REJECTION_CHARS)),
+  };
+}
 
 /** Finds a file of Pi's own dependencies, which Pi does not offer to extensions as imports. */
 function find(path: string): string {
@@ -184,6 +211,8 @@ async function runScript(machine: Machine, send: Send, limits: Limits, run: stri
   };
   const call = ({ id, kind, name, args }: { id: number; kind: string; name: string; args: string }) => {
     if (ended || used >= limits.calls) return machine.settle(run, id, refusal(ended ? STOPPED : limits.error));
+    if (Buffer.byteLength(args) > SCRIPT_BYTES)
+      return machine.settle(run, id, refusal(`${name}: the arguments are too large. The limit is 8 MiB.`));
     used++;
     const body = kind === "call" ? { seq: seq++, name, args: JSON.parse(args) } : JSON.parse(args);
     const start = () =>
@@ -209,14 +238,15 @@ async function runScript(machine: Machine, send: Send, limits: Limits, run: stri
   const report = await machine.run(run, code, computeMs, (message) => {
     if (message.type === "call") call(message);
     else if (message.type === "returned") drop();
-    else if (printed + message.part.length > PRINTED_CHARS) hidden++;
     else {
-      printed += message.part.length;
+      const size = Buffer.byteLength(message.part);
+      if (printed + size > SCRIPT_BYTES - END_BYTES) return void hidden++;
+      printed += size;
       output.push(JSON.parse(message.part));
     }
   });
   drop();
-  return { report, output, hidden, unsent };
+  return { report: fitReport(report, SCRIPT_BYTES - printed), output, hidden, unsent };
 }
 
 export default async function (pi: ExtensionAPI) {

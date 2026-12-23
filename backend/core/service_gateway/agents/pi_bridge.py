@@ -79,6 +79,8 @@ _PI_SETTINGS = {
     "quietStartup": True,
 }
 _STDOUT_LIMIT = 64 * 1024 * 1024
+# One step of a script carries at most 8 MiB of text and the saved machine, 8 MiB before base64.
+MAX_CODE_BODY_BYTES = 32 * 1024 * 1024
 _KEEPALIVE_SECONDS = 15.0
 # A model call that ignores its cancel must not hold the dropped stream's cleanup open.
 _CANCEL_WAIT_SECONDS = 5.0
@@ -437,14 +439,22 @@ class _BridgeApp:
             request: The incoming request with ``{step, ...}``.
 
         Returns:
-            A streamed JSON body with ``ok``, 404 when the turn has no code mode, or 401.
+            A streamed JSON body with ``ok``, 413 for a body past the limit, 404 when the turn has
+            no code mode, or 401.
         """
         if not self._authorized(request):
             return Response(status_code=401)
         code_step = getattr(self._handlers, "code_step", None)
         if code_step is None:
             return Response(status_code=404)
-        body = await request.json()
+        # The code of a script fills these bodies, so none is read whole before its size is known.
+        raw = bytearray()
+        async for chunk in request.stream():
+            raw += chunk
+            if len(raw) > MAX_CODE_BODY_BYTES:
+                error = f"The script sent too much data at once. The limit is {MAX_CODE_BODY_BYTES >> 20} MiB."
+                return JSONResponse({"ok": False, "error": error}, status_code=413)
+        body = json.loads(raw)
 
         async def reply() -> dict[str, Any]:
             """Run the step.

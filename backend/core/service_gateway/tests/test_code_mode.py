@@ -1395,6 +1395,58 @@ console.log("hidden line");
 
 
 @_needs_pi
+@pytest.mark.parametrize(
+    "end",
+    [
+        '"é".repeat(12_000_000)',
+        '({ rows: ["x".repeat(6_000_000)] })',
+        'log("x".repeat(6_000_000)); log("y".repeat(6_000_000)); "z".repeat(12_000_000)',
+        'throw new Error("x".repeat(12_000_000))',
+        'Promise.reject(new Error("x".repeat(12_000_000))); 1',
+    ],
+)
+async def test_real_pi_bounds_all_that_leaves_a_script(monkeypatch: pytest.MonkeyPatch, end: str) -> None:
+    """Logs, value and errors share one size limit, and the model still reads the start of the end.
+
+    Args:
+        monkeypatch: Measures the last step of the script.
+        end: The script.
+    """
+    sizes: list[int] = []
+    step = CodeMode.step
+
+    async def measured(self: CodeMode, body: dict[str, Any]) -> dict[str, Any]:
+        """Note the size of the end step without the saved machine.
+
+        Args:
+            self: Code mode.
+            body: The step.
+
+        Returns:
+            The answer.
+        """
+        if body["step"] == "end":
+            rest = {key: value for key, value in body.items() if key != "state"}
+            sizes.append(len(json.dumps(rest, ensure_ascii=False).encode()))
+        return await step(self, body)
+
+    monkeypatch.setattr(CodeMode, "step", measured)
+    (text,), _ = await _pi_turn(end, _tools(_Log()))
+    assert sizes[0] < 9 * 1024 * 1024
+    assert len(text) < 110_000
+    assert _part(text) or _part(text, "error")
+
+
+@_needs_pi
+async def test_real_pi_refuses_a_call_with_huge_arguments() -> None:
+    """The call does not run, and the script can go on."""
+    log = _Log()
+    (text,), _ = await _pi_turn(f'(await {_READ}({{ path: "x".repeat(9_000_000) }}).catch(String))', _tools(log))
+    assert "too large" in text
+    assert log.steps == []
+
+
+@_needs_pi
 async def test_real_pi_timers_wait_without_computing() -> None:
     """A script can wait and use timers, and the wait is not computing time."""
     code = """
