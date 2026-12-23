@@ -239,7 +239,7 @@ export function UserMessageRail({
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       transition={{ duration: reduceMotion ? 0 : 0.15 }}
-      className="absolute start-1 top-1/2 z-20 -translate-y-1/2"
+      className="absolute start-0 top-1/2 md:start-1 z-20 -translate-y-1/2"
       onKeyDown={(e) => {
         if (e.key === "Escape" && card != null) {
           e.stopPropagation();

@@ -2273,6 +2273,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         )}
       >
         <AgentThread
+          column
           className="overscroll-contain"
           streaming={shownStreaming}
           isEmpty={agent.messages.length === 0}
