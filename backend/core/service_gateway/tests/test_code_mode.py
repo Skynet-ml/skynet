@@ -46,6 +46,7 @@ from ..agents import subagents as subagents_module
 from ..agents.agent_program import AgentProgram
 from ..agents.approval_choices import DECLINE_NOTE_MAX_CHARS, post_approval_choice
 from ..agents.auto_review import AutoReviewVerdict
+from ..agents.background_calls import left_work_running
 from ..agents.browser_tools import BROWSER_TOOLS
 from ..agents.code_mode import (
     EVERYTHING,
@@ -3088,7 +3089,10 @@ async def test_a_command_of_a_script_is_recorded_under_its_own_row(
         event["data"] for event in events if event["event"] == "tool_start" and event["data"]["tool"] == "exec_command"
     ]
     assert row["parent_id"] == "code-1"
-    assert recorded == [row["id"]]
+    assert recorded == [f"{row['id']}\n"]
+    [end] = [event["data"] for event in events if event["event"] == "tool_end" and event["data"]["id"] == row["id"]]
+    # The start of the app keeps the record only for a row that reads as left running.
+    assert left_work_running({"tool": "exec_command", "payload": {"result": end["result"]}})
 
 
 async def test_an_approval_that_nobody_answers_is_no_decline(monkeypatch: pytest.MonkeyPatch) -> None:

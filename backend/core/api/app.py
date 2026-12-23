@@ -69,6 +69,7 @@ from ..local.chat_providers import kept_clis
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
 from ..notifications import configure_notification_preferences, start_notification_hold_sweeper
 from ..registry import ServiceRegistry
+from ..service_gateway.agents.background_calls import clear_crash_records
 from ..service_gateway.agents.chat_stop import lose_turns
 from ..service_gateway.agents.command_groups import sweep_crashed
 from ..service_gateway.agents.folder_workspace import sweep_stale_copies
@@ -854,6 +855,7 @@ def create_app(
             # The Mac setup agent's folder copies (SKY-997) do not outlive the app process that made them.
             await asyncio.to_thread(sweep_stale_copies)
             await asyncio.to_thread(sweep_crashed)
+            await asyncio.to_thread(clear_crash_records, getattr(job_store, "engine", None))
         for problem in oauth_config_problems():
             logger.warning("Connector OAuth misconfigured: %s", problem)
         # ``recover_pending_jobs`` is no longer required for correctness because

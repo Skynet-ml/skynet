@@ -17,6 +17,8 @@ from typing import Any, cast
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import event
+from sqlalchemy.exc import OperationalError
 
 from core.api.routers import agent_history, generalist_agent
 from core.api.routers.chat_share import create_chat_share_router
@@ -25,7 +27,7 @@ from core.api.tests.turn_ends import crash_app
 from core.config import settings
 from core.local.chat_providers import kept_clis
 from core.local.chat_providers.base import BackgroundEnded
-from core.service_gateway.agents import command_groups, host_shell
+from core.service_gateway.agents import background_calls, command_groups, host_shell
 from core.service_gateway.agents.local_command_runner import SessionTable
 from core.storage.models import AgentMessageModel
 
@@ -325,6 +327,225 @@ def test_a_fork_takes_the_end_of_a_skynet_command_that_is_known(
     with store._session_factory() as rows:
         stored = rows.query(AgentMessageModel).filter_by(conversation_id="c-1").one()
         assert "backgroundEnd" not in (stored.tool_calls or [])[0]["payload"]
+
+
+def _crash_with(store: _MemStore, *calls: str, pid: int = 2**30) -> Path:
+    """Crash the app with open work, and start it again.
+
+    Args:
+        store: The chat database.
+        calls: The calls that a process works for.
+        pid: The process. No live process has the default.
+
+    Returns:
+        The new crash record.
+    """
+    folder = Path(settings.local_state_dir) / "command-groups" / "crashed-calls"
+    before = set(folder.glob("*"))
+    command_groups.remember_calls(pid, calls)
+    crash_app(pid)
+    [record] = set(folder.glob("*")) - before
+    background_calls.clear_crash_records(store.engine)
+    return record
+
+
+def _command(call_id: str = "w", **end: str) -> dict[str, Any]:
+    """Build a stored Skynet command that its call left running.
+
+    Args:
+        call_id: The call.
+        end: The payload keys of its stored end.
+
+    Returns:
+        The call.
+    """
+    payload = {"result": "Process running with session ID 1\nOutput:\n", **end}
+    return {"id": call_id, "tool": "exec_command", "status": "done", "payload": payload}
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "logs"),
+    [
+        (".DS_Store", b"\x00\x01Bud1\xff\xfe\x80", 0),
+        ("notes.calls", b"other\n", 0),
+        ("f" * 32 + "-7.calls", None, 1),
+        ("f" * 32 + "-7.calls", b"\xff\xfe\nother\n", 1),
+        ("f" * 32 + "-7.calls", b"other\nhal", 1),
+    ],
+)
+def test_a_bad_file_beside_the_crash_records_breaks_no_chat(
+    chat: tuple[TestClient, _MemStore], caplog: pytest.LogCaptureFixture, name: str, content: bytes | None, logs: int
+) -> None:
+    """A chat reads the good records and the good lines, and the log names a damaged record one time (BA-e-1).
+
+    Args:
+        chat: The chat's owner and database.
+        caplog: Records the logs.
+        name: The bad file's name.
+        content: Its bytes, or None for a file that nobody may read.
+        logs: How often the log names it.
+    """
+    client, store = chat
+    _store_call(store, _command())
+    bad = _crash_with(store, "w").with_name(name)
+    bad.write_bytes(content or b"")
+    if content is None:
+        bad.chmod(0)
+    for _ in range(2):
+        assert _read(client) == ("lost", "app_closed")
+    good_lines = {"other"} if content and logs else set()
+    assert command_groups.crashed_calls() == {"w", *good_lines}
+    assert sum(name in record.getMessage() for record in caplog.records) == logs
+
+
+def test_a_crash_while_a_record_is_written_keeps_the_record_before(
+    chat: tuple[TestClient, _MemStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A kept CLI's record is written again at each park, and half a write does not replace it (BA-e-1).
+
+    Args:
+        chat: The chat's owner and database.
+        monkeypatch: Breaks the write.
+    """
+    client, store = chat
+    _store_call(store, _command())
+    command_groups.remember_calls(2**30, ["w"])
+    write = Path.write_bytes
+
+    def half(path: Path, data: bytes) -> int:
+        """Write a part of a file, as a crash or a full disk does.
+
+        Raises:
+            OSError: Always.
+        """
+        write(path, data[: len(data) // 2])
+        raise OSError("no space")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_bytes", half)
+        patch.setattr(Path, "write_text", lambda path, data, **_: half(path, data.encode()))
+        command_groups.remember_calls(2**30, ["another-call", "w"])
+    crash_app(2**30)
+    assert _read(client) == ("lost", "app_closed")
+
+
+def test_a_crash_record_stays_while_a_stored_row_needs_it(chat: tuple[TestClient, _MemStore]) -> None:
+    """Each start removes the records that no open row needs, also after a delete, and no other (BA-e-2).
+
+    Args:
+        chat: The chat's owner and database.
+    """
+    client, store = chat
+    _store_call(store, _command())
+    needed = _crash_with(store, "gone", "w")
+    # The same pid in a later run of the app, for work whose reply was never stored.
+    assert not _crash_with(store, "never-stored").exists()
+    # The app that runs now also has work, whose reply is not stored yet.
+    command_groups.remember_calls(2**30, ["live"])
+    live = command_groups._record_file(2**30)
+    assert live is not None
+    for _ in range(2):
+        command_groups.sweep_crashed()
+        background_calls.clear_crash_records(store.engine)
+        assert _read(client) == ("lost", "app_closed")
+    assert needed.exists()
+    assert client.delete("/agent/conversations/c-1").status_code == 204
+    background_calls.clear_crash_records(store.engine)
+    assert list(needed.parent.iterdir()) == []
+    assert live.with_suffix(".calls").exists()
+
+
+def test_a_crash_record_stays_for_an_open_row_inside_an_ended_row(chat: tuple[TestClient, _MemStore]) -> None:
+    """The record of a nested call stays while that call is open, whatever its parent row shows (BA-e-2).
+
+    Args:
+        chat: The chat's owner and database.
+    """
+    client, store = chat
+    _store_call(store, _command("script", backgroundEnd="completed"))
+    with store._session_factory() as session:
+        reply = session.query(AgentMessageModel).one()
+        reply.tool_calls = cast(Any, [*(reply.tool_calls or []), _command("nested", parentId="script")])
+        session.commit()
+    assert not _crash_with(store, "script").exists()
+    assert _crash_with(store, "nested", "unknown").exists()
+    _, nested = client.get("/agent/conversations/c-1").json()["messages"][0]["tool_calls"]
+    assert (nested["payload"]["backgroundEnd"], nested["payload"]["backgroundReason"]) == ("lost", "app_closed")
+
+
+def test_a_crash_record_goes_when_its_row_has_a_stored_end(chat: tuple[TestClient, _MemStore]) -> None:
+    """A stored end always wins, so its row needs no record (BA-e-2).
+
+    Args:
+        chat: The chat's owner and database.
+    """
+    client, store = chat
+    _store_call(store, _command(backgroundEnd="completed"))
+    assert not _crash_with(store, "w").exists()
+    assert _read(client) == ("completed", None)
+
+
+def test_two_starts_clear_the_crash_records_at_the_same_time(chat: tuple[TestClient, _MemStore]) -> None:
+    """While one start reads the chats, another one removes a record and finds a new crash (BA-e-2).
+
+    Args:
+        chat: The chat's owner and database.
+    """
+    client, store = chat
+    _store_call(store, _command())
+    needed = _crash_with(store, "w")
+    old, new = (needed.with_name(f"{letter * 32}-7.calls") for letter in "ab")
+    old.write_bytes(b"old\n")
+
+    def other_start(*_args: Any) -> None:
+        """Do what the other start does."""
+        old.unlink(missing_ok=True)
+        new.write_bytes(b"new\n")
+
+    event.listen(store.engine, "before_cursor_execute", other_start)
+    background_calls.clear_crash_records(store.engine)
+    event.remove(store.engine, "before_cursor_execute", other_start)
+    assert sorted(needed.parent.iterdir()) == sorted([needed, new])
+    assert _read(client) == ("lost", "app_closed")
+
+
+def test_a_database_that_fails_removes_no_crash_record(
+    chat: tuple[TestClient, _MemStore], caplog: pytest.LogCaptureFixture
+) -> None:
+    """The start goes on, and the next one tries again (BA-e-2).
+
+    Args:
+        chat: The chat's owner and database.
+        caplog: Records the logs.
+    """
+    _, store = chat
+    _store_call(store, _command())
+    record = _crash_with(store, "w")
+
+    def fail(*_args: Any) -> None:
+        """Fail as a database that went away.
+
+        Raises:
+            OperationalError: Always.
+        """
+        raise OperationalError("select", {}, Exception("gone"))
+
+    event.listen(store.engine, "before_cursor_execute", fail)
+    background_calls.clear_crash_records(store.engine)
+    event.remove(store.engine, "before_cursor_execute", fail)
+    assert record.exists()
+    assert "crash records" in caplog.text
+
+
+def test_a_bad_stored_row_does_not_stop_the_start(chat: tuple[TestClient, _MemStore]) -> None:
+    """A row that nobody can read keeps every crash record, because it can need one (BA-e-2).
+
+    Args:
+        chat: The chat's owner and database.
+    """
+    _, store = chat
+    _store_call(store, cast(Any, "not a call"))
+    assert _crash_with(store, "w").exists()
 
 
 def test_the_table_reads_the_real_reasons() -> None:

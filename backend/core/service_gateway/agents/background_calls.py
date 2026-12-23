@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import re
 import threading
 from collections.abc import Callable
@@ -27,8 +28,11 @@ from ...local.chat_providers.base import BackgroundEnded
 from ...storage.models import AgentConversationModel, AgentMessageModel
 from .attachment_sandbox import EXEC_COMMAND_TOOL, held_chat_runner
 from .cli_turn import _CODEX_MENTION, running_cli_calls, runs_in_background
+from .command_groups import crash_records
 from .host_shell import held_host_runner
 from .local_command_runner import STOPPED_BY_AGENT, SessionTable
+
+logger = logging.getLogger(__name__)
 
 # How ``exec_command`` says that its command still runs.
 RUNNING_COMMAND = re.compile(r"Process running with session ID (\d+)")
@@ -170,6 +174,37 @@ def end_background_call(engine: Engine, conversation_id: str, call_id: str, end:
                     mark_changed(row)
         session.commit()
     return True
+
+
+def clear_crash_records(engine: Engine | None) -> None:
+    """Remove each crash record that no stored call needs: its calls have an end, or their chat is gone.
+
+    A record is read before the chats. Its backend was dead by then and stores no more replies, so a call
+    that no chat has open now is never open later.
+
+    Args:
+        engine: The chat database, or None for a job store without one.
+    """
+    records = crash_records()
+    if engine is None or not records:
+        return
+    try:
+        with Session(engine) as session:
+            replies = session.scalars(select(AgentMessageModel.tool_calls), execution_options={"yield_per": 100})
+            # Every stored call counts, also one with a ``parentId`` inside another row, by the same test as the
+            # chat's reader. An id that no row has needs nothing, so it keeps no record.
+            still_open = {
+                call.get("id")
+                for calls in replies
+                for call in calls or []
+                if left_work_running(call) and not (call.get("payload") or {}).get("backgroundEnd")
+            }
+        for record, calls in records.items():
+            if calls.isdisjoint(still_open):
+                record.unlink(missing_ok=True)
+    except Exception:
+        # One bad row or file must not stop the start of the app.
+        logger.warning("Could not clear the crash records; the next start tries again", exc_info=True)
 
 
 def command_end_saver(
