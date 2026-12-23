@@ -289,6 +289,25 @@ void it("shows that a running helper waits for the user, in its row and in its c
   assert.ok(host.querySelector("[data-status-label]")!.textContent!.includes(msg("sidebar.chats.status_waiting")));
 });
 
+void it("lists one row for a helper with follow-ups, and its chat holds every task in order", async () => {
+  const ask = (id: string, task: string, helper?: string, over: Partial<AgentToolCall> = {}) =>
+    call(id, over, { kind: "subagent", arguments: { task, ...(helper ? { helper } : {}) }, result: `Did ${task}` });
+  const rows = (host: Element) => [...host.querySelectorAll("[data-subagent]")].map((el) => el.getAttribute("data-subagent"));
+  const turn = (...toolCalls: AgentToolCall[]): AgentMessage[] => [{ role: "assistant", content: "", toolCalls }];
+  publish(turn(ask("h1", "first"), ask("other", "alone"), ask("h2", "second", "h1"), ask("h3", "third", "h1")));
+  const host = await mount(<Pane initial={null} />);
+  assert.deepEqual(rows(host).sort(), ["h3", "other"]);
+  await click(host.querySelector('[data-subagent="h3"] button'));
+  const text = host.querySelector("[data-subagent-chat]")!.textContent!;
+  const places = ["Did first", "Did second", "Did third"].map((t) => text.indexOf(t));
+  assert.ok(places.every((p) => p >= 0) && places[0]! < places[1]! && places[1]! < places[2]!, text);
+  assert.ok(!text.includes("Did alone"));
+  await act(async () => {
+    publish(turn(ask("h1", "first", undefined, { status: "running", endedAt: null }), ask("h2", "second", "h1")));
+  });
+  assert.deepEqual(rows(host).sort(), ["h1", "h2"], "a task that still runs keeps its row and its Stop");
+});
+
 void it("reads a row's name, model and effort, status, time, calls, activity and report", () => {
   const items = listSubagents(savedTurn());
   assert.deepEqual(

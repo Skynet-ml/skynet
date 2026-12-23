@@ -232,6 +232,31 @@ export function subagentMessages(entry: SubagentEntry): AgentMessage[] {
   return messages;
 }
 
+/** The helper that a call runs: a follow-up names the helper of its first call. */
+function helperOf({ call }: SubagentEntry): string {
+  return str((call.payload?.arguments as Record<string, unknown> | undefined)?.helper) ?? call.id;
+}
+
+/**
+ * Keep one entry for each helper: its newest task. An older task that still runs keeps its own
+ * row, so its Stop stays in reach.
+ *
+ * Args:
+ *   items: The chat's subagent calls, newest first.
+ *
+ * Returns:
+ *   The entries to list, newest first.
+ */
+function onePerHelper(items: readonly SubagentEntry[]): SubagentEntry[] {
+  const listed = new Set<string>();
+  return items.filter((entry) => {
+    const helper = helperOf(entry);
+    if (listed.has(helper) && subagentEnd(entry.call).status !== "running") return false;
+    listed.add(helper);
+    return true;
+  });
+}
+
 /** The time now, ticking each second while `running`. */
 function useNow(running: boolean): number {
   const [now, setNow] = React.useState(() => Date.now());
@@ -451,7 +476,7 @@ type BackgroundRow =
 
 function backgroundRows(source: SubagentsSource | null, runs: readonly ChatRun[]): BackgroundRow[] {
   const rows: BackgroundRow[] = [
-    ...(source?.items ?? []).map((entry) => ({
+    ...onePerHelper(source?.items ?? []).map((entry) => ({
       kind: "subagent" as const,
       id: entry.call.id,
       state: subagentInfo(entry, 0).status,
@@ -586,10 +611,13 @@ function BackgroundList({
 
 function SubagentDetail({
   entry,
+  earlier,
   source,
   onBack,
 }: {
   entry: SubagentEntry;
+  /** The same helper's earlier tasks, oldest first. */
+  earlier: readonly SubagentEntry[];
   source: SubagentsSource;
   onBack: () => void;
 }) {
@@ -597,7 +625,7 @@ function SubagentDetail({
   const now = useNow(running);
   const info = subagentInfo(entry, now);
   const waiting = running && source.isWaiting?.(entry.call);
-  const messages = React.useMemo(() => subagentMessages(entry), [entry]);
+  const messages = React.useMemo(() => [...earlier, entry].flatMap(subagentMessages), [earlier, entry]);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex items-start gap-2 border-b border-border/40 px-3 py-2">
@@ -672,8 +700,21 @@ function SubagentDetail({
 function SubagentsBody({ ctx, tab }: TabProps) {
   const source = useSubagents();
   const select = (ref: string | null) => ctx.setTabRef?.(tab.id, ref);
-  const entry = source && tab.ref ? source.items.find((e) => e.call.id === tab.ref) : undefined;
-  if (source && entry) return <SubagentDetail entry={entry} source={source} onBack={() => select(null)} />;
+  const items = source?.items;
+  const at = items && tab.ref ? items.findIndex((e) => e.call.id === tab.ref) : -1;
+  const entry = items?.[at];
+  const earlier = React.useMemo(
+    () =>
+      items && entry
+        ? items
+            .slice(at + 1)
+            .filter((e) => helperOf(e) === helperOf(entry))
+            .reverse()
+        : [],
+    [items, at, entry],
+  );
+  if (source && entry)
+    return <SubagentDetail entry={entry} earlier={earlier} source={source} onBack={() => select(null)} />;
   return <BackgroundList source={source} ctx={ctx} onOpen={select} />;
 }
 
