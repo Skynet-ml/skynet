@@ -361,6 +361,7 @@ def pause_shared_schedules(session: Session, conversation_id: str, now: datetime
             ChatScheduleModel.conversation_id == conversation_id,
             or_(ChatScheduleModel.status == ACTIVE, ChatScheduleModel.run_now_at.is_not(None)),
         )
+        .order_by(ChatScheduleModel.id)
         .with_for_update()
     )
     for row in rows:
@@ -597,8 +598,8 @@ def lock_chats(session: Session, *where: ColumnElement[bool]) -> dict[str, str]:
         deleted a chat or given it to another owner.
     """
     # One lock order everywhere, or two transactions wait on each other: first the chat rows, in id order,
-    # then their schedule rows. A transaction that locks only one schedule needs no chat lock, and must not
-    # take one after it.
+    # then the schedule rows, in id order, then the sharing rows. A transaction that locks only schedules needs
+    # no chat lock, and must not take one after them.
     rows = session.execute(
         select(AgentConversationModel.id, AgentConversationModel.username)
         .where(*where)
@@ -608,7 +609,7 @@ def lock_chats(session: Session, *where: ColumnElement[bool]) -> dict[str, str]:
     return {row.id: row.username for row in rows}
 
 
-def delete_chat_schedules(session: Session, conversation_ids: list[str]) -> None:
+def delete_chat_schedules(session: Session, conversation_ids: list[str], username: str | None = None) -> int:
     """Delete the schedules of chats the user deletes; a running turn then loses its lease and stops.
 
     The foreign key does the same on PostgreSQL; the SQLite of the tests does not enforce it.
@@ -617,8 +618,24 @@ def delete_chat_schedules(session: Session, conversation_ids: list[str]) -> None
     Args:
         session: The open session.
         conversation_ids: The deleted chats.
+        username: An account that goes too: its schedules in the chats of other owners also go, and those chats
+            stay unlocked.
+
+    Returns:
+        The number of deleted schedules.
     """
-    session.execute(delete(ChatScheduleModel).where(ChatScheduleModel.conversation_id.in_(conversation_ids)))
+    which = ChatScheduleModel.conversation_id.in_(conversation_ids)
+    if username is not None:
+        # A chat that is newer than the caller's lock stays out: its schedules go with it.
+        own_chats = select(AgentConversationModel.id).where(AgentConversationModel.username == username)
+        which = or_(
+            which, (ChatScheduleModel.username == username) & ChatScheduleModel.conversation_id.not_in(own_chats)
+        )
+    ids = session.scalars(
+        select(ChatScheduleModel.id).where(which).order_by(ChatScheduleModel.id).with_for_update()
+    ).all()
+    session.execute(delete(ChatScheduleModel).where(ChatScheduleModel.id.in_(ids)))
+    return len(ids)
 
 
 def schedule_marks(session: Session, conversation_ids: list[str]) -> dict[str, Literal["active", "needs_user"]]:

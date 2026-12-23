@@ -89,7 +89,6 @@ from ..storage.models import (
     BillingOpenRouterKeyModel,
     BillingProviderKeyModel,
     ChatMediaModel,
-    ChatScheduleModel,
     ChatShareGrantModel,
     ChatShareLinkModel,
     ConversationEmbeddingModel,
@@ -130,7 +129,7 @@ from ..storage.models import (
     WebAuthnChallengeModel,
     WebAuthnCredentialModel,
 )
-from ..worker.chat_schedules import lock_chats
+from ..worker.chat_schedules import delete_chat_schedules, lock_chats
 from .routers.constants import TERMINAL_STATUSES
 
 EXPORT_FORMAT = "skynet-account-export/v2"
@@ -148,12 +147,15 @@ class AccountDeletionSummary:
         deleted_rows: Rows hard-deleted across every table the account owned.
         anonymized_rows: Retained rows whose identity link was severed
             (financial, audit, and telemetry records).
+        conversation_ids: The deleted chats, whose turns the caller stops
+            after the commit.
         trees: The tree purge, whose unused packs
             :func:`tree_purge.delete_unused_packs` deletes after the commit.
     """
 
     deleted_rows: int
     anonymized_rows: int
+    conversation_ids: list[str]
     trees: tree_purge.TreePurgeSummary
 
 
@@ -873,12 +875,11 @@ def delete_account(
     _run_delete(delete(ArtifactJobModel).where(ArtifactJobModel.username == username))
     _run_delete(delete(ArtifactConnectorGrantModel).where(ArtifactConnectorGrantModel.username == username))
 
+    # Only the account's own chats: these locks last until the commit, so also while the registry deletes
+    # the images, and the new owner of a chat that this account gave away must not wait for that.
+    conversation_ids = list(lock_chats(session, AgentConversationModel.username == username))
     # A schedule of this account can live in a chat that now belongs to another owner.
-    schedule_chats = select(ChatScheduleModel.conversation_id).where(ChatScheduleModel.username == username)
-    chat_owners = lock_chats(
-        session, or_(AgentConversationModel.username == username, AgentConversationModel.id.in_(schedule_chats))
-    )
-    conversation_ids = [chat_id for chat_id, owner in chat_owners.items() if owner == username]
+    deleted += delete_chat_schedules(session, conversation_ids, username)
     if conversation_ids:
         _run_delete(
             delete(AgentFeedbackReportModel).where(AgentFeedbackReportModel.conversation_id.in_(conversation_ids))
@@ -887,18 +888,20 @@ def delete_account(
         _run_delete(delete(AgentScratchFileModel).where(AgentScratchFileModel.conversation_id.in_(conversation_ids)))
         _run_delete(delete(ChatShareLinkModel).where(ChatShareLinkModel.conversation_id.in_(conversation_ids)))
         _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.conversation_id.in_(conversation_ids)))
-    # Only in the locked chats; a schedule in a chat that is newer than the lock goes with its chat below.
-    _run_delete(
-        delete(ChatScheduleModel).where(
-            ChatScheduleModel.username == username, ChatScheduleModel.conversation_id.in_(list(chat_owners))
-        )
-    )
     _run_delete(delete(ScheduleRunModel).where(ScheduleRunModel.username == username))
     _run_delete(delete(ChatShareLinkModel).where(ChatShareLinkModel.created_by == username))
     _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.grantee_username == username))
     _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.created_by == username))
     _run_delete(delete(ConversationEmbeddingModel).where(ConversationEmbeddingModel.username == username))
-    _run_delete(delete(AgentConversationModel).where(AgentConversationModel.username == username))
+    deleted_chats = list(
+        session.scalars(
+            delete(AgentConversationModel)
+            .where(AgentConversationModel.username == username)
+            .returning(AgentConversationModel.id),
+            execution_options={"synchronize_session": False},
+        )
+    )
+    deleted += len(deleted_chats)
 
     # Passkey sign-in writes its passkey row, then the user row, so passkey
     # rows go before the user lock. Email-code sign-in writes the user row,
@@ -1034,4 +1037,6 @@ def delete_account(
     # deletes it. purge_user and the registry delete ran every other check that can fail the deletion.
     deleted += tree_purge.purge_user_shards(trees)
 
-    return AccountDeletionSummary(deleted_rows=deleted, anonymized_rows=anonymized, trees=trees)
+    return AccountDeletionSummary(
+        deleted_rows=deleted, anonymized_rows=anonymized, conversation_ids=deleted_chats, trees=trees
+    )

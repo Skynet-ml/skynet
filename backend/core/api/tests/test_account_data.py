@@ -50,6 +50,7 @@ from ...storage import tree_purge
 from ...storage.models import (
     AgentConversationModel,
     AgentFeedbackReportModel,
+    AgentMessageModel,
     AgentStepModel,
     ApiTokenModel,
     AppThemePreferenceModel,
@@ -406,7 +407,7 @@ def test_delete_removes_every_setup_draft_of_the_account(harness: SimpleNamespac
 
 
 def test_delete_removes_a_schedule_whose_chat_belongs_to_another_user(harness: SimpleNamespace) -> None:
-    """A schedule keeps its owner when its chat changes hands, so the owner's deletion must find it.
+    """A schedule keeps its owner when its chat changes hands; only the schedule goes, not the new owner's chat.
 
     Args:
         harness: The test client and its engine.
@@ -415,6 +416,7 @@ def test_delete_removes_a_schedule_whose_chat_belongs_to_another_user(harness: S
     with Session(harness.engine) as session:
         session.add(AgentConversationModel(id="chat-given", username=_OTHER, title="Chat"))
         session.flush()
+        session.add(AgentMessageModel(conversation_id="chat-given", role="user", content="The new owner's words."))
         for username in (_EMAIL, _OTHER):
             session.add(
                 ChatScheduleModel(
@@ -445,6 +447,44 @@ def test_delete_removes_a_schedule_whose_chat_belongs_to_another_user(harness: S
     with Session(harness.engine) as session:
         assert session.scalars(select(ChatScheduleModel.username)).all() == [_OTHER]
         assert session.scalars(select(ScheduleRunModel.username)).all() == [_OTHER]
+        assert session.scalars(select(AgentMessageModel.content)).all() == ["The new owner's words."]
+
+
+def test_delete_stops_only_the_chats_that_it_deleted(harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A chat that changes hands while the deletion begins keeps its new owner's turn.
+
+    Args:
+        harness: The test client and its engine.
+        monkeypatch: Moves the chat and records the stops.
+    """
+    with Session(harness.engine) as session:
+        session.add_all(
+            [AgentConversationModel(id=name, username=_EMAIL, title="Chat") for name in ("chat-given", "chat-kept")]
+        )
+        session.commit()
+
+    def give_then_delete(session: Session, username: str) -> account_data_service.AccountDeletionSummary:
+        """Give one chat away, then delete the account.
+
+        Args:
+            session: The route's session.
+            username: The account.
+
+        Returns:
+            The real result.
+        """
+        session.execute(
+            update(AgentConversationModel).where(AgentConversationModel.id == "chat-given").values(username=_OTHER)
+        )
+        return delete_account(session, username)
+
+    stopped: list[str] = []
+    monkeypatch.setattr(account_data_mod, "delete_account", give_then_delete)
+    monkeypatch.setattr(account_data_mod, "stop_deleted_chat", stopped.append)
+
+    assert harness.client.post("/account/delete").status_code == 200
+
+    assert stopped == ["chat-kept"]
 
 
 def _seed_feedback_report(engine: Engine, username: str) -> None:
