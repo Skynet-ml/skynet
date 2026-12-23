@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { createRoot } from "react-dom/client";
-import { history } from "prosemirror-history";
+import { closeHistory, history } from "prosemirror-history";
 import { Fragment, Slice, type Mark, type Node as PMNode } from "prosemirror-model";
 import { liftListItem, wrapInList } from "prosemirror-schema-list";
 import { setBlockType, toggleMark } from "prosemirror-commands";
@@ -46,7 +46,14 @@ import { ModelTagLogo } from "../model-tag-token";
 import { modelTagKey, sameTags, type TaggableModel } from "../model-tags";
 import { NO_PARTS, sameParts, type ModelParts } from "../model-parts";
 import type { ModelTag } from "../types";
-import { normalizeLink, parseDraft, parseMarkdown, schema, serializeMarkdown, serializeTagged } from "./markdown";
+import {
+  normalizeLink,
+  parseDraft,
+  parseMarkdown,
+  schema,
+  serializeMarkdown,
+  serializeTagged,
+} from "./markdown";
 import { markdownInputRules, markdownKeymaps } from "./rules";
 import { EXTERNAL, docModelTokens, modelsLoaded, tagRecordPlugin } from "./tag-records";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
@@ -127,6 +134,21 @@ export interface RichEditorHandle {
   focus: () => void;
 }
 
+/** What an editor had when it closed. Markdown cannot hold all of it, such as blank lines. */
+export interface KeptDocument {
+  /** The document and cursor, with the Undo history and the ranges that the user typed. */
+  state: EditorState;
+  /** The draft that the document wrote. A different draft came from outside and replaces it. */
+  text: string;
+  tags: readonly ModelTag[];
+  parts: ModelParts;
+  /** Whether the first list of models arrived. */
+  modelsSeen: boolean;
+}
+
+const isBlank = (doc: PMNode) =>
+  doc.textContent === "" && doc.childCount === 1 && doc.firstChild?.type === N.paragraph;
+
 interface RichMarkdownEditorProps {
   /** The draft as Markdown. */
   value: string;
@@ -135,6 +157,10 @@ interface RichMarkdownEditorProps {
   /** The places in `value` that the user did not write. Without it, a changed `value` has none. */
   parts?: ModelParts;
   onChange: (text: string, tags: ModelTag[], parts: ModelParts) => void;
+  /** What to open with. Without it, `value` is parsed. */
+  kept?: KeptDocument;
+  /** Gets what to keep when the editor closes. */
+  onClose?: (kept: KeptDocument) => void;
   /** Runs before the editor's own keys; true means the host handled the key. */
   onKeyDown?: (event: KeyboardEvent, view: EditorView) => boolean;
   /** Runs before the editor's own paste; true means the host handled it. */
@@ -469,6 +495,8 @@ export function RichMarkdownEditor({
   tags,
   parts,
   onChange,
+  kept,
+  onClose,
   onKeyDown,
   onPaste,
   onSelectionChange,
@@ -491,15 +519,27 @@ export function RichMarkdownEditor({
   const [view, setView] = React.useState<EditorView | null>(null);
   const [state, setState] = React.useState<EditorState | null>(null);
   // The latest props, so the editor's plugins never call a stale handler.
-  const props = React.useRef({ onChange, onKeyDown, onPaste, onSelectionChange, onFocus, onBlur });
+  const props = React.useRef({
+    onChange,
+    onClose,
+    onKeyDown,
+    onPaste,
+    onSelectionChange,
+    onFocus,
+    onBlur,
+  });
   React.useLayoutEffect(() => {
-    props.current = { onChange, onKeyDown, onPaste, onSelectionChange, onFocus, onBlur };
+    props.current = { onChange, onClose, onKeyDown, onPaste, onSelectionChange, onFocus, onBlur };
   });
   const paintRef = React.useRef(paint);
   // Only the first list of models tags what stands in the text; a later one could change its host.
-  const modelsSeen = React.useRef(false);
-  // The text and tags this editor last sent to the host; a different value came from outside.
-  const emitted = React.useRef({ text: value, tags: tags ?? [], parts: parts ?? NO_PARTS });
+  const modelsSeen = React.useRef(kept?.modelsSeen ?? false);
+  // The text, tags and parts this editor last sent to the host; a different value came from outside.
+  const emitted = React.useRef<Pick<KeptDocument, "text" | "tags" | "parts">>(
+    kept
+      ? { text: kept.text, tags: kept.tags, parts: kept.parts }
+      : { text: value, tags: tags ?? [], parts: parts ?? NO_PARTS },
+  );
   const [focused, setFocused] = React.useState(false);
   const [popupFocus, setPopupFocus] = React.useState(false);
   const [stylesOpen, setStylesOpen] = React.useState(false);
@@ -517,48 +557,57 @@ export function RichMarkdownEditor({
     const host = hostRef.current;
     if (!host) return;
     const records = tagRecordPlugin(() => paintRef.current?.models ?? []);
-    const view = new EditorView(host, {
-      state: EditorState.create({
-        doc: parseDraft(value, tags, parts),
-        plugins: [
-          records.plugin,
-          new Plugin({
-            props: {
-              handleKeyDown: (v, e) => {
-                if (v.composing || e.isComposing || e.keyCode === 229) return false;
-                return props.current.onKeyDown?.(e, v) ?? false;
-              },
-              handlePaste: (v, e) => {
-                if (props.current.onPaste?.(e, v)) return true;
-                const text = e.clipboardData?.getData("text/plain") ?? "";
-                const { from, to, empty: none } = v.state.selection;
-                const href = /^https?:\/\/\S+$/i.test(text.trim()) ? normalizeLink(text) : null;
-                if (none || !href || v.state.selection.$from.parent.type.spec.code) return false;
-                v.dispatch(v.state.tr.addMark(from, to, M.link.create({ href })));
-                return true;
-              },
-              handleDOMEvents: {
-                focus: () => {
-                  setFocused(true);
-                  props.current.onFocus?.();
-                  return false;
-                },
-                blur: () => {
-                  setFocused(false);
-                  props.current.onBlur?.();
-                  return false;
-                },
-              },
-              clipboardTextParser: parseClipboardText,
-              clipboardTextSerializer: clipboardMarkdown,
+    const plugins = [
+      records.plugin,
+      new Plugin({
+        props: {
+          handleKeyDown: (v, e) => {
+            if (v.composing || e.isComposing || e.keyCode === 229) return false;
+            return props.current.onKeyDown?.(e, v) ?? false;
+          },
+          handlePaste: (v, e) => {
+            if (props.current.onPaste?.(e, v)) return true;
+            const text = e.clipboardData?.getData("text/plain") ?? "";
+            const { from, to, empty: none } = v.state.selection;
+            const href = /^https?:\/\/\S+$/i.test(text.trim()) ? normalizeLink(text) : null;
+            if (none || !href || v.state.selection.$from.parent.type.spec.code) return false;
+            v.dispatch(v.state.tr.addMark(from, to, M.link.create({ href })));
+            return true;
+          },
+          handleDOMEvents: {
+            focus: () => {
+              setFocused(true);
+              props.current.onFocus?.();
+              return false;
             },
-          }),
-          markdownInputRules(),
-          ...markdownKeymaps(),
-          history(),
-          paintPlugin(paintRef),
-        ],
+            blur: () => {
+              setFocused(false);
+              props.current.onBlur?.();
+              return false;
+            },
+          },
+          clipboardTextParser: parseClipboardText,
+          clipboardTextSerializer: clipboardMarkdown,
+        },
       }),
+      markdownInputRules(),
+      ...markdownKeymaps(),
+      history(),
+      paintPlugin(paintRef),
+    ];
+    let state: EditorState;
+    if (kept) {
+      // Only the Undo history and the typed ranges have a key, so all other plugins start new.
+      state = kept.state.reconfigure({ plugins });
+      // The new view counts its compositions from the start, so none may join an old Undo step.
+      state = state.apply(closeHistory(state.tr));
+    } else {
+      const doc = parseDraft(value, tags, parts);
+      state = EditorState.create({ doc, selection: Selection.atEnd(doc), plugins });
+    }
+    setEmpty(isBlank(state.doc));
+    const view = new EditorView(host, {
+      state,
       dispatchTransaction(tr) {
         records.stamp(tr);
         const { state: next, transactions } = view.state.applyTransaction(tr);
@@ -566,11 +615,7 @@ export function RichMarkdownEditor({
         // The first list of models can tag typed names with no change of the text.
         const docChanged = transactions.some((one) => one.docChanged);
         if (docChanged) {
-          setEmpty(
-            next.doc.textContent === "" &&
-              next.doc.childCount === 1 &&
-              next.doc.firstChild?.type === N.paragraph,
-          );
+          setEmpty(isBlank(next.doc));
           if (!tr.getMeta(EXTERNAL)) {
             const sent = serializeTagged(next.doc);
             emitted.current = sent;
@@ -591,6 +636,8 @@ export function RichMarkdownEditor({
       view.dispatch(view.state.tr.setSelection(Selection.atEnd(view.state.doc)));
     }
     return () => {
+      const { state } = view;
+      props.current.onClose?.({ state, ...emitted.current, modelsSeen: modelsSeen.current });
       view.destroy();
       viewRef.current = null;
       setView(null);

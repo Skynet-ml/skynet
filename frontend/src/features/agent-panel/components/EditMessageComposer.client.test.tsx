@@ -104,8 +104,9 @@ after(() => dom.window.close());
 // A test that fails leaves its chat in the page; the child then hangs and shows no message.
 const open = new Set<() => Promise<void>>();
 afterEach(async () => {
-  for (const unmount of open) await unmount();
+  uploadsFail = false;
   uploadsWait = null;
+  for (const unmount of open) await unmount();
 });
 
 const notes: string[] = [];
@@ -429,7 +430,7 @@ void test("an edit opens with each stored tag as a chip, and its place moves wit
 const formatted: Record<string, string> = {
   "bold beside the tag": `**ask** ${GPT_HIGH} **to check** @src/__init__.py`,
   "bold over the tag": `**ask ${GPT_HIGH} now** and read @src/app.ts`,
-  "code, a link and a mention with a star": `run \`a*b\` ${GPT_HIGH} with @src/a\\*b.ts and [docs](https://a.test/x_y)`,
+  "code, a link and a mention with a star": `run \`a*b\` ${GPT_HIGH} with @src/a*b.ts and [docs](https://a.test/x_y)`,
   "a list and a strike": `- first *thing*\n- ~~old~~ ${GPT_HIGH} reads @src/__init__.py`,
 };
 for (const [kind, content] of Object.entries(formatted)) {
@@ -459,6 +460,20 @@ for (const [kind, content] of Object.entries(formatted)) {
     }
   });
 }
+
+void test("an edit of a message with no tag keeps the path of a mention", async () => {
+  for (const content of ["read @src/__init__.py", "read @lib/_x_/y.ts"]) {
+    const chat = await mountChat({ content });
+    assert.equal(chat.text(), content);
+    await chat.caret();
+    await chat.keys(" now");
+    await React.act(async () =>
+      chat.form()!.querySelector<HTMLElement>('button[type="submit"]')!.click(),
+    );
+    assert.equal(chat.saved[0]!.content, `${content} now`);
+    await chat.unmount();
+  }
+});
 
 void test("a message from an older version, with no places for its tags, opens as plain text and sends", async () => {
   for (const content of [`ask ${GPT_HIGH}`, "ask"]) {
@@ -775,7 +790,6 @@ void test("the message's files need no upload, and a failed added file holds the
     chat.saved[0]!.options.media!.map((m) => m.id),
     ["old", "doc"],
   );
-  uploadsFail = false;
   await chat.unmount();
 });
 

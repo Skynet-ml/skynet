@@ -91,6 +91,7 @@ async function mountPanel(first: DraftView, extra: Extra = {}, keepStorage = fal
     return (
       <Composer
         chatKey={drafts.draftId}
+        editorDocs={drafts.editorDocs}
         value={drafts.draft}
         modelTags={drafts.modelTags}
         onChange={drafts.changeDraft}
@@ -142,7 +143,7 @@ void test("the composer shows each chat's own text, and Undo does not cross chat
   await p.show(chat("a"));
   assert.equal(p.view().state.doc.textContent, "alpha");
   await React.act(async () => void undo(p.view().state, p.view().dispatch));
-  assert.equal(p.drafts().draft, "alpha");
+  assert.equal(p.drafts().draft, "", "Undo works on this chat's own text");
   await p.show(chat("b"));
   assert.equal(p.view().state.doc.textContent, "beta");
   await p.unmount();
@@ -375,6 +376,10 @@ void test("each chat keeps its own tag records, also over a reload", async () =>
   assert.equal(chips(p.container), "");
   await p.show(chat("a"));
   assert.match(chips(p.container), /GPT-6.*High/s);
+  await React.act(async () => {
+    const { tr } = p.view().state;
+    p.view().dispatch(tr.setSelection(TextSelection.atStart(tr.doc)));
+  });
   await p.type("please ");
   const moved = [{ ...TAG, at: [[11, 22]] }];
   assert.deepEqual(p.drafts().modelTags, moved, "the place moves with the text");
@@ -489,6 +494,193 @@ for (const [kind, ...blocks] of [
     assert.deepEqual(await typed(reloaded), stayed);
   });
 }
+
+type Panel = Awaited<ReturnType<typeof mountPanel>>;
+/** Types each character as a key, with the editor's own rules. A new line is Shift+Enter. */
+const keys = (p: Panel, text: string) =>
+  React.act(async () => {
+    for (const char of text) {
+      const view = p.view();
+      if (char === "\n") {
+        const init = { key: "Enter", shiftKey: true, bubbles: true, cancelable: true };
+        view.dom.dispatchEvent(new KeyboardEvent("keydown", init));
+        continue;
+      }
+      const { from, to } = view.state.selection;
+      const insert = () => view.state.tr.insertText(char, from, to);
+      if (!view.someProp("handleTextInput", (f) => f(view, from, to, char, insert)))
+        view.dispatch(insert());
+    }
+  });
+const all = (p: Panel) => {
+  const { doc, selection } = p.view().state;
+  const { draft, modelTags } = p.drafts();
+  return { doc: doc.toJSON() as unknown, cursor: selection.toJSON() as unknown, draft, modelTags };
+};
+const SHALOM = String.fromCodePoint(0x05e9, 0x05dc, 0x05d5, 0x05dd);
+for (const typed of [
+  "hi",
+  "    four spaces",
+  "\ttab",
+  "two  spaces  inside  ",
+  "a\n\n\nb",
+  "a\n    b",
+  "ends with lines\n\n",
+  "-   x",
+  "- a\n  b",
+  "- a\n- b",
+  "1.   x",
+  "##   x",
+  "# title ",
+  "> quote\n   more",
+  "```\n    a*b\n\n  c",
+  "`a  b` and **bold ** and *it*",
+  "**bold**",
+  "2 * 3 * 4 _x_ \\ [a](b",
+  "  @src/__init__.py  ",
+  "@GPT-6 ",
+  "  @GPT-6  and @GPT-6",
+  "-   @GPT-6 x",
+  `    ${SHALOM}  ${SHALOM}\n\n\n  ${SHALOM}`,
+  `-   ${SHALOM} @GPT-6 `,
+]) {
+  for (const back of [0, 1]) {
+    const where = back ? "in the text" : "at the end";
+    void test(`${JSON.stringify(typed)} with the cursor ${where} is the same after a chat change`, async () => {
+      const fill = async () => {
+        const p = await mountPanel(chat("a"), { models });
+        await keys(p, typed);
+        await React.act(async () => {
+          const { tr, selection } = p.view().state;
+          p.view().dispatch(tr.setSelection(TextSelection.create(tr.doc, selection.from - back)));
+        });
+        return p;
+      };
+      // This panel never leaves the chat, so its next key is the one to match.
+      const stayed = await fill();
+      await keys(stayed, "!");
+      const p = await fill();
+      const before = all(p);
+      await p.show(chat("b"));
+      await keys(p, "other");
+      await p.show(chat("a"));
+      assert.deepEqual(all(p), before);
+      await keys(p, "!");
+      assert.deepEqual(all(p), all(stayed));
+      await p.unmount();
+      await stayed.unmount();
+    });
+  }
+}
+
+void test("a draft with no kept document opens with the cursor at its end", async () => {
+  const p = await mountPanel(chat("a"));
+  await p.type("kept");
+  const { draftId } = p.drafts();
+  await React.act(async () => p.view().focus());
+  await React.act(
+    async () => void p.drafts().fillChat("f", { text: "forked words", modelTags: [], modelParts: [] }),
+  );
+  await p.show(chat("f"));
+  await keys(p, " more");
+  assert.equal(p.drafts().draft, "forked words more");
+  await React.act(async () => p.drafts().setDraftOf(draftId, (text) => `${text} late`));
+  await p.show(chat("a"));
+  await keys(p, "!");
+  assert.equal(p.drafts().draft, "kept late!", "text from outside replaces the kept document");
+  await p.unmount();
+  const reloaded = await mountPanel(chat("a"), {}, true);
+  await keys(reloaded, "!");
+  assert.equal(reloaded.drafts().draft, "kept late!!");
+  await reloaded.unmount();
+});
+
+const listed = [
+  { value: "openai/one", label: "Model One" },
+  { value: "openai/one-b", label: "Model One B" },
+] as unknown as NonNullable<Extra["models"]>;
+const undoIn = (p: Panel) => React.act(async () => void undo(p.view().state, p.view().dispatch));
+for (const [first, rest, name] of [
+  ["@Model O", "ne ", "Model One"],
+  ["@Model One", " B ", "Model One B"],
+] as const) {
+  void test(`${JSON.stringify(first)} typed before a chat change becomes the tag ${name} after it`, async () => {
+    const p = await mountPanel(chat("a"), { models: listed });
+    await keys(p, first);
+    await p.show(chat("b"));
+    await keys(p, "other");
+    await p.show(chat("a"));
+    await keys(p, rest);
+    assert.deepEqual(
+      p.drafts().modelTags.map(({ label, at }) => [label, at]),
+      [[name, [[0, name.length + 1]]]],
+    );
+    await p.unmount();
+  });
+}
+
+void test("the first list of models tags a typed name also after a chat change; a later list does not", async () => {
+  const extra: Extra = {};
+  const p = await mountPanel(chat("a"), extra);
+  await keys(p, "@Model One ");
+  await p.show(chat("b"));
+  extra.models = listed.slice(0, 1);
+  await p.show(chat("b"));
+  await p.show(chat("a"));
+  assert.deepEqual(
+    p.drafts().modelTags.map(({ label }) => label),
+    ["Model One"],
+  );
+  await p.show(chat("c"));
+  await keys(p, "@Model Two ");
+  await p.show(chat("b"));
+  extra.models = [...listed, { ...listed[0]!, value: "openai/two", label: "Model Two" }];
+  await p.show(chat("c"));
+  assert.deepEqual(p.drafts().modelTags, []);
+  await p.unmount();
+});
+
+void test("each chat keeps its Undo history over chat changes, also when text from outside came", async () => {
+  const p = await mountPanel(chat("a"));
+  const { draftId } = p.drafts();
+  await keys(p, "alpha");
+  await p.show(chat("b"));
+  await keys(p, "beta");
+  await p.show(chat("a"));
+  await keys(p, " more");
+  await undoIn(p);
+  assert.equal(p.drafts().draft, "alpha", "a chat change ends an Undo step");
+  await p.show(chat("b"));
+  await React.act(async () => p.drafts().setDraftOf(draftId, (text) => `${text} late`));
+  await undoIn(p);
+  assert.equal(p.drafts().draft, "");
+  await undoIn(p);
+  assert.equal(p.drafts().draft, "", "nothing of chat a comes here");
+  await p.show(chat("a"));
+  assert.equal(p.view().state.doc.textContent, "alpha late", "text from outside wins");
+  await undoIn(p);
+  assert.equal(p.drafts().draft, "alpha");
+  await undoIn(p);
+  assert.equal(p.drafts().draft, "");
+  await p.unmount();
+});
+
+void test("a deleted chat and a sign-out leave no kept document", async () => {
+  const p = await mountPanel(chat("a"));
+  await p.type("alpha");
+  const { draftId, editorDocs } = p.drafts();
+  await p.show(chat("b"));
+  await p.type("beta");
+  assert.equal(editorDocs.get(draftId)?.text, "alpha");
+  await React.act(async () => forgetChatDraft("a"));
+  assert.equal(editorDocs.has(draftId), false);
+  await React.act(async () => clearAllDrafts());
+  assert.equal(
+    [...editorDocs.values()].some(({ text }) => text),
+    false,
+  );
+  await p.unmount();
+});
 
 void test("late text keeps an indented draft plain, and pasted indented code is still code", async () => {
   const p = await mountPanel(chat("a"));

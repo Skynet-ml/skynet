@@ -2575,6 +2575,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         // Claude's composer dock: the chat column's box, with no rule above it.
         className={cn(CHAT_COLUMN, "border-t-0")}
         chatKey={draftId}
+        editorDocs={drafts.editorDocs}
         value={draft}
         streamingHue={hue}
         onChange={changeDraft}

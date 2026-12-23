@@ -4,6 +4,7 @@ import * as React from "react";
 
 import { DRAFTS_CLEARED_EVENT, draftStorage } from "@/shared/lib/composer-draft-storage";
 import type { Message, ModelParts } from "@/shared/ui/agent/model-parts";
+import type { KeptDocument } from "@/shared/ui/agent/rich-markdown/editor";
 import type { ModelTag } from "@/shared/ui/agent/types";
 
 import {
@@ -38,6 +39,8 @@ export interface ComposerDrafts {
   /** The id of the draft on screen. It stays when a new chat becomes a saved one. */
   draftId: string;
   draft: string;
+  /** The editor state of each draft that was on screen in this page session, by draft id. */
+  editorDocs: Map<string | number, KeptDocument>;
   /**
    * Sets the text of the draft that was on screen when the caller got this setter.
    * The tags stay when the new text only adds to the typed text.
@@ -118,13 +121,18 @@ export function useComposerDrafts(
     if (view.owner) clearOtherOwners(view.owner);
   }, [view.owner]);
 
+  const [editorDocs] = React.useState(() => new Map<string | number, KeptDocument>());
   const viewRef = React.useRef(view);
   const draftsRef = React.useRef(state.drafts);
   React.useEffect(() => {
     viewRef.current = view;
     const before = draftsRef.current;
     draftsRef.current = state.drafts;
-    for (const id of Object.keys(before)) if (!(id in state.drafts)) onDrop?.(id);
+    for (const id of Object.keys(before))
+      if (!(id in state.drafts)) {
+        editorDocs.delete(id);
+        onDrop?.(id);
+      }
   });
   React.useEffect(() => {
     const onDeleted = (e: Event) => {
@@ -204,6 +212,7 @@ export function useComposerDrafts(
   return {
     draftId,
     draft,
+    editorDocs,
     setDraft,
     modelTags,
     modelParts,

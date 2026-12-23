@@ -89,7 +89,7 @@ const parserOf = (from: ReturnType<typeof tokenizer>) =>
 const parser = parserOf(tokenizer());
 /**
  * Reads what this editor wrote. It writes code only in fences and each space as typed, so an indent is
- * only spaces here, and the spaces at the edges of a line stay.
+ * only spaces here, and the spaces at the edges of a paragraph's lines stay.
  */
 const draftTokenizer = () => {
   const md = tokenizer().disable("code");
@@ -108,21 +108,20 @@ const draftTokenizer = () => {
   });
   return md;
 };
-const draftParser = parserOf(draftTokenizer());
+const draftReader = draftTokenizer();
+const draftParser = parserOf(draftReader);
 
-// A `@path` mention keeps its "_", so the agent and the mention menu see the path.
+// `@path` mentions go out as typed, so the agent and the mention menu see them.
 const MENTION = /((?<=^|\s)@[^\s@]+)/;
-const MENTION_INSIDE = /((?<=\s)@[^\s@]+)/;
 
 /** Escape only the characters that would start Markdown syntax in plain text. */
 export function escapeText(text: string, startOfLine: boolean): string {
   let out = text
-    .replace(/\\(?=[!-/:-@[-`{-~]|$)/g, "\\\\")
-    .replace(/&(?=#?\w+;)/g, "\\&")
+    .replace(/\\(?=[\\`*_~[\]#>!-])/g, "\\\\")
     .replace(/`/g, "\\`")
     // A `*` between spaces cannot open emphasis, so `2 * 3` stays as typed.
     .replace(/\*/g, (m, i: number, str: string) =>
-      /\s/.test(str[i - 1] ?? "") && /\s/.test(str[i + 1] ?? "") ? m : "\\*",
+      /\s/.test(str[i - 1] ?? " ") && /\s/.test(str[i + 1] ?? " ") ? m : "\\*",
     )
     .replace(/~~/g, "\\~\\~")
     .replace(/_/g, (m, i: number, str: string) =>
@@ -131,7 +130,7 @@ export function escapeText(text: string, startOfLine: boolean): string {
     .replace(/\[(?=[^\]]*\][([])/g, "\\[");
   if (startOfLine) {
     out = out
-      .replace(/^([+*-](?=\s|$)|-[-\s]*$)/, "\\$&")
+      .replace(/^[+*-](?=\s|$)/, "\\$&")
       .replace(/^>/, "\\>")
       .replace(/^(#{1,6})(?=\s|$)/, "\\$1")
       .replace(/^(\d+)([.)])(?=\s|$)/, "$1\\$2");
@@ -139,9 +138,17 @@ export function escapeText(text: string, startOfLine: boolean): string {
   return out;
 }
 
-/** Escape each of `signs` that has no escape yet. */
-const escapeAlso = (text: string, signs: string) =>
-  text.replace(/\\?./gsu, (m) => (signs.includes(m) ? `\\${m}` : m));
+/** Escape also the signs of `text` that `lost` picks, on top of the escapes in `written`. */
+function escapeAlso(text: string, written: string, lost: (index: number) => boolean): string {
+  let out = "";
+  let at = 0;
+  for (let i = 0; i < text.length; i++) {
+    const escaped = written.startsWith(`\\${text[i]}`, at);
+    at += escaped ? 2 : 1;
+    out += lost(i) || escaped ? `\\${text[i]}` : text[i];
+  }
+  return out;
+}
 
 type Place = { start: number; end: number; tag: ModelTag };
 /** Text of one block that the user did not write: where it stands in the block, and in the output. */
@@ -180,6 +187,8 @@ function outPlace(text: string, out: string, skip: number, from: number, to: num
 /** A part of a line that is not white space, with the white space before it. */
 interface Piece {
   gap: string;
+  /** The marks on all of that white space. */
+  gapMarks: readonly Mark[];
   node: PMNode;
   /** The text without the white space at its edges. A code span and a tag keep theirs. */
   text: string;
@@ -196,41 +205,50 @@ const has = (marks: readonly Mark[], ...names: MarkName[]) =>
 /** Cut a text block into its pieces, and the white space after the last one. */
 function piecesOf(block: PMNode): { pieces: Piece[]; tail: string } {
   const pieces: Piece[] = [];
-  let tail = "";
+  let gap = "";
+  let gapMarks: readonly Mark[] = [];
+  const space = (text: string, marks: readonly Mark[]) => {
+    if (!text) return;
+    gapMarks = gap ? gapMarks.filter((mark) => mark.isInSet(marks)) : marks;
+    gap += text;
+  };
   block.forEach((node, at) => {
     const marks = node.marks.filter((mark) => !has([mark], "code", "model_tag"));
-    const text = node.text ?? "";
-    if (node.type === schema.nodes.hard_break) tail += "\n";
-    else if (!node.isText || has(node.marks, "code", "model_tag")) {
-      const kind = !node.isText ? "node" : has(node.marks, "code") ? "code" : "tag";
-      pieces.push({ gap: tail, node, text, kind, marks, at });
-      tail = "";
-    } else {
-      const words = text.trim();
-      const lead = text.length - text.trimStart().length;
-      tail += text.slice(0, lead);
-      if (!words) return;
-      pieces.push({ gap: tail, node, text: words, kind: "text", marks, at: at + lead });
-      tail = text.slice(text.trimEnd().length);
-    }
+    const text = node.text ?? IMAGE;
+    const plain = node.isText && !has(node.marks, "code", "model_tag");
+    const words = plain ? text.trim() : text;
+    if (node.type === schema.nodes.hard_break) return space("\n", marks);
+    if (plain) space(text.slice(0, text.length - text.trimStart().length), marks);
+    if (plain && !words) return;
+    const kind = plain ? "text" : !node.isText ? "node" : has(node.marks, "code") ? "code" : "tag";
+    const lead = plain ? text.length - text.trimStart().length : 0;
+    pieces.push({ gap, gapMarks, node, text: words, kind, marks, at: at + lead });
+    gap = "";
+    if (plain) space(text.slice(text.trimEnd().length), marks);
   });
-  return { pieces, tail };
+  return { pieces, tail: gap };
 }
 
 /** Write a code span whose text comes back as it is. `skip` is the length of what stands before the text. */
 function codeSpan(text: string): { out: string; skip: number } {
   const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
   const ticks = "`".repeat(longest + 1);
-  const pad = /^`|`$|^ .*[^ ].* $/.test(text) ? " " : "";
+  const pad = /`|^ .*[^ ].* $/.test(text) ? " " : "";
   return { out: ticks + pad + text + pad + ticks, skip: ticks.length + pad.length };
 }
 
 const isFormat = (mark: Mark) => mark.type.name in DELIMITERS;
 
+/** Whether `mark` goes on from the piece before `piece` into it. */
+const goesOn = (mark: Mark, piece: Piece | undefined, ends: RegExp) =>
+  Boolean(piece) &&
+  mark.isInSet(piece!.marks) &&
+  (!piece!.gap || (mark.isInSet(piece!.gapMarks) && !ends.test(piece!.gap)));
+
 /** The end of the run of pieces from `from` that have `mark`. */
 function runEnd(pieces: Piece[], from: number, mark: Mark, ends: RegExp): number {
   let to = from + 1;
-  while (pieces[to] && mark.isInSet(pieces[to]!.marks) && !ends.test(pieces[to]!.gap)) to++;
+  while (goesOn(mark, pieces[to], ends)) to++;
   return to;
 }
 
@@ -240,46 +258,144 @@ function withoutTightFormat(pieces: Piece[], ends: RegExp): Piece[] {
     ...piece,
     marks: piece.marks.filter((mark) => {
       let from = index;
-      while (from && mark.isInSet(pieces[from - 1]!.marks) && !ends.test(pieces[from]!.gap)) from--;
+      while (from && mark.isInSet(pieces[from - 1]!.marks) && goesOn(mark, pieces[from], ends)) from--;
       const to = runEnd(pieces, index, mark, ends);
       return !isFormat(mark) || ((!from || pieces[from]!.gap) && (!pieces[to] || pieces[to]!.gap));
     }),
   }));
 }
 
+const withoutFormat = (pieces: Piece[]) =>
+  pieces.map((piece) => ({ ...piece, marks: piece.marks.filter((mark) => !isFormat(mark)) }));
+
+/** Stands for an image in the text of a block. */
+const IMAGE = "\ufffc";
+
+/** The text that a reader of parsed Markdown sees. */
+const textOf = (tokens: ReturnType<typeof draftReader.parse>): string =>
+  tokens
+    .map(({ type, children, content }) => {
+      if (type === "softbreak" || type === "hardbreak") return "\n";
+      return type === "image" ? IMAGE : children ? `${textOf(children)}\n` : content;
+    })
+    .join("");
+
+/** A text with no space at the edges of its lines and no empty line: Markdown has none there. */
+const linesOf = (text: string) => text.trim().replace(/\s*\n\s*/g, "\n");
+
+const wordsOf = (text: string) => text.replace(/\s/g, "");
+/** The signs that Markdown can read as syntax. */
+const SIGN = /[\\`*_~[\]<>&!#+\-=.)]/;
+/** After this number of read-backs, one read-back finds all signs that are left. */
+const EXACT_READS = 30;
+
 /**
- * Write the content of a text block. Markdown cannot express all formatting: it reads "a**(b)**" as
- * plain signs. The words come first, so formatting that does not read back gives way.
+ * The signs in `words` that `read` lost and that have no escape yet, by their index. It stops at the
+ * first one, because its escape can bring the next ones back. Only lost backslashes go together.
+ */
+function lostSigns(words: string, read: string, escapes: Set<number>, all: boolean): number[] {
+  const lost: number[] = [];
+  let at = 0;
+  for (let i = 0; i < words.length; i++) {
+    if (words[i] === read[at]) {
+      at++;
+      continue;
+    }
+    if (lost.length && !all && words[i] !== "\\") break;
+    let sign = i;
+    // The sign that makes a number a list stands after it.
+    while (/\d/.test(words[sign] ?? "")) sign++;
+    // "&amp;" can keep its first signs: "&ask" for "&amp;ask".
+    const entity = words.lastIndexOf("&", i);
+    const name = entity > i - 40 && /^&#?\w+;/.exec(words.slice(entity, i + 40));
+    if (name && entity + name[0].length > i) sign = entity;
+    // Of two equal signs side by side, the first one can be the lost one.
+    while (escapes.has(sign) && words[sign - 1] === words[sign]) sign--;
+    if (!SIGN.test(words[sign] ?? "") || escapes.has(sign)) break;
+    lost.push(sign);
+    if (!all && words[i] !== "\\") break;
+  }
+  return lost;
+}
+
+/**
+ * Write the content of a text block that is as close to the typed text as Markdown allows: read it
+ * back, and escape only a sign that did not come back. Markdown cannot express all formatting: it
+ * reads "a**(b)**" as plain signs. The words come first, so such formatting gives way.
  */
 function writeInline(state: State, block: PMNode) {
   const { pieces, tail } = piecesOf(block);
+  const heading = block.type === schema.nodes.heading;
   // Formatting cannot go over the end of a Markdown block.
-  const ends = block.type === schema.nodes.heading ? /\n/ : /\n\s*\n/;
-  const words = (text: string) => text.replace(/\s/g, "");
+  const ends = heading ? /\n/ : /\n\s*\n/;
+  const text = block.textBetween(0, block.content.size, "", ({ type }) =>
+    type === schema.nodes.image ? IMAGE : "\n",
+  );
+  const words = wordsOf(text);
+  // The sent message reads "[^1]: a" as a footnote, which it does not show in its place.
+  const footnotes = [...text.matchAll(/^\s*\[\^[^\]\s]+\]:/gm)].map(
+    (m) => wordsOf(text.slice(0, m.index)).length,
+  );
   state.write();
   const start = state.out.length;
   const count = state.options.places.length;
-  const reads = () => {
-    const written = state.out.slice(start).replaceAll(`\n${state.delim}`, "\n");
-    return words(parsePlain(written, draftParser).textContent) === words(block.textContent);
-  };
-  const plain = () =>
-    pieces.map((piece) => ({ ...piece, marks: piece.marks.filter((mark) => !isFormat(mark)) }));
-  for (const choice of [() => pieces, () => withoutTightFormat(pieces, ends), plain]) {
+  const write = (chosen: Piece[], escapes: Set<number>) => {
     state.out = state.out.slice(0, start);
     state.options.places.length = count;
     for (const range of state.options.parts.get(block) ?? []) delete range.written;
+    writePieces(state, block, chosen, tail, ends, escapes);
+    // In a list, a line has fewer spaces before it than here, so read each line with none.
+    const written = state.out
+      .slice(start)
+      .replaceAll(`\n${state.delim}`, "\n")
+      .replace(/^[ \t]+/gm, "");
+    return textOf(draftReader.parse((heading ? "# " : "") + written, {}));
+  };
+  const choices = [() => pieces, () => withoutTightFormat(pieces, ends), () => withoutFormat(pieces)];
+  for (const choice of choices) {
     const chosen = choice();
-    writePieces(state, block, chosen, tail, ends);
-    if (!chosen.some(({ marks }) => marks.some(isFormat)) || reads()) return;
+    const escapes = new Set(footnotes);
+    for (let round = 1; ; round++) {
+      const read = write(chosen, escapes);
+      if (linesOf(read) === linesOf(text)) return;
+      let lost = lostSigns(words, wordsOf(read), escapes, round > EXACT_READS);
+      if (!lost.length) lost = otherSigns(pieces).filter((index) => !escapes.has(index));
+      if (!lost.length) break;
+      lost.forEach((index) => escapes.add(index));
+    }
   }
+}
+
+/**
+ * The signs that can change the text around them, by their index in the words of the block: those of
+ * a link's own syntax, a backtick, and the "[" of "[a]: b", which is no text at all.
+ */
+function otherSigns(pieces: Piece[]): number[] {
+  let at = 0;
+  return pieces.flatMap(({ gap, text, kind, marks }, index) => {
+    const words = wordsOf(text);
+    const from = at;
+    at += words.length;
+    if (kind === "code" || kind === "node") return [];
+    const lineStart = !index || gap.includes("\n");
+    const signs = has(marks, "link") ? /[[\]`]|\\$/g : lineStart ? /^\[|`/g : /`/g;
+    return [...words.matchAll(signs)].map((m) => from + m.index);
+  });
 }
 
 /**
  * Write the pieces. Each one is a unit, and the white space between two pieces always stands outside
  * of the marks that end or start there. So no mark can change the text or the place of a tag.
+ * `escapes` holds the signs that need an escape, by their index in the words of the block.
  */
-function writePieces(state: State, block: PMNode, cut: Piece[], tail: string, ends: RegExp) {
+function writePieces(
+  state: State,
+  block: PMNode,
+  cut: Piece[],
+  tail: string,
+  ends: RegExp,
+  escapes: Set<number>,
+) {
   // Two code spans side by side would read as one with other backticks.
   const pieces = cut.reduce<Piece[]>((all, piece) => {
     const last = all.at(-1);
@@ -289,9 +405,6 @@ function writePieces(state: State, block: PMNode, cut: Piece[], tail: string, en
     else all.push(piece);
     return all;
   }, []);
-  // A "[" in one node can pair with a "](" in a later one, and "[a]: b" would be no text at all.
-  const pairs = /\][([]|^\s*\[[^\]]*\]:/m.test(block.textContent);
-  const strikes = pieces.some(({ marks }) => has(marks, "strike"));
 
   const ranges = state.options.parts.get(block) ?? [];
   let linkStart = 0;
@@ -327,7 +440,14 @@ function writePieces(state: State, block: PMNode, cut: Piece[], tail: string, en
       }
     }
   };
-  let lineStart = true;
+  let word = 0;
+  const escaped = (text: string, lineStart: boolean, mentions = true) =>
+    (mentions ? text.split(MENTION) : [text])
+      .map((part, i) => (i % 2 ? [part, part] : [part, escapeText(part, lineStart && !i)]))
+      .map(([part, written]) =>
+        escapeAlso(part!, written!, (i) => /\S/.test(part![i]!) && escapes.has(word++)),
+      )
+      .join("");
   pieces.forEach((piece, index) => {
     const { gap, node, text, kind, marks } = piece;
     const link = schema.marks.link.isInSet(marks);
@@ -335,10 +455,9 @@ function writePieces(state: State, block: PMNode, cut: Piece[], tail: string, en
     const bare =
       link && !title && /^\w+:/.test(href) && text === href && runEnd(pieces, index, link, ends) === index + 1;
     const wanted = bare ? link.removeFromSet(marks) : marks;
-    const ended = active.findIndex((mark) => !mark.isInSet(wanted));
-    close(ends.test(gap) ? 0 : ended < 0 ? active.length : ended);
+    const ended = active.findIndex((mark) => !mark.isInSet(wanted) || !goesOn(mark, piece, ends));
+    if (ended >= 0) close(ended);
     if (gap) state.text(gap, false);
-    lineStart ||= gap.includes("\n");
     // The mark that goes on the longest is the outer one.
     const opening = wanted
       .filter((mark) => !mark.isInSet(active))
@@ -350,44 +469,41 @@ function writePieces(state: State, block: PMNode, cut: Piece[], tail: string, en
     }
     state.write();
     const start = state.out.length;
+    const lineStart =
+      !opening.length && (gap.includes("\n") || (!index && block.type !== schema.nodes.heading));
     const tag = tagMarkOf(node.marks);
     if (tag) {
-      state.out += escapeText(text, false);
+      // Signs at the edge of a tag must not join the signs next to it.
+      const next = pieces[index + 1];
+      state.out += escaped(text, false, !active.length && (!index || !!gap) && (!next || !!next.gap));
       cover(piece, start);
       state.options.places.push({ start, end: state.out.length, tag: tag.attrs.tag as ModelTag });
-    } else if (bare) {
+      return;
+    }
+    if (kind === "text" && !bare) {
+      state.text(escaped(text, lineStart), false);
+      cover(piece, start);
+      return;
+    }
+    if (bare) {
       state.text(`<${href}>`, false);
       cover(piece, start, 1);
     } else if (kind === "node") {
       state.render(node, block, index);
       cover(piece, start);
-    } else if (kind === "code") {
+    } else {
       const { out, skip } = codeSpan(text);
       state.text(out, false);
       cover(piece, start, skip);
-    } else {
-      let out = text
-        .split(/[\s*~[]/.test(state.out.at(-1) ?? " ") ? MENTION : MENTION_INSIDE)
-        .map((part, i) =>
-          i % 2 ? escapeText(part, false).replace(/\\_/g, "_") : escapeText(part, lineStart && !i),
-        )
-        .join("");
-      if (link || pairs) out = escapeAlso(out, link ? "[]" : "[");
-      if (strikes) out = escapeAlso(out, "~");
-      // A line of "=" would make the line before it a heading.
-      if (gap.includes("\n")) out = out.replace(/^=+$/, "\\$&");
-      // A "#" at the end of a heading would close it.
-      if (block.type === schema.nodes.heading && index === pieces.length - 1)
-        out = out.replace(/(?<!\\)#$/, "\\#");
-      state.text(out, false);
-      cover(piece, start);
     }
-    lineStart = false;
+    word += wordsOf(text).length;
   });
   close(0);
   const rest = tail.replace(/\n+$/, "");
   if (rest) state.text(rest, false);
 }
+
+type LineState = MarkdownSerializerState & { atBlockStart?: boolean; out: string };
 
 const serializer = new MarkdownSerializer(
   {
@@ -395,6 +511,37 @@ const serializer = new MarkdownSerializer(
     bullet_list(state, node) {
       state.renderList(node, "  ", () => "- ");
     },
+    hard_break(state, node, parent, index) {
+      for (let i = index + 1; i < parent.childCount; i++)
+        if (parent.child(i).type !== node.type) {
+          state.write("\n");
+          return;
+        }
+    },
+    text(state, node) {
+      const s = state as LineState;
+      if ((state as unknown as { inAutolink?: boolean }).inAutolink) {
+        state.text(node.text ?? "", false);
+        return;
+      }
+      (node.text ?? "").split(MENTION).forEach((part, i) => {
+        if (!part) return;
+        state.write();
+        const startOfLine = Boolean(s.atBlockStart) || /(^|\n)[ >]*$/.test(s.out);
+        state.text(i % 2 ? part : escapeText(part, startOfLine), false);
+      });
+    },
+  },
+  {
+    ...defaultMarkdownSerializer.marks,
+    strike: { open: "~~", close: "~~", mixable: true, expelEnclosingWhitespace: true },
+  },
+);
+
+/** The serializer for a document with tags or parts: it reads each text block back. */
+const taggedSerializer = new MarkdownSerializer(
+  {
+    ...serializer.nodes,
     code_block(state, node, parent, index) {
       const { options } = state as State;
       state.write();
@@ -611,8 +758,11 @@ function allParts(doc: PMNode): PMNode {
   return cover(doc);
 }
 
+/** The words of a Markdown text with no quote sign or list number at the start of a line. */
+const unquotedWords = (text: string) => wordsOf(text.replace(/^[\s>\d.]+/gm, ""));
+
 /**
- * Parse a draft that this editor wrote into its document. Only `tags` makes a tagged model, and `parts`
+ * Parse a draft into its document. Only `tags` makes a tagged model, and `parts`
  * are the places that the user did not write; a tag never stands in one.
  */
 export function parseDraft(
@@ -627,7 +777,16 @@ export function parseDraft(
       }))
     : tags;
   const { source, places } = markTags(text, own);
-  const plain = parsePlain(text, draftParser);
+  const draft = parsePlain(text, draftParser);
+  // An old message can hold text that this editor did not write, such as indented code.
+  // A tag whose text is also a model's shows no chip, but its place still tells that this editor wrote it.
+  const written =
+    markTags(text, tags).places.length > 0 ||
+    serializeMarkdown(draft) === text ||
+    // Another write can drop spaces and empty lines and change list numbers, but never the other signs.
+    (parts.length > 0 && unquotedWords(writeTagged(draft).text) === unquotedWords(text));
+  const reader = written ? draftParser : parser;
+  const plain = written ? draft : parsePlain(text);
   const same = (doc: PMNode) => withoutRecords(doc, "model_tag", "model_part").eq(plain);
   if (parts.length) {
     const runs = partRuns(text, parts);
@@ -635,7 +794,7 @@ export function parseDraft(
     const names = [...text.matchAll(/\S+/g)].filter((m) => /[/$@]/.test(m[0]));
     const inName = (run: PartRun) => names.some((m) => run.start < m.index + m[0].length && run.end > m.index);
     for (const some of text.search(PART_MARKS) >= 0 ? [] : [runs, runs.filter(inName)]) {
-      const marked = recordParts(parsePlain(markRuns(text, source, some), draftParser), text, some);
+      const marked = recordParts(parsePlain(markRuns(text, source, some), reader), text, some);
       const doc = marked && recordTags(marked, places);
       if (doc && same(doc)) return doc;
     }
@@ -691,8 +850,8 @@ export interface EditorDraft {
   parts: ModelParts;
 }
 
-/** Write an editor document back to the Markdown draft with its records. */
-export function serializeTagged(document: PMNode): EditorDraft {
+/** Write a document with tags or parts. */
+function writeTagged(document: PMNode): EditorDraft {
   const places: Place[] = [];
   const parts: Options["parts"] = new Map();
   // The text blocks go to the serializer without their `model_part` marks, so these never change the text.
@@ -705,13 +864,25 @@ export function serializeTagged(document: PMNode): EditorDraft {
   };
   // `places` and `parts` go in with the options, which every state of the serializer holds.
   const options = { tightLists: true, places, parts };
-  const text = serializer.serialize(strip(withoutMarkCharacters(document)), options);
+  const text = taggedSerializer.serialize(strip(withoutMarkCharacters(document)), options);
   const written = [...parts.values()].flat().flatMap((range) => (range.written ? [range.written] : []));
   return {
     text,
     tags: tagRecords(places),
     parts: written.length ? joinWritten([{ text, modelParts: written }]).modelParts : NO_PARTS,
   };
+}
+
+/** Write an editor document back to the Markdown draft with its records. */
+export function serializeTagged(doc: PMNode): EditorDraft {
+  let records = false;
+  doc.descendants((node) => {
+    records ||= has(node.marks, "model_tag", "model_part") || Boolean(node.attrs.by_model);
+  });
+  // The records must not change a draft that has none.
+  return records
+    ? writeTagged(doc)
+    : { text: serializer.serialize(doc, { tightLists: true }), tags: [], parts: NO_PARTS };
 }
 
 /** Write an editor document back to the Markdown draft the composer sends. */

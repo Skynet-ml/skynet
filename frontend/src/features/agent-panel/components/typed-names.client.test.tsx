@@ -234,6 +234,7 @@ async function mount(first: string, mode: Mode, messages: AgentMessage[], edited
     return (
       <Composer
         chatKey={drafts.draftId}
+        editorDocs={drafts.editorDocs}
         value={drafts.draft}
         modelTags={drafts.modelTags}
         modelParts={drafts.modelParts}
@@ -306,6 +307,14 @@ const stored = (content: string, model: string): AgentMessage => ({
 });
 const reply: AgentMessage = { role: "assistant", content: "ok" };
 
+/** Delete all text as its own Undo step: a user does not do it in the half second that joins two changes. */
+const clear = (p: Mounted) =>
+  React.act(async () => {
+    const { state } = p.view();
+    const all = closeHistory(state.tr).setSelection(new AllSelection(state.doc));
+    p.view().dispatch(all.deleteSelection());
+  });
+
 /** How the text of an earlier message comes into the composer. Each one returns the composer to use. */
 const ARRIVALS: Record<
   string,
@@ -333,14 +342,36 @@ const ARRIVALS: Record<
   },
   Undo: async (p) => {
     await p.press("ArrowUp");
-    await React.act(async () => {
-      const { state } = p.view();
-      // Its own step: a real user does not delete within the half second that joins two changes.
-      const all = closeHistory(state.tr).setSelection(new AllSelection(state.doc));
-      p.view().dispatch(all.deleteSelection());
-    });
+    await clear(p);
     assert.equal(p.view().state.doc.textContent, "");
     await React.act(async () => void undo(p.view().state, p.view().dispatch));
+  },
+  "chat switch, then Undo": async (p) => {
+    // The other chat's editor closed this one, so the text comes back only from the kept history.
+    await p.press("ArrowUp");
+    await p.end();
+    const recalled = p.view().state.doc;
+    await React.act(async () =>
+      p.view().dispatch(closeHistory(p.view().state.tr).insertText(", wait")),
+    );
+    await p.open("b");
+    await p.open("a");
+    await React.act(async () => void undo(p.view().state, p.view().dispatch));
+    assert.equal(String(p.view().state.doc), String(recalled));
+    await clear(p);
+    await p.open("b");
+    await p.open("a");
+    assert.equal(p.view().state.doc.textContent, "");
+    await React.act(async () => void undo(p.view().state, p.view().dispatch));
+  },
+  "chat switch, then an edit and a reload": async (p, again) => {
+    await p.press("ArrowUp");
+    await p.open("b");
+    await p.open("a");
+    await p.end();
+    await p.type(", wait");
+    await p.unmount();
+    return again();
   },
   fork: async (p, _again, messages) => {
     await p.fill("f", messages, 2);
@@ -400,7 +431,7 @@ for (const [path, { mode, keys, prefs, sent, edit }] of Object.entries(PATHS)) {
           await p.press("Enter");
           assert.deepEqual(p.ran, [], "a command of the model does not run in an edit");
         }
-        const typed = `${arrival === "Up then Down" ? ", wait" : ""} use $mine${edit ? "!" : ""}`;
+        const typed = `${arrival === "Up then Down" || arrival.includes("then an edit") ? ", wait" : ""} use $mine${edit ? "!" : ""}`;
         assert.deepEqual(p.sent, [`${sent}⟦${model}⟧${typed}`]);
         const message = asWritten(p.outside[0]!);
         assert.deepEqual(

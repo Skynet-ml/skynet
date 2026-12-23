@@ -1837,12 +1837,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         runtimesRef.current.get(key)?.unsavedEdit ?? null,
       );
       steerQueueFor(key).pause();
-      const rt = runtimesRef.current.get(key);
-      if (rt && options?.override) keepExtras(rt, options.override);
-      if (rt && sessionsRef.current.get(key)?.compacting?.reason === "manual") rt.syncCostAfterTurn = "due";
+      // A chat loaded from history has no runtime until its first turn.
+      const rt = getRuntime(key);
+      if (options?.override) keepExtras(rt, options.override);
+      if (sessionsRef.current.get(key)?.compacting?.reason === "manual") rt.syncCostAfterTurn = "due";
       // The edit replaces the history, not a hidden request (a wizard Back)
       // that waited for the /compact: it runs when the edited turn ends.
-      const held = rt?.afterCompact ?? null;
+      const held = rt.afterCompact ?? null;
       requestRun(
         key,
         trimmed,
@@ -1856,9 +1857,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         moveTags(asWritten(content).text, modelTags, (text) => text.trim()),
       );
       if (carriesPicks(trimmed)) dropLateInputs(key);
-      if (rt && held) rt.afterCompact = held;
+      if (held) rt.afterCompact = held;
     },
-    [dropLateInputs, requestRun, steerQueueFor],
+    [dropLateInputs, getRuntime, requestRun, steerQueueFor],
   );
 
   // Re-run the most recent user turn (used by the error-banner retry button
