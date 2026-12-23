@@ -328,32 +328,20 @@ function TransactionHistory() {
     setLoading(true);
     setFailed(false);
     getBillingTransactions()
-      .then((result) => {
-        if (id === requestId.current) setData(result);
-      })
-      .catch(() => {
-        if (id === requestId.current) setFailed(true);
-      })
-      .finally(() => {
-        if (id === requestId.current) setLoading(false);
-      });
+      .then((result) => { if (id === requestId.current) setData(result); })
+      .catch(() => { if (id === requestId.current) setFailed(true); })
+      .finally(() => { if (id === requestId.current) setLoading(false); });
   }, []);
 
   React.useEffect(() => {
     load();
-    return () => {
-      requestId.current += 1;
-    };
+    return () => { requestId.current += 1; };
   }, [load]);
 
-  React.useEffect(
-    () =>
-      onLinkChange(() => {
-        setData(null);
-        load();
-      }),
-    [load],
-  );
+  React.useEffect(() => onLinkChange(() => {
+    setData(null);
+    load();
+  }), [load]);
 
   React.useEffect(() => {
     if (!isLocalMode()) return;
@@ -602,7 +590,9 @@ function EditPaymentMethodDialog({
               {msg("billing.payment_methods.cancel")}
             </Button>
             <Button type="submit" disabled={busy || !expiryValid} aria-busy={busy || undefined}>
-              {busy && <Spinner />}
+              {busy && (
+                <Spinner />
+              )}
               {msg("billing.payment_methods.save")}
             </Button>
           </DialogFooter>
@@ -665,7 +655,9 @@ function RemovePaymentMethodDialog({
             aria-busy={busy || undefined}
             onClick={() => void remove()}
           >
-            {busy && <Spinner />}
+            {busy && (
+              <Spinner />
+            )}
             {msg("billing.payment_methods.remove")}
           </Button>
         </DialogFooter>
@@ -719,29 +711,19 @@ function BillingDetails() {
     const id = ++requestId.current;
     setLoadError(false);
     getBillingProfile()
-      .then((result) => {
-        if (id === requestId.current) setProfile(result);
-      })
-      .catch(() => {
-        if (id === requestId.current) setLoadError(true);
-      });
+      .then((result) => { if (id === requestId.current) setProfile(result); })
+      .catch(() => { if (id === requestId.current) setLoadError(true); });
   }, []);
 
   React.useEffect(() => {
     loadProfile();
-    return () => {
-      requestId.current += 1;
-    };
+    return () => { requestId.current += 1; };
   }, [loadProfile]);
 
-  React.useEffect(
-    () =>
-      onLinkChange(() => {
-        setProfile(null);
-        loadProfile();
-      }),
-    [loadProfile],
-  );
+  React.useEffect(() => onLinkChange(() => {
+    setProfile(null);
+    loadProfile();
+  }), [loadProfile]);
 
   React.useEffect(() => {
     if (!isLocalMode()) return;
@@ -880,7 +862,7 @@ function BillingDetails() {
                     variant="ghost"
                     size="icon-sm"
                     disabled={unavailable}
-                    onClick={() => (isLocalMode() ? openWebBilling() : setEditing(method))}
+                    onClick={() => isLocalMode() ? openWebBilling() : setEditing(method)}
                     className="text-muted-foreground hover:text-foreground"
                     aria-label={`${msg("billing.payment_methods.edit")} ${paymentMethodLabel(method)}`}
                   >
@@ -890,7 +872,7 @@ function BillingDetails() {
                     variant="ghost"
                     size="icon-sm"
                     disabled={unavailable}
-                    onClick={() => (isLocalMode() ? openWebBilling() : setRemoving(method))}
+                    onClick={() => isLocalMode() ? openWebBilling() : setRemoving(method)}
                     className="text-muted-foreground hover:text-destructive"
                     aria-label={`${msg("billing.payment_methods.remove")} ${paymentMethodLabel(method)}`}
                   >
