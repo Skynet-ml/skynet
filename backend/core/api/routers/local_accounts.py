@@ -3,7 +3,7 @@
 The ``/local/host-cli/accounts`` routes list, add, change, check, sign out and remove the
 accounts that :mod:`core.local.cli_accounts` keeps. They exist only in local mode and stay out
 of the OpenAPI schema. An answer holds account names and states only: no path, no login and no
-output of a CLI. An added account signs in through the host sign-in routes of ``local_runtime``,
+output of a CLI. An account signs in on the Mac through the host sign-in routes of ``local_runtime``,
 with ``<provider id>@<account id>`` as the provider.
 """
 
@@ -96,20 +96,31 @@ def create_local_accounts_router(*, job_store: Any) -> APIRouter:
             chat: A chat of the user, or ``None``.
 
         Returns:
-            ``{accounts: {provider: [{id, name, default, paused}]}, chat: {provider: account id}}``. A chat's id
-            that is not in the list is an account that the user removed.
+            ``{accounts: {provider: [{id, name, default, paused}]}, chat: {provider: account id},
+            chat_unreadable: [provider]}``. A chat's id that is not in the list is an account that the user
+            removed. The chat waits for a pick on each CLI in ``chat_unreadable``: its file is damaged.
 
         Raises:
-            HTTPException: 404 for a chat that is not the caller's.
+            HTTPException: 404 for a chat that is not the caller's, 409 ``unreadable`` for a damaged list.
         """
         if chat is not None and not owns_chat(job_store.engine, user.username, chat):
             raise HTTPException(status_code=404, detail="No chat.")
         folder = local_workspace(chat) if chat is not None else None
-        used = {provider: cli_accounts.recorded(provider, folder) for provider in cli_accounts.VENDORS}
-        return {
-            "accounts": {provider: _rows(cli_accounts.accounts(provider)) for provider in cli_accounts.VENDORS},
-            "chat": {provider: account for provider, account in used.items() if account is not None},
-        }
+        try:
+            rows = {provider: _rows(cli_accounts.accounts(provider)) for provider in cli_accounts.VENDORS}
+        except cli_accounts.AccountError as error:
+            raise _refused(error) from error
+        used: dict[str, str] = {}
+        unreadable: list[str] = []
+        for provider in cli_accounts.VENDORS:
+            try:
+                account = cli_accounts.recorded(provider, folder)
+            except cli_accounts.AccountError:
+                unreadable.append(provider)
+            else:
+                if account is not None:
+                    used[provider] = account
+        return {"accounts": rows, "chat": used, "chat_unreadable": unreadable}
 
     @router.post("/local/host-cli/accounts", include_in_schema=False, dependencies=_LOCAL_ONLY)
     def add_account(body: AccountInput, user: AuthenticatedUserDep) -> dict[str, Any]:

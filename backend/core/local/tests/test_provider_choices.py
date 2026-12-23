@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from core.api.routers.local_runtime import create_local_runtime_router
 from core.api.tests.conftest import bypass_auth
 from core.config import settings
-from core.local.chat_providers import acp_registry, provider_choices, registry
+from core.local.chat_providers import acp_registry, codex, provider_choices, registry
 from core.local.chat_providers.base import ProviderModel
 from core.local.chat_providers.provider_choices import ProviderChoice
 
@@ -233,6 +233,34 @@ def test_matches_every_word() -> None:
     assert provider_choices.matches(agent, "")
     assert provider_choices.matches(agent, "goose block")
     assert not provider_choices.matches(agent, "goose cursor")
+
+
+@pytest.mark.usefixtures("state")
+async def test_the_codex_models_are_the_chats_accounts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A plan decides the Codex models, so the menu asks with the chat's account.
+
+    Args:
+        monkeypatch: Replaces the Codex provider's lists.
+    """
+    monkeypatch.setitem(registry.PROVIDERS, "codex-cli", codex.PROVIDER)
+
+    async def listed(account: str | None = None) -> list[ProviderModel]:
+        """List one model named after the account.
+
+        Args:
+            account: The account asked for.
+
+        Returns:
+            The model.
+        """
+        return [ProviderModel(id=account or "default", label="Model")]
+
+    monkeypatch.setattr(codex.PROVIDER, "available", lambda: True)
+    monkeypatch.setattr(codex.PROVIDER, "list_models", listed)
+    monkeypatch.setattr(codex.PROVIDER, "list_account_models", listed)
+    values = [row["value"] for row in await registry.host_cli_models("work")]
+    assert "codex-cli/work" in values
+    assert "codex-cli/default" in [row["value"] for row in await registry.host_cli_models()]
 
 
 async def test_models_show_only_installed_and_added(state: Path) -> None:

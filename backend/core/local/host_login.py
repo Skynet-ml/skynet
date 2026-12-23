@@ -295,13 +295,13 @@ async def _start_acp(session: _Session, provider: RegistryProviderFactory) -> No
 
 
 async def _start_account(session: _Session) -> None:
-    """Type the vendor's own login command for an added account.
+    """Type the vendor's own login command for one account of the Mac.
 
     Args:
         session: The sign-in; its provider id is ``<provider id>@<account id>``.
 
     Raises:
-        LoginError: ``not_installed``, ``start_failed`` or ``removed``.
+        LoginError: ``not_installed``, ``start_failed``, ``removed`` or ``unreadable``.
     """
     provider_id, _, account_id = session.provider_id.partition("@")
     binary = await asyncio.to_thread(find_cli, VENDORS[provider_id].binary)

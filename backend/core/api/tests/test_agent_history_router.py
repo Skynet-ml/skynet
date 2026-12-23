@@ -566,6 +566,53 @@ def test_a_fork_keeps_the_cli_accounts_of_its_source(
     assert cli_accounts.recorded("codex-cli", fork) == ("first" if has_session else None)
 
 
+@pytest.mark.parametrize("fault", ["unreadable", "disk_full"])
+def test_a_fork_that_cannot_copy_the_accounts_makes_no_chat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    """The fork would run on another account, so there is no fork, and the source stays as it is.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Sets the runtime and the state folder.
+        fault: Whether the source's file is damaged or the copy cannot be written.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    source = local_workspace("c-1")
+    cli_accounts.remember("claude-code", "a" * 12, source)
+    if fault == "unreadable":
+        (source / cli_accounts.CHOICE_FILE).write_text("{")
+    else:
+
+        def full(_choices: dict[str, str], folder: Path) -> None:
+            """Fail as a full disk does, after the folder was made.
+
+            Args:
+                _choices: Unused.
+                folder: The fork's folder.
+
+            Raises:
+                OSError: Always.
+            """
+            folder.mkdir(parents=True)
+            raise OSError("no space")
+
+        monkeypatch.setattr(cli_accounts, "_write_choices", full)
+    before = (source / cli_accounts.CHOICE_FILE).read_bytes()
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "first"), ("assistant", "one")])
+
+    resp = client.post("/agent/conversations/c-1/fork", json={"user_turns": 1})
+
+    assert resp.status_code == 409, resp.text
+    assert "agent.conversation.fork_accounts" in resp.text
+    assert _ids(store) == {"c-1"}
+    assert [path.name for path in source.parent.iterdir()] == ["c-1"]
+    assert (source / cli_accounts.CHOICE_FILE).read_bytes() == before
+
+
 def test_fork_keeps_the_session_turns_of_its_last_kept_cli_turn(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

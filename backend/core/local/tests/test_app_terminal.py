@@ -71,6 +71,35 @@ async def test_a_new_shell_opens_on_the_chats_account(
     assert f"home={cli_accounts.folder('codex-cli', work)}." in app_terminal.screen_text(shell).replace("\n", "")
 
 
+async def test_a_drafts_shell_opens_on_the_picked_account(
+    chat: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A draft has no folder yet, so the pick comes with the request."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    work = cli_accounts.add("codex-cli", "Work").id
+    shell = app_terminal.ensure(chat, accounts={"codex-cli": work})
+    shell.write("stty cols 500; echo home=$CODEX_HOME.\r")
+    await app_terminal.settle(shell, 5.0)
+    assert f"home={cli_accounts.folder('codex-cli', work)}." in app_terminal.screen_text(shell).replace("\n", "")
+
+
+@pytest.mark.parametrize(("fault", "reason"), [("folder", "removed"), ("choice", "chat_unreadable")])
+def test_no_shell_starts_on_an_account_that_cannot_be_used(
+    chat: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, reason: str
+) -> None:
+    """A shell with no folder variable would silently use the first account."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    work = cli_accounts.add("codex-cli", "Work").id
+    if fault == "folder":
+        cli_accounts.update("codex-cli", work, default=True)
+        cli_accounts.folder("codex-cli", work).rmdir()
+    else:
+        (tmp_path / cli_accounts.CHOICE_FILE).write_text("{")
+    with pytest.raises(cli_accounts.AccountError, match=reason):
+        app_terminal.ensure(chat, chat_folder=tmp_path)
+    assert app_terminal.get(chat) is None
+
+
 def test_close_stops_the_shell(chat: str) -> None:
     """Close kills the process group and forgets the chat."""
     terminal = app_terminal.ensure(chat)

@@ -14,6 +14,8 @@ from typing import Any
 
 import pytest
 
+from core.config import settings
+from core.local import cli_accounts
 from core.local.chat_providers import codex
 from core.local.chat_providers.base import (
     PROVIDER_CAPABILITIES,
@@ -745,6 +747,42 @@ async def test_list_models_pages(fake_codex: Path, tmp_path: Path, monkeypatch: 
     assert [(model.id, model.label) for model in models] == [("gpt-a", "GPT A"), ("gpt-b", "GPT B")]
     assert [model.efforts for model in models] == [("low", "high"), ()]
     assert codex.PROVIDER.provider_id == "codex-cli"
+
+
+async def test_the_model_list_follows_the_chats_account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The list starts on the account; an unusable one gives the default's list, and no usable default gives none.
+
+    Args:
+        tmp_path: Holds the state folder.
+        monkeypatch: Records the environment of each start and starts nothing.
+    """
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    work, team = (cli_accounts.add("codex-cli", name).id for name in ("Work", "Team"))
+    cli_accounts.update("codex-cli", team, default=True)
+    homes: list[str] = []
+
+    async def start(_session: codex.CodexChatSession, _cwd: Path, env: dict[str, str]) -> None:
+        """Record the account's folder and fail.
+
+        Args:
+            _session: Unused.
+            _cwd: Unused.
+            env: The CLI's environment.
+
+        Raises:
+            OSError: Always, so that no process starts.
+        """
+        homes.append(Path(env["CODEX_HOME"]).name)
+        raise OSError
+
+    monkeypatch.setattr(codex.CodexChatSession, "_start", start)
+    assert await codex.PROVIDER.list_account_models(work) == []
+    await codex.PROVIDER.list_account_models("0" * 32)
+    await codex.PROVIDER.list_models()
+    assert homes == [work, team, team]
+    cli_accounts.folder("codex-cli", team).rmdir()
+    assert await codex.PROVIDER.list_models() == []
+    assert len(homes) == 3
 
 
 def test_capabilities() -> None:

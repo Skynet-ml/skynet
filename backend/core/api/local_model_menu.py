@@ -153,15 +153,20 @@ def _host_cli_row(row: dict[str, Any]) -> CatalogModel:
     )
 
 
-async def _list_host_clis() -> list[dict[str, Any]]:
-    """List the host CLIs' models and keep the rows for the next turn starts.
+async def _list_host_clis(codex_account: str | None = None) -> list[dict[str, Any]]:
+    """List the host CLIs' models and keep the default account's rows for the next turn starts.
+
+    Args:
+        codex_account: The chat's Codex account, or ``None`` for the default.
 
     Returns:
         The rows.
     """
     global _last_cli_rows
-    _last_cli_rows = await registry.host_cli_models()
-    return _last_cli_rows
+    rows = await registry.host_cli_models(codex_account)
+    if codex_account is None:
+        _last_cli_rows = rows
+    return rows
 
 
 def _log_warmup_failure(task: asyncio.Task[list[dict[str, Any]]]) -> None:
@@ -182,7 +187,9 @@ def _warm_cli_rows() -> None:
         _cli_warmup.add_done_callback(_log_warmup_failure)
 
 
-async def local_menu_models(engine: Any, username: str, *, fresh_cli: bool = True) -> list[CatalogModel]:
+async def local_menu_models(
+    engine: Any, username: str, *, fresh_cli: bool = True, codex_account: str | None = None
+) -> list[CatalogModel]:
     """List the composer's Local menu models, in menu order: host CLIs, saved keys, then Managed.
 
     Args:
@@ -190,12 +197,13 @@ async def local_menu_models(engine: Any, username: str, *, fresh_cli: bool = Tru
         username: The signed-in local user, who owns the keys and the account link.
         fresh_cli: Whether to list the host CLIs again; else use the rows of the last listing,
             or none before the first one, which then starts in the background.
+        codex_account: The chat's Codex account for a fresh list, or ``None`` for the default.
 
     Returns:
         The menu's rows, each id once.
     """
     if fresh_cli:
-        rows = await _list_host_clis()
+        rows = await _list_host_clis(codex_account)
     else:
         _warm_cli_rows()
         rows = _last_cli_rows or []

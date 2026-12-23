@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import stat
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
@@ -119,16 +120,149 @@ def test_a_cli_with_unchecked_terms_keeps_one_account(calls: Path) -> None:
     assert cli_accounts.choose("antigravity", "anything").id == FIRST
 
 
-def test_an_unreadable_list_is_never_overwritten(calls: Path, tmp_path: Path) -> None:
-    """A damaged list still lets chats use the first account, but a change does not replace the file."""
-    cli_accounts.add("codex-cli", "Work")
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "{damaged",
+        "[]",
+        '{"codex-cli": "x"}',
+        '{"codex-cli": [{"id": "%s", "name": "Work"}, {"id": "../../home", "name": "x"}]}' % ("a" * 32),
+        None,
+    ],
+)
+async def test_an_unreadable_list_is_an_error_and_stays(calls: Path, tmp_path: Path, damage: str | None) -> None:
+    """No chat, shell or change uses a damaged list, no CLI starts, and the file keeps its bytes."""
+    work = cli_accounts.add("codex-cli", "Work").id
+    chat = tmp_path / "chat"
+    cli_accounts.remember("codex-cli", work, chat)
     path = tmp_path / "state" / "cli-accounts" / "accounts.json"
-    path.write_text("{damaged")
-    assert [row.id for row in cli_accounts.accounts("codex-cli")] == [FIRST]
+    if damage is None:
+        path.chmod(0)
+    else:
+        path.write_text(damage)
+    uses: list[Callable[[], object]] = [
+        lambda: cli_accounts.accounts("codex-cli"),
+        lambda: cli_accounts.choose("codex-cli"),
+        lambda: cli_accounts.choose("codex-cli", work),
+        lambda: cli_accounts.choose("codex-cli", None, chat),
+        lambda: cli_accounts.account_env("codex-cli"),
+        lambda: cli_accounts.chat_env(chat),
+        lambda: cli_accounts.add("codex-cli", "Second"),
+        lambda: cli_accounts.update("codex-cli", work, default=True),
+        lambda: cli_accounts.signed_in("codex-cli", work),
+    ]
+    for use in uses:
+        with pytest.raises(AccountError) as error:
+            use()
+        assert _reason(error) == "unreadable"
+    with pytest.raises(AccountError):
+        await cli_accounts.remove("codex-cli", work)
+    assert cli_accounts.added_folders("codex-cli") == []
+    assert _calls(calls) == []
+    if damage is not None:
+        assert path.read_text() == damage
+    assert len(list(path.parent.glob("codex-cli/*"))) == 1
+
+
+_CHAT_DAMAGE = pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        (cli_accounts.CHOICE_FILE, "{damaged"),
+        (cli_accounts.CHOICE_FILE, "[]"),
+        (cli_accounts.CHOICE_FILE, '{"codex-cli": 1}'),
+        ("cli-session.json", "{damaged"),
+        ("cli-session.json", "[]"),
+    ],
+)
+
+
+@_CHAT_DAMAGE
+def test_a_chat_with_a_damaged_file_waits_for_a_pick(calls: Path, tmp_path: Path, name: str, text: str) -> None:
+    """The chat uses no account until the user picks; the pick keeps the file, and the other CLI still waits."""
+    work = cli_accounts.add("codex-cli", "Work").id
+    chat = tmp_path / "chat"
+    chat.mkdir()
+    (chat / name).write_text(text)
+    for provider in cli_accounts.VENDORS:
+        with pytest.raises(AccountError) as error:
+            cli_accounts.choose(provider, None, chat)
+        assert _reason(error) == "chat_unreadable"
+    with pytest.raises(AccountError):
+        cli_accounts.chat_env(chat)
+    with pytest.raises(AccountError):
+        cli_accounts.copy_choices(chat, tmp_path / "fork")
+    assert not (tmp_path / "fork").exists()
+    assert (chat / name).read_text() == text
+
+    assert cli_accounts.choose("codex-cli", work, chat).id == work
+    assert (chat / name).read_text() == text
+    cli_accounts.remember("codex-cli", work, chat)
+    assert [path.read_text() for path in chat.glob("*.damaged-*.json")] == [text]
+    assert cli_accounts.choose("codex-cli", None, chat).id == work
     with pytest.raises(AccountError) as error:
-        cli_accounts.add("codex-cli", "Second")
-    assert _reason(error) == "unreadable"
-    assert path.read_text() == "{damaged"
+        cli_accounts.choose("claude-code", None, chat)
+    assert _reason(error) == "chat_unreadable"
+
+    cli_accounts.copy_choices(chat, tmp_path / "fork")
+    with pytest.raises(AccountError):
+        cli_accounts.choose("claude-code", None, tmp_path / "fork")
+    cli_accounts.remember("claude-code", FIRST, chat)
+    assert cli_accounts.choose("claude-code", None, chat).id == FIRST
+    assert cli_accounts.choose("codex-cli", None, chat).id == work
+
+
+@pytest.mark.parametrize("link", ["cli-accounts", "cli-accounts/codex-cli"])
+def test_a_linked_folder_is_refused_and_keeps_its_mode(calls: Path, tmp_path: Path, link: str) -> None:
+    """A symlink above the account folders gets no account and no change of mode at its target."""
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    target.chmod(0o755)
+    path = tmp_path / "state" / link
+    path.parent.mkdir(parents=True)
+    path.symlink_to(target)
+    with pytest.raises(AccountError):
+        cli_accounts.add("codex-cli", "Work")
+    assert stat.S_IMODE(target.stat().st_mode) == 0o755
+    assert list(target.iterdir()) == []
+
+
+def test_a_linked_root_names_no_account_folder(calls: Path, tmp_path: Path) -> None:
+    """An account folder below a linked root is refused."""
+    work = cli_accounts.add("codex-cli", "Work").id
+    root = tmp_path / "state" / "cli-accounts"
+    root.rename(tmp_path / "elsewhere")
+    root.symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(AccountError) as error:
+        cli_accounts.folder("codex-cli", work)
+    assert _reason(error) == "removed"
+
+
+def test_an_add_that_is_not_saved_leaves_no_folder(
+    calls: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The new folder goes away when the list cannot be written."""
+
+    def full(_saved: object) -> None:
+        """Fail like a full disk.
+
+        Args:
+            _saved: The accounts.
+        """
+        raise OSError("full")
+
+    monkeypatch.setattr(cli_accounts, "_write", full)
+    with pytest.raises(OSError, match="full"):
+        cli_accounts.add("codex-cli", "Work")
+    assert list((tmp_path / "state" / "cli-accounts" / "codex-cli").iterdir()) == []
+
+
+def test_a_change_of_an_account_that_just_went_away_is_refused(calls: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A removal between the click and the save gives an error, not a saved change of nothing."""
+    monkeypatch.setattr(cli_accounts, "find", lambda provider, account: cli_accounts.CliAccount(account, provider, "x"))
+    with pytest.raises(AccountError) as error:
+        cli_accounts.update("codex-cli", "0" * 32, default=True)
+    assert _reason(error) == "removed"
+    assert [row.default for row in cli_accounts.accounts("codex-cli")] == [True]
 
 
 def test_rename_default_and_pause(calls: Path) -> None:
@@ -186,7 +320,7 @@ def test_a_paused_account_takes_no_new_chat_and_no_subagent(calls: Path, tmp_pat
 
 
 async def test_a_removed_account_never_becomes_another_one(calls: Path, tmp_path: Path) -> None:
-    """A chat on a removed account fails; its terminal opens on the default account."""
+    """A chat on a removed account fails, and its terminal gets no other account."""
     work = cli_accounts.add("codex-cli", "Work").id
     chat = tmp_path / "chat"
     cli_accounts.remember("codex-cli", work, chat)
@@ -195,7 +329,9 @@ async def test_a_removed_account_never_becomes_another_one(calls: Path, tmp_path
     with pytest.raises(AccountError) as error:
         cli_accounts.choose("codex-cli", None, chat)
     assert _reason(error) == "removed"
-    assert cli_accounts.chat_env(chat) == {}
+    with pytest.raises(AccountError) as error:
+        cli_accounts.chat_env(chat)
+    assert _reason(error) == "removed"
 
 
 @_BOTH
@@ -262,12 +398,8 @@ async def test_remove_refuses_a_folder_that_is_a_symlink(calls: Path, tmp_path: 
     assert _calls(calls) == []
 
 
-def test_an_edited_list_cannot_name_a_folder_outside(calls: Path, tmp_path: Path) -> None:
-    """An id that Skynet did not make is dropped from the list and names no folder."""
-    cli_accounts.add("codex-cli", "Work")
-    path = tmp_path / "state" / "cli-accounts" / "accounts.json"
-    path.write_text('{"codex-cli": [{"id": "../../home", "name": "x"}]}')
-    assert [row.id for row in cli_accounts.accounts("codex-cli")] == [FIRST]
+def test_an_id_from_elsewhere_names_no_folder(calls: Path) -> None:
+    """An id that Skynet did not make is never part of a path."""
     with pytest.raises(AccountError):
         cli_accounts.folder_env("codex-cli", "../../home")
 
@@ -326,11 +458,39 @@ async def test_sign_in_types_the_vendors_command_on_the_accounts_folder(
     assert cli_accounts.signed_in(provider, work) is True
 
 
+@pytest.mark.parametrize("inherited", [True, False])
+@_BOTH
+async def test_sign_in_of_the_first_account_uses_the_folder_of_its_chats(
+    calls: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str, inherited: bool
+) -> None:
+    """The first account signs in on the inherited folder, or on none when the app has none."""
+    vendor = cli_accounts.VENDORS[provider]
+    monkeypatch.setattr(host_login, "find_cli", lambda _name: str(tmp_path / "fake-cli"))
+    monkeypatch.setitem(registry.PROVIDERS, provider, object())
+    folder = tmp_path / "home" / "first"
+    if inherited:
+        folder = tmp_path / "inherited"
+        folder.mkdir()
+        monkeypatch.setenv(vendor.folder_variable, str(folder))
+    key = f"{provider}@first"
+    try:
+        await host_login.start(key)
+        for _ in range(200):
+            found = host_login.state(key)
+            if found and found["status"] != "running":
+                break
+            await asyncio.sleep(0.05)
+        assert found is not None
+        assert found["status"] == "done"
+    finally:
+        host_login.cancel(key)
+    assert _calls(calls) == [f"{folder}|{' '.join(vendor.login)}|none"]
+
+
 @pytest.mark.parametrize(
     ("key", "kind", "reason"),
     [
         ("codex-cli@" + "0" * 32, "login", "removed"),
-        ("codex-cli@first", "login", "first_account"),
         ("codex-cli@" + "0" * 32, "install", "unknown_provider"),
         ("muse@" + "0" * 32, "login", "unknown_provider"),
     ],
@@ -338,7 +498,7 @@ async def test_sign_in_types_the_vendors_command_on_the_accounts_folder(
 async def test_sign_in_refuses_an_account_that_is_not_there(
     calls: Path, monkeypatch: pytest.MonkeyPatch, key: str, kind: Literal["login", "install"], reason: str
 ) -> None:
-    """No shell starts for an unknown account, the first account, an install or another CLI."""
+    """No shell starts for an unknown account, an install or another CLI."""
     monkeypatch.setitem(registry.PROVIDERS, "codex-cli", object())
     monkeypatch.setitem(registry.PROVIDERS, "muse", object())
     with pytest.raises(host_login.LoginError) as error:

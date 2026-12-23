@@ -1710,34 +1710,49 @@ def _account_env(factory: ProviderFactory, account_id: str) -> tuple[dict[str, s
     return env, generation
 
 
-def _take_account(factory: ProviderFactory, turn: CliTurnSettings, state_file: Path | None) -> cli_accounts.CliAccount:
-    """Decide a turn's account and keep it for the chat.
-
-    A session belongs to one account, so a switch ends the chat's kept CLI and forgets the
-    session: the turn then starts a new one with the earlier chat text. Call it under the chat's lock.
+def _signed_out(factory: ProviderFactory, account: cli_accounts.CliAccount) -> bool:
+    """Tell whether the vendor's CLI says that an account is signed out.
 
     Args:
         factory: The CLI's provider factory.
-        turn: The composer's per-turn options.
-        state_file: The chat's session file, or ``None`` for a chat that is not stored.
+        account: The account.
 
     Returns:
-        The account.
+        Whether it is signed out; ``False`` when the CLI gives no clear answer.
+    """
+    try:
+        return cli_accounts.signed_in(factory.provider_id, account.id) is False
+    except AccountError:
+        return False
+
+
+def _keep_account(factory: ProviderFactory, account: cli_accounts.CliAccount, state_file: Path) -> None:
+    """Keep a turn's account for the chat, and start a new session when it is a switch.
+
+    A session belongs to one account, so a switch ends the chat's kept CLI and forgets the
+    session: the turn then starts a new one with the earlier chat text. Every check comes before
+    the first change, so a refused switch leaves the chat as it was. Call it under the chat's lock.
+
+    Args:
+        factory: The CLI's provider factory.
+        account: The turn's account.
+        state_file: The chat's session file.
 
     Raises:
-        AccountError: ``removed`` or ``paused``.
+        AccountError: ``signed_out`` for a switch to a signed-out account, or ``chat_unreadable``.
     """
-    provider_id = factory.provider_id
-    if state_file is None:
-        return cli_accounts.choose(provider_id, turn.account, turn.account_chat, subagent=turn.subagent)
-    chat = state_file.parent
-    account = cli_accounts.choose(provider_id, turn.account, chat)
-    switched = cli_accounts.recorded(provider_id, chat) not in (None, account.id)
+    provider_id, chat = factory.provider_id, state_file.parent
+    try:
+        switched = cli_accounts.recorded(provider_id, chat) not in (None, account.id)
+    except AccountError:
+        # Only the user's pick comes this far with a damaged file, and nobody knows whose session it is.
+        switched = True
+    if switched and _signed_out(factory, account):
+        raise AccountError("signed_out", account.name)
     if switched and (read_cli_file(state_file) or {}).get("provider") == provider_id:
         _remove_cli_session(state_file)
     if not _chat_deleted(state_file):
         cli_accounts.remember(provider_id, account.id, chat)
-    return account
 
 
 def _limit_offer(factory: ProviderFactory, account: cli_accounts.CliAccount, resets_at: float | None) -> dict | None:
@@ -1753,11 +1768,11 @@ def _limit_offer(factory: ProviderFactory, account: cli_accounts.CliAccount, res
     Returns:
         The ``provider_notice`` event, or ``None`` when the user has no other account to use.
     """
-    others = [
-        {"id": other.id, "name": other.name}
-        for other in cli_accounts.accounts(factory.provider_id)
-        if other.id != account.id and not other.paused
-    ]
+    try:
+        listed = cli_accounts.accounts(factory.provider_id)
+    except AccountError:
+        return None
+    others = [{"id": other.id, "name": other.name} for other in listed if other.id != account.id and not other.paused]
     if not others:
         return None
     limit = {
@@ -1780,11 +1795,30 @@ def _account_refusal(factory: ProviderFactory, error: AccountError) -> ServiceEr
     Returns:
         The error for the chat.
     """
+    name = error.name or "This Mac"
     if error.reason == "paused":
         return ServiceError(
-            f"The {factory.label} account {error.name} is paused.",
+            f"The {factory.label} account {name} is paused.",
             code="agent.cli.account_paused",
-            params={"cli": factory.label, "name": error.name},
+            params={"cli": factory.label, "name": name},
+        )
+    if error.reason == "signed_out":
+        return ServiceError(
+            f"The {factory.label} account {name} is signed out. Sign in under Settings > Providers.",
+            code="agent.cli.account_signed_out",
+            params={"cli": factory.label, "name": name},
+        )
+    if error.reason == "unreadable":
+        return ServiceError(
+            f"Skynet cannot read its list of {factory.label} accounts.",
+            code="agent.cli.accounts_unreadable",
+            params={"cli": factory.label},
+        )
+    if error.reason == "chat_unreadable":
+        return ServiceError(
+            f"Skynet cannot read which {factory.label} account this chat uses.",
+            code="agent.cli.account_choice_unreadable",
+            params={"cli": factory.label},
         )
     return ServiceError(
         f"This chat's {factory.label} account was removed.",
@@ -1813,25 +1847,26 @@ async def prewarm_host_cli(model: str, mode: ChatMode, turn: CliTurnSettings) ->
     prewarm = getattr(factory, "prewarm", None)
     if prewarm is None or not await asyncio.to_thread(factory.available):
         return False
-    # The same account as the turn: the spare's environment is part of its key.
+    capabilities = factory.capabilities
     try:
+        # The same account as the turn: the spare's environment is part of its key.
         account = await asyncio.to_thread(cli_accounts.choose, factory.provider_id, turn.account)
-        env, generation = await asyncio.to_thread(_account_env, factory, account.id)
+        with cli_accounts.using(factory.provider_id, account.id):
+            env, generation = await asyncio.to_thread(_account_env, factory, account.id)
+            config = SessionConfig(
+                model=local_model,
+                cwd=Path.home(),
+                mode=mode,
+                mcp=McpEndpoint(MCP_SERVER_NAME, "", ""),
+                system_prompt="",
+                env=env,
+                options=_options(capabilities, turn),
+                interaction_mode=turn.interaction_mode if "plan_mode" in capabilities else "default",
+                login_generation=generation,
+            )
+            return await prewarm(config)
     except AccountError:
         return False
-    capabilities = factory.capabilities
-    config = SessionConfig(
-        model=local_model,
-        cwd=Path.home(),
-        mode=mode,
-        mcp=McpEndpoint(MCP_SERVER_NAME, "", ""),
-        system_prompt="",
-        env=env,
-        options=_options(capabilities, turn),
-        interaction_mode=turn.interaction_mode if "plan_mode" in capabilities else "default",
-        login_generation=generation,
-    )
-    return await prewarm(config)
 
 
 async def run_host_cli_turn(
@@ -1920,10 +1955,18 @@ async def run_host_cli_turn(
 
         turn = turn_settings or CliTurnSettings()
         try:
-            account = await asyncio.to_thread(_take_account, factory, turn, state_file)
+            account = await asyncio.to_thread(
+                cli_accounts.choose,
+                factory.provider_id,
+                turn.account,
+                turn.account_chat if state_file is None else state_file.parent,
+                subagent=turn.subagent,
+            )
             # From here on the account cannot be removed, so its folder stays until the turn ends.
             held.enter_context(cli_accounts.using(factory.provider_id, account.id))
             env, generation = await asyncio.to_thread(_account_env, factory, account.id)
+            if state_file is not None:
+                await asyncio.to_thread(_keep_account, factory, account, state_file)
         except AccountError as error:
             raise _account_refusal(factory, error) from error
 
@@ -2195,9 +2238,11 @@ async def _run_host_cli_turn(
                         asyncio.to_thread(_write_stopped_turn, state_file, factory, cwd, start, resume, rollback)
                     )
                     raise
-                except Exception:
+                except Exception as error:
                     # The CLI may hold part of the turn, so the next turn replays the chat in a new session.
                     await asyncio.to_thread(_write_resume_id, state_file, factory.provider_id, cwd, None)
+                    if account.id != FIRST and await asyncio.to_thread(_signed_out, factory, account):
+                        raise _account_refusal(factory, AccountError("signed_out", account.name)) from error
                     raise
                 finally:
                     # A stop must still end the CLI's process group.
@@ -2229,6 +2274,9 @@ async def _run_host_cli_turn(
             "the turn was interrupted" if completed else "the CLI ended with no answer"
         )
         logger.warning("%s turn failed: %s", factory.label, detail)
+        # The CLI's own text tells the user to sign in with a command, which would use the wrong folder.
+        if account.id != FIRST and await asyncio.to_thread(_signed_out, factory, account):
+            raise _account_refusal(factory, AccountError("signed_out", account.name))
         raise ServiceError(f"{factory.label} could not answer: {detail}")
     session, turns = _session_count(start, resumed, own_rollback)
     if lost_steer or typed or turn.wake or completed.joined:

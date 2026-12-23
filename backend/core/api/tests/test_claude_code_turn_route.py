@@ -199,12 +199,18 @@ def test_the_host_cli_models_route_lists_the_signed_in_rows(monkeypatch: pytest.
     """
     rows = [{"value": _PICK, "label": "Haiku"}, {"value": _CODEX_PICK, "label": "GPT-6.3 Astra"}]
 
-    async def models() -> list[dict[str, str]]:
-        """Return the fixed rows.
+    asked: list[str | None] = []
+
+    async def models(codex_account: str | None = None) -> list[dict[str, str]]:
+        """Note the account and return the fixed rows.
+
+        Args:
+            codex_account: The chat's Codex account.
 
         Returns:
             The rows.
         """
+        asked.append(codex_account)
         return rows
 
     monkeypatch.setattr(local_runtime.registry, "host_cli_models", models)
@@ -213,6 +219,8 @@ def test_the_host_cli_models_route_lists_the_signed_in_rows(monkeypatch: pytest.
     app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username=_USER, role="user", groups=())
     monkeypatch.setattr(local_runtime.settings, "local_mode", True)
     assert TestClient(app).get("/local/host-cli/models").json() == {"models": rows}
+    TestClient(app).get("/local/host-cli/models?codex_account=work")
+    assert asked == [None, "work"]
     monkeypatch.setattr(local_runtime.settings, "local_mode", False)
     assert TestClient(app).get("/local/host-cli/models").status_code == 404
 

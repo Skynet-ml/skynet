@@ -74,7 +74,7 @@ from ...local.chat_providers.base import LEGACY_TRUST_MODES, USER_AWAY, ChatMode
 from ...local.chat_providers.claude import PROVIDER_ID as CLAUDE_PROVIDER_ID
 from ...local.chat_providers.registry import is_host_cli_model
 from ...local.chat_providers.registry import resolve as resolve_host_cli
-from ...local.cli_accounts import chat_env
+from ...local.cli_accounts import AccountError, account_env
 from ...local.managed_models import HOSTED_INFERENCE_KEY
 from ...local.picked_folders import folder_refusal, is_picked, record_picked
 from ...models import ModelConfig
@@ -6420,18 +6420,21 @@ async def _drive_generalist_agent(
         if skills_folder and not await asyncio.to_thread(is_picked, skills_folder, settings.local_state_dir):
             skills_folder = ""
         # An added Claude Code account has its own skills folder.
-        skills_env = (
-            await asyncio.to_thread(
-                chat_env,
-                local_workspace(feedback_target.conversation_id) if feedback_target else None,
-                {CLAUDE_PROVIDER_ID: cli_settings.account} if cli_settings else None,
-            )
-            if (cli_model or "").startswith(f"{CLAUDE_PROVIDER_ID}/")
-            else {}
-        )
+        skills_env: dict[str, str] | None = {}
+        if (cli_model or "").startswith(f"{CLAUDE_PROVIDER_ID}/"):
+            try:
+                skills_env = await asyncio.to_thread(
+                    account_env,
+                    CLAUDE_PROVIDER_ID,
+                    cli_settings.account if cli_settings else None,
+                    local_workspace(feedback_target.conversation_id) if feedback_target else None,
+                )
+            except AccountError:
+                # The turn itself tells the user; the skills of another account must not load.
+                skills_env = None
         found_skills = (
             await asyncio.to_thread(discover_skills, skills_folder or None, environ={**os.environ, **skills_env})
-            if settings.local_mode and screen is None
+            if settings.local_mode and screen is None and skills_env is not None
             else []
         )
         skills = listed_skills(found_skills)

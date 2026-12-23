@@ -97,6 +97,7 @@ def test_the_list_shows_names_and_states_but_no_path(client: TestClient, tmp_pat
             ],
         },
         "chat": {"codex-cli": work},
+        "chat_unreadable": [],
     }
     assert str(tmp_path) not in response.text
 
@@ -143,3 +144,25 @@ def test_a_refused_change_gives_its_reason(
     """The app words each reason code itself."""
     response = client.request(method, _URL + path, json=body)
     assert (response.status_code, response.json()) == (status, {"detail": reason})
+
+
+def test_a_damaged_list_is_an_error_and_stays(client: TestClient, tmp_path: Path) -> None:
+    """A list that cannot be read is never shown as one account, and a new account does not overwrite it."""
+    _add(client)
+    listed = tmp_path / "state/cli-accounts/accounts.json"
+    listed.write_text("{")
+    assert (client.get(_URL).status_code, client.get(_URL).json()) == (409, {"detail": "unreadable"})
+    response = client.post(_URL, json={"provider": "codex-cli", "name": "Team"})
+    assert (response.status_code, response.json()) == (409, {"detail": "unreadable"})
+    assert listed.read_text() == "{"
+
+
+def test_the_list_names_the_clis_whose_choice_is_unreadable(client: TestClient) -> None:
+    """The menu can then ask the user to pick, with the accounts still shown."""
+    work = _add(client)
+    chat = local_workspace("mine")
+    chat.mkdir(parents=True)
+    (chat / cli_accounts.CHOICE_FILE).write_text("[]")
+    body = client.get(_URL, params={"chat": "mine"}).json()
+    assert (body["chat"], sorted(body["chat_unreadable"])) == ({}, ["claude-code", "codex-cli"])
+    assert [row["id"] for row in body["accounts"]["codex-cli"]] == ["first", work]

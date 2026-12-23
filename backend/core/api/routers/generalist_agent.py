@@ -31,6 +31,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from pathlib import Path
 from typing import Annotated, Any, Literal, NamedTuple, cast
 from uuid import uuid4
 
@@ -49,8 +50,10 @@ from ...connectors import github, repo_hosts
 from ...connectors.vault import ConnectorVault
 from ...constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ...constants import WAKE_MARK as _WAKE_MARK
+from ...local import cli_accounts
 from ...local.chat_providers.base import LEGACY_TRUST_MODES, BackgroundEnded
 from ...local.chat_providers.claude import open_background_calls, woken
+from ...local.chat_providers.codex import PROVIDER_ID as CODEX_PROVIDER_ID
 from ...local.chat_providers.registry import is_host_cli_model
 from ...local.cli_catalog import RetiredEffort
 from ...models import ModelConfig
@@ -2458,8 +2461,24 @@ def _missing_keys(entries: list[Any]) -> dict[str, str]:
     }
 
 
+def _codex_account(chat_folder: Path | None) -> str | None:
+    """Return the Codex account that a chat recorded.
+
+    Args:
+        chat_folder: The chat's folder, or ``None``.
+
+    Returns:
+        The account's id, or ``None`` when the chat has none or its file cannot be read. The turn of a
+        Codex subagent then gives the error.
+    """
+    try:
+        return cli_accounts.recorded(CODEX_PROVIDER_ID, chat_folder)
+    except cli_accounts.AccountError:
+        return None
+
+
 async def _subagent_catalog(
-    model_config: ModelConfig, engine: Any, username: str, *, fresh_cli: bool = True
+    model_config: ModelConfig, engine: Any, username: str, *, fresh_cli: bool = True, chat_folder: Path | None = None
 ) -> SubagentCatalog:
     """Build the subagent catalogue of a chat turn.
 
@@ -2476,6 +2495,7 @@ async def _subagent_catalog(
         engine: The job store's engine, or ``None`` with no job store.
         username: The caller, who owns the keys.
         fresh_cli: Whether to list the host CLIs again, or use the rows of the last listing.
+        chat_folder: The chat's folder, whose Codex account a fresh list follows.
 
     Returns:
         The catalogue.
@@ -2486,7 +2506,8 @@ async def _subagent_catalog(
         catalog = await asyncio.to_thread(get_catalog_cached)
         entries = [entry for entry in catalog.models if entry.available]
         return build_catalog(entries, model_config.name, parent_effort)
-    entries = await local_menu_models(engine, username, fresh_cli=fresh_cli)
+    account = await asyncio.to_thread(_codex_account, chat_folder)
+    entries = await local_menu_models(engine, username, fresh_cli=fresh_cli, codex_account=account)
     missing = await asyncio.to_thread(_missing_keys, entries)
     cli_models = [entry.value for entry in entries if is_host_cli_model(entry.value)]
     # build_catalog always adds the parent; a CLI parent that the list misses (a failed or
@@ -3901,7 +3922,10 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     SubagentPickError: When the models cannot be read.
                 """
                 try:
-                    catalog = await _subagent_catalog(model_config, engine, current_user.username)
+                    folder = (
+                        local_workspace(req.conversation_id) if settings.local_mode and req.conversation_id else None
+                    )
+                    catalog = await _subagent_catalog(model_config, engine, current_user.username, chat_folder=folder)
                 except Exception as error:
                     logger.warning("Could not read the model picker's models for a subagent", exc_info=True)
                     raise SubagentPickError(

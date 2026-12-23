@@ -250,7 +250,9 @@ def claude_account(settings: Settings) -> dict[str, str | None] | None:
     if account is not None or not settings.local_mode or uses_login_folder("claude", settings):
         return account
     try:
-        return _parse_claude_account((Path.home() / ".claude.json").read_text(encoding="utf-8"))
+        # Claude Code keeps the file in CLAUDE_CONFIG_DIR when the user set it.
+        folder = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home())
+        return _parse_claude_account((folder / ".claude.json").read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError):
         return None
 

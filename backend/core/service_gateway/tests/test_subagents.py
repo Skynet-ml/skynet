@@ -35,6 +35,7 @@ from core.api.tests.test_generalist_persistence import wrapper_engine as wrapper
 from core.billing.metering import estimate_run_cents
 from core.config import settings
 from core.constants import TOKEN_SOURCE_BYOK
+from core.local import cli_accounts
 from core.local.chat_providers import pi
 from core.models import ModelConfig
 from core.service_gateway.agents import generalist, pi_bridge, pi_react, subagents
@@ -343,8 +344,11 @@ def _mac_menu(
         cli: The signed-in host CLIs' model rows; ``None`` for none.
     """
 
-    async def host_cli_models() -> list[dict[str, Any]]:
+    async def host_cli_models(codex_account: str | None = None) -> list[dict[str, Any]]:
         """List the faked host CLI models.
+
+        Args:
+            codex_account: The chat's Codex account.
 
         Returns:
             The rows.
@@ -504,6 +508,42 @@ def test_a_cli_turn_with_no_key_and_no_link_offers_its_own_cli(monkeypatch: pyte
 
     assert catalog is not None
     assert (set(catalog.efforts), catalog.cli_models) == ({"claude-code/sonnet"}, {"claude-code/sonnet"})
+
+
+def test_the_subagent_catalogue_asks_for_the_chats_codex_account(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A chat on another plan gets that plan's Codex models; an unreadable choice names no account.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        tmp_path: The chat's folder.
+    """
+    asked: list[str | None] = []
+
+    async def menu(*_args: Any, codex_account: str | None = None, **_kwargs: Any) -> list[CatalogModel]:
+        """Record the account.
+
+        Args:
+            *_args: Unused.
+            codex_account: The account asked for.
+            **_kwargs: Unused.
+
+        Returns:
+            No models.
+        """
+        asked.append(codex_account)
+        return []
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    _mac_menu(monkeypatch, keyed=[], registry=_ENTRIES, linked=False, cli=[])
+    monkeypatch.setattr(router_module, "local_menu_models", menu)
+    cli_accounts.remember("codex-cli", "a" * 32, tmp_path)
+    config = ModelConfig(name="codex-cli/gpt-5")
+    asyncio.run(router_module._subagent_catalog(config, cast(Any, object()), "u", chat_folder=tmp_path))
+    (tmp_path / cli_accounts.CHOICE_FILE).write_text("{")
+    asyncio.run(router_module._subagent_catalog(config, cast(Any, object()), "u", chat_folder=tmp_path))
+    assert asked == ["a" * 32, None]
 
 
 async def test_a_turn_with_no_subagent_tool_builds_no_catalogue(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2629,8 +2669,11 @@ async def test_a_turn_start_lists_no_host_cli_and_a_subagent_call_still_reads_th
     listings: list[int] = []
     listing = local_model_menu.registry.host_cli_models
 
-    async def counted_listing() -> list[dict[str, Any]]:
+    async def counted_listing(codex_account: str | None = None) -> list[dict[str, Any]]:
         """Count a host CLI listing, then list the faked rows.
+
+        Args:
+            codex_account: The chat's Codex account.
 
         Returns:
             The rows.

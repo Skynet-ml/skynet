@@ -1098,9 +1098,25 @@ def test_claude_account_falls_back_to_the_mac_config_only_in_local_mode(
         '{"oauthAccount": {"emailAddress": "user@example.test", "planDisplayName": "Max"}}', encoding="utf-8"
     )
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setattr(cli_quota, "read_login_file", lambda *_: None)
     account = cli_quota.claude_account(Settings().model_copy(update={"local_mode": local_mode}))
     assert account == ({"email": "user@example.test", "plan": "Max"} if found else None)
+
+
+def test_claude_account_reads_the_config_folder_that_the_user_set(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The file in HOME can name another account than the folder that the chats use."""
+    for folder, email in ((tmp_path, "home@example.test"), (tmp_path / "set", "set@example.test")):
+        folder.mkdir(exist_ok=True)
+        (folder / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": email}}), encoding="utf-8")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "set"))
+    monkeypatch.setattr(cli_quota, "read_login_file", lambda *_: None)
+    account = cli_quota.claude_account(Settings().model_copy(update={"local_mode": True}))
+    assert account is not None
+    assert account["email"] == "set@example.test"
 
 
 def test_claude_account_does_not_name_the_mac_account_for_the_skynet_sign_in(

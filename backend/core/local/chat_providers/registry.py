@@ -115,12 +115,15 @@ def _shows(provider: ProviderFactory, choice: provider_choices.ProviderChoice | 
     return provider_choices.shows(choice, registry_agent=False, installed=True)
 
 
-async def _rows(provider: ProviderFactory, label: str | None = None) -> list[dict[str, Any]]:
+async def _rows(
+    provider: ProviderFactory, label: str | None = None, codex_account: str | None = None
+) -> list[dict[str, Any]]:
     """List one provider's models as menu rows, or none when its CLI is missing or fails.
 
     Args:
         provider: The provider.
         label: The user's name for the provider, or ``None`` for its own name.
+        codex_account: The Codex account to list for, or ``None`` for the default.
 
     Returns:
         ``{value, label, provider, provider_label, reasoning_efforts, capabilities}`` rows;
@@ -129,7 +132,10 @@ async def _rows(provider: ProviderFactory, label: str | None = None) -> list[dic
     try:
         if not await asyncio.to_thread(provider.available):
             return []
-        models = await asyncio.wait_for(provider.list_models(), _LIST_TIMEOUT_SECONDS)
+        # Only Codex has it: its list depends on the plan, and the Claude list is the same for each account.
+        by_account = getattr(provider, "list_account_models", None)
+        listing = by_account(codex_account) if codex_account and by_account else provider.list_models()
+        models = await asyncio.wait_for(listing, _LIST_TIMEOUT_SECONDS)
     except Exception:
         logger.warning("The %s model list failed", provider.provider_id, exc_info=True)
         return []
@@ -153,8 +159,11 @@ async def _refresh() -> None:
         PROVIDERS.setdefault(provider.provider_id, provider)
 
 
-async def host_cli_models() -> list[dict[str, Any]]:
+async def host_cli_models(codex_account: str | None = None) -> list[dict[str, Any]]:
     """List the models of every provider the composer shows, grouped by provider in registry order.
+
+    Args:
+        codex_account: The Codex account of the chat whose menu asks, or ``None`` for the default.
 
     Returns:
         The rows of each provider in turn: installed built-in CLIs the user did not turn off, and
@@ -166,7 +175,7 @@ async def host_cli_models() -> list[dict[str, Any]]:
     for provider in PROVIDERS.values():
         choice = choices.get(provider.provider_id)
         if await asyncio.to_thread(_shows, provider, choice):
-            shown.append(_rows(provider, choice.label if choice else None))
+            shown.append(_rows(provider, choice.label if choice else None, codex_account))
     groups = await asyncio.gather(*shown)
     return [row for group in groups for row in group]
 

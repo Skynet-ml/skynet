@@ -2858,6 +2858,81 @@ async def test_a_cli_turn_offers_the_subagent_tool_and_the_clis_own_subagents_do
     assert SUBAGENT_TOOL in seen["excluded"]
 
 
+async def test_a_claude_turn_with_an_unreadable_account_loads_no_skills(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The skills of another account must not load; the turn itself gives the error.
+
+    Args:
+        monkeypatch: Replaces the MCP session, the skills and the CLI turn.
+        tmp_path: Holds the state folder.
+    """
+    asked: list[Any] = []
+    turns: list[str] = []
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield the fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession(["list_models_for_agent"])
+
+    async def cli_turn(react: Any, **kwargs: Any) -> str:
+        """Record the turn.
+
+        Args:
+            react: The turn's program.
+            **kwargs: The turn's options.
+
+        Returns:
+            The CLI's reply.
+        """
+        turns.append(kwargs["model"])
+        return "Done."
+
+    def discover(folder: Any, environ: Any) -> list[Skill]:
+        """Record a search for skills.
+
+        Args:
+            folder: The chat's folder.
+            environ: Ignored.
+
+        Returns:
+            Nothing.
+        """
+        asked.append(folder)
+        return []
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    (tmp_path / "state/cli-accounts").mkdir(parents=True)
+    (tmp_path / "state/cli-accounts/accounts.json").write_text("{")
+    monkeypatch.setattr(generalist_module, "discover_skills", discover)
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name)))
+    monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, None))
+    monkeypatch.setattr(generalist_module, "run_host_cli_turn", cli_turn)
+
+    await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=WizardState(),
+        chat_history=[],
+        user_message="hi",
+        trust_mode="supervised",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        lm=None,
+        reply_language="English",
+        cli_model="claude-code/sonnet",
+    )
+
+    assert asked == []
+    assert turns == ["claude-code/sonnet"]
+
+
 @pytest.mark.parametrize(("cli_model", "listed"), [("claude-code/sonnet", False), ("codex-cli/gpt-5", True)])
 async def test_a_cli_that_loads_the_users_skills_gets_no_second_listing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cli_model: str, listed: bool

@@ -19,7 +19,7 @@ import subprocess
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -213,6 +213,7 @@ def ensure(
     opened_by: Literal["agent", "user"] = "user",
     draft_owner: str | None = None,
     chat_folder: Path | None = None,
+    accounts: Mapping[str, str] | None = None,
 ) -> AppTerminal:
     """Return the chat's running shell, and start one when there is none.
 
@@ -222,6 +223,7 @@ def ensure(
         draft_owner: The caller, when the chat is a draft; it owns the draft from its first shell on.
         chat_folder: The folder that keeps the chat's CLI accounts, or ``None`` for a draft. A shell
             that already runs keeps the accounts it started with.
+        accounts: The CLI accounts that the user picked and did not send yet, by provider id.
 
     Returns:
         The running shell.
@@ -229,6 +231,7 @@ def ensure(
     Raises:
         OSError: When the shell cannot start, the backend stops, a chat took the draft, or another
             user owns it.
+        AccountError: When a CLI account of the chat cannot be used. The shell never starts on another one.
     """
     with _LOCK:
         if _closed:
@@ -242,7 +245,7 @@ def ensure(
         if found is not None and found.status == "running":
             return found
         terminal = AppTerminal(opened_by)
-        argv, env, nonce = launch(default_shell(), shell_env(chat_env(chat_folder)))
+        argv, env, nonce = launch(default_shell(), shell_env(chat_env(chat_folder, accounts)))
         if nonce is not None:
             terminal.marks = MarkReader(nonce)
         terminal.start(env, argv=argv)

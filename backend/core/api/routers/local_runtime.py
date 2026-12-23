@@ -114,18 +114,19 @@ def create_local_runtime_router() -> APIRouter:
         return {"skills": [{"name": skill.name, "description": skill.description} for skill in skills]}
 
     @router.get("/local/host-cli/models", include_in_schema=False, dependencies=[Depends(require_local_mode)])
-    async def host_cli_models(user: AuthenticatedUserDep) -> dict[str, Any]:
+    async def host_cli_models(user: AuthenticatedUserDep, codex_account: str | None = None) -> dict[str, Any]:
         """List the models of every host CLI chat provider installed on this Mac.
 
         Args:
             user: The signed-in local user.
+            codex_account: The Codex account of the open chat, or ``None`` for the default.
 
         Returns:
             ``{models: [{value, label, provider, provider_label, reasoning_efforts, capabilities}, ...]}``,
             grouped by provider; a CLI that is not installed or fails adds no rows. ``capabilities``
             is the sorted list of the provider's optional features (``steer``, ``user_input`` and so on).
         """
-        return {"models": await registry.host_cli_models()}
+        return {"models": await registry.host_cli_models(codex_account)}
 
     @router.get("/local/host-cli/providers", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     async def host_cli_providers(user: AuthenticatedUserDep) -> dict[str, Any]:

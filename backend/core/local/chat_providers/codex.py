@@ -61,7 +61,7 @@ from core.local.chat_providers.base import (
     UsageUpdated,
     UserInputRequested,
 )
-from core.local.cli_accounts import default_env
+from core.local.cli_accounts import AccountError, account_env
 from core.local.codex_cli import TOKEN_ENV, codex_env, find_codex
 
 PROVIDER_ID = "codex-cli"
@@ -775,6 +775,28 @@ class _PendingInput:
 
     rpc_id: Any
     native_ids: dict[str, str]
+
+
+def _listing_env(account: str | None) -> dict[str, str]:
+    """Return the folder variable of the account whose models the menu lists.
+
+    Args:
+        account: The chat's account, or ``None`` for the default.
+
+    Returns:
+        One variable, or nothing for the first account.
+
+    Raises:
+        AccountError: When the default cannot be used either.
+    """
+    if account:
+        try:
+            return account_env(PROVIDER_ID, account)
+        except AccountError:
+            # With no Codex rows the menu would move the chat's pick to another CLI. The list sends no
+            # chat text, and the turn itself still refuses the account.
+            pass
+    return account_env(PROVIDER_ID)
 
 
 class CodexChatSession:
@@ -1764,16 +1786,20 @@ class CodexChatSession:
         await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks = []
 
-    async def list_models(self) -> list[ProviderModel]:
+    async def list_models(self, account: str | None = None) -> list[ProviderModel]:
         """Read the CLI's models with ``model/list``, page by page (T3 ``CodexProvider.ts``).
 
+        Args:
+            account: The account of the chat whose menu asks, or ``None`` for the default.
+
         Returns:
-            The models, or ``[]`` when the CLI is missing or fails.
+            The models, or ``[]`` when the CLI is missing or fails, or its account cannot be used.
         """
         models: list[ProviderModel] = []
         try:
+            env = {**codex_env(), **_listing_env(account)}
             with tempfile.TemporaryDirectory(prefix="skynet-codex-") as folder:
-                await self._start(Path(folder), {**codex_env(), **default_env(PROVIDER_ID)})
+                await self._start(Path(folder), env)
                 cursor: str | None = None
                 while True:
                     result = await self._request("model/list", {"cursor": cursor} if cursor else {})
@@ -1788,7 +1814,7 @@ class CodexChatSession:
                     cursor = result.get("nextCursor")
                     if not cursor:
                         break
-        except (CodexRpcError, OSError, KeyError, TypeError, AttributeError):
+        except (AccountError, CodexRpcError, OSError, KeyError, TypeError, AttributeError):
             return []
         finally:
             await self.close()
@@ -1831,6 +1857,17 @@ class _CodexFactory:
             The models, or ``[]``.
         """
         return await CodexChatSession().list_models()
+
+    async def list_account_models(self, account: str) -> list[ProviderModel]:
+        """Return the models that one account can use.
+
+        Args:
+            account: The account's id.
+
+        Returns:
+            The models, or ``[]``.
+        """
+        return await CodexChatSession().list_models(account)
 
     def create(self) -> CodexChatSession:
         """Return a new session.
