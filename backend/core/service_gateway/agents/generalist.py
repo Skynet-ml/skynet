@@ -171,7 +171,7 @@ from .skills import (
     skill_tool,
     skills_prompt,
 )
-from .speculative_calls import early_events, guessing
+from .speculative_calls import early_events, guessing, shown_row
 from .steering import STEER_APPLIED_EVENT, SteerInbox, get_steer_store
 from .subagents import SUBAGENT_TOOL, SubagentRouting, subagent_instructions, subagent_tool, tag_parent
 from .todo_tools import TODO_WRITE_TOOL, todo_tool
@@ -1428,7 +1428,7 @@ class _ApprovalGatedTool:
             Exception: Re-raised after emitting a ``tool_end`` error event
                 when the underlying tool raises.
         """
-        call_id = uuid.uuid4().hex[:12]
+        call_id = shown_row() or uuid.uuid4().hex[:12]
         # Native tool calling fills every nullable optional with ``null``. The
         # routes read that as "not supplied", but the step-order check and the
         # snapshot fill go by which keys are present.

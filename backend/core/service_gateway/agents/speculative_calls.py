@@ -12,8 +12,11 @@ guess fits, or this module fails, the call runs as it does without it.
   (:func:`guessing`), and the real call asks as usual.
 * **No old results.** Every real call that is not a plain read ends all held
   guesses, and no guess starts or is used while such a call runs.
-* **Shown once.** The events of a guess wait in the guess
-  (:func:`early_events`). The real call sends them. An unused guess sends nothing.
+* **Shown as a normal call.** The events of a guess wait in the guess
+  (:func:`early_events`). Its row starts when the real call takes it, and later
+  events pass as they come, also after a stop. Only an end waits until the
+  result is good: a call that must run again goes on in the same row
+  (:func:`shown_row`). An unused guess sends nothing.
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ import logging
 import threading
 import time
 from collections.abc import Awaitable, Callable, Collection, Generator
-from contextvars import ContextVar
+from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -74,7 +77,48 @@ class Guess:
     # Set when the tool starts; a guess can wait for a free place first.
     started: float | None = None
     taken: bool = False
+    # The real call's context, so that code mode counts the events as that call's.
+    context: Context | None = None
+    # Whether the chat also gets the end of the call.
+    ends: bool = False
+    sent: int = 0
+    # The id of the chat row that the real call started with this guess.
+    row: str = ""
+    lock: threading.Lock = field(default_factory=threading.Lock)
     task: asyncio.Task[Any] = field(init=False)
+
+    def add(self, emit: Callable[[dict[str, Any]], None], event: dict[str, Any]) -> None:
+        """Keep an event of the call, and send it when a real call shows them.
+
+        Args:
+            emit: The turn's emitter.
+            event: The stream event.
+        """
+        with self.lock:
+            self.events.append((emit, event))
+            self._send()
+
+    def show(self, *, end: bool) -> None:
+        """Send the events up to now, and let the later ones pass, as events of the current call.
+
+        Args:
+            end: Whether the call's end goes out too. It waits while the call may have to run again.
+        """
+        with self.lock:
+            self.context = self.context or copy_context()
+            self.ends = end
+            self._send()
+
+    def _send(self) -> None:
+        """Send the events that the chat may have now. The caller holds the lock, which keeps their order."""
+        while self.context is not None and self.sent < len(self.events):
+            emit, event = self.events[self.sent]
+            if event.get("event") == "tool_end" and not self.ends:
+                return
+            self.sent += 1
+            self.context.run(emit, event)
+            if event.get("event") == "tool_start":
+                self.row = str(event["data"].get("id") or "")
 
     def failed(self) -> bool:
         """Report whether the call failed, so that the real call must run and show its own error.
@@ -96,10 +140,11 @@ class Guess:
 
 
 class _ScriptStoppedError(RuntimeError):
-    """The turn or the script stopped while a call waited for its guess."""
+    """The turn or the script stopped, and the guess of the call has no result to use."""
 
 
 _GUESS: ContextVar[Guess | None] = ContextVar("early_call_guess", default=None)
+_ROW: ContextVar[str] = ContextVar("early_call_row", default="")
 
 
 def guessing() -> bool:
@@ -109,6 +154,15 @@ def guessing() -> bool:
         True inside a guess, so the tool must not ask the user anything.
     """
     return _GUESS.get() is not None
+
+
+def shown_row() -> str:
+    """Return the chat row that the current call already has from its guess.
+
+    Returns:
+        The row's id, or an empty text. A call with an id must use it, so that it has one row.
+    """
+    return _ROW.get()
 
 
 def check_on_use(check: Callable[[], bool]) -> None:
@@ -140,10 +194,10 @@ def early_events(emit: Callable[[dict[str, Any]], None]) -> Callable[[dict[str, 
             event: The stream event.
         """
         guess = _GUESS.get()
-        if guess is None:
+        if guess is not None:
+            guess.add(emit, event)
+        elif not (event.get("event") == "tool_start" and _ROW.get() and event["data"].get("id") == _ROW.get()):
             emit(event)
-        else:
-            guess.events.append((emit, event))
 
     return held
 
@@ -248,50 +302,65 @@ class EarlyCalls:
         Returns:
             The tool's value.
         """
-        guess = None
+        guess, used = None, False
         try:
-            guess = await self._ready(name, args)
+            guess = self._take(name, args)
+            used = guess is not None and await self._ready(guess)
         except _ScriptStoppedError:
             raise
         except Exception:
             # The user cannot turn early calls off, so an error in them must not reach the script.
             logger.warning("The early call of %s failed; the normal call runs", name, exc_info=True)
-        if guess is None:
+        if guess is not None and used:
+            return guess.task.result()
+        row = _ROW.set(guess.row if guess is not None else "")
+        try:
             with self.write(name):
                 return await call()
-        self.hits += 1
-        for emit, event in guess.events:
-            emit(event)
-        return guess.task.result()
+        finally:
+            _ROW.reset(row)
 
-    async def _ready(self, name: str, args: dict[str, Any]) -> Guess | None:
-        """Wait for the guess of a real call.
+    async def _ready(self, guess: Guess) -> bool:
+        """Wait for the guess of a real call, which shows and stops as a normal call does.
 
         Args:
-            name: The tool.
-            args: Its arguments.
+            guess: The guess that the call took.
 
         Returns:
-            The finished guess, or ``None`` when the call must run normally.
+            Whether the call ends as the guess did. If not, it must run normally.
 
         Raises:
-            _ScriptStoppedError: When the turn or the script stops first.
+            _ScriptStoppedError: When the turn or the script stopped and there is no result to use.
         """
-        guess = self._take(name, args)
-        if guess is None:
-            return None
         used = False
         try:
+            if not guess.task.done():
+                guess.show(end=False)
             while not (await asyncio.wait({guess.task}, timeout=_STOP_POLL_SECONDS))[0]:
                 # The guess began before the call, so it does not see the stop of the call's script.
-                if turn_stopped():
-                    raise _ScriptStoppedError(f"The agent turn stopped before {name} finished")
+                if turn_stopped() and not guess.stop.is_set():
+                    guess.stop.set()
+                    guess.show(end=True)
             used = self._fits(guess) and all(check() for check in guess.checks)
+            if used:
+                guess.show(end=True)
+            elif turn_stopped() and not guess.task.cancelled():
+                # Nothing may start after a stop. An error from before the stop can be one that only a guess gives.
+                if guess.stop.is_set() and guess.failed():
+                    return True
+                raise _ScriptStoppedError(f"The agent turn stopped before {guess.name} finished")
+            return used
+        except asyncio.CancelledError:
+            guess.show(end=True)
+            guess.cancel()
+            # Its thread ends by itself, and a normal call waits for that too.
+            await asyncio.wait({guess.task})
+            raise
         finally:
-            if not used:
-                guess.cancel()
+            if used:
+                self.hits += 1
+            else:
                 self.wasted += 1
-        return guess if used else None
 
     @contextlib.contextmanager
     def write(self, name: str) -> Generator[None]:
