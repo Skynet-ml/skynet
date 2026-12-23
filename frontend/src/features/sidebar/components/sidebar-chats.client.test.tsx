@@ -1,7 +1,7 @@
 /*
  * Mounts the sidebar Chats view in jsdom: its heading, and the Fork item of
  * a chat row's menu (the copy opens), and rows that show no repository name.
- * Also mounts the nav row's New chat split button and its menu, the collapsed
+ * Also mounts the nav row's New chat button and its plus menu, the collapsed
  * rail's plus, the "Group by" choice and a group heading's right-click menu.
  * Also mounts the Optimizations section heading, an optimization row and its
  * menu, the shared empty state, and
@@ -162,7 +162,7 @@ void test("the nav row is New chat, and New optimization that opens /submit whil
   try {
     pushes.length = 0;
     assert.equal(await renderAndClick("0"), "New optimization");
-    // With the agent off the row is one button: it has no menu caret.
+    // With the agent off the row is one button: it has no menu.
     assert.equal(container.querySelector('button[aria-label="More ways to start"]'), null);
     assert.equal(await renderAndClick("1"), "New chat");
     assert.deepEqual(pushes, ["/submit", "/chat?new=1"]);
@@ -203,19 +203,21 @@ void test("the collapsed rail shows the New chat plus, named by its aria-label",
 });
 
 for (const collapsed of [false, true]) {
-  void test(`the ${collapsed ? "collapsed rail" : "nav row"}'s caret opens New chat and New optimization, each with its icon first`, async (t) => {
+  void test(`the ${collapsed ? "collapsed rail" : "nav row"}'s plus opens New chat and New optimization beside it, each with its icon first`, async (t) => {
     t.after(() => delete process.env.NEXT_PUBLIC_FEATURE_GENERALIST_AGENT);
     process.env.NEXT_PUBLIC_FEATURE_GENERALIST_AGENT = "1";
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
-    /** Open the caret's menu. */
+    /** Open the plus's menu. */
     const openMenu = async () => {
-      const caret = container.querySelector<HTMLElement>('button[aria-label="More ways to start"]');
-      assert.ok(caret, container.innerHTML);
+      const plus = container.querySelector<HTMLElement>(
+        `button[aria-label="${collapsed ? "New chat" : "More ways to start"}"]`,
+      );
+      assert.ok(plus, container.innerHTML);
       // Radix opens a dropdown on pointerdown or a key, not on click; jsdom has no PointerEvent.
       await React.act(async () => {
-        caret.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        plus.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       });
     };
     try {
@@ -229,8 +231,10 @@ for (const collapsed of [false, true]) {
           </LocaleProvider>,
         ),
       );
-      assert.ok(container.querySelector(collapsed ? 'button[aria-label="New chat"]' : "button"));
+      // The rail has only the plus; the open row has the label and the plus.
+      assert.equal(container.querySelectorAll("button").length, collapsed ? 1 : 2);
       await openMenu();
+      assert.equal(document.querySelector('[role="menu"]')?.getAttribute("data-side"), "right");
       const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
       assert.deepEqual(
         items.map((item) => item.textContent),
