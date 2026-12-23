@@ -5279,7 +5279,7 @@
   "agent.code_run.limit": "הקוד הגיע למגבלת הקריאות לכלים ונעצר.",
   "agent.code_run.cut": "הפלט ארוך יותר ממה שמוצג כאן.",
   "settings.agent.code_mode.label": "מצב קוד",
-  "settings.agent.code_mode.description": "הסוכן מפעיל כמה כלים יחד מתוך קוד, ורק הפלט נכנס להקשר של השיחה. לא חל על מודלים של CLI. חל על שיחות חדשות.",
+  "settings.agent.code_mode.description": "הסוכן מפעיל כמה כלים יחד מתוך קוד, ורק הפלט נכנס להקשר של השיחה. לא חל על מודלים של CLI, אלא רק על סוכני המשנה שלהם במודלים אחרים. חל על שיחות חדשות.",
   "agent.approval.allow_with_note": "כן, ולהוסיף הערה לסוכן",
   "agent.approval.allow_note_label": "הערה לסוכן",
   "agent.code_run.title": "הרצת קוד",

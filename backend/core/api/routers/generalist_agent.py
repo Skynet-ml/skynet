@@ -313,7 +313,8 @@ class GeneralistAgentRequest(BaseModel):
         default=False,
         description=(
             "Whether the model may call its tools from a script, so only the script's output enters "
-            "the context. A host CLI turn and a setup screen ignore it."
+            "the context. It applies to managed and own-key models, and to subagents on such a model, also in "
+            "a host CLI chat. A host CLI model and a setup screen ignore it."
         ),
     )
     chat_allowed_tools: list[Annotated[str, Field(max_length=128)]] = Field(

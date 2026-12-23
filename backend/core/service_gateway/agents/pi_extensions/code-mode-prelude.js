@@ -110,7 +110,7 @@
 
   const lines = [];
   let chars = 0;
-  let written = 0;
+  let wrote = false;
   const write = (...values) => {
     for (const line of values
       .map((value) => format(value).text)
@@ -119,7 +119,7 @@
       const kept = line.slice(0, CONSOLE_CHARS);
       lines.push(kept);
       chars += kept.length;
-      written++;
+      wrote = true;
     }
     let drop = 0;
     while (lines.length - drop > CONSOLE_LINES || chars > CONSOLE_CHARS) chars -= lines[drop++].length;
@@ -533,11 +533,10 @@
 
   /** Follows a script to its end and reports its value or its error. */
   function follow(result) {
-    const before = written;
     const end = (report) => {
       for (const id of timers.keys()) host.clear(id);
       timers.clear();
-      host.returned(JSON.stringify({ ...report, consoleLines: written - before }));
+      host.returned(JSON.stringify(report));
     };
     result
       .then(async (value) => {
@@ -565,7 +564,10 @@
     reset: () => {
       calls.clear();
       timers.clear();
+      wrote = false;
     },
+    /** Says whether the script wrote to the console. The buffer then still has its last line. */
+    wrote: () => String(wrote),
     /** Lists the names that a script may not replace. */
     guarded: () => JSON.stringify([...builtIn, ...keys(functions)].filter((name) => !REPLACEABLE.has(name))),
     /** Lists which of these names the script did not set. */

@@ -5279,7 +5279,7 @@
   "agent.code_run.limit": "O código atingiu o limite de chamadas de ferramentas e parou.",
   "agent.code_run.cut": "A saída é maior do que o que aparece aqui.",
   "settings.agent.code_mode.label": "Modo de código",
-  "settings.agent.code_mode.description": "O agente executa várias ferramentas juntas a partir de código, e só a saída entra no contexto do chat. Não se aplica a modelos de CLI. Aplica-se a novos chats.",
+  "settings.agent.code_mode.description": "O agente executa várias ferramentas juntas a partir de código, e só a saída entra no contexto do chat. Não se aplica a modelos de CLI, apenas aos seus subagentes com outros modelos. Aplica-se a novos chats.",
   "agent.approval.allow_with_note": "Sim, e adicionar uma nota para o agente",
   "agent.approval.allow_note_label": "Nota para o agente",
   "agent.code_run.title": "Executar código",

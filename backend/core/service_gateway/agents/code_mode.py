@@ -43,8 +43,9 @@ from .code_mode_text import (
     REPORTED_CALLS,
     EndedCall,
     as_text,
-    call_report,
+    call_lines,
     cut,
+    inert,
     name_list,
     plain,
     report_notes,
@@ -108,12 +109,13 @@ _LOST = (
     "Build again what you still need."
 )
 _RESETS = {
-    "stop": "This script did not stop in time, so its variables are lost. Those of earlier scripts stay.",
+    # The words for earlier scripts say "can", because a state that is too large to keep is lost with its machine.
+    "stop": "This script did not stop in time, so its variables are lost. Those of earlier scripts can be lost too.",
     "memory": (
-        "The script used all the memory of the machine. Look for a loop with no end, or keep less in variables. "
-        "Its own variables are lost; those of earlier scripts stay."
+        "The machine could not keep the variables of this script, so they are lost. The usual cause is too much "
+        "memory: look for a loop with no end, or keep less in variables."
     ),
-    "crash": "The machine restarted, so the variables of this script are lost. Those of earlier scripts stay.",
+    "crash": "The machine ended, so the variables of this script are lost. Those of earlier scripts can be lost too.",
 }
 
 
@@ -362,8 +364,6 @@ class _Script:
     ended_calls: dict[int, EndedCall] = field(default_factory=dict)
     used: Counter[str] = field(default_factory=Counter)
     next_seq: int = 0
-    # The calls that arrived. ``next_seq`` misses those that a stop cancelled before their turn.
-    made: int = 0
     active: int = 0
     # Tells the tool threads of this script, and no others, to give up.
     stop: threading.Event = field(default_factory=threading.Event)
@@ -437,8 +437,9 @@ class _Script:
         self.stop.set()
         for call in self.calls.values():
             if call.open and call.work is not None:
-                call.held = bool(call.asking)
-                if call.held or call.state == "waiting":
+                # A subagent whose tool asks the user did run, and it can have changed something.
+                call.held = bool(call.asking) and (call.name != _SUBAGENT or call.row in call.asking)
+                if call.asking or call.state == "waiting":
                     call.work.cancel()
 
     def cancel_open(self) -> None:
@@ -917,8 +918,10 @@ class CodeMode:
             self._finish(script, "stopped", "The script was stopped.", row_outcome("stopped", []))
             return {"ok": False, "error": "The script was stopped before it ran."}
         if refusal := review.result():
-            self._refused_reply = f"This script did not run, because an earlier one was refused: {refusal}"
-            text = f"The script did not run. {refusal}"
+            self._refused_reply = (
+                f"This script did not run, because an earlier one was refused: {inert(refusal, one_line=True)}"
+            )
+            text = f"The script did not run. {inert(refusal, one_line=True)}"
             self._finish(script, "stopped", text, row_outcome("refused", []))
             return {"ok": False, "error": text}
         # The user's time to decide is not the script's time.
@@ -955,7 +958,6 @@ class CodeMode:
         """
         if seq >= self._max_calls:
             return _throw(_limit_text(self._max_calls))
-        script.made += 1
         call = script.calls[seq] = _Call(script=script, seq=seq, name=name, outer=_CURRENT.get())
         try:
             if script.reason or script.ended:
@@ -1155,8 +1157,9 @@ class CodeMode:
 
         Args:
             script: The script.
-            body: ``{state, report, output, hidden, unsent}`` from the machine. ``unsent`` names
-                the calls that never became a request, and ``hidden`` counts the logs past the limit.
+            body: ``{state, report, output, hidden, unsent, refused}`` from the machine. ``unsent``
+                names the tool calls that still waited in the machine, ``refused`` has ``{name, why}``
+                of those that were too large, and ``hidden`` counts the logs past the limit.
 
         Returns:
             ``{ok, text, images}`` or ``{ok, error}`` for Pi.
@@ -1181,7 +1184,30 @@ class CodeMode:
             these = "this call" if len(awaited) == 1 else "these calls"
             names = name_list(awaited)
             notes.append(f"The script ended while {these} still ran, so this result waited: {names}. Add `await`.")
-        notes += self._notes(script, report, waited, unsent, failed, printed, int(body.get("hidden") or 0))
+        for call in body.get("refused") or []:
+            script.refuse(str(call["name"]), str(call["why"]))
+        calls: list[str] = []
+        if failed:
+            ended = [call for _, call in sorted(script.ended_calls.items())]
+            ended += [EndedCall(f"{name} did not run") for name in unsent]
+            calls = call_lines(ended, results=bool(script.reason or report.get("stopped")))
+        elif missed := [*waited, *unsent]:
+            these, they = ("this call", "it") if len(missed) == 1 else ("these calls", "they")
+            names = name_list(missed)
+            notes.append(f"The script ended before {these} started, so {they} did not run: {names}. Add `await`.")
+        notes += report_notes(
+            report,
+            calls=bool(calls),
+            quiet=not printed and not report.get("value"),
+            hidden=int(body.get("hidden") or 0),
+            # A failed script gives no image to the model.
+            images=script.more_images + (len(script.images) if failed else 0),
+        )
+        if report.get("reset") in _RESETS:
+            notes.append(_RESETS[report["reset"]])
+        if script.used:
+            used = name_list([name if n == 1 else f"{name} ×{n:,}" for name, n in script.used.most_common()])
+            notes.append(f"Tools called: {used}. Time: {time.monotonic() - script.started:.1f} s.")
         value = None if failed else report.get("value")
         main = (script.reason or error or "The script was stopped.") if failed else (value or {}).get("text", "")
         name = f"{OUTPUT_FOLDER}{script.id.removeprefix('code-')}.txt"
@@ -1193,8 +1219,11 @@ class CodeMode:
             main,
             failed=failed,
             refused=refused,
+            comments=script.comments,
+            unhandled=[str(reason) for reason in report.get("rejections") or []],
+            calls=calls,
             notes=notes,
-            where=f'; `await file("{name}")` reads the full text',
+            where=f'; `await file("{name}")` reads the text without this cut',
         )
         if was_cut:
             full = "\n".join([*(part["text"] for part in printed), main])
@@ -1268,50 +1297,6 @@ class CodeMode:
             self._machine = SavedMachine(key=str(state["key"]), data=base64.b64decode(state["data"]))
         else:
             self._machine = SavedMachine(key="", data=None)
-
-    def _notes(
-        self,
-        script: _Script,
-        report: dict[str, Any],
-        waited: list[str],
-        unsent: list[str],
-        failed: bool,
-        printed: list[dict[str, Any]],
-        hidden: int,
-    ) -> list[str]:
-        """Collect what the model must know next to the result.
-
-        Args:
-            script: The script.
-            report: The machine's report.
-            waited: The calls that waited for their turn at the end.
-            unsent: The calls after those, which never became a request.
-            failed: Whether the script failed or was stopped.
-            printed: What the script logged.
-            hidden: How many logs are missing.
-
-        Returns:
-            One text per note.
-        """
-        notes = list(script.comments)
-        if failed:
-            ended = [call for _, call in sorted(script.ended_calls.items())]
-            calls = [*ended, *(EndedCall(f"{name} did not run") for name in unsent[-REPORTED_CALLS:])]
-            total = script.made + len(unsent)
-            if listed := call_report(calls, total, results=bool(script.reason or report.get("stopped"))):
-                notes.append(listed)
-        elif missed := [*waited, *unsent]:
-            these, they = ("this call", "it") if len(missed) == 1 else ("these calls", "they")
-            names = name_list(missed)
-            notes.append(f"The script ended before {these} started, so {they} did not run: {names}. Add `await`.")
-        quiet = not printed and not report.get("value")
-        notes += report_notes(report, quiet=quiet, hidden=hidden, more_images=script.more_images)
-        if report.get("reset") in _RESETS:
-            notes.append(_RESETS[report["reset"]])
-        if script.used:
-            used = name_list([name if n == 1 else f"{name} ×{n:,}" for name, n in script.used.most_common()])
-            notes.append(f"Tools: {used}. Time: {time.monotonic() - script.started:.1f} s.")
-        return notes
 
     def _finish(self, script: _Script, status: str, result: str, outcome: dict[str, Any]) -> None:
         """End the script's chat row once.
