@@ -2,9 +2,11 @@
 // Build steps for the desktop app.
 //   app:   compile main, preload and renderer into out/
 //   stack: stage the backend, the standalone frontend, a pinned uv binary, the pinned
-//          Apple `container` CLI, the pinned Pi agent harness and the sandbox image
+//          Apple `container` CLI, the pinned Pi agent harness, the pinned OS sandbox
+//          runtime and the sandbox image
 //          (SKYNET_SANDBOX_IMAGE_DIR) into stage/
 //   pi:    stage only the pinned Pi into stage/pi
+//   sandbox-runtime: stage only the pinned OS sandbox runtime into stage/sandbox-runtime
 //   dev:   build app, then rebuild on every save and run Electron (the app reloads itself)
 //   start: build app once, then run Electron
 // electron-builder copies stage/ into Skynet.app/Contents/Resources (see electron-builder.yml).
@@ -291,6 +293,25 @@ function stagePi() {
 }
 
 /**
+ * Stage stage/sandbox-runtime/node_modules from desktop/sandbox-runtime, as stagePi
+ * does for Pi. The backend starts its CLI around the chat's commands
+ * (src/main/sandbox-runtime.ts). The package has helper programs for Linux and
+ * Windows that the Mac app cannot use or sign, so they go.
+ */
+function stageSandboxRuntime() {
+  const dest = path.join(stageDir, "sandbox-runtime");
+  fs.rmSync(dest, { recursive: true, force: true });
+  fs.mkdirSync(dest, { recursive: true });
+  for (const file of ["package.json", "package-lock.json"]) fs.copyFileSync(path.join(desktopDir, "sandbox-runtime", file), path.join(dest, file));
+  run("npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: dest });
+  const root = path.join(dest, "node_modules/@anthropic-ai/sandbox-runtime");
+  for (const other of ["seccomp", "srt-win"]) fs.rmSync(path.join(root, "vendor", other), { recursive: true, force: true });
+  const foreign = foreignBinaries(dest);
+  if (foreign.length) throw new Error(`stage/sandbox-runtime has native binaries that are not darwin arm64: ${foreign.join(", ")}`);
+  console.log(`staged sandbox runtime ${JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version}`);
+}
+
+/**
  * Stage the sandbox image that scripts/build-sandbox-image.mjs wrote (CI
  * passes it as an artifact). Without SKYNET_SANDBOX_IMAGE_DIR the app still
  * builds, and its onboarding reports the missing image.
@@ -320,6 +341,7 @@ async function stageStack() {
   await stageUv();
   await stageContainer();
   stagePi();
+  stageSandboxRuntime();
   await stageSandboxImage();
   // The app copies the bundle into Application Support once per bundle id.
   let commit = "nogit";
@@ -335,9 +357,10 @@ const mode = process.argv[2];
 if (mode === "app") await buildApp();
 else if (mode === "stack") await stageStack();
 else if (mode === "pi") stagePi();
+else if (mode === "sandbox-runtime") stageSandboxRuntime();
 else if (mode === "dev") await dev();
 else if (mode === "start") await start();
 else {
-  console.error("usage: bundle-resources.mjs app|stack|pi|dev|start");
+  console.error("usage: bundle-resources.mjs app|stack|pi|sandbox-runtime|dev|start");
   process.exit(2);
 }

@@ -15,6 +15,7 @@
     "build": "node scripts/bundle-resources.mjs app",
     "bundle:stack": "node scripts/bundle-resources.mjs stack",
     "bundle:pi": "node scripts/bundle-resources.mjs pi",
+    "bundle:sandbox-runtime": "node scripts/bundle-resources.mjs sandbox-runtime",
     "build:sandbox-image": "node scripts/build-sandbox-image.mjs",
     "start": "node scripts/bundle-resources.mjs start",
     "dev": "node scripts/bundle-resources.mjs dev",
