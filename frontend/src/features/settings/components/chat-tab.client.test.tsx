@@ -200,6 +200,19 @@ void test("the switches save at once and follow a change from another window", a
   assert.equal(rowSwitch(tab, "settings.chat.thinking").getAttribute("aria-checked"), "true");
 });
 
+void test("file links open in the panel and a double-click selects a word until the user changes them", async () => {
+  const tab = await mount(<ChatTab />);
+  const links = labelled(tab, "settings.chat.file_links")!;
+  assert.match(links.textContent!, new RegExp(msg("settings.chat.file_links.panel")));
+  await React.act(async () => setDevicePrefs({ fileLinkTarget: "dialog" }));
+  assert.match(links.textContent!, new RegExp(msg("settings.chat.file_links.dialog")));
+
+  const inline = rowSwitch(tab, "settings.chat.inline_code");
+  assert.equal(inline.getAttribute("aria-checked"), "false");
+  await React.act(async () => inline.click());
+  assert.equal(readDevicePrefs().selectInlineCode, true);
+});
+
 void test("the browser rows show only in the Mac app, and a bad home page is not saved", async () => {
   const web = await mount(<ChatTab />);
   assert.equal(labelled(web, "settings.chat.browser_home"), null);

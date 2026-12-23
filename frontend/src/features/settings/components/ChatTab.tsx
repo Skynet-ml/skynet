@@ -18,9 +18,12 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { listMicrophones } from "@/shared/lib/microphones";
 import { cn } from "@/shared/lib/utils";
 import {
+  AppWindow,
   ArrowSquareOut,
   Brain,
   ChatsCircle,
+  CursorText,
+  File,
   Globe,
   House,
   Keyboard,
@@ -30,6 +33,7 @@ import {
   Microphone,
   PaperPlaneTilt,
   PencilSimple,
+  SidebarSimple,
   Stack,
   TextT,
 } from "@/shared/ui/icons";
@@ -293,6 +297,24 @@ export function ChatTab() {
           description={msg("settings.chat.thinking.description")}
           checked={prefs.showThinking}
           onChange={(showThinking) => setDevicePrefs({ showThinking })}
+        />
+        <PrefSelect<DevicePrefs["fileLinkTarget"]>
+          icon={File}
+          label={msg("settings.chat.file_links")}
+          description={msg("settings.chat.file_links.description")}
+          value={prefs.fileLinkTarget}
+          options={[
+            { value: "panel", label: msg("settings.chat.file_links.panel"), icon: SidebarSimple },
+            { value: "dialog", label: msg("settings.chat.file_links.dialog"), icon: AppWindow },
+          ]}
+          onChange={(fileLinkTarget) => setDevicePrefs({ fileLinkTarget })}
+        />
+        <PrefSwitch
+          icon={CursorText}
+          label={msg("settings.chat.inline_code")}
+          description={msg("settings.chat.inline_code.description")}
+          checked={prefs.selectInlineCode}
+          onChange={(selectInlineCode) => setDevicePrefs({ selectInlineCode })}
         />
       </section>
 
