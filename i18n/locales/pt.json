@@ -203,6 +203,8 @@
     "admin.user_not_found": "Não foi encontrada nenhuma conta para '{email}'.",
     "agent.approval.unknown_call_id": "Não há nenhuma aprovação pendente para o call_id indicado.",
     "agent.cli.rollback_unavailable": "Este fornecedor não permite reverter o histórico da conversa. Inicie antes uma nova conversa.",
+    "agent.cli.account_paused": "A conta {cli} “{name}” está em pausa. Escolha outra conta no menu de modelos ou retome esta nas definições.",
+    "agent.cli.account_removed": "A conta {cli} desta conversa foi removida. Escolha outra conta no menu de modelos.",
     "agent.media.changed": "Um ficheiro foi alterado enquanto a conversa era guardada. Tente novamente.",
     "agent.steer_pending_full": "O limite de mensagens pendentes foi atingido. Adicione esta mensagem à fila.",
     "agent.status.tool_end": "Ferramenta concluída.",

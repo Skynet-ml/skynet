@@ -98,6 +98,8 @@
     "admin.user_not_found": "No account found for '{email}'.",
     "agent.approval.unknown_call_id": "No pending approval for the given call_id.",
     "agent.cli.rollback_unavailable": "This provider does not support reverting conversation history. Start a new chat instead.",
+    "agent.cli.account_paused": "The {cli} account “{name}” is paused. Choose another account in the model menu, or resume this one in Settings.",
+    "agent.cli.account_removed": "This chat's {cli} account was removed. Choose another account in the model menu.",
     "agent.media.changed": "A file changed while the chat was saving. Try again.",
     "agent.steer_pending_full": "The pending message limit is full. Queue this message instead.",
     "agent.status.tool_end": "Tool finished.",

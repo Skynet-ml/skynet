@@ -203,6 +203,8 @@
     "admin.user_not_found": "Nessun account trovato per '{email}'.",
     "agent.approval.unknown_call_id": "Nessuna approvazione in sospeso per il call_id indicato.",
     "agent.cli.rollback_unavailable": "Questo provider non supporta il ripristino della cronologia della conversazione. Avvia invece una nuova chat.",
+    "agent.cli.account_paused": "L'account {cli} “{name}” è in pausa. Scegli un altro account nel menu dei modelli o riprendi questo nelle impostazioni.",
+    "agent.cli.account_removed": "L'account {cli} di questa chat è stato rimosso. Scegli un altro account nel menu dei modelli.",
     "agent.media.changed": "Un file è cambiato durante il salvataggio della chat. Riprova.",
     "agent.steer_pending_full": "È stato raggiunto il limite dei messaggi in attesa. Aggiungi questo messaggio alla coda.",
     "agent.status.tool_end": "Strumento terminato.",

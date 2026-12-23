@@ -178,6 +178,8 @@
     "admin.invalid_username": "用戶名稱唔可以留空。",
     "agent.approval.unknown_call_id": "搵唔到指定 call_id 嘅待批核項目。",
     "agent.cli.rollback_unavailable": "呢個供應商唔支援還原對話記錄。請改為開一個新對話。",
+    "agent.cli.account_paused": "{cli} 帳戶「{name}」已暫停。請喺模型選單揀另一個帳戶，或者喺設定度恢復佢。",
+    "agent.cli.account_removed": "呢個對話嘅 {cli} 帳戶已經移除。請喺模型選單揀另一個帳戶。",
     "agent.media.changed": "儲存對話嗰陣有個檔案變咗。請再試一次。",
     "agent.steer_pending_full": "待處理訊息已達上限。請將呢條訊息加入佇列。",
     "agent.status.tool_end": "工具執行完成。",

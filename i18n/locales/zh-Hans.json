@@ -203,6 +203,8 @@
     "admin.user_not_found": "未找到 '{email}' 的账户。",
     "agent.approval.unknown_call_id": "没有与该 call_id 对应的待审批项。",
     "agent.cli.rollback_unavailable": "此提供方不支持回退对话历史。请改为新建对话。",
+    "agent.cli.account_paused": "{cli} 账户“{name}”已暂停。请在模型菜单中选择其他账户，或在设置中恢复此账户。",
+    "agent.cli.account_removed": "此对话的 {cli} 账户已移除。请在模型菜单中选择其他账户。",
     "agent.media.changed": "保存对话时有文件发生了更改。请重试。",
     "agent.steer_pending_full": "待处理消息已达上限。请将这条消息加入队列。",
     "agent.status.tool_end": "工具已完成。",

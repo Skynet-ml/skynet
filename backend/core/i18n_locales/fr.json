@@ -203,6 +203,8 @@
     "admin.user_not_found": "Aucun compte trouvé pour « {email} ».",
     "agent.approval.unknown_call_id": "Aucune approbation en attente pour le call_id indiqué.",
     "agent.cli.rollback_unavailable": "Ce fournisseur ne permet pas d'annuler l'historique de la conversation. Démarrez plutôt une nouvelle conversation.",
+    "agent.cli.account_paused": "Le compte {cli} « {name} » est en pause. Choisissez un autre compte dans le menu des modèles ou réactivez celui-ci dans les réglages.",
+    "agent.cli.account_removed": "Le compte {cli} de cette conversation a été supprimé. Choisissez un autre compte dans le menu des modèles.",
     "agent.media.changed": "Un fichier a changé pendant l'enregistrement du chat. Réessayez.",
     "agent.steer_pending_full": "La limite de messages en attente est atteinte. Ajoutez plutôt ce message à la file.",
     "agent.status.tool_end": "Outil terminé.",
