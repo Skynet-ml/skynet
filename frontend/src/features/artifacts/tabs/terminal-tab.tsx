@@ -85,11 +85,7 @@ export async function runInTerminal(chat: string, command: string): Promise<void
   if (outcome === "typed") return;
   // Skynet never types over a command that runs or a line the user started.
   toast.error(
-    msg(
-      outcome === "busy" || outcome === "in_use"
-        ? "agent.terminal.run_busy"
-        : "agent.terminal.run_failed",
-    ),
+    msg(outcome === "busy" || outcome === "in_use" ? "agent.terminal.run_busy" : "agent.terminal.run_failed"),
   );
 }
 

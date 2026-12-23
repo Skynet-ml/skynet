@@ -59,6 +59,7 @@ for (const name of Object.getOwnPropertyNames(dom.window)) {
 
 let calls: string[] = [];
 let statusFails = false;
+let sharingFails = false;
 globalThis.fetch = ((input: string, init?: RequestInit) => {
   const path = input.replace("http://localhost:8000", "");
   calls.push(`${init?.method ?? "GET"} ${path}`);
@@ -71,6 +72,7 @@ globalThis.fetch = ((input: string, init?: RequestInit) => {
   if (path === "/local/hosted-link/whoami") return json({ email: "me@x.test", name: "Me" });
   const id = /\/(?:conversations|optimizations)\/([^/]+)\/(?:sharing|visibility)/.exec(path)?.[1];
   if (!id) return json({});
+  if (sharingFails) return json({ detail: "down" }, 502);
   return json({
     is_private: true,
     general_access: "anyone",
@@ -243,6 +245,36 @@ void test("only a chat gets the Web mode advice", async () => {
     );
     assert.match(dialogText(), /Local items cannot be shared/);
     assert.equal(/Web mode/.test(dialogText()), kind === "chat", dialogText());
+    await unmount();
+  }
+});
+
+void test("a failed load of a hosted item offers a retry", async () => {
+  for (const item of [
+    <ChatShareDialog key="chat" conversationId="hosted:c1" open onOpenChange={noop} />,
+    <ShareDialog
+      key="run"
+      optimizationId="r1"
+      source="hosted"
+      open
+      onOpenChange={noop}
+      hideTrigger
+    />,
+  ]) {
+    const { show, unmount } = mount();
+    sharingFails = true;
+    await show(item);
+    assert.doesNotMatch(dialogText(), /Loading/);
+    const retry = [...document.querySelectorAll('[role="dialog"] button')].find(
+      (button) => button.textContent === "Try again",
+    );
+    assert.ok(retry);
+    sharingFails = false;
+    await React.act(async () => {
+      (retry as HTMLElement).click();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    assert.match(dialogText(), /friend-of-/);
     await unmount();
   }
 });

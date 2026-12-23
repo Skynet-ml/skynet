@@ -251,7 +251,8 @@ export const PAGE_SCRIPT = String.raw`(() => {
       return { secret: secret(el) };
     },
     hasText(text) {
-      return (document.body ? document.body.innerText : "").includes(text);
+      // The check must see only what the agent may see, or it could guess a hidden value letter by letter.
+      return (document.body ? textOf(document.body, true) : "").includes(text);
     },
     viewport() {
       return { width: innerWidth, height: innerHeight };

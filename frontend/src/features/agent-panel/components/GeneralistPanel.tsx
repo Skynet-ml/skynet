@@ -57,11 +57,7 @@ import {
   withLineComments,
   type LineComment,
 } from "@/shared/ui/agent/line-comments";
-import {
-  SubagentDefaultsContext,
-  subagentFallbacks,
-  subagentTurnModels,
-} from "@/shared/ui/agent/subagent-model";
+import { SubagentDefaultsContext, subagentFallbacks, subagentTurnModels } from "@/shared/ui/agent/subagent-model";
 import {
   ComposerModelMenu,
   menuDefaultModel,
@@ -81,7 +77,10 @@ import { ChatShareDialog } from "./ChatShareDialog";
 import { cliEffort, liveEffort } from "@/shared/lib/effort-slider";
 import { cachedCatalog, getModelCatalog } from "@/shared/lib/model-catalog";
 import { effortLabel, effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
-import { modelDisplayName, modelProviderSlug } from "@/shared/lib/model-provider";
+import {
+  modelDisplayName,
+  modelProviderSlug,
+} from "@/shared/lib/model-provider";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import type { CatalogModel } from "@/shared/types/api";
 import { AskQuestions } from "@/shared/ui/agent/question-choices";
@@ -108,12 +107,7 @@ import {
 } from "@/features/settings";
 import { I18N_KEY } from "@/shared/lib/i18n";
 import { isColorTheme } from "@/shared/lib/color-theme";
-import {
-  openPaneTab,
-  paneTabAction,
-  requestSetupLaunch,
-  runInTerminal,
-} from "@/features/artifacts";
+import { openPaneTab, paneTabAction, requestSetupLaunch, runInTerminal } from "@/features/artifacts";
 import {
   openSubagents,
   publishSubagents,
@@ -230,7 +224,13 @@ import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { ApprovalCard } from "./ApprovalCard";
 import { ComputerAccessCards, ComputerUseBar, useChatComputer } from "./ComputerUse";
 import { planState, TodoProgressPanel, withoutDockedTodos } from "./TodoProgressPanel";
-import { CliTurnParts, hasCliTurnParts, GoalLine, NoticeRow, RunPlanButton } from "./CliTurnParts";
+import {
+  CliTurnParts,
+  hasCliTurnParts,
+  GoalLine,
+  NoticeRow,
+  RunPlanButton,
+} from "./CliTurnParts";
 import { UserInputCard } from "./UserInputCard";
 import {
   DatasetUploadCard,
@@ -1324,8 +1324,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     const paths = chatMedia.filePaths(splitPastes(trimmed).files);
     const typed = joinLineComments(withFilePaths(trimmed, paths), lineComments);
     // Text typed while questions show carries the answers picked so far.
-    const message =
-      asked && !streaming ? withAnswersSoFar(asked.questions, askAnswers, typed) : typed;
+    const message = asked && !streaming ? withAnswersSoFar(asked.questions, askAnswers, typed) : typed;
     const options = media.length ? { media } : undefined;
     // A manual /compact holds text only, so a turn with files waits in the
     // composer; check it here, as the dataset's send goes after a render.
@@ -1407,10 +1406,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const sendInput = React.useCallback(
     (answers: AskAnswer[]) => {
       if (!pendingInput) return;
-      void agentAnswerInput(
-        pendingInput.requestId,
-        userInputAnswers(pendingInput.questions, answers),
-      );
+      void agentAnswerInput(pendingInput.requestId, userInputAnswers(pendingInput.questions, answers));
     },
     [pendingInput, agentAnswerInput],
   );
@@ -1434,15 +1430,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       handleSubmit();
       return false;
     },
-    [
-      datasetDraft,
-      handleSubmit,
-      pendingInput,
-      sendInput,
-      inputAnswerList,
-      inputStep,
-      setInputState,
-    ],
+    [datasetDraft, handleSubmit, pendingInput, sendInput, inputAnswerList, inputStep, setInputState],
   );
   const midTurn = React.useMemo(
     () => withLineComments(agent.midTurn, lineComments, clearLineComments),
@@ -1612,16 +1600,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // A CLI notice shows before the first call that started after it, so the turn reads in order.
   const noticesBefore = React.useMemo(() => {
     const out = new Map<string, Array<{ notice: ProviderNotice; recovered: boolean }>>();
-    const owner = new Map(
-      agent.messages.flatMap((m) => (m.toolCalls ?? []).map((c) => [c.id, m] as const)),
-    );
+    const owner = new Map(agent.messages.flatMap((m) => (m.toolCalls ?? []).map((c) => [c.id, m] as const)));
     for (const [callId, notices] of noticesBeforeCalls(agent.messages)) {
       const m = owner.get(callId);
       if (!m) continue;
-      out.set(
-        callId,
-        notices.map((notice) => ({ notice, recovered: noticeRecovered(notice, m, false) })),
-      );
+      out.set(callId, notices.map((notice) => ({ notice, recovered: noticeRecovered(notice, m, false) })));
     }
     return out;
   }, [agent.messages]);
@@ -1756,7 +1739,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // The model menu's `available`: the full side list, so an empty shortlist
   // still names the first side row, as the chip does.
   const localAvailable = React.useMemo(
-    () => (localMenu.allModels ?? localMenu.models)?.filter((m) => m.available !== false) ?? [],
+    () =>
+      (localMenu.allModels ?? localMenu.models)?.filter((m) => m.available !== false) ?? [],
     [localMenu.allModels, localMenu.models],
   );
   // The model menu's pick rule: a retired "auto" pick, or one the list does
@@ -2025,8 +2009,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
             agent.setReasoningEffort(null);
           const cliRow = isHostCliModelId(value);
           if (agent.fastMode && !slashKeepsFast(value, picked, cliRow)) agent.setFastMode(false);
-          if (agent.ultrafastMode && !value.startsWith("openrouter/"))
-            agent.setUltrafastMode(false);
+          if (agent.ultrafastMode && !value.startsWith("openrouter/")) agent.setUltrafastMode(false);
           return;
         }
         case "new":
@@ -2228,9 +2211,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                   <UiActionsContext.Provider value={uiActions}>
                     <ChatFileLinks
                       folder={
-                        !webChat && shownWorkspace?.provider === "local"
-                          ? shownWorkspace.path
-                          : null
+                        !webChat && shownWorkspace?.provider === "local" ? shownWorkspace.path : null
                       }
                       messages={agent.messages}
                     >
@@ -2260,7 +2241,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                         animatePairs
                         onFork={canFork ? (index) => void handleFork(index) : undefined}
                         editable={!rollbackBlocked}
-                        renderCompaction={(entry) => <CompactionMarker entry={entry} />}
+                        renderCompaction={(entry) => (
+                          <CompactionMarker entry={entry} />
+                        )}
                         compacting={
                           agent.compacting?.reason === "threshold" ? (
                             <CompactionHold
@@ -2308,9 +2291,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                   title={asked.title}
                                   questions={asked.questions}
                                   answers={askAnswers}
-                                  onAnswersChange={(answers) =>
-                                    setAskState({ key: askedKey, answers })
-                                  }
+                                  onAnswersChange={(answers) => setAskState({ key: askedKey, answers })}
                                   onSubmit={(answers) =>
                                     agent.send(answersMessage(asked.questions, answers))
                                   }
@@ -2318,9 +2299,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                   hint={msg("agent.choices.hint")}
                                 />
                               )}
-                            {agent.goal && agent.goal.objective.trim() && (
-                              <GoalLine goal={agent.goal} working={activeBusy} />
-                            )}
+                            {agent.goal && agent.goal.objective.trim() && <GoalLine goal={agent.goal} working={activeBusy} />}
                             {pendingInput && (
                               <UserInputCard
                                 key={pendingInput.requestId}
@@ -2338,9 +2317,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                               <ApprovalCard
                                 key={pa.id}
                                 payload={pa}
-                                onResolve={(approved, choice) =>
-                                  agent.confirmApproval(pa.id, approved, choice)
-                                }
+                                onResolve={(approved, choice) => agent.confirmApproval(pa.id, approved, choice)}
                                 onCancel={() => agent.cancelApproval(pa.id)}
                               />
                             ))}
@@ -2488,9 +2465,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     <>
       {panelDock &&
         createPortal(
-          <SubagentDefaultsContext.Provider value={subagentDefaults}>
-            {chatBody}
-          </SubagentDefaultsContext.Provider>,
+          <SubagentDefaultsContext.Provider value={subagentDefaults}>{chatBody}</SubagentDefaultsContext.Provider>,
           panelDock,
         )}
 
