@@ -9,7 +9,7 @@ import { StepRow } from "@/shared/ui/agent/activity-steps";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 import { cn } from "@/shared/lib/utils";
 
-import { codeOf, codeRunOutcome, isCodeRun, liveCalls } from "../lib/code-run";
+import { codeOf, codeRunOutcome, isCodeRun, openCalls } from "../lib/code-run";
 import { getCallLabel, getToolMeta } from "../lib/tool-meta";
 import { ResultBody, Section, ToolCallRow, formatElapsed, useElapsedMs } from "./ToolCallRow";
 
@@ -38,6 +38,10 @@ interface CallRowProps {
   onStopOf?: (call: AgentToolCall) => (() => void) | undefined;
   /** The action that opens a subagent's own chat, or undefined. */
   onOpenOf?: (call: AgentToolCall) => (() => void) | undefined;
+  /** Draws one call of a script as the chat draws it outside a script, with its card. */
+  renderScriptCall?: (call: AgentToolCall) => React.ReactNode;
+  /** Whether a script's call stays below its line after the script ends. */
+  stands?: (call: AgentToolCall) => boolean;
 }
 
 /** One call's row, with the calls inside it as rows of the same kind. */
@@ -45,7 +49,16 @@ export function CallRow({ call, ...rest }: CallRowProps) {
   const { childCalls, pendingApprovalIds, summaryOf, onStopOf, onOpenOf } = rest;
   const own = childCalls.get(call.id);
   const row = (c: AgentToolCall) => <CallRow key={c.id} call={c} {...rest} />;
-  if (isCodeRun(call)) return <CodeRunRow call={call} calls={own ?? []} renderCall={row} />;
+  if (isCodeRun(call)) {
+    return (
+      <CodeRunRow
+        call={call}
+        calls={own ?? []}
+        renderCall={rest.renderScriptCall ?? row}
+        stands={rest.stands}
+      />
+    );
+  }
   return (
     <ToolCallRow
       call={call}
@@ -65,20 +78,27 @@ interface CodeRunRowProps {
   calls: readonly AgentToolCall[];
   /** Draws one of those calls as its normal row. */
   renderCall: (call: AgentToolCall) => React.ReactNode;
+  stands?: (call: AgentToolCall) => boolean;
 }
 
 /**
  * One script of the agent as a step. While it runs, its latest calls show
- * below the line with no click, so calls that run together are visible. The
- * open row has the code behind its own control, the other calls and the result.
+ * below the line with no click, so calls that run together are visible. Its
+ * changes and cards stay there after it ends. The open row has the code behind
+ * its own control, the other calls and the result.
  */
-export function CodeRunRow({ call, calls, renderCall }: CodeRunRowProps) {
+export function CodeRunRow({ call, calls, renderCall, stands }: CodeRunRowProps) {
   const running = call.status === "running";
   const elapsed = useElapsedMs(call);
-  const live = running ? liveCalls(calls) : [];
-  const folded = calls.filter((c) => !live.includes(c));
-  const code = codeOf(call);
+  const open = openCalls(calls, running, stands);
+  const folded = calls.filter((c) => !open.includes(c));
+  const code = codeOf(call.payload?.arguments);
   const outcome = running ? null : codeRunOutcome(call);
+  const total = Math.max(outcome?.calls ?? 0, calls.length);
+  const more = [
+    outcome?.more.changes && formatMsg("agent.code_run.more_changes", { count: outcome.more.changes }),
+    outcome?.more.reads && formatMsg("agent.code_run.more_reads", { count: outcome.more.reads }),
+  ].filter(Boolean);
   const note = outcome && outcome.state in STATE_TEXT
     ? msg(STATE_TEXT[outcome.state as keyof typeof STATE_TEXT])
     : "";
@@ -101,9 +121,9 @@ export function CodeRunRow({ call, calls, renderCall }: CodeRunRowProps) {
         errorLabel={msg("auto.features.agent.panel.components.toolcallrow.literal.7")}
         marks={
           <>
-            {calls.length > 0 && (
+            {total > 0 && (
               <span className="shrink-0 tabular-nums opacity-70">
-                {formatMsg("agent.code_run.calls", { count: calls.length })}
+                {formatMsg("agent.code_run.calls", { count: total })}
               </span>
             )}
             {elapsed !== null && (
@@ -117,6 +137,7 @@ export function CodeRunRow({ call, calls, renderCall }: CodeRunRowProps) {
       >
         {code && <CodeFold code={code} />}
         {folded.length > 0 && list(folded)}
+        {more.length > 0 && <div className="opacity-70">{more.join(" · ")}</div>}
         {note && <div>{note}</div>}
         {outcome?.error && (
           <Section label={msg("auto.features.agent.panel.components.toolcallrow.literal.4")}>
@@ -134,7 +155,7 @@ export function CodeRunRow({ call, calls, renderCall }: CodeRunRowProps) {
         )}
         {outcome?.cut && <div className="opacity-70">{msg("agent.code_run.cut")}</div>}
       </StepRow>
-      {live.length > 0 && <div className="pb-2 pe-1 ps-5.5 pt-0.5">{list(live)}</div>}
+      {open.length > 0 && <div className="pb-2 pe-1 ps-5.5 pt-0.5">{list(open)}</div>}
     </>
   );
 }

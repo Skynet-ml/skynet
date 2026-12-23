@@ -5216,5 +5216,14 @@
   "agent.code_run.limit": "Kod araç çağrısı sınırına ulaştı ve durdu.",
   "agent.code_run.cut": "Çıktı burada gösterilenden daha uzun.",
   "settings.agent.code_mode.label": "Kod modu",
-  "settings.agent.code_mode.description": "Ajan birden fazla aracı koddan birlikte çalıştırır ve sohbet bağlamına yalnızca çıktı girer. CLI modelleri için geçerli değildir."
+  "settings.agent.code_mode.description": "Ajan birden fazla aracı koddan birlikte çalıştırır ve sohbet bağlamına yalnızca çıktı girer. CLI modelleri için geçerli değildir. Yeni sohbetlerde geçerlidir.",
+  "agent.approval.allow_with_note": "Evet, ve ajan için bir not ekle",
+  "agent.approval.allow_note_label": "Ajan için not",
+  "agent.code_run.title": "Kod çalıştır",
+  "agent.code_run.more_changes": "{count, plural, one {ve # değişiklik daha} other {ve # değişiklik daha}}",
+  "agent.code_run.more_reads": "{count, plural, one {ve yalnızca okuyan # çağrı daha} other {ve yalnızca okuyan # çağrı daha}}",
+  "agent.code_run.unavailable": "Kod modu başlamadı, bu yüzden ajan onsuz yanıt veriyor.",
+  "settings.agent.code_mode.confirm_title": "Kod modu açılsın mı?",
+  "settings.agent.code_mode.confirm_body": "Ajan, birden fazla aracı birlikte çalıştıran kod yazar. Ayarlarınız gerektirdiğinde her araç yine onayınızı ister. Mod yeni sohbetlerde geçerlidir.",
+  "settings.agent.code_mode.confirm": "Aç"
 }

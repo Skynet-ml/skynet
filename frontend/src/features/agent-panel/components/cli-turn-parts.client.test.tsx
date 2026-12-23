@@ -215,6 +215,15 @@ void test("a retry notice reads as recovered once the turn goes on, and drops it
   await done.unmount();
 });
 
+void test("a notice that code mode did not start reads in the user's language", async () => {
+  const notice = { level: "warning" as const, kind: "code", message: "backend text", retryInS: null, at: 100 };
+  const message: AgentMessage = { role: "assistant", content: "Done.", notices: [notice] };
+  const { container, unmount } = await mount(<parts.CliTurnParts message={message} />);
+  assert.match(container.textContent ?? "", /Code mode did not start/);
+  assert.doesNotMatch(container.textContent ?? "", /backend text/);
+  await unmount();
+});
+
 void test("a proposed plan shows as a card titled by its heading, folded when long", async () => {
   const plan = [
     "# Fix the parser",

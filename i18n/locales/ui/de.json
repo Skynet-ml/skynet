@@ -5216,5 +5216,14 @@
   "agent.code_run.limit": "Der Code hat sein Limit an Tool-Aufrufen erreicht und wurde angehalten.",
   "agent.code_run.cut": "Die Ausgabe ist länger als hier angezeigt.",
   "settings.agent.code_mode.label": "Code-Modus",
-  "settings.agent.code_mode.description": "Der Agent führt mehrere Tools gemeinsam aus Code heraus aus, und nur die Ausgabe gelangt in den Kontext des Chats. Gilt nicht für CLI-Modelle."
+  "settings.agent.code_mode.description": "Der Agent führt mehrere Tools gemeinsam aus Code heraus aus, und nur die Ausgabe gelangt in den Kontext des Chats. Gilt nicht für CLI-Modelle. Gilt für neue Chats.",
+  "agent.approval.allow_with_note": "Ja, und dem Agenten eine Notiz mitgeben",
+  "agent.approval.allow_note_label": "Notiz für den Agenten",
+  "agent.code_run.title": "Code ausführen",
+  "agent.code_run.more_changes": "{count, plural, one {und # weitere Änderung} other {und # weitere Änderungen}}",
+  "agent.code_run.more_reads": "{count, plural, one {und # weiterer Aufruf, der nur gelesen hat} other {und # weitere Aufrufe, die nur gelesen haben}}",
+  "agent.code_run.unavailable": "Der Code-Modus ist nicht gestartet, daher antwortet der Agent ohne ihn.",
+  "settings.agent.code_mode.confirm_title": "Code-Modus einschalten?",
+  "settings.agent.code_mode.confirm_body": "Der Agent schreibt Code, der mehrere Tools gemeinsam ausführt. Jedes Tool fragt weiterhin nach deiner Freigabe, wenn deine Einstellungen das verlangen. Der Modus gilt für neue Chats.",
+  "settings.agent.code_mode.confirm": "Einschalten"
 }

@@ -11,6 +11,8 @@ export interface UserPrefs {
   agentTrustMode: ChatMode | LegacyTrustMode;
   // Whether the agent may call its tools from a script (code mode).
   agentCodeMode: boolean;
+  /** Whether the user confirmed code mode once; later switches need no dialog. */
+  agentCodeModeConfirmed: boolean;
   // The Mac app's last composer pick that a message used (agent panel):
   // a model id, or null for the catalog's default. New
   // conversations start on it; see composerSeed.
@@ -73,6 +75,7 @@ export const PREF_KEYS: Record<keyof UserPrefs, string> = {
   wizardSplitMode: "app.prefs.wizard.split-mode",
   agentTrustMode: "app.prefs.agent.trust-mode",
   agentCodeMode: "app.prefs.agent.code-mode",
+  agentCodeModeConfirmed: "app.prefs.agent.code-mode-confirmed",
   composerModel: "app.prefs.composer.model",
   composerEffort: "app.prefs.composer.effort",
   optimizerEngine: "app.prefs.optimizer.engine",
@@ -85,6 +88,7 @@ export const DEFAULT_PREFS: UserPrefs = {
   wizardSplitMode: "auto",
   agentTrustMode: "supervised",
   agentCodeMode: false,
+  agentCodeModeConfirmed: false,
   // The backend runs the catalog's best-value default, which moves with
   // live prices and benchmarks.
   composerModel: null,

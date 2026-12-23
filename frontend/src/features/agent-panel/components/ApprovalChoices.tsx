@@ -11,7 +11,7 @@ import { Warning } from "@/shared/ui/icons";
 import type { ApprovalChoice } from "../lib/types";
 import { Spinner } from "@/shared/ui/spinner";
 
-/** The backend keeps at most this many characters of a decline note. */
+/** The backend keeps at most this many characters of a note. */
 export const DECLINE_NOTE_MAX_CHARS = 500;
 
 interface ApprovalChoicesProps {
@@ -28,17 +28,19 @@ interface ApprovalChoicesProps {
   onCancel?: () => void | Promise<void>;
   /** False when the decline cannot carry a note: a local CLI's own approval takes only the decision. */
   declineNote?: boolean;
+  /** True when a note with a yes reaches the agent; the backend says so for each request. */
+  comment?: boolean;
   /** The rows the CLI offers; a row it did not offer would fail. Missing shows every row. */
   offered?: readonly Option[];
 }
 
-export type Option = "once" | "conversation" | "decline" | "cancel";
+export type Option = "once" | "conversation" | "decline" | "cancel" | "comment";
 
 /**
  * The numbered answers of an approval prompt (SKY-706), after Codex: allow
  * once, allow this tool for the rest of the chat, decline and tell the agent
- * what to do instead, or cancel the turn. Keys 1-4 pick the shown rows, the
- * arrow keys move and Escape declines with no note.
+ * what to do instead, cancel the turn, or allow once with a note. Number keys
+ * pick the shown rows, the arrow keys move and Escape declines with no note.
  */
 export function ApprovalChoices({
   allowLabel,
@@ -48,6 +50,7 @@ export function ApprovalChoices({
   onResolve,
   onCancel,
   declineNote = true,
+  comment = false,
   offered,
 }: ApprovalChoicesProps) {
   const options = (
@@ -56,10 +59,12 @@ export function ApprovalChoices({
       ...(chatRule ? (["conversation"] as const) : []),
       "decline",
       ...(onCancel ? (["cancel"] as const) : []),
+      ...(comment ? (["comment"] as const) : []),
     ] as Option[]
   ).filter((option) => !offered || offered.includes(option));
   const [focus, setFocus] = React.useState(0);
   const [note, setNote] = React.useState<string | null>(null);
+  const [noteFor, setNoteFor] = React.useState<"decline" | "comment">("decline");
   const [busy, setBusy] = React.useState(false);
   const rows = React.useRef<Array<HTMLButtonElement | null>>([]);
 
@@ -79,16 +84,20 @@ export function ApprovalChoices({
       void Promise.resolve(onCancel()).finally(() => setBusy(false));
       return;
     }
-    if (option === "decline") {
-      if (declineNote) setNote((n) => n ?? "");
-      else void resolve(false);
+    if (option === "decline" && !declineNote) {
+      void resolve(false);
+      return;
+    }
+    if (option === "decline" || option === "comment") {
+      setNoteFor(option);
+      setNote((n) => n ?? "");
       return;
     }
     void resolve(true, { scope: option });
   };
   const onKey = (e: React.KeyboardEvent) => {
     if (/^[0-9]$/.test(e.key) && !e.altKey && !e.metaKey && !e.ctrlKey) {
-      // A digit typed in the decline note is text, not an answer.
+      // A digit typed in the note is text, not an answer.
       if ((e.target as HTMLElement).tagName === "INPUT") return;
       // A digit typed in the approval card is its own, so no question card below picks an answer with it.
       e.preventDefault();
@@ -113,6 +122,7 @@ export function ApprovalChoices({
     conversation: chatLabel ?? msg("agent.approval.allow_chat"),
     decline: declineNote ? msg("agent.approval.decline_with_note") : msg("agent.approval.decline"),
     cancel: msg("agent.approval.cancel_turn"),
+    comment: msg("agent.approval.allow_with_note"),
   };
 
   return (
@@ -157,7 +167,7 @@ export function ApprovalChoices({
           onSubmit={(e) => {
             e.preventDefault();
             const text = note.trim();
-            void resolve(false, text ? { note: text } : undefined);
+            void resolve(noteFor === "comment", text ? { note: text } : undefined);
           }}
         >
           <Input
@@ -170,10 +180,10 @@ export function ApprovalChoices({
               if (e.key !== "Escape") return;
               e.preventDefault();
               setNote(null);
-              rows.current[options.indexOf("decline")]?.focus();
+              rows.current[options.indexOf(noteFor)]?.focus();
             }}
-            placeholder={msg("agent.approval.note_placeholder")}
-            aria-label={msg("agent.approval.note_label")}
+            placeholder={noteFor === "decline" ? msg("agent.approval.note_placeholder") : undefined}
+            aria-label={msg(noteFor === "decline" ? "agent.approval.note_label" : "agent.approval.allow_note_label")}
             className="h-8 min-w-0 flex-1 text-[0.8125rem]"
           />
           <Button type="submit" size="sm" disabled={busy}>

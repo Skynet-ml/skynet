@@ -5216,5 +5216,14 @@
   "agent.code_run.limit": "The code reached its limit of tool calls and stopped.",
   "agent.code_run.cut": "The output is longer than what shows here.",
   "settings.agent.code_mode.label": "Code mode",
-  "settings.agent.code_mode.description": "The agent runs several tools together from code, and only the output enters the chat's context. Does not apply to CLI models."
+  "settings.agent.code_mode.description": "The agent runs several tools together from code, and only the output enters the chat's context. Does not apply to CLI models. Applies to new chats.",
+  "agent.approval.allow_with_note": "Yes, and add a note for the agent",
+  "agent.approval.allow_note_label": "Note for the agent",
+  "agent.code_run.title": "Run code",
+  "agent.code_run.more_changes": "{count, plural, one {and # more change} other {and # more changes}}",
+  "agent.code_run.more_reads": "{count, plural, one {and # more call that only read} other {and # more calls that only read}}",
+  "agent.code_run.unavailable": "Code mode did not start, so the agent answers without it.",
+  "settings.agent.code_mode.confirm_title": "Turn on code mode?",
+  "settings.agent.code_mode.confirm_body": "The agent writes code that runs several tools together. Each tool still asks for your approval when your settings need it. The mode applies to new chats.",
+  "settings.agent.code_mode.confirm": "Turn on"
 }

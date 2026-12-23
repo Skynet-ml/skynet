@@ -896,6 +896,11 @@ export function nativeToolVerb(tool: string): NativeTool["verb"] {
   return nativeTool(tool)?.verb;
 }
 
+/** The title of a tool's approval card. A script did not run yet, so its row's "Ran code" is wrong here. */
+export function approvalTitle(tool: string): string {
+  return tool === "run_code" ? msg("agent.code_run.title") : getToolMeta(tool).title;
+}
+
 export function getToolMeta(tool: string): ToolMeta {
   const def = TOOL_META[tool];
   if (def) return resolveMeta(def);
