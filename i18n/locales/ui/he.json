@@ -82,8 +82,6 @@
   "agent.mention.menu_models": "מודלים, מיומנויות וקבצים",
   "agent.mention.no_match_models": "אין מודלים, מיומנויות או קבצים תואמים",
   "agent.mention.models": "מודלים",
-  "agent.model_tags.label": "מודלים מתויגים",
-  "agent.model_tags.remove": "הסרת {model}",
   "agent.model_tags.limit": "אפשר לתייג עד {count} מודלים בהודעה.",
   "agent.model_tags.wait_compact": "צריך לחכות לסיום הדחיסה של השיחה, ואז לשלוח את ההודעה עם המודלים המתויגים.",
   "submit.agentic_ide.loading_file": "טוען את הקובץ…",

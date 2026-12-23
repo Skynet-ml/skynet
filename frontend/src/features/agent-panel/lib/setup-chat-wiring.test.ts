@@ -1064,7 +1064,8 @@ function datasetSubmit(options: {
   const submit = expression(panel, "handleSubmit", {
     draft: "use it <card>",
     modelTags: options.modelTags ?? [],
-    setModelTags: (tags: unknown[]) => tags.length && calls.push(["setModelTags", tags]),
+    MAX_MODEL_TAGS: 8,
+    formatMsg: (key: string, params: { count: number }) => `${key}:${params.count}`,
     lineComments: [],
     splitPastes: () => ({ files: [] }),
     chatMedia: {
@@ -1670,26 +1671,12 @@ test("a tagged model holds a message during a reply, but not the answer to a CLI
   assert.equal(waits({ draftFiles: ["a.csv"], pendingInput: { requestId: "r" } }), true);
 });
 
-test("a message takes eight tagged models, each one time, and says why it takes no ninth", () => {
-  const limit = Number(source(panel).match(/const MAX_MODEL_TAGS = (\d+);/)?.[1]);
-  let modelTags: { value: string; label: string }[] = [];
-  const notes: string[] = [];
-  const tag = (value: string) =>
-    expression(panel, "tagModel", {
-      MAX_MODEL_TAGS: limit,
-      modelTags,
-      setModelTags: (next: typeof modelTags) => (modelTags = next),
-      toast: { info: (text: string) => notes.push(text) },
-      formatMsg: (key: string, params: { count: number }) => `${key}:${params.count}`,
-    })({ value, label: value, group: "g" });
-  for (let i = 1; i <= 8; i += 1) tag(`m${i}`);
-  tag("m1");
-  assert.equal(modelTags.length, 8);
-  assert.deepEqual(modelTags[0], { value: "m1", label: "m1" });
-  assert.deepEqual(notes, []);
-  tag("m9");
-  assert.equal(modelTags.length, 8);
-  assert.deepEqual(notes, ["agent.model_tags.limit:8"]);
+test("Send refuses a message with nine tagged models and keeps the draft", () => {
+  const modelTags = Array.from({ length: 9 }, (_, i) => ({ value: `m${i}`, label: `m${i}` }));
+  assert.deepEqual(datasetSubmit({ noCard: true, modelTags }), [
+    ["toast", "agent.model_tags.limit:8"],
+  ]);
+  assert.equal(datasetSubmit({ noCard: true, modelTags: modelTags.slice(1) })[1]?.[0], "send");
 });
 
 test("the @ list has models in a normal chat and none in the setup chat", () => {

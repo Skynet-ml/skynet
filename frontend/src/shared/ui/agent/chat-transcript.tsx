@@ -15,7 +15,7 @@ import { TimestampSeparator } from "./timestamp-separator";
 import { TtftIndicator } from "./ttft-indicator";
 import { UserBubble, UserBubbleEditor } from "./user-bubble";
 import { AnsweredQuestion } from "./answered-question";
-import { ModelTagChips } from "./model-tag-chips";
+import { taggedContent } from "./tagged-content";
 import type {
   AgentMessage,
   AgentThinking,
@@ -25,6 +25,8 @@ import type {
 } from "./types";
 
 type Pair = TranscriptPair<AgentMessage>;
+
+const editableText = (msg: AgentMessage) => taggedContent(msg.content, msg.modelTags);
 
 interface ChatTranscriptState {
   isEditingAny: boolean;
@@ -250,23 +252,17 @@ export function ChatTranscript({
               disabled={streaming}
             />
           ) : answered ? (
-            <>
-              <AnsweredQuestion
-                answers={answered.answers}
-                note={answered.note}
-                declined={answered.declined}
-                text={pair.user.msg.content}
-                editable={editable && !streaming}
-                onEdit={() => pair.user && startEdit(pair.user.index, pair.user.msg.content)}
-                onFork={onFork && (() => pair.user && onFork(pair.user.index))}
-                createdAt={pair.user.msg.createdAt}
-              />
-              {Boolean(pair.user.msg.modelTags?.length) && (
-                <div className="flex justify-end">
-                  <ModelTagChips tags={pair.user.msg.modelTags!} />
-                </div>
-              )}
-            </>
+            <AnsweredQuestion
+              answers={answered.answers}
+              note={answered.note}
+              modelTags={pair.user.msg.modelTags}
+              declined={answered.declined}
+              text={pair.user.msg.content}
+              editable={editable && !streaming}
+              onEdit={() => pair.user && startEdit(pair.user.index, editableText(pair.user.msg))}
+              onFork={onFork && (() => pair.user && onFork(pair.user.index))}
+              createdAt={pair.user.msg.createdAt}
+            />
           ) : (
             <UserBubble
               content={pair.user.msg.content}
@@ -274,7 +270,7 @@ export function ChatTranscript({
               media={pair.user.msg.media}
               modelTags={pair.user.msg.modelTags}
               editable={editable && !streaming}
-              onEdit={() => pair.user && startEdit(pair.user.index, pair.user.msg.content)}
+              onEdit={() => pair.user && startEdit(pair.user.index, editableText(pair.user.msg))}
               onFork={onFork && (() => pair.user && onFork(pair.user.index))}
             />
           ))}

@@ -4234,8 +4234,6 @@
   "agent.mention.menu_models": "Modèles, compétences et fichiers",
   "agent.mention.no_match_models": "Aucun modèle, aucune compétence ni aucun fichier correspondant",
   "agent.mention.models": "Modèles",
-  "agent.model_tags.label": "Modèles mentionnés",
-  "agent.model_tags.remove": "Retirer {model}",
   "agent.model_tags.limit": "Un message peut mentionner jusqu’à {count} modèles.",
   "agent.model_tags.wait_compact": "Attendez la fin de la compaction du chat, puis envoyez le message avec les modèles mentionnés.",
   "agent.line_comments.queued": "Commentaires pour le prochain message",

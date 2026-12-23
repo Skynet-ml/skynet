@@ -24,13 +24,13 @@ registerHooks({
     if (specifier === "../lib/fork") {
       return { shortCircuit: true, url: new URL("../lib/fork.ts", import.meta.url).href };
     }
-    if (
-      specifier === "@/shared/ui/agent/line-comments" ||
-      specifier === "@/shared/ui/agent/pasted-text"
-    ) {
-      const file = `../../../shared/ui/agent/${specifier.split("/").pop()}.ts`;
-      return { shortCircuit: true, url: new URL(file, import.meta.url).href };
-    }
+    const base = specifier.startsWith("@/")
+      ? new URL(`../../../${specifier.slice(2)}`, import.meta.url)
+      : specifier.startsWith("./") && context.parentURL?.includes("/shared/")
+        ? new URL(specifier, context.parentURL)
+        : null;
+    if (base && !/\.[a-z]+$/.test(base.pathname))
+      return { shortCircuit: true, url: `${base.href}.ts` };
     return nextResolve(specifier, context);
   },
 });
@@ -96,9 +96,6 @@ async function mountFork(typed: string, messages: unknown[] = chat): Promise<Har
       draft,
       setDraft,
       restoreMedia: (media) => void calls.push(`media:${media.map((m) => m.id).join(",")}`),
-      restoreModelTags: (tags) => {
-        if (tags.length) calls.push(`tags:${tags.map((tag) => tag.value).join(",")}`);
-      },
     });
     return null;
   }
@@ -239,19 +236,24 @@ test("a fork at a message with media puts its media back into the composer", asy
   }
 });
 
-test("a fork at a tagged message puts its models back into the composer, unless the user typed", async () => {
+test("a fork at a tagged message puts its tags back into the text, unless the user typed", async () => {
+  const text = "ask @GPT\u00a0High";
   const tagged = [
     ...chat.slice(0, 2),
-    { ...chat[2], modelTags: [{ value: "codex-cli/gpt", label: "GPT" }] },
+    {
+      ...chat[2],
+      content: text,
+      modelTags: [{ value: "codex-cli/gpt", label: "GPT · Codex", effort: "high" }],
+    },
   ];
-  for (const [typed, last] of [
-    ["", "tags:codex-cli/gpt"],
-    ["my own words", "seen:forked"],
+  for (const [typed, draft] of [
+    ["", text],
+    ["my own words", "my own words"],
   ] as const) {
     const h = await mountFork(typed, tagged);
     try {
       await forkAt(h, 2, { id: "forked", title: "Fork" });
-      assert.equal(h.calls.at(-1), last);
+      assert.equal(h.draft(), draft);
     } finally {
       await h.unmount();
     }

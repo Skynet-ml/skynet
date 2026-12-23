@@ -4234,8 +4234,6 @@
   "agent.mention.menu_models": "Моделі, навички та файли",
   "agent.mention.no_match_models": "Немає відповідних моделей, навичок або файлів",
   "agent.mention.models": "Моделі",
-  "agent.model_tags.label": "Позначені моделі",
-  "agent.model_tags.remove": "Прибрати {model}",
   "agent.model_tags.limit": "Максимум позначених моделей в одному повідомленні: {count}.",
   "agent.model_tags.wait_compact": "Дочекайтеся завершення стиснення чату, потім надішліть повідомлення з позначеними моделями.",
   "agent.line_comments.queued": "Коментарі до наступного повідомлення",

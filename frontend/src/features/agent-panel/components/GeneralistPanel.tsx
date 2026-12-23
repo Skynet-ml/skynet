@@ -86,9 +86,9 @@ import {
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import type { CatalogModel } from "@/shared/types/api";
 import { AskQuestions } from "@/shared/ui/agent/question-choices";
-import type { AgentMessage, AgentToolCall, AskAnswer, ModelTag } from "@/shared/ui/agent/types";
-import type { ModelMention } from "@/shared/ui/agent/file-mentions";
-import { ModelTagChips } from "@/shared/ui/agent/model-tag-chips";
+import type { AgentMessage, AgentToolCall, AskAnswer } from "@/shared/ui/agent/types";
+import { MAX_MODEL_TAGS } from "@/shared/ui/agent/model-tags";
+import { contentTags } from "@/shared/ui/agent/tagged-content";
 import { SubmitSplashOverlay, SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
 import { cn } from "@/shared/lib/utils";
 import { SETUP_SUBMITTED_EVENT } from "@/shared/lib/setup-draft";
@@ -266,8 +266,6 @@ const ProposedPlanCard = React.lazy(() =>
   import("./ProposedPlanCard").then((m) => ({ default: m.ProposedPlanCard })),
 );
 
-// The server refuses a message with more tags.
-const MAX_MODEL_TAGS = 8;
 // T3 Code's prefix for the turn that runs a proposed plan.
 const PLAN_IMPLEMENTATION_PROMPT_PREFIX = "PLEASE IMPLEMENT THIS PLAN:\n";
 
@@ -1234,19 +1232,47 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   }, [agent, store]);
 
   const [draft, setDraft] = React.useState("");
-  // The models the draft tags. They stay with the draft, as its files do.
-  const [modelTags, setModelTags] = React.useState<readonly ModelTag[]>([]);
-  const tagModel = React.useCallback(
-    ({ value, label }: ModelMention) => {
-      if (modelTags.some((tag) => tag.value === value)) return;
-      if (modelTags.length >= MAX_MODEL_TAGS) {
-        toast.info(formatMsg("agent.model_tags.limit", { count: MAX_MODEL_TAGS }));
-        return;
-      }
-      setModelTags([...modelTags, { value, label }]);
-    },
-    [modelTags],
+  const [catalogAll, setCatalogAll] = React.useState<CatalogModel[] | undefined>(undefined);
+  React.useEffect(() => {
+    let cancelled = false;
+    const cached = cachedCatalog();
+    if (cached) setCatalogAll(cached.models);
+    getModelCatalog()
+      .then((c) => {
+        if (!cancelled) setCatalogAll(c.models);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const catalogModels = React.useMemo(() => slashListedModels(catalogAll ?? []), [catalogAll]);
+  // The model menu's pick rule: a retired "auto" pick, or one the list does
+  // not show, counts as no pick.
+  const savedModel = agent.model === RETIRED_AUTO_MODEL ? null : agent.model;
+  const pickSource = localMenu.allModels ?? localMenu.models ?? catalogAll;
+  const slashPick = menuPickState(savedModel, pickSource, localMenu.side).unlisted
+    ? null
+    : savedModel;
+  // "@" lists the model menu's own rows. The setup chat's agent has no subagents.
+  const mentionModels = React.useMemo(
+    () =>
+      setupChat
+        ? undefined
+        : modelMentions(
+            localMenu.allModels ?? localMenu.models ?? catalogModels,
+            slashPick,
+            localMenu.side !== "local",
+            msg(MENU_GROUP_LABELS.credits),
+            localMenu.signedOut,
+          ).map((m) => ({
+            ...m,
+            icon: <ProviderLogo slug={modelLogoSlug(m.value)} size={16} />,
+          })),
+    [setupChat, localMenu.allModels, localMenu.models, localMenu.side, localMenu.signedOut, catalogModels, slashPick],
   );
+  // The models the draft's text tags. A pasted text or a file tags nothing.
+  const modelTags = React.useMemo(() => contentTags(draft, mentionModels ?? []), [draft, mentionModels]);
   const {
     open: sessionCardOpen,
     show: showSessionCard,
@@ -1265,7 +1291,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     draft,
     setDraft,
     restoreMedia: chatMedia.restore,
-    restoreModelTags: setModelTags,
   });
   // A fork during a manual /compact would copy the rows without the summary.
   const canFork = !setupChat && !activeBusy && !compacting && !forking && !!agent.conversationId;
@@ -1371,6 +1396,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       return;
     }
     if (!trimmed && lineComments.length === 0 && media.length === 0) return;
+    if (modelTags.length > MAX_MODEL_TAGS) {
+      toast.info(formatMsg("agent.model_tags.limit", { count: MAX_MODEL_TAGS }));
+      return;
+    }
     // Each file card names its stored file's path, where the agent reads it (SKY-781).
     const paths = chatMedia.filePaths(splitPastes(trimmed).files);
     const typed = joinLineComments(withFilePaths(trimmed, paths), lineComments);
@@ -1410,7 +1439,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       }
     }
     setDraft("");
-    setModelTags([]);
     chatMedia.clear(files);
     clearLineComments?.();
   }, [
@@ -1780,21 +1808,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // Pi runs its built-in slash commands only in its own terminal, so the
   // composer runs the ones that fit a hosted chat on this panel's controls
   // (SKY-604). /model and /thinking list what the model menu lists.
-  const [catalogAll, setCatalogAll] = React.useState<CatalogModel[] | undefined>(undefined);
-  React.useEffect(() => {
-    let cancelled = false;
-    const cached = cachedCatalog();
-    if (cached) setCatalogAll(cached.models);
-    getModelCatalog()
-      .then((c) => {
-        if (!cancelled) setCatalogAll(c.models);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-  const catalogModels = React.useMemo(() => slashListedModels(catalogAll ?? []), [catalogAll]);
   const localModels = React.useMemo(
     () => localMenu.models?.filter((m) => m.available !== false),
     [localMenu.models],
@@ -1807,13 +1820,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       (localMenu.allModels ?? localMenu.models)?.filter((m) => m.available !== false) ?? [],
     [localMenu.allModels, localMenu.models],
   );
-  // The model menu's pick rule: a retired "auto" pick, or one the list does
-  // not show, counts as no pick.
-  const savedModel = agent.model === RETIRED_AUTO_MODEL ? null : agent.model;
-  const pickSource = localMenu.allModels ?? localMenu.models ?? catalogAll;
-  const slashPick = menuPickState(savedModel, pickSource, localMenu.side).unlisted
-    ? null
-    : savedModel;
   // /model offers what the model menu lists: its featured shortlist (the
   // first 50 when the catalog flags none) and a current pick outside it.
   const slashMenuModels = React.useMemo(() => {
@@ -1826,23 +1832,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         : undefined;
     return extra ? [extra, ...rows] : rows;
   }, [localModels, catalogModels, slashPick]);
-  // "@" lists the model menu's own rows. The setup chat's agent has no subagents.
-  const mentionModels = React.useMemo(
-    () =>
-      setupChat
-        ? undefined
-        : modelMentions(
-            localMenu.allModels ?? localMenu.models ?? catalogModels,
-            slashPick,
-            localMenu.side !== "local",
-            msg(MENU_GROUP_LABELS.credits),
-            localMenu.signedOut,
-          ).map((m) => ({
-            ...m,
-            icon: <ProviderLogo slug={modelLogoSlug(m.value)} size={16} />,
-          })),
-    [setupChat, localMenu.allModels, localMenu.models, localMenu.side, localMenu.signedOut, catalogModels, slashPick],
-  );
   // Named from the list the composer's model chip names it from.
   const turnModels = React.useMemo(() => subagentTurnModels(agent.messages), [agent.messages]);
   const subagentDefaults = React.useMemo(
@@ -2305,7 +2294,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                         key={chatView.key}
                         messages={agent.messages}
                         streaming={shownStreaming}
-                        editAndResend={(index, content) => agent.editAndResend(index, content)}
+                        editAndResend={(index, content) => agent.editAndResend(index, content, mentionModels)}
                         renderBeforeUser={(index) => {
                           const change = changedModels.get(index);
                           return (
@@ -2485,31 +2474,18 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         sendsEmpty={lineComments.length > 0 || chatMedia.tiles.length > 0}
         media={{ items: chatMedia.tiles, onRemove: chatMedia.remove }}
         chips={
-          (lineComments.length > 0 || modelTags.length > 0) && (
-            <>
-              {lineComments.length > 0 && (
-                <QueuedComments
-                  comments={lineComments}
-                  onOpen={(c) => wizardCtx?.viewChanges?.(c.path, undefined, lineCommentId(c))}
-                  onRemove={wizardCtx?.removeLineComment}
-                  onEdit={wizardCtx?.updateLineComment}
-                />
-              )}
-              {modelTags.length > 0 && (
-                <ModelTagChips
-                  tags={modelTags}
-                  onRemove={(value) =>
-                    setModelTags((tags) => tags.filter((tag) => tag.value !== value))
-                  }
-                />
-              )}
-            </>
+          lineComments.length > 0 && (
+            <QueuedComments
+              comments={lineComments}
+              onOpen={(c) => wizardCtx?.viewChanges?.(c.path, undefined, lineCommentId(c))}
+              onRemove={wizardCtx?.removeLineComment}
+              onEdit={wizardCtx?.updateLineComment}
+            />
           )
         }
         mentions={wizardCtx?.repoPaths ?? undefined}
         skills={localSkills}
         models={mentionModels}
-        onPickModel={tagModel}
         streaming={activeBusy}
         midTurn={midTurn}
         acceptsMidTurn={acceptsMidTurn}
@@ -2550,7 +2526,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         originals={webChat ? undefined : draftOriginals}
         // A file card gets its path only on Send, so it waits for the reply too.
         // A steered message is text only, so tagged models wait as well. An answer to a question takes no tag,
-        // so it goes and the tag stays for the next message.
+        // so it goes, and the tag in it is plain text.
         mediaWaiting={chatMedia.tiles.length > 0 || draftFiles.length > 0 || (modelTags.length > 0 && !pendingInput)}
         sendBlocked={chatMedia.blocked(draftFiles)}
         // The file card in the draft shows the dataset, so nothing else opens (SKY-783).

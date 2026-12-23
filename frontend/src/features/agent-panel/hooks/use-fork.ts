@@ -8,7 +8,6 @@ import { toast } from "react-toastify";
 
 import { msg } from "@/shared/lib/messages";
 import type { MediaAttachment } from "@/shared/ui/agent/media-attachments";
-import type { ModelTag } from "@/shared/ui/agent/types";
 
 import { forkConversation, loadConversation } from "../lib/conversation-api";
 import { forkOpening, forkSlice, type ForkSlice } from "../lib/fork";
@@ -28,8 +27,6 @@ interface UseForkArgs {
   setDraft: React.Dispatch<React.SetStateAction<string>>;
   /** Puts the forked message's media into the composer when it has none. */
   restoreMedia: (media: readonly MediaAttachment[]) => void;
-  /** Puts the forked message's tagged models into the composer. */
-  restoreModelTags: (tags: readonly ModelTag[]) => void;
 }
 
 /** Fork the chat on view at a message index; `forking` is true while the calls run. */
@@ -40,7 +37,6 @@ export function useFork({
   draft,
   setDraft,
   restoreMedia,
-  restoreModelTags,
 }: UseForkArgs) {
   const forkingRef = React.useRef(false);
   // A fork ends after its calls, so it reads the text typed in the meantime.
@@ -54,9 +50,8 @@ export function useFork({
       if (draftRef.current.trim()) return;
       setDraft(slice.draft);
       restoreMedia(slice.media);
-      restoreModelTags(slice.modelTags);
     },
-    [setDraft, restoreMedia, restoreModelTags],
+    [setDraft, restoreMedia],
   );
   const [forking, setForking] = React.useState(false);
   const handleFork = React.useCallback(

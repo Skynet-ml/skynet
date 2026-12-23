@@ -32,6 +32,8 @@ import { appendNarration } from "@/shared/lib/narration";
 import { isTodoTool } from "@/shared/lib/todo-tools";
 
 import type { AgentMessage, AgentStatus, AgentToolCall, ModelTag } from "@/shared/ui/agent/types";
+import { MAX_MODEL_TAGS, type TaggableModel } from "@/shared/ui/agent/model-tags";
+import { editedTags } from "@/shared/ui/agent/tagged-content";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
 import { keptOriginals } from "@/shared/ui/agent/file-originals";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
@@ -152,8 +154,13 @@ export interface GeneralistAgentState {
   /** The displayed chat's messages sent mid-turn: steered into the running
    *  turn or queued to run after it. */
   midTurn: MidTurnQueue;
-  /** Returns false when the edit was refused; the editor then stays open. */
-  editAndResend: (messageIndex: number, content: string) => boolean | void;
+  /** Returns false when the edit was refused; the editor then stays open. `models` are the models
+   *  that the edited text can tag. */
+  editAndResend: (
+    messageIndex: number,
+    content: string,
+    models?: readonly TaggableModel[],
+  ) => boolean | void;
   retry: () => void;
   stop: () => void;
   /** Answer the pending approval `callId`; `choice` carries the chat scope or a decline note. */
@@ -1705,7 +1712,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   );
 
   const editAndResend = React.useCallback(
-    (messageIndex: number, content: string) => {
+    (messageIndex: number, content: string, models?: readonly TaggableModel[]) => {
       const trimmed = content.trim();
       if (!trimmed) return;
       const key = activeKeyRef.current;
@@ -1719,6 +1726,11 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         return false;
       }
       const current = sessionsRef.current.get(key)?.messages ?? [];
+      const modelTags = editedTags(current[messageIndex], trimmed, models);
+      if (modelTags.length > MAX_MODEL_TAGS) {
+        toast.info(formatMsg("agent.model_tags.limit", { count: MAX_MODEL_TAGS }));
+        return false;
+      }
       const truncated = current.slice(0, messageIndex);
       const { regenerate, editUserTurn } = editMode(
         current,
@@ -1741,7 +1753,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         editUserTurn,
         current[messageIndex]?.compaction,
         current[messageIndex]?.media,
-        current[messageIndex]?.modelTags,
+        modelTags,
       );
       if (rt && held) rt.afterCompact = held;
     },

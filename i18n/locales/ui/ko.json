@@ -4234,8 +4234,6 @@
   "agent.mention.menu_models": "모델, 스킬 및 파일",
   "agent.mention.no_match_models": "일치하는 모델, 스킬 또는 파일이 없습니다",
   "agent.mention.models": "모델",
-  "agent.model_tags.label": "태그한 모델",
-  "agent.model_tags.remove": "{model} 제거",
   "agent.model_tags.limit": "메시지 하나에 모델을 최대 {count}개까지 태그할 수 있습니다.",
   "agent.model_tags.wait_compact": "채팅 압축이 끝날 때까지 기다린 다음 태그한 모델과 함께 메시지를 보내세요.",
   "agent.line_comments.queued": "다음 메시지의 댓글",

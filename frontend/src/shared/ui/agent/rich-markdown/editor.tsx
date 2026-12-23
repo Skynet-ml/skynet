@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { createRoot } from "react-dom/client";
 import { history } from "prosemirror-history";
 import { Fragment, Slice, type Mark, type Node as PMNode } from "prosemirror-model";
 import { liftListItem, wrapInList } from "prosemirror-schema-list";
@@ -41,6 +42,9 @@ import {
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
 
+import { ModelTagLogo } from "../model-tag-token";
+import { modelTagKey, modelTokens, type TaggableModel } from "../model-tags";
+import type { ModelTag } from "../types";
 import { normalizeLink, parseMarkdown, schema, serializeMarkdown } from "./markdown";
 import { markdownInputRules, markdownKeymaps } from "./rules";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
@@ -62,6 +66,31 @@ const SKILL_NAME =
 const BOOK_PATH =
   "M232,44H160a43.86,43.86,0,0,0-32,13.85A43.86,43.86,0,0,0,96,44H24A12,12,0,0,0,12,56V200a12,12,0,0,0,12,12H96a20,20,0,0,1,20,20,12,12,0,0,0,24,0,20,20,0,0,1,20-20h72a12,12,0,0,0,12-12V56A12,12,0,0,0,232,44ZM96,188H36V68H96a20,20,0,0,1,20,20V192.81A43.79,43.79,0,0,0,96,188Zm124,0H160a43.71,43.71,0,0,0-20,4.83V88a20,20,0,0,1,20-20h60ZM164,96h32a12,12,0,0,1,0,24H164a12,12,0,0,1,0-24Zm44,52a12,12,0,0,1-12,12H164a12,12,0,0,1,0-24h32A12,12,0,0,1,208,148Z";
 
+// A model tag has the look of a skill: the logo widget, the name, and a lighter effort at the end.
+const MODEL_PIECE = "bg-primary/15 text-foreground data-[skill-hover]:bg-primary/25";
+const MODEL_EFFORT =
+  "rounded-e-[4px] bg-primary/15 text-muted-foreground pe-0.5 data-[skill-hover]:bg-primary/25";
+const logoRoots = new WeakMap<globalThis.Node, ReturnType<typeof createRoot>>();
+
+/** Build the logo that replaces the "@" of a tagged model; `data` ties it to the name piece. */
+function modelIcon(value: string, data: Record<string, string>): HTMLElement {
+  const box = document.createElement("span");
+  box.className =
+    "cursor-text rounded-s-[4px] bg-primary/15 text-foreground ps-0.5 data-[skill-hover]:bg-primary/25";
+  box.setAttribute("aria-hidden", "true");
+  for (const [name, text] of Object.entries(data)) box.setAttribute(name, text);
+  box.dataset.modelIcon = "";
+  const root = createRoot(box);
+  root.render(<ModelTagLogo value={value} />);
+  logoRoots.set(box, root);
+  return box;
+}
+
+/** Drop a logo after the view removes it. React refuses an unmount while it renders. */
+function dropModelIcon(node: globalThis.Node) {
+  queueMicrotask(() => logoRoots.get(node)?.unmount());
+}
+
 /** Build the book icon that replaces the `$` of a picked skill; `at` ties it to the name piece. */
 function skillIcon(name: string, at: number): HTMLElement {
   const box = document.createElement("span");
@@ -82,12 +111,14 @@ function skillIcon(name: string, at: number): HTMLElement {
   return box;
 }
 
-/** What the host paints as tokens: the slash command at the start, `@path` mentions and `$skill` picks. */
+/** What the host paints as tokens: the slash command at the start, `@path` mentions, `$skill` picks and `@model` tags. */
 export interface EditorPaint {
   slashLength: number;
   mentions: boolean;
   /** Installed skill names; only these `$name` tokens get the token style. */
   skills: readonly string[];
+  /** Models that the text can tag as `@name` or `@name effort`. Keep one array while the list is the same. */
+  models: readonly TaggableModel[];
 }
 
 export interface RichEditorHandle {
@@ -122,7 +153,20 @@ interface RichMarkdownEditorProps {
   handleRef?: React.Ref<RichEditorHandle>;
 }
 
-/** Paint the slash command, `@path` mentions and `$skill` picks without changing the text. */
+/** The model tags of a document in order, with their positions in it. Inline code tags nothing. */
+export function docModelTokens(doc: PMNode, models: readonly TaggableModel[]) {
+  const out: Array<{ from: number; nameEnd: number; to: number; tag: ModelTag }> = [];
+  if (models.length)
+    doc.descendants((node, pos) => {
+      if (node.type.spec.code) return false;
+      if (!node.isText || node.marks.some((m) => m.type === M.code)) return;
+      for (const { start, nameEnd, end, tag } of modelTokens(node.text!, models))
+        out.push({ from: pos + start, nameEnd: pos + nameEnd, to: pos + end, tag });
+    });
+  return out;
+}
+
+/** Paint the slash command, `@path` mentions, `$skill` picks and `@model` tags without changing the text. */
 function paintPlugin(paintRef: React.RefObject<EditorPaint | undefined>) {
   return new Plugin({
     props: {
@@ -138,16 +182,39 @@ function paintPlugin(paintRef: React.RefObject<EditorPaint | undefined>) {
             }),
           );
         const skills = new Set(paint.skills);
+        const tags = docModelTokens(state.doc, paint.models);
+        tags.forEach(({ from, nameEnd, to, tag }, index) => {
+          // The number of the tag, not its position: a position would redraw the logo on every
+          // key typed before it.
+          const data = { "data-skill-name": modelTagKey(tag), "data-skill-at": `model-${index}` };
+          // The logo stands in for the "@"; the text keeps `@name` for the request and a copy.
+          decos.push(
+            Decoration.widget(from, () => modelIcon(tag.value, data), {
+              key: `model-icon:${Object.values(data).join(":")}`,
+              side: -1,
+              ignoreSelection: true,
+              destroy: dropModelIcon,
+            }),
+            Decoration.inline(from, from + 1, { class: "text-[length:0px]" }),
+            Decoration.inline(from + 1, nameEnd, {
+              class: to > nameEnd ? MODEL_PIECE : SKILL_NAME,
+              ...data,
+            }),
+          );
+          if (to > nameEnd)
+            decos.push(Decoration.inline(nameEnd, to, { class: MODEL_EFFORT, ...data }));
+        });
         if (paint.mentions || skills.size)
           state.doc.descendants((node, pos) => {
             if (!node.isText || node.marks.some((m) => m.type === M.code)) return;
             if (paint.mentions)
               for (const m of node.text!.matchAll(MENTION))
-                decos.push(
-                  Decoration.inline(pos + m.index, pos + m.index + m[0].length, {
-                    class: "text-primary",
-                  }),
-                );
+                if (!tags.some((tag) => tag.from === pos + m.index))
+                  decos.push(
+                    Decoration.inline(pos + m.index, pos + m.index + m[0].length, {
+                      class: "text-primary",
+                    }),
+                  );
             for (const m of node.text!.matchAll(SKILL))
               if (skills.has(m[1]!)) {
                 const at = pos + m.index;
@@ -543,8 +610,8 @@ export function RichMarkdownEditor({
     paintRef.current = paint;
     const view = viewRef.current;
     if (view) view.dispatch(view.state.tr.setMeta(REPAINT, true));
-    // The key holds every field of `paint`.
-  }, [paintKey]);
+    // The key holds every field of `paint` but the models.
+  }, [paintKey, paint?.models]);
 
   // An empty draft has no letter for "auto" to read, so it falls back to
   // LTR and the caret starts on the left in Hebrew. Use the page direction

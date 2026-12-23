@@ -59,7 +59,10 @@ import {
   type ImageGallery,
 } from "./markdown-media";
 import { MARKDOWN_CSS } from "./message-markdown-styles";
+import { ModelTagToken } from "./model-tag-token";
+import { modelTagCards, modelTokens, withStoredModels, type TaggableModel } from "./model-tags";
 import { useSkillHover } from "./skill-hover-card";
+import type { ModelTag } from "./types";
 import { UiActionsContext, UiBlock, type UiBlockHost } from "./ui-block-view";
 import { SkillsContext } from "./skill-names";
 import { cachedHighlight, cacheHighlight, peekHighlight } from "./highlight-cache";
@@ -666,6 +669,16 @@ function isImageRun(node: HastNode | undefined): boolean {
 // The backend's skill mention pattern (skills.py `_MENTION_RE`), as the composer uses it.
 const SKILL_MENTION = /(?<![\w$])\$([A-Za-z0-9_][A-Za-z0-9_:.-]*)/g;
 
+/** Replace each text node outside code and links with what `split` returns for it. */
+function splitTextNodes(node: HastNode, split: (text: HastNode) => HastNode[]) {
+  if (node.type === "element" && ["code", "pre", "a"].includes(node.tagName ?? "")) return;
+  node.children = node.children?.flatMap((child) => {
+    if (child.type === "text") return split(child);
+    splitTextNodes(child, split);
+    return [child];
+  });
+}
+
 /** Wrap each `$name` of an installed skill in a `data-skill` span, outside code and links. */
 function rehypeSkillTokens(names: ReadonlySet<string>) {
   const split = (text: HastNode): HastNode[] => {
@@ -688,15 +701,35 @@ function rehypeSkillTokens(names: ReadonlySet<string>) {
     if (last < value.length) out.push({ type: "text", value: value.slice(last) });
     return out;
   };
-  const walk = (node: HastNode) => {
-    if (node.type === "element" && ["code", "pre", "a"].includes(node.tagName ?? "")) return;
-    node.children = node.children?.flatMap((child) => {
-      if (child.type === "text") return split(child);
-      walk(child);
-      return [child];
-    });
+  return () => (tree: HastNode) => splitTextNodes(tree, split);
+}
+
+/** Wrap each tag of a stored model in a `data-model-value` span, outside code and links. */
+function rehypeModelTokens(models: readonly TaggableModel[]) {
+  const split = (text: HastNode): HastNode[] => {
+    const value = text.value ?? "";
+    const out: HastNode[] = [];
+    let last = 0;
+    for (const { start, nameEnd, end, tag } of modelTokens(value, models)) {
+      if (start > last) out.push({ type: "text", value: value.slice(last, start) });
+      out.push({
+        type: "element",
+        tagName: "span",
+        properties: {
+          dataModelTag: JSON.stringify({
+            tag,
+            name: value.slice(start + 1, nameEnd),
+            effort: value.slice(nameEnd, end),
+          }),
+        },
+        children: [{ type: "text", value: value.slice(start, end) }],
+      });
+      last = end;
+    }
+    if (last < value.length) out.push({ type: "text", value: value.slice(last) });
+    return out;
   };
-  return () => (tree: HastNode) => walk(tree);
+  return () => (tree: HastNode) => splitTextNodes(tree, split);
 }
 
 /** A sent skill mention: the book icon in place of the `$`, then the name, on the bubble's fill. */
@@ -930,6 +963,8 @@ const COMPONENTS: Components = {
   span: ({ node: _node, ...props }) => {
     const skill = (props as Record<string, unknown>)["data-skill"];
     if (typeof skill === "string") return <SkillToken name={skill} />;
+    const model = (props as Record<string, unknown>)["data-model-tag"];
+    if (typeof model === "string") return <ModelTagToken {...JSON.parse(model)} />;
     const hex = (props as Record<string, unknown>)["data-hex"];
     if (typeof hex === "string")
       return (
@@ -980,6 +1015,8 @@ export interface MessageMarkdownProps {
   allowLink?: (href: string) => boolean;
   /** The user's own message: plain code fences, no paragraph margins. */
   tone?: "user-message";
+  /** The models that the user's own message tags; the content holds each one as text. */
+  modelTags?: readonly ModelTag[];
   /** The reply is still streaming, so its half-typed tail gets repaired. */
   streaming?: boolean;
   /** Headings sit this many levels deeper for assistive tech, as under a card's own heading. */
@@ -1016,11 +1053,14 @@ function headingComponents(offset: number): Components {
 
 const LinkRenderer = COMPONENTS.a as React.ComponentType<React.ComponentProps<"a">>;
 
+const NO_TAGS: readonly ModelTag[] = [];
+
 export function MessageMarkdown({
   content,
   className,
   allowLink,
   tone,
+  modelTags = NO_TAGS,
   streaming,
   headingLevelOffset = 0,
   uiBlocks = false,
@@ -1055,7 +1095,11 @@ export function MessageMarkdown({
     [source, userTone, openFenceEnd, uiBlocks, uiChat, visualizations, uiHost],
   );
   const skills = React.useContext(SkillsContext);
-  const skillHover = useSkillHover(skills);
+  const hoverCards = React.useMemo(
+    () => (modelTags.length ? [...skills, ...modelTagCards(modelTags)] : skills),
+    [skills, modelTags],
+  );
+  const skillHover = useSkillHover(hoverCards);
   const [viewerIndex, setViewerIndex] = React.useState<number | null>(null);
   const galleryImages = React.useMemo<ImageGallery["images"]>(() => [], []);
   const gallery = React.useMemo<ImageGallery>(
@@ -1070,8 +1114,9 @@ export function MessageMarkdown({
       ...(userTone && skills.length > 0
         ? [rehypeSkillTokens(new Set(skills.map((s) => s.name)))]
         : []),
+      ...(userTone && modelTags.length > 0 ? [rehypeModelTokens(withStoredModels(modelTags))] : []),
     ],
-    [userTone, skills, galleryImages, allowLink],
+    [userTone, skills, modelTags, galleryImages, allowLink],
   );
   const { font, size } = useCodeAppearance();
   const codeFont = safeFontFamily(font);

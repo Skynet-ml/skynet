@@ -4234,8 +4234,6 @@
   "agent.mention.menu_models": "Modelos, habilidades e arquivos",
   "agent.mention.no_match_models": "Nenhum modelo, habilidade ou arquivo correspondente",
   "agent.mention.models": "Modelos",
-  "agent.model_tags.label": "Modelos marcados",
-  "agent.model_tags.remove": "Remover {model}",
   "agent.model_tags.limit": "Uma mensagem pode marcar até {count} modelos.",
   "agent.model_tags.wait_compact": "Aguarde a compactação do chat terminar e depois envie a mensagem com os modelos marcados.",
   "agent.line_comments.queued": "Comentários para a próxima mensagem",
