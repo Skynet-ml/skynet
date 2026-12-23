@@ -222,6 +222,7 @@ import { DATASET_UPLOAD_EXTENSIONS } from "@/shared/lib/parse-dataset";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 
 import { ApprovalCard } from "./ApprovalCard";
+import { ComputerAccessCards, ComputerUseBar, useChatComputer } from "./ComputerUse";
 import { planState, TodoProgressPanel, withoutDockedTodos } from "./TodoProgressPanel";
 import {
   CliTurnParts,
@@ -633,11 +634,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     () => (askState.key === askedKey ? askState.answers : emptyAnswers(askCount)),
     [askState, askedKey, askCount],
   );
+  const computer = useChatComputer(agent.conversationId);
   // A minimized floating chat hides its thread, so a turn that ends in an
   // error, a question or an approval request opens it again.
   const needsUser = chatNeedsUser({
     error: agent.error,
-    approvals: agent.pendingApprovals.length,
+    approvals: agent.pendingApprovals.length + computer.pending.length,
     inputs: agent.pendingInputs.length,
     asked: !!asked,
     streaming,
@@ -2165,6 +2167,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         />
       ) : null}
 
+      <ComputerUseBar
+        app={computer.using?.name}
+        access={computer.access}
+        className={cn(CHAT_COLUMN, "mt-1.5 shrink-0")}
+      />
+
       {/* Minimized, the floating chat keeps its thread mounted, so its scroll place survives and its height can ease. */}
       <div
         className={cn(
@@ -2313,6 +2321,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                 onCancel={() => agent.cancelApproval(pa.id)}
                               />
                             ))}
+                            <ComputerAccessCards requests={computer.pending} />
                             {agent.reconnect && (
                               <ReconnectingNotice
                                 attempt={agent.reconnect.attempt}

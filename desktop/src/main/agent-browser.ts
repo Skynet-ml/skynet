@@ -1310,7 +1310,8 @@ function sameToken(header: string | undefined, token: string): boolean {
 }
 
 /**
- * What the control server runs: the browser. The chat id scopes per-chat tabs. The signal aborts when the caller
+ * What the control server runs: the browser, or the computer-use tools. The
+ * chat id scopes per-chat tabs and grants. The signal aborts when the caller
  * goes away; the runner then starts no more work.
  */
 export interface ToolRunner {

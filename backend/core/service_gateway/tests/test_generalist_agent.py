@@ -53,6 +53,7 @@ from core.service_gateway.agents.code import (
     ModelToolsUnsupportedError,
     _agent_error_payload,
 )
+from core.service_gateway.agents.computer_tools import COMPUTER_TOOLS
 from core.service_gateway.agents.deferred_tools import SEARCH_TOOL
 from core.service_gateway.agents.docs_retrieval import DocsCorpus
 from core.service_gateway.agents.feedback import FeedbackTarget
@@ -2922,6 +2923,29 @@ async def test_a_cli_that_loads_the_users_skills_gets_no_second_listing(
 _REPO_ROOT = Path(__file__).parents[4]
 
 
+def _desktop_card_tools() -> set[str]:
+    """Read from the desktop app's source which computer-use tools can show a card.
+
+    Returns:
+        The tools whose handler calls ``this.ask``, directly or through other methods.
+    """
+    source = (_REPO_ROOT / "desktop/src/main/agent-computer.ts").read_text()
+    # One entry per class method: the name, then the source up to the next method.
+    parts = re.split(r"^  (?:private |public )?(?:async )?(\w+)\([^\n]*\{$", source, flags=re.MULTILINE)
+    bodies = dict(zip(parts[1::2], parts[2::2], strict=True))
+    # ``app_batch`` goes through ``dispatch`` too, but only for the tools that it names itself.
+    dispatch = bodies.pop("dispatch")
+    calls = {name: set(re.findall(r"this\.(\w+)\(", body)) for name, body in bodies.items()}
+    asking = {"ask"}
+    while more := {name for name, called in calls.items() if called & asking} - asking:
+        asking |= more
+    cases = re.findall(r'case "(\w+)":\s+return ([^\n]+);', dispatch)
+    tools = {tool for tool, handler in cases if set(re.findall(r"this\.(\w+)\(", handler)) & asking}
+    batched = set(re.findall(r'"(app_\w+)"', bodies["batch"]))
+    assert "app_click" in batched
+    return tools | ({"app_batch"} if batched & tools else set())
+
+
 def _chat_card_tools() -> set[str]:
     """Read from the chat panel's source which ungated tools show a card that the user must answer.
 
@@ -2938,14 +2962,16 @@ def _chat_card_tools() -> set[str]:
 
 def test_the_away_check_knows_every_tool_that_shows_a_card() -> None:
     """A tool that shows a card with no approval gate cannot be left out of the away check."""
-    chat = _chat_card_tools()
+    desktop, chat = _desktop_card_tools(), _chat_card_tools()
+    assert desktop >= {"request_access", "read_clipboard"}
     assert "request_folder" in chat
-    assert chat | {"ask_user"} == _ASKS_USER_TOOLS
+    assert desktop <= COMPUTER_TOOLS
+    assert desktop | chat | {"ask_user"} == _ASKS_USER_TOOLS
 
 
 @pytest.mark.parametrize("name", sorted(_ASKS_USER_TOOLS))
-async def test_a_wake_turn_runs_no_tool_that_asks_the_user(name: str) -> None:
-    """These tools have no approval gate: they show a card in the chat.
+async def test_a_wake_turn_runs_no_tool_that_waits_for_the_desktop_app(name: str) -> None:
+    """These tools have no approval gate: they ask in the desktop app, for minutes, or show a card in the chat.
 
     Args:
         name: The tool.

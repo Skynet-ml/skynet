@@ -5,6 +5,7 @@ import { appScheme, appUrlFromArgv, appWindowUrl, type ConnectorsCallback, HOSTE
 import { createFolderIn, isAppPageSender, openPickedFile, rememberPickedFolder, revealPickedFolder } from "./folders";
 import { setupUsercontent } from "./usercontent";
 import { setupAgentBrowser } from "./agent-browser-electron";
+import { setupAgentComputer } from "./agent-computer-electron";
 import { type EmailResult, HostedLinkClient, type SignInProvider, type LinkCheck, parseEmailVerify, watchLink } from "./hosted-link";
 import { isOpenAppUrl, parseTheme, pickTheme, type Theme } from "./theme";
 import { childPath, containerBin, probeDocker, searchDirs, type DockerStatus } from "./cli-detect";
@@ -888,6 +889,7 @@ async function loadAppUrl(url: string): Promise<void> {
 // The agent browser may not open the app's own web app or API.
 let agentBrowserBlocked: string[] = [];
 let stopAgentBrowser: (() => Promise<void>) | null = null;
+let stopAgentComputer: (() => Promise<void>) | null = null;
 
 function createWindow(): void {
   win = new BrowserWindow({
@@ -1140,6 +1142,10 @@ if (!app.requestSingleInstanceLock()) {
       (stop) => (stopAgentBrowser = stop),
       (err: Error) => log(`agent browser did not start: ${err.message}`),
     );
+    setupAgentComputer({ appWindow: () => win, isAppSender: fromAppPage, localStateDir, log }).then(
+      (stop) => (stopAgentComputer = stop),
+      (err: Error) => log(`computer use did not start: ${err.message}`),
+    );
     if (process.platform === "darwin") {
       const access = {
         status: () => systemPreferences.getMediaAccessStatus("microphone"),
@@ -1162,6 +1168,7 @@ if (!app.requestSingleInstanceLock()) {
         quitting = true;
         setShuttingDown(true);
         void stopAgentBrowser?.().catch((err: Error) => log(`agent browser stop error: ${err.message}`));
+        void stopAgentComputer?.().catch((err: Error) => log(`computer use stop error: ${err.message}`));
         removeUpdateDownload();
         const started = Date.now();
         stopStack()

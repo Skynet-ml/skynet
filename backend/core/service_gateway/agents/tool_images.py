@@ -1,6 +1,6 @@
 """Carry screenshots from a tool result to the model as images.
 
-A browser tool returns text and images. The tool result stays a
+A browser or computer-use tool returns text and images. The tool result stays a
 string, so every path that reads only text keeps working. ``ToolImageResult``
 also carries the images, and a route that can send images to the model (the Pi
 harness for a vision model, and the MCP server of a host CLI) attaches them.
