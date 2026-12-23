@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import type { IpcMain, IpcMainInvokeEvent } from "electron";
 import { resolveWithPickedRoot } from "./folders";
 
 /** RAW_FILE_MAX_BYTES in connectors.py is the same limit for the download. */
@@ -74,6 +75,14 @@ export async function quarantineFile(file: string): Promise<void> {
   await promisify(execFile)("/usr/bin/xattr", ["-w", "com.apple.quarantine", value, file], { timeout: 5_000 });
 }
 
+function removeQuietly(target: string): void {
+  try {
+    fs.rmSync(target, { recursive: true, force: true });
+  } catch {
+    // The next copy, the quit or the next start tries again.
+  }
+}
+
 /**
  * Copy a file that the page downloaded from a remote host. It goes to an
  * app-owned folder first, because the clipboard holds a path and not bytes.
@@ -97,21 +106,57 @@ export async function copyReceivedFile(
     fs.writeFileSync(target, bytes, { mode: 0o600, flag: "wx" });
     await mark(target);
     await copy(target);
-    for (const entry of fs.readdirSync(dir)) {
-      if (entry !== path.basename(own)) fs.rmSync(path.join(dir, entry), { recursive: true, force: true });
-    }
-    return true;
   } catch {
-    if (own) fs.rmSync(own, { recursive: true, force: true });
+    if (own) removeQuietly(own);
     return false;
   }
+  // The clipboard names the new file now, so an old folder that stays must not undo the copy.
+  for (const entry of fs.readdirSync(dir)) {
+    if (entry !== path.basename(own)) removeQuietly(path.join(dir, entry));
+  }
+  return true;
 }
 
 /** Remove every received file. It runs at start, for a crash, and at quit. */
 export function clearCopiedFiles(dir: string): void {
-  try {
-    fs.rmSync(dir, { recursive: true, force: true });
-  } catch {
-    // The next start tries again.
-  }
+  removeQuietly(dir);
+}
+
+/** A clipboard that hangs must not hold the quit for longer. */
+const STOP_MAX_MS = 3_000;
+
+/**
+ * Answer the web app's "Copy file" calls: a file of a picked folder, or the
+ * bytes of a remote file. The copies run one after the other in the order of
+ * the calls, so the newest one stays on the clipboard and no copy deletes the
+ * file of another one that runs. Return the stop for the quit: it refuses new
+ * copies, waits for the clipboard write that runs, and removes the files.
+ */
+export function handleCopyIpc(
+  ipc: Pick<IpcMain, "handle">,
+  trusted: (event: IpcMainInvokeEvent) => boolean,
+  { stateDir, dir, copy, mark }: { stateDir: string; dir: string; copy: FileClipboard; mark?: typeof quarantineFile },
+): () => Promise<void> {
+  let last: Promise<unknown> = Promise.resolve();
+  let stopped = false;
+  const inTurn = (job: () => Promise<boolean>): Promise<boolean> => {
+    const mine = last.then(() => !stopped && job()).catch(() => false);
+    last = mine;
+    return mine;
+  };
+  const copyUnlessStopped: FileClipboard = async (file) => {
+    if (stopped) throw new Error("The app quits.");
+    await copy(file);
+  };
+  ipc.handle("files:copy", (event, folder: unknown, file: unknown) =>
+    trusted(event) ? inTurn(() => copyPickedFile(stateDir, folder, file, copyUnlessStopped)) : false,
+  );
+  ipc.handle("files:copy-received", (event, name: unknown, bytes: unknown) =>
+    trusted(event) ? inTurn(() => copyReceivedFile(dir, name, bytes, copyUnlessStopped, mark)) : false,
+  );
+  return async () => {
+    stopped = true;
+    await Promise.race([last, new Promise((resolve) => setTimeout(resolve, STOP_MAX_MS))]);
+    clearCopiedFiles(dir);
+  };
 }

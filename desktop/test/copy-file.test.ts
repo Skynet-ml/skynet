@@ -9,6 +9,7 @@ import {
   copyPickedFile,
   copyReceivedFile,
   fileClipboardData,
+  handleCopyIpc,
   safeCopyName,
 } from "../src/main/copy-file";
 import { PICKED_FOLDERS_FILE } from "../src/main/folders";
@@ -185,6 +186,18 @@ describe("copyReceivedFile", () => {
     clearCopiedFiles(dir);
   });
 
+  it.skipIf(process.getuid?.() === 0)("keeps the new file when an old folder cannot be deleted", async () => {
+    await copyReceivedFile(dir, "a.txt", new Uint8Array([1]), copy, marked);
+    const old = path.dirname(copy.mock.calls[0]![0]);
+    fs.chmodSync(old, 0o500);
+    try {
+      expect(await copyReceivedFile(dir, "b.txt", new Uint8Array([2]), copy, marked)).toBe(true);
+      expect(fs.existsSync(copy.mock.calls[1]![0])).toBe(true);
+    } finally {
+      fs.chmodSync(old, 0o700);
+    }
+  });
+
   it("refuses a file over the limit, other data and a bad name", async () => {
     expect(await copyReceivedFile(dir, "a", new Uint8Array(COPY_FILE_MAX_BYTES + 1), copy, marked)).toBe(false);
     expect(await copyReceivedFile(dir, "a", "file:///etc/passwd", copy, marked)).toBe(false);
@@ -197,5 +210,101 @@ describe("copyReceivedFile", () => {
     copy.mockRejectedValue(new Error("busy"));
     expect(await copyReceivedFile(dir, "a.txt", new Uint8Array(1), copy, marked)).toBe(false);
     expect(fs.readdirSync(dir)).toEqual([]);
+  });
+});
+
+describe("handleCopyIpc", () => {
+  const page = { from: "the app page" };
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const bytes = new Uint8Array([1]);
+  /** The path the fake clipboard names. */
+  let named: string | null;
+  /** How long the mark of a file takes, by its name. */
+  let slow: Record<string, number>;
+  let stop: () => Promise<void>;
+  let call: (channel: string, event: unknown, ...args: unknown[]) => Promise<unknown>;
+
+  beforeEach(() => {
+    named = null;
+    slow = {};
+    copy.mockImplementation(async (file) => void (named = file));
+    const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
+    const ipc = { handle: (channel: string, handler: (event: unknown) => unknown) => handlers.set(channel, handler) };
+    stop = handleCopyIpc(ipc as never, (event) => (event as unknown) === page, {
+      stateDir: state,
+      dir,
+      copy,
+      mark: (file) => sleep(slow[path.basename(file)] ?? 0),
+    });
+    call = async (channel, event, ...args) => handlers.get(channel)!(event, ...args);
+  });
+
+  it("refuses a call that does not come from the app page", async () => {
+    for (const other of [{}, null, { ...page }]) {
+      expect(await call("files:copy", other, folder, "src/my file.ts")).toBe(false);
+      expect(await call("files:copy-received", other, "a.txt", bytes)).toBe(false);
+    }
+    expect(copy).not.toHaveBeenCalled();
+    expect(fs.existsSync(dir)).toBe(false);
+    expect(await call("files:copy", page, folder, "src/my file.ts")).toBe(true);
+    expect(await call("files:copy-received", page, "a.txt", bytes)).toBe(true);
+  });
+
+  it("puts the newest of two overlapping files on the clipboard, and keeps that file", async () => {
+    for (const times of [{ "a.txt": 60, "b.txt": 5 }, { "a.txt": 20, "b.txt": 40 }]) {
+      slow = times;
+      const done = [call("files:copy-received", page, "a.txt", bytes), call("files:copy-received", page, "b.txt", bytes)];
+      expect(await Promise.all(done)).toEqual([true, true]);
+      expect(path.basename(named!)).toBe("b.txt");
+      expect(fs.existsSync(named!)).toBe(true);
+    }
+  });
+
+  it("keeps the order of a remote file and a file of the picked folder", async () => {
+    slow = { "a.txt": 40 };
+    const received = () => call("files:copy-received", page, "a.txt", bytes);
+    const picked = () => call("files:copy", page, folder, "src/my file.ts");
+    await Promise.all([received(), picked()]);
+    expect(path.basename(named!)).toBe("my file.ts");
+    await Promise.all([picked(), received()]);
+    expect(path.basename(named!)).toBe("a.txt");
+    expect(fs.existsSync(named!)).toBe(true);
+  });
+
+  it("copies the next file after one that fails, and a failure keeps the older file", async () => {
+    await call("files:copy-received", page, "a.txt", bytes);
+    copy.mockRejectedValueOnce(new Error("busy"));
+    const done = [call("files:copy-received", page, "b.txt", bytes)];
+    expect(await Promise.all(done)).toEqual([false]);
+    expect(path.basename(named!)).toBe("a.txt");
+    expect(fs.existsSync(named!)).toBe(true);
+    expect(await call("files:copy-received", page, "c.txt", bytes)).toBe(true);
+  });
+
+  it("puts no path on the clipboard when the app quits during a copy, and then cleans up", async () => {
+    slow = { "a.txt": 30 };
+    const running = call("files:copy-received", page, "a.txt", bytes);
+    await sleep(5);
+    const stopped = stop();
+    expect(await call("files:copy-received", page, "b.txt", bytes)).toBe(false);
+    expect(await call("files:copy", page, folder, "src/my file.ts")).toBe(false);
+    await stopped;
+    expect(await running).toBe(false);
+    expect(named).toBeNull();
+    expect(fs.existsSync(dir)).toBe(false);
+  });
+
+  it("waits at quit for a clipboard write that runs, before it deletes the file", async () => {
+    let there = false;
+    copy.mockImplementation(async (file) => {
+      await sleep(30);
+      there = fs.existsSync(file);
+    });
+    const running = call("files:copy-received", page, "a.txt", bytes);
+    await sleep(10);
+    await stop();
+    expect(there).toBe(true);
+    expect(await running).toBe(true);
+    expect(fs.existsSync(dir)).toBe(false);
   });
 });

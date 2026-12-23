@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeTheme, screen, session, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
 import { appScheme, appUrlFromArgv, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, parseConnectorsCallback, parseLinkCallback, hostedDocsUrl, useAppScheme } from "./app-url";
-import { clearCopiedFiles, copyPickedFile, copyReceivedFile, fileClipboardData } from "./copy-file";
+import { clearCopiedFiles, fileClipboardData, handleCopyIpc } from "./copy-file";
 import { createFolderIn, isAppPageSender, openPickedFile, rememberPickedFolder, revealPickedFolder } from "./folders";
 import { setupUsercontent } from "./usercontent";
 import { setupAgentBrowser } from "./agent-browser-electron";
@@ -1087,16 +1087,11 @@ ipcMain.handle("files:open", (event, folder: unknown, file: unknown, reveal: unk
   if (!fromAppPage(event)) return false;
   return openPickedFile(localStateDir, folder, file, reveal, shell);
 });
-// "Copy file" on a chat file link. The page names a file of a picked folder, or hands over the bytes of
-// a remote file. It never names another path: these handlers make every path that reaches the clipboard.
-const writeFileToClipboard = (file: string) => clipboard.write([new ClipboardItem(fileClipboardData(file))]);
-ipcMain.handle("files:copy", (event, folder: unknown, file: unknown) => {
-  if (!fromAppPage(event)) return false;
-  return copyPickedFile(localStateDir, folder, file, writeFileToClipboard);
-});
-ipcMain.handle("files:copy-received", (event, name: unknown, bytes: unknown) => {
-  if (!fromAppPage(event)) return false;
-  return copyReceivedFile(copiedFilesDir, name, bytes, writeFileToClipboard);
+// "Copy file" on a chat file link.
+const stopCopies = handleCopyIpc(ipcMain, fromAppPage, {
+  stateDir: localStateDir,
+  dir: copiedFilesDir,
+  copy: (file) => clipboard.write([new ClipboardItem(fileClipboardData(file))]),
 });
 // A chat's "Open in > Finder": only a folder the user picked opens.
 ipcMain.handle("folders:reveal", (event, folder: unknown) => {
@@ -1191,10 +1186,11 @@ if (!app.requestSingleInstanceLock()) {
         void stopAgentBrowser?.().catch((err: Error) => log(`agent browser stop error: ${err.message}`));
         void stopAgentComputer?.().catch((err: Error) => log(`computer use stop error: ${err.message}`));
         removeUpdateDownload();
-        clearCopiedFiles(copiedFilesDir);
+        const copiesStopped = stopCopies();
         const started = Date.now();
         stopStack()
           .catch((err: Error) => log(`shutdown error: ${err.message}`))
+          .then(() => copiesStopped)
           .finally(() => {
             log(`stopped in ${Date.now() - started} ms`);
             desktopLog.end(() => app.exit(0));
