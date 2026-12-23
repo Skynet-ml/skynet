@@ -5279,7 +5279,7 @@
   "agent.code_run.limit": "コードはツール呼び出しの上限に達したため停止しました。",
   "agent.code_run.cut": "出力はここに表示されている内容より長くなっています。",
   "settings.agent.code_mode.label": "コードモード",
-  "settings.agent.code_mode.description": "エージェントがコードから複数のツールをまとめて実行し、出力だけがチャットのコンテキストに入ります。CLI モデルには適用されません。新しいチャットに適用されます。",
+  "settings.agent.code_mode.description": "エージェントがコードから複数のツールをまとめて実行し、出力だけがチャットのコンテキストに入ります。CLI モデルには適用されず、他のモデルを使うそのサブエージェントにのみ適用されます。新しいチャットに適用されます。",
   "agent.approval.allow_with_note": "はい、エージェントへのメモを追加します",
   "agent.approval.allow_note_label": "エージェントへのメモ",
   "agent.code_run.title": "コードを実行",

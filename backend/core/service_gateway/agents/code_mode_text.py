@@ -7,6 +7,7 @@ the size limits of a result and its layout are in one place.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Collection, Sequence
 from typing import Any, NamedTuple
 
@@ -22,16 +23,16 @@ RECORD_CHARS = 80
 # What a stopped script tells about its finished calls.
 REPORTED_CALLS = 30
 _REPORT_CHARS = 24_000
-# The machine keeps no more errors than this (``MAX_REJECTIONS`` in ``code-mode-machine.mjs``).
-_KEPT_REJECTIONS = 5
-# How many console lines a note tells the model to read.
-_CONSOLE_TAIL = 50
+# A tag of :func:`result_text`, as a page or a file can write it.
+_TAG = re.compile(r"<(?=[\s/]*(?:log|refused|approved|result|error|unhandled|calls|note)\b)", re.IGNORECASE)
+_LINE_BREAK = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
 # A cut keeps more of the start, where a listing or a file says what it is.
 _HEAD_SHARE = 0.6
 # Where a script finds the full text of an output that was cut: ``file("code-output/<id>.txt")``.
 OUTPUT_FOLDER = "code-output/"
 
-CHECK_FIRST = "A call that is ok took effect. For a call that may have taken effect, check the present state before you repeat it."
+CHECK_FIRST = "Before you repeat a call that can change something, check the present state."
+_CALLS_NOTE = f"The calls block can leave out calls that ended or did not run. {CHECK_FIRST}"
 
 _DESCRIPTION = """\
 Run a JavaScript script that calls your tools as functions. Use it for every task that needs more than one tool \
@@ -207,6 +208,20 @@ def as_text(value: Any) -> str:
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
 
 
+def inert(text: str, *, one_line: bool = False) -> str:
+    """Keep text from a tool, a page, a file, an error or a person inside its place in a result.
+
+    Args:
+        text: The text.
+        one_line: Whether its place is one line of a list.
+
+    Returns:
+        The text without a tag that could open or close a part of the result. It keeps its length,
+        except that a line break becomes two characters when it must stay in one line.
+    """
+    return _TAG.sub("‹", _LINE_BREAK.sub(r"\\n", text) if one_line else text)
+
+
 def cut(text: str, size: int, where: str = "") -> str:
     """Cut the middle out of a long text.
 
@@ -226,22 +241,36 @@ def cut(text: str, size: int, where: str = "") -> str:
 
 
 def result_text(
-    printed: list[str], result: str, *, failed: bool, refused: list[str], notes: list[str], where: str
+    printed: list[str],
+    result: str,
+    *,
+    failed: bool,
+    refused: list[str],
+    comments: list[str],
+    unhandled: list[str],
+    calls: list[str],
+    notes: list[str],
+    where: str,
 ) -> tuple[str, bool]:
     """Lay out what the model reads of a script's end.
+
+    Only ``note`` holds Skynet's own sentences. The other parts hold data, and
+    no text can open or close a part.
 
     Args:
         printed: What the script logged, one text per value.
         result: The value of the script, or its error.
         failed: Whether ``result`` is an error.
         refused: The calls that were refused, with the reason.
+        comments: What the user wrote when they approved a call.
+        unhandled: The errors that the script did not handle.
+        calls: One line per call (:func:`call_lines`).
         notes: What else the model must know, one sentence or more each.
         where: How to read the full text of a part that is cut.
 
     Returns:
         The text, and whether a part of it is cut.
     """
-    tag = "error" if failed else "result"
     end = cut(result, MAX_PART_CHARS, where)
     logged = "\n".join(cut(part, MAX_PART_CHARS, where) for part in printed)
     room = MAX_OUTPUT_CHARS - len(end)
@@ -249,81 +278,76 @@ def result_text(
     if len(logged) > room:
         # From the whole logs: a second cut would not count what the first one took.
         logged = cut("\n".join(printed), room, where)
-    blocks = [
-        ("log", logged),
-        ("refused", "\n".join(refused)),
-        (tag, end),
-        ("note", "\n".join(notes)),
-    ]
-    return "\n".join(f"<{name}>\n{text}\n</{name}>" for name, text in blocks if text), is_cut
+    blocks = {
+        "log": logged,
+        "refused": _lines(refused),
+        "approved": _lines(comments),
+        "error" if failed else "result": end,
+        "unhandled": _lines(unhandled),
+        "calls": _lines(calls),
+        "note": _lines(notes),
+    }
+    return "\n".join(f"<{name}>\n{inert(text)}\n</{name}>" for name, text in blocks.items() if text), is_cut
 
 
-def call_report(calls: Sequence[EndedCall], total: int, results: bool) -> str:
+def _lines(items: Sequence[str]) -> str:
+    """Write a list with one line per item.
+
+    Args:
+        items: The items.
+
+    Returns:
+        The lines.
+    """
+    return "\n".join(inert(item, one_line=True) for item in items)
+
+
+def call_lines(calls: Sequence[EndedCall], results: bool) -> list[str]:
     """List the calls of a script that did not end well.
 
     Args:
-        calls: The last calls in the script's order. Before them can be earlier ones, of which the
-            report names only those that may have taken effect.
-        total: How many calls the script made.
+        calls: The calls in the script's order.
         results: Whether to show the results, because the script cannot.
 
     Returns:
-        The list, or an empty text for a script without calls.
+        One line for each of the last calls, and for each earlier one that may have taken effect.
     """
-    if not calls:
-        return ""
-    shown = calls[-REPORTED_CALLS:]
-    head = f"The last {len(shown)} of {total:,} calls" if total > len(shown) else "Calls of the script"
-    if total == 1:
-        head = "The only call of the script"
-    elif len(shown) > 1:
-        head += ", in order"
-    unsure = [call.state for call in calls[:-REPORTED_CALLS] if call.unsure]
-    check = f"Before these: {name_list(unsure)}. {CHECK_FIRST}" if unsure else CHECK_FIRST
-    if not results:
-        return f"{head}: {', '.join(call.state for call in shown)}. {check}"
-    room = _REPORT_CHARS // len(shown)
+    shown = [*(call for call in calls[:-REPORTED_CALLS] if call.unsure), *calls[-REPORTED_CALLS:]]
     lines = []
     for call in shown:
-        kept = call.result[:room]
-        missing = call.length - len(kept)
-        more = f"... ({counted(missing, 'more character', 'more characters')})" if missing else ""
-        lines.append(f"- {call.state}" + (f": {kept}{more}" if kept else ""))
-    return "\n".join([f"{head}. {check}", *lines])
+        line = f"- {call.state}"
+        kept = call.result[: _REPORT_CHARS // len(shown)] if results else ""
+        if kept and len(kept) < call.length:
+            line += f" (the first {len(kept):,} of {counted(call.length, 'character', 'characters')})"
+        lines.append(f"{line}: {kept}" if kept else line)
+    return lines
 
 
-def report_notes(report: dict[str, Any], *, quiet: bool, hidden: int, more_images: int) -> list[str]:
-    """Word what the machine's report and the size limits left out of the result.
+def report_notes(report: dict[str, Any], *, calls: bool, quiet: bool, hidden: int, images: int) -> list[str]:
+    """Word what the other parts of the result do not say.
 
     Args:
         report: The machine's report.
+        calls: Whether the result lists the calls.
         quiet: Whether the script logged nothing and gave no value.
         hidden: How many logs are missing.
-        more_images: How many images are missing.
+        images: How many images are missing.
 
     Returns:
         One text per note.
     """
-    notes = []
+    notes = [_CALLS_NOTE] if calls else []
     if unset := report.get("unset"):
         words = "This name has no value" if len(unset) == 1 else "These names have no value"
-        them = "it" if len(unset) == 1 else "them"
-        notes.append(f"{words}, because the script ended before it set {them}: {', '.join(unset)}.")
-    if rejections := report.get("rejections"):
-        words = "Error" if len(rejections) == 1 else "Errors"
-        limit = f" (at most {_KEPT_REJECTIONS} are shown)" if len(rejections) >= _KEPT_REJECTIONS else ""
-        notes.append(f"{words} that the script did not handle{limit}: {'; '.join(rejections)}")
-    if (lines := report.get("consoleLines")) and quiet:
-        which = "it" if lines == 1 else "them" if lines <= _CONSOLE_TAIL else f"the last {_CONSOLE_TAIL}"
-        notes.append(
-            f"{counted(lines, 'line', 'lines')} went to the console buffer. "
-            f"`log(console.tail({min(lines, _CONSOLE_TAIL)}))` shows {which}."
-        )
+        notes.append(f"{words}: {name_list(unset)}.")
+    if report.get("rejections"):
+        notes.append("The unhandled block shows errors that the script did not handle. There can be more.")
+    if report.get("console") and quiet:
+        notes.append("Console lines went to a buffer. `log(console.tail())` reads what it still holds.")
     if hidden:
-        logs = counted(hidden, "more log is", "more logs are")
-        notes.append(f"{logs} not shown, because the script logged too much.")
-    if more_images:
-        notes.append(f"{counted(more_images, 'more image is', 'more images are')} not shown.")
+        notes.append(f"{counted(hidden, 'log is', 'logs are')} not shown, because the script logged too much.")
+    if images:
+        notes.append(f"{counted(images, 'image is', 'images are')} not shown.")
     return notes
 
 

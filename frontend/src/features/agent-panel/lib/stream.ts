@@ -51,7 +51,7 @@ export interface GeneralistAgentRequest {
   fast_mode?: boolean;
   /** Ultrafast tier on an OpenRouter model that has it; it wins over fast mode. */
   ultrafast_mode?: boolean;
-  /** Let the model call its tools from a script; a CLI host ignores it. */
+  /** Let the model call its tools from a script; a CLI host ignores it, but its subagents on other models do not. */
   code_mode?: boolean;
   /** Client-generated id of this turn; `/agent-steer` messages posted with
    *  it are delivered into the running turn. */

@@ -228,7 +228,6 @@ async function finish() {
   const report = {
     stopped: returned.stopped,
     value: returned.value,
-    consoleLines: returned.consoleLines ?? 0,
     unset: [],
     rejections: [],
   };
@@ -239,6 +238,7 @@ async function finish() {
   script.since = 0;
   try {
     if (script.reset) throw new Error("The machine did not come to rest.");
+    report.console = invoke("wrote") === "true";
     report.unset = JSON.parse(invoke("unset", JSON.stringify(names)));
     report.rejections = [...rejections.values()].map((reason) => invoke("reason", reason));
     vm.runGC();
@@ -250,8 +250,11 @@ async function finish() {
       saved = state;
     }
   } catch {
-    // The variables of this script are lost. Those of the scripts before it come back.
+    // The variables of this script are lost. Those of the scripts before it come back, and with
+    // them the old console and the old values of the names that this script did not set.
     await open(saved);
+    report.console = false;
+    report.unset = [];
     report.reset = script.reset ? "stop" : "memory";
     state = saved ?? null;
   }
@@ -269,7 +272,7 @@ function start({ run, code, computeMs }) {
   const guarded = new Set(JSON.parse(invoke("guarded")));
   const prepared = prepare(code, parse, guarded);
   if (prepared.error) {
-    const report = { error: prepared.error, consoleLines: 0, unset: [], rejections: [] };
+    const report = { error: prepared.error, unset: [], rejections: [] };
     parentPort.postMessage({ type: "done", run, report, computeMs: 0 });
     return;
   }
@@ -329,7 +332,6 @@ parentPort.on("message", (message) => {
       if (message.type !== "run") throw error;
       const report = {
         error: `The machine could not start the script: ${error.message}`,
-        consoleLines: 0,
         unset: [],
         rejections: [],
       };

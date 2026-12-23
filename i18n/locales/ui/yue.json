@@ -5279,7 +5279,7 @@
   "agent.code_run.limit": "程式碼到咗工具調用上限，已經停咗。",
   "agent.code_run.cut": "輸出比呢度顯示嘅更長。",
   "settings.agent.code_mode.label": "程式碼模式",
-  "settings.agent.code_mode.description": "代理會喺程式碼入面一齊執行多個工具，只有輸出會進入對話嘅上下文。唔適用於 CLI 模型。適用於新對話。",
+  "settings.agent.code_mode.description": "代理會喺程式碼入面一齊執行多個工具，只有輸出會進入對話嘅上下文。唔適用於 CLI 模型，只適用於佢哋用其他模型嘅子代理。適用於新對話。",
   "agent.approval.allow_with_note": "係，並且加一個備註畀代理",
   "agent.approval.allow_note_label": "畀代理嘅備註",
   "agent.code_run.title": "執行程式碼",

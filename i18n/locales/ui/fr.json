@@ -5279,7 +5279,7 @@
   "agent.code_run.limit": "Le code a atteint sa limite d’appels d’outils et s’est arrêté.",
   "agent.code_run.cut": "La sortie est plus longue que ce qui s’affiche ici.",
   "settings.agent.code_mode.label": "Mode code",
-  "settings.agent.code_mode.description": "L’agent exécute plusieurs outils ensemble depuis du code, et seule la sortie entre dans le contexte de la discussion. Ne s’applique pas aux modèles CLI. S’applique aux nouvelles discussions.",
+  "settings.agent.code_mode.description": "L’agent exécute plusieurs outils ensemble depuis du code, et seule la sortie entre dans le contexte de la discussion. Ne s’applique pas aux modèles CLI, seulement à leurs sous-agents avec d’autres modèles. S’applique aux nouvelles discussions.",
   "agent.approval.allow_with_note": "Oui, et ajouter une note pour l’agent",
   "agent.approval.allow_note_label": "Note pour l’agent",
   "agent.code_run.title": "Exécuter du code",

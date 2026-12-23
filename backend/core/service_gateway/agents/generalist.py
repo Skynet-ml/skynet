@@ -6215,7 +6215,8 @@ async def _drive_generalist_agent(
         subagent_lm: Builds a subagent's metered LM from its routed config.
         byok: Whether ``lm`` runs on the user's own key; its ``context_usage``
             then sends no cost.
-        code_mode: Whether the model may call its tools from a script.
+        code_mode: Whether the model may call its tools from a script. A
+            host CLI model ignores it, but its subagents on other models do not.
         code_journal: Keeps each change that a script makes until the turn is stored.
         custom_instructions: What the user wrote for every chat; a wizard
             screen's turn ignores it.
@@ -7195,7 +7196,8 @@ async def run_generalist_agent(
         subagents: The chat's subagent catalogue and model routing, or
             ``None`` for no ``subagent`` tool. A host CLI turn ignores it.
         code_mode: Whether the model may call its tools from a script. A
-            host CLI turn and a setup screen ignore it.
+            host CLI model and a setup screen ignore it. A subagent on another
+            model follows it, also when a host CLI leads the chat.
         code_journal: Keeps each change that a script makes until the turn is stored.
         custom_instructions: What the user wrote for every chat, or ``""``.
 

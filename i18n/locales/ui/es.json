@@ -5279,7 +5279,7 @@
   "agent.code_run.limit": "El código alcanzó su límite de llamadas a herramientas y se detuvo.",
   "agent.code_run.cut": "La salida es más larga de lo que se muestra aquí.",
   "settings.agent.code_mode.label": "Modo de código",
-  "settings.agent.code_mode.description": "El agente ejecuta varias herramientas a la vez desde código y solo la salida entra en el contexto del chat. No se aplica a los modelos de CLI. Se aplica a los chats nuevos.",
+  "settings.agent.code_mode.description": "El agente ejecuta varias herramientas a la vez desde código y solo la salida entra en el contexto del chat. No se aplica a los modelos de CLI, solo a sus subagentes con otros modelos. Se aplica a los chats nuevos.",
   "agent.approval.allow_with_note": "Sí, y añadir una nota para el agente",
   "agent.approval.allow_note_label": "Nota para el agente",
   "agent.code_run.title": "Ejecutar código",
