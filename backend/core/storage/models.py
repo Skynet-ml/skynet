@@ -2407,6 +2407,20 @@ class ChatShareGrantModel(Base):
     __table_args__ = (Index("ix_chat_share_grants_grantee", "grantee_username"),)
 
 
+class LeaseMixin:
+    """The lease of a row that one worker at a time runs (``core.worker.schedule_core``).
+
+    A row with a ``lease_token`` belongs to one worker until ``lease_until``.
+    ``started_at`` is set right before the run can cost money: a lease that
+    never started is free again, and a started run is never started twice.
+    """
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    lease_token: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class ContinuousPlanModel(Base):
     """A schedule that keeps one successful run improving with fresh, linked runs.
 
@@ -2779,7 +2793,7 @@ class ArtifactConnectorGrantModel(Base):
     )
 
 
-class ChatScheduleModel(Base):
+class ChatScheduleModel(LeaseMixin, Base):
     """A prompt that an agent chat runs by itself: a loop, a calendar rule or one later run.
 
     ``kind`` is ``interval``, ``calendar``, ``self_paced`` or ``once``; ``target``
@@ -2796,7 +2810,6 @@ class ChatScheduleModel(Base):
 
     __tablename__ = "chat_schedules"
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     conversation_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("agent_conversations.id", ondelete="CASCADE"), nullable=False, index=True
@@ -2829,9 +2842,6 @@ class ChatScheduleModel(Base):
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     needs_user: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     stop_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    lease_token: Mapped[str | None] = mapped_column(String(36), nullable=True)
-    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     unknown_day: Mapped[str | None] = mapped_column(String(10), nullable=True)
     unknown_token: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(

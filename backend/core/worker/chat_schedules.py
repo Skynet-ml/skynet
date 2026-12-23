@@ -3,7 +3,7 @@
 A schedule repeats a prompt at an interval, by a calendar rule or at a pace
 the agent chooses, or runs it once. Everything here works on the stored row
 and takes the time as an argument; :mod:`core.worker.chat_schedule_runner`
-runs the turns.
+runs the turns, and :mod:`core.worker.schedule_core` holds the lease.
 
 A run spends the user's money while nobody watches, so each rule below errs on
 the side of not running. A claim only reserves a due schedule for one worker.
@@ -22,8 +22,7 @@ from typing import Any, Literal, cast
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import delete, func, or_, select, update
-from sqlalchemy.engine import CursorResult
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..service_gateway.agents.background_calls import as_utc
@@ -35,6 +34,17 @@ from ..storage.models import (
     UserModel,
 )
 from .continuous_schedule import ScheduleRule, next_runs
+from .schedule_core import (
+    ACTIVE,
+    ENDED,
+    MAX_FAILURES,
+    PAUSED,
+    free_lease,
+    leased_row,
+    renew_lease,
+    start_lease,
+    take_lease,
+)
 
 KIND_INTERVAL = "interval"
 KIND_CALENDAR = "calendar"
@@ -42,10 +52,6 @@ KIND_SELF_PACED = "self_paced"
 KIND_ONCE = "once"
 TARGET_CHAT = "chat"
 TARGET_NEW_CHAT = "new_chat"
-
-ACTIVE = "active"
-PAUSED = "paused"
-ENDED = "ended"
 
 MIN_INTERVAL = timedelta(minutes=1)
 MAX_INTERVAL = timedelta(days=30)
@@ -62,7 +68,6 @@ CALENDAR_FIRST_RUN_ROOM = timedelta(days=1)
 DEFAULT_DAILY_LIMIT_CENTS = 500
 MAX_ACTIVE_PER_CHAT = 5
 MAX_ACTIVE_PER_USER = 20
-MAX_FAILURES = 3
 LEASE = timedelta(seconds=120)
 # A provider quota or an empty wallet rarely changes within minutes.
 LIMIT_WAIT = timedelta(hours=1)
@@ -843,11 +848,7 @@ def set_next_run(session: Session, claimed_token: str, schedule_id: str, wait: t
     Raises:
         ScheduleRefusedError: When the turn does not hold the loop, or the loop is not self-paced.
     """
-    row = session.scalars(
-        select(ChatScheduleModel)
-        .where(ChatScheduleModel.id == schedule_id, ChatScheduleModel.lease_token == claimed_token)
-        .with_for_update()
-    ).first()
+    row = leased_row(session, ChatScheduleModel, schedule_id, claimed_token)
     if row is None or row.status != ACTIVE or row.kind != KIND_SELF_PACED:
         raise ScheduleRefusedError("invalid", "The time of this schedule is fixed.")
     next_at = now + min(max(wait, MIN_WAIT), MAX_WAIT)
@@ -870,11 +871,7 @@ def end_own_schedule(session: Session, claimed_token: str, schedule_id: str, now
     Raises:
         ScheduleRefusedError: When the turn does not hold the schedule.
     """
-    row = session.scalars(
-        select(ChatScheduleModel)
-        .where(ChatScheduleModel.id == schedule_id, ChatScheduleModel.lease_token == claimed_token)
-        .with_for_update()
-    ).first()
+    row = leased_row(session, ChatScheduleModel, schedule_id, claimed_token)
     if row is None:
         raise ScheduleRefusedError("not_found", "This run no longer holds the schedule.")
     if row.status != ENDED:
@@ -1007,9 +1004,7 @@ def _free_claim(row: ChatScheduleModel, now: datetime) -> None:
         if row.status == ACTIVE:
             row.next_at = now
             _hold(row, now)
-    row.lease_token = None
-    row.lease_until = None
-    row.started_at = None
+    free_lease(row)
     row.stop_requested = False
     row.updated_at = now
 
@@ -1033,23 +1028,18 @@ def claim_run(
         return None
     seen_token, seen_next, seen_until = row.lease_token, row.next_at, row.lease_until
     seen_start = row.started_at
-    # The conditional write is the claim: two workers that read the same row cannot both match it.
-    token = str(uuid4())
-    claim = (
-        update(ChatScheduleModel)
-        .where(
-            ChatScheduleModel.id == schedule_id,
-            ChatScheduleModel.lease_token == seen_token
-            if seen_token is not None
-            else ChatScheduleModel.lease_token.is_(None),
-            ChatScheduleModel.lease_until <= now if seen_token is not None else ChatScheduleModel.next_at <= now,
-            ChatScheduleModel.next_at == seen_next if seen_next is not None else ChatScheduleModel.next_at.is_(None),
-            ChatScheduleModel.status == row.status,
-        )
-        .values(lease_until=now + LEASE, lease_token=token, started_at=None)
-        .execution_options(synchronize_session=False)
+    token = take_lease(
+        session,
+        ChatScheduleModel,
+        schedule_id,
+        seen_token,
+        LEASE,
+        now,
+        *([ChatScheduleModel.next_at <= now] if seen_token is None else []),
+        ChatScheduleModel.next_at == seen_next if seen_next is not None else ChatScheduleModel.next_at.is_(None),
+        ChatScheduleModel.status == row.status,
     )
-    if cast(CursorResult[Any], session.execute(claim)).rowcount != 1:
+    if token is None:
         return None
     session.refresh(row)
     if seen_token is not None and seen_start is not None:
@@ -1139,20 +1129,17 @@ def start_run(session: Session, schedule_id: str, token: str, now: datetime) -> 
         False when the turn must not start: the claim is gone, or the user stopped, paused, moved or deleted
         the schedule since.
     """
-    start = (
-        update(ChatScheduleModel)
-        .where(
-            ChatScheduleModel.id == schedule_id,
-            ChatScheduleModel.lease_token == token,
-            ChatScheduleModel.started_at.is_(None),
-            ChatScheduleModel.stop_requested.is_(False),
-            ChatScheduleModel.status == ACTIVE,
-            ChatScheduleModel.next_at <= now,
-        )
-        .values(started_at=now, lease_until=now + LEASE)
-        .execution_options(synchronize_session=False)
-    )
-    if cast(CursorResult[Any], session.execute(start)).rowcount != 1:
+    if not start_lease(
+        session,
+        ChatScheduleModel,
+        schedule_id,
+        token,
+        LEASE,
+        now,
+        ChatScheduleModel.stop_requested.is_(False),
+        ChatScheduleModel.status == ACTIVE,
+        ChatScheduleModel.next_at <= now,
+    ):
         return False
     row = session.get_one(ChatScheduleModel, schedule_id, populate_existing=True)
     row.run_count += 1
@@ -1175,11 +1162,7 @@ def release_run(session: Session, schedule_id: str, token: str, now: datetime) -
         token: The claim's lease.
         now: The current time.
     """
-    row = session.scalars(
-        select(ChatScheduleModel)
-        .where(ChatScheduleModel.id == schedule_id, ChatScheduleModel.lease_token == token)
-        .with_for_update()
-    ).first()
+    row = leased_row(session, ChatScheduleModel, schedule_id, token)
     if row is not None:
         _free_claim(row, now)
 
@@ -1208,17 +1191,9 @@ def keep_run(session: Session, schedule_id: str, token: str, now: datetime) -> b
     Returns:
         False after Stop, after a delete, or when another worker took the lease.
     """
-    renewal = (
-        update(ChatScheduleModel)
-        .where(
-            ChatScheduleModel.id == schedule_id,
-            ChatScheduleModel.lease_token == token,
-            ChatScheduleModel.stop_requested.is_(False),
-        )
-        .values(lease_until=now + LEASE)
-        .execution_options(synchronize_session=False)
+    return renew_lease(
+        session, ChatScheduleModel, schedule_id, token, LEASE, now, ChatScheduleModel.stop_requested.is_(False)
     )
-    return cast(CursorResult[Any], session.execute(renewal)).rowcount == 1
 
 
 def settle_run(session: Session, schedule_id: str, token: str, result: RunResult, now: datetime) -> bool:
@@ -1264,9 +1239,7 @@ def _settle_row(row: ChatScheduleModel, result: RunResult, now: datetime) -> Non
         result: How the run ended.
         now: The current time.
     """
-    row.lease_token = None
-    row.lease_until = None
-    row.started_at = None
+    free_lease(row)
     row.stop_requested = False
     row.updated_at = now
     _add_cost(row, result.cents, now)
