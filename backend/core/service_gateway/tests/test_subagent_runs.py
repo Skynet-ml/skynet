@@ -402,7 +402,7 @@ def test_a_stored_running_subagent_reads_as_lost_and_can_not_be_missed() -> None
     notices = stored_notices(calls)
     assert [notice.call_id for notice in notices] == ["a" * 12]
     assert notices[0].state != "done"
-    assert [task.helper for task in stored_helpers(calls)] == ["b" * 12]
+    assert [(task.helper, task.end) for task in stored_helpers(calls)] == [("a" * 12, "failed"), ("b" * 12, "done")]
 
 
 def test_the_tasks_tool_runs_beside_waiting_calls() -> None:

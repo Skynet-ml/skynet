@@ -416,7 +416,12 @@ def test_the_chat_gives_each_missed_subagent_end_once(wrapper_engine: Engine) ->
             )
         session.commit()
     earlier, notices = agent_mod._chat_helpers(wrapper_engine, _CONV_ID)
-    assert [task.helper for task in earlier] == ["c" * 12, "d" * 12]
+    assert [(task.helper, task.end) for task in earlier] == [
+        ("a" * 12, "failed"),
+        ("c" * 12, "done"),
+        ("d" * 12, "done"),
+        ("b" * 12, "failed"),
+    ]
     assert [notice.call_id for notice in notices] == ["a" * 12, "b" * 12]
     assert "done" not in [notice.state for notice in notices]
 

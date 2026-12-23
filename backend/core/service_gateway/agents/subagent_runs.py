@@ -273,6 +273,20 @@ def run_state(run: SubagentRun, room: int | None = None) -> dict[str, Any]:
     return state
 
 
+def cut_utf16(text: str, count: int) -> str:
+    """Drop the last ``count`` UTF-16 units of ``text``, as a replacing ``message_patch`` counts them.
+
+    Args:
+        text: The reply text so far.
+        count: The UTF-16 units that the patch replaces.
+
+    Returns:
+        The text without its replaced tail.
+    """
+    units = text.encode("utf-16-le")
+    return units[: max(0, len(units) - 2 * count)].decode("utf-16-le", errors="ignore")
+
+
 def cut_result(report: str, room: int | None) -> dict[str, Any]:
     """Fit a report into its room.
 
@@ -478,6 +492,7 @@ __all__ = [
     "SubagentRun",
     "SubagentRuns",
     "cut_result",
+    "cut_utf16",
     "results_text",
     "run_state",
     "subagent_notices",

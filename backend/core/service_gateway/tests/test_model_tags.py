@@ -33,6 +33,7 @@ from core.service_gateway.agents.subagents import (
     build_catalog,
     helpers_note,
     stored_helpers,
+    stored_notices,
     subagent_tool,
     tag_parent,
 )
@@ -64,12 +65,11 @@ def _stored(call_id: str, model: str = "openrouter/b/wide", **changes: Any) -> d
     return {"id": call_id, "tool": SUBAGENT_TOOL, "status": status, "payload": payload}
 
 
-def test_stored_helpers_reads_only_the_finished_tasks_of_skynets_subagents() -> None:
-    """A failed, stopped or foreign call cannot be continued, so it is not a helper."""
+def test_stored_helpers_reads_only_the_ended_tasks_of_skynets_subagents() -> None:
+    """A running or foreign call cannot be continued, so it is not a helper."""
     calls = [
         _stored("a" * 12, effort="high"),
-        _stored("b" * 12, status="error"),
-        _stored("c" * 12, stopped=True),
+        _stored("b" * 12, status="running"),
         _stored("d" * 12, helper="a" * 12, task="go on", result="more"),
         _stored("not-an-id"),
         {"id": "e" * 12, "tool": SUBAGENT_TOOL, "status": "done", "payload": {"kind": "native"}},
@@ -80,6 +80,23 @@ def test_stored_helpers_reads_only_the_finished_tasks_of_skynets_subagents() -> 
         HelperTask("a" * 12, "openrouter/b/wide", "high", "look", "a report"),
         HelperTask("a" * 12, "openrouter/b/wide", None, "go on", "more"),
     )
+
+
+def test_stored_helpers_keeps_a_stopped_and_a_failed_task_with_its_output() -> None:
+    """The user can stop a helper and send it on, so its first task and what it wrote stay."""
+    stopped = _stored("a" * 12, stopped=True, result="The user stopped it.")
+    stopped["payload"]["transcript"] = [
+        {"kind": "thinking", "text": "hidden"},
+        {"kind": "text", "text": "Found one bug."},
+        {"kind": "text", "text": "Found two."},
+    ]
+    first, second = stored_helpers([stopped, _stored("b" * 12, status="error", result="limit reached")])
+    assert (first.helper, first.task, first.end) == ("a" * 12, "look", "stopped")
+    assert "The user stopped it." in first.report
+    assert "Found one bug.\n\nFound two." in first.report
+    assert "hidden" not in first.report
+    assert second.end == "failed"
+    assert "limit reached" in second.report
 
 
 def test_the_note_names_the_tagged_models_and_the_ones_that_cannot_run() -> None:
@@ -141,6 +158,8 @@ class _Helpers:
         self.started = asyncio.Event()
         self.release = asyncio.Event()
         self.release.set()
+        self.error: Exception | None = None
+        self.resumes = True
         monkeypatch.setattr(subagents, "run_react_program_on_pi", self._nested)
         catalog = SubagentCatalog(
             {**_CATALOG.efforts, "codex-cli/gpt": ("low", "high")},
@@ -157,15 +176,31 @@ class _Helpers:
             binary="pi",
             run_cli=self._cli,
             runs=self.runs,
+            owner="ada",
         )
 
-    async def _nested(self, program: AgentProgram, inputs: dict[str, Any], lm: Any, **_: Any) -> dict[str, Any]:
+    async def _work(self, emit: Any) -> None:
+        """Write one line, then wait for the release and fail when the test says so.
+
+        Args:
+            emit: The transcript emitter.
+        """
+        emit({"event": "message_patch", "data": {"chunk": "Found one bug."}})
+        self.started.set()
+        await self.release.wait()
+        if self.error is not None:
+            raise self.error
+
+    async def _nested(
+        self, program: AgentProgram, inputs: dict[str, Any], lm: Any, emit: Any, **_: Any
+    ) -> dict[str, Any]:
         """Stand in for a nested Pi turn.
 
         Args:
             program: The nested program.
             inputs: Its inputs.
             lm: Its LM, unused.
+            emit: The transcript emitter.
             **_: Other run options, ignored.
 
         Returns:
@@ -173,11 +208,10 @@ class _Helpers:
         """
         assert set(inputs) == set(program.signature.input_fields)
         self.inputs.append(inputs)
-        self.started.set()
         self.running += 1
         self.most = max(self.most, self.running)
         try:
-            await self.release.wait()
+            await self._work(emit)
             await asyncio.sleep(0.02)
         finally:
             self.running -= 1
@@ -193,13 +227,16 @@ class _Helpers:
             task: The task.
             model: The model, unused.
             effort: The effort, unused.
-            emit: The transcript emitter, unused.
+            emit: The transcript emitter.
             thread: The helper's thread.
 
         Returns:
             The report.
         """
         self.threads.append(thread)
+        if thread.earlier and not self.resumes:
+            thread.on_restart()
+        await self._work(emit)
         return f"cli did {task}"
 
     async def run(self, task: str, **pick: Any) -> str:
@@ -250,10 +287,92 @@ async def test_a_cli_helper_of_this_turn_continues_in_the_same_turn(monkeypatch:
     ]
 
 
+async def _end_first_task(helpers: _Helpers, model: str, end: str) -> str:
+    """Start a helper and end its first task early.
+
+    Args:
+        helpers: The tool.
+        model: The helper's model.
+        end: ``stopped`` or ``failed``.
+
+    Returns:
+        The tool's text for the main agent.
+    """
+    if end == "failed":
+        helpers.error = RuntimeError("limit reached")
+        with pytest.raises(RuntimeError) as failure:
+            await helpers.run("look", model=model)
+        helpers.error = None
+        return str(failure.value)
+    helpers.release.clear()
+    running = asyncio.create_task(helpers.run("look", model=model))
+    await asyncio.wait_for(helpers.started.wait(), 5)
+    call_id = next(event["data"]["id"] for event in helpers.turn.events if event["event"] == "tool_start")
+    assert subagents.get_subagent_stops().stop(call_id, "ada") == "stopped"
+    text = await running
+    helpers.release.set()
+    return text
+
+
+@pytest.mark.parametrize("end", ["stopped", "failed"])
+@pytest.mark.parametrize(
+    ("model", "resumes", "says_so"),
+    [("openrouter/b/wide", False, True), ("codex-cli/gpt", True, False), ("codex-cli/gpt", False, True)],
+)
+async def test_a_helper_that_ended_early_continues_with_its_first_task(
+    monkeypatch: pytest.MonkeyPatch, end: str, model: str, resumes: bool, says_so: bool
+) -> None:
+    """The follow-up knows the first task and its output, and says when no session held them."""
+    helpers = _Helpers(monkeypatch)
+    helpers.resumes = resumes
+    text = await _end_first_task(helpers, model, end)
+    helper = text.rsplit(" ", 1)[1].rstrip(")")
+    text = await helpers.run("now fix it", helper=helper)
+    known = str(helpers.inputs[-1]["history"].messages if helpers.inputs else helpers.threads[-1].earlier)
+    assert "look" in known
+    assert "Found one bug." in known
+    assert ("limit reached" if end == "failed" else "stopped") in known
+    assert ("started again" in text) is says_so
+    assert text.endswith(f"(helper id: {helper})")
+
+
+def test_a_stored_task_that_ended_with_no_report_can_continue() -> None:
+    """The stop of the whole chat turn stores no result for its helpers, and they are helpers of the chat still."""
+    call = _stored("a" * 12, status="error")
+    del call["payload"]["result"]
+    (task,) = stored_helpers([call])
+    assert (task.helper, task.task, task.end) == ("a" * 12, "look", "failed")
+    assert "The turn ended" in task.report
+
+
+def test_the_last_report_of_a_helper_wins_over_an_older_missed_end() -> None:
+    """A helper that got a new task after a missed end gives the new report, not the missed one."""
+    missed = _stored("a" * 12, result="old")
+    missed["payload"]["uncollected"] = True
+    calls = [missed, _stored("b" * 12, helper="a" * 12, result="new")]
+    routing = SubagentRouting(
+        SubagentCatalog({}, "m", None),
+        route=lambda model, effort: asyncio.sleep(0),
+        earlier=stored_helpers(calls),
+        notices=stored_notices(calls),
+    )
+    assert routing.report_of("a" * 12) == "new"
+
+
+async def test_a_helper_stopped_in_an_earlier_message_continues(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stored row of a stopped first task is enough to send the helper on."""
+    earlier = stored_helpers([_stored("a" * 12, stopped=True, result="The user stopped it.")])
+    helpers = _Helpers(monkeypatch, earlier)
+    text = await helpers.run("go on", helper="a" * 12)
+    assert "The user stopped it." in str(helpers.inputs[0]["history"].messages)
+    assert "started again" in text
+    assert "a" * 12 in helpers_note((), earlier, _CATALOG)
+
+
 @pytest.mark.parametrize(
     ("pick", "message"),
     [
-        ({"helper": "b" * 12}, "No finished subagent"),
+        ({"helper": "b" * 12}, "No subagent"),
         ({"helper": _FIRST.helper, "model": "openrouter/a/parent"}, "runs on"),
     ],
 )
@@ -353,12 +472,65 @@ async def test_deleting_a_chat_stops_its_running_helper(monkeypatch: pytest.Monk
     assert not state.exists()
 
 
-async def _helper_turn(cwd: Path, state_file: Path) -> str:
+def _early_end(end: str, started: asyncio.Event, session: str | None = "s1") -> Any:
+    """Build a CLI turn that writes one line and then stops or fails.
+
+    Args:
+        end: ``stopped`` to work until the interrupt, else ``failed``.
+        started: Set once the CLI wrote its line.
+        session: The session id that the CLI reports at the end.
+
+    Returns:
+        The script.
+    """
+
+    async def script(_config: SessionConfig, provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Play the turn.
+
+        Args:
+            _config: Unused.
+            provider: The session.
+
+        Yields:
+            Text, then the end.
+        """
+        yield TextDelta(text="working")
+        started.set()
+        if end == "failed":
+            yield TurnCompleted(resume_id=session, stop_reason="error", error="limit reached")
+            return
+        await provider.interrupted.wait()
+        yield TurnCompleted(resume_id=session, stop_reason="interrupted")
+
+    return script
+
+
+@pytest.mark.parametrize("end", ["stopped", "failed"])
+@pytest.mark.parametrize(("session", "kept"), [("s1", "s1"), (None, None)])
+@pytest.mark.parametrize("helper", [True, False])
+async def test_only_a_helper_keeps_the_session_of_a_first_task_that_ended_early(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, end: str, session: str | None, kept: str | None, helper: bool
+) -> None:
+    """The helper's next task resumes the CLI's session; the chat's own turn still replays its history."""
+    started = asyncio.Event()
+    _install(monkeypatch, _early_end(end, started, session))
+    state = tmp_path / "c-1" / "helpers" / ("a" * 12) / cli_turn.CLI_SESSION_FILE
+    running = asyncio.create_task(_helper_turn(tmp_path, state, keep_session=helper))
+    await asyncio.wait_for(started.wait(), 5)
+    if end == "stopped":
+        running.cancel()
+    with pytest.raises((asyncio.CancelledError, cli_turn.ServiceError)):
+        await running
+    assert (cli_turn.read_cli_file(state) or {}).get("resume_id") == (kept if helper else None)
+
+
+async def _helper_turn(cwd: Path, state_file: Path, **options: Any) -> str:
     """Run one helper turn on the fake CLI.
 
     Args:
         cwd: The turn's folder.
         state_file: The helper's session file.
+        **options: Other options of the turn.
 
     Returns:
         The reply.
@@ -387,6 +559,7 @@ async def _helper_turn(cwd: Path, state_file: Path) -> str:
         emit=lambda _event: None,
         approve=no_approval,
         keep_alive=False,
+        **options,
     )
 
 
@@ -625,6 +798,47 @@ async def test_a_cli_helper_keeps_its_own_session_between_messages(
     ]
     assert children[1]["model"] == "codex-cli/gpt"
     assert children[1]["keep_alive"] is False
+
+
+async def test_a_cli_helper_resumes_after_one_failure_but_not_after_two(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """One failure keeps the session. A session that fails twice may be the cause, so it goes."""
+    kept: list[bool] = []
+
+    async def child(_react: Any, **kwargs: Any) -> str:
+        """Act as a helper's CLI that stores its session and fails.
+
+        Args:
+            _react: Unused.
+            **kwargs: The turn's options.
+
+        Raises:
+            ServiceError: Always.
+        """
+        assert kwargs["keep_session"] is True
+        kept.append(kwargs["state_file"].exists())
+        _write_state(kwargs["state_file"], resume_id="s1")
+        raise cli_turn.ServiceError("limit reached")
+
+    async def main(react: Any) -> str:
+        """Give a helper three tasks.
+
+        Args:
+            react: The main turn's program.
+
+        Returns:
+            The reply.
+        """
+        pick: dict[str, str] = {"model": "codex-cli/gpt"}
+        for _ in range(3):
+            with pytest.raises(RuntimeError, match="limit reached") as failure:
+                await asyncio.to_thread(react.tools[SUBAGENT_TOOL], task="look", **pick)
+            pick = {"helper": str(failure.value).rsplit(" ", 1)[1].rstrip(")")}
+        return "It failed."
+
+    await _tagged_turn(monkeypatch, tmp_path, "ask GPT", main, child)
+    assert kept == [False, True, False]
 
 
 async def test_a_helpers_requests_name_the_helper(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

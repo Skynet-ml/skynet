@@ -66,6 +66,7 @@ from .subagent_runs import (
     SubagentNotice,
     SubagentRun,
     SubagentRuns,
+    cut_utf16,
 )
 
 logger = logging.getLogger(__name__)
@@ -80,6 +81,8 @@ _HELPER_TASK_CHARS = 120
 # The longest task and title that a call takes. A longer one is an error, never a cut task.
 _MAX_TASK_CHARS = 120_000
 _MAX_TITLE_CHARS = 512
+# The most text of a task that ended early which its subagent's next task gets; the end says the most.
+_KEPT_OUTPUT_CHARS = 20_000
 _HELPER_ID = re.compile(r"[0-9a-f]{12}")
 BALANCE_RAN_OUT = "The balance ran out while this subagent ran. Stop and tell the user to add credit."
 _STOP_POLL_SECONDS = 0.5
@@ -104,6 +107,8 @@ _SUBAGENT_FOLDER_STEP = "Say in your report which folder the task needs, so your
 _SUBAGENT_MCP_PATH = "/subagent/"
 # The parent gets this report from a subagent that the user stopped, and its turn goes on.
 STOPPED_REPORT = "The user stopped this subagent before it finished."
+# A subagent that ended with its whole turn has no report in its stored row.
+_NO_REPORT = "The turn ended before this subagent finished."
 # The nested turn's events that go to the subagent's transcript. Its message_reset
 # is left out: the transcript keeps the subagent's text before each tool, and a reset
 # would take back the parent's text; a paragraph break stands for it. Its pending-call
@@ -350,14 +355,15 @@ class PlanLimits:
 
 @dataclass(frozen=True)
 class HelperTask:
-    """One finished task of a subagent, which the subagent can continue from.
+    """One ended task of a subagent, which the subagent can continue from.
 
     Attributes:
         helper: The subagent's id, the call id of its first task.
         model: The model it ran on.
         effort: The effort it ran at, or ``None``.
         task: The task.
-        report: Its report.
+        report: Its report. For a task that ended early, the reason and the text so far.
+        end: How the task ended.
     """
 
     helper: str
@@ -365,6 +371,7 @@ class HelperTask:
     effort: str | None
     task: str
     report: str
+    end: Literal["done", "stopped", "failed"] = "done"
 
 
 @dataclass(frozen=True)
@@ -373,11 +380,13 @@ class HelperThread:
 
     Attributes:
         helper: The subagent's id.
-        earlier: Its finished tasks, oldest first; empty for a new subagent.
+        earlier: Its ended tasks, oldest first; empty for a new subagent.
+        on_restart: Called when no session holds the earlier tasks, so the run gets them as text.
     """
 
     helper: str
     earlier: tuple[HelperTask, ...] = ()
+    on_restart: Callable[[], None] = field(default=lambda: None, compare=False)
 
 
 _PLAN_PROMPT = (
@@ -392,31 +401,61 @@ CliRunner = Callable[
 ]
 
 
+def _early_report(reason: str, said: str) -> str:
+    """Write what a subagent's next task must know of a task that ended early.
+
+    Args:
+        reason: Why the task has no report.
+        said: The text that the subagent wrote before the end.
+
+    Returns:
+        The text.
+    """
+    said = said.strip()
+    if len(said) > _KEPT_OUTPUT_CHARS:
+        said = f"…{said[-_KEPT_OUTPUT_CHARS:]}"
+    return f"This task did not finish: {reason}\nIt can have changed files before that, so read them first." + (
+        f"\nThe output before the end:\n\n{said}" if said else ""
+    )
+
+
 def stored_helpers(calls: Iterable[Any]) -> tuple[HelperTask, ...]:
-    """Read the finished subagent tasks from a chat's stored tool calls.
+    """Read the ended subagent tasks from a chat's stored tool calls.
 
     Args:
         calls: The stored calls, oldest first.
 
     Returns:
-        The tasks that ended with a report, oldest first. A failed or stopped task is not one.
+        The tasks, oldest first. A failed or stopped one holds its reason and its text so far.
     """
     tasks = []
     for call in calls:
-        if not isinstance(call, dict) or call.get("tool") != SUBAGENT_TOOL or call.get("status") != "done":
+        if not isinstance(call, dict) or call.get("tool") != SUBAGENT_TOOL:
+            continue
+        status = call.get("status")
+        if status not in ("done", "error"):
             continue
         payload = call.get("payload")
         # Codex names its own subagent calls the same; those have no ``subagent`` payload of Skynet.
-        if not isinstance(payload, dict) or payload.get("kind") != "subagent" or payload.get("stopped"):
+        if not isinstance(payload, dict) or payload.get("kind") != "subagent":
             continue
         arguments = payload.get("arguments")
         report = payload.get("result")
-        if not isinstance(arguments, dict) or not isinstance(report, str):
+        if not isinstance(arguments, dict) or (status == "done" and not isinstance(report, str)):
             continue
         helper, model = arguments.get("helper") or call.get("id"), arguments.get("model")
         if not isinstance(helper, str) or not _HELPER_ID.fullmatch(helper) or not isinstance(model, str):
             continue
-        tasks.append(HelperTask(helper, model, arguments.get("effort"), str(arguments.get("task") or ""), report))
+        end: Literal["done", "stopped", "failed"] = "done"
+        if payload.get("stopped") or status == "error":
+            end = "stopped" if payload.get("stopped") else "failed"
+            said = [
+                str(entry.get("text") or "")
+                for entry in payload.get("transcript") or []
+                if isinstance(entry, dict) and entry.get("kind") == "text"
+            ]
+            report = _early_report(report if isinstance(report, str) and report else _NO_REPORT, "\n\n".join(said))
+        tasks.append(HelperTask(helper, model, arguments.get("effort"), str(arguments.get("task") or ""), report, end))
     return tuple(tasks)
 
 
@@ -447,7 +486,7 @@ def stored_notices(calls: Iterable[Any]) -> tuple[SubagentNotice, ...]:
                 str(arguments.get("model") or ""),
                 str(arguments.get("description") or "") or _short(str(arguments.get("task") or "")),
                 state,
-                report if isinstance(report, str) and report else "The turn ended before this subagent finished.",
+                report if isinstance(report, str) and report else _NO_REPORT,
             )
         )
     return tuple(notices)
@@ -511,7 +550,7 @@ def helpers_note(
 
     Args:
         tags: The tagged models of this message, each with its ``value`` and ``label``.
-        earlier: The chat's finished subagent tasks, oldest first.
+        earlier: The chat's ended subagent tasks, oldest first.
         catalog: The models the chat's subagents may use, or ``None`` when the turn has no subagent tool.
 
     Returns:
@@ -549,12 +588,13 @@ def helpers_note(
         for task in earlier:
             first.setdefault(task.helper, task)
         lines += [
-            f"These subagents of this chat finished. For a follow-up on the same work, continue the subagent; for an "
-            f"independent review, start a new one with the first task and the findings. To continue one with its context, call `{SUBAGENT_TOOL}` with "
-            "its `helper` id:",
+            f"These subagents of this chat ended. For a follow-up on the same work, continue the subagent; for an "
+            "independent review, start a new one with the first task and the findings. To continue one with its "
+            f"context, call `{SUBAGENT_TOOL}` with its `helper` id:",
             *(
                 f"- helper {task.helper}: model {json.dumps(task.model)}, "
                 f"first task {_one_line(first[task.helper].task, _HELPER_TASK_CHARS)}"
+                + ("" if task.end == "done" else f" (its last task {task.end} before it finished)")
                 for task in list(latest.values())[-_LISTED_HELPERS:]
             ),
         ]
@@ -603,7 +643,7 @@ class SubagentRouting:
             at each subagent call, or ``None`` to keep this routing for the
             whole turn. The Mac app sets it, so a subagent pick always
             matches the composer's model picker (SKY-1373).
-        earlier: The finished subagent tasks of the stored chat, oldest first,
+        earlier: The ended subagent tasks of the stored chat, oldest first,
             which a call can continue. Only the turn's first routing holds them.
         notices: The subagent ends of earlier turns that the main agent did not
             get, oldest first. Also only in the first routing.
@@ -625,8 +665,9 @@ class SubagentRouting:
         Returns:
             The whole report, or ``None`` when no earlier turn had the subagent.
         """
-        ends = [(task.helper, task.report) for task in self.earlier]
-        ends += [(notice.helper, notice.report) for notice in self.notices]
+        # ``earlier`` holds every end in its order, so a missed end counts only for a helper that it does not name.
+        ends = [(notice.helper, notice.report) for notice in self.notices]
+        ends += [(task.helper, task.report) for task in self.earlier]
         return next((report for known, report in reversed(ends) if known == helper), None)
 
     def models_now(self, loop: asyncio.AbstractEventLoop) -> str:
@@ -1089,6 +1130,18 @@ def _child_tool(tool: dspy.Tool, call_id: str) -> dspy.Tool:
     return child
 
 
+def _stop_reason(run: SubagentRun) -> str:
+    """Say who stopped a subagent.
+
+    Args:
+        run: The stopped task.
+
+    Returns:
+        The text.
+    """
+    return AGENT_STOPPED_REPORT if run.agent_stopped else STOPPED_REPORT
+
+
 def subagent_tool(
     *,
     routing: SubagentRouting,
@@ -1140,7 +1193,28 @@ def subagent_tool(
     for done in routing.earlier:
         threads[done.helper] = (*threads.get(done.helper, ()), done)
     requests: dict[str, concurrent.futures.Future[SubagentRun]] = {}
+    # The text of each running task by its call id, for a follow-up on a task that ends early.
+    said: dict[str, str] = {}
     lock = threading.Lock()
+
+    def keep(run: SubagentRun, task: str, end: Literal["done", "stopped", "failed"], report: str) -> None:
+        """Keep an ended task once, so a follow-up knows it.
+
+        Args:
+            run: The task's record.
+            task: The task.
+            end: How it ended.
+            report: Its report, or the reason it has none.
+        """
+        with lock:
+            # Both the run and the thread that waits for it can see the end first.
+            text = said.pop(run.call_id, None)
+            if text is None:
+                return
+            if end != "done":
+                report = _early_report(report, text)
+            ended = HelperTask(run.helper, run.model, run.effort, task, report, end)
+            threads[run.helper] = (*threads.get(run.helper, ()), ended)
 
     def continued(helper: str, model: str | None) -> tuple[str, str | None]:
         """Check that a subagent can take one more task.
@@ -1158,8 +1232,8 @@ def subagent_tool(
         run = table.of(helper)
         with lock:
             earlier = threads.get(helper)
-        if earlier is None and (run is None or run.ended.is_set()):
-            raise SubagentPickError(f"No finished subagent {helper!r} is in this chat. Start a new one.")
+        if earlier is None and run is None:
+            raise SubagentPickError(f"No subagent {helper!r} is in this chat. Start a new one.")
         last = earlier[-1] if earlier else run
         assert last is not None
         if model and model != last.model:
@@ -1211,6 +1285,10 @@ def subagent_tool(
             """
             name = event.get("event")
             data = event.get("data") or {}
+            if name == "message_patch" and "parent_id" not in data:
+                with lock:
+                    if (text := said.get(call_id)) is not None:
+                        said[call_id] = cut_utf16(text, data.get("replace") or 0) + str(data.get("chunk") or "")
             if name in _TRANSCRIPT_EVENTS:
                 text_since_reset[0] = text_since_reset[0] or name == "message_patch"
                 # A CLI's own subagent text already names its own row.
@@ -1220,6 +1298,9 @@ def subagent_tool(
             elif name == "message_reset" and text_since_reset[0]:
                 # The kept text and the next text are two messages; a break keeps them apart in both views.
                 text_since_reset[0] = False
+                with lock:
+                    if call_id in said:
+                        said[call_id] += "\n\n"
                 emit({"event": "message_patch", "data": {"chunk": "\n\n", "parent_id": call_id}})
             elif native_rows and name in _CLI_ROW_EVENTS:
                 # The child CLI's session, usage, plan and todo events belong to no row of the parent.
@@ -1242,7 +1323,7 @@ def subagent_tool(
             before_call: Runs before each model call of the subagent; it
                 raises to stop the subagent. ``None`` runs nothing.
             call_id: The subagent call's id.
-            thread: The subagent and its finished tasks.
+            thread: The subagent and its ended tasks.
 
         Returns:
             The subagent's report.
@@ -1252,6 +1333,7 @@ def subagent_tool(
             _check_before_each_call(lm, before_call)
         inputs: dict[str, Any] = {"task": task}
         if thread.earlier:
+            thread.on_restart()
             inputs["history"] = history_from_turns(
                 [turn for past in thread.earlier for turn in (("user", past.task), ("assistant", past.report))],
                 input_field="task",
@@ -1283,7 +1365,7 @@ def subagent_tool(
             model: The host CLI model.
             effort: The effort, or ``None`` for the CLI's default.
             call_id: The subagent call's id.
-            thread: The subagent and its finished tasks.
+            thread: The subagent and its ended tasks.
 
         Returns:
             The CLI's reply, which is the subagent's report.
@@ -1313,8 +1395,8 @@ def subagent_tool(
             request_id: The caller's id of this request, or ``None``.
 
         Returns:
-            The subagent's report with its id, or :data:`STOPPED_REPORT` when
-            the user stopped this subagent. Without ``wait``, only the id.
+            The subagent's report, or :data:`STOPPED_REPORT` when the user
+            stopped this subagent, with its id. Without ``wait``, only the id.
 
         Raises:
             SubagentPickError: When the task is blank or too long, the turn is over, the
@@ -1418,7 +1500,7 @@ def subagent_tool(
             )
         table.deliver([run])
         if run.state == "failed":
-            raise RuntimeError(run.report)
+            raise RuntimeError(f"{run.report}\n\n(helper id: {run.helper})")
         return f"{run.report}\n\n(helper id: {run.helper})"
 
     def start_one(
@@ -1481,7 +1563,7 @@ def subagent_tool(
             return run_picked(partial(run_nested, task, config, before_call))
 
     async def in_a_place(
-        start: Callable[[str, HelperThread], Coroutine[Any, Any, str]], run: SubagentRun, task: str, continues: bool
+        start: Callable[[str, HelperThread], Coroutine[Any, Any, str]], run: SubagentRun, task: str
     ) -> str:
         """Run a task once its subagent is free and fewer than :data:`SUBAGENT_MAX_RUNNING` others run.
 
@@ -1489,28 +1571,36 @@ def subagent_tool(
             start: Builds the subagent's run from its call id and its thread.
             run: The task's record.
             task: The task.
-            continues: Whether the subagent has an earlier task.
 
         Returns:
             Its report.
-
-        Raises:
-            SubagentPickError: When the subagent's earlier task gave no report to continue from.
         """
         # This task has its own context, so a CLI's approvals and questions name the subagent too.
         _PARENT_CALL.set(run.call_id)
-        async with one_task_each.setdefault(run.helper, asyncio.Lock()), places:
-            with lock:
-                earlier = threads.get(run.helper, ())
-            if continues and not earlier:
-                raise SubagentPickError(
-                    f"Subagent {run.helper!r} did not finish its earlier task, so it cannot continue. Start a new one."
-                )
-            report = (await start(run.call_id, HelperThread(run.helper, earlier))).strip()
+        restarted = threading.Event()
+        async with one_task_each.setdefault(run.helper, asyncio.Lock()):
+            # Kept before the lock is free, so the subagent's next task always knows this one.
+            try:
+                async with places:
+                    with lock:
+                        earlier = threads.get(run.helper, ())
+                    report = (await start(run.call_id, HelperThread(run.helper, earlier, restarted.set))).strip()
+            except BaseException as error:
+                if isinstance(error, asyncio.CancelledError):
+                    keep(run, task, "stopped", _stop_reason(run))
+                else:
+                    keep(run, task, "failed", str(error))
+                raise
             report = report or "The subagent gave no answer."
-            if not run.stop.is_set():
-                with lock:
-                    threads[run.helper] = (*earlier, HelperTask(run.helper, run.model, run.effort, task, report))
+            if restarted.is_set() and earlier[-1].end != "done":
+                report += (
+                    "\n\n(This subagent had no session to continue. It started again with its earlier task and "
+                    "the output of that task.)"
+                )
+            if run.stop.is_set():
+                keep(run, task, "stopped", _stop_reason(run))
+            else:
+                keep(run, task, "done", report)
             return report
 
     def run_one(
@@ -1534,11 +1624,11 @@ def subagent_tool(
             start: Builds the subagent's run from its call id and its thread.
 
         Returns:
-            The subagent's report with its id, or :data:`STOPPED_REPORT` when
-            the user stopped this subagent.
+            The subagent's report, or :data:`STOPPED_REPORT` when the user
+            stopped this subagent, with its id.
 
         Raises:
-            RuntimeError: When the turn stops while the subagent runs.
+            RuntimeError: When the turn stops while the subagent runs, or the subagent failed.
         """
         call_id = uuid.uuid4().hex[:12]
         arguments = {
@@ -1552,6 +1642,8 @@ def subagent_tool(
         # Registered before the row shows, so a Stop from the row always finds the subagent.
         stop = get_subagent_stops().add(call_id, owner) if owner else threading.Event()
         run = SubagentRun(call_id, helper or call_id, picked, picked_effort, title or _short(task), stop)
+        with lock:
+            said[call_id] = ""
         try:
             emit(
                 {
@@ -1572,9 +1664,11 @@ def subagent_tool(
             # The nested turn copies this context, so its tool threads and approval waits see the
             # subagent's own stop through turn_stopped(), as they see a turn stop, and end with it.
             with joined_turn_stop(stop):
-                future = asyncio.run_coroutine_threadsafe(in_a_place(start, run, task, helper is not None), outer_loop)
+                future = asyncio.run_coroutine_threadsafe(in_a_place(start, run, task), outer_loop)
         except BaseException:
             get_subagent_stops().discard(call_id)
+            with lock:
+                said.pop(call_id, None)
             raise
         table.add(run)
         started.set_result(run)
@@ -1622,15 +1716,20 @@ def subagent_tool(
             # or a failure that came at the same time, so the live row, the saved row and the parent all say
             # stopped.
             if stop.is_set():
+                # A task that is cancelled before its first step cannot keep itself.
+                keep(run, task, "stopped", _stop_reason(run))
                 future.cancel()
-                stopped_report = AGENT_STOPPED_REPORT if run.agent_stopped else STOPPED_REPORT
-                end("stopped", stopped_report, "stopped")
-                return stopped_report
+                end("stopped", _stop_reason(run), "stopped")
+                return f"{_stop_reason(run)}\n\n(helper id: {run.helper})"
             if failure is not None:
                 raise failure
         except BaseException as error:
             if not run.ended.is_set():
-                end("stopped" if turn_stopped() else "failed", str(error), "error")
+                state: Literal["stopped", "failed"] = "stopped" if turn_stopped() else "failed"
+                keep(run, task, state, str(error))
+                end(state, str(error), "error")
+                if state == "failed" and isinstance(error, Exception):
+                    raise RuntimeError(f"{error}\n\n(helper id: {run.helper})") from error
             raise
         end("done", report, "ok")
         return f"{report}\n\n(helper id: {run.helper})"
@@ -1649,7 +1748,8 @@ def subagent_tool(
             f"and get the reports with {SUBAGENT_TASKS_TOOL}. When more than {SUBAGENT_MAX_RUNNING} run, the others "
             "wait. A model that is not in the list cannot run: say so, and never use another one in its place. "
             "A long task can outlast one call: then you get the subagent's id and state, and it works on. "
-            "A report ends with the subagent's helper id: give it as `helper` to continue that subagent."
+            "A result ends with the subagent's helper id: give it as `helper` to continue that subagent, also "
+            "when it failed or was stopped."
         ),
         args=tool_parameters(routing.catalog, fixed=routing.refresh is None),
     )

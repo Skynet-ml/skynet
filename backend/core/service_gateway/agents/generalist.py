@@ -6518,7 +6518,7 @@ async def _drive_generalist_agent(
                 model: The host CLI model.
                 effort: The effort, or ``None`` for the CLI's default.
                 child_emit: The subagent's transcript emitter.
-                thread: The subagent and its finished tasks.
+                thread: The subagent and its ended tasks.
 
             Returns:
                 The CLI's reply, or the reply so far when the user cancels an approval.
@@ -6529,6 +6529,12 @@ async def _drive_generalist_agent(
             state_file = (
                 await asyncio.to_thread(helper_session_file, chat_file, thread.helper, done) if chat_file else None
             )
+
+            async def mark() -> None:
+                """Count this task in the helper's session, so the next task resumes it."""
+                if state_file is not None:
+                    await asyncio.to_thread(mark_helper_done, state_file, done + 1)
+
             try:
                 report = await run_host_cli_turn(
                     program,
@@ -6563,11 +6569,21 @@ async def _drive_generalist_agent(
                     # A task that starts with "/" (a path, or "/review ...") is never the CLI's own command.
                     typed_commands=False,
                     keep_alive=False,
+                    keep_session=True,
+                    on_restart=thread.on_restart,
                 )
             except TurnInterruptedError as stop:
+                await mark()
                 return stop.reply
-            if state_file is not None:
-                await asyncio.to_thread(mark_helper_done, state_file, done + 1)
+            except asyncio.CancelledError:
+                await asyncio.shield(mark())
+                raise
+            except Exception:
+                # A session that fails twice in a row may be the cause, so the next task starts a new one.
+                if not thread.earlier or thread.earlier[-1].end != "failed":
+                    await mark()
+                raise
+            await mark()
             return report
 
         has_subagents = subagents is not None and subagent_lm is not None and screen is None

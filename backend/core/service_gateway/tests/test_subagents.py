@@ -1038,7 +1038,7 @@ async def test_stopping_one_subagent_reports_stopped_and_the_parent_goes_on(monk
     assert get_subagent_stops().stop(call_id, "someone-else") == "forbidden"
     assert get_subagent_stops().stop(call_id, "u") == "stopped"
 
-    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    assert _report(await asyncio.wait_for(running, 5)) == STOPPED_REPORT
     assert turn.events[-1]["data"] == {
         "id": call_id,
         "tool": SUBAGENT_TOOL,
@@ -1076,7 +1076,7 @@ async def test_a_stop_that_comes_with_the_report_still_reports_stopped(monkeypat
 
     monkeypatch.setattr(subagents, "run_react_program_on_pi", stop_then_report)
 
-    assert await asyncio.to_thread(tool, task="x") == STOPPED_REPORT
+    assert _report(await asyncio.to_thread(tool, task="x")) == STOPPED_REPORT
     assert outcomes == ["stopped"]
     assert turn.events[0]["data"]["stoppable"] is True
     assert turn.events[-1]["data"]["status"] == "stopped"
@@ -1109,7 +1109,7 @@ async def test_the_hosted_route_stops_a_remote_pi_subagent(monkeypatch: pytest.M
     ]
 
     assert [(r.status_code, r.json()) for r in responses] == [(200, {"outcome": "cancelled"})]
-    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    assert _report(await asyncio.wait_for(running, 5)) == STOPPED_REPORT
     unknown = await asyncio.to_thread(
         client.post, "/optimizations/generalist-agent/subagent-stop", json={"call_id": running_ids[0]}
     )
@@ -1220,7 +1220,7 @@ async def test_a_stop_through_another_api_task_stops_the_subagent(
 
     assert await other_task.stop_elsewhere(call_id, "someone-else") is False
     assert await other_task.stop_elsewhere(call_id, "u") is True
-    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    assert _report(await asyncio.wait_for(running, 5)) == STOPPED_REPORT
     assert turn.events[-1]["data"]["status"] == "stopped"
     assert await other_task.stop_elsewhere(call_id, "u") is False
     with Session(engine) as session:
@@ -1306,7 +1306,7 @@ async def test_a_subagent_stop_reaches_its_own_tool_threads(monkeypatch: pytest.
 
     assert get_subagent_stops().stop(turn.events[0]["data"]["id"], "u") == "stopped"
 
-    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    assert _report(await asyncio.wait_for(running, 5)) == STOPPED_REPORT
     assert await asyncio.to_thread(saw_stop.wait, 5)
     assert not pi_bridge.turn_stopped()
 
@@ -1331,7 +1331,7 @@ async def test_a_confirmed_stop_wins_over_a_turn_stop(monkeypatch: pytest.Monkey
     assert get_subagent_stops().stop(call_id, "u") == "stopped"
     turn_stop.set()
 
-    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    assert _report(await asyncio.wait_for(running, 5)) == STOPPED_REPORT
     assert turn.events[-1]["data"]["status"] == "stopped"
 
 
@@ -2434,7 +2434,7 @@ async def test_stopping_one_subagent_leaves_its_siblings_running(monkeypatch: py
         stopped, finished = await asyncio.wait_for(replies, 10)
     finally:
         await fanout.close()
-    assert stopped["text"] == STOPPED_REPORT
+    assert _report(stopped["text"]) == STOPPED_REPORT
     assert _report(finished["text"]) == "done 1.0"
     assert fanout.cancelled == ["wait"]
 
@@ -2944,7 +2944,7 @@ async def test_a_row_stop_cancels_a_cli_subagent_and_reports_stopped() -> None:
     await asyncio.wait_for(started.wait(), 5)
     assert get_subagent_stops().stop(turn.events[0]["data"]["id"], "u") == "stopped"
 
-    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    assert _report(await asyncio.wait_for(running, 5)) == STOPPED_REPORT
     await asyncio.wait_for(cancelled.wait(), 5)
     assert turn.events[-1]["data"]["status"] == "stopped"
     assert turn.events[-1]["data"]["result"] == STOPPED_REPORT

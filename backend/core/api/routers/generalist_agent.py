@@ -109,6 +109,7 @@ from ...service_gateway.agents.subagent_runs import (
     SUBAGENT_COLLECTED_EVENT,
     SUBAGENT_NOTICES_EVENT,
     SubagentNotice,
+    cut_utf16,
 )
 from ...service_gateway.agents.subagents import (
     SUBAGENT_TOOL,
@@ -2163,11 +2164,11 @@ async def _wrap_with_persistence(
                 # A subagent's text is in its card, and commentary is not the reply.
                 if isinstance(chunk, str) and not parent:
                     if data.get("phase") == "commentary":
-                        commentary = _cut_utf16(commentary, cut) + chunk
+                        commentary = cut_utf16(commentary, cut) + chunk
                         _add_narration(narration, chunk, cut, len(tool_order))
                     else:
                         if cut:
-                            assistant_buf[:] = [_cut_utf16("".join(assistant_buf), cut)]
+                            assistant_buf[:] = [cut_utf16("".join(assistant_buf), cut)]
                         assistant_buf.append(chunk)
             elif name == "message_reset":
                 # The text so far prefaced a tool call; salvaging it on a
@@ -2359,20 +2360,6 @@ async def _wrap_with_persistence(
             await _settle()
 
 
-def _cut_utf16(text: str, count: int) -> str:
-    """Drop the last ``count`` UTF-16 units of ``text``, as a replacing ``message_patch`` counts them.
-
-    Args:
-        text: The reply text so far.
-        count: The UTF-16 units that the patch replaces.
-
-    Returns:
-        The text without its replaced tail.
-    """
-    units = text.encode("utf-16-le")
-    return units[: max(0, len(units) - 2 * count)].decode("utf-16-le", errors="ignore")
-
-
 def _add_narration(narration: list[dict[str, Any]], chunk: str, cut: int, tools_before: int) -> None:
     """Add a commentary chunk to the part it belongs to, as the panel's ``appendNarration`` does.
 
@@ -2384,7 +2371,7 @@ def _add_narration(narration: list[dict[str, Any]], chunk: str, cut: int, tools_
     """
     last = narration[-1] if narration else None
     if last is not None and (cut or last["toolsBefore"] == tools_before):
-        last["text"] = _cut_utf16(last["text"], cut) + chunk
+        last["text"] = cut_utf16(last["text"], cut) + chunk
     else:
         narration.append({"text": chunk, "toolsBefore": tools_before})
 
@@ -2485,7 +2472,7 @@ def _add_transcript(call: dict[str, Any] | None, name: str, data: dict[str, Any]
     now = int(datetime.now(UTC).timestamp() * 1000)
     last = entries[-1] if entries else None
     if last is not None and last["kind"] == kind and last["tools"] == tools:
-        last["text"] = _cut_utf16(last["text"], cut) + chunk
+        last["text"] = cut_utf16(last["text"], cut) + chunk
         last["end"] = now
     elif chunk:
         entries.append({"kind": kind, "text": chunk, "at": now, "end": now, "tools": tools})
