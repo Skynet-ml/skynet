@@ -1090,6 +1090,113 @@ test("a live turn's plan is no proposal and the turn sends no plan mode", async 
   }
 });
 
+/** Put a fake computer-use bridge on the window and list what the chat tells it. */
+function fakeComputer(started: string[] = [], ran: unknown[] = []): string[] {
+  const told: string[] = [];
+  Object.assign(window, {
+    skynetDesktop: {
+      computer: {
+        turnEnded: async (chat: string, serverRan?: boolean) => {
+          ran.push(serverRan);
+          return told.push(`turn ${chat}`);
+        },
+        chatEnded: async (chat: string) => told.push(`chat ${chat}`),
+        turnStarted: async (chat: string) => started.push(chat),
+      },
+    },
+  });
+  return told;
+}
+
+test("each end of a turn tells the desktop app, before the next turn starts", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const told = fakeComputer();
+  try {
+    await act(() => agent().send("one"));
+    await act(() => calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "one" }));
+    assert.deepEqual(told, []);
+    await act(() => calls[0]!.handlers.onDone!(done));
+    assert.deepEqual(told, ["turn c1"]);
+
+    await act(() => agent().send("two"));
+    assert.deepEqual(told, ["turn c1"]);
+    await act(() => calls[1]!.handlers.onError!("socket closed"));
+    assert.deepEqual(told, ["turn c1", "turn c1"]);
+
+    await act(() => agent().send("three"));
+    await act(() => agent().stop());
+    assert.deepEqual(told, ["turn c1", "turn c1", "turn c1"]);
+  } finally {
+    await unmount();
+  }
+});
+
+test("the end of a turn that the server never started keeps a stop of the agent browser", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const ran: unknown[] = [];
+  fakeComputer([], ran);
+  const meta = (i: number) =>
+    act(() => calls[i]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "one" }));
+  try {
+    await act(() => agent().send("one"));
+    await meta(0);
+    await act(() => calls[0]!.handlers.onDone!(done));
+    await act(() => agent().send("two"));
+    await act(() => calls[1]!.handlers.onError!("socket closed"));
+    await act(() => agent().send("three"));
+    await act(() => agent().stop());
+    await act(() => agent().send("four"));
+    await meta(3);
+    await act(() => agent().stop());
+    assert.deepEqual(ran, [true, false, false, true]);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a sent turn tells the desktop app when the server starts it, not when it still waits", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const started: string[] = [];
+  const told = fakeComputer(started);
+  try {
+    for (const [i, message] of ["one", "two"].entries()) {
+      await act(() => agent().send(message));
+      assert.equal(started.length, i);
+      await act(() => calls[i]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "one" }));
+      assert.deepEqual(started, Array(i + 1).fill("c1"));
+      assert.equal(told.length, i);
+      await act(() => calls[i]!.handlers.onDone!(done));
+    }
+  } finally {
+    await unmount();
+  }
+});
+
+test("a chat that closes, is discarded or unmounts ends its computer access once", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const told = fakeComputer();
+  const closed = () => told.filter((line) => line.startsWith("chat "));
+  try {
+    await act(() => agent().openConversation("c1", []));
+    // The same chat again is still open.
+    await act(() => agent().openConversation("c1", []));
+    assert.deepEqual(closed(), []);
+    await act(() => agent().openConversation("c2", []));
+    assert.deepEqual(closed(), ["chat c1"]);
+
+    // A chat that streams stays open in the background.
+    await act(() => agent().send("work"));
+    await act(() => agent().openConversation("c3", []));
+    assert.equal(calls[0]!.handlers.signal.aborted, false);
+    assert.deepEqual(closed(), ["chat c1"]);
+    await act(() => agent().discardConversation("c2"));
+    assert.deepEqual(closed(), ["chat c1", "chat c2"]);
+  } finally {
+    await unmount();
+  }
+  assert.deepEqual(closed(), ["chat c1", "chat c2", "chat c3"]);
+});
+
 test("the end of background work of an earlier turn reaches its call", async () => {
   const { agent, calls, act, unmount } = await mount();
   try {

@@ -57,6 +57,7 @@ import {
   withSideCents,
 } from "../lib/compaction";
 import { deleteChatMedia } from "../lib/chat-media";
+import { endComputerChat, endComputerTurn, startComputerTurn } from "../lib/computer-state";
 import { loadConversation } from "../lib/conversation-api";
 import { rawWorkspace, type ChatWorkspace } from "../lib/chat-workspace";
 import {
@@ -310,6 +311,8 @@ interface PendingRun {
 /** Per-session mutable machinery that must never trigger a render. */
 interface SessionRuntime {
   controller: AbortController | null;
+  /** The server started the running turn: its conversation meta arrived. */
+  started: boolean;
   replyBuf: string;
   // Sticky overlay of wizard fields derived synchronously this session
   // (e.g. ``staged_dataset_id`` from an in-panel upload). The panel-only
@@ -417,6 +420,7 @@ function blankSession(key: string): SessionView {
 function blankRuntime(): SessionRuntime {
   return {
     controller: null,
+    started: false,
     replyBuf: "",
     persistentExtras: {},
     pendingRun: null,
@@ -533,6 +537,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
 
   // Controllers of streams past ``done`` that stay open for the chat title.
   const openTailsRef = React.useRef(new Set<AbortController>());
+  // The ids of the chats with a session, to see which of them close.
+  const openChatsRef = React.useRef<ReadonlySet<string>>(new Set());
   // Streams that unmount aborts must not ask the gone panel to read titles.
   const unmountedRef = React.useRef(false);
   React.useEffect(() => {
@@ -816,6 +822,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const rt = getRuntime(key);
       const controller = new AbortController();
       rt.controller = controller;
+      rt.started = false;
       rt.replyBuf = "";
       rt.turnStart = Math.max(0, (sessionsRef.current.get(key)?.messages.length ?? 1) - 1);
       // Labels can land after `done`, when the next turn may have moved rt on.
@@ -892,6 +899,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
 
       const releaseSlot = () => {
         rt.controller = null;
+        endComputerTurn(sessionsRef.current.get(key)?.conversationId, rt.started);
         if (streamingKeysRef.current.delete(key)) requestPump();
       };
 
@@ -1026,6 +1034,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               if (!ev.conversation_id) return;
               rt.unsavedEdit = null;
               const id = sourceKey(source, ev.conversation_id);
+              rt.started = true;
+              startComputerTurn(id);
               // The server starts a title only for a new chat with a cut title.
               if (savedId === null && ev.title && !titleWait) titleWait = { id, cutTitle: ev.title };
               patchSession(key, { conversationId: id });
@@ -1476,6 +1486,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     (key: string) => {
       const rt = runtimesRef.current.get(key);
       if (rt) {
+        if (rt.controller)
+          endComputerTurn(sessionsRef.current.get(key)?.conversationId, rt.started);
         rt.controller?.abort();
         rt.controller = null;
         rt.pendingRun = null;
@@ -1506,9 +1518,20 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       openTailsRef.current.clear();
       queueRef.current = [];
       streamingKeysRef.current.clear();
+      // The panel is gone, and Stop with it, so no chat keeps its computer access.
+      for (const chat of openChatsRef.current) endComputerChat(chat);
+      openChatsRef.current = new Set();
     },
     [],
   );
+
+  // A chat closes when its session goes: the user deletes it, or leaves it while it is idle.
+  React.useEffect(() => {
+    const open = new Set<string>();
+    for (const { conversationId } of sessions.values()) if (conversationId) open.add(conversationId);
+    for (const chat of openChatsRef.current) if (!open.has(chat)) endComputerChat(chat);
+    openChatsRef.current = open;
+  }, [sessions]);
 
   const requestRun = React.useCallback(
     (
@@ -1808,6 +1831,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       rt.controller?.abort();
       const controller = new AbortController();
       rt.controller = controller;
+      rt.started = false;
       // Known limit: this stream is not counted against MAX_PARALLEL_STREAMS.
       // It cannot go into `openTailsRef`, because `startStream` aborts the
       // oldest entry there to free a connection, and that would cancel the

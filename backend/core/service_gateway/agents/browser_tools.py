@@ -301,7 +301,7 @@ def read_control(state_dir: str, control_file: str = CONTROL_FILE) -> tuple[str,
 
     Args:
         state_dir: The local state folder.
-        control_file: The control file's name.
+        control_file: The control file's name; computer use has its own.
 
     Returns:
         The channel's base address and token, or ``None`` when the desktop app serves no browser.

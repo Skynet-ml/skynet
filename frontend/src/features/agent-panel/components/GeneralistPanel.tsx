@@ -228,6 +228,7 @@ import { DATASET_UPLOAD_EXTENSIONS } from "@/shared/lib/parse-dataset";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 
 import { ApprovalCard } from "./ApprovalCard";
+import { ComputerAccessCards, ComputerUseBar, useChatComputer } from "./ComputerUse";
 import { planState, TodoProgressPanel, withoutDockedTodos } from "./TodoProgressPanel";
 import { CliTurnParts, hasCliTurnParts, GoalLine, NoticeRow, RunPlanButton } from "./CliTurnParts";
 import { UserInputCard } from "./UserInputCard";
@@ -650,6 +651,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // Each conversation on view gets fresh turn components, so one chat's
   // timers and "already shown" text never carry into another. A new chat
   // getting its id from its first turn is still the same chat.
+  const computer = useChatComputer(agent.conversationId);
   const [chatView, setChatView] = React.useState({ id: agent.conversationId, key: 0 });
   if (chatView.id !== agent.conversationId) {
     const sameChat = chatView.id === null && streaming;
@@ -2182,6 +2184,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         />
       ) : null}
 
+      <ComputerUseBar
+        app={computer.using?.name}
+        access={computer.access}
+        className={cn(CHAT_COLUMN, "mt-1.5 shrink-0")}
+      />
 
       {/* Minimized, the floating chat keeps its thread mounted, so its scroll place survives and its height can ease. */}
       <div
@@ -2337,6 +2344,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                 onCancel={() => agent.cancelApproval(pa.id)}
                               />
                             ))}
+                            <ComputerAccessCards requests={computer.pending} />
                             {agent.reconnect && (
                               <ReconnectingNotice
                                 attempt={agent.reconnect.attempt}

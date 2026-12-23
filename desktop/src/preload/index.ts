@@ -116,6 +116,28 @@ if (window.location.protocol === "file:") {
           };
         },
       },
+      // Computer use: the access cards and the "using" bar. The main process owns the grants.
+      computer: {
+        state: (): Promise<unknown> => ipcRenderer.invoke("computer:state"),
+        respond: (id: string, allow: boolean): Promise<boolean> => ipcRenderer.invoke("computer:respond", { id, allow }),
+        stop: (): Promise<boolean> => ipcRenderer.invoke("computer:stop"),
+        // The user's next turn ends an old stop of the agent browser. The computer access does not change.
+        turnStarted: (chat: string): Promise<unknown> => ipcRenderer.invoke("browser:turn-ended", chat),
+        // The end of a turn also ends the user's stop of the agent browser, but not when the server never started
+        // the turn: then the stopped turn can still run. An old web app does not send `started`.
+        turnEnded: (chat: string, started?: boolean): Promise<boolean> => {
+          if (started !== false) ipcRenderer.invoke("browser:turn-ended", chat).catch(() => {});
+          return ipcRenderer.invoke("computer:turn-ended", chat);
+        },
+        chatEnded: (chat: string): Promise<boolean> => ipcRenderer.invoke("computer:chat-ended", chat),
+        onChanged: (listener: (state: unknown) => void): (() => void) => {
+          const handler = (_event: IpcRendererEvent, state: unknown) => listener(state);
+          ipcRenderer.on("computer:changed", handler);
+          return () => {
+            ipcRenderer.removeListener("computer:changed", handler);
+          };
+        },
+      },
     });
   }
   // The web app marks its dark theme with a "dark" class on <html>. The main

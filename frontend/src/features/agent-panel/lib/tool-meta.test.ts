@@ -177,6 +177,25 @@ test("each built-in browser tool has its own row title and icon", () => {
   assert.equal(getToolMeta("navigate").icon, "Compass");
 });
 
+test("each computer-use tool has its own row title and icon", () => {
+  // The backend's own list, so a new tool there fails here until it has a title and an icon.
+  const source = readFileSync(
+    new URL(
+      "../../../../../backend/core/service_gateway/agents/computer_tools.py",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const specs = source.slice(source.indexOf("_SPECS: "), source.indexOf("COMPUTER_TOOLS = "));
+  const tools = [...specs.matchAll(/^ {4}"(\w+)": \(/gm)].map((match) => match[1]!);
+  assert.equal(tools.length, 26);
+  for (const tool of tools) {
+    assert.equal(getToolTitle(tool), `agent.tool.computer.${tool}.title`, tool);
+    assert.notEqual(getToolMeta(tool).icon, "Check", tool);
+  }
+  assert.equal(getToolMeta("app_click").icon, "HandPointing");
+});
+
 test("a local CLI's tool gives the verb its step is counted under", () => {
   assert.equal(nativeToolVerb("Bash"), "run");
   assert.equal(nativeToolVerb("Edit"), "edit");
