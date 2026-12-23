@@ -266,9 +266,9 @@ const ProposedPlanCard = React.lazy(() =>
   import("./ProposedPlanCard").then((m) => ({ default: m.ProposedPlanCard })),
 );
 
-// T3 Code's prefix for the turn that runs a proposed plan.
 // The server refuses a message with more tags.
 const MAX_MODEL_TAGS = 8;
+// T3 Code's prefix for the turn that runs a proposed plan.
 const PLAN_IMPLEMENTATION_PROMPT_PREFIX = "PLEASE IMPLEMENT THIS PLAN:\n";
 
 const REQUEST_DATASET_TOOL = "request_user_dataset_datasets_request_upload_post";
@@ -2548,8 +2548,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         onOriginalFiles={webChat ? undefined : chatMedia.addOriginals}
         originals={webChat ? undefined : draftOriginals}
         // A file card gets its path only on Send, so it waits for the reply too.
-        // A steered message is text only, so tagged models wait as well.
-        mediaWaiting={chatMedia.tiles.length > 0 || draftFiles.length > 0 || modelTags.length > 0}
+        // A steered message is text only, so tagged models wait as well. An answer to a question takes no tag,
+        // so it goes and the tag stays for the next message.
+        mediaWaiting={chatMedia.tiles.length > 0 || draftFiles.length > 0 || (modelTags.length > 0 && !pendingInput)}
         sendBlocked={chatMedia.blocked(draftFiles)}
         // The file card in the draft shows the dataset, so nothing else opens (SKY-783).
         onAttachFile={attachComposerDataset}

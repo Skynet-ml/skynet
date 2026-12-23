@@ -239,6 +239,25 @@ test("a fork at a message with media puts its media back into the composer", asy
   }
 });
 
+test("a fork at a tagged message puts its models back into the composer, unless the user typed", async () => {
+  const tagged = [
+    ...chat.slice(0, 2),
+    { ...chat[2], modelTags: [{ value: "codex-cli/gpt", label: "GPT" }] },
+  ];
+  for (const [typed, last] of [
+    ["", "tags:codex-cli/gpt"],
+    ["my own words", "seen:forked"],
+  ] as const) {
+    const h = await mountFork(typed, tagged);
+    try {
+      await forkAt(h, 2, { id: "forked", title: "Fork" });
+      assert.equal(h.calls.at(-1), last);
+    } finally {
+      await h.unmount();
+    }
+  }
+});
+
 test("a fork at the first message with media opens a new chat with its media in the composer", async () => {
   const withMedia = [{ ...chat[0], media: [{ id: "m1", kind: "image", name: "a.png", url: "" }] }];
   const h = await mountFork("", withMedia);
