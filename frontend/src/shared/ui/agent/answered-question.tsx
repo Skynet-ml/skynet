@@ -14,64 +14,90 @@ import type { AnsweredItem } from "./types";
 /** A badge on a filled row: the row's own fill would hide a frame of the same color. */
 export const BADGE_ON_FILL = "border border-primary-foreground/60 bg-primary-foreground/15";
 
-/** A picked answer: a check, then the text. */
-function PickedLine({ children }: { children: React.ReactNode }) {
+/** One answer as a compact row. A picked row carries the picker's pressed look and a check. */
+function AnswerRow({
+  picked,
+  hidden,
+  badge,
+  description,
+  children,
+}: {
+  picked: boolean;
+  /** Keep the row from screen readers. */
+  hidden?: boolean;
+  /** What stands before the text. */
+  badge?: React.ReactNode;
+  description?: string;
+  children: string;
+}) {
   return (
-    <span className="flex items-start gap-2.5 text-sm font-medium leading-snug text-foreground">
-      <Check aria-hidden className="size-5 shrink-0 text-primary" />
-      <span dir="auto" className="min-w-0 text-pretty">
-        {children}
+    <li
+      aria-hidden={hidden || undefined}
+      data-picked={picked ? "" : undefined}
+      className={cn(
+        "flex items-start gap-2 rounded-md border px-2.5 py-1.5",
+        picked ? "on-primary on-ink-fill" : "border-border/50 text-muted-foreground",
+      )}
+    >
+      {badge}
+      <span className="flex min-w-0 flex-col wrap-anywhere">
+        <span
+          dir="auto"
+          className={cn("text-sm leading-snug whitespace-pre-wrap", picked && "font-medium text-foreground")}
+        >
+          {children}
+        </span>
+        {description && (
+          <span dir="auto" className="text-xs leading-snug text-muted-foreground">
+            {description}
+          </span>
+        )}
       </span>
-    </span>
+      {picked && <Check aria-hidden className="ms-auto mt-0.5 size-4 shrink-0 text-primary" />}
+    </li>
   );
 }
 
 /**
- * One answered question's options as compact rows. The picked rows carry the
- * picker's pressed look; the other rows are muted and hidden from screen
- * readers, so those read only the answer; with no answer they read them all.
+ * One question's options, then the answer that is none of them. The rows that
+ * are not picked are muted and hidden from screen readers, so those read only
+ * the answer; with no answer they read them all.
  */
-function AnsweredOptions({ item }: { item: AnsweredItem }) {
+function AnswerRows({ item }: { item: AnsweredItem }) {
+  const typed = item.options.length > 0 ? item.other : item.answer;
+  if (!item.options.length && !typed) return null;
   return (
     <ul className="flex flex-col gap-1">
       {item.options.map((option, index) => {
         const picked = item.picks.includes(option.label);
         return (
-          <li
+          <AnswerRow
             key={option.label}
-            aria-hidden={picked || !item.answer ? undefined : true}
-            data-picked={picked ? "" : undefined}
-            className={cn(
-              "flex items-start gap-2 rounded-md border px-2.5 py-1.5",
-              picked ? "on-primary on-ink-fill" : "border-border/50 text-muted-foreground",
-            )}
-          >
-            <span
-              aria-hidden
-              className={cn(
-                "mt-px flex size-5 shrink-0 items-center justify-center rounded-md border text-[11px] font-medium tabular-nums",
-                picked ? BADGE_ON_FILL : "border-border/70 bg-muted",
-              )}
-            >
-              {index + 1}
-            </span>
-            <span className="flex min-w-0 flex-col">
+            picked={picked}
+            hidden={!picked && Boolean(item.answer)}
+            description={option.description}
+            badge={
               <span
-                dir="auto"
-                className={cn("text-sm leading-snug", picked && "font-medium text-foreground")}
+                aria-hidden
+                className={cn(
+                  "mt-px flex size-5 shrink-0 items-center justify-center rounded-md border text-[11px] font-medium tabular-nums",
+                  picked ? BADGE_ON_FILL : "border-border/70 bg-muted",
+                )}
               >
-                {option.label}
+                {index + 1}
               </span>
-              {option.description && (
-                <span dir="auto" className="text-xs leading-snug text-muted-foreground">
-                  {option.description}
-                </span>
-              )}
-            </span>
-            {picked && <Check aria-hidden className="ms-auto mt-0.5 size-4 shrink-0 text-primary" />}
-          </li>
+            }
+          >
+            {option.label}
+          </AnswerRow>
         );
       })}
+      {typed && (
+        // The empty badge puts the text in line with the options' text.
+        <AnswerRow picked badge={item.options.length > 0 && <span aria-hidden className="size-5 shrink-0" />}>
+          {typed}
+        </AnswerRow>
+      )}
     </ul>
   );
 }
@@ -104,14 +130,7 @@ export function AnsweredList({
             {item.question}
           </dt>
           <dd className={cn("flex flex-col gap-1.5", !(questionShown && index === 0) && "mt-2")}>
-            {item.options.length > 0 ? (
-              <>
-                <AnsweredOptions item={item} />
-                {item.other && <PickedLine>{item.other}</PickedLine>}
-              </>
-            ) : (
-              item.answer && <PickedLine>{item.answer}</PickedLine>
-            )}
+            <AnswerRows item={item} />
             {!item.answer && !pending && (
               <p className="text-xs text-muted-foreground">{msg("agent.choices.no_answer")}</p>
             )}

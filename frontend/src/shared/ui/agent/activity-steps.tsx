@@ -77,8 +77,8 @@ interface StepRowProps {
   children?: React.ReactNode;
   /** Makes a row with nothing to open a button that runs this, e.g. showing its file again. */
   onSelect?: () => void;
-  /** What stands under the row, open or not. `cut`: the closed line cuts `wrapDetail` (null until measured). `wrapped`: the open line shows it whole. */
-  below?: (line: { cut: boolean | null; wrapped: boolean }) => React.ReactNode;
+  /** What stands under the row, open or not. `cut`: the closed line cuts `wrapDetail` (null until measured). `open`: the line shows it whole at any width. */
+  below?: (line: { cut: boolean | null; open: boolean }) => React.ReactNode;
 }
 
 /**
@@ -104,19 +104,35 @@ export function StepRow({
   const hasBody = children !== undefined && children !== null && children !== false;
   const canOpen = hasBody || (Boolean(wrapDetail) && cut === true);
   const failed = status === "error";
-  const wrapped = Boolean(wrapDetail) && canOpen && open;
-  // A wrapped line overflows nothing, so an open row keeps what its closed line measured.
+  // A line that fits looks the same open and closed.
+  const wrapped = Boolean(wrapDetail) && cut === true && open;
   React.useLayoutEffect(() => {
     const box = detailRef.current;
-    if (!wrapDetail || wrapped || !box || typeof ResizeObserver !== "function") return;
-    const measure = () => setCut(box.scrollWidth > box.clientWidth);
+    const row = box?.closest<HTMLElement>(".group");
+    if (!wrapDetail || !box || !row || typeof ResizeObserver !== "function") return;
+    const measure = () => {
+      // A row in a hidden chat has no width to measure.
+      if (!row.clientWidth) return;
+      if (wrapped) {
+        // Only the one-line form tells if the text fits. The kept height stops the chat from scrolling.
+        row.style.minHeight = `${row.offsetHeight}px`;
+        row.removeAttribute("data-wrapped");
+      }
+      setCut(box.scrollWidth > box.clientWidth);
+      if (wrapped) {
+        row.setAttribute("data-wrapped", "true");
+        row.style.minHeight = "";
+      }
+    };
     measure();
     const observer = new ResizeObserver(measure);
-    observer.observe(box);
+    // A label or a mark that changes also changes the room for the text.
+    for (const el of [box, ...row.querySelectorAll("[data-line] > *")]) observer.observe(el);
     return () => observer.disconnect();
     // canOpen swaps the line's element, so the new one needs its own observer.
   }, [wrapDetail, wrapped, canOpen]);
-  const iconClass = "size-3.5 shrink-0";
+  // A wrapped line aligns to the label's baseline; the offsets keep both icons where the one-line form has them.
+  const iconClass = cn("size-3.5 shrink-0", wrapped && "relative top-[3.25px] -mt-1");
   const line = (
     <>
       {failed ? (
@@ -129,22 +145,33 @@ export function StepRow({
       ) : (
         <Icon className={iconClass} aria-hidden />
       )}
-      <span className={cn("shrink-0 truncate", status === "running" && "agent-shimmer-text")}>
-        {label}
-      </span>
-      {detail && (
+      {/* A wrapped line is a column between the icon and the chevron: the label and the marks, then the text. */}
+      <span
+        data-line
+        className="contents group-data-wrapped:flex group-data-wrapped:min-w-0 group-data-wrapped:flex-1 group-data-wrapped:flex-wrap group-data-wrapped:items-center group-data-wrapped:gap-x-2"
+      >
         <span
-          ref={detailRef}
-          // The marks can take the whole line in a narrow pane, so the wrapped text gets its own.
-          className={cn("min-w-0 opacity-70", wrapped ? "order-last basis-full ps-5.5 wrap-anywhere" : "truncate")}
+          className={cn(
+            "shrink-0 truncate group-data-wrapped:max-w-full group-data-wrapped:whitespace-normal",
+            status === "running" && "agent-shimmer-text",
+          )}
         >
-          {detail}
+          {label}
         </span>
-      )}
-      {marks}
+        {detail && (
+          <span
+            ref={detailRef}
+            // The wrapped text also uses the room below the chevron.
+            className="min-w-0 truncate opacity-70 group-data-wrapped:order-last group-data-wrapped:-me-5 group-data-wrapped:basis-[calc(100%+1.25rem)] group-data-wrapped:whitespace-normal group-data-wrapped:wrap-anywhere"
+          >
+            {detail}
+          </span>
+        )}
+        {marks}
+      </span>
       {canOpen && (
         <CaretRight
-          className={cn(CHEVRON, open ? "rotate-90" : CHEVRON_HIDDEN)}
+          className={cn(CHEVRON, wrapped && "relative top-[2.25px]", open ? "rotate-90" : CHEVRON_HIDDEN)}
           aria-hidden
         />
       )}
@@ -170,7 +197,8 @@ export function StepRow({
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className={cn(lineClass, "cursor-pointer transition-colors hover:text-foreground", open && "text-foreground", wrapped && "flex-wrap gap-y-0")}
+        data-wrapped={wrapped || undefined}
+        className={cn(lineClass, "cursor-pointer transition-colors hover:text-foreground data-wrapped:items-baseline", open && "text-foreground")}
       >
         {line}
       </button>
@@ -186,7 +214,7 @@ export function StepRow({
   return (
     <>
       {row}
-      {below?.({ cut, wrapped })}
+      {below?.({ cut, open })}
     </>
   );
 }

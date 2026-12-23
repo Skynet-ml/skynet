@@ -403,8 +403,7 @@ void test("an ended question shows its options, the picked one marked, and a typ
   );
   const card = view.container.querySelector("[data-testid=tool-native-questions]");
   const picked = [...(card?.querySelectorAll("li[data-picked]") ?? [])].map((li) => li.textContent);
-  assert.equal(picked.length, 1);
-  assert.match(picked[0] ?? "", /^1Postgres/);
+  assert.deepEqual(picked, ["1PostgresThe one we run", "kernel"]);
   assert.match(card?.textContent ?? "", /Which database\?.*SQLite.*Which name\?.*core.*base.*kernel/);
   assert.doesNotMatch(view.container.textContent ?? "", /multiSelect|You can now continue/);
   await view.unmount();
@@ -769,13 +768,16 @@ void test("a question that the line cannot hold shows in full when the row opens
     await view.unmount();
   }
   // A shorter one is cut by the width only: the open line wraps, so its end can be read.
-  const wide = await mount(<ToolCallRow call={asked([question({ question: "Which database do we keep for the next release?" })])} />);
-  const detail = () => line(wide)?.querySelector("[title]")?.parentElement?.className ?? "";
-  assert.match(detail(), /\btruncate\b/);
-  await click(line(wide));
-  assert.doesNotMatch(detail(), /\btruncate\b/);
-  assert.match(detail(), /\bwrap-anywhere\b/);
-  await wide.unmount();
+  const px = layout(300, 200);
+  try {
+    const wide = await mount(<ToolCallRow call={asked([question({ question: "Which database do we keep for the next release?" })])} />);
+    assert.ok(!isWrapped(wide));
+    await click(line(wide));
+    assert.ok(isWrapped(wide));
+    await wide.unmount();
+  } finally {
+    px.restore();
+  }
 });
 
 void test("a multi-select, a typed answer, a skipped and a waiting question keep their details", async () => {
@@ -797,6 +799,48 @@ void test("a multi-select, a typed answer, a skipped and a waiting question keep
   const freeText = await open(asked([question({ options: [] }), question({ question: "Which name?", options: [] })], undefined, "running"));
   assert.match(seen(questionsCard(freeText)), /Which name\?/);
   await freeText.unmount();
+});
+
+void test("a typed answer has the frame and the check of a picked option", async () => {
+  const picked = async (questions: unknown[], answer: string) => {
+    const view = await open(asked(questions, `Your questions have been answered: "Which database?"="${answer}". You can now continue with these answers in mind.`));
+    const rows = [...(questionsCard(view)?.querySelectorAll("li[data-picked]") ?? [])];
+    const found = rows.map((li) => ({ text: li.textContent, frame: li.className, check: li.lastElementChild?.tagName, parts: li.children.length }));
+    await view.unmount();
+    return found;
+  };
+  const [listed] = await picked([question()], "SQLite");
+  const [typed, ...more] = await picked([question()], "DuckDB");
+  // The empty badge keeps the text in line with the options' text.
+  assert.deepEqual({ ...typed, text: "2SQLite" }, listed);
+  assert.equal(typed?.text, "DuckDB");
+  assert.equal(more.length, 0);
+  const [free] = await picked([question({ options: [] })], "DuckDB");
+  assert.deepEqual(free, { ...typed, parts: 2 });
+  const both = await picked([question({ multiSelect: true })], "Postgres, DuckDB");
+  assert.deepEqual(both.map((row) => row.text), ["1PostgresThe one we run", "DuckDB"]);
+  assert.equal(both[0]?.frame, both[1]?.frame);
+});
+
+void test("a missing or declined answer has no picked row and shows no CLI text", async () => {
+  const none = "The user did not answer the questions.";
+  for (const options of [question().options, []]) {
+    const view = await open(asked([question({ options })], none));
+    const card = questionsCard(view);
+    assert.equal(card?.querySelectorAll("[data-picked]").length, 0);
+    assert.equal(card?.querySelectorAll("dd svg").length, 0);
+    assert.ok(seen(card).endsWith("No answer"), seen(card));
+    assert.ok(!seen(card).includes(none));
+    assert.match(card?.querySelector("dd p")?.className ?? "", /text-muted-foreground/);
+    await view.unmount();
+  }
+  const declined = await open(asked([question()], "User declined to answer questions"));
+  assert.equal(questionsCard(declined)?.querySelectorAll("[data-picked]").length, 0);
+  assert.match(seen(questionsCard(declined)), /^You declined to answer/);
+  await declined.unmount();
+  const same = await open(asked([question()], `Your questions have been answered: "Which database?"="${none}". You can now continue with these answers in mind.`));
+  assert.equal(questionsCard(same)?.querySelector("li[data-picked]")?.textContent, none);
+  await same.unmount();
 });
 
 void test("a path, query or address in the line does not show again in the details", async () => {
@@ -860,6 +904,7 @@ void test("a command shows once; a described command still shows in the details"
   await described.unmount();
   // The live box follows the same rule, also when the stream dropped.
   const half = { result: undefined, exitCode: undefined, liveOutput: "half" };
+  const px = layout(100, 300);
   for (const status of ["running", "error"] as const) {
     const live = await mount(<ToolCallRow call={run("npm test", half, status)} />);
     assert.equal(times(live, "npm test"), 1, live.container.textContent ?? "");
@@ -867,6 +912,7 @@ void test("a command shows once; a described command still shows in the details"
     assert.ok(live.container.querySelector("button[aria-label='Copy command']"));
     await live.unmount();
   }
+  px.restore();
   const long = `echo ${"y".repeat(300)}`;
   for (const [reason, command] of [["Run the tests", "npm test"], [long, long], ["a\nb", "a\nb"]]) {
     const live = await mount(<ToolCallRow call={run(reason!, { ...half, arguments: { command } }, "running")} />);
@@ -899,12 +945,12 @@ function layout(text: number, pane: number) {
   let measured = 0;
   // An openable line also holds a chevron.
   const room = (el: Element) => pane - (el.closest("button") ? 20 : 0);
-  Object.defineProperty(proto, "clientWidth", { configurable: true, get(this: Element) { return Math.min(text, room(this)); } });
+  Object.defineProperty(proto, "clientWidth", { configurable: true, get(this: Element) { return this.classList.contains("group") ? pane : Math.min(text, Math.max(0, room(this))); } });
   Object.defineProperty(proto, "scrollWidth", {
     configurable: true,
     get(this: Element) {
       measured += 1;
-      return this.classList.contains("truncate") ? text : Math.min(text, room(this));
+      return this.closest("[data-wrapped]") || !pane ? Math.min(text, Math.max(0, room(this))) : text;
     },
   });
   Object.assign(globalThis, {
@@ -930,7 +976,7 @@ function layout(text: number, pane: number) {
   };
 }
 const webQuery = (query: string) => named("web_search", query, { kind: "web_search", arguments: { query } });
-const detailClass = (view: { container: Element }) => view.container.querySelector("[title]")?.parentElement?.className ?? "";
+const isWrapped = (view: { container: Element }) => view.container.querySelector("[data-wrapped] [title]") !== null;
 
 void test("a row with nothing new opens only while the width cuts its line, and then wraps it", async () => {
   const query = "東京の天気";
@@ -940,20 +986,21 @@ void test("a row with nothing new opens only while the width cuts its line, and 
     assert.ok(!line(view), "the line fits and nothing is new");
     await px.resize(150);
     assert.equal(line(view)?.getAttribute("aria-expanded"), "false");
-    assert.match(detailClass(view), /\btruncate\b/);
+    assert.ok(!isWrapped(view));
     await px.resize(300);
     assert.ok(!line(view), "a row that never opened also follows the width");
     await px.resize(150);
     await click(line(view));
     assert.equal(line(view)?.getAttribute("aria-expanded"), "true");
-    assert.match(detailClass(view), /\bwrap-anywhere\b/);
+    assert.ok(isWrapped(view));
     assert.equal(times(view, query), 1);
     assert.ok(!line(view)?.nextElementSibling, "no empty box below the line");
-    // The wrapped line overflows nothing, and the row stays open.
+    // The wrapped line overflows nothing, and the row stays open and wrapped.
     await px.resize(140);
     assert.equal(line(view)?.getAttribute("aria-expanded"), "true");
+    assert.ok(isWrapped(view));
     await click(line(view));
-    assert.match(detailClass(view), /\btruncate\b/);
+    assert.ok(!isWrapped(view));
     // The chevron takes room, so the line fits again only at 220, and the row does not swing between the two.
     await px.resize(210);
     assert.ok(line(view));
@@ -968,19 +1015,49 @@ void test("a row with nothing new opens only while the width cuts its line, and 
   }
 });
 
-void test("a wrapped line gives its text a line of its own, so the marks cannot squeeze it", async () => {
-  const px = layout(200, 150);
+void test("an open row wraps its text only while the closed line would cut it", async () => {
+  const task = "Review the changed rows";
+  const agent = named("Agent", task, { kind: "subagent", background: true, arguments: { description: task, prompt: "Look", model: "claude-opus-5-5" } });
+  const px = layout(200, 300);
   try {
-    const task = "Review the changed rows";
-    const agent = named("Agent", task, { kind: "subagent", background: true, arguments: { description: task, model: "claude-opus-5-5" } });
     const view = await mount(<ToolCallRow call={agent} />);
-    assert.doesNotMatch(line(view)?.className ?? "", /\bflex-wrap\b/);
+    const closed = line(view)!.innerHTML.replace(/<svg.*?<\/svg>/g, "");
     await click(line(view));
-    assert.match(line(view)?.className ?? "", /\bflex-wrap\b/);
-    assert.match(detailClass(view), /\border-last basis-full\b/);
+    assert.ok(!isWrapped(view), "a text that fits stays beside its label");
+    assert.equal(line(view)!.innerHTML.replace(/<svg.*?<\/svg>/g, ""), closed);
+    // The open row follows the pane both ways, and measuring leaves no trace on it.
+    for (const [pane, cut] of [[150, true], [140, true], [300, false], [150, true]] as const) {
+      await px.resize(pane);
+      assert.equal(isWrapped(view), cut, `${pane} px`);
+      assert.equal(line(view)?.getAttribute("aria-expanded"), "true");
+      assert.ok(!line(view)?.getAttribute("style"));
+    }
+    // A hidden chat keeps the form it had.
+    await px.resize(0);
+    assert.ok(isWrapped(view));
+    // The chevron stands outside the part that wraps.
+    assert.ok(line(view)?.lastElementChild?.matches("svg"));
+    assert.ok(line(view)?.querySelector("[data-line]")?.textContent?.includes(task));
     await view.unmount();
   } finally {
     px.restore();
+  }
+});
+
+void test("a live box that starts in a hidden chat waits for the first real width", async () => {
+  const live = () => <ToolCallRow call={named("Bash", "npm test", { kind: "command", arguments: { command: "npm test" }, liveOutput: "ok" }, "running")} />;
+  for (const [pane, cut] of [[150, true], [300, false]] as const) {
+    const px = layout(200, 0);
+    try {
+      const view = await mount(live());
+      const box = () => view.container.querySelector("[data-testid=tool-command]")?.textContent ?? "";
+      assert.match(box(), /\$ npm test/, "no width yet, so nothing is left out");
+      await px.resize(pane);
+      assert.equal(box().includes("$ npm test"), cut);
+      await view.unmount();
+    } finally {
+      px.restore();
+    }
   }
 });
 
@@ -1004,9 +1081,12 @@ void test("a live box names a command that the width cuts, and a resize does not
       await React.act(async () => root.render(run({ liveOutput: "1\n2" }, "error")));
       assert.equal(named$(container), cut, "also when the stream drops");
       await px.resize(150);
-      // The open line shows the whole command, so the box leaves it out, and still does after the end.
+      // The open line shows the whole command, so the box leaves it out at any width, and still does after the end.
       await click(line({ container }));
       assert.ok(!named$(container));
+      await px.resize(300);
+      assert.ok(!named$(container));
+      await px.resize(150);
       await React.act(async () => root.render(run({ result: "1\n2\n3", exitCode: 0 }, "done")));
       assert.ok(!named$(container));
       assert.equal(line({ container })?.getAttribute("aria-expanded"), "true");
@@ -1099,12 +1179,11 @@ void test("an open row that loses its details goes back to a plain line", async 
   const root = createRoot(container);
   await React.act(async () => root.render(run({ exitCode: 1 })));
   await click(line({ container }));
-  assert.match(detailClass({ container }), /\bwrap-anywhere\b/);
+  assert.equal(line({ container })?.getAttribute("aria-expanded"), "true");
   await React.act(async () => root.render(run({ liveOutput: "half" })));
   // The live box below has its own button, so look at the row's line only.
   assert.ok(!container.querySelector("[title]")?.closest("button"), "the row does not open");
-  assert.match(detailClass({ container }), /\btruncate\b/);
-  assert.doesNotMatch(container.innerHTML, /flex-wrap|order-last/);
+  assert.ok(!isWrapped({ container }));
   await React.act(async () => root.unmount());
 });
 
