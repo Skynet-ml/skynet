@@ -287,6 +287,8 @@ class ToolFinished:
     exit_code: int | None = None
     # The tool started work that goes on after this result, such as a background subagent.
     background: bool = False
+    # A shell command still runs after this result. Only the early calls read this; the chat does not show it.
+    still_runs: bool = False
     type: Literal["tool_finished"] = "tool_finished"
 
 

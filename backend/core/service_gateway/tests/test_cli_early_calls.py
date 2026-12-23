@@ -14,6 +14,7 @@ import pytest
 from mcp import ClientSession, types
 from mcp.client.streamable_http import streamable_http_client
 
+from core.api.routers.generalist_agent import _card_end
 from core.local.chat_providers.base import (
     ChatMode,
     ProviderEvent,
@@ -266,6 +267,53 @@ async def test_the_end_of_a_session_ends_its_open_calls() -> None:
     await calls.close()
 
 
+def _claude_command(detail: dict[str, Any], **asked: bool) -> list[ProviderEvent]:
+    """Translate one shell command of Claude Code and its result.
+
+    Args:
+        detail: What Claude Code adds to the result.
+        **asked: More arguments of the command.
+
+    Returns:
+        The provider's events.
+    """
+    session = ClaudeCodeSession()
+    use = {"type": "tool_use", "id": "n1", "name": "Bash", "input": {"command": "make", **asked}}
+    block = {"type": "tool_result", "tool_use_id": "n1", "content": "ok"}
+    result = {"stdout": "", "stderr": "", "interrupted": False, **detail}
+    return [
+        *session._assistant({"message": {"content": [use]}}, None),
+        *session._user({"message": {"content": [block]}, "tool_use_result": result}),
+    ]
+
+
+@pytest.mark.parametrize("speculative_calls", [False, True], ids=["off", "on"])
+@pytest.mark.parametrize("asked", [True, False], ids=["asked", "timed-out"])
+async def test_a_command_that_still_runs_gets_no_new_mark_in_the_chat(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, asked: bool, speculative_calls: bool
+) -> None:
+    """The event and the stored call stay as they are without early calls, which alone know that it still runs.
+
+    Args:
+        monkeypatch: Installs the fake CLI.
+        tmp_path: The chat's folder.
+        asked: Whether the model asked for the background; else the command ran too long.
+        speculative_calls: The setting.
+    """
+    more = {"run_in_background": True} if asked else {}
+    detail = {"backgroundTaskId": "b1"} | ({} if asked else {"timedOutAfterMs": 120_000})
+    _, _, events, _ = await _cli_turn(
+        monkeypatch, tmp_path, _claude_command(detail, **more), speculative_calls=speculative_calls
+    )
+    start, end = (event["data"] for event in events if event["data"].get("id") == "n1")
+    assert end == {"id": "n1", "tool": "Bash", "status": "ok", "result": ""}
+    stored = _card_end(end)
+    assert stored == {}
+    # The chat reads the background from the arguments that the model wrote, so only the asked one counts.
+    call = {"status": "done", "payload": {"arguments": start["arguments"], **stored}}
+    assert cli_turn.runs_in_background(call) is asked
+
+
 @pytest.mark.parametrize("more", [{}, {"timedOutAfterMs": 120_000}], ids=["asked", "timed-out"])
 @pytest.mark.parametrize("task", [None, "b1"], ids=["finished", "background"])
 async def test_a_claude_shell_command_in_the_background_is_still_open(task: str | None, more: dict[str, int]) -> None:
@@ -276,16 +324,7 @@ async def test_a_claude_shell_command_in_the_background_is_still_open(task: str 
         more: What Claude Code adds when the command ran too long.
     """
     calls, watcher, _ = _watcher()
-    session = ClaudeCodeSession()
-    use = {"type": "tool_use", "id": "n1", "name": "Bash", "input": {"command": "make"}}
-    detail = {"stdout": "", "stderr": "", "interrupted": False, **more} | ({"backgroundTaskId": task} if task else {})
-    block = {"type": "tool_result", "tool_use_id": "n1", "content": "ok"}
-    events = [
-        *session._assistant({"message": {"content": [use]}}, None),
-        *session._user({"message": {"content": [block]}, "tool_use_result": detail}),
-    ]
-    assert [event.background for event in events if isinstance(event, ToolFinished)] == [task is not None]
-    for event in events:
+    for event in _claude_command(more | ({"backgroundTaskId": task} if task else {})):
         watcher.see(event)
     watcher.see(_delta("c1", _READ, "{}"))
     assert calls.started == (0 if task else 1)

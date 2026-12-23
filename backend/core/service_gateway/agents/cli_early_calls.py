@@ -53,7 +53,7 @@ class HostCallWatcher:
             if not self._ours(event):
                 self._writing.add(event.call_id)
                 self._calls.begin_write()
-        elif isinstance(event, ToolFinished) and not event.background:
+        elif isinstance(event, ToolFinished) and not (event.background or event.still_runs):
             # A call with work in the background can still change something, so it stays open.
             self._changing.discard(event.call_id)
             if event.call_id in self._writing:

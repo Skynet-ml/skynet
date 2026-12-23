@@ -2822,9 +2822,9 @@ class ClaudeCodeSession:
                     output=command if command is not None else _tool_result_text(block.get("content")),
                     is_error=bool(block.get("is_error")),
                     changes=file_changes(name, detail),
+                    background=isinstance(detail, dict) and detail.get("status") == "async_launched",
                     # A shell command has this id when the model asked for the background, and also when it timed out.
-                    background=isinstance(detail, dict)
-                    and (detail.get("status") == "async_launched" or bool(detail.get("backgroundTaskId"))),
+                    still_runs=isinstance(detail, dict) and bool(detail.get("backgroundTaskId")),
                 )
             )
         return events
