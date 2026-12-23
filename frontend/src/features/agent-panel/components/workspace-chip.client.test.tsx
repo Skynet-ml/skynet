@@ -80,7 +80,7 @@ type Bridge = { pickFolder?: () => Promise<string | null> };
 const win = dom.window as unknown as { __APP_ENV__?: unknown; skynetDesktop?: Bridge };
 
 /** The chip with its workspace kept in state, as the composer keeps it. */
-function Controlled({ sent }: { sent: Array<ChatWorkspace | null> }) {
+function Controlled({ sent, allowFolder }: { sent: Array<ChatWorkspace | null>; allowFolder: boolean }) {
   const [value, setValue] = React.useState<ChatWorkspace | null>(null);
   return (
     <WorkspaceChip
@@ -89,21 +89,21 @@ function Controlled({ sent }: { sent: Array<ChatWorkspace | null> }) {
         sent.push(next);
         setValue(next);
       }}
-      allowFolder
+      allowFolder={allowFolder}
       chats={[]}
     />
   );
 }
 
 /** Mount the chip as the local app, with this bridge (none is a plain browser), and open its menu. */
-async function mount(bridge: Bridge | undefined) {
-  win.__APP_ENV__ = { localMode: true };
+async function mount(bridge: Bridge | undefined, web = false) {
+  win.__APP_ENV__ = { localMode: !web };
   win.skynetDesktop = bridge;
   const sent: Array<ChatWorkspace | null> = [];
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  await React.act(async () => root.render(<Controlled sent={sent} />));
+  await React.act(async () => root.render(<Controlled sent={sent} allowFolder={!web} />));
   const chip = () => container.querySelector<HTMLButtonElement>('button[aria-label="Project for this chat"]')!;
   await React.act(async () => chip().click());
   const item = (label: string) =>
@@ -128,6 +128,21 @@ void test("a browser without the desktop bridge offers no folder", async () => {
     assert.equal(view.item("Open folder…"), undefined);
   } finally {
     await view.unmount();
+  }
+});
+
+void test("the web chat says that commands in a repository use wallet credit; the local app does not", async () => {
+  const web = await mount(undefined, true);
+  try {
+    assert.match(document.body.textContent ?? "", /cloud sandbox.*wallet credit.*your own keys/);
+  } finally {
+    await web.unmount();
+  }
+  const local = await mount(undefined);
+  try {
+    assert.doesNotMatch(document.body.textContent ?? "", /wallet credit/);
+  } finally {
+    await local.unmount();
   }
 });
 

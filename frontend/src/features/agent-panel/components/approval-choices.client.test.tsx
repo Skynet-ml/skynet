@@ -423,6 +423,30 @@ void test("a local CLI's approval shows only the answers the CLI offers", async 
   await React.act(async () => root.unmount());
 });
 
+void test("a pull request shows its diff, a warning about CI, and a notice when the diff was cut", async () => {
+  const detail = "octo/app\n+ a line";
+  const payload = { tool: "open_draft_pull_request", detail };
+  const cut = await mount({ ...payload, detail_truncated: true });
+  const part = (container: HTMLElement, id: string) => container.querySelector(`[data-testid="${id}"]`);
+  const diff = part(cut.container, "approval-detail");
+  assert.equal(diff?.tagName, "PRE");
+  assert.equal(diff?.getAttribute("dir"), "ltr");
+  assert.equal(diff?.textContent, detail);
+  assert.match(part(cut.container, "approval-push-warning")?.textContent ?? "", /CI.*secrets/);
+  const notice = part(cut.container, "approval-detail-truncated");
+  assert.match(notice?.textContent ?? "", /too long to show in full/);
+  assert.ok(notice && diff && notice.compareDocumentPosition(diff) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
+  await React.act(async () => cut.root.unmount());
+
+  const whole = await mount(payload);
+  assert.equal(part(whole.container, "approval-detail-truncated"), null);
+  await React.act(async () => whole.root.unmount());
+
+  const other = await mount({ detail: "x" });
+  assert.equal(part(other.container, "approval-push-warning"), null);
+  await React.act(async () => other.root.unmount());
+});
+
 void test("a local CLI's approval with no title is named by its kind", async () => {
   const { container, root } = await mount({ tool: "cli_tool", kind: "command", detail: "npm test" });
   assert.match(container.textContent ?? "", /Run a command/);

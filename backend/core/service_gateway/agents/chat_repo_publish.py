@@ -65,8 +65,16 @@ _TOO_LARGE_EXIT = 73
 _OUT = ".skynet-upload/changes"
 _NO_GIT = r"\( -iname .git -prune \) -o"
 _ATTRIBUTE_FILES = (".gitignore", ".gitattributes")
-# Control, format, line and paragraph separator, and surrogate characters: they hide or reorder text on the card.
-_UNSEEN = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs"})
+# Control, format, line and paragraph separator, surrogate, private and unassigned characters: they hide or
+# reorder text on the card, or show as nothing or as a box.
+_UNSEEN = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs", "Co", "Cn"})
+# These count as letters, marks or symbols, but show as nothing: joiner, Hangul fillers, blank Braille.
+_BLANK = frozenset("\u034f\u115f\u1160\u2800\u3164\uffa0")
+# The first line, so a reader who does not scroll sees it.
+_CUT_NOTICE = (
+    f"DIFF TRUNCATED: only the first {MAX_SHOWN_DIFF_BYTES // 1000} KB of the diff show here. The pull request holds "
+    "all of it.\n\n"
+)
 _TOO_LARGE = f"The changed files hold more than {MAX_CHANGE_BYTES // 1024**2} MB. Remove large files and try again."
 _GONE = (
     f"The sandbox has no open copy of the repository and branch that this chat selects now, so there are no edits "
@@ -228,6 +236,24 @@ def _base_contents(archive: bytes, paths: set[str]) -> dict[str, bytes]:
     return contents
 
 
+def _unseen(char: str) -> bool:
+    """Tell whether a reader cannot see a character, or whether it can reorder the text around it.
+
+    Args:
+        char: One character.
+
+    Returns:
+        Whether the card must not show it as it is.
+    """
+    return (
+        unicodedata.category(char) in _UNSEEN
+        or char in _BLANK
+        # The variation selectors.
+        or "\ufe00" <= char <= "\ufe0f"
+        or "\U000e0100" <= char <= "\U000e01ef"
+    )
+
+
 def _odd(path: str) -> bool:
     """Tell whether a path holds a character that a reader cannot see, or that a tool reads as an escape.
 
@@ -238,7 +264,7 @@ def _odd(path: str) -> bool:
         Whether Skynet refuses it; letters of every script are fine.
     """
     # Git's own patch header quotes a backslash, and tar reads one in a file list as an escape.
-    return "\\" in path or any(unicodedata.category(char) in _UNSEEN for char in path)
+    return "\\" in path or any(_unseen(char) for char in path)
 
 
 def _visible(text: str) -> str:
@@ -252,13 +278,27 @@ def _visible(text: str) -> str:
     """
     return "".join(
         char
-        if char in "\n\t" or unicodedata.category(char) not in _UNSEEN
+        if char in "\n\t" or not _unseen(char)
         # Each line of a Windows file ends with one, so it gets a short sign.
         else "\u240d"
         if char == "\r"
         else f"\\u{ord(char):04x}"
+        if ord(char) < 0x10000
+        else f"\\U{ord(char):08x}"
         for char in text
     )
+
+
+def _is_repo_path(value: object) -> bool:
+    """Tell whether a value from the repository's rules is a path inside the repository.
+
+    Args:
+        value: One entry of the list.
+
+    Returns:
+        Whether it is a relative path with no ``..`` part.
+    """
+    return isinstance(value, str) and bool(value.strip()) and not value.startswith("/") and ".." not in value.split("/")
 
 
 def _protected_paths(rules: bytes | None, changed: set[str]) -> list[str]:
@@ -279,6 +319,8 @@ def _protected_paths(rules: bytes | None, changed: set[str]) -> list[str]:
     # Only this list matters here: a file that is not ready for a run still protects its paths.
     try:
         protected = tomllib.loads(rules.decode("utf-8")).get("paths", {}).get("protected", [])
+        if not isinstance(protected, list) or not all(_is_repo_path(path) for path in protected):
+            raise ValueError("[paths] protected is not a list of paths in the repository")
         return [posixpath.normpath(path) for path in protected]
     except (ValueError, AttributeError, TypeError) as error:
         if changed == {CONSTRAINTS_FILE}:
@@ -636,7 +678,7 @@ def prepare_change(engine: Any, username: str, conversation_id: str, arguments: 
         patch=patch,
         title=title,
         body=body,
-        detail=f"{checkout.repository}\n{head} \u2192 {_visible(base)}\n\n{shown}",
+        detail=f"{_CUT_NOTICE if truncated else ''}{checkout.repository}\n{head} \u2192 {_visible(base)}\n\n{shown}",
         truncated=truncated,
     )
 

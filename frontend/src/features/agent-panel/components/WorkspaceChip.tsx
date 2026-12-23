@@ -249,6 +249,12 @@ export function WorkspaceChip({
                 <GithubLogo className={COMPACT_POPOVER_ICON_CLASS} />
                 {msg("agent.workspace.choose_repo")}
               </button>
+              {/* The web chat has no other computer to run on, so its commands cost sandbox time. */}
+              {!allowFolder && (
+                <p className="max-w-64 px-3 pb-2 pt-1 text-xs text-muted-foreground">
+                  {msg("agent.workspace.cloud_cost")}
+                </p>
+              )}
             </PopoverPrimitive.Content>
           </PopoverPrimitive.Portal>
         </PopoverPrimitive.Root>

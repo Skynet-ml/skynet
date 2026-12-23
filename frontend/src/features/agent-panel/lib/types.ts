@@ -208,6 +208,8 @@ export interface PendingApprovalPayload {
   kind?: ApprovalKind;
   title?: string;
   detail?: string;
+  /** True when the detail holds only the start of a longer text. */
+  detail_truncated?: boolean;
   /** Why the local CLI asks. */
   reason?: string;
   /** False when the CLI cannot remember the choice for the chat. */

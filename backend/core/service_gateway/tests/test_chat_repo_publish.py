@@ -421,6 +421,55 @@ def test_a_long_diff_is_cut_with_every_file_still_listed(chat: Chat) -> None:
     assert change.truncated
     assert len(change.detail) < chat_repo_publish.MAX_SHOWN_DIFF_BYTES + 1000
     assert "A  \u2066z.txt\u2069  +1 -0" in change.detail
+    notice = change.detail.index("DIFF TRUNCATED")
+    assert notice < change.detail.index("a.txt") < change.detail.index("diff --git")
+
+
+@pytest.mark.parametrize(
+    "char",
+    [
+        "\u034f", "\u115f", "\u1160", "\u2800", "\u3164", "\uffa0", "\ufe00", "\ufe0f", "\U000e0100",
+        "\U000e01ef", "\ue000", "\u0378", "\u200b", "\u202e",
+    ],
+)  # fmt: skip
+def test_no_blank_character_passes(char: str) -> None:
+    """Check that a name with a character that shows as nothing is refused, and that the diff shows its number."""
+    with pytest.raises(ChangeRefusedError, match="cannot send"):
+        chat_repo_publish._check_path(f"src/a{char}.py")
+    number = f"\\u{ord(char):04x}" if ord(char) < 0x10000 else f"\\U{ord(char):08x}"
+    assert chat_repo_publish._visible(f"a{char}b") == f"a{number}b"
+
+
+def test_letters_of_every_script_pass() -> None:
+    """Check that Hebrew with points, Arabic, Hindi, Korean and an accent stay as they are."""
+    name = "\u05e9\u05c1\u05b8\u05dc\u05d5\u05b9\u05dd \u0645\u0631\u062d\u0628\u0627 \u0939\u093f\u0928\u094d\u0926\u0940 \ud55c\uae00 e\u0301"
+    chat_repo_publish._check_path(name)
+    assert chat_repo_publish._visible(name) == name
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        '"secrets"',
+        "{ a = 1 }",
+        "[1]",
+        '[""]',
+        '["  "]',
+        '["a", ["b"]]',
+        '["/etc"]',
+        '["../x"]',
+        '["a/../../b"]',
+        "true",
+    ],
+)
+def test_a_protected_list_with_a_wrong_value_stops_the_change(value: str) -> None:
+    """Check that a value that is not a list of paths in the repository never counts as no protection."""
+    rules = f"[paths]\nprotected = {value}\n".encode()
+    with pytest.raises(ChangeRefusedError, match=r"ascent\.toml"):
+        chat_repo_publish._protected_paths(rules, {"app.py"})
+    with pytest.raises(ChangeRefusedError, match=r"ascent\.toml"):
+        chat_repo_publish._protected_paths(b"paths = []", {"app.py"})
+    assert chat_repo_publish._protected_paths(b"[paths]\n", {"app.py"}) == []
 
 
 def test_invisible_text_in_the_diff_is_visible(chat: Chat) -> None:
