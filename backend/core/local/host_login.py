@@ -36,7 +36,7 @@ from core.local.chat_providers import provider_choices, registry
 from core.local.chat_providers.acp import AcpError
 from core.local.chat_providers.acp_registry import RegistryError, RegistryProviderFactory
 from core.local.claude_code import find_cli
-from core.local.cli_accounts import VENDORS, AccountError, login_line
+from core.local.cli_accounts import VENDORS, AccountError, login_changed, login_line
 from core.local.cli_login_folders import _ANSI, _DEVICE_CODE, _URL, LOGIN_SECONDS
 from core.local.terminal import TerminalSession, shell_env
 
@@ -407,6 +407,9 @@ async def _run(session: _Session, provider: Any, previous: _Session | None = Non
     finally:
         # ``kill`` waits for the shell to stop, so it runs off the event loop.
         await asyncio.to_thread(session.kill)
+        vendor, _, account_id = session.provider_id.partition("@")
+        if account_id:
+            login_changed(vendor, account_id)
 
 
 async def start(provider_id: str, kind: Literal["login", "install"] = "login") -> dict[str, Any]:

@@ -118,6 +118,10 @@ class AccountError(Exception):
 _lock = threading.RLock()
 _in_use: Counter[tuple[str, str]] = Counter()
 _removing: set[tuple[str, str]] = set()
+_signing_out: set[tuple[str, str]] = set()
+# Called with the provider and the account around each sign-in or sign-out of an added account.
+# ``cli_quota`` imports this module, so it adds itself here.
+login_change_listeners: list[Callable[[str, str], None]] = []
 
 
 def _root() -> Path | None:
@@ -685,6 +689,31 @@ def using(provider_id: str, account_id: str) -> Generator[None]:
             _in_use[key] -= 1
 
 
+def is_leaving(provider_id: str, account_id: str) -> bool:
+    """Tell whether the sign-out or the removal of an account runs now.
+
+    Args:
+        provider_id: The provider.
+        account_id: The account.
+
+    Returns:
+        ``True`` while no new CLI may use its login.
+    """
+    with _lock:
+        return (provider_id, account_id) in _signing_out | _removing
+
+
+def login_changed(provider_id: str, account_id: str) -> None:
+    """Tell each listener that the sign-in of an added account changes.
+
+    Args:
+        provider_id: The provider.
+        account_id: The added account.
+    """
+    for listener in login_change_listeners:
+        listener(provider_id, account_id)
+
+
 def login_line(provider_id: str, account_id: str, binary: str) -> list[str]:
     """Return the vendor's sign-in command for an account, to run on the Mac.
 
@@ -870,11 +899,18 @@ async def sign_out(provider_id: str, account_id: str) -> None:
     if account_id == FIRST:
         raise AccountError("first_account", account.name)
     env = folder_env(provider_id, account_id)
+    with _lock:
+        _signing_out.add((provider_id, account_id))
+    # A CLI that reads the limits now could write a renewed login after the sign-out.
+    login_changed(provider_id, account_id)
     try:
         await asyncio.to_thread(_command, provider_id, account_id, VENDORS[provider_id].logout, _LOGOUT_SECONDS)
         if await asyncio.to_thread(signed_in, provider_id, account_id) is not False:
             raise AccountError("logout_failed", account.name)
     finally:
+        with _lock:
+            _signing_out.discard((provider_id, account_id))
+        login_changed(provider_id, account_id)
         await _stop_kept(provider_id, env)
 
 

@@ -3,7 +3,8 @@
 ``GET /local/cli-usage`` exists only in local mode. Hosted deployments answer
 404 and leave it out of the OpenAPI schema. The read never changes credits,
 balances or wallet numbers. Each CLI entry also carries the subscription's
-used percent from :func:`read_cli_quotas`.
+used percent from :func:`read_cli_quotas`, and ``accounts``: the same for each
+account that the user added to that CLI (:func:`read_account_quotas`).
 
 ``POST /local/cli-usage/{cli}/reset`` uses one of the user's own free limit
 resets of that CLI when the user asks for it. Only Codex has one; the other
@@ -53,7 +54,7 @@ from ...local.cli_catalog import CliProvider
 from ...local.cli_login import sign_out_cli, start_cli_login
 from ...local.cli_login_folders import install_cli, login_state, submit_login_code
 from ...local.cli_models import read_cli_models
-from ...local.cli_quota import read_cli_quotas, use_cli_reset
+from ...local.cli_quota import read_account_quotas, read_cli_quotas, use_cli_reset
 from ...local.cli_token_usage import ALLOWED_DAYS, MAX_SPAN_DAYS, read_token_usage
 from ...local.cli_usage import local_cli_usage
 from ...service_gateway.agents.cli_turn import CliTurnSettings, prewarm_host_cli
@@ -90,13 +91,16 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
             user: The signed-in local user.
 
         Returns:
-            The document from :func:`local_cli_usage`, with a ``quota`` on each CLI, and
+            The document from :func:`local_cli_usage`, with a ``quota`` on each CLI, which is
+            its first account, ``account_name`` of that account, ``accounts`` with a quota for each added account, and
             ``providers``: every other added provider with its token log key and its limits.
         """
         report = await asyncio.to_thread(local_cli_usage, job_store.engine, user.username)
         quotas = await asyncio.to_thread(read_cli_quotas, settings)
+        accounts = await asyncio.to_thread(read_account_quotas)
         for entry in report["clis"]:
             entry["quota"] = quotas[entry["cli"]]
+            entry.update(accounts.get(entry["cli"], {"account_name": "", "accounts": []}))
         providers = await provider_usage.providers()
         limits = await asyncio.to_thread(provider_usage.read_quotas, [entry["id"] for entry in providers])
         for entry in providers:
