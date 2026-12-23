@@ -797,8 +797,7 @@ function LiveVisualization({ code }: { code: string }) {
 }
 
 function PreBlock({ end, children }: { end?: number; children?: React.ReactNode }) {
-  const { userTone, openFenceEnd, uiBlocks, visualizations, uiHost } =
-    React.useContext(MarkdownContext);
+  const { userTone, openFenceEnd, uiBlocks, visualizations, uiHost } = React.useContext(MarkdownContext);
   const [svgFailed, setSvgFailed] = React.useState(false);
   const [mathFailed, setMathFailed] = React.useState(false);
   const onMathError = React.useCallback(() => setMathFailed(true), []);

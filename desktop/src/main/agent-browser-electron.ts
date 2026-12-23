@@ -287,6 +287,13 @@ export async function setupAgentBrowser(options: {
   let control = "";
   const blocked = () => (control ? [...options.blockedOrigins(), control] : options.blockedOrigins());
   hardenAgentSession(ses, blocked);
+  // Without this, Electron sends the keychain's first certificate to any site that asks for one.
+  // A request with no page comes from the main process, which never needs a certificate.
+  app.on("select-client-certificate", (event, contents, _url, _list, callback) => {
+    if (contents && contents.session !== ses) return;
+    event.preventDefault();
+    callback();
+  });
 
   let bounds: Rect | null = null;
   let hiddenSize: Size = HIDDEN_SIZE;

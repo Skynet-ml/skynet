@@ -157,20 +157,13 @@ function isTabKind(value: unknown): value is TabKind {
  *   The kind for a fixed tab and Setup, `<kind>:<ref>` for the others.
  */
 export function tabId(kind: TabKind, ref: string | null): string {
-  if (kind === "data" || kind === "artifact" || kind === "file")
-    return ref ? `${kind}:${ref}` : kind;
+  if (kind === "data" || kind === "artifact" || kind === "file") return ref ? `${kind}:${ref}` : kind;
   return kind;
 }
 
-/**
- * The kinds that the Overview page opens again as an extra tab, each with its own
- * view state. Setup shows one shared thing (the chat's draft), so a second open
- * focuses its tab.
- */
-export const MULTI_KINDS: readonly TabKind[] = ["changes", "tasks", "library", "data", "terminal", "browser"];
-
 // An extra tab's id is its kind's first id with a number: `tasks#2`.
-const INSTANCE = /^(changes|tasks|library|data|terminal|browser)#[1-9]\d*$/;
+const INSTANCE =
+  /^(changes|tasks|library|data|setup|subagents|optimizations|terminal|browser)#[1-9]\d*$/;
 
 /**
  * Check that an id names an extra tab of a kind, opened beside its first tab.
@@ -190,7 +183,7 @@ export function isInstance(id: string): boolean {
  *
  * Args:
  *   state: The opened tabs and the selection.
- *   kind: One of `MULTI_KINDS`.
+ *   kind: Any kind but an artifact or a file.
  *   id: The extra tab's id, from a save; absent gives the lowest free number.
  *
  * Returns:
@@ -226,7 +219,7 @@ export function openTab(state: PaneTabs, request: TabRequest): PaneTabs {
       existing.preview && !request.preview
         ? state.tabs.map((t) => (t.id === id ? { ...t, preview: false } : t))
         : state.tabs;
-    // The Subagents tab has one id, so an open of another subagent selects it in that tab.
+    // An automatic open uses the first Subagents tab, so another subagent shows in that tab.
     if (request.kind === "subagents" && existing.ref !== request.ref)
       return setTabRef({ tabs, active: id }, id, request.ref);
     return { tabs, active: id };
@@ -251,7 +244,7 @@ export function openTab(state: PaneTabs, request: TabRequest): PaneTabs {
  *
  * Args:
  *   state: The opened tabs and the selection.
- *   kind: The tab's kind, one of `MULTI_KINDS`.
+ *   kind: The tab's kind; not an artifact or a file.
  *   ref: The page's id.
  *   live: The ids of the open pages; a tab whose page is not among them has no page.
  *
@@ -470,8 +463,10 @@ export function parsePaneTabs(raw: unknown): PaneTabs {
     if (!request) continue;
     const pinned = isRecord(item) && item.pinned === true;
     const id = isRecord(item) && typeof item.id === "string" ? item.id : "";
-    if (isInstance(id) && request.ref === null && id.startsWith(`${request.kind}#`)) {
-      state = addInstance(state, request.kind, id);
+    // An extra Subagents tab keeps the subagent that it shows; other extra tabs save no ref.
+    const plain = request.ref === null || request.kind === "subagents";
+    if (isInstance(id) && plain && id.startsWith(`${request.kind}#`)) {
+      state = setTabRef(addInstance(state, request.kind, id), id, request.ref);
       if (pinned) state = pinTab(state, id);
       continue;
     }

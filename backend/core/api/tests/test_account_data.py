@@ -287,6 +287,26 @@ def test_export_carries_the_custom_theme_and_the_look_mods(harness: SimpleNamesp
         assert harness.client.get("/account/export", params={"format": export_format}).status_code == 200
 
 
+def test_delete_removes_only_the_account_theme_and_mods(harness: SimpleNamespace) -> None:
+    """Deletion removes the account's colors and mods and keeps another account's.
+
+    Args:
+        harness: The test client and its engine.
+    """
+    with Session(harness.engine) as session:
+        for username in (_EMAIL, _OTHER):
+            session.add(AppThemePreferenceModel(username=username, theme={"label": username}, mod_name="ocean"))
+            session.add(UserModModel(username=username, name="ocean", version="1.0.0", manifest={}, derived_look={}))
+        session.commit()
+
+    resp = harness.client.post("/account/delete")
+
+    assert resp.status_code == 200
+    with Session(harness.engine) as session:
+        assert session.scalars(select(AppThemePreferenceModel.username)).all() == [_OTHER]
+        assert session.scalars(select(UserModModel.username)).all() == [_OTHER]
+
+
 def test_export_marks_a_removed_provider_key(harness: SimpleNamespace) -> None:
     """A removed key keeps its label and tail, so the export lists it and marks it removed.
 

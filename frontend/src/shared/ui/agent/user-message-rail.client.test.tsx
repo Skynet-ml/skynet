@@ -49,6 +49,10 @@ Object.assign(globalThis, {
   requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
   cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
   IntersectionObserver: FakeIntersectionObserver,
+  ResizeObserver: class {
+    observe() {}
+    disconnect() {}
+  },
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
@@ -65,6 +69,7 @@ dom.window.document.elementFromPoint = () => under;
 
 const { createRoot } = await import("react-dom/client");
 const { UserMessageRail, replyPreview } = await import("./user-message-rail");
+const { AgentThread } = await import("./agent-thread");
 
 after(() => dom.window.close());
 
@@ -235,7 +240,7 @@ void test("the card keeps the lines of a long message and ends it with an ellips
   box.remove();
 });
 
-void test("a click jumps smoothly to a near turn and at once to a far one", async () => {
+void test("a click jumps smoothly to a near turn and to a far one", async () => {
   const rail = await mountRail();
   const behaviors: string[] = [];
   rail.box.scrollTo = ((opts: ScrollToOptions) =>
@@ -246,8 +251,47 @@ void test("a click jumps smoothly to a near turn and at once to a far one", asyn
   rect(rail.box.querySelector('[data-user-message="6"]')!, 5000);
   await React.act(async () => rail.mark(1).click());
   await React.act(async () => rail.mark(3).click());
-  assert.deepEqual(behaviors, ["smooth", "instant"]);
+  assert.deepEqual(behaviors, ["smooth", "smooth"]);
   await rail.unmount();
+});
+
+void test("a new token does not pull the thread back to the bottom during a jump", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const render = (token: number) =>
+    React.act(async () =>
+      root.render(
+        <AgentThread
+          scrollDeps={[token]}
+          overlay={(box) => <UserMessageRail items={items} scrollBox={box} />}
+        >
+          {INDEXES.map((index) => (
+            <div key={index} data-user-message={index} />
+          ))}
+        </AgentThread>,
+      ),
+    );
+  await render(0);
+  const box = container.querySelector<HTMLElement>(".overflow-y-auto.px-4")!;
+  Object.defineProperty(box, "scrollHeight", { configurable: true, value: 5000 });
+  Object.defineProperty(box, "clientHeight", { configurable: true, value: 600 });
+  await render(1);
+  assert.equal(box.scrollTop, 5000);
+  await React.act(async () =>
+    container.querySelector<HTMLElement>('[data-rail-position="0"]')!.click(),
+  );
+  // The first frame of the smooth scroll is still near the bottom.
+  box.scrollTop = 4390;
+  await React.act(async () => void box.dispatchEvent(new dom.window.Event("scroll")));
+  await render(2);
+  assert.equal(box.scrollTop, 4390);
+  // Once the thread rests near the bottom, it follows the reply again.
+  await React.act(async () => new Promise((resolve) => setTimeout(resolve, 200)));
+  await render(3);
+  assert.equal(box.scrollTop, 5000);
+  await React.act(async () => root.unmount());
+  container.remove();
 });
 
 void test("Alt+Down and Alt+Up step through the turns, but not from a text field", async () => {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 
@@ -9,18 +9,13 @@ const iconNames = [...toolMetaSource.matchAll(/^ {2}(\w+),$/gm)].map((m) => m[1]
 const stubs: Record<string, string> = {
   "@/shared/lib/messages": "export const msg = (k) => k; export const formatMsg = (k) => k;",
   "@/shared/lib/terms": "export const TERMS = new Proxy({}, { get: (_, k) => String(k) });",
-  "@/shared/ui/icons": iconNames
-    .map((name) => `export const ${name} = ${JSON.stringify(name)};`)
-    .join(""),
+  "@/shared/ui/icons": iconNames.map((name) => `export const ${name} = ${JSON.stringify(name)};`).join(""),
   "@/shared/ui/hook-icon": 'export const HookIcon = "HookIcon";',
 };
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (stubs[specifier]) {
-      return {
-        shortCircuit: true,
-        url: `data:text/javascript,${encodeURIComponent(stubs[specifier])}`,
-      };
+      return { shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(stubs[specifier])}` };
     }
     return nextResolve(specifier, context);
   },
@@ -32,12 +27,28 @@ const { TOOL_META, getToolLabel, getToolMeta, getToolTitle, kindIcon, nativeTool
 const catalogs = ["en", "he"].map(
   (locale) =>
     JSON.parse(
-      readFileSync(
-        new URL(`../../../../../i18n/locales/ui/${locale}.json`, import.meta.url),
-        "utf8",
-      ),
+      readFileSync(new URL(`../../../../../i18n/locales/ui/${locale}.json`, import.meta.url), "utf8"),
     ) as Record<string, string>,
 );
+
+test("the to-do row and the Back button of the background tasks are translated in every base catalog", () => {
+  const folder = new URL("../../../../../i18n/locales/ui/", import.meta.url);
+  const read = (file: string): Record<string, string> =>
+    JSON.parse(readFileSync(new URL(file, folder), "utf8"));
+  const english = read("en.json");
+  assert.equal(english["agent.subagents.back"], "Back to background tasks");
+  const base = readdirSync(folder).filter(
+    (file) => file.endsWith(".json") && file !== "en.json" && "agent.subagents.back" in read(file),
+  );
+  assert.equal(base.length, 16);
+  for (const file of base) {
+    const catalog = read(file);
+    for (const key of ["agent.tool.todo_write.title", "agent.subagents.back"]) {
+      assert.ok(catalog[key], `${file} ${key}`);
+      assert.notEqual(catalog[key], english[key], `${file} ${key}`);
+    }
+  }
+});
 
 test("the screen moves' approval cards name the move, not the generic tool action", () => {
   const cases = [
@@ -52,8 +63,7 @@ test("the screen moves' approval cards name the move, not the generic tool actio
     assert.equal(meta.severity, "info");
     assert.equal(meta.icon, icon);
     for (const key of [meta.title, meta.description, meta.confirmLabel]) {
-      for (const catalog of catalogs)
-        assert.ok(catalog[key], `${key} is missing from a UI catalog`);
+      for (const catalog of catalogs) assert.ok(catalog[key], `${key} is missing from a UI catalog`);
     }
   }
 });
@@ -74,8 +84,7 @@ test("the chat's launch asks with its own card, and open_tab and start have titl
     assert.equal(meta.severity, severity);
     assert.equal(meta.icon, icon);
     for (const key of [meta.title, meta.description, meta.confirmLabel]) {
-      for (const catalog of catalogs)
-        assert.ok(catalog[key], `${key} is missing from a UI catalog`);
+      for (const catalog of catalogs) assert.ok(catalog[key], `${key} is missing from a UI catalog`);
     }
   }
   assert.equal(getToolTitle("open_tab"), "agent.tool.open_tab.title");

@@ -27,6 +27,8 @@ export const USING_IDLE_MS = 90_000;
 const MAX_REQUEST_APPS = 16;
 const MAX_BATCH = 32;
 const MAX_SUMMARY_ROWS = 250;
+/** How many elements app_ax_find reads. The driver stops at 250 by default, so a search must ask for more. */
+const MAX_FIND_ELEMENTS = 2000;
 /** The long side of every screenshot the agent gets, so each image has a known cost. */
 export const MAX_IMAGE_SIDE = 1280;
 const MAX_CLIPBOARD_TEXT = 100_000;
@@ -120,7 +122,8 @@ interface Session {
   pid: number;
   windowId: number | null;
   snapshot: Snapshot | null;
-  lastPoint: [number, number] | null;
+  /** The window of the agent's last image is gone, so its coordinates mean nothing until the next app_screenshot. */
+  closed: boolean;
 }
 
 interface Pending extends AccessRequest {
@@ -378,16 +381,20 @@ function frameCenter(frame: unknown): [number, number] | null {
  * Args:
  *   result: The driver result, read with tree_format "elements".
  *   windowId: The window that was read.
+ *   role: Keep only the lines of this role, with or without its "AX" prefix.
  *
  * Returns:
- *   The snapshot, and the summary lines; null when the answer has no elements.
+ *   The snapshot, the summary lines, and whether the driver stopped before the
+ *   end of the window; null when the answer has no elements.
  */
-export function parseSnapshot(result: DriverResult, windowId: number): { snapshot: Snapshot; lines: string[] } | null {
+export function parseSnapshot(result: DriverResult, windowId: number, role = ""): { snapshot: Snapshot; lines: string[]; truncated: boolean } | null {
   const structured = record(result.structuredContent);
   const raw = structured?.elements;
   if (!structured || typeof structured.snapshot_id !== "string" || !Array.isArray(raw)) return null;
   const snapshot: Snapshot = { windowId, snapshotId: structured.snapshot_id, elements: new Map() };
   const lines: string[] = [];
+  const wanted = role.toLowerCase();
+  let matches = 0;
   for (const item of raw) {
     const el = record(item);
     if (!el || typeof el.element_index !== "number") continue;
@@ -395,15 +402,19 @@ export function parseSnapshot(result: DriverResult, windowId: number): { snapsho
     const token = typeof el.element_token === "string" ? el.element_token : `${snapshot.snapshotId}:${index}`;
     const center = frameCenter(el.frame);
     snapshot.elements.set(index, { token, center });
+    const elementRole = typeof el.role === "string" ? el.role : "element";
+    if (![wanted, `ax${wanted}`].some((prefix) => elementRole.toLowerCase().startsWith(prefix))) continue;
+    matches++;
     if (lines.length >= MAX_SUMMARY_ROWS) continue;
     const label = [el.label, el.value].filter((v) => typeof v === "string" && v.trim()).map((v) => String(v).trim().slice(0, 80));
     const depth = typeof el.depth === "number" ? Math.min(el.depth, 12) : 0;
-    lines.push(`${"  ".repeat(depth)}[${index}] ${typeof el.role === "string" ? el.role : "element"}${label.length ? ` "${label.join(" = ")}"` : ""}${center ? ` (${center[0]},${center[1]})` : ""}`);
+    lines.push(`${"  ".repeat(depth)}[${index}] ${elementRole}${label.length ? ` "${label.join(" = ")}"` : ""}${center ? ` (${center[0]},${center[1]})` : ""}`);
   }
-  if (snapshot.elements.size > lines.length) lines.push(`… ${snapshot.elements.size - lines.length} more elements. Use app_ax_find to search.`);
-  return { snapshot, lines };
+  if (matches > lines.length) lines.push(`… ${matches - lines.length} more elements. Use app_ax_find with title_contains or role to search.`);
+  return { snapshot, lines, truncated: structured.truncated === true };
 }
 
+const MODIFIERS = new Set(["cmd", "shift", "option", "ctrl", "fn"]);
 const KEY_ALIASES: Record<string, string> = { command: "cmd", meta: "cmd", super: "cmd", control: "ctrl", alt: "option", opt: "option", enter: "return", esc: "escape" };
 
 /**
@@ -423,8 +434,7 @@ export function parseCombo(combo: string): { modifiers: string[]; key: string } 
     .map((p) => KEY_ALIASES[p] ?? p);
   const key = parts.pop();
   if (!key) throw new ToolError("combo is empty. Send a key such as 'return' or 'cmd+s'.");
-  const known = new Set(["cmd", "shift", "option", "ctrl", "fn"]);
-  const bad = parts.find((p) => !known.has(p));
+  const bad = parts.find((p) => !MODIFIERS.has(p));
   if (bad) throw new ToolError(`${bad} is not a modifier. Use cmd, shift, option, ctrl or fn.`);
   return { modifiers: parts, key };
 }
@@ -887,7 +897,7 @@ export class AgentComputer {
     const limit = Math.min(Math.max(Math.floor(num(input, "limit") ?? 50), 1), 500);
     let apps = await this.apps(call);
     if (query) apps = apps.filter((a) => a.name.toLowerCase().includes(query) || a.bundleId.toLowerCase().includes(query));
-    if (input.running_first !== false) apps = [...apps].sort((a, b) => Number(b.running) - Number(a.running));
+    apps = [...apps].sort((a, b) => Number(b.running) - Number(a.running));
     const shown = apps.slice(0, limit);
     const lines: string[] = [];
     // The tier can need reads from the disk, so a few apps at a time.
@@ -952,41 +962,69 @@ export class AgentComputer {
     return found.pid;
   }
 
-  /** Find the window an action goes to: the given one, the last one in a screenshot, or the front one. */
-  private async target(app: AccessApp, input: Input, call: Call): Promise<Session & { windowId: number }> {
+  /**
+   * Find the window a call goes to: the given one, the last one in a screenshot, or the front one.
+   *
+   * Args:
+   *   app: The allowed app.
+   *   input: The tool's input.
+   *   call: The running call.
+   *   read: True for a call that only reads. When the last window closed, it moves
+   *     to the front window. Any other call fails, because its point is from the closed window.
+   *
+   * Returns:
+   *   The app's session, with its window.
+   */
+  private async target(app: AccessApp, input: Input, call: Call, read = false): Promise<Session & { windowId: number }> {
     const key = app.bundleId || app.name;
     const pid = await this.pidOf(app, call);
     const sessions = this.sessions.get(call.chat) ?? new Map<string, Session>();
     this.sessions.set(call.chat, sessions);
     let session = sessions.get(key);
     if (!session || session.pid !== pid) {
-      session = { pid, windowId: null, snapshot: null, lastPoint: null };
+      // A new pid means that the app restarted, so the old window is gone too.
+      session = { pid, windowId: null, snapshot: null, closed: session !== undefined && (session.closed || session.windowId !== null) };
       sessions.set(key, session);
     }
     const asked = num(input, "window_id");
-    if (session.windowId === null || (asked !== undefined && asked !== session.windowId)) {
+    if (asked === undefined && input.window_id !== undefined) throw new ToolError("window_id must be a number. Call app_list_windows to see the windows.");
+    if (asked === undefined || asked !== session.windowId) {
       const windows = parseWindows(await this.driverCall(call, "list_windows", { pid, session: DRIVER_SESSION })).filter((w) => w.pid === pid);
       if (asked !== undefined) {
         // The driver takes any window id, so a grant for one app must not reach another app's window.
         if (!windows.some((w) => w.windowId === asked)) throw new ToolError(`Window ${asked} is not a window of ${app.name}. Call app_list_windows to see its windows.`);
         session.windowId = asked;
         session.snapshot = null;
-        session.lastPoint = null;
       } else {
-        const visible = windows.filter((w) => w.onScreen);
-        const pool = visible.length ? visible : windows;
-        const front = pool.reduce<WindowInfo | null>((best, w) => (!best || (w.z ?? -1) > (best.z ?? -1) ? w : best), null);
-        if (!front) throw new ToolError(`${app.name} has no window. Open one, for example with app_key cmd+n, or call open_application.`);
-        session.windowId = front.windowId;
+        if (session.windowId !== null && !windows.some((w) => w.windowId === session.windowId)) {
+          session.windowId = null;
+          session.snapshot = null;
+          session.closed = true;
+        }
+        if (session.windowId === null) {
+          const visible = windows.filter((w) => w.onScreen);
+          const pool = visible.length ? visible : windows;
+          const front = pool.reduce<WindowInfo | null>((best, w) => (!best || (w.z ?? -1) > (best.z ?? -1) ? w : best), null);
+          if (!front) throw new ToolError(`${app.name} has no window. Call open_application to open one.`);
+          session.windowId = front.windowId;
+        }
+        if (session.closed && !read) throw new ToolError(`The window of your last screenshot of ${app.name} closed or is not in use now, so nothing was sent. Call app_screenshot to see the current window.`);
       }
     }
+    if (asked !== undefined) session.closed = false;
     return session as Session & { windowId: number };
   }
 
   private async openApplication(input: Input, call: Call): Promise<ToolResult> {
     const app = this.grant(input, call, "read");
     const result = await this.driverCall(call, "launch_app", app.bundleId ? { bundle_id: app.bundleId, session: DRIVER_SESSION } : { name: app.name, session: DRIVER_SESSION });
-    this.sessions.get(call.chat)?.delete(app.bundleId || app.name);
+    const session = this.sessions.get(call.chat)?.get(app.bundleId || app.name);
+    if (session) {
+      // Another window can be in front now, so the points of the last image are not valid.
+      session.closed ||= session.windowId !== null;
+      session.windowId = null;
+      session.snapshot = null;
+    }
     this.markUsing(app, call);
     const windows = parseWindows(result);
     return ok(text(`Opened ${app.name} in the background${windows.length ? ` with ${windows.length} window${windows.length === 1 ? "" : "s"}` : ""}. Call app_screenshot to see it.`));
@@ -994,18 +1032,20 @@ export class AgentComputer {
 
   private async screenshot(input: Input, call: Call): Promise<ToolResult> {
     const app = this.grant(input, call, "read");
-    const session = await this.target(app, input, call);
+    const session = await this.target(app, input, call, true);
     this.markUsing(app, call);
     const args: Record<string, unknown> = { pid: session.pid, window_id: session.windowId, tree_format: "elements", session: DRIVER_SESSION };
     const scale = num(input, "scale");
     // The driver keeps clicks in the frame of the image it returns, so a smaller image needs no other change.
     args.max_dimension = scale !== undefined && scale > 0 && scale < 1 ? Math.max(200, Math.round(MAX_IMAGE_SIDE * scale)) : MAX_IMAGE_SIDE;
     const result = await this.driverCall(call, "get_window_state", args);
+    session.closed = false;
     const parsed = parseSnapshot(result, session.windowId);
     const images = result.content.filter((p): p is ImageContent => p.type === "image");
     if (!parsed) return ok(...result.content);
     session.snapshot = parsed.snapshot;
     const header = `${app.name}, window ${session.windowId}. Act on an element with element_index, or on a point of the image with coordinate.`;
+    if (parsed.truncated) parsed.lines.push("… The window has more elements. Use app_ax_find with title_contains or role to search.");
     return ok(...images, text([header, ...parsed.lines].join("\n")));
   }
 
@@ -1035,23 +1075,19 @@ export class AgentComputer {
     call.signal.throwIfAborted();
   }
 
-  /** Resolve where an action points: an element, a coordinate, the focused element, or the last point. */
+  /** Resolve where an action points: an element or a coordinate. */
   private async aim(input: Input, session: Session & { windowId: number }, call: Call): Promise<Record<string, unknown>> {
     const index = num(input, "element_index");
     const coordinate = point(input, "coordinate");
     if (index !== undefined) {
       const element = this.elementToken(session, index);
       await this.showCursor(call, session, element.center);
-      if (element.center) session.lastPoint = element.center;
       return { element_token: element.token };
     }
     if (coordinate) {
       await this.showCursor(call, session, coordinate);
-      session.lastPoint = coordinate;
       return { x: coordinate[0], y: coordinate[1], pid: session.pid, window_id: session.windowId };
     }
-    if (input.target === "focused") return { pid: session.pid, window_id: session.windowId };
-    if (session.lastPoint) return { x: session.lastPoint[0], y: session.lastPoint[1], pid: session.pid, window_id: session.windowId };
     throw new ToolError("Give coordinate or element_index. Take an app_screenshot first.");
   }
 
@@ -1063,7 +1099,6 @@ export class AgentComputer {
     const app = this.grant(input, call, button === "left" && modifiers.length === 0 ? "click" : "full");
     const session = await this.target(app, input, call);
     this.markUsing(app, call);
-    if (input.target === "focused") throw new ToolError("app_click needs coordinate or element_index.");
     const aim = await this.aim(input, session, call);
     const args: Record<string, unknown> = { ...aim, button, session: DRIVER_SESSION };
     if (count > 1) args.count = count;
@@ -1080,7 +1115,7 @@ export class AgentComputer {
     this.markUsing(app, call);
     const wantsAim = input.element_index !== undefined || input.coordinate !== undefined;
     const aim = wantsAim ? await this.aim(input, session, call) : { pid: session.pid, window_id: session.windowId };
-    if (str(input, "mode") === "replace" || input.overwrite_existing === true) {
+    if (str(input, "mode") === "replace") {
       await this.driverCall(call, "hotkey", { keys: ["cmd", "a"], ...aim, session: DRIVER_SESSION });
     }
     // A point is a click that sets the focus. A second click would move the caret, so later pieces go to the focused field.
@@ -1106,12 +1141,13 @@ export class AgentComputer {
   }
 
   private async key(input: Input, call: Call): Promise<ToolResult> {
-    const combo = str(input, "combo") ?? str(input, "key");
+    const combo = str(input, "combo");
     if (!combo) throw new ToolError("combo is required, for example 'return' or 'cmd+s'.");
     const app = this.grant(input, call, "full");
     const session = await this.target(app, input, call);
     this.markUsing(app, call);
     const { modifiers, key } = parseCombo(combo);
+    if (MODIFIERS.has(key)) throw new ToolError(`${combo} has no key after the modifiers. For the plus key, send shift+=, for example cmd+shift+=.`);
     const wantsAim = input.element_index !== undefined || input.coordinate !== undefined;
     const aim = wantsAim ? await this.aim(input, session, call) : { pid: session.pid, window_id: session.windowId };
     const repeat = Math.min(Math.max(Math.floor(num(input, "repeat") ?? 1), 1), 50);
@@ -1125,7 +1161,7 @@ export class AgentComputer {
   private async scroll(input: Input, call: Call): Promise<ToolResult> {
     const dy = num(input, "dy") ?? 0;
     const dx = num(input, "dx") ?? 0;
-    if (dy === 0 && dx === 0) throw new ToolError("Give dy (positive scrolls down) or dx (positive scrolls right).");
+    if ((dy === 0) === (dx === 0)) throw new ToolError("Give dy (positive scrolls down) or dx (positive scrolls right), not both.");
     const app = this.grant(input, call, "click");
     const session = await this.target(app, input, call);
     this.markUsing(app, call);
@@ -1144,7 +1180,6 @@ export class AgentComputer {
     const session = await this.target(app, input, call);
     this.markUsing(app, call);
     await this.driverCall(call, "drag", { from_x: from[0], from_y: from[1], to_x: to[0], to_y: to[1], pid: session.pid, window_id: session.windowId, session: DRIVER_SESSION });
-    session.lastPoint = to;
     return ok(text(`Dragged in ${app.name}.`));
   }
 
@@ -1176,18 +1211,20 @@ export class AgentComputer {
 
   private async axFind(input: Input, call: Call): Promise<ToolResult> {
     const app = this.grant(input, call, "read");
-    const session = await this.target(app, input, call);
+    const session = await this.target(app, input, call, true);
     this.markUsing(app, call);
     const title = str(input, "title_contains");
-    const role = str(input, "role")?.toLowerCase();
-    const args: Record<string, unknown> = { pid: session.pid, window_id: session.windowId, tree_format: "elements", include_screenshot: false, session: DRIVER_SESSION };
+    const role = str(input, "role");
+    const args: Record<string, unknown> = { pid: session.pid, window_id: session.windowId, tree_format: "elements", include_screenshot: false, max_elements: MAX_FIND_ELEMENTS, session: DRIVER_SESSION };
     if (title) args.query = title;
     const result = await this.driverCall(call, "get_window_state", args);
-    const parsed = parseSnapshot(result, session.windowId);
+    const parsed = parseSnapshot(result, session.windowId, role);
     if (!parsed) return ok(...result.content.filter((p) => p.type === "text"));
     session.snapshot = parsed.snapshot;
-    const lines = role ? parsed.lines.filter((line) => line.toLowerCase().includes(`] ${role}`) || line.toLowerCase().includes(`] ax${role}`)) : parsed.lines;
-    return ok(text(lines.join("\n") || "No element matches."));
+    const lines = parsed.lines.length ? parsed.lines : ["No element matches."];
+    if (session.closed) lines.unshift(`The window of your last screenshot closed or is not in use now. This is window ${session.windowId}. Call app_screenshot before you act on it.`);
+    if (parsed.truncated) lines.push("… The search did not reach the end of the window, so an element can be missing here.");
+    return ok(text(lines.join("\n")));
   }
 
   private async listWindows(input: Input, call: Call): Promise<ToolResult> {
@@ -1360,7 +1397,7 @@ export class AgentComputer {
   }
 
   private async screenKey(input: Input, call: Call): Promise<ToolResult> {
-    const combo = str(input, "combo") ?? str(input, "key");
+    const combo = str(input, "combo");
     if (!combo) throw new ToolError("combo is required, for example 'return' or 'cmd+s'.");
     const { modifiers, key } = parseCombo(combo);
     if (isSystemCombo({ modifiers, key })) {
@@ -1379,7 +1416,7 @@ export class AgentComputer {
   private async screenScroll(input: Input, call: Call): Promise<ToolResult> {
     const dy = num(input, "dy") ?? 0;
     const dx = num(input, "dx") ?? 0;
-    if (dy === 0 && dx === 0) throw new ToolError("Give dy (positive scrolls down) or dx (positive scrolls right).");
+    if ((dy === 0) === (dx === 0)) throw new ToolError("Give dy (positive scrolls down) or dx (positive scrolls right), not both.");
     const at = this.screenPoint(input);
     const app = await this.screenApp(call, "click", [at]);
     const [direction, amount] = dy !== 0 ? [dy > 0 ? "down" : "up", Math.abs(dy)] : [dx > 0 ? "right" : "left", Math.abs(dx)];

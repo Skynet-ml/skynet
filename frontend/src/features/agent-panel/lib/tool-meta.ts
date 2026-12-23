@@ -967,8 +967,7 @@ const TOOL_VERBS: Record<string, keyof typeof VERB_KEYS> = {
 
 /** The step's label: its verb for a known tool, in the running or done form, else its title. */
 export function getToolLabel(tool: string, status: "running" | "done" | "error"): string {
-  const verb =
-    TOOL_VERBS[tool] ?? (TOOL_META[tool] || TOOL_TITLES[tool] ? undefined : nativeTool(tool)?.verb);
+  const verb = TOOL_VERBS[tool] ?? (TOOL_META[tool] || TOOL_TITLES[tool] ? undefined : nativeTool(tool)?.verb);
   if (!verb) return getToolTitle(tool);
   const [running, done] = VERB_KEYS[verb];
   return msg(status === "running" ? running : done);

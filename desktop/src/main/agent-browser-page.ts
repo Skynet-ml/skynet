@@ -62,8 +62,12 @@ export const PAGE_SCRIPT = String.raw`(() => {
       if (type === "search") return "searchbox";
       return "textbox";
     }
-    if (el.isContentEditable && el.getAttribute("contenteditable") !== null) return "textbox";
+    if (editable(el)) return "textbox";
     return LANDMARKS[tag] || null;
+  }
+
+  function editable(el) {
+    return el.isContentEditable && el.hasAttribute("contenteditable");
   }
 
   function hidden(el) {
@@ -77,18 +81,39 @@ export const PAGE_SCRIPT = String.raw`(() => {
     return flat.length > max ? flat.slice(0, max - 1) + "…" : flat;
   }
 
-  function nameOf(el, role) {
+  function secretText(el) {
+    return (editable(el) || el.localName === "textarea") && secret(el);
+  }
+
+  // The text of an element, without the value of a secret field in it. With
+  // "visible" it is the text that the page shows, else all the text.
+  function textOf(el, visible) {
+    if (secretText(el)) return el.textContent.trim() ? "(value hidden)" : "";
+    if (![...el.querySelectorAll("[contenteditable], textarea")].some(secretText)) return (visible ? el.innerText : el.textContent) || "";
+    let text = "";
+    for (const node of el.childNodes) {
+      if (node.nodeType === 3) text += node.textContent.replace(/\s+/g, " ");
+      if (node.nodeType !== 1 || (visible && hidden(node))) continue;
+      const inline = node.localName !== "br" && /^(inline|contents)/.test(getComputedStyle(node).display);
+      text += inline ? textOf(node, visible) : "\n" + textOf(node, visible) + "\n";
+    }
+    return text.replace(/\n\s*\n/g, "\n\n");
+  }
+
+  function nameOf(el, role, read = textOf) {
     const label = el.getAttribute("aria-label");
     if (label) return clip(label, 100);
     const by = el.getAttribute("aria-labelledby");
     if (by) {
-      const text = by.split(/\s+/).map((id) => document.getElementById(id)?.textContent || "").join(" ");
+      const text = by.split(/\s+/).map((id) => document.getElementById(id)).map((target) => (target ? read(target) : "")).join(" ");
       if (text.trim()) return clip(text, 100);
     }
+    // The text of an editor is its value, which can be secret, so it is never the name.
+    if (editable(el)) return clip(el.getAttribute("title") || "", 100);
     const tag = el.tagName.toLowerCase();
     if (tag === "img") return clip(el.getAttribute("alt") || "", 100);
     if (tag === "input" || tag === "textarea" || tag === "select") {
-      if (el.labels && el.labels.length) return clip(el.labels[0].textContent, 100);
+      if (el.labels && el.labels.length) return clip(read(el.labels[0]), 100);
       const type = (el.getAttribute("type") || "").toLowerCase();
       if (["button", "submit", "reset"].includes(type)) return clip(el.value, 100);
       return clip(el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("name") || "", 100);
@@ -96,7 +121,7 @@ export const PAGE_SCRIPT = String.raw`(() => {
     if (role && ["list", "table", "form", "navigation", "main", "banner", "contentinfo", "complementary", "region", "dialog", "row"].includes(role)) {
       return clip(el.getAttribute("title") || "", 100);
     }
-    return clip(el.innerText || el.textContent || el.getAttribute("title") || "", 100);
+    return clip(read(el, true) || read(el) || el.getAttribute("title") || "", 100);
   }
 
   function interactive(el, role) {
@@ -111,7 +136,8 @@ export const PAGE_SCRIPT = String.raw`(() => {
     // A "show password" button turns the field into a text field, so remember it.
     if (el.type === "password") passwords.add(el);
     if (passwords.has(el) || (el.maxLength === 1 && el.inputMode === "numeric")) return true;
-    const hints = [el.getAttribute("autocomplete"), el.getAttribute("name"), el.id, el.getAttribute("placeholder"), nameOf(el, null)];
+    // The raw label text is only tested, never shown. textOf() here would call secret() again without an end.
+    const hints = [el.getAttribute("autocomplete"), el.getAttribute("name"), el.id, el.getAttribute("placeholder"), nameOf(el, null, (label) => label.textContent)];
     return hints.some((hint) => SECRET.test("-" + (hint || "").replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase().replace(/[^a-z0-9א-ת]+/g, "-") + "-"));
   }
 
@@ -123,6 +149,7 @@ export const PAGE_SCRIPT = String.raw`(() => {
       if (el.value) show(el.value);
     }
     if (tag === "select" && el.selectedOptions && el.selectedOptions[0]) show(el.selectedOptions[0].text);
+    if (editable(el) && el.innerText.trim()) show(textOf(el, true));
     if (el.checked === true) parts.push("checked");
     if (el.disabled === true) parts.push("disabled");
     if (tag === "a" && el.href) parts.push("href=" + JSON.stringify(el.getAttribute("href").slice(0, 120)));
@@ -151,6 +178,7 @@ export const PAGE_SCRIPT = String.raw`(() => {
       const text = ownText(el);
       if (text) lines.push("  ".repeat(depth) + "- text " + JSON.stringify(text));
     }
+    if (secretText(el)) return;
     // Leaf controls hold no useful children.
     if (shown && role && ["button", "link", "textbox", "searchbox", "combobox", "option", "img", "heading", "checkbox", "radio"].includes(role)) return;
     for (const child of el.children) walk(child, next, maxDepth, onlyInteractive, lines);
@@ -182,7 +210,7 @@ export const PAGE_SCRIPT = String.raw`(() => {
     },
     text(maxChars) {
       const root = document.querySelector("article") || document.querySelector("main") || document.body;
-      const text = root ? root.innerText : "";
+      const text = root ? textOf(root, true) : "";
       return { text: text.length > maxChars ? text.slice(0, maxChars) : text, cut: text.length > maxChars, title: document.title, url: location.href };
     },
     point(id) {
@@ -223,7 +251,8 @@ export const PAGE_SCRIPT = String.raw`(() => {
       return { secret: secret(el) };
     },
     hasText(text) {
-      return (document.body ? document.body.innerText : "").includes(text);
+      // The check must see only what the agent may see, or it could guess a hidden value letter by letter.
+      return (document.body ? textOf(document.body, true) : "").includes(text);
     },
     viewport() {
       return { width: innerWidth, height: innerHeight };

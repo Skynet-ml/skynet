@@ -63,12 +63,12 @@ import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/shared/ui/primitives/sheet";
 import {
   ignoreForeignPress,
+  openMenuByKey,
   SIDEBAR_ROW_ACTIVE_CLASS,
   SIDEBAR_ROW_CLASS,
   SIDEBAR_ROW_HIT_CLASS,
   SIDEBAR_ROW_IDLE_CLASS,
 } from "@/shared/ui/sidebar-row";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { applyChatOrder, reorderChatIds } from "../lib/chat-order";
 import {
@@ -326,29 +326,6 @@ export async function deleteChat(
 }
 
 /**
- * Open the focused element's right-click menu with Shift+F10 or the menu key.
- * macOS sends no contextmenu event for these keys, so this sends one.
- *
- * Args:
- *   e: The key press; one that comes from a child, such as a row, is ignored.
- */
-function openMenuByKey(e: React.KeyboardEvent<HTMLElement>) {
-  if (e.target !== e.currentTarget) return;
-  if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
-  e.preventDefault();
-  const box = e.currentTarget.getBoundingClientRect();
-  e.currentTarget.dispatchEvent(
-    new MouseEvent("contextmenu", {
-      bubbles: true,
-      cancelable: true,
-      clientX: box.left + box.width / 2,
-      // A scrolled list starts above the window.
-      clientY: Math.max(box.top, 0) + 16,
-    }),
-  );
-}
-
-/**
  * The sidebar's Chats view: the agent chat history. A click opens the chat full screen.
  *
  * Args:
@@ -437,11 +414,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
       case "status":
         natural = bucketChats(rows, CHAT_STATUS_ORDER, (row) =>
           chatStatus(row.id, chatActivity, unreadIds),
-        ).map((bucket) => ({
-          key: `status:${bucket.key}`,
-          items: bucket.items,
-          status: bucket.key,
-        }));
+        ).map((bucket) => ({ key: `status:${bucket.key}`, items: bucket.items, status: bucket.key }));
         break;
       case "environment":
         natural = bucketChats(rows, CHAT_ENVIRONMENT_ORDER, (row) =>
@@ -533,7 +506,9 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
   );
 
   // The chats of the group whose "Delete all chats" waits for the user's confirm.
-  const [deletingIds, setDeletingIds] = React.useState<readonly string[] | null>(null);
+  // The ids stay after the dialog closes, so its count does not change while it fades out.
+  const [deletingIds, setDeletingIds] = React.useState<readonly string[]>([]);
+  const [confirmingDelete, setConfirmingDelete] = React.useState(false);
   const removeAll = async (ids: readonly string[]) => {
     let deleted = 0;
     for (const id of ids) if (await deleteChat(id, store.remove)) deleted += 1;
@@ -825,7 +800,10 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
               "delete-all",
               Trash,
               formatMsg("sidebar.chats.delete_all", { count: items.length }),
-              () => setDeletingIds(items.map((row) => row.id)),
+              () => {
+                setDeletingIds(items.map((row) => row.id));
+                setConfirmingDelete(true);
+              },
               { destructive: true },
             )}
           </>
@@ -923,16 +901,17 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
         </ContextMenuContent>
       </ContextMenu>
       <ConfirmDialog
-        open={deletingIds !== null}
-        onOpenChange={(open) => !open && setDeletingIds(null)}
+        open={confirmingDelete}
+        onOpenChange={setConfirmingDelete}
         variant="danger"
-        title={msg("sidebar.chats.delete_all_title")}
+        title={formatMsg("sidebar.chats.delete_all_title", { count: deletingIds.length })}
         description={msg("sidebar.chats.delete_all_body")}
         confirmLabel={msg("auto.features.agent.panel.components.conversationdrawer.delete")}
         cancelLabel={msg("auto.features.agent.panel.components.conversationdrawer.cancel")}
         onConfirm={() => {
-          if (deletingIds) void removeAll(deletingIds);
-          setDeletingIds(null);
+          // A second click while the dialog fades out must not delete again.
+          if (confirmingDelete) void removeAll(deletingIds);
+          setConfirmingDelete(false);
         }}
       />
     </>

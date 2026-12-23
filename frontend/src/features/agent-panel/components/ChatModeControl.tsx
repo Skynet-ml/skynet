@@ -7,12 +7,7 @@ import { formatMsg } from "@/shared/lib/messages";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { cn } from "@/shared/lib/utils";
 
-import {
-  CHAT_MODES,
-  CHAT_MODE_DESCRIPTION,
-  CHAT_MODE_HUE,
-  CHAT_MODE_LABEL,
-} from "@/shared/lib/chat-mode";
+import { CHAT_MODES, CHAT_MODE_DESCRIPTION, CHAT_MODE_HUE, CHAT_MODE_LABEL } from "@/shared/lib/chat-mode";
 import type { ChatMode } from "../lib/types";
 
 interface ChatModeControlProps {

@@ -50,12 +50,7 @@ from ...storage.scratch_files import ScratchFiles
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import agent_history
-from ..routers.agent_history import (
-    _fork_metadata,
-    create_agent_history_router,
-    ends_on_question,
-    row_workspace,
-)
+from ..routers.agent_history import _fork_metadata, create_agent_history_router, ends_on_question, row_workspace
 from ..routers.generalist_agent import _change_chat_environment, _chat_environment, _plain_chat_state
 
 _ALICE = AuthenticatedUser(username="alice", role="user", groups=())

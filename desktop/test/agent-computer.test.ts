@@ -59,6 +59,14 @@ class FakeDriver implements DriverClient {
   screen: Record<string, unknown>[] = [win(21, 101, 1, [0, 0, 1000, 800]), win(22, 103, 0, [0, 0, 1000, 800])];
   /** Windows above the normal layer, which the driver lists only for their own pid. */
   floating: Record<string, unknown>[] = [];
+  /** Windows that closed: the driver no longer lists them. */
+  closed = new Set<number>();
+  /** The window's elements; get_window_state returns the first max_elements of them, 250 by default. */
+  elements: Record<string, unknown>[] = [
+    { element_index: 0, element_token: "s1:0", role: "AXWindow", label: "Notes", depth: 0, frame: { x: 0, y: 0, width: 800, height: 600 } },
+    { element_index: 1, element_token: "s1:1", role: "AXButton", label: "New Note", depth: 1, frame: { x: 10, y: 20, width: 30, height: 10 } },
+    { element_index: 2, element_token: "s1:2", role: "AXTextArea", value: "hello", depth: 1 },
+  ];
   /** Runs before each driver answer, so a test can act in the middle of a call. */
   before: (tool: string) => void | Promise<void> = () => {};
 
@@ -76,7 +84,7 @@ class FakeDriver implements DriverClient {
             { window_id: 7, pid: args.pid, layer: 0, bounds: { x: 0, y: 0, width: 800, height: 600 }, title: "Back", z_index: 1, is_on_screen: true },
             { window_id: 9, pid: args.pid, layer: 0, bounds: { x: 0, y: 0, width: 800, height: 600 }, title: "Front", z_index: 5, is_on_screen: true },
             { window_id: 11, pid: args.pid, layer: 0, bounds: { x: 0, y: 0, width: 800, height: 600 }, title: "Hidden", z_index: 9, is_on_screen: false },
-          ],
+          ].filter((w) => !this.closed.has(w.window_id as number)),
         });
       case "get_window_state":
         return {
@@ -86,11 +94,8 @@ class FakeDriver implements DriverClient {
           ],
           structuredContent: {
             snapshot_id: "s1",
-            elements: [
-              { element_index: 0, element_token: "s1:0", role: "AXWindow", label: "Notes", depth: 0, frame: { x: 0, y: 0, width: 800, height: 600 } },
-              { element_index: 1, element_token: "s1:1", role: "AXButton", label: "New Note", depth: 1, frame: { x: 10, y: 20, width: 30, height: 10 } },
-              { element_index: 2, element_token: "s1:2", role: "AXTextArea", value: "hello", depth: 1 },
-            ],
+            elements: this.elements.slice(0, (args.max_elements as number | undefined) ?? 250),
+            truncated: this.elements.length > ((args.max_elements as number | undefined) ?? 250),
           },
         };
       case "get_desktop_state":
@@ -518,6 +523,143 @@ describe("AgentComputer actions", () => {
     expect(textOf(result)).toMatch(/\[1\] AXButton "New Note"/);
     expect(textOf(result)).not.toMatch(/AXTextArea/);
     expect(driver.calls.at(-1)?.args).toMatchObject({ query: "New", include_screenshot: false });
+  });
+
+  const many = (count: number) => Array.from({ length: count }, (_, i) => ({ element_index: i, element_token: `s1:${i}`, role: i === count - 1 ? "AXButton" : "AXStaticText", label: `e${i}` }));
+
+  it("finds a role after the first 250 elements, and says when a read is not complete", async () => {
+    const { driver, computer } = await ready();
+    driver.elements = many(300);
+    expect(textOf(await computer.run("chat-1", "app_screenshot", { app: "Notes" }))).toMatch(/more elements\. Use app_ax_find/);
+    const found = textOf(await computer.run("chat-1", "app_ax_find", { app: "Notes", role: "button" }));
+    expect(found).toBe('[299] AXButton "e299"');
+    expect(textOf(await computer.run("chat-1", "app_ax_find", { app: "Notes", role: "AXStaticText" }))).toMatch(/… 49 more elements/);
+    driver.elements = many(2001);
+    const cut = textOf(await computer.run("chat-1", "app_ax_find", { app: "Notes", role: "button" }));
+    expect(cut).toMatch(/No element matches\.\n… The search did not reach the end of the window/);
+  });
+
+  it("refuses an action with no usable target, and never repeats the last point", async () => {
+    const { driver, computer } = await ready();
+    await computer.run("chat-1", "app_screenshot", { app: "Notes" });
+    await computer.run("chat-1", "app_click", { app: "Notes", element_index: 1 });
+    await computer.run("chat-1", "app_drag", { app: "Notes", coordinate: [1, 2], to_coordinate: [3, 4] });
+    driver.calls = [];
+    const steps = [
+      { action: "click" },
+      { action: "click", element_index: "9" },
+      { action: "type", text: "x", element_index: "9" },
+      { action: "type", text: "x", element_index: "9", target: "focused" },
+      { action: "key", combo: "tab", element_index: "9" },
+      { action: "scroll", dy: 1, element_index: "9" },
+    ];
+    for (const step of steps) {
+      const result = await computer.run("chat-1", "app_batch", { app: "Notes", actions: [step] });
+      expect(result.isError, JSON.stringify(step)).toBe(true);
+      expect(textOf(result)).toMatch(/Give coordinate or element_index/);
+    }
+    expect((await computer.run("chat-1", "app_click", { app: "Notes" })).isError).toBe(true);
+    const window = await computer.run("chat-1", "app_batch", { app: "Notes", actions: [{ action: "click", coordinate: [1, 1], window_id: "7" }] });
+    expect(textOf(window)).toMatch(/window_id must be a number/);
+    expect(driver.tools().filter((t) => !t.startsWith("list_"))).toEqual([]);
+  });
+
+  it("sends nothing to another window after the last one closes, until a new screenshot", async () => {
+    const { driver, computer } = await ready();
+    await computer.run("chat-1", "app_screenshot", { app: "Notes" });
+    driver.closed.add(9);
+    driver.calls = [];
+    // The second round shows that the refusal lasts, and that a search alone does not end it.
+    for (let round = 0; round < 2; round++) {
+      for (const [tool, input] of [
+        ["app_click", { coordinate: [1, 1] }],
+        ["app_type", { text: "x" }],
+        ["app_key", { combo: "tab" }],
+        ["app_scroll", { dy: 1 }],
+        ["app_drag", { coordinate: [1, 1], to_coordinate: [2, 2] }],
+        ["app_menu", { path: ["File"] }],
+        ["app_zoom", { region: [0, 0, 1, 1] }],
+      ] as const) {
+        const result = await computer.run("chat-1", tool, { app: "Notes", ...input });
+        expect(result.isError, tool).toBe(true);
+        expect(textOf(result)).toMatch(/window of your last screenshot of Notes closed.*app_screenshot/);
+      }
+      expect(textOf(await computer.run("chat-1", "app_ax_find", { app: "Notes" }))).toMatch(/This is window 7/);
+    }
+    driver.fail.add("get_window_state");
+    expect((await computer.run("chat-1", "app_screenshot", { app: "Notes" })).isError).toBe(true);
+    driver.fail.clear();
+    expect((await computer.run("chat-1", "app_click", { app: "Notes", coordinate: [1, 1] })).isError).toBe(true);
+    expect(new Set(driver.tools())).toEqual(new Set(["list_apps", "list_windows", "get_window_state"]));
+    expect(textOf(await computer.run("chat-1", "app_screenshot", { app: "Notes" }))).toMatch(/window 7/);
+    expect((await computer.run("chat-1", "app_click", { app: "Notes", coordinate: [1, 1] })).isError).toBeFalsy();
+    expect(driver.calls.at(-1)).toMatchObject({ tool: "click", args: { window_id: 7 } });
+  });
+
+  it("asks for a new screenshot after the app restarts", async () => {
+    const { driver, computer } = await ready();
+    await computer.run("chat-1", "app_screenshot", { app: "Notes" });
+    driver.apps = APPS.map((app) => (app.name === "Notes" ? { ...app, pid: 201 } : app));
+    expect(textOf(await computer.run("chat-1", "app_click", { app: "Notes", coordinate: [1, 1] }))).toMatch(/window of your last screenshot of Notes closed/);
+    expect(driver.tools()).not.toContain("click");
+    // A window that the agent names is its own choice.
+    expect((await computer.run("chat-1", "app_click", { app: "Notes", coordinate: [1, 1], window_id: 7 })).isError).toBeFalsy();
+  });
+
+  it("open_application keeps the refusal", async () => {
+    for (const closes of [true, false]) {
+      const { driver, computer } = await ready();
+      await computer.run("chat-1", "app_screenshot", { app: "Notes" });
+      if (closes) driver.closed.add(9);
+      await computer.run("chat-1", "open_application", { app: "Notes" });
+      expect(textOf(await computer.run("chat-1", "app_click", { app: "Notes", coordinate: [1, 1] }))).toMatch(/nothing was sent/);
+      expect(driver.tools()).not.toContain("click");
+      await computer.run("chat-1", "app_screenshot", { app: "Notes" });
+      expect((await computer.run("chat-1", "app_click", { app: "Notes", coordinate: [1, 1] })).isError).toBeFalsy();
+    }
+  });
+
+  it("an app restart keeps the refusal after no window", async () => {
+    const { driver, computer } = await ready();
+    await computer.run("chat-1", "app_screenshot", { app: "Notes" });
+    [7, 9, 11].forEach((w) => driver.closed.add(w));
+    const none = textOf(await computer.run("chat-1", "app_click", { app: "Notes", coordinate: [1, 1] }));
+    expect.soft(none).toMatch(/has no window\. Call open_application/);
+    driver.closed.clear();
+    driver.apps = APPS.map((app) => (app.name === "Notes" ? { ...app, pid: 201 } : app));
+    expect(textOf(await computer.run("chat-1", "app_click", { app: "Notes", coordinate: [1, 1] }))).toMatch(/nothing was sent/);
+    expect(driver.tools()).not.toContain("click");
+  });
+
+  it("opening an app with no screenshot yet does not block keys", async () => {
+    const { computer } = await ready();
+    await computer.run("chat-1", "open_application", { app: "Notes" });
+    expect((await computer.run("chat-1", "app_key", { app: "Notes", combo: "cmd+n" })).isError).toBeFalsy();
+  });
+
+  it("a scroll refuses both axes", async () => {
+    const { driver, computer } = await ready();
+    expect.soft((await computer.run("chat-1", "app_scroll", { app: "Notes", dy: 2, dx: 3 })).isError).toBe(true);
+    expect.soft(textOf(await computer.run("chat-1", "scroll", { coordinate: [1, 1], dy: 2, dx: 3 }))).toMatch(/not both/);
+    expect(driver.tools()).not.toContain("scroll");
+  });
+
+  it("a combo with no key after the modifiers is refused", async () => {
+    const { driver, computer } = await ready();
+    expect(textOf(await computer.run("chat-1", "app_key", { app: "Notes", combo: "cmd++" }))).toMatch(/shift\+=/);
+    expect(driver.tools()).not.toContain("press_key");
+  });
+
+  it("ignores inputs that no tool offers", async () => {
+    const { driver, computer } = await ready();
+    await computer.run("chat-1", "app_type", { app: "Notes", text: "x", overwrite_existing: true });
+    expect(driver.tools()).toContain("type_text");
+    expect(driver.tools()).not.toContain("hotkey");
+    const key = await computer.run("chat-1", "app_batch", { app: "Notes", actions: [{ action: "key", key: "tab" }] });
+    expect(textOf(key)).toMatch(/combo is required/);
+    expect(textOf(await computer.run("chat-1", "key", { key: "tab" }))).toMatch(/combo is required/);
+    driver.apps = [...APPS].reverse();
+    expect(textOf(await computer.run("chat-1", "list_apps", { running_first: false })).split("\n").at(-1)).toMatch(/Calculator/);
   });
 
   it("lists apps and windows", async () => {
