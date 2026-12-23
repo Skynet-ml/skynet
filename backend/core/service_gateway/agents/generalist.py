@@ -6590,7 +6590,7 @@ async def _drive_generalist_agent(
                     owner=approval_owner,
                     # A subagent cannot ask the user, as a Pi subagent cannot: the CLI gets no answers at once.
                     ask_input=None,
-                    turn_settings=CliTurnSettings(effort=effort),
+                    turn_settings=CliTurnSettings(effort=effort, code_mode=code_mode),
                     subagent_excluded=SUBAGENT_EXCLUDED_TOOLS,
                     subagent_prompt=program.signature.instructions,
                     # A task that starts with "/" (a path, or "/review ...") is never the CLI's own command.

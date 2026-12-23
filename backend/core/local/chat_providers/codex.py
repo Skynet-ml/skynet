@@ -223,6 +223,7 @@ def thread_config(config: SessionConfig) -> dict[str, Any]:
     """
     return {
         **_THREAD_CONFIG,
+        **({"features.code_mode": True} if config.code_mode else {}),
         f"mcp_servers.{config.mcp.name}": {
             "url": config.mcp.url,
             "bearer_token_env_var": TOKEN_ENV,

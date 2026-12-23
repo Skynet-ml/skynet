@@ -2324,3 +2324,36 @@ async def test_a_turn_and_an_update_of_one_cli_never_overlap(monkeypatch: pytest
     assert claims == [False]
     assert cli_busy.begin_update("fake")
     cli_busy.end_update("fake")
+
+
+async def test_the_code_mode_switch_of_each_message_reaches_the_cli(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The prewarm and each turn get the switch as it is at that moment.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id="s1", stop_reason="end_turn")))
+    prewarmed: list[SessionConfig] = []
+
+    async def prewarm(config: SessionConfig) -> bool:
+        """Record the prewarm's config.
+
+        Args:
+            config: The draft's config.
+
+        Returns:
+            True.
+        """
+        prewarmed.append(config)
+        return True
+
+    monkeypatch.setattr(factory, "prewarm", prewarm, raising=False)
+    for code_mode in (False, True, False):
+        settings = cli_turn.CliTurnSettings(code_mode=code_mode)
+        assert await cli_turn.prewarm_host_cli("fake/m1", ChatMode.AUTO, settings)
+        await _turn(tmp_path, [], settings=settings)
+    assert [config.code_mode for config in prewarmed] == [False, True, False]
+    assert [config.code_mode for session in factory.sessions for config in session.configs] == [False, True, False]

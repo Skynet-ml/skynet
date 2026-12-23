@@ -1153,3 +1153,39 @@ async def test_an_effort_codex_does_not_take_is_left_out(tmp_path: Path, fake_co
         await session.close()
     turn = _sent(tmp_path, "turn/start")
     assert "effort" not in turn
+
+
+@pytest.mark.parametrize("resume_id", [None, "thr_old"])
+async def test_the_code_mode_switch_sets_one_key_of_the_thread(
+    tmp_path: Path, fake_codex: Path, resume_id: str | None
+) -> None:
+    """The switch adds one key to a new and a resumed thread, and off sends the config of today.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        resume_id: The thread to resume, if any.
+    """
+    threads = []
+    for code_mode in (False, True, False):
+        session = codex.CodexChatSession(str(fake_codex))
+        try:
+            await _run(session, _config(tmp_path, "text", resume_id=resume_id, code_mode=code_mode))
+        finally:
+            await session.close()
+        assert _log(tmp_path)[-1] is not None
+        method = "thread/resume" if resume_id else "thread/start"
+        threads.append([row for row in _log(tmp_path) if row.get("method") == method][-1]["params"])
+    off, on, off_again = threads
+    assert not [key for key in off["config"] if "code_mode" in key]
+    assert on == {**off, "config": {**off["config"], "features.code_mode": True}}
+    assert off_again == off
+    starts = [row["argv"] for row in _log(tmp_path) if "argv" in row]
+    assert starts == [starts[0]] * 3
+
+
+def test_only_the_clis_with_a_known_code_mode_read_the_switch() -> None:
+    """Every other CLI's module never reads the switch, so its start cannot depend on it."""
+    folder = Path(codex.__file__).parent
+    readers = {path.stem for path in folder.glob("*.py") if "config.code_mode" in path.read_text(encoding="utf-8")}
+    assert readers == {"claude", "codex", "opencode", "pi"}

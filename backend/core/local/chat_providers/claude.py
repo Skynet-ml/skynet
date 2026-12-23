@@ -1045,11 +1045,12 @@ def claude_settings(config: SessionConfig) -> dict[str, Any]:
         config: The session config.
 
     Returns:
-        The fast mode and thinking-summary settings.
+        The fast mode, thinking-summary and code mode settings.
     """
     return {
         **({"fastMode": True} if config.options.fast_mode else {}),
         "showThinkingSummaries": True,
+        **({"env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}} if config.code_mode else {}),
     }
 
 
@@ -1983,12 +1984,25 @@ class ClaudeCodeSession:
             # The CLI answers control requests while the turn runs, so the title lands in about a second.
             await self._ask_title()
         final: TurnCompleted | None = None
+        streamed = False
         async for event in self._stream_turn():
             if isinstance(event, TurnCompleted):
                 final = event
             else:
+                streamed = True
                 yield event
         assert final is not None
+        if (
+            resume_id
+            and not reused
+            and not streamed
+            and not config.code_mode
+            and final.stop_reason == "error"
+            and "code mode" in (final.error or "").lower()
+        ):
+            # Claude Code refuses to resume a code mode session with code mode off, so the
+            # switch can only apply in a new session.
+            final = TurnCompleted(resume_id=None, stop_reason="error", error=final.error, resume_failed=True)
         if final.stop_reason == "end_turn":
             await self._ask_context_usage()
             for event in await self._read_after_result(prompt, bool(config.attachments)):

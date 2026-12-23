@@ -277,6 +277,7 @@ def test_a_mac_app_turn_passes_the_composer_options_to_the_cli(
         "interaction_mode": "plan",
         "reasoning_effort": "high",
         "fast_mode": True,
+        "code_mode": True,
     }
     assert client.post("/optimizations/generalist-agent", json=body).status_code == 200
     settings = seen[0]["cli_settings"]
@@ -286,7 +287,7 @@ def test_a_mac_app_turn_passes_the_composer_options_to_the_cli(
     assert callable(settings.on_wake)
     assert dataclasses.replace(
         settings, title_message="", on_title=None, on_wake=None, on_lost=None
-    ) == CliTurnSettings(effort="high", fast_mode=True, interaction_mode="plan")
+    ) == CliTurnSettings(effort="high", fast_mode=True, interaction_mode="plan", code_mode=True)
 
 
 def test_an_edit_rewinds_the_cli_to_the_session_index_of_the_last_kept_turn(

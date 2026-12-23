@@ -465,6 +465,12 @@ elif scenario == "multi":
 elif scenario == "sleep":
     delta("text_delta", "text", "working")
     time.sleep(600)
+elif scenario == "refuse":
+    message = "This session was started in code mode. Turn on code mode to resume it."
+    if "--resume" not in sys.argv or "CODE_MODE" in sys.argv[sys.argv.index("--settings") + 1]:
+        message = "Something else about code mode"
+    print(message, file=sys.stderr)
+    sys.exit(1)
 elif scenario == "crash":
     sys.stderr.write("fatal: boom\n")
     sys.stderr.flush()
@@ -2714,3 +2720,89 @@ async def test_a_wake_turn_with_no_woken_cli_fails_without_a_start(
     assert events[-1].stop_reason == "error"
     assert events[-1].resume_failed
     assert not await asyncio.to_thread(fake_cli.exists)
+
+
+_CODE_MODE_SETTINGS = {"showThinkingSummaries": True, "env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}}
+
+
+async def test_the_code_mode_switch_goes_only_to_the_settings_of_the_started_cli(
+    fake_cli: Path, tmp_path: Path
+) -> None:
+    """The switch changes one argument, and off starts the CLI with the arguments of today.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
+    for code_mode in (False, True):
+        session = claude.PROVIDER.create()
+        await _collect(session, _config(tmp_path, "text", code_mode=code_mode))
+        await session.close()
+    off, on = _log(fake_cli, "argv")
+    place = off.index("--settings") + 1
+    assert json.loads(off[place]) == {"showThinkingSummaries": True}
+    assert json.loads(on[place]) == _CODE_MODE_SETTINGS
+    assert claude.claude_settings(_config(tmp_path, "text")) == {"showThinkingSummaries": True}
+
+
+async def test_a_changed_code_mode_switch_replaces_the_kept_cli(fake_cli: Path, tmp_path: Path, no_live: None) -> None:
+    """The next message after a switch change resumes the session in a new CLI with the new value.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+    """
+    _save_session(tmp_path)
+    pid = await _first_turn(tmp_path)
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _kept_config(tmp_path, resume_id="sess-1", code_mode=True))
+    await session.close()
+    assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
+    first, second = _log(fake_cli, "argv")
+    assert json.loads(first[first.index("--settings") + 1]) == {"showThinkingSummaries": True}
+    assert json.loads(second[second.index("--settings") + 1]) == _CODE_MODE_SETTINGS
+    assert second[second.index("--resume") + 1] == "sess-1"
+    assert await _gone(pid)
+
+
+async def test_a_spare_with_the_other_code_mode_stays_parked(fake_cli: Path, tmp_path: Path, no_spare: None) -> None:
+    """A turn never takes a prewarmed CLI that has the other switch value.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_spare: Clears the parked spare.
+    """
+    assert await claude.prewarm(_config(tmp_path, "text"))
+    spare = claude._spare
+    assert spare is not None
+    session = claude.PROVIDER.create()
+    await _collect(session, _config(tmp_path, "text", code_mode=True))
+    await session.close()
+    assert claude._spare is spare
+    await claude._drop_spare(spare)
+    claude._spare = None
+
+
+@pytest.mark.parametrize(("code_mode", "failed"), [(False, True), (True, False)])
+async def test_a_refused_resume_after_the_switch_went_off_is_a_failed_resume(
+    fake_cli: Path, tmp_path: Path, code_mode: bool, failed: bool
+) -> None:
+    """Claude Code's refusal lets the chat go on in a new session, and other errors stay errors.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        code_mode: The switch.
+        failed: Whether the turn must end as a failed resume.
+    """
+    _save_transcript(tmp_path, claude.project_folder_name(tmp_path))
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _config(tmp_path, "refuse", resume_id="old-sess", code_mode=code_mode))
+    await session.close()
+    [done] = [event for event in events if isinstance(event, TurnCompleted)]
+    assert done.stop_reason == "error"
+    assert "code mode" in (done.error or "")
+    assert done.resume_failed is failed
+    assert (done.resume_id is None) is failed
