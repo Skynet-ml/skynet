@@ -71,6 +71,7 @@ from core.api.routers import generalist_agent as agent
 from core.api.routers._helpers import sse_from_events
 from core.api.tests.test_app_integration import _make_mock_job_store, _make_mock_worker
 from core.api.tests.test_generalist_persistence import _StubStore, _helper_start
+from core.api.tests.test_late_reply_order import honor_row_locks
 from core.config import settings
 from core.registry import ServiceRegistry
 from core.service_gateway.agents.chat_stop import TurnEnd
@@ -78,6 +79,7 @@ from core.storage.models import AgentConversationModel, AgentMessageModel, Base
 
 settings.local_mode = sys.argv[2] == "local"
 engine = create_engine("sqlite:///" + sys.argv[3])
+honor_row_locks(engine)
 Base.metadata.create_all(engine)
 agent.queue_conversation_embed = lambda *args, **kwargs: None
 with Session(engine) as session:
