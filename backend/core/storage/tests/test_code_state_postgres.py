@@ -190,3 +190,27 @@ def test_a_save_that_waits_for_a_newer_turn_writes_nothing(database: Engine) -> 
     assert waited
     state.save("new", SavedMachine("k", b"new"))
     assert state.begin("last").machine == SavedMachine("k", b"new")
+
+
+def test_a_mark_that_waits_for_a_newer_turn_is_still_written(database: Engine) -> None:
+    """The newer turn did not see the mark, so the turn after it tells the model, and only once.
+
+    Args:
+        database: The database.
+    """
+    state, answers = CodeState(database, "a", "alice"), []
+    state.begin("old")
+    mark = threading.Thread(target=lambda: answers.append(state.mark_unsaved("old")))
+    with Session(database) as newer:
+        newer.execute(update(AgentCodeStateModel).values(turn="new"))
+        mark.start()
+        mark.join(1)
+        waited = mark.is_alive()
+        newer.commit()
+    mark.join()
+    assert (waited, answers) == (True, [False])
+    state.save("new", SavedMachine("k", b"new"))
+    loaded = state.begin("told")
+    assert (loaded.machine, len(loaded.unsaved)) == (SavedMachine("k", b"new"), 1)
+    state.save("told", None, told=loaded.unsaved)
+    assert not state.begin("last").unsaved

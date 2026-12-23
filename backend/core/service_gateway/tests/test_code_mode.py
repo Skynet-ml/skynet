@@ -16,13 +16,14 @@ import shutil
 import threading
 import time
 from collections import Counter
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Collection
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import Mock
+from uuid import uuid4
 
 import dspy
 import pytest
@@ -1289,8 +1290,17 @@ class _Store:
         """
         self.machine = machine
         self.turn = ""
-        self.unsaved = False
+        self.marks: dict[str, str] = {}
         self.outputs: dict[str, str] = {}
+
+    @property
+    def unsaved(self) -> bool:
+        """Say whether the next turn gets a note.
+
+        Returns:
+            Whether there is a mark.
+        """
+        return bool(self.marks)
 
     def begin(self, turn: str, *, ran_before: bool = False) -> LoadedMachine:
         """Take the turn as the newest one.
@@ -1303,10 +1313,10 @@ class _Store:
             What the earlier turns left.
         """
         self.turn = turn
-        return LoadedMachine(self.machine, self.unsaved)
+        return LoadedMachine(self.machine, tuple(self.marks))
 
     def mark_unsaved(self, turn: str) -> bool:
-        """Note that the machine gets old.
+        """Mark a script that can change variables.
 
         Args:
             turn: The turn's id.
@@ -1314,21 +1324,24 @@ class _Store:
         Returns:
             Whether the turn is the newest one.
         """
-        if turn != self.turn:
-            return False
-        self.unsaved = True
-        return True
+        self.marks[str(uuid4())] = turn
+        return turn == self.turn
 
-    def save(self, turn: str, machine: SavedMachine | None, *, unsaved: bool = False) -> None:
+    def save(
+        self, turn: str, machine: SavedMachine | None, *, unsaved: bool = False, told: Collection[str] = ()
+    ) -> None:
         """Keep the machine of the newest turn, and end the turn.
 
         Args:
             turn: The turn's id.
             machine: The machine, or ``None`` to leave the old one.
             unsaved: Whether the machine misses changes.
+            told: The marks that the model knows of.
         """
+        gone = not unsaved and (turn == self.turn or machine is None)
+        self.marks = {name: own for name, own in self.marks.items() if name not in told and not (gone and own == turn)}
         if turn == self.turn:
-            self.turn, self.unsaved = "", unsaved
+            self.turn = ""
             self.machine = machine or self.machine
 
     def write_output(self, name: str, text: str) -> bool:
@@ -1671,8 +1684,11 @@ async def test_the_model_gets_each_note_about_its_variables_once(last: str, stop
 @pytest.mark.parametrize("load", ["ok", "fails once", "always fails"])
 @pytest.mark.parametrize("save", ["ok", "fails", "not reached"])
 @pytest.mark.parametrize("end", ["normal", "script error", "stop", "time limit", "app quit"])
+@pytest.mark.parametrize(
+    "order", ["alone", "newer before the script", "newer after the start", "newer ends first", "newer between scripts"]
+)
 async def test_a_change_that_the_next_turn_does_not_see_gives_a_note(
-    monkeypatch: pytest.MonkeyPatch, load: str, save: str, end: str
+    monkeypatch: pytest.MonkeyPatch, load: str, save: str, end: str, order: str
 ) -> None:
     """The next turn sees what the script left, or the model reads a note, and never both.
 
@@ -1681,8 +1697,9 @@ async def test_a_change_that_the_next_turn_does_not_see_gives_a_note(
         load: How the start of the turn reads the store.
         save: How the end of the turn writes it.
         end: How the script and its turn end.
+        order: When a newer turn starts and ends, if there is one.
     """
-    first, turn, last, clean = _turns(_chat_db(), 4)
+    first, turn, newer, last, clean = _turns(_chat_db(), 5)
     await first.ready()
     await _script(first, b"one")
     await first.code_mode.close()
@@ -1707,26 +1724,58 @@ async def test_a_change_that_the_next_turn_does_not_see_gives_a_note(
     if save == "fails":
         monkeypatch.setattr(turn.code_mode._store, "save", Mock(side_effect=lost))
     left, read = b"one", ""
-    if load != "always fails" or (await turn.handlers.code_step({"step": "tools"}))["ok"]:
+
+    async def newer_ends() -> str:
+        """Run a script in the newer turn, and end that turn.
+
+        Returns:
+            What the model read.
+        """
+        text = await _script(newer, b"newer")
+        await newer.code_mode.close()
+        return text
+
+    runs = load != "always fails" or (await turn.handlers.code_step({"step": "tools"}))["ok"]
+    if runs:
         await turn.ready(restored=None)
+        if order == "newer between scripts":
+            await _script(turn, b"half", "code-0")
+        if order not in ("alone", "newer after the start"):
+            await newer.ready(restored=True)
+        if order == "newer between scripts":
+            read += await newer_ends()
         assert (await turn.handlers.code_step({"step": "start", "run": "code-1", "code": "1"}))["ok"]
+        if order == "newer after the start":
+            await newer.ready(restored=True)
+        elif order == "newer ends first":
+            read += await newer_ends()
         left = b"two"
         turn.state = {"key": "k", "data": base64.b64encode(left).decode()}
         if end == "normal":
-            read = (await turn.end(value=1))["text"]
+            read += (await turn.end(value=1))["text"]
         elif end == "script error":
-            read = (await turn.end(error="Error: a"))["error"]
+            read += (await turn.end(error="Error: a"))["error"]
         elif end == "time limit":
-            read = (await turn.end(stopped="compute"))["error"]
+            read += (await turn.end(stopped="compute"))["error"]
     else:
         assert _wire_tools(turn.handlers) == {_READ, _WRITE, "submit"}
     if save != "not reached" and end != "app quit":
         await turn.code_mode.close()
+    if runs and order in ("newer before the script", "newer after the start"):
+        read += await newer_ends()
     seen = _sent_state(await last.ready(restored=True))
     read += await _script(last, b"three")
-    assert (_OLD in read) is (seen != left)
+    told = read.count(_OLD) + read.count(code_mode_text_module.REPLY_NOT_KEPT)
+    # A newer turn between two scripts tells of the first one, and the second change is one more loss.
+    losses = 0 if seen == left else 2 if order == "newer between scripts" else 1
+    if save == "ok" and end != "app quit":
+        assert told == losses
+    else:
+        # A turn that could not write its end cannot say that its model knows, so the next turn can say it again.
+        assert losses <= told <= 2 * losses
+    if order == "alone":
+        assert code_mode_text_module.REPLY_NOT_KEPT not in read
     assert "are gone" not in read
-    assert code_mode_text_module.REPLY_NOT_KEPT not in read
     await last.code_mode.close()
     await clean.ready(restored=True)
     assert "<note" not in await _script(clean, b"four")
@@ -1932,13 +1981,22 @@ async def test_a_stop_before_a_script_ran_keeps_the_variables(monkeypatch: pytes
 
 
 async def test_a_mark_that_comes_after_the_end_of_its_turn_changes_nothing() -> None:
-    """The write of a stopped turn can be the last one, and no script ran."""
-    engine = _chat_db()
-    store = CodeState(engine, "a", "alice")
-    store.begin("one")
-    store.save("one", SavedMachine("k", b"good"))
-    assert not store.mark_unsaved("one")
-    assert store.begin("two") == LoadedMachine(SavedMachine("k", b"good"))
+    """The write of a stopped turn can start after the turn ended, and no script ran."""
+    first, stopped, last = _turns(_chat_db(), 3)
+    await first.ready()
+    await _script(first, b"good")
+    await first.code_mode.close()
+    await stopped.ready(restored=True)
+    with stopped.code_mode._writes:
+        start = asyncio.create_task(stopped.handlers.code_step({"step": "start", "run": "code-1", "code": "1"}))
+        await _until(lambda: stopped.code_mode._mark_sent)
+        start.cancel()
+        await asyncio.gather(start, return_exceptions=True)
+        closing = asyncio.create_task(stopped.code_mode.close())
+        await _until(lambda: not stopped.code_mode._turn)
+    await closing
+    assert _sent_state(await last.ready(restored=True)) == b"good"
+    assert "<note" not in await _script(last, b"good")
 
 
 async def test_a_save_that_fails_gives_one_note_and_keeps_the_last_good_variables(

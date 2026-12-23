@@ -150,8 +150,8 @@ class LoadedMachine:
 
     # The last machine that was saved, or ``None`` when the store does not have the machine of an earlier script.
     machine: SavedMachine | None = None
-    # Whether the model does not know yet that it misses changes of earlier scripts.
-    unsaved: bool = False
+    # The marks of earlier scripts whose changes are not in ``machine``, until a result told the model.
+    unsaved: tuple[str, ...] = ()
 
 
 class StateStore(Protocol):
@@ -170,7 +170,7 @@ class StateStore(Protocol):
         ...
 
     def mark_unsaved(self, turn: str) -> bool:
-        """Note that a script of the turn is about to change the variables. The kept machine stays.
+        """Mark that a script of the turn is about to change the variables, also when a newer turn started.
 
         Args:
             turn: The turn's id.
@@ -180,13 +180,18 @@ class StateStore(Protocol):
         """
         ...
 
-    def save(self, turn: str, machine: SavedMachine | None, *, unsaved: bool = False) -> None:
+    def save(
+        self, turn: str, machine: SavedMachine | None, *, unsaved: bool = False, told: Collection[str] = ()
+    ) -> None:
         """End a turn, and keep its machine unless a newer turn started.
+
+        The turn's own marks go, unless its changes are lost.
 
         Args:
             turn: The turn's id.
-            machine: The machine, or ``None`` to leave the one that is there.
+            machine: The machine, or ``None`` when the turn has no change that the model still counts on.
             unsaved: Whether the next turn must tell the model that variables can be missing or old.
+            told: The marks of earlier scripts that the model knows of now.
         """
         ...
 
@@ -268,13 +273,16 @@ class _TurnStore:
         """
         return True
 
-    def save(self, turn: str, machine: SavedMachine | None, *, unsaved: bool = False) -> None:
+    def save(
+        self, turn: str, machine: SavedMachine | None, *, unsaved: bool = False, told: Collection[str] = ()
+    ) -> None:
         """Drop the machine, because no later turn can read it.
 
         Args:
             turn: The turn's id.
             machine: The machine.
             unsaved: Whether the machine misses changes.
+            told: The marks that the model knows of.
         """
 
     def write_output(self, name: str, text: str) -> bool:
@@ -711,8 +719,10 @@ class CodeMode:
         self._machine: SavedMachine | None = None
         # Whether a mark was sent to the store, also one whose answer never came.
         self._mark_sent = False
-        # Whether the store takes this turn's machine; ``None`` until it says so.
-        self._can_save: bool | None = None
+        # Whether the store takes this turn's machine, as far as the last mark knows.
+        self._can_save = True
+        # One write of a mark or of the turn's end at a time, so that no mark comes after the end.
+        self._writes = threading.Lock()
         self._notice = ""
         # A stop or a refusal also covers the other scripts of the same reply.
         self._refused_reply: list[tuple[str, str]] = []
@@ -799,6 +809,9 @@ class CodeMode:
             await self._store_ends(script)
         turn, self._turn = self._turn, ""
         machine, self._machine = self._machine, None
+        if machine == self._loaded.machine or not (self._can_save or self._notice):
+            # Nothing changed, or the model read that this reply cannot keep its variables.
+            machine = None
         if turn and self._mark_sent:
             await asyncio.wait({asyncio.ensure_future(self._save(turn, machine, unsaved))}, timeout=_SAVE_WAIT_SECONDS)
 
@@ -807,13 +820,20 @@ class CodeMode:
 
         Args:
             turn: The turn's id.
-            machine: The machine of the last script that ended, if any.
+            machine: The machine of the last script that ended, if the model counts on its changes.
             unsaved: Whether the next turn must tell the model that variables can be missing or old.
         """
+        told = () if self._notice else self._loaded.unsaved
+
+        def save() -> None:
+            """Write after a mark that still waits, so that the mark of a script that never ran goes."""
+            with self._writes:
+                self._store.save(turn, machine, unsaved=unsaved, told=told)
+
         try:
-            await asyncio.to_thread(partial(self._store.save, turn, machine, unsaved=unsaved))
+            await asyncio.to_thread(save)
         except Exception:
-            # The mark of the turn's first script stays, so the next script says that variables can be old.
+            # The marks of the turn's scripts stay, so the next script says that variables can be old.
             logger.exception("Could not keep the state of the scripts")
 
     async def _offer_tools(self) -> dict[str, Any]:
@@ -825,7 +845,7 @@ class CodeMode:
         Returns:
             ``{ok, tools, machine}``, or why the turn has no scripts.
         """
-        self._turn, self._loaded, self._mark_sent, self._can_save = "", LoadedMachine(), False, None
+        self._turn, self._loaded, self._mark_sent, self._can_save = "", LoadedMachine(), False, True
         turn = uuid4().hex
         begin = partial(self._store.begin, turn, ran_before=self._ran_before)
         try:
@@ -1042,9 +1062,11 @@ class CodeMode:
         return await self._mark_unsaved(script)
 
     async def _mark_unsaved(self, script: _Script) -> dict[str, Any]:
-        """Note in the store that the kept machine gets old, before the turn's first script runs.
+        """Mark in the store that the script can change variables, before it runs.
 
-        A save that fails at the turn's end can write no note, so the note is there first.
+        The mark goes only when the change is saved or the model knows that it is not. So a stop, a crash,
+        a failed save and a newer turn all leave it for the next turn. Each script has its own mark, because
+        a newer turn can already have told the model about the earlier ones.
 
         Args:
             script: The script that is about to run.
@@ -1052,18 +1074,28 @@ class CodeMode:
         Returns:
             ``{"ok": True}``, or why the script may not run.
         """
-        if self._can_save is None:
-            # Before the wait: a stop ends the wait, and the write still happens.
-            self._mark_sent = True
-            try:
-                can_save = await asyncio.to_thread(self._store.mark_unsaved, self._turn)
-            except Exception:
-                logger.exception("Could not mark the state of the scripts")
-                self._finish(script, "error", NOT_STARTED, row_outcome("error", [], NOT_STARTED))
-                return {"ok": False, "error": marked([("note", NOT_STARTED)])}
-            if not can_save and self._can_save is None:
-                self._notice = f"{self._notice} {REPLY_NOT_KEPT}".strip()
-            self._can_save = can_save
+        turn = self._turn
+
+        def mark() -> bool:
+            """Write the mark, unless the turn ended while this waited.
+
+            Returns:
+                Whether the turn can still save.
+            """
+            with self._writes:
+                return turn == self._turn and self._store.mark_unsaved(turn)
+
+        # Before the wait: a stop ends the wait, and the write still happens.
+        self._mark_sent = True
+        try:
+            can_save = await asyncio.to_thread(mark)
+        except Exception:
+            logger.exception("Could not mark the state of the scripts")
+            self._finish(script, "error", NOT_STARTED, row_outcome("error", [], NOT_STARTED))
+            return {"ok": False, "error": marked([("note", NOT_STARTED)])}
+        if self._can_save and not can_save:
+            self._can_save = False
+            self._notice = f"{self._notice} {REPLY_NOT_KEPT}".strip()
         script.unsaved = True
         return {"ok": True}
 
