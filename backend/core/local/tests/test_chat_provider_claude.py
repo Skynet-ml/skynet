@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import signal
 import stat
 import sys
@@ -2640,6 +2641,53 @@ async def test_an_update_waits_for_a_task_that_names_no_call(
     # The next message runs on the new version.
     assert len(_log(fake_cli, "argv")) == 2
     assert await _gone(entry.proc.pid)
+
+
+@pytest.mark.parametrize("added_works", [True, False], ids=["added_works", "first_works"])
+async def test_an_update_covers_the_kept_clis_of_every_account(
+    added_works: bool, fake_cli: Path, tmp_path: Path, no_live: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Work on one account blocks the update; then the update stops the other account's CLI and retires this one.
+
+    Args:
+        added_works: Whether the added account has the background work, or the first one.
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+        monkeypatch: Replaces the updater.
+    """
+    _save_session(tmp_path)
+    shutil.copytree(tmp_path / "cfg", tmp_path / "added")
+    first = {"FAKE_SCENARIO": "multi"}
+    added = {**first, "CLAUDE_CONFIG_DIR": str(tmp_path / "added")}
+    idle_env, work_env = (first, added) if added_works else (added, first)
+    session = claude.PROVIDER.create()
+    await _collect(session, _kept_config(tmp_path, env=idle_env))
+    await session.close()
+    # The fake gives every chat the same session id.
+    idle = claude._live["sess-2"] = claude._live.pop("sess-1")
+    config = _kept_config(tmp_path, env={**work_env, "FAKE_TASK": "open"}, on_wake=lambda: None)
+    session = claude.PROVIDER.create()
+    await _collect(session, config)
+    await session.close()
+    work = claude._live["sess-1"]
+    assert idle.account != work.account
+    assert await _update(monkeypatch) == "busy"
+    assert list(claude._live) == ["sess-2", "sess-1"]
+    assert work.proc.stdin is not None
+    stop = {"type": "control_request", "request_id": "stop", "request": {"subtype": "stop_task", "task_id": "bg1"}}
+    work.proc.stdin.write(json.dumps(stop).encode() + b"\n")
+    await _until(lambda: not work.open_tasks)
+    assert await _update(monkeypatch) == "updated"
+    assert await _gone(idle.proc.pid)
+    assert list(claude._live) == ["sess-1"]
+    session = claude.PROVIDER.create()
+    await _collect(session, replace(config, resume_id="sess-1"))
+    await session.close()
+    # The next message runs on the new version, on the same account.
+    assert await _gone(work.proc.pid)
+    assert len(_log(fake_cli, "argv")) == 3
+    assert claude._live["sess-1"].account == work.account
 
 
 async def test_an_update_does_not_wait_for_a_wake_turn_that_failed(
