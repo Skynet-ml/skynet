@@ -848,6 +848,11 @@ class SandboxCommandRunner(SessionTable):
             if isinstance(cancelled.__cause__, KillUnconfirmedError) and not session.done:
                 # The row stays running, and the call stays listed until its box stops.
                 session.append("\nThe workspace did not confirm the stop. The command may still run.")
+                # Nothing else watches this box, and a row must not run on after its box ended.
+                left = max(self._box_started + self._lifetime - self._clock(), 0.0)
+                timer = threading.Timer(left, self._drop_box, args=(call.env,))
+                timer.daemon = True
+                timer.start()
                 return
             exit_code = 130
         except Exception as error:
@@ -870,10 +875,10 @@ class SandboxCommandRunner(SessionTable):
         session.finish(exit_code)
 
     def _drop_box(self, env: SandboxEnvironment) -> None:
-        """Forget a failed box and stop it; its live time so far stays owed.
+        """Forget a box that failed or reached its end, and stop it; its live time so far stays owed.
 
         Args:
-            env: The box whose command failed.
+            env: The box; one that a new box already replaced stays forgotten.
         """
         with self._box_lock:
             if self._env is not env:

@@ -392,6 +392,51 @@ def test_an_unconfirmed_web_stop_keeps_the_row_running_until_the_box_stops(
     assert box.stopped is stops
 
 
+@pytest.mark.parametrize(("stops", "outcome"), [(True, "cancelled"), (False, "lost")])
+def test_an_unconfirmed_web_stop_ends_its_row_with_the_box(
+    monkeypatch: pytest.MonkeyPatch, stops: bool, outcome: str
+) -> None:
+    """A row whose stop was not confirmed ends when the box's lifetime ends, with no second Stop."""
+    monkeypatch.setattr(runner_module, "_STOP_WAIT_SECONDS", 0.3)
+    monkeypatch.setattr(attachment_sandbox, "sandbox_lifetime_seconds", lambda: 1.5)
+    box = SlowBox(confirms=False, stops=stops)
+    box.release.set()
+    runner = web_runner(box)
+    ends = saved_ends(runner)
+    session = _left_running(runner)
+    assert not runner.stop_and_wait(session, STOPPED_BY_USER)
+    assert (ends, session.done, box.stopped) == ({}, False, False)
+    wait(lambda: "call-1" in ends, 5)
+    assert ends["call-1"]["backgroundEnd"] == outcome
+    assert (runner._env, runner._calls) == (None, {})
+
+
+def test_the_end_of_an_old_box_spares_the_new_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The timer of a box that a second Stop closed does not stop the box that replaced it."""
+    monkeypatch.setattr(runner_module, "_STOP_WAIT_SECONDS", 0.3)
+    monkeypatch.setattr(attachment_sandbox, "sandbox_lifetime_seconds", lambda: 1.5)
+    boxes = [SlowBox(confirms=False), SlowBox()]
+    for box in boxes:
+        box.release.set()
+    unused = iter(boxes)
+    runner = SandboxCommandRunner(
+        "chat", lambda _held: (set(), []), environment_factory=lambda _name: cast(Any, next(unused))
+    )
+    saved_ends(runner)
+    session = _left_running(runner)
+    assert not runner.stop_and_wait(session, STOPPED_BY_USER)
+    timers = [thread for thread in threading.enumerate() if isinstance(thread, threading.Timer)]
+    assert timers
+    assert runner.stop_and_wait(session, STOPPED_BY_USER)
+    monkeypatch.setattr(attachment_sandbox, "sandbox_lifetime_seconds", lambda: 300)
+    called(runner, "call-2", lambda: runner.exec_command("serve", yield_time_ms=50))
+    for timer in timers:
+        timer.join(5)
+    assert [box.stopped for box in boxes] == [True, False]
+    assert runner.find_call("call-2") is not None
+    runner.close()
+
+
 def test_a_web_command_that_loses_its_box_is_lost() -> None:
     """A command whose box failed has no exit code, so its row says why the result is not known."""
     runner = web_runner(LostBox())
