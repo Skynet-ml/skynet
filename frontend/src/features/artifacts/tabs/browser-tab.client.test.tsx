@@ -1060,7 +1060,7 @@ void it("a chat change shows the new chat's page, also when both tabs have the s
 
 void it("a tab that the user just opened asks for a new page and leaves the open one", async () => {
   const fake = installBridge(STATE);
-  markFreshBrowserTab("browser");
+  markFreshBrowserTab("t");
   const refs: string[] = [];
   await render(true, { setTabRef: (_id: string, ref: string | null) => void refs.push(ref ?? "") });
   assert.deepEqual(fake.commands[0], { type: "new" });
