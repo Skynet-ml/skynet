@@ -139,6 +139,10 @@ def approved_comment(tool: str, note: str) -> str:
     return f"The user allowed {tool} and wrote: {json.dumps(note, ensure_ascii=False)}"
 
 
+# The result of an approval whose time ended: the user was away and declined nothing.
+NOBODY_ANSWERED = "Nobody answered the approval in time, so this was not done."
+
+
 def declined_result(note: str) -> str:
     """Build the tool result the agent reads after the user declines.
 

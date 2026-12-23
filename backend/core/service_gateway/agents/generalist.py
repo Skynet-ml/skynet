@@ -44,6 +44,7 @@ import tempfile
 import threading
 import time
 import uuid
+import weakref
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
@@ -91,7 +92,13 @@ from ..language_models import (
 from ..optimization.blackbox.repo_constraints import ERROR
 from ..optimization.training_ground.registry import hash_tool_schema
 from .agent_program import AgentProgram, history_from_turns
-from .approval_choices import approval_comments, approved_comment, declined_result, take_approval_choice
+from .approval_choices import (
+    NOBODY_ANSWERED,
+    approval_comments,
+    approved_comment,
+    declined_result,
+    take_approval_choice,
+)
 from .artifact_manage import DELETE_ARTIFACTS_TOOL, delete_artifacts_tool
 from .attachment_sandbox import (
     EXEC_COMMAND_TOOL,
@@ -483,6 +490,8 @@ class ApprovalRegistry:
         self._blocking_pending: dict[str, tuple[threading.Event, bool | None]] = {}
         self._lock = threading.RLock()
         self._engine = None
+        # The waits whose time ended. Their ``False`` is no answer of the user.
+        self.expired: weakref.WeakSet[asyncio.Future[bool]] = weakref.WeakSet()
 
     def bind_engine(self, engine: Any) -> None:
         """Attach the app database engine that backs cross-replica handoff.
@@ -657,7 +666,7 @@ class ApprovalRegistry:
             fut: The future returned by :meth:`register` for this call.
 
         Returns:
-            The user's decision, or False on expiry.
+            The user's decision, or False on expiry, which also puts ``fut`` in :attr:`expired`.
         """
         loop = asyncio.get_running_loop()
         deadline = loop.time() + APPROVAL_TIMEOUT_SECONDS
@@ -665,6 +674,7 @@ class ApprovalRegistry:
             remaining = deadline - loop.time()
             if remaining <= 0:
                 self.cancel(call_id)
+                self.expired.add(fut)
                 return False
             try:
                 # shield(): a poll-interval timeout must not cancel the shared
@@ -1326,7 +1336,7 @@ class _ApprovalGatedTool:
             denied: Whether the auto-review denied the call.
 
         Returns:
-            Whether the user approved, and the note that they wrote with a decline.
+            Whether the user approved, and if not, the result that the agent reads.
 
         Raises:
             asyncio.CancelledError: If the turn or the script stops first.
@@ -1386,8 +1396,11 @@ class _ApprovalGatedTool:
                 resolved["note"] = note
             if denied:
                 resolved["auto_review_denied"] = True
+            expired = fut in self._registry.expired
+            if expired:
+                resolved["expired"] = True
             self._emit({"event": "approval_resolved", "data": resolved})
-            return approved, note
+            return approved, "" if approved else NOBODY_ANSWERED if expired else declined_result(note)
 
     async def _async_body(self, *args: Any, **kwargs: Any) -> Any:
         """Run the wrapped tool, emitting approval and lifecycle events.
@@ -1571,14 +1584,14 @@ class _ApprovalGatedTool:
                 )
                 return USER_AWAY
             if gated:
-                approved, note = await self._ask_user(
+                approved, refusal = await self._ask_user(
                     call_id, {**kwargs, "hosts": list(save_hosts)} if save_hosts else kwargs, denied=denied
                 )
                 if not approved:
                     declined: Any = (
                         secret_request_result(str(kwargs.get("name")), saved=False)
                         if self._tool_name == SECRET_REQUEST_TOOL
-                        else declined_result(note)
+                        else refusal
                     )
                     self._emit(
                         {
@@ -6609,8 +6622,8 @@ async def _drive_generalist_agent(
             )
             decision = gate._ask_user(run, arguments, denied=verdict is not None)
             # The approval registry belongs to the turn's loop, and a script's steps run on another one.
-            approved, note = await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(decision, outer_loop))
-            return "" if approved else declined_result(note)
+            _, refused = await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(decision, outer_loop))
+            return refused
 
         def script_tool(script_emit: Callable[[dict], None], store: CodeState | None = None) -> CodeMode:
             """Build the ``run_code`` tool of the chat or of one subagent.

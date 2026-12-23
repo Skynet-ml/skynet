@@ -256,7 +256,7 @@ def row_outcome(state: str, parts: list[dict[str, Any]], error: str = "") -> dic
     the state as a code, which the chat words itself, and each part alone.
 
     Args:
-        state: ``ok``, ``declined``, ``time``, ``limit``, ``stopped`` or ``error``.
+        state: ``ok``, ``refused``, ``declined``, ``time``, ``limit``, ``stopped`` or ``error``.
         parts: What the script logged and its value, as ``{text, json?}``.
         error: The script's own error text.
 

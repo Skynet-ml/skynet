@@ -116,6 +116,7 @@ from ...service_gateway.agents.subagents import get_subagent_stops as get_pi_sub
 from ...service_gateway.agents.workspace_tools import DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, DRAFT_FILES_FIELD
 from ...service_gateway.embedding_pipeline import queue_conversation_embed
 from ...service_gateway.language_models import usage_by_model_from_history
+from ...storage.artifacts import make_storable
 from ...storage.code_state import CodeState, fold_calls, restore_lost_calls
 from ...storage.models import AgentConversationModel, AgentMessageModel, ChatMediaModel, SetupDraftModel
 from ..agent_engine import engine_agent_model
@@ -2070,7 +2071,9 @@ async def _wrap_with_persistence(
         if tracking:
             beat_task = asyncio.create_task(_beat())
         waiting_cards: set[tuple[bool, Any]] = set()
-        async for event in source:
+        async for raw_event in source:
+            # The browser stream and the stored turn cannot hold a NUL or a lone surrogate.
+            event = make_storable(raw_event)
             name = event.get("event")
             data = event.get("data") or {}
             thinking.observe(event)

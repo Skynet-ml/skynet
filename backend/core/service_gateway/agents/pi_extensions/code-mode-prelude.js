@@ -157,7 +157,10 @@
       seen.pop();
     };
     check(value, "args");
-    return JSON.stringify(value);
+    const text = JSON.stringify(value);
+    // `toJSON` can turn an object into anything.
+    if (!text?.startsWith("{")) throw new TypeError("args is not an object as JSON, and a tool takes one object.");
+    return text;
   }
 
   /** Sends one request out of the machine. Its answer comes back through `settle`. */

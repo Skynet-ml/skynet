@@ -201,6 +201,24 @@ def _check_storable(*values: str | None) -> None:
         raise ArtifactTextUnstorableError
 
 
+def make_storable(value: Any) -> Any:
+    """Drop each NUL and replace each lone surrogate in a JSON value, which PostgreSQL and UTF-8 cannot hold.
+
+    Args:
+        value: A decoded JSON value.
+
+    Returns:
+        The value with clean strings, keys included.
+    """
+    if isinstance(value, str):
+        return value if is_storable(value) else value.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, dict):
+        return {make_storable(key): make_storable(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [make_storable(item) for item in value]
+    return value
+
+
 def is_json_storable(value: Any) -> bool:
     """Tell whether a JSON value is storable: its strings, keys included, and its numbers.
 

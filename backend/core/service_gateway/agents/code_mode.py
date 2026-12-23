@@ -355,7 +355,7 @@ class _Script:
 
         Args:
             reason: What the model reads.
-            stopped_as: The row's state: ``declined`` or ``time``.
+            stopped_as: The row's state: ``declined``, ``stopped`` or ``time``.
         """
         if self.reason:
             return
@@ -455,7 +455,12 @@ def observe_calls(emit: Callable[[dict[str, Any]], None]) -> Callable[[dict[str,
                 emit(held)
             call.hidden = None
         emit(event)
-        if kind == "approval_resolved" and data.get("approved") is False:
+        if kind == "approval_resolved" and data.get("expired"):
+            call.script.refuse(call.name, "nobody answered the approval in time")
+            # The next question would wait just as long for the same absent user.
+            absent = f"Nobody answered the approval of {call.name} in time, and that stopped the script."
+            call.script.loop.call_soon_threadsafe(lambda: call.script.halt(absent, "stopped"))
+        elif kind == "approval_resolved" and data.get("approved") is False:
             note = str(data.get("note") or "")
             call.script.refuse(call.name, f"the user declined it{f' and wrote: {note}' if note else ''}")
             if not note:
@@ -831,7 +836,7 @@ class CodeMode:
         if refusal := review.result():
             self._refused_reply = f"This script did not run, because an earlier one was refused: {refusal}"
             text = f"The script did not run. {refusal}"
-            self._finish(script, "stopped", text, row_outcome("declined", []))
+            self._finish(script, "stopped", text, row_outcome("refused", []))
             return {"ok": False, "error": text}
         # The user's time to decide is not the script's time.
         script.started = script.measured = time.monotonic()
@@ -1123,7 +1128,7 @@ class CodeMode:
             if _limit_text(self._max_calls) in error
             else "error"
         )
-        if state == "declined":
+        if script.stopped_as in ("declined", "stopped"):
             self._refused_reply = f"This script did not run. {script.reason}"
         row = row_outcome(state, parts, error if state == "error" else "")
         self._finish(script, "stopped" if state in ("declined", "stopped") else "error", text, row)

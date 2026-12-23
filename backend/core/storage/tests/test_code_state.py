@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import zlib
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from sqlalchemy import Engine, create_engine, delete, select, update
@@ -11,8 +12,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from .. import code_state as code_state_module
-from ..code_state import OUTPUTS_MAX, CodeState, SavedMachine
-from ..models import AgentCodeStateModel, AgentConversationModel, Base
+from ..code_state import OUTPUTS_MAX, CodeState, SavedMachine, fold_calls
+from ..models import AgentCodeCallModel, AgentCodeStateModel, AgentConversationModel, Base
 
 
 @pytest.fixture
@@ -154,3 +155,67 @@ def test_a_script_that_ends_after_its_chat_left_the_user_writes_nothing(engine: 
     assert CodeState(engine, "a", "bob").load() is None
     with Session(engine) as session:
         assert session.scalars(select(AgentCodeStateModel.name)).all() == []
+
+
+def test_half_a_character_is_kept_as_a_question_mark(engine: Engine) -> None:
+    """A script can cut an emoji in two, and UTF-8 cannot hold half of it.
+
+    Args:
+        engine: The database.
+    """
+    state = CodeState(engine, "a", "alice")
+    state.write_output("o", "שלום x\ud83d")
+    assert state.read_output("o") == "שלום x?"
+
+
+def test_the_journal_holds_no_text_that_postgresql_refuses(engine: Engine) -> None:
+    """The turn copies the journal to JSONB, which refuses a NUL and half a character.
+
+    Args:
+        engine: The database.
+    """
+    CodeState(engine, "a", "alice").record("r", "t\x00", (0, "w", {"p\x00": "a\ud83d", "q": "שלום 😀"}), {})
+    with Session(engine) as session:
+        [call] = session.scalars(select(AgentCodeCallModel))
+        assert (call.title, call.arguments) == ("t", {"p": "a?", "q": "שלום 😀"})
+
+
+@pytest.mark.parametrize(
+    ("shown", "reads", "more"), [(100, 0, {"changes": 50}), (100, 3, {"changes": 50}), (150, 2, None)]
+)
+def test_a_cut_script_counts_its_hidden_changes(
+    engine: Engine, shown: int, reads: int, more: dict[str, int] | None
+) -> None:
+    """A stop leaves no outcome, so the stored turn counts the changes that have no row, for the user and the model.
+
+    Args:
+        engine: The database.
+        shown: How many of the 150 changes have a row.
+        reads: How many reads have a row.
+        more: The count of the hidden calls.
+    """
+    rows: list[dict[str, Any]] = [
+        {"id": "r", "tool": "run_code", "status": "done", "payload": {"kind": "code", "stopped": True}},
+        *({"id": f"w{i}", "tool": "write_workspace_file", "payload": {"parentId": "r"}} for i in range(shown)),
+        *({"id": f"q{i}", "tool": "read_repo_file", "payload": {"parentId": "r"}} for i in range(reads)),
+    ]
+    with Session(engine) as session:
+        session.add_all(
+            AgentCodeCallModel(
+                conversation_id="a",
+                run_id="r",
+                seq=seq,
+                title="t",
+                tool="write_workspace_file",
+                arguments={"path": str(seq)},
+                status="ok",
+                created_at=datetime.now(UTC),
+            )
+            for seq in range(150)
+        )
+        session.flush()
+        payload = fold_calls(session, "a", rows)[0]["payload"]
+    outcome = payload["outcome"]
+    assert len(outcome["record"]) == 150
+    assert (outcome.get("more"), outcome["calls"]) == (more, 150 + reads)
+    assert ("150 calls" in payload.get("result", "")) is (more is not None)

@@ -52,6 +52,7 @@ from ...storage.usage import UNSENT_MEDIA_RETENTION, StorageUsage, compute_user_
 from .. import auth as auth_mod
 from .. import model_catalog
 from ..routers import generalist_agent as agent_mod
+from ..routers._helpers import sse_from_events
 from ..routers.agent_history import conversation_detail
 from ..routers.generalist_agent import (
     ChatToolCall,
@@ -917,6 +918,57 @@ async def _drain(source: AsyncIterator[dict[str, Any]], engine: Engine) -> list[
         wizard_state_before={},
     )
     return [event async for event in wrapped]
+
+
+async def _turn_with(text: str, parent: dict[str, str]) -> AsyncIterator[dict[str, Any]]:
+    """Stream a turn whose call, result and reply hold one text.
+
+    Args:
+        text: The text.
+        parent: The script that made the call, or nothing.
+
+    Yields:
+        The turn's events.
+    """
+    yield {"event": "tool_start", "data": {"id": "c", "tool": "w", "reason": "", "arguments": {"p": text}, **parent}}
+    yield {"event": "tool_end", "data": {"id": "c", "tool": "w", "status": "ok", "result": text, **parent}}
+    yield {"event": "done", "data": {"assistant_message": text, "model": "m"}}
+
+
+@pytest.mark.parametrize("parent", [{}, {"parent_id": "r"}])
+@pytest.mark.parametrize(
+    ("text", "clean"), [("a\ud83d", "a?"), ("a\x00b", "ab"), ("שלום 😀 é\n", "שלום 😀 é\n"), ("日本\t", "日本\t")]
+)
+async def test_a_turn_reaches_the_browser_and_the_store_with_any_text(
+    wrapper_engine: Engine, text: str, clean: str, parent: dict[str, str]
+) -> None:
+    """Text that UTF-8 or PostgreSQL refuses is cleaned once, and normal text stays the same (SKY-1390).
+
+    Args:
+        wrapper_engine: The database, with one chat.
+        text: What the tool and the model gave.
+        clean: What the browser and the store get.
+        parent: The script that made the call, or nothing.
+    """
+    events = await _drain(_turn_with(text, parent), wrapper_engine)
+
+    async def again() -> AsyncIterator[dict[str, Any]]:
+        """Replay the events.
+
+        Yields:
+            Each event.
+        """
+        for event in events:
+            yield event
+
+    stream = b"".join([chunk.encode() async for chunk in sse_from_events(again())])
+    sent = [json.loads(line[6:]) for line in stream.decode().split("\n") if line.startswith("data: ")]
+    assert [data["arguments"]["p"] for data in sent if "arguments" in data] == [clean]
+    assert [data["result"] for data in sent if "result" in data] == [clean]
+    [row] = _assistant_rows(wrapper_engine)
+    assert row.content == clean
+    [call] = row.tool_calls or []
+    assert (call["payload"]["arguments"], call["payload"]["result"]) == ({"p": clean}, clean)
 
 
 async def _drive_then_close(source: AsyncIterator[dict[str, Any]], engine: Engine, *, until: str) -> None:

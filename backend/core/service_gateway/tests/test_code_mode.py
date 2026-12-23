@@ -17,6 +17,7 @@ import time
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import dspy
@@ -25,6 +26,8 @@ from sqlalchemy import Engine, create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from ...api.routers._helpers import sse_from_events
+from ...api.routers.generalist_agent import _wrap_with_persistence
 from ...storage.code_state import CodeState, fold_calls, restore_lost_calls
 from ...storage.models import AgentCodeCallModel, AgentConversationModel, AgentMessageModel, Base
 from ..agents import code_mode as code_mode_module
@@ -46,6 +49,7 @@ from ..agents.generalist import (
     _NO_SCRIPT_TOOLS,
     ApprovalRegistry,
     _needs_approval,
+    _TurnAuthoringFlag,
     _wrap_tool_with_approval,
     approval_key,
 )
@@ -767,7 +771,8 @@ async def test_a_script_is_reviewed_before_it_runs(refusal: str) -> None:
         return
     assert refusal in reply["error"]
     assert not (await driver.call(0, _READ, "a"))["ok"]
-    assert driver.events[-1]["data"]["outcome"]["state"] == "declined"
+    # The user can also be away, so the row does not say that they declined.
+    assert driver.events[-1]["data"]["outcome"]["state"] == "refused"
     second = await driver.handlers.code_step({"step": "start", "run": "code-2", "code": "2"})
     assert not second["ok"]
     assert len(seen) == 1
@@ -1029,7 +1034,12 @@ async def test_close_ends_the_row_of_a_stopped_turn(monkeypatch: pytest.MonkeyPa
 
 
 def _gated(
-    log: _Log, registry: ApprovalRegistry, emit: Callable[[dict[str, Any]], None], *, asks: bool = True
+    log: _Log,
+    registry: ApprovalRegistry,
+    emit: Callable[[dict[str, Any]], None],
+    *,
+    asks: bool = True,
+    away: bool = False,
 ) -> list[dspy.Tool]:
     """Wrap the tools with the chat's real approval gate.
 
@@ -1038,10 +1048,14 @@ def _gated(
         registry: The approvals.
         emit: The turn's emitter.
         asks: Whether a write waits for the user.
+        away: Whether the turn began by itself, with no user there.
 
     Returns:
         The gated tools.
     """
+
+    flag = _TurnAuthoringFlag()
+    flag.away = away
 
     def as_async(tool: dspy.Tool) -> dspy.Tool:
         """Make the tool awaitable, as the tools of an MCP session are.
@@ -1075,6 +1089,7 @@ def _gated(
             outer_loop=asyncio.get_running_loop(),
             needs_approval=lambda name, _mode: asks and name == _WRITE,
             approval_owner="user",
+            authoring_flag=flag,
         )
         for tool in _tools(log)
     ]
@@ -1139,6 +1154,41 @@ async def test_an_approval_holds_a_nested_write(approved: bool, note: str | None
         assert events[-1]["data"]["status"] == "stopped"
         assert events[-1]["data"]["outcome"]["state"] == "declined"
         assert not (await driver.start("code-2"))["ok"]
+
+
+async def test_an_approval_that_nobody_answers_is_no_decline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The time of the card ends while the user is away: the script stops, and no text says that they declined.
+
+    Args:
+        monkeypatch: Shortens the time of the card.
+    """
+    monkeypatch.setattr(generalist_module, "APPROVAL_TIMEOUT_SECONDS", 0.05)
+    log = _Log()
+    events: list[dict[str, Any]] = []
+    driver = _Driver(_gated(log, ApprovalRegistry(), observe_calls(events.append)), events)
+    await driver.start()
+    watch = asyncio.create_task(driver.handlers.code_step({"step": "watch", "run": "code-1"}))
+    assert not (await driver.call(0, _WRITE, "a"))["ok"]
+    reason = (await watch)["reason"]
+    assert "Nobody answered" in reason
+    assert "declined" not in reason
+    text = (await driver.end(stopped="stopped"))["error"]
+    assert "declined" not in text
+    assert events[-1]["data"]["outcome"]["state"] == "stopped"
+    assert log.steps == []
+    # The next script would wait for the same absent user.
+    assert not (await driver.start("code-2"))["ok"]
+
+
+async def test_a_call_that_needs_an_absent_user_is_no_decline() -> None:
+    """In a turn that began by itself, the script reads that the user is not here, and goes on."""
+    events: list[dict[str, Any]] = []
+    driver = _Driver(_gated(_Log(), ApprovalRegistry(), observe_calls(events.append), away=True), events)
+    await driver.start()
+    assert "not here now" in json.dumps(await driver.call(0, _WRITE, "a"))
+    assert (await driver.call(1, _READ, "b"))["ok"]
+    await driver.end(value=1)
+    assert events[-1]["data"]["outcome"]["state"] == "ok"
 
 
 async def test_a_wait_for_the_user_stops_the_clock(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1854,3 +1904,79 @@ async def test_real_pi_gives_each_script_its_own_row() -> None:
     sent = [call["id"] for message in lm.requests[-1]["messages"] for call in message.get("tool_calls") or []]
     assert sent == ["call_0", "call_0"]
     assert len({event["data"]["id"] for event in events if event["event"] == "tool_start"}) == 2
+
+
+@_needs_pi
+@pytest.mark.parametrize(
+    "argument",
+    ["{toJSON(){return undefined}}", "{toJSON(){return () => 1}}", "{toJSON(){return ['a']}}", "new Date(0)"],
+)
+async def test_arguments_that_are_no_object_as_json_are_an_error(argument: str) -> None:
+    """A value can turn into anything as JSON; the script gets an error, and no tool runs.
+
+    Args:
+        argument: What the script gives to the tool.
+    """
+    log = _Log()
+    code = f"let r; try {{ r = await {_READ}({argument}) }} catch (e) {{ r = `${{e.name}}:${{e.message}}` }} r"
+    (text,), _ = await _pi_turn(code, _tools(log))
+    assert _part(text).startswith("TypeError:args is")
+    assert log.steps == []
+
+
+@_needs_pi
+async def test_half_a_character_ends_no_turn() -> None:
+    """A script can cut an emoji in two: in its value, in an argument, and so in a tool's result."""
+    scripts = [
+        "'hello 😀'.slice(0, 7)",
+        f"const r = await {_WRITE}({{ path: 'hello 😀'.slice(0, 7) }}); [r.length, r.endsWith('\\ud83d')]",
+    ]
+    events: list[dict[str, Any]] = []
+    texts, _ = await _pi_turn(scripts, _tools(_Log(seconds=0)), events=events)
+    assert _part(texts[0]).startswith("hello ")
+    assert json.loads(_part(texts[1])) == [13, True]
+
+    async def turn() -> AsyncGenerator[dict[str, Any]]:
+        """Replay the turn's events.
+
+        Yields:
+            Each event.
+        """
+        for event in events:
+            yield event
+
+    stored = _wrap_with_persistence(
+        turn(), job_store=SimpleNamespace(engine=_chat_db()), conversation_id="a", title="t"
+    )
+    sent = b"".join([chunk.encode() async for chunk in sse_from_events(stored)]).decode()
+    assert "hello ?" in sent
+
+
+@_needs_pi
+async def test_half_a_character_in_a_direct_result_reaches_the_model() -> None:
+    """A tool of a turn without code mode can give the same text, and its call does not fail."""
+
+    def read(path: str) -> str:
+        """Give a cut text.
+
+        Args:
+            path: The file.
+
+        Returns:
+            The text.
+        """
+        return f"cut {path} \ud83d"
+
+    lm = _ScriptedLM([(_READ, {"path": "p"}), ("submit", {_REPLY: "done"})])
+    await run_react_turn_on_pi(
+        _program([dspy.Tool(read, name=_READ)]),
+        {"user_message": "go"},
+        cast(Any, lm),
+        emit=lambda _event: None,
+        output_field=_REPLY,
+        input_field="user_message",
+        binary=str(_REAL_PI),
+        pending_skip=frozenset(),
+    )
+    [result] = [message["content"] for message in lm.requests[-1]["messages"] if message["role"] == "tool"]
+    assert "cut p" in str(result)
