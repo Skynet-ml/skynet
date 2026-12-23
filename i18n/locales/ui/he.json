@@ -4310,7 +4310,7 @@
   "settings.chat.browser_home": "דף הבית של הדפדפן",
   "settings.chat.browser_home.description": "כרטיסייה חדשה בדפדפן המובנה פותחת את הדף הזה.",
   "settings.chat.browser_home.invalid": "הזינו כתובת אתר, למשל https://example.com.",
-  "settings.chat.browser_home.placeholder": "דף ריק",
+  "settings.chat.browser_home.placeholder": "כרטיסייה חדשה",
   "settings.code.wrap": "גלישת שורות ארוכות",
   "settings.code.wrap.description": "שבירת שורות ארוכות בבלוקי קוד במקום גלילה לצדדים.",
   "settings.terminal.title": "מסוף",

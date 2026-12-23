@@ -4310,7 +4310,7 @@
   "settings.chat.browser_home": "Browser home page",
   "settings.chat.browser_home.description": "A new tab of the built-in browser opens this page.",
   "settings.chat.browser_home.invalid": "Enter a web address, such as https://example.com.",
-  "settings.chat.browser_home.placeholder": "Blank page",
+  "settings.chat.browser_home.placeholder": "New tab",
   "settings.code.wrap": "Wrap long lines",
   "settings.code.wrap.description": "Break long lines in code blocks instead of scrolling sideways.",
   "settings.terminal.title": "Terminal",

@@ -11,6 +11,7 @@ const fake = vi.hoisted(() => ({
   loadError: null as Error | null,
   handlers: new Map<string, (event: unknown, raw?: unknown) => unknown>(),
   appEvents: new Map<string, (...args: unknown[]) => void>(),
+  request: vi.fn(),
 }));
 
 class FakeDebugger extends EventEmitter {
@@ -60,6 +61,7 @@ class FakeContents extends EventEmitter {
 vi.mock("electron", () => ({
   app: { getPath: () => fake.userData, on: (name: string, fn: (...args: unknown[]) => void) => fake.appEvents.set(name, fn) },
   ipcMain: { handle: (name: string, fn: (event: unknown, raw?: unknown) => unknown) => fake.handlers.set(name, fn) },
+  net: { request: fake.request },
   session: { fromPartition: () => fake.session },
   WebContentsView: class {
     webContents = new FakeContents();
@@ -192,6 +194,47 @@ describe("setupAgentBrowser", () => {
     expect(Object.keys(sent)).toContain("Network.enable");
     expect(sent["Emulation.setDeviceMetricsOverride"]).toMatchObject({ width: 375, height: 812, mobile: true });
     expect(sent["Emulation.setEmulatedMedia"]).toEqual({ features: [{ name: "prefers-color-scheme", value: "dark" }] });
+  });
+
+  it("gets a page's icon in the browser's own session, without cookies", async () => {
+    const body = Buffer.alloc(24);
+    body.writeUInt32BE(0x89504e47, 0);
+    body.writeUInt32BE(16, 16);
+    body.writeUInt32BE(16, 20);
+    const answer = { chunks: [body.subarray(0, 10), body.subarray(10)] };
+    const abort = vi.fn();
+    fake.request.mockImplementation(() => {
+      const request = Object.assign(new EventEmitter(), {
+        abort,
+        end: () => {
+          const response = Object.assign(new EventEmitter(), { statusCode: 200 });
+          request.emit("response", response);
+          for (const chunk of answer.chunks) response.emit("data", chunk);
+          response.emit("end");
+        },
+      });
+      return request;
+    });
+    const icons = async () => ((await call("browser:state")) as { tabs: { icon: string | null }[] }).tabs.map((tab) => tab.icon);
+    await tool("navigate", { url: "https://docs.test/" });
+    const page = fake.views[0].webContents;
+    page.emit("did-navigate", {}, "https://docs.test/");
+    expect(await icons()).toEqual([null]);
+    page.emit("page-favicon-updated", {}, ["https://docs.test/icon.png"]);
+    await vi.waitFor(async () => expect(await icons()).toEqual([`data:image/png;base64,${body.toString("base64")}`]));
+    expect(fake.request).toHaveBeenCalledWith({ url: "https://docs.test/icon.png", session: fake.session, credentials: "omit", redirect: "manual" });
+    page.emit("did-fail-load", {}, -3, "", "https://docs.test/file", true);
+    page.emit("did-fail-load", {}, -105, "", "https://ads.test/", false);
+    expect(await icons()).not.toEqual([null]);
+    page.emit("did-fail-load", {}, -105, "", "https://docs.test/", true);
+    expect(await icons()).toEqual([null]);
+    // The answer is over the limit: the request stops and the tab keeps no icon.
+    answer.chunks = Array.from({ length: 5 }, () => Buffer.alloc(40_000));
+    page.emit("did-navigate", {}, "https://docs.test/");
+    page.emit("did-stop-loading");
+    await vi.waitFor(() => expect(abort).toHaveBeenCalled());
+    expect(fake.request.mock.lastCall?.[0]).toMatchObject({ url: "https://docs.test/favicon.ico" });
+    expect(await icons()).toEqual([null]);
   });
 
   it("sends no client certificate from the agent's pages", () => {
@@ -334,6 +377,20 @@ describe("setupAgentBrowser", () => {
     await waiting;
     press();
     expect((call("browser:state") as { tabs: unknown[] }).tabs).toHaveLength(1);
+  });
+
+  it("sends the keys to the web app when a tab key shows an empty tab", async () => {
+    const focus = vi.fn();
+    appWindow = { isDestroyed: () => false, contentView: { children: [], addChildView() {}, removeChildView() {} }, webContents: { isDestroyed: () => false, send() {}, focus } };
+    await call("browser:command", { type: "new" });
+    await call("browser:command", { type: "navigate", url: "https://docs.test/" });
+    const mac = process.platform === "darwin";
+    const press = (key: string) => fake.views[0].webContents.emit("before-input-event", { preventDefault() {} }, { type: "keyDown", key, meta: mac, control: !mac, shift: false, alt: false });
+    press("1");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(focus).not.toHaveBeenCalled();
+    press("t");
+    await vi.waitFor(() => expect(focus).toHaveBeenCalledTimes(1));
   });
 
   it("ends a stop when the app reports the end of the turn", async () => {

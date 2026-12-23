@@ -4167,7 +4167,7 @@
   "settings.chat.browser_home": "Página de inicio del navegador",
   "settings.chat.browser_home.description": "Una pestaña nueva del navegador integrado abre esta página.",
   "settings.chat.browser_home.invalid": "Escribe una dirección web, como https://example.com.",
-  "settings.chat.browser_home.placeholder": "Página en blanco",
+  "settings.chat.browser_home.placeholder": "Nueva pestaña",
   "settings.code.wrap": "Ajustar líneas largas",
   "settings.code.wrap.description": "Divide las líneas largas de los bloques de código en vez de desplazarse a los lados.",
   "settings.terminal.title": "Terminal",

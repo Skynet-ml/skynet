@@ -4167,7 +4167,7 @@
   "settings.chat.browser_home": "Tarayıcı ana sayfası",
   "settings.chat.browser_home.description": "Yerleşik tarayıcıda yeni sekme bu sayfayı açar.",
   "settings.chat.browser_home.invalid": "https://example.com gibi bir web adresi girin.",
-  "settings.chat.browser_home.placeholder": "Boş sayfa",
+  "settings.chat.browser_home.placeholder": "Yeni sekme",
   "settings.code.wrap": "Uzun satırları kaydır",
   "settings.code.wrap.description": "Kod bloklarındaki uzun satırları yana kaydırmak yerine böler.",
   "settings.terminal.title": "Terminal",

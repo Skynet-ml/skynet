@@ -9,11 +9,24 @@ export interface BrowserPage {
   tabId: string;
   url: string;
   title: string;
+  /** The site's icon as a small data URL; null without one, and from an older desktop app. */
+  icon: string | null;
   active: boolean;
   loading: boolean;
   /** The page is in the agent's "Skynet" tab group: the agent opened or used it. */
   agent: boolean;
 }
+
+/** The desktop app sends at most 128 KB of image, which is about 175,000 characters. */
+const MAX_ICON_CHARS = 180_000;
+
+/** Take an icon only as image data, so this window never loads an address that a page chose. */
+const iconOf = (raw: unknown): string | null =>
+  typeof raw === "string" &&
+  raw.length <= MAX_ICON_CHARS &&
+  /^data:image\/(?:png|jpeg|gif|webp|x-icon|svg\+xml);base64,[A-Za-z0-9+/]+=*$/.test(raw)
+    ? raw
+    : null;
 
 /** The most pages the desktop app keeps; `MAX_TABS` in `desktop/src/main/agent-browser.ts`. */
 const MAX_PAGES = 12;
@@ -176,6 +189,7 @@ export function parseBrowserState(raw: unknown): BrowserState {
       tabId: tab.tabId,
       url: typeof tab.url === "string" ? tab.url : "",
       title: typeof tab.title === "string" ? tab.title : "",
+      icon: iconOf(tab.icon),
       active: tab.active === true,
       loading: tab.loading === true,
       agent: tab.agent === true,
@@ -190,6 +204,8 @@ export function parseBrowserState(raw: unknown): BrowserState {
   };
 }
 
+const BLANK = "about:blank";
+
 /**
  * Give the text that the address bar shows for a page.
  *
@@ -200,7 +216,7 @@ export function parseBrowserState(raw: unknown): BrowserState {
  *   The address, or an empty bar for a blank page.
  */
 export function addressText(url: string): string {
-  return url === "about:blank" ? "" : url;
+  return url === BLANK ? "" : url;
 }
 
 /**
@@ -210,10 +226,13 @@ export function addressText(url: string): string {
  *   page: The page tab.
  *
  * Returns:
- *   Its title, else its host, else its address.
+ *   Its title, else its host, else its address; empty for a tab with no page yet.
  */
 export function pageLabel(page: BrowserPage): string {
-  if (page.title.trim()) return page.title.trim();
+  const title = page.title.trim();
+  // Chromium names a page with no title by its address.
+  if (title && title !== BLANK) return title;
+  if (!addressText(page.url)) return "";
   try {
     return new URL(page.url).host || page.url;
   } catch {

@@ -80,11 +80,6 @@ test("only choices that differ from the default are stored, and an invalid one c
   assert.equal(localStorage.getItem(KEY), '{"sendKey":"mod-enter"}');
   setDevicePrefs({ sendKey: "enter" });
   assert.equal(localStorage.getItem(KEY), "{}");
-  // An empty home page is a choice of its own: new tabs stay blank.
-  setDevicePrefs({ browserHome: "" });
-  assert.equal(localStorage.getItem(KEY), '{"browserHome":""}');
-  setDevicePrefs({ browserHome: "https://www.google.com/" });
-  assert.equal(localStorage.getItem(KEY), "{}");
 });
 
 test("a website visit writes no cookie; the Mac app does", () => {

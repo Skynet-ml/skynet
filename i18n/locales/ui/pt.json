@@ -4167,7 +4167,7 @@
   "settings.chat.browser_home": "Página inicial do navegador",
   "settings.chat.browser_home.description": "Um novo separador do navegador integrado abre esta página.",
   "settings.chat.browser_home.invalid": "Introduza um endereço web, como https://example.com.",
-  "settings.chat.browser_home.placeholder": "Página em branco",
+  "settings.chat.browser_home.placeholder": "Nova aba",
   "settings.code.wrap": "Quebrar linhas longas",
   "settings.code.wrap.description": "Quebra as linhas longas nos blocos de código em vez de deslocar para o lado.",
   "settings.terminal.title": "Terminal",

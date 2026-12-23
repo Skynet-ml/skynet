@@ -122,6 +122,9 @@ class FakeTab implements PageTab {
   title() {
     return this.pageTitle;
   }
+  icon() {
+    return "data:image/png;base64,AAAA";
+  }
   loading() {
     return false;
   }
@@ -296,7 +299,12 @@ describe("AgentBrowser", () => {
     await browser.run(CHAT, "tabs_create", {});
     await browser.run(CHAT, "tabs_create", { foreground: false });
     expect(browser.state().tabs.find((t) => t.active)?.tabId).toBe(tabs[0].id);
-    expect(textOf(await browser.run(CHAT, "tabs_context", {}))).toContain(tabs[1].id);
+    const context = textOf(await browser.run(CHAT, "tabs_context", {}));
+    expect(context).toContain(tabs[1].id);
+    // The user's tab strip shows the icon; the agent reads the true address of an empty tab and no image data.
+    expect(browser.state().tabs[0]?.icon).toBe("data:image/png;base64,AAAA");
+    expect(context).toContain('"url": "about:blank"');
+    expect(context).not.toContain("icon");
     await browser.run(CHAT, "tabs_close", { tabId: tabs[0].id });
     expect(tabs[0].closed).toBe(true);
     expect(browser.state().tabs).toHaveLength(1);

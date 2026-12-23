@@ -4167,7 +4167,7 @@
   "settings.chat.browser_home": "Page d’accueil du navigateur",
   "settings.chat.browser_home.description": "Un nouvel onglet du navigateur intégré ouvre cette page.",
   "settings.chat.browser_home.invalid": "Saisissez une adresse web, comme https://example.com.",
-  "settings.chat.browser_home.placeholder": "Page vide",
+  "settings.chat.browser_home.placeholder": "Nouvel onglet",
   "settings.code.wrap": "Retour à la ligne automatique",
   "settings.code.wrap.description": "Coupe les longues lignes des blocs de code au lieu de défiler sur le côté.",
   "settings.terminal.title": "Terminal",

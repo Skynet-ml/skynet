@@ -4167,7 +4167,7 @@
   "settings.chat.browser_home": "Домашня сторінка браузера",
   "settings.chat.browser_home.description": "Нова вкладка вбудованого браузера відкриває цю сторінку.",
   "settings.chat.browser_home.invalid": "Введіть вебадресу, наприклад https://example.com.",
-  "settings.chat.browser_home.placeholder": "Порожня сторінка",
+  "settings.chat.browser_home.placeholder": "Нова вкладка",
   "settings.code.wrap": "Переносити довгі рядки",
   "settings.code.wrap.description": "Переносити довгі рядки в блоках коду замість прокручування вбік.",
   "settings.terminal.title": "Термінал",

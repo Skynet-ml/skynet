@@ -4167,7 +4167,7 @@
   "settings.chat.browser_home": "浏览器主页",
   "settings.chat.browser_home.description": "内置浏览器的新标签页会打开此页面。",
   "settings.chat.browser_home.invalid": "请输入网址，例如 https://example.com。",
-  "settings.chat.browser_home.placeholder": "空白页",
+  "settings.chat.browser_home.placeholder": "新标签页",
   "settings.code.wrap": "长行自动换行",
   "settings.code.wrap.description": "代码块中的长行会换行，而不是横向滚动。",
   "settings.terminal.title": "终端",
