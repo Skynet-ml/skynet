@@ -48,6 +48,7 @@ from core.service_gateway.agents.generalist import (
     tools_for,
 )
 from core.service_gateway.agents.scratch_tools import EDIT_SCRATCH_TOOL, WRITE_SCRATCH_TOOL
+from core.service_gateway.agents.speculative_calls import EarlyCalls
 from core.service_gateway.agents.workspace_tools import (
     ASCENT_TOML_EXAMPLE,
     EDIT_FILE_TOOL,
@@ -2195,6 +2196,32 @@ def test_open_repo_picks_the_local_folder_with_no_host_token(monkeypatch: pytest
     assert open_repo({**state, "repo_path": " "}, no_token) == (None, "No folder is chosen yet.")
     monkeypatch.setattr(settings, "local_mode", False)
     assert open_repo(state, no_token) == (None, "A local folder can be read only in the desktop app.")
+
+
+async def test_an_unused_early_read_does_not_fix_the_file_list(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A file that the turn's command makes before the first real read is in the folder, early read or not."""
+    state = _local_folder(monkeypatch, tmp_path)
+    tools = {
+        tool.name: tool for tool in build_workspace_tools(WizardState(**state), _TurnAuthoringFlag(), github_token=None)
+    }
+
+    async def run(name: str, args: dict[str, Any]) -> Any:
+        """Run one of the turn's tools."""
+        return await tools[name].acall(**args)
+
+    calls = EarlyCalls(run, list(tools))
+    readme, fresh = {"path": "README.md"}, {"path": "new.txt"}
+    unused = calls.guess("reply", READ_REPO_TOOL, readme)
+    assert unused is not None
+    await asyncio.wait({unused.task})
+    with calls.write():
+        (tmp_path / "new.txt").write_text("made\n", encoding="utf-8")
+    text = await calls.run("reply", READ_REPO_TOOL, fresh, lambda: run(READ_REPO_TOOL, fresh))
+    assert text == "   1 made"
+    # The folder is open now, so the next read starts early.
+    calls.guess("reply", READ_REPO_TOOL, readme)
+    assert "# Shop" in await calls.run("reply", READ_REPO_TOOL, readme, lambda: run(READ_REPO_TOOL, readme))
+    assert calls.hits == 1
 
 
 def test_open_repo_refuses_a_folder_the_user_did_not_pick_and_reads_no_file(

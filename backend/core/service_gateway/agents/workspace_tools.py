@@ -70,6 +70,7 @@ from .repo_browser import (
     folder_root,
     source_noun,
 )
+from .speculative_calls import guessing
 
 if TYPE_CHECKING:
     from .generalist import WizardState, _TurnAuthoringFlag
@@ -829,6 +830,10 @@ def workspace_tools(
                 current.get("repo_branch"),
             )
             if opened_for != [source]:
+                if guessing():
+                    # Opening fixes the file list and the commit for the turn. An unused early read must
+                    # not fix them before the turn's own commands run, so the real call opens it.
+                    return {"error": "The repository is not open yet."}
                 if opened and opened[0][0] is not None:
                     reads_spent[0] = opened[0][0]._reads
                 opened[:] = [await asyncio.to_thread(open_repo, current, github_token)]
