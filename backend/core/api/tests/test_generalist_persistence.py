@@ -2525,6 +2525,92 @@ def test_edit_deletes_the_files_that_only_the_old_turn_named(
     assert owners == {"img-2": cid}
 
 
+def _edit_with_kept_file(client: TestClient, engine: Engine, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Store a chat whose first turn holds two files and whose second turn holds one.
+
+    Args:
+        client: Bound test client.
+        engine: The SQLite engine.
+        monkeypatch: Pytest fixture used to stub the agent.
+
+    Returns:
+        The chat's id.
+    """
+    _fund(engine)
+    for media_id in ("img-1", "img-2", "img-3", "img-4"):
+        _add_media(engine, media_id, "image")
+    _media_turn(client, monkeypatch, ["img-1", "img-2"], vision=True, persist=True)
+    with Session(engine) as session:
+        cid = session.query(AgentConversationModel).one().id
+    later, _ = _media_turn(
+        client, monkeypatch, ["img-3"], vision=True, persist=True, conversation_id=cid, user_message="later"
+    )
+    assert later.status_code == 200
+    return cid
+
+
+def test_edit_that_sends_a_kept_file_by_its_id_does_not_delete_it(
+    persistence_client: tuple[TestClient, Engine],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An edit names a file of the old turn again: it stays, with no copy, and the dropped files go."""
+    client, engine = persistence_client
+    cid = _edit_with_kept_file(client, engine, monkeypatch)
+
+    resp, _ = _media_turn(
+        client,
+        monkeypatch,
+        ["img-1", "img-4"],
+        vision=True,
+        persist=True,
+        conversation_id=cid,
+        user_message="edited",
+        edit_user_text="look",
+    )
+
+    assert resp.status_code == 200
+    with Session(engine) as session:
+        turn = session.query(AgentMessageModel).filter(AgentMessageModel.role == "user").one()
+        assert [item["id"] for item in turn.router_metadata["media"]] == ["img-1", "img-4"]
+        assert {row.id: row.conversation_id for row in session.query(ChatMediaModel)} == {"img-1": cid, "img-4": cid}
+        assert session.get(ChatMediaModel, "img-1").data == b"abc"
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_failed_edit_with_a_kept_file_keeps_the_old_turns_and_files(
+    persistence_client: tuple[TestClient, Engine],
+    monkeypatch: pytest.MonkeyPatch,
+    foreign: bool,
+) -> None:
+    """A file that goes away, or that another user owns, fails the edit; the old turns and files stay."""
+    client, engine = persistence_client
+    cid = _edit_with_kept_file(client, engine, monkeypatch)
+    added = "img-4"
+    if foreign:
+        added = "bob-1"
+        _add_media(engine, added, "image", owner="bob@example.com")
+    else:
+        _delete_before_attach(monkeypatch, added)
+
+    resp, _ = _media_turn(
+        client,
+        monkeypatch,
+        ["img-1", added],
+        vision=True,
+        persist=True,
+        conversation_id=cid,
+        user_message="edited",
+        edit_user_text="look",
+    )
+
+    assert resp.status_code == 404
+    with Session(engine) as session:
+        turns = session.query(AgentMessageModel).filter(AgentMessageModel.role == "user").order_by(AgentMessageModel.id)
+        assert [turn.content for turn in turns] == ["look", "later"]
+        owners = {row.id: row.conversation_id for row in session.query(ChatMediaModel)}
+    assert owners == {"img-1": cid, "img-2": cid, "img-3": cid, "img-4": None} | ({"bob-1": None} if foreign else {})
+
+
 def test_send_refuses_a_file_copy_over_the_storage_quota(
     persistence_client: tuple[TestClient, Engine],
     monkeypatch: pytest.MonkeyPatch,

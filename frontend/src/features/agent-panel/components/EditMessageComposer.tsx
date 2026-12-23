@@ -51,10 +51,13 @@ function sentDraft(message: AgentMessage): {
     loose,
   );
   const files = split.files.map((file, i) => {
-    const original = pairs[i];
+    const original =
+      pairs[i] ?? media.find((m) => m.kind === "document" && m.card && m.card === file.id);
     if (!original) return file;
-    const id = crypto.randomUUID();
-    media[media.indexOf(original)] = { ...original, card: id };
+    const id = original.card ?? crypto.randomUUID();
+    // The server can store a file under a changed name; the card's path holds that name.
+    const stored = /^path: attachments\/[^/]+\/(.+)/.exec(file.text)?.[1];
+    media[media.indexOf(original)] = { ...original, card: id, name: stored ?? original.name };
     return { ...file, id };
   });
   return { text: split.text, draft: joinPastes({ ...split, files }), comments, media };
@@ -67,6 +70,7 @@ function sentDraft(message: AgentMessage): {
  */
 export function EditMessageComposer({
   message,
+  messages,
   onSave,
   onClose,
   busy,
@@ -79,6 +83,8 @@ export function EditMessageComposer({
   ...lists
 }: {
   message: AgentMessage;
+  /** The chat's messages, which Up and Down recall. */
+  messages: readonly AgentMessage[];
   /** Sends the edited message; false when the chat refuses it. */
   onSave: (content: string, options: EditOptions) => boolean | void;
   onClose: () => void;
@@ -99,8 +105,8 @@ export function EditMessageComposer({
   const [comments, setComments] = React.useState<readonly LineComment[]>(sent.comments);
   const [modelTags, setModelTags] = React.useState<readonly ModelTag[]>(message.modelTags ?? []);
   const chatMedia = useChatMedia();
-  const { restore, addOriginals, shownOriginals } = chatMedia;
-  React.useEffect(() => restore(sent.media, { keep: true }), [restore, sent]);
+  const { adopt, addOriginals, shownOriginals } = chatMedia;
+  React.useEffect(() => adopt(sent.media), [adopt, sent]);
 
   const datasetDraft = useDatasetDraft({ draft, setDraft, stage: stageDataset, wizard });
   const attachDataset = useComposerDatasetAttach(
@@ -114,6 +120,8 @@ export function EditMessageComposer({
     ),
   );
 
+  // No turn ends in an edit, so these feed only the recall and fetch no suggestion.
+  const suggest = React.useMemo(() => ({ messages }), [messages]);
   const files = React.useMemo(() => splitPastes(draft).files, [draft]);
   const originals = React.useMemo(() => shownOriginals(files), [files, shownOriginals]);
 
@@ -159,6 +167,7 @@ export function EditMessageComposer({
       onCancel={onClose}
       placeholder={msg("auto.features.agent.panel.components.generalistpanel.literal.5")}
       streaming={false}
+      suggest={suggest}
       sendBlocked={chatMedia.blocked(files) ?? (busy ? msg("agent.edit.wait_reply") : null)}
       sendsEmpty={comments.length > 0 || chatMedia.tiles.length > 0}
       media={{ items: chatMedia.tiles, onRemove: chatMedia.remove }}

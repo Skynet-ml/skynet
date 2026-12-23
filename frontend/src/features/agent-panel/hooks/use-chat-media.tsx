@@ -33,6 +33,8 @@ interface DraftMedia {
   serverId: string | null;
   /** The upload failed; the tile stays, marked, until the user removes it. */
   failed: boolean;
+  /** A sent message holds the file, so the draft never deletes it or frees its URL. */
+  kept?: true;
 }
 
 /** The stored original of an attached file in the draft (SKY-735, SKY-782). It has no tile. */
@@ -48,6 +50,8 @@ interface DraftOriginal {
   serverId: string | null;
   /** The name the server stored, which the file's workspace path uses. */
   storedName: string | null;
+  /** As in ``DraftMedia``. */
+  kept?: true;
 }
 
 /** The draft's file cards; each card's ``id`` links its original. */
@@ -75,11 +79,13 @@ export interface ChatMediaDraft {
    * URLs go on a chat switch. An original that did not go is deleted.
    */
   clear: (files: DraftFiles) => void;
+  /** Upload a sent message's files again into an empty draft, as a fork puts back its text. */
+  restore: (media: readonly MediaAttachment[]) => void;
   /**
-   * Upload a sent message's files again into an empty draft, as a fork puts back its text.
-   * Files the user adds while these load replace them, or with ``keep`` go after them.
+   * Fill an empty draft with the files a sent message of this chat holds, by their stored
+   * ids. An edit replaces that message, so its files need no second upload.
    */
-  restore: (media: readonly MediaAttachment[], options?: { keep?: boolean }) => void;
+  adopt: (media: readonly MediaAttachment[]) => void;
 }
 
 /** The toast for a failed upload, from the server's status. */
@@ -327,6 +333,7 @@ export function useChatMedia(): ChatMediaDraft {
               });
               return;
             }
+            if (held.kept) return;
             if (held.serverId) void deleteChatMedia(held.serverId);
             freeMediaUrl(held.url);
           },
@@ -379,6 +386,7 @@ export function useChatMedia(): ChatMediaDraft {
       syncOriginals([]);
       // A sent original shows from its stored copy, so no local URL outlives the draft.
       for (const o of gone) {
+        if (o.kept) continue;
         unshownRef.current.push(o.shown.url);
         if (!sent.has(o) && o.serverId) void deleteChatMedia(o.serverId);
       }
@@ -387,7 +395,7 @@ export function useChatMedia(): ChatMediaDraft {
   );
 
   const restore = React.useCallback(
-    (media: readonly MediaAttachment[], { keep = false }: { keep?: boolean } = {}) => {
+    (media: readonly MediaAttachment[]) => {
       if (!media.length || itemsRef.current.length) return;
       const run = ++restoreRef.current;
       // An original sent before SKY-782 has no card to link, so its file
@@ -400,7 +408,7 @@ export function useChatMedia(): ChatMediaDraft {
       void Promise.allSettled(wanted.map((m) => fetchChatMedia(m.id))).then((blobs) => {
         setRestoring((n) => n - 1);
         // The user added files while these loaded, or the panel closed: the draft is theirs now.
-        if (run !== restoreRef.current || (itemsRef.current.length && !keep)) return;
+        if (run !== restoreRef.current || itemsRef.current.length) return;
         // A document is a file's stored original (SKY-735), not a tile. It keeps
         // its card, which the restored text keeps too. One that does not load
         // stays out, and its card goes with no path, so the toast tells the user.
@@ -441,19 +449,33 @@ export function useChatMedia(): ChatMediaDraft {
           };
           return [{ item, file }];
         });
-        const all = [...added.map((a) => a.item), ...itemsRef.current];
-        const over = all.slice(MAX_MEDIA_PER_MESSAGE);
-        update(() => all.slice(0, MAX_MEDIA_PER_MESSAGE));
-        if (over.length) toast.error(msg("agent.media.too_many", { max: MAX_MEDIA_PER_MESSAGE }));
-        for (const m of over) {
-          if (m.serverId) void deleteChatMedia(m.serverId);
-          freeMediaUrl(m.url);
-        }
+        update(() => added.map((a) => a.item));
         for (const { item, file } of added) if (file) upload(item, file);
         if (originals.length) addOriginals(originals);
       });
     },
     [update, upload, addOriginals],
+  );
+
+  const adopt = React.useCallback(
+    (media: readonly MediaAttachment[]) => {
+      // The stored id is the local id too, so a tile whose URL is dead loads its file by id.
+      const held = (m: MediaAttachment) =>
+        ({ localId: m.id, name: m.name, serverId: m.id, kept: true }) as const;
+      update(() =>
+        media.flatMap((m) =>
+          m.kind === "document" ? [] : [{ ...held(m), kind: m.kind, url: m.url, failed: false }],
+        ),
+      );
+      syncOriginals(
+        media.flatMap((m) =>
+          m.kind === "document" && m.card
+            ? [{ ...held(m), card: m.card, shown: m, storedName: m.name }]
+            : [],
+        ),
+      );
+    },
+    [update, syncOriginals],
   );
 
   // A closed panel frees the local URLs of files still in the draft. An upload
@@ -464,8 +486,8 @@ export function useChatMedia(): ChatMediaDraft {
     return () => {
       closedRef.current = true;
       restoreRef.current += 1;
-      for (const m of itemsRef.current) freeMediaUrl(m.url);
-      for (const o of originalsRef.current) freeMediaUrl(o.shown.url);
+      for (const m of itemsRef.current) if (!m.kept) freeMediaUrl(m.url);
+      for (const o of originalsRef.current) if (!o.kept) freeMediaUrl(o.shown.url);
       for (const url of unshownRef.current.splice(0)) freeMediaUrl(url);
       itemsRef.current = [];
       originalsRef.current = [];
@@ -516,5 +538,6 @@ export function useChatMedia(): ChatMediaDraft {
     blocked,
     clear,
     restore,
+    adopt,
   };
 }

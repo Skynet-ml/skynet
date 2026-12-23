@@ -66,17 +66,20 @@ for (const proto of [dom.window.Range.prototype, dom.window.Element.prototype] a
 dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
 
 let uploads = 0;
-// Held restore reads; a test settles the promise.
-let heldReads: Promise<void> | null = null;
-globalThis.fetch = (async (_url: string, init?: RequestInit) => {
-  if (init?.method === "DELETE") return new Response(null, { status: 204 });
+let uploadsFail = false;
+const deleted: string[] = [];
+globalThis.fetch = (async (url: string, init?: RequestInit) => {
+  if (init?.method === "DELETE") {
+    deleted.push(url);
+    return new Response(null, { status: 204 });
+  }
   if (!init?.method || init.method === "GET") {
-    if (heldReads) await heldReads;
     return new Response(new Uint8Array(3), { headers: { "content-type": "image/png" } });
   }
   const form = init.body as FormData;
   const file = form.get("file") as File;
   uploads += 1;
+  if (uploadsFail) return new Response(null, { status: 503 });
   const kind = form.get("original") === "true" ? "document" : "image";
   return Response.json({ id: `new-${uploads}`, name: file.name, kind });
 }) as typeof fetch;
@@ -149,6 +152,7 @@ async function mountChat(
           renderEditor={(index, close) => (
             <EditMessageComposer
               message={messages[index]!}
+              messages={messages}
               onSave={(content, options) => {
                 if (refuse) return false;
                 saved.push({ index, content, options });
@@ -197,6 +201,8 @@ async function mountChat(
       ),
     );
   notes.length = 0;
+  deleted.length = 0;
+  uploads = 0;
   await render({ chat: "one", busy: false });
   const editButton = container.querySelector<HTMLElement>('[aria-label="Edit and resend"]');
   assert.ok(editButton, "the message has an edit button");
@@ -251,13 +257,13 @@ const flush = () => React.act(() => new Promise<void>((resolve) => setTimeout(re
 const image = (id: string) => ({ id, name: `${id}.png`, kind: "image" as const, url: "/i" });
 
 void test("an edit opens with the skill, tag, files and comments of the message, and sends them all", async () => {
-  const card = attachedFile("report.pdf", "path: attachments/old/report.pdf\nPDF text");
+  const card = attachedFile("my report.pdf", "path: attachments/doc/report.pdf\nPDF text");
   const typed = joinPastes({ text: "$review the change", files: [card], pastes: [] });
   const chat = await mountChat({
     content: joinLineComments(typed, [{ path: "a.ts", line: 3, text: "why?" }]),
     media: [
       image("old"),
-      { id: "doc", name: "report.pdf", kind: "document", url: "/d", card: card.id },
+      { id: "doc", name: "my report.pdf", kind: "document", url: "/d", card: card.id },
     ],
     modelTags: [{ value: "codex-cli/gpt", label: "GPT" }],
   });
@@ -272,14 +278,17 @@ void test("an edit opens with the skill, tag, files and comments of the message,
   assert.equal(index, 0);
   assert.match(content, /^\$review the change/);
   assert.match(content, /<line_comment path="a\.ts" line="3">\nwhy\?/);
-  const documentId = options.media!.find((m) => m.kind === "document")!.id;
   assert.equal(splitPastes(content).files[0]!.id, card.id);
-  assert.ok(content.includes(`attachments/${documentId}/report.pdf`), "the new stored path");
-  assert.ok(!content.includes("attachments/old/"));
+  assert.ok(content.includes("path: attachments/doc/report.pdf\n"), "the stored path stays");
   assert.deepEqual(
-    options.media!.map((m) => m.kind),
-    ["image", "document"],
+    options.media!.map((m) => [m.id, m.kind]),
+    [
+      ["old", "image"],
+      ["doc", "document"],
+    ],
   );
+  assert.equal(uploads, 0, "no file of the message uploads again");
+  assert.deepEqual(deleted, []);
   assert.deepEqual(options.modelTags, [{ value: "codex-cli/gpt", label: "GPT" }]);
   assert.equal(chat.form(), null, "the edit closed");
   assert.equal(chat.mainDraft(), "half written");
@@ -332,22 +341,46 @@ void test("a removed file stays out, and a pasted one goes with the edit", async
   await chat.unmount();
 });
 
-void test("a file added while the message's own files load does not replace them", async () => {
-  let release = () => {};
-  heldReads = new Promise((resolve) => (release = resolve));
-  const chat = await mountChat({ content: "look", media: [image("old")] });
+void test("the message's files need no upload, and a failed added file holds the edit", async () => {
+  uploadsFail = true;
+  const card = attachedFile("report.pdf", "path: attachments/doc/report.pdf\nPDF text");
+  const chat = await mountChat({
+    content: joinPastes({ text: "look", files: [card], pastes: [] }),
+    media: [
+      image("old"),
+      { id: "doc", name: "report.pdf", kind: "document", url: "", card: card.id },
+    ],
+  });
   await chat.paste([new File([new Uint8Array(3)], "fresh.png", { type: "image/png" })]);
   await flush();
   await chat.press("Enter");
-  assert.equal(chat.saved.length, 0, "Send waits for the files");
-  heldReads = null;
-  release();
-  await flush();
+  assert.equal(chat.saved.length, 0, "the edit does not go without the failed file");
+  assert.equal(uploads, 1, "only the added file uploads");
+  assert.match(notes.join(), /Remove/);
+  const remove = [...chat.form()!.querySelectorAll("button")].find((b) =>
+    /remove.*fresh/i.test(b.getAttribute("aria-label") ?? ""),
+  )!;
+  await React.act(async () => remove.click());
   await chat.press("Enter");
   assert.deepEqual(
-    chat.saved[0]!.options.media!.map((m) => m.name),
-    ["old.png", "fresh.png"],
+    chat.saved[0]!.options.media!.map((m) => m.id),
+    ["old", "doc"],
   );
+  uploadsFail = false;
+  await chat.unmount();
+});
+
+void test("Up and Down recall sent messages in an edit, and the chat's draft stays", async () => {
+  const chat = await mountChat({ content: "old words" });
+  await chat.type("new words");
+  await chat.press("ArrowUp");
+  assert.equal(chat.text(), "later");
+  await chat.press("ArrowUp");
+  assert.equal(chat.text(), "old words");
+  await chat.press("ArrowDown");
+  await chat.press("ArrowDown");
+  assert.equal(chat.text(), "new words");
+  assert.equal(chat.mainDraft(), "half written");
   await chat.unmount();
 });
 
@@ -360,6 +393,7 @@ void test("a file sent before card ids keeps its stored original", async () => {
   await chat.press("Enter");
   const { options, content: sent } = chat.saved[0]!;
   assert.equal(options.media!.length, 1);
+  assert.equal(options.media![0]!.id, "doc");
   assert.equal(options.media![0]!.card, splitPastes(sent).files[0]!.id);
   await chat.unmount();
 });
@@ -374,6 +408,8 @@ void test("Cancel and Escape change nothing, and the chat's draft stays", async 
     assert.equal(chat.saved.length, 0);
     assert.match(chat.container.textContent!, /old words/);
     assert.equal(chat.mainDraft(), "half written");
+    assert.equal(uploads, 0, "an opened edit stores no copy");
+    assert.deepEqual(deleted, []);
     await chat.unmount();
   }
 });

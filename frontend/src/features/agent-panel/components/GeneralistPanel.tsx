@@ -2323,6 +2323,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                             message && (
                               <EditMessageComposer
                                 message={message}
+                                messages={agent.messages}
                                 onSave={(content, options) =>
                                   agent.editAndResend(index, content, options)
                                 }
