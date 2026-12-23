@@ -311,7 +311,7 @@ def test_the_model_reads_how_many_changes_a_lost_script_made(engine: Engine, mad
         text = (message.tool_calls or [])[0]["payload"]["result"]
     assert expected in text
     assert text.count("write_workspace_file") == min(made, 30)
-    assert f"'{made - 1}'" in text
+    assert f'"{made - 1}"' in text
 
 
 @pytest.mark.parametrize(("made", "hidden"), [(3, None), (4, {"changes": 1})])
