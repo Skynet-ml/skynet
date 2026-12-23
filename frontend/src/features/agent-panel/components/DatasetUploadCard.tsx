@@ -268,6 +268,8 @@ export function useDatasetDraft({
   attachLibrary: (picked: ConfirmedLibraryDataset, owner?: string) => void;
   holds: (draft: string) => boolean;
   staging: (draft: string) => boolean;
+  /** The turn override of the draft's upload. It changes nothing; ``take`` applies the upload. */
+  uploadOverride: (draft: string) => WizardState | undefined;
   take: (draft: string) => { override: WizardState | undefined } | null;
 } {
   const [pending, setPending] = React.useState<DraftDataset | null>(null);
@@ -346,6 +348,19 @@ export function useDatasetDraft({
     [pending],
   );
 
+  // The turn override of the draft's upload; nothing changes until ``take``.
+  // The wizard still holds the earlier file's roles then, so the override drops them (SKY-742).
+  const uploadOverride = React.useCallback((draft: string): WizardState | undefined => {
+    const current = pendingRef.current;
+    if (current?.kind !== "upload" || !draftHasChip(draft, current.chip)) return undefined;
+    return {
+      ...applyDatasetUpload(null, current.dataset, current.stagedId).override,
+      input_fields: undefined,
+      expected_field: undefined,
+      columns_configured: undefined,
+    };
+  }, []);
+
   const take = React.useCallback(
     (draft: string): { override: WizardState | undefined } | null => {
       const current = pendingRef.current;
@@ -393,8 +408,8 @@ export function useDatasetDraft({
   );
 
   return React.useMemo(
-    () => ({ attach, attachLibrary, holds, staging, take }),
-    [attach, attachLibrary, holds, staging, take],
+    () => ({ attach, attachLibrary, holds, staging, uploadOverride, take }),
+    [attach, attachLibrary, holds, staging, uploadOverride, take],
   );
 }
 

@@ -157,8 +157,6 @@ export interface GeneralistAgentState {
   midTurn: MidTurnQueue;
   /** Returns false when the edit was refused; the editor then stays open. With ``options`` the
    *  edit sends their files and tags; without, the message keeps its own. */
-  /** True, with a notice, when the chat's CLI cannot take an edit. */
-  editRefused: () => boolean;
   editAndResend: (messageIndex: number, content: string, options?: EditOptions) => boolean | void;
   retry: () => void;
   stop: () => void;
@@ -1712,25 +1710,20 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     [getRuntime, requestRun, steerQueueFor],
   );
 
-  const editRefused = React.useCallback(() => {
-    // T3's rewind refuses a provider with no rollback before it sends anything. The turn runs the
-    // model the chip shows, on the chat's side.
-    const savedId = sessionsRef.current.get(activeKeyRef.current)?.conversationId ?? null;
-    const saved = savedId ? parseSourceKey(savedId) : null;
-    const hosted = (saved ? saved.source : webPicked() ? "hosted" : "local") === "hosted";
-    if (hosted || !rollbackRefused(hostCliCapabilities(hostCliTurnModel(modelRef.current)))) {
-      return false;
-    }
-    toast.error(msg("agent.cli.rollback_unavailable"));
-    return true;
-  }, []);
-
   const editAndResend = React.useCallback(
     (messageIndex: number, content: string, options?: EditOptions) => {
       const trimmed = content.trim();
       if (!trimmed && !options?.media?.length) return;
-      if (editRefused()) return false;
       const key = activeKeyRef.current;
+      // T3's rewind refuses a provider with no rollback before it sends anything. The turn runs the
+      // model the chip shows, on the chat's side.
+      const savedId = sessionsRef.current.get(key)?.conversationId ?? null;
+      const saved = savedId ? parseSourceKey(savedId) : null;
+      const hosted = (saved ? saved.source : webPicked() ? "hosted" : "local") === "hosted";
+      if (!hosted && rollbackRefused(hostCliCapabilities(hostCliTurnModel(modelRef.current)))) {
+        toast.error(msg("agent.cli.rollback_unavailable"));
+        return false;
+      }
       const current = sessionsRef.current.get(key)?.messages ?? [];
       const truncated = current.slice(0, messageIndex);
       const { regenerate, editUserTurn } = editMode(
@@ -1759,7 +1752,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       );
       if (rt && held) rt.afterCompact = held;
     },
-    [editRefused, requestRun, steerQueueFor],
+    [requestRun, steerQueueFor],
   );
 
   // Re-run the most recent user turn (used by the error-banner retry button
@@ -2374,7 +2367,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     answerInput,
     send,
     midTurn,
-    editRefused,
     editAndResend,
     retry,
     stop,

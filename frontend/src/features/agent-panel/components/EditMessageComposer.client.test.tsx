@@ -156,7 +156,6 @@ async function mountChat(
             <EditMessageComposer
               message={messages[index]!}
               messages={messages}
-              refused={() => refuse}
               onSave={(content, options) => {
                 if (refuse) return false;
                 saved.push({ index, content, options });
@@ -509,6 +508,10 @@ const stagedOverride = {
   source_dataset_id: undefined,
   dataset_ready: true,
   dataset_columns: ["q", "a"],
+  // The wizard still holds an earlier file's roles when the turn starts.
+  input_fields: undefined,
+  expected_field: undefined,
+  columns_configured: undefined,
 };
 
 void test("an accepted Save applies the edit's dataset once", async () => {
@@ -527,18 +530,20 @@ void test("an accepted Save applies the edit's dataset once", async () => {
   }
 });
 
-void test("a Save after a refused one still sends the edit's dataset", async () => {
+void test("a Save that the send itself refuses, as after a model change, keeps the dataset for the next Save", async () => {
   const chat = await mountDatasetEdit();
   try {
     chat.refuse(true);
     await chat.press("Enter");
     await flush();
     assert.equal(chat.saved.length, 0);
+    assert.deepEqual(chat.writes, []);
     chat.refuse(false);
     await chat.press("Enter");
     await flush();
     assert.equal(chat.saved.length, 1);
     assert.deepEqual(chat.saved[0]!.options.override, stagedOverride);
+    assert.equal(chat.writes.filter((w) => w === "set staged_dataset_id").length, 1);
     assert.equal(chat.handed.length, 1);
   } finally {
     await chat.unmount();

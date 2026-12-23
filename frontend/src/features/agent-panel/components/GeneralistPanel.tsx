@@ -2324,7 +2324,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                               <EditMessageComposer
                                 message={message}
                                 messages={agent.messages}
-                                refused={agent.editRefused}
                                 onSave={(content, options) =>
                                   agent.editAndResend(index, content, options)
                                 }

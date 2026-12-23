@@ -22,11 +22,9 @@ import { addModelTag, composeTurn } from "../hooks/compose-turn";
 import { useChatMedia } from "../hooks/use-chat-media";
 import type { EditOptions } from "../hooks/use-generalist-agent";
 import type { useWizardStateOptional } from "../hooks/use-wizard-state";
-import type { WizardState } from "../lib/types";
 import {
   useComposerDatasetAttach,
   useDatasetDraft,
-  useSendAfterRender,
   type ConfirmedDataset,
 } from "./DatasetUploadCard";
 import { QueuedComments } from "./QueuedComments";
@@ -71,7 +69,6 @@ function sentDraft(message: AgentMessage): {
 export function EditMessageComposer({
   message,
   messages,
-  refused,
   onSave,
   onClose,
   busy,
@@ -86,8 +83,6 @@ export function EditMessageComposer({
   message: AgentMessage;
   /** The chat's messages, which Up and Down recall. */
   messages: readonly AgentMessage[];
-  /** Tells the user and returns true when the chat cannot take an edit now. */
-  refused: () => boolean;
   /** Sends the edited message; false when the chat refuses it. */
   onSave: (content: string, options: EditOptions) => boolean | void;
   onClose: () => void;
@@ -128,12 +123,6 @@ export function EditMessageComposer({
   const files = React.useMemo(() => splitPastes(draft).files, [draft]);
   const originals = React.useMemo(() => shownOriginals(files), [files, shownOriginals]);
 
-  const save = (content: string, override?: WizardState, options?: EditOptions) => {
-    if (onSave(content, { ...options, ...(override ? { override } : {}) }) === false) return;
-    chatMedia.clear(files);
-    onClose();
-  };
-  const saveAfterRender = useSendAfterRender(save);
   const handleSubmit = () => {
     const turn = composeTurn({
       draft,
@@ -144,13 +133,13 @@ export function EditMessageComposer({
       compacting,
     });
     if (!turn) return;
-    // Taking the dataset empties the draft's pending one and writes the wizard, and the
-    // wizard must render before the turn reads it. So the chat accepts the Save first.
-    if (refused()) return;
-    const dataset = datasetDraft.take(draft);
-    // As the chat's composer sends a dataset: after the cleared roles render.
-    if (dataset) saveAfterRender(turn.message, dataset.override, turn.options);
-    else save(turn.message, undefined, turn.options);
+    const override = datasetDraft.uploadOverride(draft);
+    // A refused Save changes nothing, so the dataset reaches the wizard only after the chat takes it.
+    if (onSave(turn.message, { ...turn.options, ...(override ? { override } : {}) }) === false)
+      return;
+    datasetDraft.take(draft);
+    chatMedia.clear(files);
+    onClose();
   };
 
   const slash = React.useMemo(
