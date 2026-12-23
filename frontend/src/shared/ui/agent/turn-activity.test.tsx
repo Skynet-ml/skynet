@@ -22,6 +22,7 @@ Object.assign(globalThis, {
   HTMLElement: dom.window.HTMLElement,
   Element: dom.window.Element,
   Node: dom.window.Node,
+  Event: dom.window.Event,
   // The row's "Thinking" label pops out for "Thought for" and measures itself.
   getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
   // Motion picks its frame clock when it loads; without this, an animation
@@ -1654,5 +1655,51 @@ void it("runs the Reveal exit when the live row closes by itself", async () => {
     MotionGlobalConfig.skipAnimations = true;
     prefersReducedMotion.current = reduced;
     await unmount();
+  }
+});
+
+void it("keeps a finished turn's steps open when Settings says so, and a click still folds them", async () => {
+  const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
+  const { host, unmount } = await mount([{ call: call("read-a"), isRetry: false, index: 0 }], {
+    plan: "Read the file.",
+  });
+  const turn = host.querySelector("button[aria-expanded]") as HTMLButtonElement;
+  try {
+    assert.equal(turn.getAttribute("aria-expanded"), "false", "default: folded");
+    await act(async () => setDevicePrefs({ keepStepsOpen: true }));
+    assert.equal(turn.getAttribute("aria-expanded"), "true");
+    await act(async () => turn.click());
+    assert.equal(turn.getAttribute("aria-expanded"), "false");
+  } finally {
+    await act(async () => setDevicePrefs(DEFAULT_DEVICE_PREFS));
+    await unmount();
+  }
+});
+
+void it("opens finished reasoning when Settings says so, and a click still closes it", async () => {
+  const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () =>
+      root.render(
+        <ThinkingSection
+          compact
+          thinking={{ reasoning: "One.\nTwo.", startedAt: 1_500, endedAt: 1_800, streaming: false }}
+        />,
+      ),
+    );
+    const button = host.querySelector("button")!;
+    assert.equal(button.getAttribute("aria-expanded"), "false", "default: closed");
+    await act(async () => setDevicePrefs({ showThinking: true }));
+    assert.equal(button.getAttribute("aria-expanded"), "true");
+    assert.ok(host.textContent?.includes("One."));
+    await act(async () => button.click());
+    assert.equal(button.getAttribute("aria-expanded"), "false");
+  } finally {
+    await act(async () => setDevicePrefs(DEFAULT_DEVICE_PREFS));
+    await act(async () => root.unmount());
+    host.remove();
   }
 });

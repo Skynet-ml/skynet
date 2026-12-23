@@ -19,7 +19,12 @@ import {
   queueAgentPrompt,
   useGeneralistPanelStateOptional,
 } from "@/features/agent-panel";
-import { SETTINGS_TABS, useSettingsModal, visibleSettingsTabs } from "@/features/settings";
+import {
+  SETTINGS_TABS,
+  settingsTabKeywords,
+  useSettingsModal,
+  visibleSettingsTabs,
+} from "@/features/settings";
 import { searchablePages, splitKeywords } from "@/shared/lib/app-pages";
 import { isGeneralistAgentEnabled } from "@/shared/lib/generalist-flag";
 import { fuzzyScoreEntry } from "@/shared/lib/fuzzy-score";
@@ -151,7 +156,7 @@ export function GlobalSearch() {
       group: "settings",
       label: msg(SETTINGS_TABS[tab].labelKey),
       description: msg("app.shell.search.settings_description"),
-      keywords: splitKeywords(msg(SETTINGS_TABS[tab].keywordsKey)),
+      keywords: settingsTabKeywords(tab),
       icon: SETTINGS_TABS[tab].icon,
       run: () => openTo(tab),
     }));

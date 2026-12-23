@@ -59,6 +59,7 @@ _ARCHIVE_TIMEOUT_SECONDS = 20 * 60.0
 _INSTALL_TIMEOUT_SECONDS = 20 * 60.0
 # T3 searches reuse an index younger than this; a launch always uses the newest index it has.
 _REFRESH_AGE_SECONDS = 5 * 60.0
+_FRESH_SECONDS = 60 * 60.0
 _LOCK_RETRIES = 300
 _LOCK_DELAY_SECONDS = 0.1
 _LOCK_STALE_SECONDS = 5 * 60.0
@@ -620,6 +621,14 @@ class Catalog:
             temporary.replace(self.cache_path)
             self._agents, self._fetched_at = agents, time.monotonic()
             return agents
+
+    def is_fresh(self) -> bool:
+        """Tell whether the index came from the registry in the last hour, not from an old copy.
+
+        Returns:
+            ``False`` when the last fetches failed, so the index may miss a new version.
+        """
+        return self._fetched_at > 0 and time.monotonic() - self._fetched_at < _FRESH_SECONDS
 
     async def _fetch(self) -> bytes:
         """Download the registry with T3's size cap.
@@ -1403,6 +1412,22 @@ class RegistryProviderFactory:
             The entry, or ``None`` when the index no longer has it.
         """
         return self._catalog.agent(self._agent_id)
+
+    def index_is_fresh(self) -> bool:
+        """Tell whether the agent's index entry is recent.
+
+        Returns:
+            See :meth:`Catalog.is_fresh`.
+        """
+        return self._catalog.is_fresh()
+
+    async def install(self) -> None:
+        """Install the index's version of the agent when it is missing.
+
+        Raises:
+            RegistryError: When the install fails.
+        """
+        await self._catalog.resolve(self._agent_id)
 
     async def list_models(self) -> list[ProviderModel]:
         """Return the installed agent's models; an agent not yet installed offers its default model.

@@ -4,19 +4,26 @@ import * as React from "react";
 import { motion, useReducedMotion } from "motion/react";
 
 import { Keyboard, X } from "@/shared/ui/icons";
+import { useDevicePrefs, type DevicePrefs } from "@/shared/lib/device-prefs";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { Button } from "@/shared/ui/primitives/button";
 
 const EASE = [0.16, 1, 0.3, 1] as const;
 
-/** The keys of each shortcut the chat has, with the message key of what it does. */
-function shortcuts(mod: string): Array<[string[], MessageKey]> {
+/** The keys of each shortcut the chat has now, with the message key of what it does. */
+function shortcuts(
+  mod: string,
+  { sendKey, followUp }: Pick<DevicePrefs, "sendKey" | "followUp">,
+): Array<[string[], MessageKey]> {
+  // With Enter as the send key, Cmd/Ctrl+Enter does what Enter does not do while a reply runs.
+  const steerKeys = sendKey === "enter" && followUp === "steer" ? ["Enter"] : [mod, "Enter"];
+  const steers = sendKey === "enter" || followUp === "steer";
   return [
     [[mod, "K"], "agent.hotkeys.search"],
     [["/"], "agent.hotkeys.commands"],
-    [["Enter"], "agent.hotkeys.send"],
-    [["Shift", "Enter"], "agent.hotkeys.newline"],
-    [[mod, "Enter"], "agent.hotkeys.steer"],
+    [sendKey === "enter" ? ["Enter"] : [mod, "Enter"], "agent.hotkeys.send"],
+    [sendKey === "enter" ? ["Shift", "Enter"] : ["Enter"], "agent.hotkeys.newline"],
+    ...(steers ? [[steerKeys, "agent.hotkeys.steer"] as [string[], MessageKey]] : []),
     [["Tab"], "agent.hotkeys.queue"],
     [["↑", "↓"], "agent.hotkeys.history"],
     [["1–9"], "agent.hotkeys.answer"],
@@ -27,6 +34,7 @@ function shortcuts(mod: string): Array<[string[], MessageKey]> {
 /** The `/hotkeys` card: the chat's keyboard shortcuts, in the place of the `/session` card. */
 export function HotkeysCard({ onClose }: { onClose: () => void }) {
   const reduce = useReducedMotion();
+  const prefs = useDevicePrefs();
   const ref = React.useRef<HTMLElement>(null);
   // As the /session card: focus moves to the card, and back to the opener on close.
   React.useEffect(() => {
@@ -68,7 +76,7 @@ export function HotkeysCard({ onClose }: { onClose: () => void }) {
         </Button>
       </div>
       <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1.5">
-        {shortcuts(mod).map(([keys, label]) => (
+        {shortcuts(mod, prefs).map(([keys, label]) => (
           <div key={label} className="contents">
             <dt className="text-muted-foreground">{msg(label)}</dt>
             {/* Keys read left to right in RTL too. */}

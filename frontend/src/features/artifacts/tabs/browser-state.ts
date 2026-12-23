@@ -109,7 +109,10 @@ export interface BrowserBounds {
 
 /** A command from the user to the built-in browser. The desktop app runs it (`AgentBrowser.command`). */
 export type BrowserCommand =
-  | { type: "new" | "back" | "forward" | "stop" | "stop-agent" | "reopen" }
+  | { type: "back" | "forward" | "stop" | "stop-agent" | "reopen" }
+  /** A new tab opens `url`, else the home page. `home` tells the desktop app which page that is. */
+  | { type: "new"; url?: string }
+  | { type: "home"; url: string }
   | { type: "navigate"; url: string }
   | { type: "reload" | "close"; tabId?: string }
   | { type: "select" | "takeover"; tabId: string }

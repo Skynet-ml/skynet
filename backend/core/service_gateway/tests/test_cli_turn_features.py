@@ -23,6 +23,7 @@ import pytest
 
 from core.api.tests.turn_ends import quiet_background
 from core.exceptions import ServiceError
+from core.local import cli_busy
 from core.local.chat_providers import claude, registry
 from core.local.chat_providers.base import (
     ApprovalDecision,
@@ -2489,3 +2490,41 @@ async def test_a_long_turn_reports_its_context_while_it_runs(tmp_path: Path, mon
     await cli_turn._stream_turn(provider, _config(tmp_path), "hi", set(), events.append, _never)
     usage = [event["data"] for event in events if event["event"] == "context_usage"]
     assert [(data["used_tokens"], data.get("live")) for data in usage] == [(100, True), (200, True), (200, None)]
+
+
+async def test_a_turn_and_an_update_of_one_cli_never_overlap(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """An update refuses the turn before the CLI starts, and a running turn refuses the update.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    claims: list[bool] = []
+
+    async def script(_config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Try to start an update in the middle of the turn.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The end of the turn.
+        """
+        claims.append(cli_busy.begin_update("fake"))
+        yield TurnCompleted(resume_id="s-1")
+
+    factory = _install(monkeypatch, script)
+    assert cli_busy.begin_update("fake")
+    try:
+        with pytest.raises(ServiceError, match="is updating now") as caught:
+            await _turn(tmp_path, [])
+        assert (caught.value.code, caught.value.params) == ("agent.cli.updating", {"cli": factory.label})
+        assert not await cli_turn.prewarm_host_cli("fake/m1", ChatMode.AUTO, cli_turn.CliTurnSettings())
+    finally:
+        cli_busy.end_update("fake")
+    assert factory.sessions == []
+    await _turn(tmp_path, [])
+    assert claims == [False]
+    assert cli_busy.begin_update("fake")
+    cli_busy.end_update("fake")

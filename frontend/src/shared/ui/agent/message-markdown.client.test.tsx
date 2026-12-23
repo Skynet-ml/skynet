@@ -598,3 +598,65 @@ void test("a highlighted block keeps its colors after the cache drops it", async
   assert.equal(colored(), 1);
   await unmount();
 });
+
+void test("the wrap setting and the block's own button are one choice", async () => {
+  const { readCodeWrap, setCodeWrap } = await import("@/shared/lib/code-wrap");
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const wraps = () => container.querySelector("pre.wrap-anywhere") !== null;
+  try {
+    await React.act(async () =>
+      root.render(<MessageMarkdown content={"```python\nprint('a long line')\n```"} />),
+    );
+    // An earlier test can leave the choice on, so start from off.
+    await React.act(async () => setCodeWrap(false));
+    assert.equal(wraps(), false);
+    await React.act(async () => setCodeWrap(true));
+    assert.equal(wraps(), true);
+    const button = container.querySelector<HTMLButtonElement>("button[aria-pressed=true]")!;
+    await React.act(async () => button.click());
+    assert.equal(wraps(), false);
+    assert.equal(readCodeWrap(), false, "Settings reads what the button wrote");
+  } finally {
+    await React.act(async () => setCodeWrap(false));
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+void test("a link opens in the built-in browser only when Settings says so", async () => {
+  const { registerLinkOpener } = await import("@/shared/lib/in-app-links");
+  const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
+  const opened: string[] = [];
+  const unregister = registerLinkOpener((url) => opened.push(url) > 0);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const click = async () => {
+    const event = new dom.window.MouseEvent("click", { bubbles: true, cancelable: true });
+    await React.act(async () => {
+      container.querySelector("a")!.dispatchEvent(event);
+    });
+    return event.defaultPrevented;
+  };
+  // jsdom logs an error when a link that nobody stops tries to load its page.
+  const quiet = (e: Event) => e.preventDefault();
+  try {
+    await React.act(async () =>
+      root.render(<MessageMarkdown content="[docs](https://example.com/docs)" />),
+    );
+    window.addEventListener("click", quiet);
+    await click();
+    assert.deepEqual(opened, []);
+    setDevicePrefs({ linkTarget: "app" });
+    assert.equal(await click(), true);
+    assert.deepEqual(opened, ["https://example.com/docs"]);
+  } finally {
+    window.removeEventListener("click", quiet);
+    setDevicePrefs(DEFAULT_DEVICE_PREFS);
+    unregister();
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+});

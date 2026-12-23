@@ -462,6 +462,8 @@ export class AgentBrowser {
   /** The tab ids in strip order. The agent's tabs stay next to each other. */
   private order: string[] = [];
   private active: string | null = null;
+  /** The page that the user's own new tab opens; empty is a blank page. */
+  private home = "";
   private readonly frames = new WeakMap<PageTab, Size>();
   private readonly listeners = new Set<() => void>();
   /** The tabs in the agent's "Skynet" group. */
@@ -730,8 +732,21 @@ export class AgentBrowser {
     const tabId = String(command.tabId ?? "");
     const tab = this.activeTab();
     switch (command.type) {
-      case "new":
-        this.newTab();
+      case "new": {
+        // A home page that the URL rules refuse gives a blank tab; a refused link gives no tab.
+        const home = this.home ? checkUrl(this.home, this.blockedOrigins()) : null;
+        const allowed = command.url
+          ? this.allowedUrl(String(command.url))
+          : home && "url" in home
+            ? home.url
+            : null;
+        const fresh = this.newTab();
+        // The tab shows at once; a slow or broken page must not hold back the pane.
+        if (allowed) void fresh.load(allowed).then(() => this.changed(), () => this.changed());
+        return;
+      }
+      case "home":
+        this.home = String(command.url ?? "");
         return;
       case "navigate":
         await this.open(tab ?? this.newTab(), String(command.url ?? ""));

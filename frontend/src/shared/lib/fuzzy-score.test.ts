@@ -43,3 +43,10 @@ test("a label match beats the same match in an extra", () => {
   );
   assert.ok(fuzzyScoreEntry("wallet", "Billing", [null, undefined, "wallet"]) > 0);
 });
+
+test("a Turkish dotted capital I matches itself and a small i", () => {
+  assert.ok(fuzzyScore("İmleç", "İmleç") > 0);
+  assert.equal(fuzzyScore("imleç", "İmleç"), fuzzyScore("imleç", "Imleç"));
+  assert.ok(fuzzyScore("İmleç", "imleç") > 0);
+  assert.equal(fuzzyScore("ımleç", "İmleç"), 0);
+});

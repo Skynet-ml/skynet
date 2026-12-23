@@ -79,6 +79,7 @@ import {
   setRunningLogout,
   subscribeLogouts,
 } from "../lib/logout-store";
+import { loadUpdates, readUpdates, subscribeUpdates } from "../lib/update-store";
 import {
   MAX_SPAN_DAYS,
   USAGE_PERIODS,
@@ -89,6 +90,7 @@ import { providerUsage, type TokenReport } from "../lib/token-usage";
 import { ink, PROVIDER_COLORS, type UsageProvider } from "../lib/usage-chart";
 import { AccountInfo } from "./AccountInfo";
 import { CliTerminal, setupStatusKey } from "./CliTerminal";
+import { useCliUpdate } from "./CliUpdate";
 import { TokenUsageBlocks, TokenUsageSkeleton } from "./TokenUsage";
 
 const CLI_ORDER: readonly CliProvider[] = ["claude", "codex", "antigravity"];
@@ -809,6 +811,7 @@ export function LocalCliUsageView({
     connect,
     onSignOut,
   );
+  const update = useCliUpdate(shown, cli ? cliLabel(cli) : (added?.name ?? providerName(shown)));
   // With no usage to switch between, the card is only the terminal: its menu picks the CLI.
   const bare =
     terminal &&
@@ -865,21 +868,23 @@ export function LocalCliUsageView({
           {entry && (entry.quota.status === "ok" || entry.quota.account) && !terminal && (
             <AccountInfo cli={entry.cli} account={entry.quota.account ?? null} />
           )}
-          {access.button && !terminal && <div className="ms-auto">{access.button}</div>}
-          {cli && connect && entry?.quota.host && !terminal && (
-            <div className="ms-auto">
+          <div className="ms-auto flex items-center gap-1 empty:hidden">
+            {update.button}
+            {!terminal && access.button}
+            {cli && connect && entry?.quota.host && !terminal && (
               <AccessButton
                 icon={SignIn}
                 label={msg("localUsage.signInForRuns")}
                 onClick={() => void setUpClis([cli])}
                 disabled={access.pending}
               />
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
       {/* The switcher controls this box, so it renders for a log-only CLI too. */}
       <div id={PANEL_ID} className="flex flex-col gap-4">
+        {!bare && update.note}
         {cli && (
           <motion.div
             layout={reduce ? false : "size"}
@@ -944,6 +949,10 @@ export function LocalCliUsageView({
   );
 }
 
+/** The number of updates that ended with a new version and still show it. */
+const countUpdated = () =>
+  Object.values(readUpdates().progress).filter((each) => each.status === "updated").length;
+
 /** How much of the local CLI subscriptions the user used. Renders nothing outside local mode. */
 export function LocalCliUsagePanel() {
   const { report: read, loading, fresh, failed, reload, patch } = useLocalCliUsage();
@@ -996,6 +1005,16 @@ export function LocalCliUsagePanel() {
     lastAccounts.current = accounts;
     if (before !== undefined && accounts !== undefined && accounts !== before) void loadLoginFolders(true);
   }, [accounts]);
+  useEffect(() => {
+    if (isLocalMode()) void loadUpdates();
+  }, []);
+  // A new CLI version can read or report its limits in another way, so an ended update reads them again.
+  const updated = useSyncExternalStore(subscribeUpdates, countUpdated, countUpdated);
+  const lastUpdated = useRef(updated);
+  useEffect(() => {
+    if (updated > lastUpdated.current) reload();
+    lastUpdated.current = updated;
+  }, [updated, reload]);
   if (!isLocalMode()) return null;
   const onCodexReset = async () => {
     const outcome = await postCliReset("codex");

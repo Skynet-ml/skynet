@@ -1426,6 +1426,19 @@ export function updateAccountExperience(patch: AccountExperiencePatch) {
   });
 }
 
+/** Fetch what the caller wants the agent to know in every chat. */
+export function getAgentInstructions() {
+  return request<{ instructions: string }>("/account/agent-instructions");
+}
+
+/** Save the caller's agent instructions; an empty text clears them. */
+export function updateAgentInstructions(instructions: string) {
+  return request<{ instructions: string }>("/account/agent-instructions", {
+    method: "PUT",
+    body: JSON.stringify({ instructions }),
+  });
+}
+
 /** Fetch which providers may serve the caller's platform-paid model calls. */
 export function getModelPrivacy() {
   return request<ModelPrivacySettings>("/account/model-privacy");
