@@ -1613,6 +1613,114 @@ for (const [name, { messages, steps, tags }] of Object.entries(RULE))
     await composer.unmount();
   });
 
+// The keys that turn each formatting on and off, with Ctrl.
+const FORMATS: Record<string, KeyboardEventInit & { key: string }> = {
+  bold: { key: "b" },
+  italic: { key: "i" },
+  strike: { key: "x", shiftKey: true },
+};
+for (const [name, { key, ...init }] of Object.entries(FORMATS)) {
+  const toggle = (c: Mounted) => c.press(key, { ctrlKey: true, ...init });
+  const placesOf = (c: Mounted) =>
+    c.tags().flatMap(({ at }) => at!.map(([a, b]) => c.drafts.at(-1)!.slice(a, b)));
+
+  void test(`a space in ${name} after a tag keeps the tag`, async () => {
+    const composer = await mount("", false, undefined, undefined, { models: [] });
+    await React.act(async () => composer.editor.focus());
+    await composer.keys("ask @GPT-6");
+    await composer.models(TAG_MODELS);
+    assert.deepEqual(tagPieces(), ["GPT-6"], "the start");
+    await toggle(composer);
+    await composer.keys(" ");
+    assert.deepEqual([tagPieces(), placesOf(composer)], [["GPT-6"], ["@GPT-6"]], "after the space");
+    await composer.keys("now");
+    assert.deepEqual([tagPieces(), placesOf(composer)], [["GPT-6"], ["@GPT-6"]], "after the word");
+    const sign = { bold: "**", italic: "*", strike: "~~" }[name];
+    assert.equal(composer.drafts.at(-1), `ask @GPT-6 ${sign}now${sign}`);
+    await composer.unmount();
+  });
+
+  void test(`a space in ${name} between two equal tags keeps both`, async () => {
+    const composer = await mount("", false, undefined, undefined, { models: [] });
+    const view = composer.editor.pmView;
+    await React.act(async () => composer.editor.focus());
+    await composer.keys("@GPT-6 @GPT-6 x");
+    await composer.models(TAG_MODELS);
+    assert.deepEqual(tagPieces(), ["GPT-6", "GPT-6"], "the start");
+    await React.act(async () =>
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 7, 8))),
+    );
+    await toggle(composer);
+    assert.equal(view.state.doc.nodeAt(7)!.marks.length, 1, "the space has the formatting");
+    assert.deepEqual(tagPieces(), ["GPT-6", "GPT-6"], "shown");
+    assert.deepEqual(placesOf(composer), ["@GPT-6", "@GPT-6"], "sent");
+    assert.equal(composer.drafts.at(-1), "@GPT-6 @GPT-6 x");
+    await composer.unmount();
+  });
+}
+
+// Each part of a document that can hold a mark character `m` of the serializer: what the user pastes,
+// and the node or the mark that must then hold it.
+const PARTS: Record<string, { text?: (m: string) => string; html?: (m: string) => string; holds: string }> = {
+  text: { text: (m) => ` a${m}b `, holds: "text" },
+  "only the character": { text: (m) => m, holds: "text" },
+  "a file mention": { text: (m) => ` @src/a${m}b.ts `, holds: "text" },
+  "a table": { text: (m) => `c\n\n| a${m} | b |\n| --- | --- |\n| 1 | ${m} |\n\n`, holds: "text" },
+  "a heading": { text: (m) => `c\n\n# a${m}b\n\nc`, holds: "heading" },
+  "a list": { text: (m) => `c\n\n- a${m}b\n- c\n\nd`, holds: "list_item" },
+  "a quote": { text: (m) => `c\n\n> a${m}b\n\nc`, holds: "blockquote" },
+  "bold text": { text: (m) => ` **a${m}b** `, holds: "strong" },
+  "inline code": { text: (m) => ` \`a${m}b\` `, holds: "code" },
+  "inline code with only the character": { text: (m) => ` a \`${m}\` b `, holds: "code" },
+  "a code block": { text: (m) => `c\n\n\`\`\`js\na${m}b\n\`\`\`c\n\nc`, holds: "code_block" },
+  "the language of a code block": {
+    text: (m) => `c\n\n\`\`\`j${m}s\na\n\`\`\`c\n\nc`,
+    holds: "code_block",
+  },
+  "the text of a link": { text: (m) => ` [a${m}b](https://a.com) `, holds: "link" },
+  "the title of a link": { text: (m) => ` [a](https://a.com "t${m}") `, holds: "link" },
+  "the address of a link": { html: (m) => `<p>a <a href="https://a.com/${m}">b</a> c</p>`, holds: "link" },
+  "an address as its own text": {
+    html: (m) => `<p>a <a href="https://a.com/${m}">https://a.com/${m}</a> c</p>`,
+    holds: "link",
+  },
+  "the label of an image": { text: (m) => ` ![a${m}b](https://a.com/i.png) `, holds: "image" },
+  "the title of an image": { text: (m) => ` ![a](https://a.com/i.png "t${m}") `, holds: "image" },
+  "the address of an image": { html: (m) => `<p>a <img src="https://a.com/${m}"> c</p>`, holds: "image" },
+};
+for (const [name, { text, html, holds }] of Object.entries(PARTS))
+  for (const [mark, m] of Object.entries({ "U+FDD0": "\ufdd0", "U+FDD1": "\ufdd1", both: "\ufdd1\ufdd0" }))
+    for (const side of ["before", "after"])
+      void test(`a mark character keeps the tag ${side} it: ${name}, ${mark}`, async () => {
+        const composer = await mount("", false, undefined, undefined, { models: [] });
+        const view = composer.editor.pmView;
+        await React.act(async () => composer.editor.focus());
+        await lateList(composer);
+        if (side === "after") await caretAt(composer, 1);
+        const before = composer.drafts.length;
+        if (text) await paste(composer, text(m));
+        else
+          await React.act(async () => {
+            view.pasteHTML(html!(m), new dom.window.Event("paste") as unknown as ClipboardEvent);
+          });
+        const held: string[] = [];
+        view.state.doc.descendants((node) => {
+          if (JSON.stringify(node).includes(m))
+            held.push(node.type.name, ...node.marks.map((each) => each.type.name));
+        });
+        assert.ok(held.includes(holds), `the document holds it in ${holds}, not in ${held.join()}`);
+        assert.deepEqual(tagPieces(), ["GPT-6"], "shown");
+        assert.ok(composer.drafts.length > before, "the paste gives a draft");
+        const draft = composer.drafts.at(-1)!;
+        assert.doesNotMatch(draft, /[\ufdd0\ufdd1]/);
+        assert.deepEqual(
+          composer.tags().map(({ value, at }) => [value, at!.map(([a, b]) => draft.slice(a, b))]),
+          [["codex-cli/gpt", ["@GPT-6"]]],
+          "sent",
+        );
+        await composer.unmount();
+      });
+
 const card = (name: string) => attachedFile(name, "a,b");
 const CARDS: Record<string, { text: string; change: (draft: string) => string; kept: boolean }> = {
   "a dataset card joins": { text: NAMED, change: (d) => putDatasetChip(d, card("r.csv"), null), kept: true },

@@ -64,6 +64,7 @@ const { forgetChatDraft } = await import("../lib/composer-drafts");
 const { useComposerDrafts } = await import("./use-composer-drafts");
 const { putDatasetChip } = await import("../lib/dataset-chip");
 const { attachedFile, joinPastes } = await import("@/shared/ui/agent/pasted-text");
+const { schema, tagMark } = await import("@/shared/ui/agent/rich-markdown/markdown");
 
 after(() => dom.window.close());
 
@@ -392,6 +393,49 @@ void test("each chat keeps its own tag records, also over a reload", async () =>
   assert.equal(chips(reloaded.container), "");
   await reloaded.unmount();
 });
+
+const { strong, em, strike, code } = schema.marks;
+const words = (text: string, ...marks: Array<typeof strong>) =>
+  schema.text(text, marks.map((mark) => mark.create()));
+const chip = (...marks: Array<typeof strong>) => {
+  const name = TAGGED.slice(4);
+  return schema.text(name, tagMark(TAG, name).addToSet(marks.map((mark) => mark.create())));
+};
+for (const [kind, ...content] of [
+  ["a file mention", chip(), words(" reads @src/__init__.py and @src/a_b.ts")],
+  // The draft writes a space at the edge of bold text outside of it, so these spaces are plain.
+  ["bold beside the tag", words("ask", strong), words(" "), chip(), words(" "), words("now", strong)],
+  ["bold over the tag", words("ask ", strong), chip(strong), words(" @src/__init__.py", strong)],
+  ["a strike and italics", words("old", strike), words(" "), chip(em), words(" @src/a_b.ts", em)],
+  ["code beside the tag", words("a*b", code), words(" "), chip(), words(" 2*3 @src/a*b.ts")],
+] as const) {
+  void test(`a draft with a tag and ${kind} is the same after a chat change and a reload`, async () => {
+    const p = await mountPanel(chat("a"), { models });
+    await React.act(async () => {
+      const { tr, doc } = p.view().state;
+      p.view().dispatch(
+        tr.replaceWith(0, doc.content.size, schema.nodes.paragraph.create(null, [...content])),
+      );
+    });
+    const now = (panel: typeof p) => ({
+      doc: panel.view().state.doc.toJSON() as unknown,
+      draft: panel.drafts().draft,
+      tags: panel.drafts().modelTags,
+    });
+    const before = now(p);
+    await p.show(chat("b"));
+    await p.type("plain");
+    await p.show(chat("a"));
+    const back = now(p);
+    await p.unmount();
+    const reloaded = await mountPanel(chat("a"), { models }, true);
+    const after = now(reloaded);
+    await reloaded.unmount();
+    assert.equal(before.tags.length, 1);
+    assert.deepEqual(back, before);
+    assert.deepEqual(after, before);
+  });
+}
 
 void test("Undo brings a deleted tag back with its record, in its own chat only", async () => {
   const p = await mountPanel(chat("b"), { models });

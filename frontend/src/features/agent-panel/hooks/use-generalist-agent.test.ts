@@ -85,7 +85,7 @@ interface Call {
 type Agent = ReturnType<typeof useGeneralistAgent>;
 
 /** Render the hook; ``titles`` records each ``onConversationTitle`` call. */
-async function mount() {
+async function mount(wizardState: Record<string, unknown> = {}) {
   const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
   Object.assign(globalThis, {
     window: dom.window,
@@ -100,7 +100,7 @@ async function mount() {
   const agent: { current: Agent | null } = { current: null };
   function Probe() {
     agent.current = useGeneralistAgent({
-      wizardState: {} as never,
+      wizardState: wizardState as never,
       trustMode: "supervised",
       onConversationTitle: (...args) => titles.push(args),
       onConversationTitleMissed: (...args) => missed.push(args),
@@ -2097,6 +2097,50 @@ test("an edit with its own tags, files and settings sends those in place of the 
     assert.equal(calls.length, 3);
     assert.equal("model_tags" in calls[2]!.req, false);
     assert.deepEqual(calls[2]!.req.media_ids, ["m-2"]);
+    await act(() => calls[2]!.handlers.onDone!(done));
+    // The user removed the last file, so the old message's file does not come back.
+    await act(() => agent().editAndResend(0, "no file", undefined, { media: undefined }));
+    assert.equal(calls[3]!.req.media_ids, undefined);
+  } finally {
+    await unmount();
+  }
+});
+
+test("an edit that uploads a dataset drops the wizard's library dataset, and later turns keep the upload", async () => {
+  const library = {
+    source_dataset_id: "lib-1",
+    input_fields: ["old"],
+    expected_field: "old",
+    columns_configured: true,
+  };
+  const { agent, calls, act, unmount } = await mount(library);
+  const wizard = (n: number) => calls[n]!.req.wizard_state as Record<string, unknown>;
+  try {
+    await act(() => agent().send("first"));
+    await act(() => calls[0]!.handlers.onDone!(done));
+    assert.equal(wizard(0).source_dataset_id, "lib-1");
+    // The override that the dataset card gives for an upload.
+    await act(() =>
+      agent().editAndResend(0, "use it", undefined, {
+        override: {
+          staged_dataset_id: "up-1",
+          source_dataset_id: undefined,
+          dataset_ready: true,
+          dataset_columns: ["q", "a"],
+          input_fields: undefined,
+          expected_field: undefined,
+          columns_configured: undefined,
+        },
+      }),
+    );
+    assert.equal(wizard(1).staged_dataset_id, "up-1");
+    for (const field of Object.keys(library)) {
+      assert.equal(wizard(1)[field], undefined, `the edit still sends the old ${field}`);
+    }
+    await act(() => calls[1]!.handlers.onDone!(done));
+    await act(() => agent().send("next"));
+    assert.equal(wizard(2).staged_dataset_id, "up-1");
+    assert.deepEqual(wizard(2).dataset_columns, ["q", "a"]);
   } finally {
     await unmount();
   }
