@@ -11,7 +11,7 @@ import {
   subscriptionFromPick,
   subscriptionPick,
 } from "@/shared/lib/cli-providers";
-import { effortsFor } from "@/shared/lib/model-efforts";
+import { effortsFor, supportsEffortSlider, unpickedEffort } from "@/shared/lib/model-efforts";
 import { modelLabName } from "@/shared/lib/model-provider";
 import type {
   BlackboxHarness,
@@ -575,11 +575,15 @@ export function modelMentions(
       const own = cli ?? (row.byok_provider ? ownKeyName(row) : null);
       const shown = row.display_name?.trim() || row.label;
       const name = own && shown.endsWith(` · ${own}`) ? shown.slice(0, -` · ${own}`.length) : shown;
+      const efforts = supportsEffortSlider(row)
+        ? effortsFor(row.value, [row]).filter((level) => level !== "none")
+        : [];
       return {
         value: localRequestModel(row.value, rows)!,
         name,
         source: own ?? (server ? "" : credits),
         label: own ? `${name} · ${own}` : name,
+        ...(efforts.length ? { efforts, defaultEffort: unpickedEffort(row) } : {}),
       };
     });
   return [

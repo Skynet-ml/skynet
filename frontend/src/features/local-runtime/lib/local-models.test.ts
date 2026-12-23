@@ -761,3 +761,27 @@ test("the @ menu of a chat on the server lists credit rows only, and none for a 
   );
   assert.deepEqual(modelMentions(rows, "vendor/two", true, "Credits"), []);
 });
+
+test("the @ menu gives a model the effort levels and default of the model picker, and none without levels", () => {
+  const row = (value: string, extra: object) => ({ value, label: value, provider: "v", available: true, ...extra });
+  const rows = [
+    row("v/on", {
+      supports_thinking: true,
+      reasoning_efforts: ["none", "low", "medium", "high"],
+      reasoning_default_enabled: true,
+      default_reasoning_effort: "medium",
+    }),
+    row("v/opt", { supports_thinking: true, reasoning_efforts: ["low", "high"] }),
+    row("v/plain", { supports_thinking: false, reasoning_efforts: ["low", "high"] }),
+    row("v/off", { supports_thinking: true, reasoning_efforts: ["none"] }),
+  ] as Parameters<typeof modelMentions>[0];
+  assert.deepEqual(
+    modelMentions(rows, null, true, "Credits").map((m) => [m.value, m.efforts, m.defaultEffort]),
+    [
+      ["v/on", ["low", "medium", "high"], "medium"],
+      ["v/opt", ["low", "high"], "low"],
+      ["v/plain", undefined, undefined],
+      ["v/off", undefined, undefined],
+    ],
+  );
+});

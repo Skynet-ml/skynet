@@ -18,3 +18,18 @@ test("parseStoredModelTags drops bad entries and returns undefined when nothing 
     undefined,
   );
 });
+
+test("parseStoredModelTags keeps the effort of a tag, and an old tag stays without one", () => {
+  assert.deepEqual(
+    parseStoredModelTags([
+      { value: "a", label: "A", effort: "high" },
+      { value: "b", label: "B" },
+      { value: "c", label: "C", effort: 3 },
+    ]),
+    [
+      { value: "a", label: "A", effort: "high" },
+      { value: "b", label: "B" },
+      { value: "c", label: "C" },
+    ],
+  );
+});
