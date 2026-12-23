@@ -268,6 +268,7 @@ export function dispatchGeneralistEvent(
         ...(exitCode !== null ? { exitCode } : {}),
         ...(data.background === true ? { background: true } : {}),
         ...(data.outcome && typeof data.outcome === "object" ? { outcome: data.outcome } : {}),
+        ...(data.stoppable === false ? { stoppable: false } : {}),
       });
       break;
     }
@@ -348,7 +349,8 @@ export function dispatchGeneralistEvent(
       });
       break;
     case "context_usage":
-      handlers.onContextUsage?.(contextUsage(data));
+      if (data.live === true) handlers.onContextUsage?.(contextUsage(data), true);
+      else handlers.onContextUsage?.(contextUsage(data));
       break;
     case "provider_notice": {
       const notice = providerNotice(data);
@@ -375,6 +377,10 @@ export function dispatchGeneralistEvent(
           id: String(data.id),
           backgroundEnd: String(data.backgroundEnd),
           ...(typeof data.backgroundEndedAt === "number" ? { backgroundEndedAt: data.backgroundEndedAt } : {}),
+          ...(text(data.backgroundReason) ? { backgroundReason: text(data.backgroundReason) } : {}),
+          ...(typeof data.backgroundExitCode === "number" ? { backgroundExitCode: data.backgroundExitCode } : {}),
+          ...(text(data.backgroundOutput) ? { backgroundOutput: text(data.backgroundOutput) } : {}),
+          ...(text(data.backgroundReport) ? { backgroundReport: text(data.backgroundReport) } : {}),
         });
       }
       break;

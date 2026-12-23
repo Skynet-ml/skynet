@@ -260,6 +260,11 @@ _FAKE = textwrap.dedent(
                 send({"id": "perm-x", "method": "session/request_permission", "params": {
                     "sessionId": state["session"], "toolCall": {"toolCallId": "x1", "kind": "execute"},
                     "options": [{"optionId": "no", "name": "Reject", "kind": "reject_once"}]}})
+            elif scenario == "openwork":
+                update(sessionUpdate="tool_call", toolCallId="s1", name="subagent", title="subagent", kind="other",
+                       status="in_progress", rawInput={"action": "run", "task": "Find bugs"})
+                update(sessionUpdate="tool_call", toolCallId="o1", title="make", kind="execute", status="in_progress")
+                finish("end_turn")
             elif scenario in ("opentool", "opentool-hang"):
                 update(sessionUpdate="tool_call", toolCallId="o1", title="make", kind="execute", status="in_progress")
                 update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": "started"})
@@ -750,18 +755,19 @@ async def test_policy_allow_without_allow_option_cancels(tmp_path: Path, fake_fx
 
 
 @pytest.mark.parametrize(
-    ("scenario", "is_error", "stop"), [("opentool", False, "end_turn"), ("opentool-hang", True, "interrupted")]
+    ("scenario", "closed", "stop"),
+    [("opentool", [], "end_turn"), ("opentool-hang", [ToolFinished("o1", "", True)], "interrupted")],
 )
-async def test_prompt_end_closes_open_tools(
-    tmp_path: Path, fake_fx: Path, scenario: str, is_error: bool, stop: Literal["end_turn", "interrupted"]
+async def test_prompt_end_closes_only_commands_that_ended(
+    tmp_path: Path, fake_fx: Path, scenario: str, closed: list[ToolFinished], stop: Literal["end_turn", "interrupted"]
 ) -> None:
-    """Port of T3 terminalizeOpenForegroundTools and terminalizeOpenRunOwnedItems at prompt end.
+    """A normal prompt end proves no command's end, but a Stop does.
 
     Args:
         tmp_path: The test's temporary folder.
         fake_fx: The fake ``fx`` executable.
         scenario: The fake fx scenario.
-        is_error: Whether the open tool must close as an error.
+        closed: The expected ends of the open command.
         stop: The expected stop reason of the turn.
     """
     session = fx.FxChatSession(str(fake_fx))
@@ -769,11 +775,12 @@ async def test_prompt_end_closes_open_tools(
     try:
         async for event in session.run_turn(_config(tmp_path, scenario), "hi"):
             events.append(event)
-            if event == TextDelta("started") and is_error:
+            if event == TextDelta("started") and stop == "interrupted":
                 await session.interrupt()
     finally:
         await session.close()
-    assert events[-2:] == [ToolFinished("o1", "", is_error), TurnCompleted("sess-1", stop)]
+    assert [event for event in events if isinstance(event, ToolFinished)] == closed
+    assert events[-1] == TurnCompleted("sess-1", stop)
 
 
 async def test_cancelled_probe_kills_process_group(tmp_path: Path, fake_fx: Path) -> None:

@@ -36,6 +36,8 @@ interface CallRowProps {
   /** The calls that wait for the user's approval. */
   pendingApprovalIds: ReadonlySet<string>;
   summaryOf: (call: AgentToolCall) => string | null;
+  /** The background shell that a call started, as the Background tab lists it. */
+  shellOf?: (call: AgentToolCall) => React.ComponentProps<typeof ToolCallRow>["shell"];
   /** The action that stops a subagent, or undefined when none can. */
   onStopOf?: (call: AgentToolCall) => (() => void) | undefined;
   /** The action that opens a subagent's own chat, or undefined. */
@@ -50,7 +52,7 @@ interface CallRowProps {
 
 /** One call's row, with the calls inside it as rows of the same kind. */
 export function CallRow({ call, ...rest }: CallRowProps) {
-  const { childCalls, pendingApprovalIds, summaryOf, onStopOf, onOpenOf } = rest;
+  const { childCalls, pendingApprovalIds, summaryOf, shellOf, onStopOf, onOpenOf } = rest;
   const own = childCalls.get(call.id);
   const row = (c: AgentToolCall) => <CallRow key={c.id} call={c} {...rest} />;
   if (isCodeRun(call)) {
@@ -71,6 +73,7 @@ export function CallRow({ call, ...rest }: CallRowProps) {
       awaitingApproval={pendingApprovalIds.has(call.id)}
       nested={own?.map(row)}
       subagentCalls={own}
+      shell={shellOf?.(call)}
       onStop={onStopOf?.(call)}
       onOpen={onOpenOf?.(call)}
     />

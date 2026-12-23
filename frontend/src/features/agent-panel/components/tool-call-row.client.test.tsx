@@ -58,8 +58,10 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
 
 const { createRoot } = await import("react-dom/client");
 const { ToolCallRow } = await import("./ToolCallRow");
+const { msg } = await import("@/shared/lib/messages");
 const { EntryRow } = await import("./EntryRow");
 const { SubagentItemsContext } = await import("./AgentToolBody");
+const { listBackgroundShells } = await import("@/features/artifacts/lib/background-tasks");
 
 after(() => dom.window.close());
 
@@ -261,6 +263,18 @@ void test("a nested value in an approval row wraps in full, never cuts", async (
   await view.unmount();
 });
 
+void test("a running command shows its live time, and an ended one does not", async () => {
+  const command = { kind: "command", arguments: { command: "pytest -q" } };
+  const running = await mount(
+    <ToolCallRow call={{ ...call("Bash", command, "running"), startedAt: Date.now() - 125_000, endedAt: null }} />,
+  );
+  assert.match(running.container.textContent ?? "", /2m 05s/);
+  await running.unmount();
+  const ended = await mount(<ToolCallRow call={{ ...call("Bash", command), startedAt: 1, endedAt: 125_001 }} />);
+  assert.doesNotMatch(ended.container.textContent ?? "", /2m 05s/);
+  await ended.unmount();
+});
+
 /** A Claude Code background agent: its call ends at the launch, its report is the text it wrote last. */
 const backgroundAgent = (over: Record<string, unknown> = {}): AgentToolCall => ({
   ...call("Agent", {
@@ -350,6 +364,176 @@ void test("a wait shows each agent's name, state and whole report", async () => 
   assert.match(shell.container.textContent ?? "", /all good/);
   assert.doesNotMatch(shell.container.textContent ?? "", /<\w+>/, "the tags do not show");
   await shell.unmount();
+});
+
+void test("a lost agent says so with its reason, and a wait's own result wins over lost", async () => {
+  const lost = backgroundAgent({ backgroundEnd: "lost", backgroundReason: "cli_closed" });
+  const row = await mount(<ToolCallRow call={lost} />);
+  await click(row.container.querySelector("button"));
+  const body = row.container.querySelector('[data-testid="tool-native-subagent"]');
+  assert.equal(body?.querySelector('[data-state-label="lost"]')?.textContent, msg("agent.subagents.status.lost"));
+  assert.equal(body?.querySelector("[data-reason]")?.textContent, msg("agent.background.reason.cli_closed"));
+  assert.match(body?.textContent ?? "", new RegExp(msg("agent.subagent.result_unavailable")));
+  await row.unmount();
+
+  const wait = (result: string) =>
+    call("TaskOutput", { kind: "other", arguments: { task_id: "a1b2c3", block: true }, result });
+  const silent = await openWith(wait(""), [lost]);
+  const waited = silent.container.querySelector("[data-testid=tool-native-agents]");
+  assert.ok(waited?.querySelector('[data-state-label="lost"]'), silent.container.innerHTML);
+  assert.equal(waited?.querySelector("[data-reason]")?.textContent, msg("agent.background.reason.cli_closed"));
+  await silent.unmount();
+  const told = await openWith(
+    wait("<task_id>a1b2c3</task_id>\n<task_type>local_agent</task_type>\n<status>completed</status>\n<output>\nAll good.\n</output>"),
+    [lost],
+  );
+  assert.ok(told.container.querySelector('[data-state-label="done"]'), told.container.innerHTML);
+  assert.equal(told.container.querySelector("[data-reason]"), null, "the reason belongs to the state that lost");
+  assert.match(told.container.textContent ?? "", /All good\./);
+  await told.unmount();
+});
+
+/** What a closed row says of its background work: the state's words, then the reason. */
+const mark = (el: Element) => [
+  el.querySelector("[data-state-label]")?.textContent ?? null,
+  el.querySelector("[data-reason]")?.textContent ?? null,
+];
+
+void test("a command that its CLI left says so on the closed row, and keeps its last output", async () => {
+  const left = call("commandExecution", {
+    kind: "command",
+    arguments: { command: "npm test" },
+    result: "",
+    background: true,
+    backgroundEnd: "lost",
+    backgroundReason: "cli_closed",
+    backgroundOutput: "12 tests passed so far",
+  });
+  const view = await mount(<ToolCallRow call={left} />);
+  assert.deepEqual(mark(view.container), [
+    msg("agent.subagents.status.lost"),
+    msg("agent.background.reason.cli_closed"),
+  ]);
+  await click(view.container.querySelector("button"));
+  assert.match(view.container.textContent ?? "", /12 tests passed so far/);
+  await view.unmount();
+});
+
+void test("a closed background row shows the same state and reason as the Background tab", async () => {
+  const ends = { completed: "done", failed: "failed", cancelled: "stopped", lost: "lost" } as const;
+  const shell = (over: Record<string, unknown>) =>
+    call("Bash", {
+      kind: "command",
+      arguments: { command: "npm run dev", run_in_background: true },
+      result: "Command running in background with ID: b1",
+      ...over,
+    });
+  for (const [end, state] of Object.entries(ends)) {
+    const reason = end === "lost" ? { backgroundReason: "time_limit" } : {};
+    const expected = [
+      msg(`agent.subagents.status.${state}`),
+      end === "lost" ? msg("agent.background.reason.time_limit") : null,
+    ];
+    const agent = await mount(<ToolCallRow call={backgroundAgent({ backgroundEnd: end, ...reason })} />);
+    assert.deepEqual(mark(agent.container), expected, `subagent ${end}`);
+    await agent.unmount();
+    const c = shell({ backgroundEnd: end, ...reason });
+    const [listed] = listBackgroundShells([{ role: "assistant", content: "", toolCalls: [c] }]);
+    const row = await mount(<ToolCallRow call={c} shell={listed} />);
+    assert.deepEqual(mark(row.container), expected, `shell ${end}`);
+    await row.unmount();
+  }
+  const halted = await mount(<ToolCallRow call={backgroundAgent({ backgroundEnd: undefined, stopped: true })} />);
+  assert.deepEqual(mark(halted.container), [msg("agent.subagents.status.stopped"), null]);
+  await halted.unmount();
+  const foreground = call("subagent", { kind: "subagent", arguments: { prompt: "Go" }, stopped: true });
+  const cut = await mount(<ToolCallRow call={foreground} />);
+  assert.deepEqual(mark(cut.container), [msg("agent.subagents.status.stopped"), null]);
+  await cut.unmount();
+
+  const running = shell({});
+  const [listed] = listBackgroundShells([{ role: "assistant", content: "", toolCalls: [running] }]);
+  for (const node of [
+    <ToolCallRow key="s" call={running} shell={listed} />,
+    <ToolCallRow key="a" call={backgroundAgent({ backgroundEnd: undefined })} />,
+  ]) {
+    const view = await mount(node);
+    assert.deepEqual(mark(view.container), [msg("agent.subagent.background"), null]);
+    await view.unmount();
+  }
+
+  // An old chat saved no end; only a later read by the agent tells it.
+  const read = { ...call("BashOutput", { arguments: { bash_id: "b1" }, result: "<status>completed</status>" }), id: "r" };
+  const [ended] = listBackgroundShells([{ role: "assistant", content: "", toolCalls: [running, read] }]);
+  const old = await mount(<ToolCallRow call={running} shell={ended} />);
+  assert.deepEqual(mark(old.container), [msg("agent.subagents.status.done"), null]);
+  await old.unmount();
+
+  // The read tells a real end, so the reason of the older lost end does not show.
+  const left = shell({ backgroundEnd: "lost", backgroundReason: "time_limit" });
+  const [told] = listBackgroundShells([{ role: "assistant", content: "", toolCalls: [left, read] }]);
+  const found = await mount(<ToolCallRow call={left} shell={told} />);
+  assert.deepEqual(mark(found.container), [msg("agent.subagents.status.done"), null]);
+  await found.unmount();
+});
+
+void test("an open command row shows the newest output and the exit code that the Background tab shows", async () => {
+  const launches = [
+    call("exec_command", {
+      arguments: { cmd: "make all" },
+      result: "Process running with session ID 1\nOutput:\nFIRST",
+    }),
+    call("Bash", {
+      kind: "command",
+      arguments: { command: "make all", run_in_background: true },
+      result: "Command running in background with ID: b1",
+      // The launch itself succeeded; that says nothing about the command.
+      exitCode: 0,
+    }),
+  ];
+  const cases = [
+    [{ backgroundEnd: "completed", backgroundExitCode: 0 }, msg("agent.tool.command.success"), false],
+    [{ backgroundEnd: "failed", backgroundExitCode: 1 }, "Exit code 1", true],
+    [{ backgroundEnd: "lost", backgroundReason: "app_closed" }, undefined, false],
+    [{}, undefined, false],
+  ] as const;
+  for (const launch of launches) {
+    for (const [end, status, failed] of cases) {
+      const c = { ...launch, payload: { ...launch.payload, ...end, backgroundOutput: "NEWEST" } };
+      const [listed] = listBackgroundShells([{ role: "assistant", content: "", toolCalls: [c] }]);
+      const view = await mount(<ToolCallRow call={c} shell={listed} />);
+      await click(view.container.querySelector("button"));
+      const name = `${launch.tool} ${JSON.stringify(end)}`;
+      const output = view.container.querySelector("[data-testid=tool-command-output]");
+      assert.equal(output?.textContent, "NEWEST", name);
+      assert.equal(/#7A1E13/.test(output?.className ?? ""), failed, `${name}: ${output?.outerHTML}`);
+      assert.equal(view.container.querySelector("[data-testid=tool-command-status]")?.textContent, status, name);
+      await view.unmount();
+    }
+  }
+
+  // No output is known, so the failed row does not repeat that the command runs.
+  const silent = { ...launches[1]!, payload: { ...launches[1]!.payload, backgroundEnd: "failed", backgroundExitCode: 1 } };
+  const [listed] = listBackgroundShells([{ role: "assistant", content: "", toolCalls: [silent] }]);
+  const view = await mount(<ToolCallRow call={silent} shell={listed} />);
+  await click(view.container.querySelector("button"));
+  assert.doesNotMatch(view.container.textContent ?? "", /running in background/);
+  assert.match(view.container.textContent ?? "", /Exit code 1/);
+  await view.unmount();
+});
+
+void test("a background subagent that can stop shows Stop in its open row", async () => {
+  let stops = 0;
+  const view = await mount(
+    <ToolCallRow call={backgroundAgent({ backgroundEnd: undefined })} onStop={() => stops++} />,
+  );
+  await click(view.container.querySelector("button"));
+  await click(view.container.querySelector("button[aria-label^='Stop']"));
+  assert.equal(stops, 1);
+  await view.unmount();
+  const none = await open(backgroundAgent({ backgroundEnd: undefined }));
+  assert.equal(none.container.querySelector("button[aria-label^='Stop']"), null);
+  await none.unmount();
 });
 
 void test("a message shows its recipient, its text and the outcome", async () => {

@@ -11,6 +11,7 @@ import {
   useLocalStatus,
 } from "@/features/local-runtime";
 import { composerSeed, readPref, rememberComposerPick } from "@/features/settings";
+import { listBackgroundShells, worksInBackground } from "@/features/artifacts/tabs/subagents-tab";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { I18N_KEY } from "@/shared/lib/i18n";
 import { knownErrorCodeMessage } from "@/shared/lib/user-error";
@@ -60,6 +61,8 @@ import {
 } from "../lib/compaction";
 import { deleteChatMedia } from "../lib/chat-media";
 import { endComputerChat, endComputerTurn, startComputerTurn } from "../lib/computer-state";
+import { withBackgroundEnd } from "../lib/background-end";
+import { liveContextReport } from "../lib/live-context";
 import { loadConversation } from "../lib/conversation-api";
 import { rawWorkspace, type ChatWorkspace } from "../lib/chat-workspace";
 import {
@@ -441,6 +444,13 @@ function isBusy(session: SessionView): boolean {
     session.status === "queued" ||
     session.compacting?.reason === "manual"
   );
+}
+
+/** The ids of the calls whose work still runs after the call itself ended. */
+function leftRunning(messages: readonly AgentMessage[]): string[] {
+  const agents = listSubagents(messages).filter((s) => worksInBackground(s.call));
+  const shells = listBackgroundShells(messages).filter((s) => s.state === "running");
+  return [...agents.map((s) => s.call.id), ...shells.map((s) => s.id)];
 }
 
 /**
@@ -1057,20 +1067,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               );
               if (ev.after_wake) callbacksRef.current.onAfterWake?.(id);
             },
-            onBackgroundEnd: ({ id, ...end }) => {
+            onBackgroundEnd: (end) => {
               if (ended()) return;
-              patchMessages(key, (prev) =>
-                prev.map((m) =>
-                  m.toolCalls?.some((c) => c.id === id)
-                    ? {
-                        ...m,
-                        toolCalls: m.toolCalls.map((c) =>
-                          c.id === id ? { ...c, payload: { ...c.payload, ...end } } : c,
-                        ),
-                      }
-                    : m,
-                ),
-              );
+              patchMessages(key, (prev) => withBackgroundEnd(prev, end));
             },
             // The title can land after ``done``, while the next turn runs, so
             // it only renames the history row and never touches ``rt``.
@@ -1124,9 +1123,14 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               if (ended()) return;
               patchLast((last) => ({ ...last, todos }));
             },
-            onContextUsage: (usage) => {
+            onContextUsage: (usage, live) => {
               if (ended()) return;
-              patchSession(key, { contextUsage: usage, contextUsageModel: turnModel });
+              const session = sessionsRef.current.get(key);
+              const earlier = session?.contextUsageModel === turnModel ? session.contextUsage : null;
+              patchSession(key, {
+                contextUsage: live ? liveContextReport(earlier, usage) : usage,
+                contextUsageModel: turnModel,
+              });
             },
             onCliCompaction: () => {
               if (ended()) return;
@@ -1214,6 +1218,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 ...(ev.changes ? { changes: ev.changes } : {}),
                 ...(ev.exitCode !== undefined ? { exitCode: ev.exitCode } : {}),
                 ...(ev.background ? { background: true } : {}),
+                ...(ev.stoppable === false ? { stoppable: false } : {}),
                 ...(ev.outcome ? { outcome: ev.outcome } : {}),
                 ...(stopped ? { stopped: true } : {}),
               });
@@ -1786,7 +1791,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     patchThinking(key, (segments) => closeThinking(segments, Date.now()));
     patchMessages(key, (prev) => {
       const last = prev[prev.length - 1];
-      if (!last || last.role !== "assistant" || !last.toolCalls?.some((t) => t.status === "running")) {
+      if (!last || last.role !== "assistant" || !last.toolCalls?.length) {
         return prev;
       }
       const next = prev.slice();
@@ -2194,11 +2199,35 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     [sendApproval, stopSession],
   );
 
+  // Work that a call left running outlives its turn, so its stop never stops a turn.
+  const stopBackgroundCall = React.useCallback(
+    async (callId: string) => {
+      const key = activeKeyRef.current;
+      const session = sessionsRef.current.get(key);
+      if (!session?.conversationId || !leftRunning(session.messages).includes(callId)) return;
+      const { source, id } = parseSourceKey(session.conversationId);
+      const outcome = await stopCliSubagent(callId, source, id);
+      if (outcome === "cancelled") {
+        const end = { id: callId, backgroundEnd: "cancelled", backgroundEndedAt: Date.now(), backgroundReason: "user" };
+        // The turn's own event can bring the end, with its output, before the stop answers.
+        patchMessages(key, (prev) =>
+          prev.some((m) => m.toolCalls?.some((c) => c.id === callId && c.payload?.backgroundEnd))
+            ? prev
+            : withBackgroundEnd(prev, end),
+        );
+      } else if (outcome !== "ended") toast.error(msg("agent.background.stop_failed"));
+    },
+    [patchMessages],
+  );
+
   const stopSubagent = React.useCallback(
     async (callId: string) => {
       const key = activeKeyRef.current;
       const last = sessionsRef.current.get(key)?.messages.at(-1);
-      if (!last?.toolCalls?.some((c) => c.id === callId && c.status === "running")) return;
+      if (!last?.toolCalls?.some((c) => c.id === callId && c.status === "running")) {
+        await stopBackgroundCall(callId);
+        return;
+      }
       const source = runtimesRef.current.get(key)?.source ?? "local";
       const turn = runtimesRef.current.get(key)?.controller;
       const outcome = await stopCliSubagent(callId, source);
@@ -2232,17 +2261,31 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // that turn ended and a next queued turn runs now. A subagent that already ended keeps its status.
       if (outcome === "failed" && runtimesRef.current.get(key)?.controller === turn) stopSession(key);
     },
-    [patchMessages, stopSession],
+    [patchMessages, stopBackgroundCall, stopSession],
   );
 
   const stopAllSubagents = React.useCallback(async () => {
-    const messages = sessionsRef.current.get(activeKeyRef.current)?.messages ?? [];
-    const running = listSubagents(messages.slice(-1)).filter(
-      (s) => s.call.status === "running" && s.call.payload?.stoppable === true,
-    );
+    const key = activeKeyRef.current;
+    const session = sessionsRef.current.get(key);
+    const messages = session?.messages ?? [];
+    const calls = new Map(messages.flatMap((m) => m.toolCalls ?? []).map((c) => [c.id, c]));
+    // A command says only when it cannot stop alone; a subagent says when it can.
+    const alone = (id: string) => {
+      const payload = calls.get(id)?.payload;
+      return payload?.kind === "subagent" ? payload.stoppable === true : payload?.stoppable !== false;
+    };
+    const running = listSubagents(messages.slice(-1))
+      .filter((s) => s.call.status === "running")
+      .map((s) => s.call.id);
+    const left = leftRunning(messages);
+    // Only the end of the reply stops work in it that has no stop of its own.
+    const endsReply =
+      session !== undefined && isBusy(session) && ![...running, ...leftRunning(messages.slice(-1))].every(alone);
+    if (endsReply) stopSession(key);
     // In parallel: a CLI can take seconds to confirm each stop.
-    await Promise.all(running.map(({ call }) => stopSubagent(call.id)));
-  }, [stopSubagent]);
+    const ids = endsReply ? left : [...running, ...left];
+    await Promise.all(ids.filter(alone).map((id) => stopSubagent(id)));
+  }, [stopSession, stopSubagent]);
 
   const answerInput = React.useCallback(
     async (requestId: string, answers: Record<string, string[]>) => {

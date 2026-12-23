@@ -45,6 +45,7 @@ from ...billing.service import LOCAL_CUSTOMER_PREFIX, StripeBillingService, loca
 from ...config import app_env, settings
 from ...sandbox import image_registry as image_registry_module
 from ...sandbox.image_registry import ImageRegistryError, image_owner
+from ...service_gateway.agents import chat_stop
 from ...storage import tree_purge
 from ...storage.models import (
     AgentCodeStateModel,
@@ -537,12 +538,12 @@ def test_delete_stops_only_the_account_chat_sandboxes(
         monkeypatch: Pytest's monkeypatch fixture.
     """
     stopped: list[str] = []
-    monkeypatch.setattr(account_data_mod, "stop_chat_runner", stopped.append)
+    monkeypatch.setattr(chat_stop, "stop_chat_runner", stopped.append)
     ended: list[tuple[str, bool]] = []
     # The stop deletes the session file that names the CLI, so the CLI must end first.
-    monkeypatch.setattr(account_data_mod, "end_chat_cli", lambda chat: ended.append((chat, chat in stopped)))
+    monkeypatch.setattr(chat_stop, "end_chat_cli", lambda chat: ended.append((chat, chat in stopped)))
     closed: list[str] = []
-    monkeypatch.setattr(account_data_mod.app_terminal, "close", closed.append)
+    monkeypatch.setattr(chat_stop.app_terminal, "close", closed.append)
     drafts_of: list[str] = []
     monkeypatch.setattr(account_data_mod.app_terminal, "close_drafts", drafts_of.append)
     with Session(harness.engine) as session:
@@ -2236,7 +2237,7 @@ def test_delete_answers_200_and_stops_the_chats_when_the_pack_rows_fail_after_th
     """
     conversation_id = _seed_chat_and_pack(harness.engine)
     stopped: list[str] = []
-    monkeypatch.setattr(account_data_mod, "stop_chat_runner", stopped.append)
+    monkeypatch.setattr(chat_stop, "stop_chat_runner", stopped.append)
     deleted: list[str] = []
 
     with (
@@ -2265,7 +2266,7 @@ def test_delete_stops_the_chats_before_the_pack_delete(
     """
     conversation_id = _seed_chat_and_pack(harness.engine)
     stopped: list[str] = []
-    monkeypatch.setattr(account_data_mod, "stop_chat_runner", stopped.append)
+    monkeypatch.setattr(chat_stop, "stop_chat_runner", stopped.append)
 
     with (
         patch("core.storage.tree_purge.bucket_deleter", return_value=_fail),

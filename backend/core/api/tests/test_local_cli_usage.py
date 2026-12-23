@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 from datetime import date
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from fastapi import FastAPI
@@ -219,25 +220,33 @@ def test_prewarm_route_refuses_an_unknown_mode(monkeypatch: pytest.MonkeyPatch) 
     assert response.status_code == 422
 
 
-@pytest.mark.parametrize(("cli", "stops"), [("claude", True), ("codex", False)])
-def test_a_claude_sign_out_stops_the_kept_claude_processes(
-    cli: str, stops: bool, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("cli", "provider_id"), [("claude", "claude-code"), ("codex", "codex-cli"), ("antigravity", "antigravity")]
+)
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_sign_out_stops_the_kept_processes_after_the_login_is_gone(
+    cli: str, provider_id: str, fails: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A Claude Code sign-out stops the spare and kept ``claude`` processes; other CLIs leave them."""
+    """Every CLI's sign-out ends its kept processes, last and also when the sign-out fails."""
     monkeypatch.setattr(settings, "local_mode", True)
     calls: list[str] = []
 
-    async def fake_stop() -> None:
-        """Record one stop call."""
-        calls.append("stop")
+    def fake_sign_out(*_args: Any) -> dict[str, str]:
+        """Record the sign-out, and fail when the test asks for it."""
+        calls.append("sign_out")
+        if fails:
+            raise RuntimeError("no helper VM")
+        return {"status": "signed_out"}
 
-    monkeypatch.setattr(local_cli_usage_router, "stop_kept_clis", fake_stop)
-    monkeypatch.setattr(
-        local_cli_usage_router, "sign_out_cli", lambda *_a: calls.append("sign_out") or {"status": "ok"}
-    )
-    response = _client().post(f"/local/cli-usage/{cli}/logout")
-    assert response.status_code == 200
-    assert calls == (["sign_out", "stop"] if stops else ["sign_out"])
+    async def fake_stop(provider: str) -> None:
+        """Record one stop call."""
+        calls.append(provider)
+
+    monkeypatch.setattr(local_cli_usage_router.kept_clis, "stop_provider", fake_stop)
+    monkeypatch.setattr(local_cli_usage_router, "sign_out_cli", fake_sign_out)
+    with pytest.raises(RuntimeError) if fails else contextlib.nullcontext():
+        assert _client().post(f"/local/cli-usage/{cli}/logout").status_code == 200
+    assert calls == ["sign_out", provider_id]
 
 
 @pytest.mark.parametrize(

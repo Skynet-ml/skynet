@@ -215,6 +215,14 @@ test("the end of background work reaches its handler, one with no call or outcom
   assert.deepEqual(dispatch([["background_end", end], ["background_end", { id: "a1" }], ["background_end", {}]]), [
     ["backgroundEnd", end],
   ]);
+  const full = {
+    ...end,
+    backgroundReason: "time_limit",
+    backgroundExitCode: 0,
+    backgroundOutput: "last line",
+    backgroundReport: "The answer.",
+  };
+  assert.deepEqual(dispatch([["background_end", full]]), [["backgroundEnd", full]]);
 });
 
 test("a steer passes its saved row id only when the server sends a number", () => {
@@ -369,6 +377,18 @@ test("a patch that replaces earlier text passes how much it replaces", () => {
     ["reasoning", "Plan B", 4],
     ["reasoning", "y"],
   ]);
+});
+
+test("tool_end says when work that goes on has no stop of its own", () => {
+  const end = { tool: "bash", status: "ok", background: true };
+  const calls = dispatch([
+    ["tool_end", { ...end, id: "c1", stoppable: false }],
+    ["tool_end", { ...end, id: "c2" }],
+  ]);
+  assert.deepEqual(
+    calls.map(([, data]) => (data as { stoppable?: boolean }).stoppable),
+    [false, undefined],
+  );
 });
 
 test("tool_start and tool_end carry kind, parent, changes and exit code", () => {
@@ -602,4 +622,11 @@ test("a reload words a stored CLI compaction in the viewer's language and keeps 
   // The agent cleared its list, so an older turn's list must not come back.
   assert.deepEqual(storedTodos({ steps: [] }), { explanation: "", steps: [] });
   assert.equal(storedTodos(null), undefined);
+});
+
+test("a report that comes while the turn works says so", () => {
+  const [[name, report, live]] = dispatch([["context_usage", { used_tokens: 5, max_tokens: 10, live: true }]]) as [
+    [string, { usedTokens: number }, boolean],
+  ];
+  assert.deepEqual([name, report.usedTokens, live], ["contextUsage", 5, true]);
 });

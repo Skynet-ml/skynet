@@ -87,6 +87,12 @@ export interface BackgroundEndPayload {
   id: string;
   backgroundEnd: string;
   backgroundEndedAt?: number;
+  backgroundReason?: string;
+  backgroundExitCode?: number;
+  /** The command's last output, or the subagent's one-line summary. */
+  backgroundOutput?: string;
+  /** The subagent's final text. */
+  backgroundReport?: string;
 }
 
 export interface GeneralistAgentHandlers {
@@ -128,8 +134,8 @@ export interface GeneralistAgentHandlers {
   onUserInputResolved?: (requestId: string) => void;
   /** A local CLI's whole to-do list. */
   onTodoUpdate?: (ev: TodoList) => void;
-  /** A turn's `context_usage` report: token use, context window and rows. */
-  onContextUsage?: (ev: ContextReport) => void;
+  /** A turn's `context_usage` report: token use, context window and rows. A `live` one comes mid-turn, with no cost or rows. */
+  onContextUsage?: (ev: ContextReport, live?: boolean) => void;
   /** A local CLI condensed its own context. */
   onCliCompaction?: () => void;
   /** A local CLI's retry, rate-limit or other notice. */
@@ -373,23 +379,25 @@ export async function confirmGeneralistApproval(
 
 /**
  * Stop one subagent of a chat turn, as T3's `stopSubagent`. `cancelled` is a confirmed stop;
- * `ended` means the subagent ended before the stop reached it; `failed` means the stop did not happen.
+ * `ended` means the subagent ended before the stop reached it; `unknown` means nothing runs under
+ * the id; `failed` means the stop did not happen. With the chat's own id (not its key) it also
+ * stops work that a call left running.
  */
 export async function stopCliSubagent(
   callId: string,
   source: ApiSource = "local",
-): Promise<"cancelled" | "ended" | "failed"> {
+  conversationId?: string,
+): Promise<"cancelled" | "ended" | "unknown" | "failed"> {
   try {
     const res = await fetchWithAuthRetry(
       agentUrl("/optimizations/generalist-agent/subagent-stop", source),
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ call_id: callId }),
+        body: JSON.stringify({ call_id: callId, ...(conversationId ? { conversation_id: conversationId } : {}) }),
       },
     );
-    // A 404, or a completed or failed outcome: the subagent ended before the stop reached it.
-    if (res.status === 404) return "ended";
+    if (res.status === 404) return "unknown";
     if (!res.ok) return "failed";
     const body = (await res.json().catch(() => null)) as { outcome?: unknown } | null;
     return body?.outcome === "cancelled" ? "cancelled" : "ended";

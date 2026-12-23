@@ -14,13 +14,16 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
+import logging
 import threading
 import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -30,9 +33,11 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import create_engine, delete, select
+from sqlalchemy import event as sa_event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
+from starlette.requests import ClientDisconnect
 
 from ...constants import TOKEN_SOURCE_MANAGED
 from ...models import ModelConfig
@@ -51,15 +56,19 @@ from ...storage.models import (
 from ...storage.usage import UNSENT_MEDIA_RETENTION, StorageUsage, compute_user_storage
 from .. import auth as auth_mod
 from .. import model_catalog
+from ..routers import _helpers as helpers_mod
+from ..routers import agent_history as history_mod
 from ..routers import generalist_agent as agent_mod
 from ..routers._helpers import sse_from_events
-from ..routers.agent_history import conversation_detail
+from ..routers.account_data import create_account_data_router
+from ..routers.agent_history import conversation_detail, create_agent_history_router
 from ..routers.generalist_agent import (
     ChatToolCall,
     ChatTurn,
     create_generalist_agent_router,
     history_for_agent,
 )
+from .turn_ends import TURN_ERROR, TURN_KINDS, install_waiting_turn, quiet_background
 
 _SECRET = "test-secret"
 
@@ -2967,3 +2976,673 @@ def test_sending_a_message_marks_the_chat_read(wrapper_engine: Engine) -> None:
             assert row is not None
             assert row.last_seen_at is not None
             assert row.last_seen_at >= row.updated_at
+
+
+class _RunningChat:
+    """A server with every chat route, and one stored chat whose next turn waits after its first paid output."""
+
+    def __init__(self, app: FastAPI, engine: Engine) -> None:
+        """Start with a closed gate.
+
+        Args:
+            app: The app that serves the routes.
+            engine: The app's database.
+        """
+        self.app = app
+        self.engine = engine
+        self.conversation_id = ""
+        self.started = asyncio.Event()
+        self.gate = asyncio.Event()
+        self.ran: list[str] = []
+        self.charged: list[str] = []
+
+    async def paid(self, name: str, usage_sink: list) -> AsyncIterator[dict[str, Any]]:
+        """Use a paid model, then wait for the gate.
+
+        Args:
+            name: The work, as the test reads it.
+            usage_sink: Receives the used model.
+
+        Yields:
+            One output event.
+        """
+        self.ran.append(name)
+        usage_sink.append(SimpleNamespace(token_source=TOKEN_SOURCE_MANAGED))
+        yield {"event": "message_patch", "data": {"chunk": "partial"}}
+        self.started.set()
+        await self.gate.wait()
+
+    async def turn(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Answer a turn: at once for "hi", and after the gate for every other message.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        text = kwargs["user_message"]
+        if text != "hi":
+            async for event in self.paid(text, kwargs["usage_sink"]):
+                yield event
+        yield {"event": "done", "data": {"assistant_message": f"re: {text}", "model": "test-model"}}
+
+    async def request(
+        self, method: str, path: str, *, name: str = "alice@example.com", **kwargs: Any
+    ) -> httpx.Response:
+        """Send one request.
+
+        Args:
+            method: The HTTP method.
+            path: The route.
+            name: The signed-in user.
+            **kwargs: The request options.
+
+        Returns:
+            The response.
+        """
+        transport = httpx.ASGITransport(app=self.app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+            return await http.request(
+                method, path, headers={"Authorization": f"Bearer {_session_token(name)}"}, **kwargs
+            )
+
+    async def send(self, text: str) -> httpx.Response:
+        """Send one user message to the chat.
+
+        Args:
+            text: The message.
+
+        Returns:
+            The whole response.
+        """
+        body = {"user_message": text, "chat_history": [], "wizard_state": {}, "conversation_id": self.conversation_id}
+        return await self.request("POST", "/optimizations/generalist-agent", json=body)
+
+    async def compact(self) -> httpx.Response:
+        """Condense the chat with ``/compact``.
+
+        Returns:
+            The whole response.
+        """
+        turns = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "re: hi"}]
+        body = {"chat_history": turns, "conversation_id": self.conversation_id}
+        return await self.request("POST", "/optimizations/generalist-agent/compact", json=body)
+
+    async def send_until_client_leaves(
+        self, text: str, conversation_id: str | None, *, broken_send: bool = False
+    ) -> None:
+        """Send one user message, and close the connection when the turn is at work, as the Stop button does.
+
+        ``httpx.ASGITransport`` never reports a closed connection, so this calls the app itself.
+
+        Args:
+            text: The message.
+            conversation_id: The chat, or None for a new one.
+            broken_send: Whether the server learns of the closed connection from a failed send, as Uvicorn
+                reports it to an app of ASGI 2.4, and not from a message.
+        """
+        body = {"user_message": text, "chat_history": [], "wizard_state": {}, "conversation_id": conversation_id}
+        messages = [{"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}]
+
+        async def receive() -> dict[str, Any]:
+            """Give the request, and then the end of the connection.
+
+            Returns:
+                The ASGI message.
+            """
+            if messages:
+                return messages.pop()
+            await (asyncio.Event() if broken_send else self.started).wait()
+            return {"type": "http.disconnect"}
+
+        async def send(_message: Any) -> None:
+            """Take a part of the response.
+
+            Args:
+                _message: The ASGI message.
+
+            Raises:
+                OSError: When the connection is closed.
+            """
+            if broken_send and self.started.is_set():
+                raise OSError("the connection is closed")
+
+        path = "/optimizations/generalist-agent"
+        token = f"Bearer {_session_token('alice@example.com')}"
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.4" if broken_send else "2.3"},
+            "http_version": "1.1",
+            "method": "POST",
+            "path": path,
+            "raw_path": path.encode(),
+            "query_string": b"",
+            "root_path": "",
+            "scheme": "http",
+            "server": ("test", 80),
+            "client": ("client", 1),
+            "headers": [(b"content-type", b"application/json"), (b"authorization", token.encode())],
+        }
+        await self.app(scope, receive, send)
+
+    async def delete(self, how: str, *, name: str = "alice@example.com") -> httpx.Response:
+        """Delete the chat on one of the delete paths.
+
+        Args:
+            how: "single", "bulk" or "account".
+            name: The signed-in user.
+
+        Returns:
+            The response.
+        """
+        if how == "single":
+            return await self.request("DELETE", f"/agent/conversations/{self.conversation_id}", name=name)
+        if how == "bulk":
+            ids = {"ids": [self.conversation_id]}
+            return await self.request("POST", "/agent/conversations/bulk-delete", name=name, json=ids)
+        return await self.request("POST", "/account/delete", name=name)
+
+    def delete_now(self) -> None:
+        """Delete the chat from another thread, also while this one is the server's event loop."""
+        done: list[httpx.Response] = []
+        thread = threading.Thread(target=lambda: done.append(asyncio.run(self.delete("single"))))
+        thread.start()
+        thread.join(10)
+        assert done[0].is_success
+
+    def delete_in_another_process(self) -> None:
+        """Delete the chat's rows only, so this process does not hear of it."""
+        with Session(self.engine) as session:
+            session.execute(delete(AgentMessageModel))
+            session.execute(delete(AgentConversationModel))
+            session.commit()
+
+    def stored(self) -> tuple[int, list[str]]:
+        """Read what the database keeps.
+
+        Returns:
+            The number of chats, and the text of every message, oldest first.
+        """
+        with Session(self.engine) as session:
+            rows = session.query(AgentMessageModel).order_by(AgentMessageModel.id).all()
+            return session.query(AgentConversationModel).count(), [str(row.content) for row in rows]
+
+
+@pytest.fixture
+async def running_chat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncIterator[_RunningChat]:
+    """Serve the chat, history and account routes, with one stored chat of a funded user.
+
+    Args:
+        monkeypatch: Fakes the agent and records the charges.
+        tmp_path: Holds the database.
+
+    Yields:
+        The chat.
+    """
+    engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}", connect_args={"check_same_thread": False})
+    # As PostgreSQL does, a chat's delete removes its messages.
+    sa_event.listen(engine, "connect", lambda connection, _record: connection.execute("PRAGMA foreign_keys=ON"))
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        for email in ("alice@example.com", "mallory@example.com"):
+            session.add(UserModel(email=email, name=email, password_hash="x"))
+        session.commit()
+    _fund(engine)
+    store = _StubStore(engine)
+    app = FastAPI()
+    app.state.job_store = store
+    for create in (create_generalist_agent_router, create_agent_history_router, create_account_data_router):
+        app.include_router(create(job_store=store))
+    chat = _RunningChat(app, engine)
+    monkeypatch.setattr(auth_mod.settings, "backend_auth_secret", SecretStr(_SECRET))
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", chat.turn)
+    monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
+    monkeypatch.setattr(helpers_mod, "_turn_stats", lambda *a: {"cents": 1, "input_tokens": 1, "output_tokens": 1})
+    monkeypatch.setattr(
+        helpers_mod, "meter_llm_run", lambda _engine, username, _lms, **_kwargs: chat.charged.append(username)
+    )
+    first = await chat.send("hi")
+    chat.conversation_id = json.loads(first.text.split("data: ", 1)[1].split("\n", 1)[0])["conversation_id"]
+    yield chat
+    chat.gate.set()
+    engine.dispose()
+
+
+async def _finished(work: asyncio.Task[httpx.Response]) -> httpx.Response:
+    """Wait a short time for a response that must end without the gate.
+
+    Args:
+        work: The request.
+
+    Returns:
+        The response.
+    """
+    return await asyncio.wait_for(work, 5)
+
+
+def _errors(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """Read the logged errors, which raise the production log alarm.
+
+    Args:
+        caplog: The log records.
+
+    Returns:
+        The message of every ERROR record.
+    """
+    return [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR]
+
+
+@pytest.fixture
+def fake_summary(running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the summary call of ``/compact`` wait for the gate.
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Fakes the call.
+    """
+    monkeypatch.setattr(agent_mod.compaction, "manual_cut", lambda *_args: 1)
+    monkeypatch.setattr(
+        agent_mod, "_compaction_events", lambda **kwargs: running_chat.paid("compact", kwargs["usage_sink"])
+    )
+
+
+@pytest.mark.parametrize("new_chat", [False, True])
+@pytest.mark.parametrize("end", ["stop", "delete", "normal"])
+async def test_every_end_of_a_turn_charges_once_and_logs_no_error(
+    running_chat: _RunningChat, caplog: pytest.LogCaptureFixture, end: str, new_chat: bool
+) -> None:
+    """The turn's stages end before the response does, so nothing closes one that still runs (BG-k-1).
+
+    Args:
+        running_chat: The chat.
+        caplog: Records the logs.
+        end: What ends the turn.
+        new_chat: Whether it is a chat's first turn, whose stream also carries the title.
+    """
+    chat = running_chat
+    caplog.clear()
+    known = chat.conversation_id
+    if new_chat:
+        chat.conversation_id = ""
+    if end == "stop":
+        await asyncio.wait_for(chat.send_until_client_leaves("slow", chat.conversation_id or None), 5)
+    else:
+        turn = asyncio.create_task(chat.send("slow"))
+        await asyncio.wait_for(chat.started.wait(), 5)
+        if end == "delete":
+            with Session(chat.engine) as session:
+                ids = [row.id for row in session.query(AgentConversationModel).all()]
+            chat.conversation_id = next(i for i in ids if i != known) if new_chat else known
+            assert (await chat.delete("single")).is_success
+        else:
+            chat.gate.set()
+        await _finished(turn)
+    # Read at once: a charge that comes after the response can be lost in a server shutdown.
+    assert chat.charged == ["alice@example.com"]
+    await asyncio.sleep(0.1)
+    assert chat.charged == ["alice@example.com"]
+    assert _errors(caplog) == []
+
+
+@pytest.mark.parametrize("kind", TURN_KINDS)
+@pytest.mark.parametrize("end", ["normal", "error", "stop", "delete", "disconnect"])
+async def test_no_end_of_a_real_turn_leaves_a_lost_task(
+    running_chat: _RunningChat,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    kind: str,
+    end: str,
+) -> None:
+    """Every task of a first turn is awaited, cancelled or read, whatever ends the turn (BG-l).
+
+    Args:
+        running_chat: The chat's server.
+        monkeypatch: Fakes the model side of the turn.
+        tmp_path: Holds the fake's files.
+        caplog: Records the logs.
+        kind: Whose model runs the turn.
+        end: What ends the turn.
+    """
+    chat = running_chat
+    known = chat.conversation_id
+    chat.conversation_id = ""
+    run, finish = install_waiting_turn(monkeypatch, tmp_path, kind, chat.started.set, talks=end == "disconnect")
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", run)
+    async with quiet_background(caplog) as expected:
+        if end in ("stop", "disconnect"):
+            with contextlib.suppress(ClientDisconnect):
+                await asyncio.wait_for(chat.send_until_client_leaves("slow", None, broken_send=end == "disconnect"), 10)
+        else:
+            sent = asyncio.create_task(chat.send("slow"))
+            await asyncio.wait_for(chat.started.wait(), 10)
+            if end == "delete":
+                with Session(chat.engine) as session:
+                    ids = [row.id for row in session.query(AgentConversationModel).all()]
+                chat.conversation_id = next(i for i in ids if i != known)
+                assert (await chat.delete("single")).is_success
+            else:
+                finish(end)
+            text = (await asyncio.wait_for(sent, 10)).text
+            assert ("event: done" in text) == (end == "normal")
+            assert (TURN_ERROR in text) == (end == "error")
+        assert chat.started.is_set()
+        if end == "error" and kind != "cli":
+            # The one real failure gives one ERROR. A CLI's own error is for the user only.
+            expected.append("generalist agent failed")
+
+
+@pytest.mark.parametrize("how", ["single", "bulk", "account"])
+async def test_every_delete_path_stops_the_running_turn_and_charges_it(running_chat: _RunningChat, how: str) -> None:
+    """The turn ends without the client's help, its cost is charged once, and the chat does not come back (BG-j-1).
+
+    Args:
+        running_chat: The chat.
+        how: The delete path.
+    """
+    chat = running_chat
+    turn = asyncio.create_task(chat.send("slow"))
+    await asyncio.wait_for(chat.started.wait(), 5)
+    assert (await chat.delete(how)).is_success
+    response = await _finished(turn)
+    assert response.status_code == 200
+    assert "partial" in response.text
+    assert "re: slow" not in response.text
+    assert chat.charged == ["alice@example.com"]
+    assert chat.stored() == (0, [])
+
+
+@pytest.mark.usefixtures("fake_summary")
+async def test_a_delete_stops_a_running_compaction_and_charges_it(
+    running_chat: _RunningChat, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The summary call of ``/compact`` is paid work of the chat too (BG-j-1).
+
+    Args:
+        running_chat: The chat.
+        caplog: Records the logs.
+    """
+    chat = running_chat
+    compact = asyncio.create_task(chat.compact())
+    await asyncio.wait_for(chat.started.wait(), 5)
+    assert (await chat.delete("single")).is_success
+    assert '"done"' not in (await _finished(compact)).text
+    assert chat.charged == ["alice@example.com"]
+    assert chat.stored() == (0, [])
+    assert _errors(caplog) == []
+
+
+@pytest.mark.usefixtures("fake_summary")
+async def test_a_compaction_of_a_chat_that_another_server_deleted_stops_at_the_next_heartbeat(
+    running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``/compact`` writes no activity, so it looks for its chat itself (BG-k-2).
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Makes the heartbeat fast.
+        caplog: Records the logs.
+    """
+    chat = running_chat
+    monkeypatch.setattr(agent_mod, "ACTIVITY_BEAT_SECONDS", 0.05)
+    compact = asyncio.create_task(chat.compact())
+    await asyncio.wait_for(chat.started.wait(), 5)
+    await asyncio.sleep(0.2)
+    assert not compact.done()
+    chat.delete_in_another_process()
+    await _finished(compact)
+    assert chat.charged == ["alice@example.com"]
+    assert _errors(caplog) == []
+
+
+@pytest.mark.usefixtures("fake_summary")
+async def test_a_compaction_goes_on_when_one_look_for_its_chat_fails(
+    running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A short database failure neither stops the summary nor the later looks (BG-k-2).
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Makes the heartbeat fast and its first look fail.
+    """
+    chat = running_chat
+    looks: list[str] = []
+    look = agent_mod._stop_if_deleted
+
+    def fail_once(job_store: Any, conversation_id: str) -> bool:
+        """Fail the first look.
+
+        Args:
+            job_store: The store.
+            conversation_id: The chat.
+
+        Returns:
+            Whether the chat is gone.
+
+        Raises:
+            RuntimeError: On the first look.
+        """
+        looks.append(conversation_id)
+        if len(looks) == 1:
+            raise RuntimeError("the database is down")
+        return look(job_store, conversation_id)
+
+    monkeypatch.setattr(agent_mod, "ACTIVITY_BEAT_SECONDS", 0.05)
+    monkeypatch.setattr(agent_mod, "_stop_if_deleted", fail_once)
+    compact = asyncio.create_task(chat.compact())
+    await asyncio.wait_for(chat.started.wait(), 5)
+    await asyncio.sleep(0.2)
+    assert not compact.done()
+    chat.delete_in_another_process()
+    await _finished(compact)
+    assert len(looks) > 1
+
+
+@pytest.mark.usefixtures("fake_summary")
+async def test_a_compaction_that_ends_looks_for_its_chat_no_more(
+    running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The looks end with the summary, which is charged once (BG-k-2).
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Makes the heartbeat fast and counts the looks.
+        caplog: Records the logs.
+    """
+    chat = running_chat
+    chat.gate.set()
+    looks: list[str] = []
+    monkeypatch.setattr(agent_mod, "ACTIVITY_BEAT_SECONDS", 0.02)
+    monkeypatch.setattr(agent_mod, "_stop_if_deleted", lambda _store, chat_id: looks.append(chat_id))
+    assert "event: done" in (await _finished(asyncio.create_task(chat.compact()))).text
+    # A look that already runs in its thread can still end.
+    await asyncio.sleep(0.05)
+    seen = len(looks)
+    await asyncio.sleep(0.2)
+    assert len(looks) == seen
+    assert chat.charged == ["alice@example.com"]
+    assert _errors(caplog) == []
+
+
+@pytest.mark.usefixtures("fake_summary")
+async def test_a_compaction_of_a_deleted_chat_is_a_404_and_free(running_chat: _RunningChat) -> None:
+    """A turn refuses a chat that is not stored, and so does ``/compact`` (BG-k-2).
+
+    Args:
+        running_chat: The chat.
+    """
+    chat = running_chat
+    chat.delete_in_another_process()
+    response = await _finished(asyncio.create_task(chat.compact()))
+    assert response.status_code == 404
+    assert chat.ran == []
+    assert chat.charged == []
+
+
+@pytest.mark.usefixtures("fake_summary")
+async def test_a_chat_deleted_during_the_setup_of_its_compaction_makes_no_paid_call(
+    running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The delete finds no running work yet, so the work itself reads the delete's mark (BG-k-3).
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Deletes the chat between the route's checks and its stream.
+    """
+    chat = running_chat
+    turn_limits = agent_mod._turn_limits
+
+    def delete_then_limits(*args: Any) -> Any:
+        """Delete the chat, then read the limits.
+
+        Args:
+            *args: The limits' arguments.
+
+        Returns:
+            The limits.
+        """
+        chat.delete_now()
+        return turn_limits(*args)
+
+    monkeypatch.setattr(agent_mod, "_turn_limits", delete_then_limits)
+    await _finished(asyncio.create_task(chat.compact()))
+    assert chat.ran == []
+    assert chat.charged == []
+
+
+async def test_a_chat_deleted_during_the_turns_setup_runs_no_agent(
+    running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The delete finds no running turn yet, so the turn itself must not start (BG-j-1).
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Deletes the chat right after the turn stores its message.
+    """
+    chat = running_chat
+    command_tools = agent_mod.chat_command_tools
+
+    def delete_then_tools(*args: Any) -> Any:
+        """Delete the chat, then make the turn's command tools.
+
+        Args:
+            *args: The tools' arguments.
+
+        Returns:
+            The runner and its tools.
+        """
+        chat.delete_now()
+        return command_tools(*args)
+
+    monkeypatch.setattr(agent_mod, "chat_command_tools", delete_then_tools)
+    await _finished(asyncio.create_task(chat.send("slow")))
+    assert chat.ran == []
+    assert chat.stored() == (0, [])
+
+
+async def test_a_chat_deleted_while_its_reply_is_saved_does_not_come_back(
+    running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The save starts before the delete and reaches the database after it (BG-j-1).
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Deletes the chat between the two.
+    """
+    chat = running_chat
+    chat.gate.set()
+    persist = agent_mod._persist_assistant_turn
+
+    def delete_then_persist(*args: Any, **kwargs: Any) -> Any:
+        """Delete the chat, then store the reply.
+
+        Args:
+            *args: The reply's arguments.
+            **kwargs: The reply's options.
+
+        Returns:
+            The reply's id.
+        """
+        chat.delete_now()
+        return persist(*args, **kwargs)
+
+    monkeypatch.setattr(agent_mod, "_persist_assistant_turn", delete_then_persist)
+    await _finished(asyncio.create_task(chat.send("slow")))
+    assert chat.charged == ["alice@example.com"]
+    assert chat.stored() == (0, [])
+
+
+async def test_a_chat_that_another_server_deleted_stops_at_the_next_heartbeat(
+    running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The delete ran in a process that does not know this turn, so the turn's own heartbeat finds it (BG-j-1).
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Makes the heartbeat fast.
+    """
+    chat = running_chat
+    monkeypatch.setattr(agent_mod, "ACTIVITY_BEAT_SECONDS", 0.05)
+    turn = asyncio.create_task(chat.send("slow"))
+    await asyncio.wait_for(chat.started.wait(), 5)
+    chat.delete_in_another_process()
+    await _finished(turn)
+    assert chat.charged == ["alice@example.com"]
+    assert chat.stored() == (0, [])
+
+
+@pytest.mark.parametrize("how", ["single", "bulk", "account"])
+async def test_a_delete_by_another_user_does_not_stop_the_turn(running_chat: _RunningChat, how: str) -> None:
+    """A user can name another user's chat, or delete their own account, and that chat works on.
+
+    Args:
+        running_chat: The chat.
+        how: The delete path.
+    """
+    chat = running_chat
+    turn = asyncio.create_task(chat.send("slow"))
+    await asyncio.wait_for(chat.started.wait(), 5)
+    await chat.delete(how, name="mallory@example.com")
+    await asyncio.sleep(0.1)
+    assert not turn.done()
+    chat.gate.set()
+    assert "re: slow" in (await _finished(turn)).text
+    assert chat.stored() == (1, ["hi", "re: hi", "slow", "re: slow"])
+
+
+@pytest.mark.parametrize("how", ["single", "bulk"])
+async def test_a_delete_that_fails_leaves_the_turn_and_the_chat_working(
+    running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """The database refuses the commit, so nothing stops and the next message runs too.
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Breaks the delete's commit.
+        how: The delete path.
+    """
+
+    class Broken(Session):
+        """A session whose commit fails."""
+
+        def commit(self) -> None:
+            """Fail.
+
+            Raises:
+                RuntimeError: Always.
+            """
+            raise RuntimeError("the database is down")
+
+    chat = running_chat
+    turn = asyncio.create_task(chat.send("slow"))
+    await asyncio.wait_for(chat.started.wait(), 5)
+    with monkeypatch.context() as patched:
+        patched.setattr(history_mod, "Session", Broken)
+        assert (await chat.delete(how)).status_code == 500
+    await asyncio.sleep(0.1)
+    assert not turn.done()
+    chat.gate.set()
+    assert "re: slow" in (await _finished(turn)).text
+    assert "re: next" in (await chat.send("next")).text
+    assert chat.stored() == (1, ["hi", "re: hi", "slow", "re: slow", "next", "re: next"])

@@ -1,0 +1,500 @@
+"""Speak the HTTP API of OpenCode 2 for ``opencode.OpenCodeSession``.
+
+OpenCode 2 serves its API under ``/api`` and its web page on every other path,
+so the OpenCode 1 routes answer with HTML. The process, the sign-in and the
+meaning of a turn stay the same. This module holds only what differs: the
+routes, and a translation of the new events into the OpenCode 1 events that
+the session already maps.
+
+The routes and the event envelope come from a live 2.6.6 server. The turn
+events come from its OpenAPI document and its source at the tag ``v2.6.6``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from core.local.chat_providers.base import BackgroundEnded, BackgroundOutcome
+
+EVENTS_PATH = "/api/event"
+_POLL_SECONDS = 0.3
+_POLL_TRIES = 30
+# OpenCode 2 renamed these tools; a permission's action is the tool's name.
+_ACTIONS = {"bash": "shell", "task": "subagent"}
+_JOB_OUTCOMES: dict[str, BackgroundOutcome] = {
+    "completed": "completed",
+    "error": "failed",
+    "cancelled": "cancelled",
+}
+
+Call = Callable[..., Awaitable[Any]]
+
+
+class OpenCodeV2:
+    """The routes and the event translation of one OpenCode 2 server."""
+
+    def __init__(self, call: Call) -> None:
+        """Prepare the state of one turn.
+
+        Args:
+            call: Sends one request: ``call(method, path, body=None, *, query=None)``.
+        """
+        self._call = call
+        self._session_id = ""
+        self._admitted_at = 0.0
+        self._ended = False
+        self._tools: dict[str, dict[str, Any]] = {}
+        self._exits: dict[str, int] = {}
+        # Background work: the shell or child session id -> the call that started it.
+        self._open: dict[str, str] = {}
+        # A fast command can end before the result of the call that started it arrives.
+        self._early: dict[str, dict[str, Any]] = {}
+        self._asked_by: dict[str, str] = {}
+        # The session and its subagents.
+        self._family: set[str] = set()
+
+    async def models(self) -> list[dict[str, Any]]:
+        """Read the usable chat models.
+
+        The first answers of a new server can be empty or partial, because its
+        plugins still load, so this reads until two answers agree.
+
+        Returns:
+            The model entries.
+        """
+        before: list[str] = []
+        entries: list[dict[str, Any]] = []
+        for _ in range(_POLL_TRIES):
+            entries = [entry for entry in (await self._call("GET", "/api/model"))["data"] if entry.get("enabled")]
+            ids = [f"{entry['providerID']}/{entry['id']}" for entry in entries]
+            if ids and ids == before:
+                break
+            before = ids
+            await asyncio.sleep(_POLL_SECONDS)
+        return entries
+
+    async def catalog_model(self, model: dict[str, str]) -> dict[str, Any] | None:
+        """Read one model in the shape of the OpenCode 1 catalog.
+
+        Args:
+            model: The ``providerID`` and ``modelID``.
+
+        Returns:
+            The entry with its ``limit`` and ``variants``, or ``None``.
+        """
+        for entry in await self.models():
+            if (entry["providerID"], entry["id"]) == (model["providerID"], model["modelID"]):
+                return {**entry, "variants": {variant["id"]: {} for variant in entry.get("variants") or []}}
+        return None
+
+    async def add_mcp(self, name: str, config: dict[str, Any]) -> None:
+        """Add an MCP server and wait until its connection attempt ends.
+
+        Args:
+            name: The server's name.
+            config: The server's config.
+        """
+        # Without this, OpenCode 2 hides MCP tools behind its code tool.
+        body = {"config": {**config, "codemode": False}}
+        await self._call("PUT", f"/api/experimental/mcp/{name}", body)
+        for _ in range(_POLL_TRIES):
+            servers = (await self._call("GET", "/api/mcp"))["data"]
+            status = next((server["status"]["status"] for server in servers if server["name"] == name), "")
+            if status != "pending":
+                return
+            await asyncio.sleep(_POLL_SECONDS)
+
+    async def create(self, cwd: str, rules: list[dict[str, str]]) -> str:
+        """Create a session.
+
+        Args:
+            cwd: The chat's folder.
+            rules: The OpenCode 1 permission rules.
+
+        Returns:
+            The session id.
+        """
+        body = {"location": {"directory": cwd}, "permissions": _permissions(rules)}
+        self._session_id = str((await self._call("POST", "/api/session", body))["data"]["id"])
+        return self._session_id
+
+    async def resume(self, session_id: str, rules: list[dict[str, str]]) -> None:
+        """Continue a session with this turn's permission rules.
+
+        Args:
+            session_id: The session.
+            rules: The OpenCode 1 permission rules.
+        """
+        await self._call("PATCH", f"/api/session/{session_id}", {"permissions": _permissions(rules)})
+        self._session_id = session_id
+
+    async def fork(self, session_id: str, rollback_turns: int) -> str:
+        """Copy a session, cut before the last ``rollback_turns`` user messages.
+
+        Args:
+            session_id: The session to copy.
+            rollback_turns: How many user messages to leave out.
+
+        Returns:
+            The new session's id.
+
+        Raises:
+            ValueError: When the history holds fewer user messages.
+        """
+        body = {}
+        if rollback_turns > 0:
+            query = {"type": "user", "order": "desc", "limit": rollback_turns}
+            users = (await self._call("GET", f"/api/session/{session_id}/message", query=query))["data"]
+            if len(users) < rollback_turns:
+                raise ValueError("The OpenCode fork or rewind boundary is no longer available.")
+            body["before"] = users[-1]["id"]
+        return str((await self._call("POST", f"/api/session/{session_id}/fork", body))["data"]["id"])
+
+    async def configure(self, options: dict[str, Any]) -> None:
+        """Set what OpenCode 1 takes with each prompt: the model, the agent and the system text.
+
+        Args:
+            options: The OpenCode 1 prompt options.
+        """
+        base = f"/api/session/{self._session_id}"
+        model = {"id": options["model"]["modelID"], "providerID": options["model"]["providerID"]}
+        if "variant" in options:
+            model["variant"] = options["variant"]
+        await self._call("POST", f"{base}/model", {"model": model})
+        # The session keeps its agent, so a turn after a plan turn must leave the plan agent.
+        agent = options.get("agent")
+        if agent is None and (await self._call("GET", base))["data"].get("agent") == "plan":
+            agent = "build"
+        if agent:
+            await self._call("POST", f"{base}/agent", {"agent": agent})
+        if "system" in options:
+            path = f"/api/experimental/session/{self._session_id}/instructions/entries/skynet"
+            await self._call("PUT", path, {"value": options["system"]})
+
+    async def prompt(self, text: str, parts: list[dict[str, Any]]) -> None:
+        """Send a user message; a busy session takes it as a steer.
+
+        Args:
+            text: The message.
+            parts: The OpenCode 1 prompt parts; only the files are read.
+        """
+        self._admitted_at = self._admitted_at or time.time() * 1000
+        body = {"text": text, "files": _files(parts)}
+        await self._call("POST", f"/api/session/{self._session_id}/prompt", body)
+
+    async def commands(self) -> list[dict[str, Any]]:
+        """Read the slash commands.
+
+        Returns:
+            The commands.
+        """
+        return (await self._call("GET", "/api/command"))["data"]
+
+    async def command(self, name: str, arguments: str, parts: list[dict[str, Any]]) -> None:
+        """Run a slash command.
+
+        Args:
+            name: The command.
+            arguments: The text after the name.
+            parts: The OpenCode 1 prompt parts; only the files are read.
+        """
+        self._admitted_at = self._admitted_at or time.time() * 1000
+        body = {"name": name, "text": arguments, "files": _files(parts)}
+        await self._call("POST", f"/api/session/{self._session_id}/command", body)
+
+    async def answer_permission(self, request_id: str, decision: str) -> None:
+        """Answer a permission request.
+
+        Args:
+            request_id: The request.
+            decision: ``once`` or ``reject``.
+        """
+        path = f"/api/session/{self._asked_by[request_id]}/permission/{request_id}/reply"
+        await self._call("POST", path, {"decision": decision})
+
+    async def answer_form(self, form_id: str, answers: list[list[str]], questions: list[dict[str, Any]]) -> None:
+        """Answer the form of the question tool.
+
+        Args:
+            form_id: The form.
+            answers: The answers, one list for each question.
+            questions: The questions, as ``translate`` gave them.
+        """
+        answer = {
+            question["key"]: values if question["multiple"] else values[0]
+            for question, values in zip(questions, answers, strict=True)
+            if values
+        }
+        await self._call("POST", f"/api/session/{self._asked_by[form_id]}/form/{form_id}/reply", {"answer": answer})
+
+    async def interrupt(self) -> bool:
+        """Stop the session's agent.
+
+        Returns:
+            Whether the agent was busy; an idle one reports no end.
+        """
+        return bool((await self._call("POST", f"/api/session/{self._session_id}/interrupt"))["interrupted"])
+
+    async def stop_shells(self) -> None:
+        """Stop the commands that still run, because the server ends with the turn."""
+        for job in await self._jobs():
+            if job["kind"] == "shell" and job["status"] == "running":
+                await self._call("POST", f"/api/experimental/job/{job['id']}/cancel", query={"quiet": "true"})
+
+    async def _jobs(self) -> list[dict[str, Any]]:
+        """Read the background jobs that this turn started.
+
+        Returns:
+            The jobs of the session and of its subagents that OpenCode did not report to its model yet.
+        """
+        query = {"sessionID": self._session_id, "descendants": "true"}
+        jobs = (await self._call("GET", "/api/experimental/job", query=query))["data"]
+        return [job for job in jobs if job["time"]["started"] >= self._admitted_at]
+
+    async def _wakes(self) -> bool:
+        """Tell whether OpenCode will continue the reply by itself.
+
+        A subagent always runs in the background in OpenCode 2, and OpenCode
+        starts its model again with the result. This is the rule of OpenCode's
+        own ``opencode run``: a persistent command never holds the reply. Work
+        moves from job to inbox to active, so reading in this order misses none.
+
+        Returns:
+            Whether the reply is not complete yet.
+        """
+        jobs = await self._jobs()
+        self._family |= {self._session_id, *(job["childSessionID"] for job in jobs if job.get("childSessionID"))}
+        if any(not job.get("persistent") for job in jobs):
+            return True
+        for session_id in self._family:
+            if (await self._call("GET", f"/api/session/{session_id}/inbox"))["data"]:
+                return True
+        return not self._family.isdisjoint((await self._call("GET", "/api/session/active"))["data"])
+
+    async def translate(self, event: dict[str, Any]) -> list[dict[str, Any] | BackgroundEnded]:
+        """Translate one event into OpenCode 1 events and ends of background work.
+
+        Args:
+            event: The OpenCode 2 event.
+
+        Returns:
+            The events, none for an event that the session does not use.
+        """
+        kind = str(event.get("type"))
+        data = event.get("data") or {}
+        session_id = data.get("sessionID")
+        if kind == "session.created":
+            return [_v1("session.created", info={"id": session_id, "parentID": data.get("parentID")})]
+        if kind.startswith(("session.text.", "session.reasoning.")):
+            return self._text(kind, data)
+        if kind.startswith("session.tool."):
+            return self._tool(kind.removeprefix("session.tool."), data)
+        if kind == "session.step.ended":
+            part = {"id": event.get("id"), "type": "step-finish", "tokens": data.get("tokens")}
+            return [_v1("message.part.updated", part={**part, "sessionID": session_id})]
+        if kind == "session.compaction.ended":
+            return [_v1("session.compacted", sessionID=session_id)]
+        if kind == "permission.asked":
+            self._asked_by[str(data.get("id"))] = str(session_id)
+            request = {"permission": data.get("action"), "patterns": data.get("resources")}
+            tool = {"callID": (data.get("source") or {}).get("id")}
+            return [{"type": kind, "properties": {**data, **request, "tool": tool}}]
+        if kind == "form.created":
+            return self._form(data.get("form") or {})
+        if kind == "shell.exited":
+            if isinstance(data.get("exit"), int):
+                self._exits[str(data.get("id"))] = data["exit"]
+            return []
+        if kind == "experimental.job.updated":
+            return [*self._job(data.get("info") or {}), *await self.settle()]
+        if kind.startswith("session.execution."):
+            return await self._execution(kind.removeprefix("session.execution."), data)
+        return []
+
+    async def _execution(self, state: str, data: dict[str, Any]) -> list[dict[str, Any] | BackgroundEnded]:
+        """Translate the start or the end of a run of the agent.
+
+        Args:
+            state: ``started``, ``succeeded``, ``failed`` or ``interrupted``.
+            data: The event's data.
+
+        Returns:
+            The turn's state change, if any.
+        """
+        if data.get("sessionID") != self._session_id:
+            return [] if state == "started" else await self.settle()
+        if state == "started":
+            self._ended = False
+            return [_v1("session.status", sessionID=self._session_id, status={"type": "busy"})]
+        if state == "failed":
+            error = data.get("error") or {}
+            message = error.get("message") or error.get("type")
+            return [_v1("session.error", sessionID=self._session_id, error={"name": message})]
+        if state == "interrupted" and data.get("reason") != "superseded":
+            return [_v1("session.error", sessionID=self._session_id, error={"name": "MessageAbortedError"})]
+        self._ended = True
+        return await self.settle()
+
+    async def settle(self) -> list[dict[str, Any] | BackgroundEnded]:
+        """End the turn when the agent is idle and nothing will wake it.
+
+        Returns:
+            The idle event, or none while the reply goes on.
+        """
+        if not self._ended or await self._wakes():
+            return []
+        return [_v1("session.idle", sessionID=self._session_id)]
+
+    def _text(self, kind: str, data: dict[str, Any]) -> list[dict[str, Any] | BackgroundEnded]:
+        """Translate a text or reasoning event.
+
+        Args:
+            kind: The event type.
+            data: The event's data.
+
+        Returns:
+            The part events.
+        """
+        _, name, step = kind.split(".")
+        part_id = f"{data.get('assistantMessageID')}:{name}:{data.get('ordinal')}"
+        part = {"id": part_id, "sessionID": data.get("sessionID"), "type": name}
+        if step == "delta":
+            return [_v1("message.part.delta", partID=part_id, field="text", delta=data.get("delta"))]
+        if step == "started":
+            return [_v1("message.part.updated", part={**part, "text": ""})]
+        if step != "ended":
+            return []
+        return [_v1("message.part.updated", part={**part, "text": data.get("text")})]
+
+    def _tool(self, step: str, data: dict[str, Any]) -> list[dict[str, Any] | BackgroundEnded]:
+        """Translate a tool event into a tool part.
+
+        Args:
+            step: The event type after ``session.tool.``.
+            data: The event's data.
+
+        Returns:
+            The part event, and the end of background work that ended before this result.
+        """
+        call_id = str(data.get("id"))
+        tool = self._tools.setdefault(call_id, {"name": "", "input": {}, "metadata": {}})
+        if step == "input.started":
+            tool["name"] = data.get("name")
+            return []
+        if step == "called":
+            tool["input"] = data.get("input") or {}
+        elif step not in ("progress", "success", "failed"):
+            return []
+        tool["metadata"] = {**tool["metadata"], **(data.get("metadata") or {})}
+        output = "\n".join(str(item["text"]) for item in data.get("content") or [] if item.get("type") == "text")
+        state = {
+            "status": {"success": "completed", "failed": "error"}.get(step, "running"),
+            "input": tool["input"],
+            "metadata": tool["metadata"],
+            "title": tool["input"].get("description"),
+            "output": output,
+            "error": (data.get("error") or {}).get("message"),
+        }
+        part = {"type": "tool", "sessionID": data.get("sessionID"), "callID": call_id, "tool": tool["name"]}
+        out: list[dict[str, Any] | BackgroundEnded] = []
+        if step == "success" and tool["metadata"].get("status") == "running":
+            work = str(tool["metadata"].get("shellID") or tool["metadata"].get("sessionID"))
+            part["background"] = True
+            self._open[work] = call_id
+            if work in self._early:
+                out = self._job(self._early.pop(work))
+        if step == "success" and tool["name"] == "todowrite":
+            todos = tool["metadata"].get("todos") or tool["input"].get("todos") or []
+            out.append(_v1("todo.updated", sessionID=data.get("sessionID"), todos=todos))
+        return [_v1("message.part.updated", part={**part, "state": state}), *out]
+
+    def _job(self, info: dict[str, Any]) -> list[dict[str, Any] | BackgroundEnded]:
+        """Report the end of a background command or subagent.
+
+        Args:
+            info: The job.
+
+        Returns:
+            The end, or none while the job runs or when no call started it.
+        """
+        outcome = _JOB_OUTCOMES.get(str(info.get("status")))
+        work = str(info.get("shellID") or info.get("childSessionID"))
+        if outcome is None:
+            return []
+        call_id = self._open.pop(work, None)
+        if call_id is None:
+            self._early[work] = info
+            return []
+        exit_code = self._exits.get(work)
+        if outcome == "completed" and exit_code:
+            outcome = "failed"
+        return [BackgroundEnded(call_id, outcome, exit_code=exit_code)]
+
+    def _form(self, form: dict[str, Any]) -> list[dict[str, Any] | BackgroundEnded]:
+        """Translate the form of the question tool.
+
+        Args:
+            form: The form.
+
+        Returns:
+            The question request.
+        """
+        self._asked_by[str(form.get("id"))] = str(form.get("sessionID"))
+        questions = [
+            {
+                "key": field.get("key"),
+                "header": field.get("title"),
+                "question": field.get("description"),
+                "options": field.get("options") or [],
+                "multiple": field.get("type") == "multiselect",
+            }
+            for field in form.get("fields") or []
+        ]
+        return [_v1("question.asked", id=form.get("id"), sessionID=form.get("sessionID"), questions=questions)]
+
+
+def _v1(kind: str, **properties: Any) -> dict[str, Any]:
+    """Build an OpenCode 1 event.
+
+    Args:
+        kind: The event type.
+        **properties: The event's properties.
+
+    Returns:
+        The event.
+    """
+    return {"type": kind, "properties": properties}
+
+
+def _permissions(rules: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Translate the OpenCode 1 permission rules.
+
+    Args:
+        rules: The rules.
+
+    Returns:
+        The OpenCode 2 rules.
+    """
+    return [
+        {
+            "action": _ACTIONS.get(rule["permission"], rule["permission"]),
+            "resource": rule["pattern"],
+            "effect": rule["action"],
+        }
+        for rule in rules
+    ]
+
+
+def _files(parts: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Translate the file parts of a prompt.
+
+    Args:
+        parts: The OpenCode 1 prompt parts.
+
+    Returns:
+        The files.
+    """
+    return [{"uri": part["url"], "name": part["filename"]} for part in parts if part.get("type") == "file"]

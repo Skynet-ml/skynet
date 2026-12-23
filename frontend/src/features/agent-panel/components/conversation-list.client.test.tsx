@@ -471,3 +471,21 @@ void test("a clipped row title shows the full title as its tip", async () => {
     delete (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
   }
 });
+
+void test("a quiet dot marks a chat with background work, and a real status takes its place", async () => {
+  const { container, root, show } = await mount();
+  const marks = () => [...container.querySelectorAll('[role="img"]')].map((m) => m.getAttribute("aria-label"));
+  assert.ok(!marks().includes("Background tasks running"));
+  const rows = [{ ...ROWS[0]!, backgroundRunning: 2 }, ROWS[1]!];
+  await show(rows);
+  assert.ok(marks().includes("Background tasks running"));
+  await React.act(async () => root.unmount());
+  container.remove();
+
+  const busy = await mount(new Set(["a"]));
+  await busy.show(rows);
+  const label = [...busy.container.querySelectorAll('[role="img"]')].map((m) => m.getAttribute("aria-label"));
+  assert.ok(!label.includes("Background tasks running"));
+  await React.act(async () => busy.root.unmount());
+  busy.container.remove();
+});

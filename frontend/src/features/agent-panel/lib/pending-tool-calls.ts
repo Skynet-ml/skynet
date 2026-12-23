@@ -74,22 +74,34 @@ export function shiftPastDropped<S extends { toolsBefore: number }>(
  * End the rows of a stopped turn: placeholders go, started calls fail now.
  * A stopped stream sends no `tool_end`, and a row left running kept the
  * turn's "Working for" header counting while the agent waited on the user.
+ * Work that its CLI runs only during the reply ends with it.
  * A script and its calls did not fail: they end as stopped.
  */
 export function stopToolCalls(calls: readonly AgentToolCall[], now: number): AgentToolCall[] {
   const scripts = scriptCallIds(calls);
   return dropPendingToolCalls(calls).map((row) => {
-    if (row.status !== "running") return row;
-    return scripts.has(row.id)
-      ? { ...row, status: "done", endedAt: now, payload: { ...row.payload, stopped: true } }
-      : { ...row, status: "error", endedAt: now };
+    if (row.status === "running") {
+      return scripts.has(row.id)
+        ? { ...row, status: "done", endedAt: now, payload: { ...row.payload, stopped: true } }
+        : { ...row, status: "error", endedAt: now };
+    }
+    if (row.payload?.background !== true || row.payload.stoppable !== false || row.payload.backgroundEnd) return row;
+    const lost = { backgroundEnd: "lost", backgroundEndedAt: now, backgroundReason: "cli_closed" };
+    return { ...row, payload: { ...row.payload, ...lost } };
   });
 }
 
 /**
  * End the rows of a finished turn. A row still running then lost its
- * `tool_end`, and no later event of this stream can end it.
+ * `tool_end`, and no later event of this stream can end it. Nobody saw such a
+ * subagent or command finish, so its row says so and never reads as done.
  */
 export function settleToolCalls(calls: readonly AgentToolCall[], now: number): AgentToolCall[] {
-  return calls.map((row) => (row.status === "running" ? { ...row, status: "done", endedAt: now } : row));
+  return calls.map((row) => {
+    if (row.status !== "running") return row;
+    const ended: AgentToolCall = { ...row, status: "done", endedAt: now };
+    if (row.payload?.kind !== "subagent" && row.payload?.kind !== "command") return ended;
+    const lost = { background: true, backgroundEnd: "lost", backgroundEndedAt: now, backgroundReason: "turn_ended" };
+    return { ...ended, payload: { ...row.payload, ...lost } };
+  });
 }

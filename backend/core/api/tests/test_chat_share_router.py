@@ -944,7 +944,7 @@ async def test_a_running_turn_takes_its_mark_back_after_a_failed_later_claim(mon
         with row_lock:
             return write_activity(*args)
 
-    def locked_persist(*args: Any, **kwargs: Any) -> int:
+    def locked_persist(*args: Any, **kwargs: Any) -> int | None:
         """Save the reply under the stand-in row lock.
 
         Args:
@@ -1061,7 +1061,7 @@ class _Overlap:
         monkeypatch.setattr(agent_mod, "_write_activity", locked_write)
         persist_turn = agent_mod._persist_assistant_turn
 
-        def locked_persist(*args: Any, **kwargs: Any) -> int:
+        def locked_persist(*args: Any, **kwargs: Any) -> int | None:
             """Save the reply under the stand-in row lock.
 
             Without it, another thread's rollback on the shared connection can

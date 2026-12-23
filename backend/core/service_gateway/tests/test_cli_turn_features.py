@@ -21,9 +21,10 @@ from typing import Any
 import dspy
 import pytest
 
+from core.api.tests.turn_ends import quiet_background
 from core.exceptions import ServiceError
 from core.local import cli_busy
-from core.local.chat_providers import claude, registry
+from core.local.chat_providers import claude, kept_clis, registry
 from core.local.chat_providers.base import (
     ApprovalDecision,
     ApprovalRequested,
@@ -258,8 +259,9 @@ async def _turn(
     steer_inbox: SteerInbox | None = None,
     settings: cli_turn.CliTurnSettings | None = None,
     history: list[dict] | None = None,
+    helper: bool = False,
 ) -> str:
-    """Run one turn on the fake provider.
+    """Run one turn of the chat ``c-1`` on the fake provider.
 
     Args:
         tmp_path: Holds the chat's session file.
@@ -268,6 +270,7 @@ async def _turn(
         steer_inbox: The turn's steer inbox.
         settings: The composer's options and files.
         history: The chat's earlier turns.
+        helper: Run a helper agent of the chat, which has no session file.
 
     Returns:
         The reply.
@@ -292,7 +295,8 @@ async def _turn(
         system_prompt="Be brief.",
         history=history or [],
         fields={"user_message": "hi"},
-        state_file=tmp_path / "cli-session.json",
+        state_file=None if helper else tmp_path / "cli-session.json",
+        conversation_id="c-1",
         emit=events.append,
         approve=no_approval,
         ask_input=ask_input,
@@ -896,6 +900,24 @@ async def test_a_steer_read_that_a_stopped_turn_cuts_off_goes_back(monkeypatch: 
     assert [text for _, text in take("alice", "k1")] == ["use tabs"]
 
 
+async def test_a_steer_read_that_fails_after_the_turn_is_not_lost(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A stopped turn waits a short time for its store read; a read that fails later still has a reader.
+
+    Args:
+        monkeypatch: Sets a short wait.
+        caplog: Records the logs.
+    """
+    monkeypatch.setattr(cli_turn, "_INTERRUPT_GRACE_SECONDS", 0.01)
+    async with quiet_background(caplog):
+        take: asyncio.Future[list[tuple[str, str]]] = asyncio.get_running_loop().create_future()
+        await cli_turn._return_taken(_inbox([], []), take)
+        take.set_exception(RuntimeError("store down"))
+        del take
+    assert [record.levelname for record in caplog.records] == ["WARNING"]
+
+
 async def test_a_provider_without_steer_gets_no_steer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Without ``steer``, the turn never sends the message, so it waits for the next turn.
 
@@ -1228,14 +1250,16 @@ async def test_a_stale_marker_is_ignored_and_a_broken_one_starts_a_new_session(
     assert (config.resume_id, config.fork, config.rollback_turns) == (resumed, False, 0)
 
 
-async def test_a_deleted_chat_interrupts_its_running_turn(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """A delete from another thread stops the turn's CLI, also in a first turn with no stored session.
+async def test_a_deleted_chat_interrupts_its_running_turn_and_its_helpers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A delete from another thread stops the turn's CLI and each helper's, also with no stored session.
 
     Args:
         monkeypatch: Installs the fake provider.
         tmp_path: The chat's folder.
     """
-    started = asyncio.Event()
+    started = asyncio.Semaphore(0)
 
     async def script(config: SessionConfig, provider: _Provider) -> AsyncIterator[ProviderEvent]:
         """Run until the interrupt.
@@ -1247,29 +1271,117 @@ async def test_a_deleted_chat_interrupts_its_running_turn(monkeypatch: pytest.Mo
         Yields:
             The turn's end.
         """
-        started.set()
+        started.release()
         await provider.interrupted.wait()
         yield TurnCompleted(resume_id="s-1", stop_reason="interrupted")
 
     factory = _install(monkeypatch, script)
-    turn = asyncio.create_task(_turn(tmp_path, []))
-    await asyncio.wait_for(started.wait(), 5)
+    turns = [asyncio.create_task(_turn(tmp_path, [], helper=helper)) for helper in (False, True, True)]
+    for _ in turns:
+        await asyncio.wait_for(started.acquire(), 5)
     monkeypatch.setattr(cli_turn, "local_workspace", lambda _chat: tmp_path)
     await asyncio.to_thread(cli_turn.end_chat_cli, "c-1")
-    with pytest.raises(cli_turn.TurnInterruptedError):
-        await asyncio.wait_for(turn, 5)
-    assert "interrupt" in factory.sessions[0].calls
+    for turn in turns:
+        with pytest.raises(cli_turn.TurnInterruptedError):
+            await asyncio.wait_for(turn, 5)
+    assert ["interrupt" in session.calls for session in factory.sessions] == [True, True, True]
     assert not cli_turn._RUNNING_PROVIDERS
 
 
-async def test_a_chat_deleted_during_its_turns_setup_runs_no_prompt(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+async def test_a_failed_interrupt_of_a_deleted_chats_cli_is_logged_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A delete before the turn's CLI exists has nothing to interrupt, so the turn itself must not start one.
+    """Nobody awaits the interrupt that a delete sends to a running CLI.
+
+    Args:
+        monkeypatch: Lists a CLI that runs for the chat.
+        tmp_path: The chat's folder.
+        caplog: Records the logs.
+    """
+
+    async def interrupt() -> None:
+        """Fail as a CLI whose pipe broke.
+
+        Raises:
+            BrokenPipeError: Always.
+        """
+        raise BrokenPipeError
+
+    provider: Any = SimpleNamespace(interrupt=interrupt)
+    running = cli_turn._RunningCli(asyncio.get_running_loop(), provider, False, background_work=False)
+    monkeypatch.setattr(cli_turn, "_RUNNING_PROVIDERS", {"c-1": [running]})
+    monkeypatch.setattr(cli_turn, "local_workspace", lambda _chat: tmp_path)
+    async with quiet_background(caplog) as errors:
+        await asyncio.to_thread(cli_turn.end_chat_cli, "c-1")
+        errors.append("A task that nobody waits for any more failed")
+
+
+@pytest.mark.parametrize(("provider_id", "outcome"), [("claude-code", "cancelled"), ("pi", None)])
+async def test_a_row_stop_reaches_the_cli_whose_turn_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider_id: str, outcome: str | None
+) -> None:
+    """Work of an earlier turn stops while the next turn runs with a helper; a CLI with no such work gives no end.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        provider_id: The CLI.
+        outcome: The expected end.
+    """
+    started, stopped = asyncio.Semaphore(0), asyncio.Event()
+
+    async def script(config: SessionConfig, provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Run until the test ends the turn.
+
+        Args:
+            config: Unused.
+            provider: Unused.
+
+        Yields:
+            The turn's end.
+        """
+        started.release()
+        await stopped.wait()
+        yield TurnCompleted(resume_id="s-1")
+
+    async def stop_subagent(session: _Provider, call_id: str) -> str:
+        """Confirm the stop of the earlier call, which only the turn's own CLI knows.
+
+        Args:
+            session: The asked session.
+            call_id: The call.
+
+        Returns:
+            The end.
+        """
+        assert (session, call_id) == (factory.sessions[1], "call-old")
+        return "cancelled"
+
+    monkeypatch.setattr(_Provider, "provider_id", provider_id)
+    monkeypatch.setattr(_Provider, "stop_subagent", stop_subagent, raising=False)
+    monkeypatch.setattr(cli_turn, "local_workspace", lambda _chat: tmp_path)
+    factory = _install(monkeypatch, script, frozenset({"background_work"}) if outcome else frozenset())
+    helper = asyncio.create_task(_turn(tmp_path, [], helper=True))
+    await asyncio.wait_for(started.acquire(), 5)
+    turn = asyncio.create_task(_turn(tmp_path, []))
+    await asyncio.wait_for(started.acquire(), 5)
+    try:
+        assert await cli_turn.stop_cli_background_call("c-1", "call-old") == outcome
+    finally:
+        stopped.set()
+    await asyncio.wait_for(asyncio.gather(turn, helper), 5)
+
+
+@pytest.mark.parametrize("helper", [False, True], ids=["turn", "helper"])
+async def test_a_chat_deleted_during_its_turns_setup_runs_no_prompt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, helper: bool
+) -> None:
+    """A delete before the CLI of a turn or a helper exists has nothing to interrupt, so no CLI must start.
 
     Args:
         monkeypatch: Installs the fake provider.
         tmp_path: The test's folder.
+        helper: Whether a helper agent starts.
     """
     chat = tmp_path / "deleted-in-setup"
     monkeypatch.setattr(cli_turn, "local_workspace", lambda _chat: chat)
@@ -1287,7 +1399,7 @@ async def test_a_chat_deleted_during_its_turns_setup_runs_no_prompt(
 
     monkeypatch.setattr(factory, "create", create_after_the_delete)
     with pytest.raises(cli_turn.TurnInterruptedError):
-        await _turn(chat, [])
+        await _turn(chat, [], helper=helper)
     assert factory.sessions[0].prompts == []
     assert not (chat / "cli-session.json").exists()
     assert not cli_turn._RUNNING_PROVIDERS
@@ -1322,6 +1434,45 @@ async def test_a_chat_deleted_as_its_first_turn_ends_keeps_no_cli(
 
     _install(monkeypatch, script)
     await _turn(chat, [])
+    assert set(ended) == {"s-1"}
+    assert not (chat / "cli-session.json").exists()
+
+
+async def test_a_turn_that_the_delete_cancels_during_its_close_keeps_no_cli(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The delete cancels the turn while its CLI goes to the kept state, and that CLI still ends.
+
+    Args:
+        monkeypatch: Installs the fake provider and records the ended sessions.
+        tmp_path: The test's folder.
+    """
+    chat = tmp_path / "cancelled-at-the-end"
+    ended: list[str] = []
+    closing, closed = asyncio.Event(), asyncio.Event()
+    monkeypatch.setattr(cli_turn, "local_workspace", lambda _chat: chat)
+    monkeypatch.setattr(cli_turn, "end_session", ended.append)
+
+    async def close(_session: _Provider) -> None:
+        """Take until the test lets the close end.
+
+        Args:
+            _session: Unused.
+        """
+        closing.set()
+        await closed.wait()
+
+    monkeypatch.setattr(_Provider, "close", close)
+    _install(monkeypatch, _events(TurnCompleted(resume_id="s-1")))
+    turn = asyncio.create_task(_turn(chat, []))
+    await asyncio.wait_for(closing.wait(), 5)
+    cli_turn.end_chat_cli("c-1")
+    turn.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(turn, 5)
+    ended.clear()
+    closed.set()
+    await asyncio.sleep(0.05)
     assert ended == ["s-1"]
     assert not (chat / "cli-session.json").exists()
 
@@ -2263,7 +2414,6 @@ async def test_a_claude_turn_and_prewarm_read_the_sign_out_count_before_the_toke
         return True
 
     monkeypatch.setattr(factory, "prewarm", prewarm, raising=False)
-    monkeypatch.setattr(claude, "_generation", claude._generation)
 
     def token_then_sign_out(_settings: Any) -> str:
         """Return the old token, then raise the count as a sign-out right after the read does.
@@ -2274,7 +2424,7 @@ async def test_a_claude_turn_and_prewarm_read_the_sign_out_count_before_the_toke
         Returns:
             The old token.
         """
-        claude._generation += 1
+        kept_clis.sign_outs[claude.PROVIDER_ID] += 1
         return "old-token"
 
     monkeypatch.setattr(cli_turn, "claude_login_token", token_then_sign_out)
@@ -2286,6 +2436,145 @@ async def test_a_claude_turn_and_prewarm_read_the_sign_out_count_before_the_toke
     await _turn(tmp_path, [])
     [config] = factory.sessions[0].configs
     assert (config.login_generation, config.env) == (before, {"CLAUDE_CODE_OAUTH_TOKEN": "old-token"})
+
+
+@pytest.mark.parametrize(
+    ("kind", "name", "is_error_end"),
+    [
+        ("command", "commandExecution", False),  # Codex
+        ("command", "execute", False),  # ACP: Copilot, Kiro and the other registry CLIs
+        ("command", "bash", False),  # OpenCode, Pi, fx
+        ("command", "shell", True),  # Muse, with a turn that ends in an error
+        ("subagent", "task", False),
+    ],
+)
+async def test_work_that_a_cli_leaves_without_an_end_is_lost(
+    tmp_path: Path, kind: Any, name: str, is_error_end: bool
+) -> None:
+    """A CLI that closes after its turn never reports this end, so the row says lost and never done (B-4).
+
+    Args:
+        tmp_path: The working folder.
+        kind: The kind of the call.
+        name: The CLI's name of its tool.
+        is_error_end: Whether the turn ends with an error.
+    """
+    end = TurnCompleted(resume_id="s", stop_reason="error" if is_error_end else "end_turn")
+    script = _events(
+        ToolStarted(call_id="ended", name=name, title=name, input={}, kind=kind),
+        ToolFinished(call_id="ended", output="ok", is_error=False),
+        ToolStarted(call_id="open", name=name, title=name, input={}, kind=kind),
+        ToolOutputDelta(call_id="open", text="x" * 5_000),
+        ToolOutputDelta(call_id="open", text="last line"),
+        end,
+    )
+    events: list[dict[str, Any]] = []
+    provider: Any = _Provider(script, True)
+    with contextlib.suppress(Exception):
+        await cli_turn._stream_turn(provider, _config(tmp_path), "hi", set(), events.append, _never)
+    lost = [event["data"] for event in events if event["event"] == "background_end"]
+    kept = ("x" * 5_000 + "last line")[-2_000:]
+    assert lost == [{"id": "open", "outcome": "lost", "backgroundReason": "cli_closed", "backgroundOutput": kept}]
+    ends = {event["data"]["id"]: event["data"] for event in events if event["event"] == "tool_end"}
+    assert (ends["open"]["background"], ends["open"]["result"]) == (True, "")
+    assert "background" not in ends["ended"]
+
+
+@pytest.mark.parametrize(
+    ("capabilities", "reasons"),
+    [
+        (frozenset(), {"open": "ends_with_reply", "moved": "ends_with_reply"}),
+        (frozenset({"background_work"}), {"open": "cli_closed"}),
+    ],
+)
+async def test_the_row_says_that_this_cli_ends_its_work_with_its_reply(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capabilities: frozenset[str], reasons: dict[str, str]
+) -> None:
+    """A CLI that never stays up for its work gives its own reason, also for work it moved to the background.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The working folder.
+        capabilities: The provider's capabilities.
+        reasons: The reason of each lost call; a kept CLI reports the end of "moved" later.
+    """
+    script = _events(
+        ToolStarted(call_id="open", name="bash", title="npm run dev", input={}, kind="command"),
+        ToolStarted(call_id="moved", name="bash", title="npm run dev", input={}, kind="command"),
+        ToolFinished(call_id="moved", output="started", is_error=False, background=True),
+        ToolStarted(call_id="ended", name="bash", title="ls", input={}, kind="command"),
+        ToolFinished(call_id="ended", output="started", is_error=False, background=True),
+        BackgroundEnded(call_id="ended", outcome="completed"),
+        TurnCompleted(resume_id="s", stop_reason="end_turn"),
+    )
+    _install(monkeypatch, script, capabilities)
+    events: list[dict[str, Any]] = []
+    await _turn(tmp_path, events)
+    ends = [event["data"] for event in events if event["event"] == "background_end"]
+    assert {end["id"]: end["backgroundReason"] for end in ends if end["outcome"] == "lost"} == reasons
+    assert [end["id"] for end in ends].count("ended") == 1
+
+
+async def test_background_work_that_its_cli_cannot_stop_alone_shows_no_stop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A kept CLI can say that one call has no Stop, and only that row hides it.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The working folder.
+    """
+    script = _events(
+        ToolStarted(call_id="c1", name="bash", title="ls", input={}, kind="command"),
+        ToolStarted(call_id="c2", name="bash", title="ls", input={}, kind="command"),
+        ToolFinished(call_id="c1", output="", is_error=False, background=True, stoppable=False),
+        ToolFinished(call_id="c2", output="", is_error=False, background=True),
+        TurnCompleted(resume_id="s", stop_reason="end_turn"),
+    )
+    _install(monkeypatch, script, frozenset({"background_work"}))
+    events: list[dict[str, Any]] = []
+    await _turn(tmp_path, events)
+    handed = {event["data"]["id"]: event["data"].get("stoppable") for event in events if event["event"] == "tool_end"}
+    assert handed == {"c1": False, "c2": None}
+
+
+async def test_work_with_an_end_leaves_no_open_call(tmp_path: Path) -> None:
+    """A CLI that reports each end, as OpenCode and Pi do for their subagents, gets no lost row.
+
+    Args:
+        tmp_path: The working folder.
+    """
+    script = _events(
+        ToolStarted(call_id="a1", name="task", title="task", input={}, kind="subagent"),
+        ToolStarted(call_id="c1", name="bash", title="ls", input={}, kind="command", parent_call_id="a1"),
+        ToolFinished(call_id="c1", output="ok", is_error=False),
+        ToolFinished(call_id="a1", output="done", is_error=False),
+        TurnCompleted(resume_id="s", stop_reason="end_turn"),
+    )
+    events: list[dict[str, Any]] = []
+    provider: Any = _Provider(script, True)
+    await cli_turn._stream_turn(provider, _config(tmp_path), "hi", set(), events.append, _never)
+    assert not [event for event in events if event["event"] == "background_end"]
+
+
+async def test_a_long_turn_reports_its_context_while_it_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A snapshot after the wait goes out at once with no cost; the turn's last report stays complete (B-13).
+
+    Args:
+        tmp_path: The working folder.
+        monkeypatch: Removes the wait between two reports.
+    """
+    monkeypatch.setattr(cli_turn, "_LIVE_USAGE_SECONDS", 0.0)
+    script = _events(
+        UsageUpdated(100, context_window=1000),
+        UsageUpdated(200, context_window=1000),
+        TurnCompleted(resume_id="s", stop_reason="end_turn"),
+    )
+    events: list[dict[str, Any]] = []
+    provider: Any = _Provider(script, True)
+    await cli_turn._stream_turn(provider, _config(tmp_path), "hi", set(), events.append, _never)
+    usage = [event["data"] for event in events if event["event"] == "context_usage"]
+    assert [(data["used_tokens"], data.get("live")) for data in usage] == [(100, True), (200, True), (200, None)]
 
 
 async def test_a_turn_and_an_update_of_one_cli_never_overlap(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

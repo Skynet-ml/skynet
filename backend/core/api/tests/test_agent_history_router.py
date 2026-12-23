@@ -14,7 +14,12 @@ chat pane's saved tabs (``pane_tabs``).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import os
+import signal
+import sys
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -30,7 +35,7 @@ from sqlalchemy.pool import StaticPool
 from ...config import settings
 from ...constants import WAKE_MARK
 from ...local.picked_folders import PICKED_FOLDERS_FILE
-from ...service_gateway.agents import attachment_sandbox, cli_turn, host_shell
+from ...service_gateway.agents import attachment_sandbox, chat_stop, cli_turn, command_groups, host_shell
 from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ...service_gateway.agents.cli_turn import CLI_FORK_FILE, CLI_SESSION_FILE
 from ...service_gateway.agents.generalist import WizardState, cli_scratch_folder
@@ -773,8 +778,8 @@ def test_delete_and_bulk_delete_stop_the_chats_command_runner(monkeypatch: pytes
     """Deleting a chat stops its file workspace and its Terminal tab shell; a skipped id stops nothing."""
     stopped: list[str] = []
     closed: list[str] = []
-    monkeypatch.setattr(agent_history, "stop_chat_runner", stopped.append)
-    monkeypatch.setattr(agent_history.app_terminal, "close", closed.append)
+    monkeypatch.setattr(chat_stop, "stop_chat_runner", stopped.append)
+    monkeypatch.setattr(chat_stop.app_terminal, "close", closed.append)
     client, store = _client(_ALICE)
     _seed(store, ("c-1", "alice"), ("c-2", "alice"), ("c-3", "bob"))
     assert client.delete("/agent/conversations/c-1").status_code < 300
@@ -782,6 +787,34 @@ def test_delete_and_bulk_delete_stop_the_chats_command_runner(monkeypatch: pytes
     assert resp.status_code == 200, resp.text
     assert stopped == ["c-1", "c-2"]
     assert closed == ["c-1", "c-2"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the local shells run in the Mac app only")
+def test_a_delete_ends_the_child_of_a_command_whose_shell_ended(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A redirected child outlives its shell, and a chat delete still ends it (B-2)."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    monkeypatch.setattr(command_groups, "_own_folder", None)
+    runner = host_shell.HostCommandRunner(tmp_path)
+    monkeypatch.setattr(host_shell, "_RUNNERS", {"c-1": runner})
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    out = runner.exec_command("nohup sleep 300 > /dev/null 2>&1 & echo $! > pid", yield_time_ms=20_000)
+    assert (tmp_path / "pid").exists(), out
+    child = int((tmp_path / "pid").read_text())
+    try:
+        os.kill(child, 0)
+        assert client.delete("/agent/conversations/c-1").status_code < 300
+        deadline = time.monotonic() + 5.0
+        with pytest.raises(ProcessLookupError):
+            while time.monotonic() < deadline:
+                os.kill(child, 0)
+                time.sleep(0.05)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(child, signal.SIGKILL)
 
 
 def test_delete_and_bulk_delete_end_the_chats_kept_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -801,10 +834,10 @@ def test_delete_and_bulk_delete_end_the_chats_kept_cli(monkeypatch: pytest.Monke
     assert ended == ["s-c-1", "s-c-2"]
 
 
-def test_a_reload_shows_background_work_as_stopped_when_its_cli_is_gone(
+def test_a_reload_shows_background_work_as_lost_when_its_cli_is_gone(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Only work that no kept CLI runs, that has no end and that no running turn holds, reads as stopped."""
+    """Only work that no kept CLI runs, that has no end and that no running turn holds, reads as lost."""
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
     monkeypatch.setattr(agent_history, "open_background_calls", lambda: {"open"})
@@ -829,7 +862,7 @@ def test_a_reload_shows_background_work_as_stopped_when_its_cli_is_gone(
         return {call["id"]: call["payload"].get("backgroundEnd") for call in read}
 
     unknown = {"open": None, "failed": None, "plain": None, "ended": "completed"}
-    assert ends() == {**unknown, "lost": "cancelled", "agent": "cancelled"}
+    assert ends() == {**unknown, "lost": "lost", "agent": "lost"}
     monkeypatch.setattr(agent_history, "cli_turn_running", lambda _file: True)
     assert ends() == {**unknown, "lost": None, "agent": None}
 
@@ -886,8 +919,9 @@ def _shells(*exits: int | None) -> SessionTable:
         The table.
     """
     table = SessionTable()
-    for code in exits:
+    for call_id, code in zip(("old", "two", "three"), exits, strict=False):
         session = table.open()
+        session.call_id = call_id
         if code is not None:
             session.finish(code)
     return table
@@ -896,23 +930,49 @@ def _shells(*exits: int | None) -> SessionTable:
 def test_a_reload_ends_the_shells_that_the_chats_runner_no_longer_holds(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """On the Mac a shell row stays open only while the runner has that command, also when an id repeats."""
+    """On the Mac a shell row stays open only while the runner has that command, also when an id repeats after a restart."""
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
     # A CLI that runs a turn holds its own shells only.
     monkeypatch.setattr(agent_history, "cli_turn_running", lambda _file: True)
     now = timedelta()
-    gone = dict.fromkeys(("old", "two", "three", "new"), "cancelled")
+    gone = dict.fromkeys(("old", "two", "three", "new"), "lost")
     assert _shell_ends(monkeypatch, age=now) == {**gone, "quick": None}
     assert _shell_ends(monkeypatch, _shells(None, 0, 2), age=now) == {
-        "old": "cancelled",
+        "old": None,
         "two": "completed",
         "three": "failed",
-        "new": None,
+        "new": "lost",
         "quick": None,
     }
     both = _shell_ends(monkeypatch, _shells(None), _shells(None), age=now)
-    assert (both["old"], both["new"], both["two"]) == (None, None, "cancelled")
+    assert (both["old"], both["new"], both["two"]) == (None, "lost", "lost")
+
+
+def test_a_reload_dates_the_newest_output_of_a_running_shell(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The panel compares this time with the agent's reads, so an older read never replaces newer output."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    table = _shells(None)
+    table.held()[0].append("newest")
+    before = int(time.time() * 1000)
+    monkeypatch.setitem(cast(Any, attachment_sandbox._RUNNERS), "c-1", table)
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    payload = {"result": "Process running with session ID 1\nOutput:\n"}
+    with store._session_factory() as session:
+        session.add(
+            AgentMessageModel(
+                conversation_id="c-1",
+                role="assistant",
+                content="ok",
+                tool_calls=[{"id": "old", "tool": "exec_command", "status": "done", "payload": payload}],
+            )
+        )
+        session.commit()
+    read = client.get("/agent/conversations/c-1").json()["messages"][0]["tool_calls"][0]["payload"]
+    assert read["backgroundOutput"] == "newest"
+    assert before <= read["backgroundOutputAt"] <= time.time() * 1000
 
 
 def test_a_reload_on_the_web_ends_a_shell_only_when_its_box_is_surely_gone(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -922,7 +982,7 @@ def test_a_reload_on_the_web_ends_a_shell_only_when_its_box_is_surely_gone(monke
     young = _shell_ends(monkeypatch, age=lifetime / 2)
     assert set(young.values()) == {None}
     late = _shell_ends(monkeypatch, age=lifetime * 2)
-    assert late == {**dict.fromkeys(("old", "two", "three", "new"), "cancelled"), "quick": None}
+    assert late == {**dict.fromkeys(("old", "two", "three", "new"), "lost"), "quick": None}
     assert _shell_ends(monkeypatch, _shells(None, 0), age=lifetime / 2)["two"] == "completed"
 
 

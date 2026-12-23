@@ -517,6 +517,7 @@ const DEFAULT_META: ToolMetaDef = {
 // to an English-looking prettified snake_case (e.g. "list models for agent").
 const TOOL_TITLES: Record<string, LocaleString> = {
   run_code: () => msg("agent.code_run.done"),
+  stop_command: () => msg("agent.tool.stop_command.title"),
   list_models_for_agent: () =>
     formatMsg("auto.features.agent.panel.lib.tool.meta.template.28", {
       p1: TERMS.modelPlural,
@@ -814,6 +815,7 @@ const NATIVE_TOOLS: Record<string, NativeTool> = {
   local_shell: run(),
   shell_command: run(),
   exec_command: run(),
+  stop_command: { icon: TerminalWindow },
   run_shell_command: run(),
   execute: run(),
   execute_bash: run(),

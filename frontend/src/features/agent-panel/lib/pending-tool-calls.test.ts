@@ -70,6 +70,27 @@ test("a stopped turn leaves no row running", () => {
   );
 });
 
+test("a stopped turn ends the background work that its CLI runs only during the reply", () => {
+  const left = (id: string, extra: Record<string, unknown>): AgentToolCall => ({
+    ...started(id, "bash", 1),
+    status: "done",
+    endedAt: 2,
+    payload: { background: true, ...extra },
+  });
+  const over = { stoppable: false, backgroundEnd: "completed" };
+  assert.deepEqual(
+    stopToolCalls([left("kept", {}), left("bound", { stoppable: false }), left("over", over)], 9).map((row) => [
+      row.payload?.backgroundEnd,
+      row.payload?.backgroundReason,
+    ]),
+    [
+      [undefined, undefined],
+      ["lost", "cli_closed"],
+      ["completed", undefined],
+    ],
+  );
+});
+
 test("a stop ends a script and its calls as stopped, and the other rows as before", () => {
   const nested = (id: string, parentId: string): AgentToolCall => ({
     ...started(id, "read_file", 3),
@@ -132,3 +153,19 @@ test("a thinking segment keeps its place when placeholders before it drop", () =
   const none = [started("c1", "read", 1)];
   assert.equal(shiftPastDropped(none, segments), segments, "no placeholder keeps the same array");
 });
+
+for (const kind of ["subagent", "command"]) {
+  test(`a ${kind} that nobody saw finish ends as lost, never as done`, () => {
+    const work = { ...started("s1", "Agent", 1), payload: { kind } };
+    const [row, other] = settleToolCalls([work, started("c1", "search", 1)], 9);
+    assert.equal(row!.status, "done");
+    assert.deepEqual(row!.payload, {
+      kind,
+      background: true,
+      backgroundEnd: "lost",
+      backgroundEndedAt: 9,
+      backgroundReason: "turn_ended",
+    });
+    assert.equal(other!.payload, undefined);
+  });
+}

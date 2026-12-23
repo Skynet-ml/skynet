@@ -153,6 +153,8 @@ export interface ToolEndPayload {
   background?: boolean;
   /** How a script ended and what it printed, for its row. */
   outcome?: object;
+  /** False when no stop reaches that work alone: its CLI ends it with the reply. */
+  stoppable?: false;
 }
 
 /** One choice of a local CLI question. */

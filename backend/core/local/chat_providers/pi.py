@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from core.api.model_catalog import CatalogModel
+from core.async_tasks import log_failure
 from core.local.chat_providers.base import (
     ApprovalDecision,
     ApprovalKind,
@@ -67,6 +68,7 @@ from core.local.chat_providers.base import (
     UserInputRequested,
     mcp_name,
 )
+from core.local.chat_providers.kept_clis import record_cli
 from core.local.claude_code import find_cli, search_path
 from core.local.cli_probe import cli_env
 from core.service_gateway.agents.subagents import (
@@ -1340,6 +1342,7 @@ class PiChatSession:
             start_new_session=True,
             limit=_STDOUT_LIMIT,
         )
+        record_cli(self._proc)
         self._tasks = [asyncio.create_task(self._read_stdout()), asyncio.create_task(self._read_stderr())]
 
     async def _send(self, message: dict[str, Any]) -> None:
@@ -1415,6 +1418,7 @@ class PiChatSession:
         task = asyncio.create_task(self._probe_settle())
         self._probes.add(task)
         task.add_done_callback(self._probes.discard)
+        task.add_done_callback(log_failure)
 
     async def _probe_settle(self) -> None:
         """End the turn when Pi is idle after it settled (T3 ``t3.settle_probe``)."""
@@ -1460,6 +1464,8 @@ class PiChatSession:
             for future in self._waiters.values():
                 if not future.done():
                     future.set_exception(PiRpcError("pi stopped"))
+                    # A request whose send fails now never awaits this answer, and asyncio would report it.
+                    future.exception()
             self._events.put_nowait(_EOF)
 
     async def _read_stderr(self) -> None:
@@ -1883,6 +1889,7 @@ class PiChatSession:
         run = asyncio.create_task(self._run_subagent(dialog_id, call_id, child, config, task))
         self._subagent_runs.add(run)
         run.add_done_callback(self._subagent_runs.discard)
+        run.add_done_callback(log_failure)
 
     async def _run_subagent(
         self, dialog_id: str, call_id: str, child: PiChatSession, config: SessionConfig, task: str

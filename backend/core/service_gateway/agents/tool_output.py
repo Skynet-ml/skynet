@@ -38,7 +38,7 @@ class ToolOutputStream:
             call_id: The ``tool_start`` id of the call.
             emit: The thread-safe, non-blocking event callback of the turn.
         """
-        self._id = call_id
+        self.call_id = call_id
         self._emit = emit
         self._lock = threading.Lock()
         self._buffer = ""
@@ -77,7 +77,7 @@ class ToolOutputStream:
                 return
             chunk = self._buffer[: MAX_CALL_CHARS - self._sent]
             self._sent += len(chunk)
-            data: dict = {"id": self._id, "chunk": chunk}
+            data: dict = {"id": self.call_id, "chunk": chunk}
             # The chat marks the gap before this chunk.
             if self._skipped:
                 data["skipped"] = True

@@ -140,6 +140,7 @@ function panel(calls: AgentToolCall[]) {
     webChat: false,
     pendingApprovalIds: new Set<string>(),
     subagentStoppable: () => false,
+    shellsByCall: new Map(),
     getToolKind,
     getToolRenderer,
     NOTE_TOOL: "remember_for_later",

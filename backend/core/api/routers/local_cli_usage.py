@@ -46,10 +46,11 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
+from ...async_tasks import log_failure
 from ...config import settings
 from ...local import cli_update, provider_usage
-from ...local.chat_providers.claude import stop_kept_clis
-from ...local.cli_catalog import CliProvider
+from ...local.chat_providers import kept_clis
+from ...local.cli_catalog import CLI_PROVIDER_IDS, CliProvider
 from ...local.cli_login import sign_out_cli, start_cli_login
 from ...local.cli_login_folders import install_cli, login_state, submit_login_code
 from ...local.cli_models import read_cli_models
@@ -234,13 +235,14 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         return {"outcome": use_cli_reset(cli, settings)}
 
     @router.post("/local/cli-usage/{cli}/login", include_in_schema=False, dependencies=[Depends(require_local_mode)])
-    def cli_login(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, Any]:
+    async def cli_login(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, Any]:
         """Start the CLI's own sign-in in a helper VM.
 
         The CLI runs in a helper VM (``claude setup-token``, ``codex login
         --device-auth`` or ``agy login --no-browser``), nothing opens a browser
         on the host, and the app must open the returned ``url``. With no login
-        folder, the answer is ``error``.
+        folder, the answer is ``error``. A sign-in that works also stops the
+        processes that the CLI's chats keep, because they hold the old login.
 
         Args:
             cli: The CLI to sign in.
@@ -250,7 +252,14 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
             ``{status, url, user_code, seconds_left}`` from :func:`start_cli_login`.
         """
         del user
-        return start_cli_login(cli, settings)
+        loop = asyncio.get_running_loop()
+
+        def stop_kept() -> None:
+            """Stop the provider's kept CLIs on the API loop, which owns their timers and locks."""
+            stop = asyncio.run_coroutine_threadsafe(kept_clis.stop_provider(CLI_PROVIDER_IDS[cli]), loop)
+            stop.add_done_callback(log_failure)
+
+        return await asyncio.to_thread(start_cli_login, cli, settings, on_signed_in=stop_kept)
 
     @router.post("/local/cli-usage/{cli}/logout", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     async def cli_logout(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:
@@ -260,8 +269,8 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         the token stays valid at Anthropic until the user revokes it there.
         Codex and Antigravity run their sign-out in a helper VM, and a status
         check in a separate helper VM decides the result. With no login
-        folder, the answer is ``error``. A Claude Code sign-out also stops the
-        spare and the kept ``claude`` processes, because they hold the old login.
+        folder, the answer is ``error``. A sign-out also stops the processes that
+        the CLI's chats keep, because they hold the old login.
 
         Args:
             cli: The CLI to sign out.
@@ -276,8 +285,7 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         finally:
             # After the token files are gone: a turn or prewarm that read the old token before
             # then has an older sign-out count and keeps no CLI.
-            if cli == "claude":
-                await stop_kept_clis()
+            await kept_clis.stop_provider(CLI_PROVIDER_IDS[cli])
 
     @router.get(
         "/local/cli-usage/{cli}/login-folder", include_in_schema=False, dependencies=[Depends(require_local_mode)]

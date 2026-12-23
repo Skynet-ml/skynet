@@ -40,6 +40,7 @@ CORE_TOOLS = frozenset(
         "update_wizard_state",
         "exec_command",
         "write_stdin",
+        "stop_command",
         "apply_patch",
         "read_repo_file",
         "list_repo_folder",

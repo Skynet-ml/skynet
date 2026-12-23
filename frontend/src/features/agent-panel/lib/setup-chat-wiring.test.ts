@@ -1590,6 +1590,11 @@ test("a start's kickoff waits for its turn to end and stays with its own chat", 
   assert.deepEqual(setupStart({ screens: ["check"] }), []);
 });
 
+test("a tool call row gets the background shell that its call started", () => {
+  const row = source(panel).match(/<CallRow\s+key=[\s\S]*?\/>/)?.[0] ?? "";
+  assert.match(row, /shellOf=\{\(c\) => shellsByCall\.get\(c\.id\)\}/);
+});
+
 // A ui block's button in an answer (SKY-1315).
 function uiButton(options: { uiBusy?: boolean; asked?: boolean; refused?: boolean } = {}) {
   const calls: unknown[][] = [];

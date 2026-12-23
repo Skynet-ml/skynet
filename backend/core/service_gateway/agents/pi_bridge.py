@@ -40,6 +40,7 @@ import threading
 from collections.abc import AsyncIterator, Callable, Coroutine, Generator, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from time import monotonic
 from typing import Any, Protocol
@@ -50,6 +51,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
+from ...async_tasks import cancel_and_wait, log_failure
 from .code import _NativeSubmitArgExtractor
 from .tool_pending import TOOL_PENDING_CLEAR_EVENT, TOOL_PENDING_EVENT
 
@@ -415,11 +417,7 @@ class _BridgeApp:
             Returns:
                 The JSON body.
             """
-            try:
-                outcome = await self._run_tool(name, args)
-            except Exception as error:
-                self._fail(error)
-                return {"ok": False, "error": f"Execution error in {name}: {error}"}
+            outcome = await self._run_tool(name, args)
             if outcome.is_error:
                 return {"ok": False, "error": outcome.text}
             body: dict[str, Any] = {"ok": True, "text": outcome.text, "terminate": outcome.terminate}
@@ -427,7 +425,19 @@ class _BridgeApp:
                 body["images"] = [{"mimeType": mime, "data": data} for mime, data in outcome.images]
             return body
 
-        return self._answer(reply())
+        def failed(error: Exception) -> dict[str, Any]:
+            """End the turn on the call's failure.
+
+            Args:
+                error: Why the call failed.
+
+            Returns:
+                The JSON body.
+            """
+            self._fail(error)
+            return {"ok": False, "error": f"Execution error in {name}: {error}"}
+
+        return self._answer(reply(), failed)
 
     async def _code(self, request: Request) -> Response:
         """Run one step of a code-mode script (:mod:`.code_mode`).
@@ -463,19 +473,30 @@ class _BridgeApp:
                 The JSON body.
             """
             self._enter_turn()
-            try:
-                return await code_step(body)
-            except Exception as error:
-                logger.warning("A code-mode step failed", exc_info=True)
-                return {"ok": False, "error": f"The step failed: {error}"}
+            return await code_step(body)
 
-        return self._answer(reply())
+        def failed(error: Exception) -> dict[str, Any]:
+            """Give the script its step's failure.
 
-    def _answer(self, work: Coroutine[Any, Any, dict[str, Any]]) -> Response:
+            Args:
+                error: Why the step failed.
+
+            Returns:
+                The JSON body.
+            """
+            logger.warning("A code-mode step failed", exc_info=error)
+            return {"ok": False, "error": f"The step failed: {error}"}
+
+        return self._answer(reply(), failed)
+
+    def _answer(
+        self, work: Coroutine[Any, Any, dict[str, Any]], failed: Callable[[Exception], dict[str, Any]]
+    ) -> Response:
         """Run a handler's work, sending whitespace while it runs.
 
         Args:
             work: Makes the JSON body.
+            failed: Makes the JSON body when ``work`` fails and the client still reads the stream.
 
         Returns:
             The streamed JSON body.
@@ -490,12 +511,21 @@ class _BridgeApp:
             Yields:
                 Body bytes.
             """
-            while not task.done():
-                done, _ = await asyncio.wait({task}, timeout=_KEEPALIVE_SECONDS)
-                if not done:
-                    yield b" "
+            try:
+                while not task.done():
+                    done, _ = await asyncio.wait({task}, timeout=_KEEPALIVE_SECONDS)
+                    if not done:
+                        yield b" "
+            except (asyncio.CancelledError, GeneratorExit):
+                # The server dropped the stream, so nobody reads the call's failure.
+                task.add_done_callback(partial(log_failure, level=logging.WARNING))
+                raise
+            try:
+                reply = task.result()
+            except Exception as error:
+                reply = failed(error)
             # ASCII, because a script or a tool can give a lone surrogate, which UTF-8 cannot encode.
-            yield json.dumps(task.result()).encode()
+            yield json.dumps(reply).encode()
 
         return StreamingResponse(stream(), media_type="application/json")
 
@@ -970,17 +1000,18 @@ async def _drive(pi: _PiProcess, app: _BridgeApp, translator: PiEventTranslator,
     await pi.send({"type": "prompt", "message": prompt})
     records = pi.records().__aiter__()
     failed = asyncio.ensure_future(app.failed.wait())
+    next_record: asyncio.Future[dict[str, Any]] | None = None
     try:
         while True:
             next_record = asyncio.ensure_future(records.__anext__())
             done, _ = await asyncio.wait({next_record, failed}, return_when=asyncio.FIRST_COMPLETED)
             if failed in done:
-                next_record.cancel()
                 with contextlib.suppress(Exception, asyncio.CancelledError):
                     await pi.send({"type": "abort"})
                 return
+            step, next_record = next_record, None
             try:
-                record = next_record.result()
+                record = step.result()
             except StopAsyncIteration:
                 raise PiBridgeError(f"Pi exited before the turn finished: {pi.stderr_tail()}") from None
             if record.get("type") == "response":
@@ -992,6 +1023,9 @@ async def _drive(pi: _PiProcess, app: _BridgeApp, translator: PiEventTranslator,
                 return
     finally:
         failed.cancel()
+        if next_record is not None:
+            # The turn ends before Pi, and nobody else reads this step.
+            await cancel_and_wait(next_record)
 
 
 __all__ = [

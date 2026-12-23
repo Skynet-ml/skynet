@@ -181,8 +181,9 @@ _FAKE = textwrap.dedent(
             item("item/completed", "h1", "toolCall", "completed", tool="write_todos")
             item("item/completed", "u1", "userMessage", "completed", text="hi")
             done()
-        elif scenario == "open":
-            item("item/started", "t1", "toolCall", tool="shell", args='{"command": "sleep 9"}')
+        elif scenario in ("open", "open-code"):
+            code = {"exitCode": 3} if scenario == "open-code" else {}
+            item("item/started", "t1", "toolCall", tool="shell", args='{"command": "sleep 9"}', **code)
             note("item/delta", itemId="t1", field="output", delta="partial")
             item("item/started", "s1", "subagent", objective="Look around")
             item("item/started", "s2", "subagent", objective="Other")
@@ -1002,21 +1003,26 @@ async def test_list_models(fake_muse: Path, tmp_path: Path, monkeypatch: pytest.
     assert muse.PROVIDER.provider_id == "muse"
 
 
-async def test_turn_end_closes_open_tools(tmp_path: Path, fake_muse: Path) -> None:
-    """T3 ``finish``: a tool still open at the turn's end ends with the turn; a subagent outlives it.
+@pytest.mark.parametrize(
+    ("scenario", "closed"), [("open", []), ("open-code", [ToolFinished("t1", "partial", False, (), 3)])]
+)
+async def test_turn_end_closes_only_commands_that_ended(
+    tmp_path: Path, fake_muse: Path, scenario: str, closed: list[ToolFinished]
+) -> None:
+    """A normal turn end proves no command's end, but an exit code does; a subagent outlives the turn.
 
     Args:
         tmp_path: The test's temporary folder.
         fake_muse: The fake ``muse`` executable.
+        scenario: The fake Muse scenario.
+        closed: The expected ends of the open command.
     """
     session = muse.MuseChatSession(str(fake_muse))
     try:
-        events = await _run(session, _config(tmp_path, "open"))
+        events = await _run(session, _config(tmp_path, scenario))
     finally:
         await session.close()
-    finished = [event for event in events if isinstance(event, ToolFinished)]
-    assert finished == [ToolFinished("t1", "partial", False, (), None)]
-    assert events.index(finished[0]) == len(events) - 2
+    assert [event for event in events if isinstance(event, ToolFinished)] == closed
     assert isinstance(events[-1], TurnCompleted)
     assert events[-1].stop_reason == "end_turn"
 

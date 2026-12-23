@@ -170,6 +170,8 @@ _DRAFTS: dict[str, _Draft] = {}
 # The drafts that a chat took, with the tab numbers that changed. A request that arrives late with
 # the draft key must not start a shell that no tab shows.
 _ADOPTED: dict[str, dict[int, int]] = {}
+# The deleted chats. A request that checked the chat before its delete must not start a shell after it.
+_DELETED: set[str] = set()
 # ``open_terminal`` runs in the threadpool while the agent routes run on the event loop: without
 # the lock, two callers can each start a shell and the second hides the first, which then runs on.
 _LOCK = threading.Lock()
@@ -218,8 +220,8 @@ def ensure(chat_id: str, opened_by: Literal["agent", "user"] = "user", draft_own
         The running shell.
 
     Raises:
-        OSError: When the shell cannot start, the backend stops, a chat took the draft, or another
-            user owns it.
+        OSError: When the shell cannot start, the backend stops, the chat is deleted, a chat took
+            the draft, or another user owns it.
     """
     with _LOCK:
         if _closed:
@@ -227,6 +229,8 @@ def ensure(chat_id: str, opened_by: Literal["agent", "user"] = "user", draft_own
         draft = _draft_of(chat_id)
         if draft in _ADOPTED:
             raise OSError("A chat took the draft.")
+        if draft in _DELETED:
+            raise OSError("The chat is deleted.")
         if draft_owner is not None and draft in _DRAFTS and _DRAFTS[draft].owner != draft_owner:
             raise PermissionError("Another user owns the draft.")
         found = _TERMINALS.get(chat_id)
@@ -372,7 +376,10 @@ def adopt(draft: str, chat_id: str) -> dict[int, int]:
             _TERMINALS[key(chat_id, to)] = shell
         _forget_draft(draft)
         _ADOPTED[draft] = moved
-        return moved
+        deleted = chat_id in _DELETED
+    if deleted:
+        close(chat_id)
+    return moved
 
 
 def _tab_of(shell_key: str) -> int:
@@ -400,7 +407,7 @@ def _keys(chat_id: str) -> list[str]:
 
 
 def close(chat_id: str) -> None:
-    """Stop every shell of the chat and forget them.
+    """Stop every shell of a deleted chat, forget them, and refuse new ones.
 
     A deleted chat or account calls this, so no extra tab's shell outlives its chat.
 
@@ -408,6 +415,7 @@ def close(chat_id: str) -> None:
         chat_id: The chat.
     """
     with _LOCK:
+        _DELETED.add(chat_id)
         found = _take(chat_id)
     for shell in found:
         shell.kill()

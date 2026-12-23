@@ -9,6 +9,7 @@ the agent driver and the UI never see a CLI's wire format.
 
 from __future__ import annotations
 
+import asyncio
 import enum
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
@@ -53,6 +54,7 @@ InteractionMode = Literal["default", "plan"]
 PROVIDER_CAPABILITIES = frozenset(
     {
         "attachments",
+        "background_work",
         "effort",
         "fast_mode",
         "fork",
@@ -77,6 +79,9 @@ A provider with neither (T3's Muse) refuses an edit of an earlier turn.
 
 SubagentOutcome = Literal["completed", "cancelled", "failed"]
 """How a stopped subagent ended, as T3's ``ProviderAdapterSubagentOutcome`` status."""
+
+BackgroundOutcome = Literal["completed", "cancelled", "failed", "lost"]
+"""How background work ended. ``lost`` means that the CLI that ran it ended first, so nobody knows the result."""
 
 
 # What the agent reads when it asks the user something in a wake turn. A wake turn begins by itself after
@@ -155,7 +160,8 @@ class SessionConfig:
             ``None`` reads the current count. A CLI started under an older count is not kept.
         wake: Stream the turn that the chat's kept CLI began by itself, with no user message.
         on_wake: Called when the kept CLI begins a turn by itself, as after its background tasks end.
-        on_lost: Called when the kept CLI ends between turns with background work whose end no turn showed.
+            Returns the task that streams it, if there is one.
+        on_background_end: Called with the background work that ended between turns, or was lost with the kept CLI.
     """
 
     model: str
@@ -176,8 +182,8 @@ class SessionConfig:
     keep_alive: bool = False
     login_generation: int | None = None
     wake: bool = False
-    on_wake: Callable[[], None] | None = field(default=None, compare=False)
-    on_lost: Callable[[], None] | None = field(default=None, compare=False)
+    on_wake: Callable[[], asyncio.Task[None] | None] | None = field(default=None, compare=False)
+    on_background_end: Callable[[list[BackgroundEnded]], None] | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -273,6 +279,8 @@ class ToolFinished:
     exit_code: int | None = None
     # The tool started work that goes on after this result, such as a background subagent.
     background: bool = False
+    # For ``background`` work: whether the provider can stop it alone.
+    stoppable: bool = True
     type: Literal["tool_finished"] = "tool_finished"
 
 
@@ -425,10 +433,22 @@ class PromptSuggestions:
 
 @dataclass(frozen=True)
 class BackgroundEnded:
-    """Work that a tool call left running in the background ended. ``call_id`` can be a call of an earlier turn."""
+    """Work that a tool call left running in the background ended. ``call_id`` can be a call of an earlier turn.
+
+    ``reason`` is a code that says why lost work ended. ``output`` is the end of
+    a command's output, or a subagent's summary. ``report`` is what a subagent
+    reported at its end; a host that gives no report leaves it empty. ``title``
+    names the work for the agent's next turn; a CLI that tells its own model
+    about the end leaves it empty.
+    """
 
     call_id: str
-    outcome: SubagentOutcome
+    outcome: BackgroundOutcome
+    reason: str | None = None
+    exit_code: int | None = None
+    output: str = ""
+    report: str = ""
+    title: str = ""
     type: Literal["background_ended"] = "background_ended"
 
 

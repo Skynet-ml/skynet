@@ -378,7 +378,7 @@ def test_allow_route_stores_access_only_for_gated_providers(engine, state_dir, m
 def test_login_route_is_404_outside_local_mode(engine, monkeypatch: pytest.MonkeyPatch) -> None:
     """Hosted deployments answer 404 and never start a CLI sign-in."""
     monkeypatch.setattr(settings, "local_mode", False)
-    monkeypatch.setattr(local_cli_usage_router, "start_cli_login", lambda *_a: pytest.fail("login ran"))
+    monkeypatch.setattr(local_cli_usage_router, "start_cli_login", lambda *_a, **_k: pytest.fail("login ran"))
     assert _client(engine).post("/local/cli-usage/claude/login").status_code == 404
 
 
@@ -389,7 +389,7 @@ def test_login_route_starts_the_named_cli_only(engine, monkeypatch: pytest.Monke
     monkeypatch.setattr(
         local_cli_usage_router,
         "start_cli_login",
-        lambda cli, _s: calls.append(cli) or {"status": "started", "url": "https://example.test"},
+        lambda cli, _s, **_k: calls.append(cli) or {"status": "started", "url": "https://example.test"},
     )
     client = _client(engine)
     response = client.post("/local/cli-usage/codex/login")
@@ -402,7 +402,7 @@ def test_login_route_starts_the_named_cli_only(engine, monkeypatch: pytest.Monke
 def test_login_route_needs_a_signed_in_user(engine, monkeypatch: pytest.MonkeyPatch) -> None:
     """A request with no sign-in is refused and starts no CLI."""
     monkeypatch.setattr(settings, "local_mode", True)
-    monkeypatch.setattr(local_cli_usage_router, "start_cli_login", lambda *_a: pytest.fail("login ran"))
+    monkeypatch.setattr(local_cli_usage_router, "start_cli_login", lambda *_a, **_k: pytest.fail("login ran"))
     app = FastAPI()
     app.include_router(create_local_cli_usage_router(job_store=SimpleNamespace(engine=engine)))
     assert TestClient(app).post("/local/cli-usage/claude/login").status_code == 401
@@ -415,7 +415,7 @@ def test_login_route_takes_no_command_from_the_request(engine, monkeypatch: pyte
     monkeypatch.setattr(
         local_cli_usage_router,
         "start_cli_login",
-        lambda *args: calls.append(args) or {"status": "started", "url": None},
+        lambda *args, **_k: calls.append(args) or {"status": "started", "url": None},
     )
     client = _client(engine)
     assert client.post("/local/cli-usage/claude --help/login").status_code == 422
