@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from core.service_gateway.agents import cli_turn, pi_bridge
+from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.subagent_runs import (
     SUBAGENT_COLLECTED_EVENT,
     SUBAGENT_NOTICES_EVENT,
@@ -306,6 +307,28 @@ async def test_a_slash_command_leaves_the_missed_ends_for_the_next_message(
     seen = await _tagged_turn(monkeypatch, tmp_path, "/review", notices=(_NOTICE,), events=events)
     assert seen["fields"]["user_message"] == "/review"
     assert SUBAGENT_NOTICES_EVENT not in [event["event"] for event in events]
+
+
+@pytest.mark.parametrize("wake", [True, False])
+async def test_a_turn_that_the_cli_started_itself_takes_no_notices(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, wake: bool
+) -> None:
+    """The CLI never gets the text of such a turn, so its notices must wait for a turn that the user sends.
+
+    Args:
+        monkeypatch: Replaces the CLI turns.
+        tmp_path: The turns' folder.
+        wake: Whether the CLI started the turn itself.
+    """
+    settings_class = cli_turn.CliTurnSettings
+    monkeypatch.setattr(cli_turn, "CliTurnSettings", lambda **options: settings_class(**options, wake=wake))
+    taken: list[Any] = []
+    monkeypatch.setattr(generalist_module, "job_notices_block", lambda target: taken.append(target) or "")
+    events: list[dict[str, Any]] = []
+    seen = await _tagged_turn(monkeypatch, tmp_path, "go on", notices=(_NOTICE,), events=events, plan=True)
+    told = SUBAGENT_NOTICES_EVENT in [event["event"] for event in events]
+    assert (told, len(taken)) == ((False, 0) if wake else (True, 1))
+    assert ("Limit reached" in seen["fields"]["user_message"]) is not wake
 
 
 @pytest.mark.parametrize("can_plan", [True, False])

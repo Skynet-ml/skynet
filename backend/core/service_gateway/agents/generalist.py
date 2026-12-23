@@ -6700,10 +6700,11 @@ async def _drive_generalist_agent(
             subagents.catalog if subagents is not None and has_subagents else None,
         )
         # A CLI slash command must start the text the CLI gets, and a screen turn must keep the automatic
-        # message's prefix, so nothing goes in front of them.
+        # message's prefix, so nothing goes in front of them. A CLI never gets the text of a turn it began itself.
         slash = bool(cli_model) and user_message.startswith("/")
-        bare = slash or screen is not None
-        if helpers and bare:
+        wake = cli_settings is not None and cli_settings.wake
+        bare = slash or wake or screen is not None
+        if helpers and bare and not wake:
             signature = signature.with_instructions(f"{signature.instructions}\n\n{helpers.strip()}")
         screen_guard = screen_turn_guard(wizard_state, authoring_flag, user_message, emit)
 
@@ -6737,9 +6738,8 @@ async def _drive_generalist_agent(
             if steer_key and approval_owner
             else None
         )
-        # A screen turn has no job tools and must keep the automatic message's
-        # prefix, so the notices wait for the next chat turn, as after a slash command.
-        notices = await asyncio.to_thread(job_notices_block, feedback_target) if screen is None and not slash else ""
+        # Reading the notices takes them, so a turn that cannot show them leaves them for the next chat turn.
+        notices = "" if bare else await asyncio.to_thread(job_notices_block, feedback_target)
         ended = subagent_notices(subagents.notices) if subagents is not None and has_subagents else ""
         inputs = {
             "wizard_state": json.dumps(screen_snapshot(wizard_state), ensure_ascii=False),
