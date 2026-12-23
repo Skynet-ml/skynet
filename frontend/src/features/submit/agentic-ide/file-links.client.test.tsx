@@ -787,8 +787,20 @@ void test("a click that waits is dropped when the project changes", async () => 
   await click(page.link("src/a.py"));
   await page.show(repoAt({ kind: "host", host: "github", repository: "o/other", ref: "main" }));
   await arrive();
+  // Nor does it open later, when the reader comes back to the first project.
+  await page.show(repo);
   assert.ok(!paneTab(page.container, "src/a.py"));
   assert.ok(!dialog());
+  assert.deepEqual(openToasts(), []);
+  await page.unmount();
+});
+
+void test("a click that waits stays when the same project moves to another branch", async () => {
+  const { repo } = slowTree();
+  const page = await chat("`src/a.py`", repo);
+  await click(page.link("src/a.py"));
+  await page.show(repoAt({ kind: "host", host: "github", repository: "o/r", ref: "next" }));
+  await until(() => paneTab(page.container, "src/a.py"), "the file opens");
   assert.deepEqual(openToasts(), []);
   await page.unmount();
 });

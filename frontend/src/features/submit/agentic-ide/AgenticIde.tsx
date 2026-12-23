@@ -181,6 +181,19 @@ function useRepoTree(repo: RepoSource | null): {
   return tree.repo === repo ? tree : NO_TREE;
 }
 
+/** Two sources of the same project; another branch or commit of it is a new source. */
+function sameProject(a: RepoSource, b: RepoSource | null): boolean {
+  if (a === b) return true;
+  const [one, two] = [a.origin, b?.origin];
+  if (one?.kind === "local") return two?.kind === "local" && one.folder === two.folder;
+  return (
+    one !== undefined &&
+    two?.kind === "host" &&
+    one.host === two.host &&
+    one.repository === two.repository
+  );
+}
+
 function useWidth(): [(el: HTMLElement | null) => void, number] {
   const [el, setEl] = React.useState<HTMLElement | null>(null);
   const [width, setWidth] = React.useState(0);
@@ -578,6 +591,8 @@ export function AgenticIde({
     raw: string;
     line: number | null;
   } | null>(null);
+  // Another project never gets the click, also not when the reader comes back.
+  if (waiting && !sameProject(waiting.repo, repo)) setWaiting(null);
   const openLink = (raw: string, line: number | null, reveal = false) => {
     setWaiting(null);
     if (reveal && folder) return openInDefaultApp(folder, raw, true);
@@ -598,12 +613,11 @@ export function AgenticIde({
     newest.current = { openLink, fileTarget };
   });
   React.useEffect(() => {
-    // Another project never gets the click.
-    if (!waiting || waiting.repo !== repo) return;
+    if (!waiting) return;
     if (treeSettled) return newest.current.openLink(waiting.raw, waiting.line);
     const id = toast.loading(msg("submit.agentic_ide.loading_file"));
     return () => toast.dismiss(id);
-  }, [waiting, repo, treeSettled]);
+  }, [waiting, treeSettled]);
   const linkHost = React.useMemo<FileLinkHost>(
     () => ({
       folder,
