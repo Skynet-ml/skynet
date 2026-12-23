@@ -1288,6 +1288,34 @@ async def test_a_deleted_chat_interrupts_its_running_turn_and_its_helpers(
     assert not cli_turn._RUNNING_PROVIDERS
 
 
+async def test_a_failed_interrupt_of_a_deleted_chats_cli_is_logged_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Nobody awaits the interrupt that a delete sends to a running CLI.
+
+    Args:
+        monkeypatch: Lists a CLI that runs for the chat.
+        tmp_path: The chat's folder.
+        caplog: Records the logs.
+    """
+
+    async def interrupt() -> None:
+        """Fail as a CLI whose pipe broke.
+
+        Raises:
+            BrokenPipeError: Always.
+        """
+        raise BrokenPipeError
+
+    provider: Any = SimpleNamespace(interrupt=interrupt)
+    running = cli_turn._RunningCli(asyncio.get_running_loop(), provider, False)
+    monkeypatch.setattr(cli_turn, "_RUNNING_PROVIDERS", {"c-1": [running]})
+    monkeypatch.setattr(cli_turn, "local_workspace", lambda _chat: tmp_path)
+    async with quiet_background(caplog) as errors:
+        await asyncio.to_thread(cli_turn.end_chat_cli, "c-1")
+        errors.append("A task that nobody waits for any more failed")
+
+
 @pytest.mark.parametrize(("provider_id", "outcome"), [("claude-code", "cancelled"), ("pi", None)])
 async def test_a_row_stop_reaches_the_cli_whose_turn_runs(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider_id: str, outcome: str | None

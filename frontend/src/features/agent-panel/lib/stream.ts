@@ -72,7 +72,15 @@ export interface GeneralistAgentRequest {
   interaction_mode?: InteractionMode;
 }
 
-interface ConversationMetaPayload {
+/** One write of the chat by this turn, so the tab knows which saved state it shows. */
+export interface SavedTimes {
+  /** The chat's saved time that the write replaced; null for a new chat. */
+  updated_from?: string | null;
+  /** The chat's saved time after the write. */
+  updated_at?: string;
+}
+
+interface ConversationMetaPayload extends SavedTimes {
   conversation_id: string;
   title: string;
   /** The saved row of the turn's user message. */
@@ -159,7 +167,7 @@ export interface GeneralistAgentHandlers {
     served_model: string | null;
     /** Raw `stats` block; read it with `parseTurnStats`. */
     stats: unknown;
-  }) => void;
+  } & SavedTimes) => void;
   /** The backend started to condense older turns before the reply. */
   onCompactionStart?: (ev: { reason: string; summarizedTurns: number | null }) => void;
   /** The compaction entry: read it with `parseCompaction`. */

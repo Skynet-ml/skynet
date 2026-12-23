@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator, Iterator
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from fastapi import FastAPI
@@ -29,6 +29,7 @@ from ...local import cli_busy
 from ...local.chat_providers import acp_registry
 from ...local.chat_providers.base import BackgroundEnded
 from ...models import ModelConfig
+from ...service_gateway.agents.background_calls import as_utc, end_background_call
 from ...service_gateway.agents.cli_turn import CLI_SESSION_FILE, AttachedFile, CliTurnSettings, background_end_data
 from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatMediaModel
 from ..auth import AuthenticatedUser, _verify_hs256, get_authenticated_user
@@ -1468,3 +1469,257 @@ async def test_a_cli_message_waits_until_a_hosted_turn_forgets_the_cli_session(
     go_on.set()
     await asyncio.gather(hosted, cli)
     assert resumed == {"hosted": False, "cli": False}
+
+
+def _early_end_turn(
+    chat: _WakingChat,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: Literal["lost", "completed"],
+    finish: Any,
+    *,
+    after_close: bool = False,
+) -> None:
+    """Answer the next turns with one that leaves work running, whose end comes before the reply is stored.
+
+    Args:
+        chat: The chat.
+        monkeypatch: Replaces the agent.
+        outcome: How the work ended.
+        finish: Gives the turn's last event; it can raise.
+        after_close: Whether the CLI reports the end only when the turn's stream closes.
+    """
+
+    async def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Start background work, report its end outside the stream, and finish.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        chat.lost = kwargs["cli_settings"].on_background_end
+        end = BackgroundEnded("tu_a", outcome, "cli_closed" if outcome == "lost" else "")
+        yield {
+            "event": "tool_start",
+            "data": {"id": "tu_a", "tool": "Bash", "arguments": {"command": "x", "run_in_background": True}},
+        }
+        yield {
+            "event": "tool_end",
+            "data": {"id": "tu_a", "tool": "Bash", "status": "ok", "result": "started", "background": True},
+        }
+        try:
+            if not after_close:
+                chat.lost([end])
+                # An end that is saved at once finds no stored reply.
+                await chat.settle()
+            yield await finish()
+        finally:
+            if after_close:
+                chat.lost([end])
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+
+
+def _stored_end(chat: _WakingChat) -> str | None:
+    """Read the stored end of the call ``tu_a``.
+
+    Args:
+        chat: The chat.
+
+    Returns:
+        The end, or None while the call shows as running.
+    """
+    with Session(chat.engine) as session:
+        for row in session.query(AgentMessageModel).all():
+            for call in row.tool_calls or []:
+                if call["id"] == "tu_a":
+                    return call["payload"].get("backgroundEnd")
+    raise AssertionError("the call is not stored")
+
+
+async def _done() -> dict[str, Any]:
+    """Finish a turn.
+
+    Returns:
+        The last event.
+    """
+    return {"event": "done", "data": {"assistant_message": "ok", "model": _PICK}}
+
+
+@pytest.mark.parametrize("outcome", ["lost", "completed"])
+async def test_an_end_before_the_reply_is_stored_reaches_the_open_chat_and_the_reply(
+    waking_chat: _WakingChat, monkeypatch: pytest.MonkeyPatch, outcome: Literal["lost", "completed"]
+) -> None:
+    """The open chat learns of the end before ``done``, after which it reads nothing.
+
+    Args:
+        waking_chat: The chat.
+        monkeypatch: Replaces the agent.
+        outcome: How the work ended.
+    """
+    _early_end_turn(waking_chat, monkeypatch, outcome, _done)
+    stream = await waking_chat.send("go")
+    names = [line.removeprefix("event: ") for line in stream.splitlines() if line.startswith("event: ")]
+    assert names.count("background_end") == 1
+    assert names.index("background_end") < names.index("done")
+    data = stream.split("event: background_end\n", 1)[1].split("data: ", 1)[1].split("\n", 1)[0]
+    assert (json.loads(data)["id"], json.loads(data)["backgroundEnd"]) == ("tu_a", outcome)
+    assert _stored_end(waking_chat) == outcome
+
+
+def _event(stream: str, name: str) -> dict[str, Any]:
+    """Read the data of one streamed event.
+
+    Args:
+        stream: The turn's response.
+        name: The event's name.
+
+    Returns:
+        The data of the first such event.
+    """
+    return json.loads(stream.split(f"event: {name}\n", 1)[1].split("data: ", 1)[1].split("\n", 1)[0])
+
+
+async def test_the_turn_events_name_the_saved_times_that_their_writes_join(
+    waking_chat: _WakingChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tab can tell from the times that an end was stored after ``done``, or between two writes.
+
+    Args:
+        waking_chat: The chat.
+        monkeypatch: Replaces the agent.
+    """
+
+    async def turn(**_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Start background work and finish.
+
+        Args:
+            **_kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        yield {
+            "event": "tool_start",
+            "data": {"id": "tu_a", "tool": "Bash", "arguments": {"command": "x", "run_in_background": True}},
+        }
+        yield {
+            "event": "tool_end",
+            "data": {"id": "tu_a", "tool": "Bash", "status": "ok", "result": "started", "background": True},
+        }
+        yield await _done()
+
+    def saved() -> str:
+        """Read the chat's saved time.
+
+        Returns:
+            The time as the events write it.
+        """
+        with Session(waking_chat.engine) as session:
+            return as_utc(session.query(AgentConversationModel).one().updated_at).isoformat()
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    before = saved()
+    stream = await waking_chat.send("go")
+    meta, done = _event(stream, "conversation_meta"), _event(stream, "done")
+    assert meta["updated_from"] == before
+    assert done["updated_from"] == meta["updated_at"]
+    assert done["updated_at"] == saved()
+    assert meta["updated_at"] < done["updated_at"]
+
+    end = {"backgroundEnd": "completed"}
+    assert end_background_call(waking_chat.engine, waking_chat.conversation_id, "tu_a", end)
+    ended = saved()
+    assert ended > done["updated_at"]
+    assert _event(await waking_chat.send("next"), "conversation_meta")["updated_from"] == ended
+
+    new_chat = _event(await waking_chat.send("new", conversation_id=None), "conversation_meta")
+    assert new_chat["updated_from"] is None
+    assert new_chat["updated_at"] > ended
+
+
+async def test_an_end_before_a_failed_turn_is_stored_reaches_the_open_chat_and_the_reply(
+    waking_chat: _WakingChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed turn stores its reply only after its stream, so the end goes out before the error.
+
+    Args:
+        waking_chat: The chat.
+        monkeypatch: Replaces the agent.
+    """
+
+    async def fail() -> dict[str, Any]:
+        """Fail the turn.
+
+        Returns:
+            The last event.
+        """
+        return {"event": "error", "data": {"error": "broken"}}
+
+    _early_end_turn(waking_chat, monkeypatch, "lost", fail)
+    stream = await waking_chat.send("go")
+    await waking_chat.settle()
+    assert 0 < stream.find("event: background_end") < stream.find("event: error")
+    assert _stored_end(waking_chat) == "lost"
+
+
+@pytest.mark.parametrize("after_close", [False, True])
+async def test_an_end_around_a_stop_is_stored_with_the_stopped_reply(
+    waking_chat: _WakingChat, monkeypatch: pytest.MonkeyPatch, after_close: bool
+) -> None:
+    """The user stops the turn; the CLI reports the end before or after the reply is stored.
+
+    Args:
+        waking_chat: The chat.
+        monkeypatch: Replaces the agent.
+        after_close: Whether the end comes after the stop.
+    """
+    left = asyncio.Event()
+
+    async def stopped() -> dict[str, Any]:
+        """Run until the client leaves.
+
+        Returns:
+            Nothing: the stop ends the wait.
+        """
+        left.set()
+        await asyncio.Event().wait()
+        return {}
+
+    _early_end_turn(waking_chat, monkeypatch, "lost", stopped, after_close=after_close)
+    await asyncio.wait_for(waking_chat.send_until("go", waking_chat.conversation_id, left), 10)
+    await waking_chat.settle()
+    assert _stored_end(waking_chat) == "lost"
+
+
+async def test_an_end_of_a_turn_whose_chat_is_deleted_is_dropped(
+    waking_chat: _WakingChat, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No reply holds the call, so the open chat gets no end and the late ends of the turn raise nothing.
+
+    Args:
+        waking_chat: The chat.
+        monkeypatch: Replaces the agent.
+        caplog: Reads the errors.
+    """
+
+    async def deleted() -> dict[str, Any]:
+        """Delete the chat, then finish.
+
+        Returns:
+            The last event.
+        """
+        with Session(waking_chat.engine) as session:
+            session.query(AgentMessageModel).delete()
+            session.query(AgentConversationModel).delete()
+            session.commit()
+        return await _done()
+
+    _early_end_turn(waking_chat, monkeypatch, "lost", deleted)
+    stream = await waking_chat.send("go")
+    waking_chat.lost([BackgroundEnded("tu_a", "lost", "cli_closed")])
+    await waking_chat.settle()
+    assert "event: background_end" not in stream
+    assert "The end of the background work was not saved" not in caplog.text
+    assert waking_chat.rows() == []

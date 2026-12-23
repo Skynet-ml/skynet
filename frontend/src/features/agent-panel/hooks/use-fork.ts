@@ -84,7 +84,9 @@ export function useFork({ agent, store, liveChatRef, draft, setDraft, restoreMed
           toast.info(msg("agent.fork.in_history"));
           return;
         }
-        agent.openConversation(forked.id, forkOpening(slice.history, saved));
+        agent.openConversation(forked.id, forkOpening(slice.history, saved), {
+          savedAt: load.detail?.updatedAt,
+        });
         store.setActiveId(forked.id);
         store.markSeen(forked.id);
         fillComposer(slice);
