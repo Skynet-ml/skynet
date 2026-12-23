@@ -6802,7 +6802,7 @@ async def _drive_generalist_agent(
                         # A setup screen has a few tools and needs none of this.
                         code_mode=script_tool(
                             emit,
-                            CodeState(feedback_target.engine, feedback_target.conversation_id)
+                            CodeState(feedback_target.engine, feedback_target.conversation_id, feedback_target.username)
                             if feedback_target
                             else None,
                         )

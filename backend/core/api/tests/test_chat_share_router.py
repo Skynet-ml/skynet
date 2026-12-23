@@ -201,12 +201,16 @@ def test_fork_copies_turns_and_drops_the_binding() -> None:
     chat_id = _chat(store)
     alice, carol = _client(store, _ALICE), _client(store, _CAROL)
     token = _share_anyone(alice, chat_id)
+    with Session(store.engine) as session:
+        session.add(AgentCodeStateModel(conversation_id=chat_id, name="", key="k", data=b"alice"))
+        session.commit()
     resp = carol.post(f"/agent/share/{token}/fork")
     assert resp.status_code == 200, resp.text
     fork_id = resp.json()["id"]
     assert fork_id != chat_id
     assert resp.json()["workspace"] is None
     with Session(store.engine) as session:
+        assert session.scalars(select(AgentCodeStateModel.conversation_id)).all() == [chat_id]
         row = session.get(AgentConversationModel, fork_id)
         assert row is not None
         assert row.username == "carol"
