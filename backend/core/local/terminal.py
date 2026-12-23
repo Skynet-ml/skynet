@@ -46,7 +46,13 @@ _SHELLS = ("/bin/zsh", "/bin/bash", "/bin/sh")
 # The new session's leader takes the pty as its controlling terminal, then becomes the shell.
 # Without it Ctrl+C reaches no process and ``ps`` cannot tell which command holds the terminal.
 # A helper does it because ``preexec_fn`` is not safe in a server with threads.
-_TAKE_TERMINAL = "import fcntl,os,sys,termios;fcntl.ioctl(0,termios.TIOCSCTTY,0);os.execv(sys.argv[1],sys.argv[1:])"
+# It also restores SIGINT and SIGQUIT: a server started in the background ignores them, bash
+# inherits that, and then Ctrl+C stops nothing.
+_TAKE_TERMINAL = (
+    "import fcntl,os,signal,sys,termios;"
+    "signal.signal(signal.SIGINT,signal.SIG_DFL);signal.signal(signal.SIGQUIT,signal.SIG_DFL);"
+    "fcntl.ioctl(0,termios.TIOCSCTTY,0);os.execv(sys.argv[1],sys.argv[1:])"
+)
 
 
 def default_shell() -> str:
@@ -265,6 +271,9 @@ class TerminalSession:
                 continue
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(group, signal.SIGKILL)
+        # A caller such as the backend's exit takes the return as the shell's end.
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(_STOP_GRACE_SECONDS)
 
     def _pump(self) -> None:
         """Keep the shell's output until it exits, then record how it ended."""

@@ -149,17 +149,19 @@ void it("with no tab open the host shows the New tab page alone", () => {
   assert.equal(html.match(/artifacts\.close_tab/g), null);
 });
 
-void it("an open event adds a selected tab and shows the pane; close keeps the artifact", async () => {
+void it("an open event adds a selected tab and shows the pane; the last close hides the pane", async () => {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
   let opened = 0;
+  let emptied = 0;
   await act(async () => {
     root.render(
       <TooltipProvider>
         <PaneHost
           changes={<p>{CHANGES_TEXT}</p>}
           onOpen={() => opened++}
+          onEmpty={() => emptied++}
         />
       </TooltipProvider>,
     );
@@ -178,9 +180,9 @@ void it("an open event adds a selected tab and shows the pane; close keeps the a
   const close = host.querySelector<HTMLButtonElement>('[role="group"] button[aria-label]');
   assert.ok(close);
   await act(async () => close.click());
-  // No tab stays in the row, and the pane stays open on the Overview page.
+  // No tab stays in the row, and the host asks to hide the pane.
   assert.equal(host.querySelectorAll('[role="group"] > div').length, 0);
-  assert.ok(host.querySelector("[data-new-tab]"));
+  assert.equal(emptied, 1);
   await act(async () => root.unmount());
   host.remove();
 });

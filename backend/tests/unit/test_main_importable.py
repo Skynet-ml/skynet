@@ -56,6 +56,18 @@ class TestMainImportable:
         assert mock_run.call_args.kwargs["port"] == 48100
         assert config.generalist_agent_mcp_url.endswith(":48100/mcp/")
 
+    def test_run_server_limits_the_request_drain_in_local_mode_only(self) -> None:
+        """The Mac app waits 15 s for the exit; a hosted deploy lets open requests end."""
+        main = _import_main_fresh()
+
+        drains = {}
+        for local in (True, False):
+            with patch.object(main.settings, "local_mode", local), patch("uvicorn.run") as mock_run:
+                main.run_server()
+            drains[local] = mock_run.call_args.kwargs["timeout_graceful_shutdown"]
+
+        assert drains == {True: 5, False: None}
+
     def test_run_server_does_not_start_real_server(self) -> None:
         """``run_server`` returns immediately when ``uvicorn.run`` is patched out."""
         main = _import_main_fresh()

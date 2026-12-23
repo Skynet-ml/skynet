@@ -101,7 +101,6 @@ export function usageReport(
     records: 0,
     unpricedShare: 0,
     costByType: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, other: 0 },
-    costBySpeed: { standard: cost, fast: 0, ultrafast: 0, premium: 0 },
     models: [],
     series: [],
   };

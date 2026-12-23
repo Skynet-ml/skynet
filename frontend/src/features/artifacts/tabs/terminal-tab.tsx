@@ -5,6 +5,9 @@
  * ($SHELL, else zsh, bash, sh) in the home folder, drawn by xterm.js. The chat's
  * agent types into the same shell with `terminal_write`, so the user sees each
  * key and can take over (or press Ctrl+C) at any time. Only the Mac app has it.
+ *
+ * The user can open more shells as tabs. When a shell ends, a line under it shows
+ * the exit code and offers a restart.
  */
 
 import * as React from "react";
@@ -15,10 +18,22 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import { ArrowClockwise, Terminal } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
-import { XtermView, type ShellChunk, type ShellIo } from "@/shared/ui/xterm-view";
+import {
+  XtermView,
+  type ShellChunk,
+  type ShellIo,
+  type XtermControl,
+} from "@/shared/ui/xterm-view";
 
 import { EmptyState } from "./empty-state";
-import { openPaneTab, type TabProps, type TabView } from "./registry";
+import {
+  openPaneTab,
+  type OpenTab,
+  type TabContext,
+  type TabProps,
+  type TabView,
+} from "./registry";
+import { MAX_TAB, tabQuery } from "./terminal-tabs";
 
 /** The chat's shell: its id changes when the shell starts again. */
 interface TerminalState {
@@ -41,8 +56,19 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await res.json()) as T;
 }
 
-/** Start the chat's shell, or return the one that runs. */
-const openTerminal = (chat: string) => call<TerminalState>(terminalPath(chat), { method: "POST" });
+// The calls that start, stop or move shells go out one after the other. A close that arrives
+// after the next open of the same tab would stop the new shell, and a close or an open that
+// passes the move of a draft's shells would miss them.
+let last: Promise<unknown> = Promise.resolve();
+function inOrder<T>(run: () => Promise<T>): Promise<T> {
+  const next = last.then(run);
+  last = next.catch(() => null);
+  return next;
+}
+
+/** Start a tab's shell, or return the one that runs. */
+const openTerminal = (chat: string, tab: number) =>
+  inOrder(() => call<TerminalState>(`${terminalPath(chat)}${tabQuery(tab)}`, { method: "POST" }));
 
 /**
  * Type a one-line command into the chat's shell and press Enter, for the Run button on a
@@ -50,6 +76,7 @@ const openTerminal = (chat: string) => call<TerminalState>(terminalPath(chat), {
  */
 export async function runInTerminal(chat: string, command: string): Promise<void> {
   openPaneTab({ kind: "terminal", ref: null, preview: false });
+  await last;
   const reply = await call<{ outcome: string }>(`${terminalPath(chat)}/run`, {
     method: "POST",
     body: JSON.stringify({ command }),
@@ -58,33 +85,147 @@ export async function runInTerminal(chat: string, command: string): Promise<void
   if (outcome === "typed") return;
   // Skynet never types over a command that runs or a line the user started.
   toast.error(
-    msg(outcome === "busy" || outcome === "in_use" ? "agent.terminal.run_busy" : "agent.terminal.run_failed"),
+    msg(
+      outcome === "busy" || outcome === "in_use"
+        ? "agent.terminal.run_busy"
+        : "agent.terminal.run_failed",
+    ),
   );
 }
 
-function ChatTerminal({ chat }: { chat: string }) {
+const tabName = (tab: number) => formatMsg("agent.terminal.name", { n: tab + 1 });
+
+/**
+ * The shell number of a pane tab: `terminal` is the agent's shell 0, `terminal#2` is 1.
+ *
+ * Args:
+ *   tab: The pane tab.
+ *
+ * Returns:
+ *   The shell's tab number on the backend.
+ */
+const shellOf = (tab: OpenTab) => {
+  const n = Number(tab.id.split("#")[1] ?? 1);
+  return Number.isInteger(n) && n > 0 && n <= MAX_TAB + 1 ? n - 1 : 0;
+};
+
+// A new chat has no id until its first message, so its shells start under one draft
+// key for each pane chat; every Terminal tab of that pane shares it. The key goes away
+// when the saved chat has the shells, and then the tabs change to the chat.
+const drafts = new Map<number, string>();
+const draftListeners = new Set<() => void>();
+const onDrafts = (listener: () => void) => {
+  draftListeners.add(listener);
+  return () => void draftListeners.delete(listener);
+};
+// The shells that a move gave another tab number, by chat. The user can leave the chat before
+// the move ends, so they wait here until the chat's pane shows them.
+const movedShells = new Map<string, ReadonlyArray<[number, number]>>();
+const draftOf = (paneChat: number) => {
+  let key = drafts.get(paneChat);
+  if (!key) {
+    key = `draft-${crypto.randomUUID()}`;
+    drafts.set(paneChat, key);
+  }
+  return key;
+};
+
+const ADOPT_TRIES = 5;
+const ADOPT_RETRY_MS = 1000;
+
+/**
+ * Move a new chat's shells to the chat that its first message saved. The pane calls it, not
+ * a Terminal tab: a hidden tab runs no effects, and the agent can use the chat's shell at once.
+ *
+ * Args:
+ *   paneChat: The number of the pane's chat, which keys the draft.
+ *   chat: The saved chat.
+ */
+export async function adoptTerminals(paneChat: number, chat: string): Promise<void> {
+  const draft = drafts.get(paneChat);
+  if (!draft) return;
+  const moved = await inOrder(async () => {
+    for (let n = 1; n <= ADOPT_TRIES; n++) {
+      if (n > 1) await new Promise((resolve) => setTimeout(resolve, ADOPT_RETRY_MS));
+      const reply = await call<{ moved: Record<string, number> }>(
+        `${terminalPath(draft)}/adopt?chat=${encodeURIComponent(chat)}`,
+        { method: "POST" },
+      ).catch(() => null);
+      if (reply) return reply.moved;
+    }
+    return {};
+  });
+  drafts.delete(paneChat);
+  const pairs = Object.entries(moved).map(([from, to]): [number, number] => [Number(from), to]);
+  if (pairs.length > 0) movedShells.set(chat, pairs);
+  for (const listener of draftListeners) listener();
+}
+
+/**
+ * Give a chat's pane each shell that the move had to give another tab number, because the
+ * agent's shell has the old one. Each move shows once.
+ *
+ * Args:
+ *   chat: The chat whose pane can show tabs now, or null.
+ *   show: Called with the old and new tab number of each shell.
+ */
+export function useMovedShells(
+  chat: string | null,
+  show: (moved: ReadonlyArray<[number, number]>) => void,
+): void {
+  const read = () => (chat === null ? undefined : movedShells.get(chat));
+  const moved = React.useSyncExternalStore(onDrafts, read, read);
+  React.useEffect(() => {
+    if (chat === null || !moved) return;
+    movedShells.delete(chat);
+    show(moved);
+  });
+}
+
+/**
+ * One tab's shell, edge to edge. A line under it offers a restart after the shell ends.
+ *
+ * Args:
+ *   chat: The chat, or its draft key.
+ *   tab: The shell's tab number.
+ *   active: Whether the tab is on show.
+ */
+function ChatTerminal({ chat, tab, active }: { chat: string; tab: number; active: boolean }) {
   const [state, setState] = React.useState<TerminalState | null>(null);
   const [failed, setFailed] = React.useState(false);
+  const control = React.useRef<XtermControl>(null);
 
   const open = React.useCallback(async () => {
     setFailed(false);
-    const next = await openTerminal(chat).catch(() => null);
+    const next = await openTerminal(chat, tab).catch(() => null);
     if (next) setState(next);
     else setFailed(true);
-  }, [chat]);
+  }, [chat, tab]);
 
   React.useEffect(() => {
     void open();
   }, [open]);
 
+  React.useEffect(() => {
+    if (active) control.current?.focus();
+  }, [active]);
+
   const io = React.useMemo<ShellIo>(
     () => ({
-      read: (since) => call<TerminalOutput>(`${terminalPath(chat)}/output?since=${since}`),
-      send: (data) => call(`${terminalPath(chat)}/input`, { method: "POST", body: JSON.stringify({ data }) }),
+      read: (since) =>
+        call<TerminalOutput>(`${terminalPath(chat)}/output${tabQuery(tab, { since })}`),
+      send: (data) =>
+        call(`${terminalPath(chat)}/input${tabQuery(tab)}`, {
+          method: "POST",
+          body: JSON.stringify({ data }),
+        }),
       resize: (cols, rows) =>
-        call(`${terminalPath(chat)}/resize`, { method: "POST", body: JSON.stringify({ cols, rows }) }),
+        call(`${terminalPath(chat)}/resize${tabQuery(tab)}`, {
+          method: "POST",
+          body: JSON.stringify({ cols, rows }),
+        }),
     }),
-    [chat],
+    [chat, tab],
   );
 
   const onChunk = React.useCallback((chunk: ShellChunk) => {
@@ -114,16 +255,17 @@ function ChatTerminal({ chat }: { chat: string }) {
         running={running}
         follow
         onChunk={onChunk}
-        label={msg("agent.terminal.tab")}
+        controlRef={control}
+        label={tabName(tab)}
         className="min-h-0 flex-1 px-3 py-2"
       />
       {!running && (
-        <div className="flex items-center gap-2 border-t border-border px-3 py-1.5 text-xs text-muted-foreground">
+        <div className="flex h-8 shrink-0 items-center gap-3 border-t border-border px-3 text-[12px] text-muted-foreground">
           <span className="min-w-0 flex-1 truncate" dir="auto">
             {formatMsg("agent.terminal.exited", { code: state.exit_code ?? 0 })}
           </span>
-          <Button size="xs" variant="ghost" onClick={() => void open()}>
-            <ArrowClockwise className="size-3.5" aria-hidden />
+          <Button size="xs" variant="ghost" className="h-6" onClick={() => void open()}>
+            <ArrowClockwise className="size-3" aria-hidden />
             {msg("agent.terminal.restart")}
           </Button>
         </div>
@@ -132,24 +274,82 @@ function ChatTerminal({ chat }: { chat: string }) {
   );
 }
 
-function TerminalBody({ ctx }: TabProps) {
-  const chat = ctx.conversationId;
-  if (!chat || !isLocalMode()) return <EmptyState icon={Terminal} text={msg("agent.terminal.unavailable")} />;
-  // A new chat gets its own shell on a clean screen.
-  return <ChatTerminal key={chat} chat={chat} />;
+/**
+ * The shell of one Terminal tab. A new chat's shells start under the pane's draft key;
+ * when the chat gets its id, `adoptTerminals` moves them to it.
+ *
+ * Args:
+ *   chat: The saved chat, or null for a new chat.
+ *   paneChat: The number of the pane's chat, which keys the draft.
+ *   tab: The shell's tab number.
+ *   active: Whether the tab is on show.
+ */
+function PaneTerminal({
+  chat,
+  paneChat,
+  tab,
+  active,
+}: {
+  chat: string | null;
+  paneChat: number;
+  tab: number;
+  active: boolean;
+}) {
+  const [blank] = React.useState(chat === null);
+  const ownerOf = () =>
+    chat === null ? draftOf(paneChat) : (blank && drafts.get(paneChat)) || chat;
+  const owner = React.useSyncExternalStore(onDrafts, ownerOf, ownerOf);
+
+  return <ChatTerminal key={owner} chat={owner} tab={tab} active={active} />;
 }
 
-function TerminalLabel() {
+/** The tab's body: the pane's shell, or a note outside the Mac app. */
+function TerminalBody({ ctx, tab, active }: TabProps) {
+  if (!isLocalMode())
+    return <EmptyState icon={Terminal} text={msg("agent.terminal.unavailable")} />;
+  // A change to another chat starts its own shells on clean screens.
+  return (
+    <PaneTerminal
+      key={ctx.paneChat}
+      chat={ctx.conversationId}
+      paneChat={ctx.paneChat}
+      tab={shellOf(tab)}
+      active={active}
+    />
+  );
+}
+
+/** The tab's icon and name; an extra shell shows its number. */
+function TerminalLabel({ tab }: TabProps) {
+  const n = shellOf(tab);
   return (
     <>
       <Terminal className="size-3.5" aria-hidden />
-      {msg("agent.terminal.tab")}
+      {n === 0 ? msg("agent.terminal.tab") : tabName(n)}
     </>
   );
 }
 
+/**
+ * Stop a closed Terminal tab's shell. The agent's shell 0 stays for its tools.
+ *
+ * Args:
+ *   tab: The closed tab.
+ *   ctx: The pane's context.
+ */
+function closeTerminal(tab: OpenTab, ctx: TabContext) {
+  const n = shellOf(tab);
+  if (n === 0 || !isLocalMode()) return;
+  const chat = ctx.conversationId ?? drafts.get(ctx.paneChat);
+  if (!chat) return;
+  void inOrder(() => call(`${terminalPath(chat)}${tabQuery(n)}`, { method: "DELETE" })).catch(
+    () => {},
+  );
+}
+
 export const terminalTab: TabView = {
-  name: () => msg("agent.terminal.tab"),
+  name: ({ tab }) => (shellOf(tab) === 0 ? msg("agent.terminal.tab") : tabName(shellOf(tab))),
   Label: TerminalLabel,
   Body: TerminalBody,
+  onClose: closeTerminal,
 };

@@ -144,7 +144,8 @@ function isTabKind(value: unknown): value is TabKind {
  *   The kind for a fixed tab and Setup, `<kind>:<ref>` for the others.
  */
 export function tabId(kind: TabKind, ref: string | null): string {
-  if (kind === "data" || kind === "artifact" || kind === "file") return ref ? `${kind}:${ref}` : kind;
+  if (kind === "data" || kind === "artifact" || kind === "file")
+    return ref ? `${kind}:${ref}` : kind;
   return kind;
 }
 
@@ -153,10 +154,10 @@ export function tabId(kind: TabKind, ref: string | null): string {
  * view state. Setup shows one shared thing (the chat's draft), so a second open
  * focuses its tab.
  */
-export const MULTI_KINDS: readonly TabKind[] = ["changes", "tasks", "library", "data"];
+export const MULTI_KINDS: readonly TabKind[] = ["changes", "tasks", "library", "data", "terminal"];
 
 // An extra tab's id is its kind's first id with a number: `tasks#2`.
-const INSTANCE = /^(changes|tasks|library|data)#[1-9]\d*$/;
+const INSTANCE = /^(changes|tasks|library|data|terminal)#[1-9]\d*$/;
 
 /**
  * Check that an id names an extra tab of a kind, opened beside its first tab.
@@ -541,4 +542,6 @@ export interface TabView {
   Label: React.ComponentType<TabProps>;
   /** What the pane shows while the tab is selected. */
   Body: React.ComponentType<TabProps>;
+  /** Frees what the tab held, when the user closes it. */
+  onClose?: (tab: OpenTab, ctx: TabContext) => void;
 }

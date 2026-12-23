@@ -463,6 +463,8 @@ def test_delete_stops_only_the_account_chat_sandboxes(
     monkeypatch.setattr(account_data_mod, "stop_chat_runner", stopped.append)
     closed: list[str] = []
     monkeypatch.setattr(account_data_mod.app_terminal, "close", closed.append)
+    drafts_of: list[str] = []
+    monkeypatch.setattr(account_data_mod.app_terminal, "close_drafts", drafts_of.append)
     with Session(harness.engine) as session:
         for owner in (_EMAIL, _EMAIL, _OTHER):
             session.add(AgentConversationModel(id=str(uuid4()), username=owner, title="t"))
@@ -477,6 +479,7 @@ def test_delete_stops_only_the_account_chat_sandboxes(
     assert resp.status_code == 200
     assert sorted(stopped) == owned
     assert sorted(closed) == owned
+    assert drafts_of == [_EMAIL]
 
 
 def test_delete_answers_503_and_keeps_the_account_when_the_tree_purge_fails(harness: SimpleNamespace) -> None:
