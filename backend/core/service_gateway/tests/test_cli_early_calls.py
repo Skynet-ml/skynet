@@ -247,6 +247,51 @@ async def test_the_clis_own_write_makes_a_guess_old() -> None:
     await calls.close()
 
 
+async def test_a_command_in_the_background_keeps_the_reads_closed() -> None:
+    """The command still runs after its call returned, so no read starts early while the session lives."""
+    calls, watcher, _ = _watcher()
+    watcher.see(ToolStarted("n1", "Bash", "make", {}, kind="command"))
+    watcher.see(ToolFinished("n1", "", False, background=True))
+    watcher.see(_delta("c1", _READ, "{}"))
+    assert calls.started == 0
+
+
+async def test_the_end_of_a_session_ends_its_open_calls() -> None:
+    """A CLI that stops in the middle of a command does not block the reads of the session after it."""
+    calls, watcher, _ = _watcher()
+    watcher.see(ToolStarted("n1", "Bash", "make", {}, kind="command"))
+    watcher.close()
+    HostCallWatcher(calls, "skynet", {_READ}).see(_delta("c1", _READ, "{}"))
+    assert calls.started == 1
+    await calls.close()
+
+
+@pytest.mark.parametrize("more", [{}, {"timedOutAfterMs": 120_000}], ids=["asked", "timed-out"])
+@pytest.mark.parametrize("task", [None, "b1"], ids=["finished", "background"])
+async def test_a_claude_shell_command_in_the_background_is_still_open(task: str | None, more: dict[str, int]) -> None:
+    """Claude Code returns such a call at once, with the id of the work that goes on.
+
+    Args:
+        task: The id of the background work, or ``None`` for a command that ended.
+        more: What Claude Code adds when the command ran too long.
+    """
+    calls, watcher, _ = _watcher()
+    session = ClaudeCodeSession()
+    use = {"type": "tool_use", "id": "n1", "name": "Bash", "input": {"command": "make"}}
+    detail = {"stdout": "", "stderr": "", "interrupted": False, **more} | ({"backgroundTaskId": task} if task else {})
+    block = {"type": "tool_result", "tool_use_id": "n1", "content": "ok"}
+    events = [
+        *session._assistant({"message": {"content": [use]}}, None),
+        *session._user({"message": {"content": [block]}, "tool_use_result": detail}),
+    ]
+    assert [event.background for event in events if isinstance(event, ToolFinished)] == [task is not None]
+    for event in events:
+        watcher.see(event)
+    watcher.see(_delta("c1", _READ, "{}"))
+    assert calls.started == (0 if task else 1)
+    await calls.close()
+
+
 @pytest.mark.parametrize(("tool", "server"), [(_WRITE, "skynet"), (_READ, "other"), ("Bash", "")])
 async def test_a_read_after_an_announced_write_waits(tool: str, server: str) -> None:
     """A call that can write stands first in the reply, so the read must see its change.
