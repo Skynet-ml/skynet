@@ -86,6 +86,7 @@ const { DEFAULT_RUN_VIEW } = await import("../lib/run-view");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { toast } = await import("react-toastify");
+const { writeResourcePick } = await import("@/shared/lib/resource-mode");
 // The same file that next/navigation resolves to in this run, so it holds the same pushes.
 const { pushes } = await import("./__fixtures__/next-navigation-mock");
 
@@ -101,11 +102,24 @@ const GROUP_ORDER_KEY = "app.sidebar.chats.group_order";
  *   active: False loads no list.
  *   stored: The saved view.
  *   groupOrder: The saved order of the groups the user moved.
+ *   side: Links a web account on the Mac, with this side picked in the header.
  */
-async function mount(active = false, stored?: object, groupOrder?: string[]) {
+async function mount(
+  active = false,
+  stored?: object,
+  groupOrder?: string[],
+  side?: "local" | "hosted",
+) {
   window.localStorage.clear();
   if (stored) window.localStorage.setItem(VIEW_KEY, JSON.stringify(stored));
   if (groupOrder) window.localStorage.setItem(GROUP_ORDER_KEY, JSON.stringify(groupOrder));
+  if (side) {
+    window.localStorage.setItem("skynet.resource-mode", side);
+    window.localStorage.setItem(
+      "skynet.local.hosted-identity",
+      JSON.stringify({ username: "x", email: "x", name: "x" }),
+    );
+  }
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -414,13 +428,174 @@ async function groupAction(container: Element, label: string, action: string) {
   await settle();
 }
 
-void test("Group by Folder puts a chat with no repository under No folder and keeps the choice", async () => {
+/** The names of the group headings, top to bottom. */
+const groupNames = (container: Element) =>
+  [...container.querySelectorAll<HTMLElement>("button[aria-expanded]:not([aria-haspopup])")].map(
+    (b) => b.textContent,
+  );
+
+/** Click the group heading named `label`, which opens or closes the group. */
+async function clickHeading(container: Element, label: string) {
+  const heading = [...container.querySelectorAll<HTMLElement>("button[aria-expanded]")].find(
+    (b) => b.textContent === label,
+  );
+  assert.ok(heading, container.innerHTML);
+  await React.act(async () => heading.click());
+}
+
+/** Serve these chats, and run the app as the Mac app until `restore`. A null list is a failed read. */
+function serveLocalApp(
+  chats: unknown[],
+  hosted: () => unknown[] | null = () => [],
+  forked: unknown = null,
+) {
+  const real = globalThis.fetch;
+  const env = window.__APP_ENV__;
+  window.__APP_ENV__ = { apiUrl: "http://localhost:8000", appVersion: "0", localMode: true };
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (!url.includes("/agent/conversations")) return new Response("null", { status: 404 });
+    const body = url.endsWith("/fork") ? forked : url.includes("/local/hosted") ? hosted() : chats;
+    return new Response(JSON.stringify(body), { status: body ? 200 : 500 });
+  }) as typeof fetch;
+  return () => {
+    globalThis.fetch = real;
+    window.__APP_ENV__ = env;
+  };
+}
+
+void test("on the Mac, chats with no folder are under This computer, after the folders, and the stored key closes them", async () => {
+  const restore = serveLocalApp([
+    rawChat("a", "Loose chat"),
+    rawChat("b", "Folder chat", { repo_provider: "local", repo_path: "/Users/me/ranker" }),
+  ]);
+  const view = await mount(true, { groupBy: "folder" });
+  try {
+    await settle();
+    assert.deepEqual(groupNames(view.container), ["ranker", "This computer"]);
+    await clickHeading(view.container, "This computer");
+    assert.ok(!view.container.textContent!.includes("Loose chat"));
+    assert.deepEqual(
+      JSON.parse(window.localStorage.getItem("app.sidebar.chats.groups.collapsed") ?? "null"),
+      ["none"],
+    );
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+void test("on the Mac, a web chat with no folder is under Cloud, not under This computer", async () => {
+  // The id has the prefix of a chat on the linked web account.
+  const restore = serveLocalApp([rawChat("hosted:c", "Web chat"), rawChat("a", "Mac chat")]);
+  const view = await mount(true, { groupBy: "folder" });
+  try {
+    await settle();
+    assert.deepEqual(groupNames(view.container), ["This computer", "Cloud"]);
+    await clickHeading(view.container, "This computer");
+    assert.ok(!view.container.textContent!.includes("Mac chat"));
+    assert.ok(view.container.textContent!.includes("Web chat"));
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+void test("on the Mac, closing This computer leaves Cloud open after a switch to Web, and back", async () => {
+  const restore = serveLocalApp([rawChat("a", "Mac chat")], () => [rawChat("c", "Web chat")]);
+  const view = await mount(true, { groupBy: "folder" }, undefined, "local");
+  /** Pick a side in the header, and wait for its list. */
+  const pickSide = async (side: "local" | "hosted", heading: string) => {
+    await React.act(async () => writeResourcePick(side));
+    for (let i = 0; i < 100 && groupNames(view.container)[0] !== heading; i += 1) await settle();
+    assert.deepEqual(groupNames(view.container), [heading]);
+  };
+  try {
+    await settle();
+    await clickHeading(view.container, "This computer");
+    assert.ok(!view.container.textContent!.includes("Mac chat"));
+    await pickSide("hosted", "Cloud");
+    assert.ok(view.container.textContent!.includes("Web chat"));
+    await clickHeading(view.container, "Cloud");
+    assert.ok(!view.container.textContent!.includes("Web chat"));
+    await pickSide("local", "This computer");
+    assert.ok(!view.container.textContent!.includes("Mac chat"));
+    assert.deepEqual(
+      JSON.parse(window.localStorage.getItem("app.sidebar.chats.groups.collapsed") ?? "null"),
+      ["none", "none:cloud"],
+    );
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+for (const groupBy of ["folder", "environment"]) {
+  void test(`on the Mac, a forked web chat stays under Cloud while the list read fails, by ${groupBy}`, async () => {
+    let reads = 0;
+    const restore = serveLocalApp(
+      [],
+      () => ((reads += 1) === 1 ? [rawChat("c", "Web chat")] : null),
+      rawChat("f1", "Forked chat"),
+    );
+    const view = await mount(true, { groupBy }, undefined, "hosted");
+    try {
+      await settle();
+      assert.deepEqual(groupNames(view.container), ["Cloud"]);
+      await clickFork(view.container);
+      assert.ok(view.container.textContent!.includes("Forked chat"));
+      assert.deepEqual(groupNames(view.container), ["Cloud"]);
+    } finally {
+      view.unmount();
+      restore();
+    }
+  });
+}
+
+void test("in the web app, the stored closed groups still close Cloud", async () => {
+  const server = serveChats(200);
+  try {
+    for (const [groupBy, key] of [
+      ["folder", "none"],
+      ["environment", "environment:local"],
+    ] as const) {
+      const view = await mount(true, { groupBy });
+      try {
+        await settle();
+        await clickHeading(view.container, "Cloud");
+        assert.deepEqual(
+          JSON.parse(window.localStorage.getItem("app.sidebar.chats.groups.collapsed") ?? "null"),
+          [key],
+        );
+      } finally {
+        view.unmount();
+      }
+    }
+  } finally {
+    server.restore();
+  }
+});
+
+void test("in the web app, Group by Environment does not say This computer", async () => {
+  const server = serveChats(200);
+  const view = await mount(true, { groupBy: "environment" });
+  try {
+    await settle();
+    assert.deepEqual(groupNames(view.container), ["Cloud"]);
+  } finally {
+    view.unmount();
+    server.restore();
+  }
+});
+
+void test("in the web app, Group by Folder puts a chat with no folder under Cloud and keeps the choice", async () => {
   const server = serveChats(200);
   const view = await mount(true);
   try {
     await settle();
     await pickGroupBy(view.container, "Folder");
-    assert.ok(view.container.textContent!.includes("No folder"), view.container.innerHTML);
+    assert.deepEqual(groupNames(view.container), ["Cloud"]);
+    assert.ok(!view.container.textContent!.includes("This computer"));
     const stored = JSON.parse(window.localStorage.getItem("app.sidebar.chats.view") ?? "null");
     assert.equal(stored.groupBy, "folder");
   } finally {
@@ -436,13 +611,13 @@ void test("a group heading's menu collapses and expands the groups, and offers n
     await settle();
     await pickGroupBy(view.container, "Folder");
     assert.ok(view.container.textContent!.includes("Tune the prompt"));
-    await groupAction(view.container, "No folder", "Collapse all");
+    await groupAction(view.container, "Cloud", "Collapse all");
     assert.ok(!view.container.textContent!.includes("Tune the prompt"), view.container.innerHTML);
-    await groupAction(view.container, "No folder", "Expand all");
+    await groupAction(view.container, "Cloud", "Expand all");
     assert.ok(view.container.textContent!.includes("Tune the prompt"), view.container.innerHTML);
     // A single group cannot move; the delete item counts the group's sessions.
     const heading = [...view.container.querySelectorAll<HTMLElement>("button[aria-expanded]")].find(
-      (b) => b.textContent === "No folder",
+      (b) => b.textContent === "Cloud",
     )!;
     await React.act(async () => {
       heading.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, button: 2 }));
@@ -788,7 +963,7 @@ void test("a failed delete of a group's chats shows how many stay", async () => 
   const view = await mount(true, { groupBy: "folder" });
   try {
     await settle();
-    await groupAction(view.container, "No folder", "Delete all chats (1)");
+    await groupAction(view.container, "Cloud", "Delete all chats (1)");
     const confirm = [
       ...document.querySelectorAll<HTMLElement>(
         '[role="dialog"] button, [role="alertdialog"] button',
@@ -828,7 +1003,7 @@ void test("a chat group heading opens its own menu by keyboard", async () => {
   try {
     await settle();
     const heading = [...view.container.querySelectorAll<HTMLElement>("button[aria-expanded]")].find(
-      (b) => b.textContent === "No folder",
+      (b) => b.textContent === "Cloud",
     );
     assert.ok(heading, view.container.innerHTML);
     await assertHeadingMenuOpensByKey(heading, "Delete all chats (1)");
@@ -869,7 +1044,7 @@ void test("the group delete dialog names only the shown chats, and deletes only 
   const view = await mount(true, { groupBy: "folder", activity: "7" });
   try {
     await settle();
-    await groupAction(view.container, "No folder", "Delete all chats (1)");
+    await groupAction(view.container, "Cloud", "Delete all chats (1)");
     const dialog = document.querySelector<HTMLElement>('[role="dialog"], [role="alertdialog"]');
     assert.ok(dialog, document.body.innerHTML);
     assert.ok(
