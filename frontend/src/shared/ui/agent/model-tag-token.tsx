@@ -3,7 +3,7 @@ import * as React from "react";
 import { modelLogoSlug } from "@/shared/lib/model-provider";
 import { cn } from "@/shared/lib/utils";
 
-import { modelTagKey, modelTokens, storedModels, withStoredTags } from "./model-tags";
+import { modelTagKey, placedTags } from "./model-tags";
 import type { ModelTag } from "./types";
 
 // The icon set is large, and most messages on the docs and share pages tag no model.
@@ -71,22 +71,21 @@ export function ModelTagToken({
 
 /** Plain text on a card, with the tags that the message stores. */
 export function TaggedText({ text, tags }: { text: string; tags: readonly ModelTag[] }) {
-  const shown = withStoredTags(text, tags);
-  const tokens = modelTokens(shown, storedModels(tags, shown));
+  const tokens = placedTags(text, tags);
   return (
     <>
       {tokens.map(({ start, nameEnd, end, tag }, i) => (
         <React.Fragment key={start}>
-          {shown.slice(tokens[i - 1]?.end ?? 0, start)}
+          {text.slice(tokens[i - 1]?.end ?? 0, start)}
           <ModelTagToken
             tag={tag}
-            name={shown.slice(start + 1, nameEnd)}
-            effort={shown.slice(nameEnd, end)}
+            name={text.slice(start + 1, nameEnd)}
+            effort={text.slice(nameEnd, end)}
             tone="card"
           />
         </React.Fragment>
       ))}
-      {shown.slice(tokens.at(-1)?.end ?? 0)}
+      {text.slice(tokens.at(-1)?.end ?? 0)}
     </>
   );
 }

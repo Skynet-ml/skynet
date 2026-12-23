@@ -24,15 +24,17 @@ registerHooks({
 });
 
 const {
-  asPlainText,
+  markTags,
   modelTagCards,
   modelTagKey,
-  modelTagsIn,
   modelTokenText,
   modelTokens,
-  storedModels,
-  unclearTagIn,
-  withStoredTags,
+  placedTags,
+  sameTags,
+  shiftTags,
+  tagRecords,
+  tagsWithin,
+  withoutTagMarks,
 } = await import("./model-tags.ts");
 
 const OPUS = {
@@ -48,6 +50,9 @@ const MODELS = [OPUS, GPT, MINI];
 const tagOf = (m: { value: string; label: string }, effort?: string) =>
   effort ? { value: m.value, label: m.label, effort } : { value: m.value, label: m.label };
 
+const typed = (text: string, models: Parameters<typeof modelTokens>[1]) =>
+  modelTokens(text, models).map(({ tag }) => tag);
+
 test("a tag is @name, and a no-break space joins its effort", () => {
   assert.equal(modelTokenText(OPUS, MODELS), "@Opus 5.5");
   assert.equal(modelTokenText(OPUS, MODELS, "xhigh"), "@Opus 5.5\u00a0Extra\u00a0high");
@@ -60,98 +65,102 @@ test("two models with one name are tagged by their labels", () => {
   const both = [OPUS, COPILOT];
   const text = `${modelTokenText(COPILOT, both)} and ${modelTokenText(OPUS, both, "low")}`;
   assert.equal(text, "@Opus 5.5 · GitHub Copilot and @Opus 5.5 · Claude Code\u00a0Low");
-  assert.deepEqual(modelTagsIn(text, both), [tagOf(COPILOT), tagOf(OPUS, "low")]);
+  assert.deepEqual(typed(text, both), [tagOf(COPILOT), tagOf(OPUS, "low")]);
 });
 
 test("the longest name wins, and a part of a word is no tag", () => {
-  assert.deepEqual(modelTagsIn("@GPT-6 mini, @gpt-6: go", MODELS), [tagOf(MINI), tagOf(GPT)]);
-  assert.deepEqual(modelTagsIn("@GPT-6.1 a@GPT-6 @GPT-6x GPT-6", MODELS), []);
-  assert.deepEqual(modelTagsIn("Done with @GPT-6.", MODELS), [tagOf(GPT)]);
+  assert.deepEqual(typed("@GPT-6 mini, @gpt-6: go", MODELS), [tagOf(MINI), tagOf(GPT)]);
+  assert.deepEqual(typed("@GPT-6.1 a@GPT-6 @GPT-6x GPT-6", MODELS), []);
+  assert.deepEqual(typed("Done with @GPT-6.", MODELS), [tagOf(GPT)]);
 });
 
-test("a normal space joins no effort, and an unknown word makes the tag unclear", () => {
-  assert.deepEqual(modelTagsIn("@Opus 5.5 High", MODELS), [tagOf(OPUS)]);
-  assert.deepEqual(modelTagsIn("@Opus 5.5\u00a0Huge", MODELS), []);
-  assert.equal(unclearTagIn("ask @Opus 5.5\u00a0Huge", MODELS), "@Opus 5.5\u00a0Huge");
+test("a normal space joins no effort, and a name with an unknown word is no tag", () => {
+  assert.deepEqual(typed("@Opus 5.5 High", MODELS), [tagOf(OPUS)]);
+  assert.deepEqual(typed("@Opus 5.5\u00a0Huge", MODELS), []);
   // A level that this model does not have, and a model with no levels.
-  assert.equal(unclearTagIn("@GPT-6\u00a0Low", MODELS), "@GPT-6\u00a0Low");
-  assert.equal(unclearTagIn("@GPT-6 mini\u00a0Low", MODELS), "@GPT-6 mini\u00a0Low");
+  assert.deepEqual(typed("@GPT-6\u00a0Low", MODELS), []);
+  assert.deepEqual(typed("@GPT-6 mini\u00a0Low", MODELS), []);
   // French puts this space before some marks.
-  assert.deepEqual(modelTagsIn("@Opus 5.5\u00a0: go", MODELS), [tagOf(OPUS)]);
-  assert.equal(unclearTagIn("@Opus 5.5\u00a0: go", MODELS), null);
-  assert.deepEqual(modelTagsIn("@Opus 5.5\u00a0high!", MODELS), [tagOf(OPUS, "high")]);
+  assert.deepEqual(typed("@Opus 5.5\u00a0: go", MODELS), [tagOf(OPUS)]);
+  assert.deepEqual(typed("@Opus 5.5\u00a0high!", MODELS), [tagOf(OPUS, "high")]);
 });
 
-test("a draft lists each model and effort once, and code tags nothing", () => {
-  const draft = "@Opus 5.5\u00a0High @Opus 5.5\u00a0High @Opus 5.5\u00a0Low `@GPT-6`\n\n```\n@GPT-6\n```\n";
-  assert.deepEqual(modelTagsIn(draft, MODELS), [tagOf(OPUS, "high"), tagOf(OPUS, "low")]);
-  assert.deepEqual(modelTagsIn("```\nx\n```\n@GPT-6", MODELS), [tagOf(GPT)]);
-  assert.deepEqual(modelTagsIn("@Opus 5\\.5", MODELS), [tagOf(OPUS)]);
+test("a model whose CLI is signed out is not tagged", () => {
+  assert.deepEqual(typed("@GPT-6", [{ ...GPT, signedOut: true }]), []);
 });
 
-test("a sent message reads its own tags without the model list", () => {
-  const tags = [tagOf(OPUS, "high")];
-  assert.deepEqual(modelTagsIn("@Opus 5.5\u00a0High go", storedModels(tags, "")), tags);
+test("the records list each model and effort once, with all its places", () => {
+  const text = "@Opus 5.5\u00a0High @Opus 5.5\u00a0High @Opus 5.5\u00a0Low";
+  const records = tagRecords(modelTokens(text, MODELS));
+  assert.deepEqual(records, [
+    { ...tagOf(OPUS, "high"), at: [[0, 14], [15, 29]] },
+    { ...tagOf(OPUS, "low"), at: [[30, 43]] },
+  ]);
+  assert.deepEqual(
+    placedTags(text, records).map(({ start, nameEnd, end }) => [start, nameEnd, end]),
+    [[0, 9, 14], [15, 24, 29], [30, 39, 43]],
+  );
 });
 
-test("a sent bare name is the host whose full label is not in the text", () => {
-  const text = "@Opus 5.5 and @Opus 5.5 · GitHub Copilot";
-  const tags = [tagOf(OPUS), tagOf(COPILOT)];
-  assert.deepEqual(modelTagsIn(text, storedModels(tags, text)), tags);
-  assert.equal(withStoredTags(text, tags), text);
+test("a text has only its recorded tags, and only where their text still stands", () => {
+  const text = "@Opus 5.5 or @Opus 5.5 or @Opus 5\\.5";
+  const at = (...places: Array<[number, number]>) => [{ ...tagOf(OPUS), at: places }];
+  const starts = (tags: ReturnType<typeof at> | undefined) =>
+    placedTags(text, tags).map(({ start }) => start);
+  assert.deepEqual(starts(undefined), []);
+  assert.deepEqual(starts([tagOf(OPUS)] as never), [], "a stored tag from before the places");
+  assert.deepEqual(starts(at([13, 22])), [13]);
+  assert.deepEqual(starts(at([26, 36])), [26], "Markdown escaped the name");
+  assert.deepEqual(starts(at([12, 21], [0, 5], [30, 90])), [], "a place that holds other text");
+  assert.deepEqual(placedTags(text, [{ ...tagOf(OPUS, "high"), at: [[0, 9]] }]), []);
+});
+
+test("the records move with a part of the text", () => {
+  const whole = "  ask @GPT-6 ";
+  const tags = [{ ...tagOf(GPT), at: [[6, 12]] as const }];
+  const part = tagsWithin("ask @GPT-6", whole, tags);
+  assert.deepEqual(part, [{ ...tagOf(GPT), at: [[4, 10]] }]);
+  assert.deepEqual(shiftTags(part, 2), tags);
+  assert.deepEqual(tagsWithin("ask", whole, tags), []);
+  assert.deepEqual(tagsWithin("other", whole, tags), []);
+  assert.equal(sameTags(tags, shiftTags(tags, 0)), true);
+  assert.equal(sameTags(tags, part), false);
+});
+
+test("the marks for a Markdown parser stand only in recorded tags and go away again", () => {
+  const text = "@GPT-6 and @GPT-6";
+  const { source, places } = markTags(text, [{ ...tagOf(GPT), at: [[11, 17]] }]);
+  assert.equal(source.startsWith("@GPT-6 and @"), true);
+  assert.equal(places.length, 1);
+  assert.equal(withoutTagMarks(source), text);
+  assert.equal(markTags(text, undefined).source, text);
 });
 
 test("an effort word of any app language names its level", () => {
   const both = "@Opus 5.5\u00a0נמוכה @Opus 5.5\u00a0גבוהה @Opus 5.5\u00a0גבוהה\u00a0במיוחד";
-  assert.deepEqual(modelTagsIn(both, MODELS), [
+  assert.deepEqual(typed(both, MODELS), [
     tagOf(OPUS, "low"),
     tagOf(OPUS, "high"),
     tagOf(OPUS, "xhigh"),
   ]);
-  assert.deepEqual(modelTagsIn("@Opus 5.5\u00a0عالٍ\u00a0جدًا", MODELS), [tagOf(OPUS, "xhigh")]);
+  assert.deepEqual(typed("@Opus 5.5\u00a0عالٍ\u00a0جدًا", MODELS), [tagOf(OPUS, "xhigh")]);
 });
 
 test("a name that two hosts have tags nothing without its host", () => {
-  const both = [COPILOT, OPUS];
-  assert.deepEqual(modelTagsIn("@Opus 5.5\u00a0High", both), []);
-  assert.equal(unclearTagIn("@Opus 5.5\u00a0High", both), "@Opus 5.5\u00a0High");
+  assert.deepEqual(typed("@Opus 5.5\u00a0High", [COPILOT, OPUS]), []);
 });
 
-test("a tag whose host left the list does not go to another host", () => {
-  const text = "@Opus 5.5 · Claude Code\u00a0High";
-  assert.deepEqual(modelTagsIn(text, [COPILOT]), []);
-  assert.equal(unclearTagIn(text, [COPILOT]), text);
+test("a name with a host that left the list does not go to another host", () => {
+  assert.deepEqual(typed("@Opus 5.5 · Claude Code\u00a0High", [COPILOT]), []);
 });
 
 test("text after a tag is plain, unless it is the source of a host", () => {
-  assert.deepEqual(modelTagsIn("@Opus 5.5 · review", [OPUS]), [tagOf(OPUS)]);
-  assert.equal(unclearTagIn("@Opus 5.5 · review", [OPUS]), null);
-  assert.equal(
-    unclearTagIn("@Opus 5.5 · GitHub Copilot", [OPUS]),
-    "@Opus 5.5 · GitHub Copilot",
-  );
-});
-
-test("a text from elsewhere tags nothing, and shows the same characters", () => {
-  const text = "ask @Opus 5.5\u00a0High, @opus 5\\.5 or me@site.com";
-  const plain = asPlainText(text, [OPUS]);
-  assert.deepEqual(modelTagsIn(plain, [OPUS]), []);
-  assert.equal(unclearTagIn(plain, [OPUS]), null);
-  assert.equal(plain.replaceAll("\u2060", ""), text);
-  assert.match(plain, / me@site\.com$/);
+  assert.deepEqual(typed("@Opus 5.5 · review", [OPUS]), [tagOf(OPUS)]);
+  assert.deepEqual(typed("@Opus 5.5 · GitHub Copilot", [OPUS]), []);
 });
 
 test("a letter that grows in lower case does not move a tag", () => {
-  assert.deepEqual(modelTagsIn("İncele @Opus 5.5\u00a0High", MODELS), [tagOf(OPUS, "high")]);
-});
-
-test("a message from before the tags were text gets them in its text", () => {
-  assert.equal(withStoredTags("ask Opus 5.5 now", [tagOf(OPUS)]), "ask @Opus 5.5 now");
-  assert.equal(withStoredTags("go", [tagOf(OPUS)]), "@Opus 5.5 go");
-  assert.equal(withStoredTags("- go", [tagOf(OPUS)]), "@Opus 5.5\n\n- go");
-  assert.equal(withStoredTags("`Opus 5.5` go", [tagOf(OPUS)]), "@Opus 5.5 `Opus 5.5` go");
-  assert.equal(withStoredTags("ask @Opus 5.5 now", [tagOf(OPUS)]), "ask @Opus 5.5 now");
-  assert.equal(withStoredTags("hi", undefined), "hi");
+  assert.deepEqual(typed("İncele @Opus 5.5\u00a0High", MODELS), [tagOf(OPUS, "high")]);
 });
 
 test("a hover card names the source and the effort, and each effort has its own card", () => {

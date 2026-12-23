@@ -14,8 +14,8 @@ import {
 import type { MediaAttachment } from "@/shared/ui/agent/media-attachments";
 import { joinPastes, splitPastes } from "@/shared/ui/agent/pasted-text";
 import type { SlashCommand } from "@/shared/ui/agent/slash-commands";
-import { taggedContent } from "@/shared/ui/agent/tagged-content";
-import type { AgentMessage } from "@/shared/ui/agent/types";
+import { typedTags } from "@/shared/ui/agent/tagged-content";
+import type { AgentMessage, ModelTag } from "@/shared/ui/agent/types";
 
 import { composeTurn } from "../hooks/compose-turn";
 import { useChatMedia } from "../hooks/use-chat-media";
@@ -35,11 +35,12 @@ const NOT_IN_EDIT = new Set(["fork", "clone", "new", "compact", "resume", "reloa
 /** What a sent message puts back in a composer. */
 function sentDraft(message: AgentMessage): {
   text: string;
+  tags: readonly ModelTag[];
   draft: string;
   comments: LineComment[];
   media: readonly MediaAttachment[];
 } {
-  const { rest, comments } = splitLineComments(taggedContent(message.content, message.modelTags));
+  const { rest, comments } = splitLineComments(message.content);
   const split = splitPastes(rest);
   const media = [...(message.media ?? [])];
   // A file sent before SKY-782 has no card id: it pairs with its original by name.
@@ -58,7 +59,13 @@ function sentDraft(message: AgentMessage): {
     media[media.indexOf(original)] = { ...original, card: id, name: stored ?? original.name };
     return { ...file, id };
   });
-  return { text: split.text, draft: joinPastes({ ...split, files }), comments, media };
+  return {
+    text: split.text,
+    tags: typedTags(message.content, message.modelTags),
+    draft: joinPastes({ ...split, files }),
+    comments,
+    media,
+  };
 }
 
 /**
@@ -77,14 +84,16 @@ export function EditMessageComposer({
   wizard,
   commands,
   runCommand,
-  models,
   ...lists
 }: {
   message: AgentMessage;
   /** The chat's messages, which Up and Down recall. */
   messages: readonly AgentMessage[];
   /** Sends the edited message; false when the chat refuses it. */
-  onSave: (content: string, options: EditOptions) => boolean | void;
+  onSave: (
+    content: string,
+    options: EditOptions & Pick<AgentMessage, "modelTags">,
+  ) => boolean | void;
   onClose: () => void;
   /** A turn runs or waits, so the edit cannot go yet. */
   busy: boolean;
@@ -100,8 +109,7 @@ export function EditMessageComposer({
   const [sent] = React.useState(() => sentDraft(message));
   const [draft, setDraft] = React.useState(sent.draft);
   const [comments, setComments] = React.useState<readonly LineComment[]>(sent.comments);
-  const [opened] = React.useState(() => ({ content: sent.draft, modelTags: message.modelTags }));
-  const { modelTags, unclearModel, composerModels, setPins } = useDraftTags(draft, models, opened);
+  const { modelTags, setModelTags } = useDraftTags(draft, sent.tags);
   const chatMedia = useChatMedia({ deleteOnClose: true });
   const { adopt, addOriginals, shownOriginals } = chatMedia;
   React.useEffect(() => adopt(sent.media), [adopt, sent]);
@@ -130,7 +138,6 @@ export function EditMessageComposer({
       staging: datasetDraft.staging,
       lineComments: comments,
       modelTags,
-      unclearModel,
       // The send of an edit cancels a /compact, so nothing waits for it.
       compacting: false,
     });
@@ -150,6 +157,7 @@ export function EditMessageComposer({
       run: runCommand,
       // The user types a command over the message, so the message comes back after it.
       rest: sent.text,
+      restTags: sent.tags,
     }),
     [commands, runCommand, sent],
   );
@@ -157,11 +165,13 @@ export function EditMessageComposer({
   return (
     <Composer
       {...lists}
-      models={composerModels}
-      onTagPins={setPins}
       className="w-full border-t-0 px-0 pb-0 pt-0"
       value={draft}
-      onChange={setDraft}
+      modelTags={modelTags}
+      onChange={(text, tags) => {
+        setDraft(text);
+        setModelTags(text, tags);
+      }}
       onSubmit={handleSubmit}
       onCancel={onClose}
       placeholder={msg("auto.features.agent.panel.components.generalistpanel.literal.5")}

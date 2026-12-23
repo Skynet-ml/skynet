@@ -358,7 +358,7 @@ def test_model_tags_are_stored_and_reach_the_agent_with_the_chats_finished_helpe
     monkeypatch.setattr(agent_mod, "_turn_subagent_catalog", catalogue)
     tags = [
         {"value": "openai/gpt-test", "label": "GPT Test"},
-        {"value": "openai/gpt-test", "label": "GPT Test", "effort": "high"},
+        {"value": "openai/gpt-test", "label": "GPT Test", "effort": "high", "at": [[4, 13], [20, 29]]},
     ]
     body = {
         "user_message": "ask it again",
@@ -372,7 +372,10 @@ def test_model_tags_are_stored_and_reach_the_agent_with_the_chats_finished_helpe
     resp = client.post("/optimizations/generalist-agent", json=body, headers={"Authorization": f"Bearer {token}"})
 
     assert resp.status_code == 200
-    assert seen["model_tags"] == tags
+    assert seen["model_tags"] == [
+        {"value": "openai/gpt-test", "label": "GPT Test"},
+        {"value": "openai/gpt-test", "label": "GPT Test", "effort": "high"},
+    ]
     assert seen["subagents"].earlier == (HelperTask("a" * 12, "openai/gpt-test", None, "look", "looked"),)
     with Session(engine) as session:
         users = session.query(AgentMessageModel).filter_by(role="user").order_by(AgentMessageModel.id).all()
@@ -593,6 +596,24 @@ def test_turn_rejects_unknown_model(
         headers={"Authorization": f"Bearer {_session_token()}"},
     )
     assert resp.status_code == 422
+
+
+def test_a_model_tag_with_a_place_before_the_message_is_refused(persistence_client: tuple[TestClient, Any]) -> None:
+    """The place of a tag counts from the start of the message."""
+    client, _ = persistence_client
+    resp = client.post(
+        "/optimizations/generalist-agent",
+        json={
+            "user_message": "ask @GPT",
+            "chat_history": [],
+            "wizard_state": {},
+            "trust_mode": "ask",
+            "model_tags": [{"value": "openai/gpt-test", "label": "GPT", "at": [[-1, 4]]}],
+        },
+        headers={"Authorization": f"Bearer {_session_token()}"},
+    )
+    assert resp.status_code == 422
+    assert "model_tags" in resp.text
 
 
 def test_unauthenticated_turn_is_rejected(

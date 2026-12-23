@@ -256,8 +256,13 @@ void describe("MessageMarkdown", () => {
         content={"ask @Opus 5.5\u00a0High and @GPT-6, not `@GPT-6` or @GPT-6x"}
         tone="user-message"
         modelTags={[
-          { value: "claude-code/opus", label: "Opus 5.5 · Claude Code", effort: "high" },
-          { value: "codex-cli/gpt", label: "GPT-6 · Codex" },
+          {
+            value: "claude-code/opus",
+            label: "Opus 5.5 · Claude Code",
+            effort: "high",
+            at: [[4, 18]],
+          },
+          { value: "codex-cli/gpt", label: "GPT-6 · Codex", at: [[23, 29]] },
         ]}
       />,
     );

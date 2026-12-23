@@ -1033,6 +1033,14 @@ async def test_the_main_cli_gets_the_tags_in_front_of_the_message(
     assert seen["command_note"] == ""
 
 
+async def test_a_model_name_in_the_text_alone_tags_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Pasted or model-written text can name a model; only the client's record of a tag counts."""
+    seen = await _tagged_turn(monkeypatch, tmp_path, "ask @GPT to look", tagged=False)
+    assert seen["fields"]["user_message"] == "ask @GPT to look"
+    assert "codex-cli/gpt" not in seen["system_prompt"]
+    assert seen["command_note"] == ""
+
+
 async def test_a_slash_command_keeps_its_first_place(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A CLI reads a command only at the start of the text, so the note goes to the instructions."""
     seen = await _tagged_turn(monkeypatch, tmp_path, "/review with GPT")

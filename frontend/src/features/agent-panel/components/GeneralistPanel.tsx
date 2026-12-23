@@ -86,7 +86,8 @@ import {
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import type { CatalogModel } from "@/shared/types/api";
 import { AskQuestions } from "@/shared/ui/agent/question-choices";
-import type { AgentMessage, AgentToolCall, AskAnswer } from "@/shared/ui/agent/types";
+import type { AgentMessage, AgentToolCall, AskAnswer, ModelTag } from "@/shared/ui/agent/types";
+import { shiftTags } from "@/shared/ui/agent/model-tags";
 import { SubmitSplashOverlay, SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
 import { cn } from "@/shared/lib/utils";
 import { SETUP_SUBMITTED_EVENT } from "@/shared/lib/setup-draft";
@@ -1272,13 +1273,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           })),
     [setupChat, localMenu.allModels, localMenu.models, localMenu.side, localMenu.signedOut, catalogModels, slashPick],
   );
-  // The models the draft's text tags. A pasted text or a file tags nothing.
-  const {
-    modelTags,
-    unclearModel,
-    composerModels,
-    setPins: setDraftPins,
-  } = useDraftTags(draft, mentionModels);
+  const { modelTags, setModelTags } = useDraftTags(draft);
+  const changeDraft = React.useCallback(
+    (text: string, tags?: readonly ModelTag[]) => {
+      setDraft(text);
+      setModelTags(text, tags);
+    },
+    [setModelTags],
+  );
   const {
     open: sessionCardOpen,
     show: showSessionCard,
@@ -1296,7 +1298,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     liveChatRef,
     draft,
     setDraft,
-    setDraftPins,
+    setModelTags,
     restoreMedia: chatMedia.restore,
   });
   // A fork during a manual /compact would copy the rows without the summary.
@@ -1397,13 +1399,16 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       staging: datasetDraft.staging,
       lineComments,
       modelTags,
-      unclearModel,
       compacting,
     });
     if (!turn) return;
-    const { message: typed, files, media, options } = turn;
+    const { message: typed, files, media } = turn;
     // Text typed while questions show carries the answers picked so far.
     const message = asked && !streaming ? withAnswersSoFar(asked.questions, askAnswers, typed) : typed;
+    // The typed text starts after those answers.
+    const options = turn.options?.modelTags
+      ? { ...turn.options, modelTags: shiftTags(turn.options.modelTags, message.length - typed.length) }
+      : turn.options;
     const dataset = datasetDraft.take(draft);
     if (dataset) {
       // Sent after the cleared roles render, so the turn's wizard state does
@@ -1421,7 +1426,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       }
     }
     setDraft("");
-    setDraftPins({});
     chatMedia.clear(files);
     clearLineComments?.();
   }, [
@@ -1437,7 +1441,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     askAnswers,
     streaming,
     modelTags,
-    unclearModel,
   ]);
   // A local CLI's questions wait mid-turn; the first one shows its card,
   // except while the user edits an earlier message.
@@ -2284,7 +2287,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                         key={chatView.key}
                         messages={agent.messages}
                         streaming={shownStreaming}
-                        editAndResend={(index, content) => agent.editAndResend(index, content, mentionModels)}
+                        editAndResend={agent.editAndResend}
                         renderBeforeUser={(index) => {
                           const change = changedModels.get(index);
                           return (
@@ -2327,7 +2330,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                 message={message}
                                 messages={agent.messages}
                                 onSave={(content, options) =>
-                                  agent.editAndResend(index, content, undefined, options)
+                                  agent.editAndResend(index, content, options.modelTags, options)
                                 }
                                 onClose={close}
                                 busy={activeBusy || turnFollows}
@@ -2481,7 +2484,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         chatKey={chatView.key}
         value={draft}
         streamingHue={hue}
-        onChange={setDraft}
+        onChange={changeDraft}
+        modelTags={modelTags}
         onSubmit={handleSubmit}
         onStop={agent.stop}
         placeholder={
@@ -2508,8 +2512,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         }
         mentions={wizardCtx?.repoPaths ?? undefined}
         skills={localSkills}
-        models={composerModels}
-        onTagPins={setDraftPins}
+        models={mentionModels}
         streaming={activeBusy}
         midTurn={midTurn}
         acceptsMidTurn={acceptsMidTurn}
@@ -2551,7 +2554,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         // A file card gets its path only on Send, so it waits for the reply too.
         // A steered message is text only, so tagged models wait as well. An answer to a question takes no tag,
         // so it goes, and the tag in it is plain text.
-        mediaWaiting={chatMedia.tiles.length > 0 || draftFiles.length > 0 || ((modelTags.length > 0 || !!unclearModel) && !pendingInput)}
+        mediaWaiting={chatMedia.tiles.length > 0 || draftFiles.length > 0 || (modelTags.length > 0 && !pendingInput)}
         sendBlocked={chatMedia.blocked(draftFiles)}
         // The file card in the draft shows the dataset, so nothing else opens (SKY-783).
         onAttachFile={attachComposerDataset}

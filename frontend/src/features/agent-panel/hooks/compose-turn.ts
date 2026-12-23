@@ -2,7 +2,7 @@ import { toast } from "react-toastify";
 
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { joinLineComments, type LineComment } from "@/shared/ui/agent/line-comments";
-import { MAX_MODEL_TAGS } from "@/shared/ui/agent/model-tags";
+import { MAX_MODEL_TAGS, shiftTags } from "@/shared/ui/agent/model-tags";
 import { splitPastes, withFilePaths, type AttachedFile } from "@/shared/ui/agent/pasted-text";
 import type { AgentMessage, ModelTag } from "@/shared/ui/agent/types";
 
@@ -26,7 +26,6 @@ export function composeTurn({
   staging,
   lineComments,
   modelTags,
-  unclearModel,
   compacting,
 }: {
   draft: string;
@@ -34,9 +33,8 @@ export function composeTurn({
   /** Whether the draft's dataset still uploads its rows. */
   staging: (draft: string) => boolean;
   lineComments: readonly LineComment[];
+  /** The models that `draft` tags, with their places in it. */
   modelTags: readonly ModelTag[];
-  /** The first tag whose model or effort is not available, as written. */
-  unclearModel: string | null;
   /** Whether the turn would wait for a manual /compact, in the chat's text-only queue. */
   compacting: boolean;
 }): ComposedTurn | null {
@@ -52,10 +50,6 @@ export function composeTurn({
     return null;
   }
   if (!trimmed && lineComments.length === 0 && media.length === 0) return null;
-  if (unclearModel) {
-    toast.info(formatMsg("agent.model_tags.unclear", { tag: unclearModel }));
-    return null;
-  }
   if (modelTags.length > MAX_MODEL_TAGS) {
     toast.info(formatMsg("agent.model_tags.limit", { count: MAX_MODEL_TAGS }));
     return null;
@@ -72,6 +66,8 @@ export function composeTurn({
   }
   // Each file card names its stored file's path, where the agent reads it (SKY-781).
   const paths = chatMedia.filePaths(splitPastes(trimmed).files);
+  // The typed text comes first in the message, without the space before it.
+  const trimmedStart = draft.trimStart().length - draft.length;
   return {
     message: joinLineComments(withFilePaths(trimmed, paths), lineComments),
     files,
@@ -80,7 +76,7 @@ export function composeTurn({
       media.length || modelTags.length
         ? {
             ...(media.length ? { media } : {}),
-            ...(modelTags.length ? { modelTags } : {}),
+            ...(modelTags.length ? { modelTags: shiftTags(modelTags, trimmedStart) } : {}),
           }
         : undefined,
   };

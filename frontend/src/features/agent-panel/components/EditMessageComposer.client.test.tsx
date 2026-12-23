@@ -135,12 +135,22 @@ const otherGpt = {
   label: "GPT · Cursor",
   source: "Cursor",
 };
+const GPT_HIGH = "@GPT\u00a0High";
 const gptHigh = { value: "codex-cli/gpt", label: "GPT · Codex", effort: "high" };
+/** The tag's record in "ask @GPT High". */
+const askedGpt: ModelTag = { ...gptHigh, at: [[4, 13]] };
+/** Each saved tag as its host, its effort and the text at its places. */
+const savedTags = ({ content, options }: Saved) =>
+  options.modelTags?.map(({ value, effort, at }) => [
+    value,
+    effort,
+    ...at!.map(([start, end]) => content.slice(start, end)),
+  ]);
 
 interface Saved {
   index: number;
   content: string;
-  options: EditOptions;
+  options: EditOptions & Pick<AgentMessage, "modelTags">;
 }
 type EditorElement = HTMLElement & { pmView: EditorView };
 
@@ -161,11 +171,11 @@ async function mountChat(
   const suggest = { messages };
   function Chat({ chat, busy }: { chat: string; busy: boolean }) {
     const [draft, setDraft] = React.useState("half written");
-    const tags = useDraftTags(draft, over.models ?? models);
+    const { modelTags, setModelTags } = useDraftTags(draft);
     React.useEffect(() => {
       mainDraft = draft;
-      mainTags = tags.modelTags;
-    }, [draft, tags.modelTags]);
+      mainTags = modelTags;
+    }, [draft, modelTags]);
     return (
       <>
         <ChatTranscript
@@ -199,13 +209,16 @@ async function mountChat(
         <div data-main="">
           <Composer
             value={draft}
-            onChange={setDraft}
+            modelTags={modelTags}
+            onChange={(text, tags) => {
+              setDraft(text);
+              setModelTags(text, tags);
+            }}
             onSubmit={() => assert.fail("the chat's composer must not send")}
             onStop={() => {}}
             streaming={false}
             skills={skills}
-            models={tags.composerModels}
-            onTagPins={tags.setPins}
+            models={models}
             suggest={suggest}
           />
         </div>
@@ -269,6 +282,29 @@ async function mountChat(
           }),
         );
       }),
+    /** Puts the caret before `text`, or at the end without it. */
+    caret: (text?: string) =>
+      React.act(async () => {
+        const { state, dispatch } = editor().pmView;
+        const at = text === undefined ? -1 : state.doc.textContent.indexOf(text) + 1;
+        const { doc } = state;
+        dispatch.call(
+          editor().pmView,
+          state.tr.setSelection(at < 0 ? TextSelection.atEnd(doc) : TextSelection.create(doc, at)),
+        );
+      }),
+    /** Types at the caret as a keyboard does. */
+    keys: (text: string) =>
+      React.act(async () => {
+        const view = editor().pmView;
+        for (const char of text) {
+          const { from, to } = view.state.selection;
+          const insert = () => view.state.tr.insertText(char, from, to);
+          if (!view.someProp("handleTextInput", (f) => f(view, from, to, char, insert)))
+            view.dispatch(insert());
+        }
+      }),
+    /** Replaces the text in one program edit, so its names tag nothing. */
     type: (text: string) =>
       React.act(async () => {
         const view = editor().pmView;
@@ -296,14 +332,14 @@ const image = (id: string) => ({ id, name: `${id}.png`, kind: "image" as const, 
 
 void test("an edit opens with the skill, tag, files and comments of the message, and sends them all", async () => {
   const card = attachedFile("my report.pdf", "path: attachments/doc/report.pdf\nPDF text");
-  const typed = joinPastes({ text: "$review the change", files: [card], pastes: [] });
+  const typed = joinPastes({ text: `$review the change ${GPT_HIGH}`, files: [card], pastes: [] });
   const chat = await mountChat({
     content: joinLineComments(typed, [{ path: "a.ts", line: 3, text: "why?" }]),
     media: [
       image("old"),
       { id: "doc", name: "my report.pdf", kind: "document", url: "/d", card: card.id },
     ],
-    modelTags: [gptHigh],
+    modelTags: [{ ...gptHigh, at: [[19, 28]] }],
   });
   assert.match(chat.text(), /\$review the change/, "the blocks are cards, not text");
   assert.doesNotMatch(chat.text(), /attached_file|line_comment/);
@@ -328,7 +364,7 @@ void test("an edit opens with the skill, tag, files and comments of the message,
   );
   assert.equal(uploads, 0, "no file of the message uploads again");
   assert.deepEqual(deleted, []);
-  assert.deepEqual(options.modelTags, [gptHigh]);
+  assert.deepEqual(options.modelTags, [{ ...gptHigh, at: [[19, 28]] }]);
   assert.equal(chat.form(), null, "the edit closed");
   assert.equal(chat.mainDraft(), "half written");
   await chat.unmount();
@@ -345,21 +381,38 @@ void test("@ picks a skill and tags a model in an edit", async () => {
   assert.match(chat.chips(), /Opus/);
   await chat.press("Enter");
   assert.match(chat.saved[0]!.content, /^\$deploy it/);
-  assert.equal(chat.saved[0]!.options.modelTags![0]!.value, "claude-cli/opus");
+  assert.deepEqual(savedTags(chat.saved[0]!), [["claude-cli/opus", undefined, "@Opus"]]);
   await chat.unmount();
 });
 
-void test("an edit opens with the model, host and effort of each tag as chips", async () => {
-  // Another host has the same name now, and one message is from before the tags were text.
-  for (const content of ["ask @GPT\u00a0High now", "ask now"]) {
-    const chat = await mountChat(
-      { content, modelTags: [gptHigh] },
-      { models: [...models, otherGpt] },
-    );
-    assert.match(chat.chips(), /GPT.*High/s);
-    await chat.type(`${chat.text()} please`);
+void test("an edit opens with each stored tag as a chip, and its place moves with the text", async () => {
+  // The message's host left the list, and another host has the same name now.
+  const chat = await mountChat(
+    { content: `ask ${GPT_HIGH}`, modelTags: [askedGpt] },
+    { models: [otherGpt] },
+  );
+  assert.match(chat.chips(), /GPT.*High/s);
+  await chat.caret("ask");
+  await chat.keys("please ");
+  await chat.caret();
+  await chat.keys(" now");
+  await chat.press("Enter");
+  assert.equal(chat.saved[0]!.content, `please ask ${GPT_HIGH} now`);
+  assert.deepEqual(chat.saved[0]!.options.modelTags, [{ ...gptHigh, at: [[11, 20]] }]);
+  await chat.unmount();
+});
+
+void test("a message from an older version, with no places for its tags, opens as plain text and sends", async () => {
+  for (const content of [`ask ${GPT_HIGH}`, "ask"]) {
+    const chat = await mountChat({ content, modelTags: [gptHigh] });
+    assert.equal(chat.text(), content);
+    assert.equal(chat.chips(), "");
+    await chat.caret();
+    await chat.keys(" now");
     await chat.press("Enter");
-    assert.deepEqual(chat.saved[0]!.options.modelTags, [gptHigh]);
+    assert.equal(chat.saved[0]!.content, `${content} now`);
+    assert.equal(chat.saved[0]!.options.modelTags, undefined);
+    assert.deepEqual(notes, []);
     await chat.unmount();
   }
 });
@@ -397,63 +450,69 @@ void test("@ tags a model in two steps in an edit, and a click or Alt+Down chang
   assert.match(chat.text(), /@GPT\u00a0Medium/);
   assert.equal(chat.saved.length, 0);
   await chat.press("Enter");
-  assert.deepEqual(chat.saved[0]!.options.modelTags, [{ ...gptHigh, effort: "medium" }]);
+  assert.deepEqual(savedTags(chat.saved[0]!), [["codex-cli/gpt", "medium", "@GPT\u00a0Medium"]]);
   await chat.unmount();
 });
 
-void test("Save keeps an unchanged tag's host, gives a new tag its own, and refuses an unclear tag", async () => {
-  const chat = await mountChat(
-    { content: "ask @GPT\u00a0High now", modelTags: [gptHigh], media: [image("old")] },
-    { models: [...models, otherGpt] },
+void test("an edit changes the effort of a stored tag, adds a tag, and sends both", async () => {
+  const chat = await mountChat({
+    content: `ask ${GPT_HIGH}`,
+    modelTags: [askedGpt],
+    media: [image("old")],
+  });
+  await React.act(async () =>
+    chat.form()!.querySelector<HTMLElement>("[data-skill-at='model-0']")!.click(),
   );
-  await chat.type("ask @GPT\u00a0Max now");
+  await React.act(async () => {
+    const low = chat.options().find((o) => /Low/.test(o.textContent!))!;
+    low.dispatchEvent(new dom.window.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+  });
+  await chat.caret();
+  await chat.keys(" and @Opus now");
   await chat.press("Enter");
-  assert.equal(chat.saved.length, 0);
-  assert.match(notes.join(), /@GPT\u00a0Max/);
-  assert.equal(chat.text(), "ask @GPT\u00a0Max now", "the edit stays open with its text");
-  await chat.type("ask @GPT\u00a0High, @GPT · Cursor\u00a0Low and @Opus now");
-  await chat.press("Enter");
-  const { options } = chat.saved[0]!;
-  assert.deepEqual(options.modelTags, [
-    gptHigh,
-    { value: "cursor-cli/gpt", label: "GPT · Cursor", effort: "low" },
-    { value: "claude-cli/opus", label: "Opus · Claude" },
+  assert.deepEqual(savedTags(chat.saved[0]!), [
+    ["codex-cli/gpt", "low", "@GPT\u00a0Low"],
+    ["claude-cli/opus", undefined, "@Opus"],
   ]);
   assert.deepEqual(
-    options.media!.map((m) => m.id),
+    chat.saved[0]!.options.media!.map((m) => m.id),
     ["old"],
-    "the refused Save lost no file",
   );
   await chat.unmount();
 });
 
-void test("a tag whose host left stops the Save until the user picks another host", async () => {
-  const chat = await mountChat(
-    { content: "ask @GPT\u00a0High now", modelTags: [gptHigh] },
-    { models: [otherGpt] },
-  );
-  await chat.type("ask @GPT\u00a0High again");
-  await chat.press("Enter");
-  assert.equal(chat.saved.length, 0, "the other host does not get the tag");
-  assert.match(notes.join(), /@GPT/);
-  await chat.type("ask");
-  await chat.type("ask @GP");
-  await chat.press("Enter");
-  await chat.press("Enter");
-  await chat.press("Enter");
-  assert.equal(chat.saved[0]!.options.modelTags![0]!.value, "cursor-cli/gpt");
-  await chat.unmount();
+void test("a deleted tag is not sent, and Undo brings it back on its own host", async () => {
+  for (const undone of [false, true]) {
+    const chat = await mountChat(
+      { content: `ask ${GPT_HIGH} now`, modelTags: [askedGpt] },
+      { models: [otherGpt] },
+    );
+    await React.act(async () => {
+      const view = chat.editor().pmView;
+      view.dispatch(view.state.tr.delete(5, 15));
+    });
+    assert.equal(chat.text(), "ask now");
+    assert.equal(chat.chips(), "");
+    if (undone) {
+      await chat.press("z", { ctrlKey: true });
+      assert.match(chat.chips(), /GPT.*High/s);
+    }
+    await chat.press("Enter");
+    assert.equal(chat.saved[0]!.content, undone ? `ask ${GPT_HIGH} now` : "ask now");
+    assert.deepEqual(chat.saved[0]!.options.modelTags, undone ? [askedGpt] : undefined);
+    await chat.unmount();
+  }
 });
 
-void test("a command keeps the host of the message's tag, also after a file was removed", async () => {
+void test("the message that comes back after a command has its own tags, also after a file was removed", async () => {
   const chat = await mountChat(
     {
       content: joinPastes({
-        text: "ask @GPT\u00a0High now",
+        text: `ask ${GPT_HIGH} now`,
         files: [attachedFile("a.txt", "words")],
         pastes: [],
       }),
-      modelTags: [gptHigh],
+      modelTags: [askedGpt],
     },
     { models: [otherGpt] },
   );
@@ -461,145 +520,54 @@ void test("a command keeps the host of the message's tag, also after a file was 
     /remove/i.test(b.getAttribute("aria-label") ?? ""),
   )!;
   await React.act(async () => remove.click());
+  assert.match(chat.chips(), /GPT.*High/s, "the tag stays when a file goes");
   await chat.type("/settings");
   await chat.press("Enter");
-  assert.equal(chat.text(), "ask @GPT\u00a0High now");
+  assert.deepEqual(chat.ran, ["settings:"]);
+  assert.match(chat.chips(), /GPT.*High/s);
   await chat.press("Enter");
-  assert.equal(chat.saved.length, 0, "the other host does not get the tag");
+  assert.equal(chat.saved[0]!.content, `ask ${GPT_HIGH} now`);
+  assert.deepEqual(chat.saved[0]!.options.modelTags, [askedGpt]);
   await chat.unmount();
 });
 
-const ANSWERS =
-  `User has answered your questions: "Should @Opus or @GPT\u00a0Max write it?"="@Opus". ` +
-  "You can now continue with the user's answers in mind.";
-
-void test("a model's question tags nothing in an edit or in the chat's composer; the user's text does", async () => {
-  const answered = { content: `${ANSWERS}\n\nThen run them.` };
-  const chat = await mountChat(answered);
-  assert.match(chat.text(), /@Opus or @GPT/);
-  assert.equal(chat.chips(), "");
-  await chat.type(`${ANSWERS}\n\nThen run them twice.`);
-  assert.equal(chat.chips(), "");
+void test("text before a tag that Send trims moves its place", async () => {
+  const chat = await mountChat({ content: `ask ${GPT_HIGH} now`, modelTags: [askedGpt] });
+  await chat.caret("ask");
+  await chat.keys("  ");
   await chat.press("Enter");
-  assert.equal(chat.saved.length, 1, "the unknown effort in the question stops nothing");
-  assert.match(chat.saved[0]!.content, /twice/);
-  assert.equal(chat.saved[0]!.options.modelTags, undefined);
-
-  // Up in the chat's own composer brings the same text back.
-  const main = chat.container.querySelector("[data-main] .ProseMirror") as EditorElement;
-  await React.act(async () => {
-    main.focus();
-    main.pmView.dispatch(main.pmView.state.tr.delete(0, main.pmView.state.doc.content.size));
-  });
-  for (let i = 0; i < 2; i++) {
-    await React.act(async () => {
-      main.dispatchEvent(
-        new dom.window.KeyboardEvent("keydown", {
-          key: "ArrowUp",
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    });
-  }
-  assert.match(chat.mainDraft(), /@Opus or @GPT/);
-  assert.deepEqual(chat.mainTags(), []);
-  assert.equal(main.querySelectorAll("[data-skill-at^='model-']").length, 0);
+  assert.deepEqual(savedTags(chat.saved[0]!), [["codex-cli/gpt", "high", GPT_HIGH]]);
   await chat.unmount();
-
-  const own = await mountChat(answered);
-  await own.type(`${ANSWERS}\n\nask @Opus now`);
-  assert.match(own.chips(), /Opus/);
-  await own.press("Enter");
-  assert.deepEqual(own.saved[0]!.options.modelTags, [
-    { value: "claude-cli/opus", label: "Opus · Claude" },
-  ]);
-  await own.unmount();
 });
 
-void test("cut, paste and undo keep a tag's host in an edit; a new pick from its menu changes it", async () => {
-  const chat = await mountChat(
-    { content: "ask @GPT\u00a0High now", modelTags: [gptHigh] },
-    { models: [otherGpt] },
-  );
-  const clipboard = new Map<string, string>();
-  const clip = (type: "cut" | "paste") =>
-    React.act(async () => {
-      const event = new dom.window.Event(type, { bubbles: true, cancelable: true });
-      Object.defineProperty(event, "clipboardData", {
-        value: {
-          files: [],
-          items: [],
-          getData: (key: string) => clipboard.get(key) ?? "",
-          setData: (key: string, text: string) => clipboard.set(key, text),
-          clearData: () => clipboard.clear(),
-        },
-      });
-      chat.editor().dispatchEvent(event);
-    });
-  const select = (from: number, to: number) =>
-    React.act(async () => {
-      const view = chat.editor().pmView;
-      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, to)));
-    });
-  const stops = async () => {
-    notes.length = 0;
-    await chat.press("Enter");
-    assert.equal(chat.saved.length, 0, "the other host does not get the tag");
-    assert.match(notes.join(), /@GPT\u00a0High.*Choose the model again, or delete the tag/);
-  };
-  await select(5, 14);
-  await clip("cut");
-  assert.equal(clipboard.get("text/plain"), "@GPT\u00a0High");
-  assert.doesNotMatch(chat.text(), /@/);
-  await select(1, 1);
-  await clip("paste");
-  assert.match(chat.text(), /^@GPT\u00a0High/);
-  await stops();
-  for (let i = 0; i < 5 && !chat.text().startsWith("ask @GPT"); i++) {
-    await chat.press("z", { ctrlKey: true });
-  }
-  assert.equal(chat.text(), "ask @GPT\u00a0High now");
-  await chat.type("ask @GPT\u00a0High now again");
-  await stops();
-
-  await chat.type("ask @GP");
-  assert.match(chat.options()[0]!.textContent!, /GPT/, "the edit has the menu to choose again");
-  await chat.press("Enter");
+void test("Up in an edit brings an earlier message back with its tags, and Down the edit's own", async () => {
+  const chat = await mountChat({ content: `ask ${GPT_HIGH} now`, modelTags: [askedGpt] });
+  await chat.caret();
+  await chat.keys(" or @Opus please");
+  await chat.press("ArrowUp");
+  assert.equal(chat.text(), "later");
+  assert.equal(chat.chips(), "");
+  await chat.press("ArrowUp");
+  assert.match(chat.chips(), /GPT.*High/s);
+  assert.doesNotMatch(chat.chips(), /Opus/);
   await chat.press("ArrowDown");
-  await chat.press("Enter");
-  assert.match(chat.text(), /ask @GPT · Cursor\u00a0High/, "the old host keeps the short name");
-  await chat.press("Enter");
-  assert.deepEqual(chat.saved[0]!.options.modelTags, [
-    { value: "cursor-cli/gpt", label: "GPT · Cursor", effort: "high" },
-  ]);
-  await chat.unmount();
-});
-
-void test("the message that comes back after a command has its own host, not that of a pick", async () => {
-  const chat = await mountChat(
-    { content: "ask @GPT\u00a0High now", modelTags: [gptHigh] },
-    { models: [otherGpt] },
-  );
-  await chat.type("@GP");
-  await chat.press("Enter");
-  await chat.press("Enter");
-  await chat.type("/settings");
-  await chat.press("Enter");
-  assert.equal(chat.text(), "ask @GPT\u00a0High now");
-  await chat.press("Enter");
-  assert.deepEqual(chat.saved[0]!.options.modelTags, [gptHigh], "a plain resend keeps the tag");
+  await chat.press("ArrowDown");
+  assert.match(chat.chips(), /GPT.*High.*Opus/s);
+  assert.equal(chat.mainDraft(), "half written");
+  assert.deepEqual(chat.mainTags(), []);
   await chat.unmount();
 });
 
 void test("Cancel keeps the tags of the message", async () => {
-  const message = { content: "ask @GPT\u00a0High now", modelTags: [gptHigh] };
+  const message = { content: `ask ${GPT_HIGH} now`, modelTags: [askedGpt] };
   const chat = await mountChat(message);
-  await chat.type("ask @Opus now");
+  await chat.caret();
+  await chat.keys(" and @Opus too");
+  assert.match(chat.chips(), /Opus/);
   await React.act(async () => chat.button("Cancel")!.click());
   assert.equal(chat.form(), null);
   assert.equal(chat.saved.length, 0);
-  assert.deepEqual(message.modelTags, [gptHigh]);
+  assert.deepEqual(message.modelTags, [askedGpt]);
   assert.equal(chat.mainDraft(), "half written");
   const edit = chat.container.querySelector<HTMLElement>('[aria-label="Edit and resend"]')!;
   await React.act(async () => edit.click());
@@ -835,13 +803,14 @@ for (const compacting of [false, true]) {
   const kinds: Record<string, Partial<AgentMessage>> = {
     text: { content: "look" },
     image: { content: "look", media: [image("old")] },
-    tag: { content: "ask @GPT\u00a0High", modelTags: [gptHigh] },
+    tag: { content: `ask ${GPT_HIGH}`, modelTags: [askedGpt] },
   };
   for (const [kind, message] of Object.entries(kinds)) {
     void test(`an edit with ${kind} goes once ${when}`, async () => {
       const chat = await mountChat(message, over);
       try {
-        await chat.type(`${message.content} again`);
+        await chat.caret();
+        await chat.keys(" again");
         await chat.press("Enter");
         assert.deepEqual(notes, []);
         assert.equal(chat.saved.length, 1);

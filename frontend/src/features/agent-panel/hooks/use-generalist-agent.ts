@@ -32,8 +32,7 @@ import { appendNarration } from "@/shared/lib/narration";
 import { isTodoTool } from "@/shared/lib/todo-tools";
 
 import type { AgentMessage, AgentStatus, AgentToolCall, ModelTag } from "@/shared/ui/agent/types";
-import { MAX_MODEL_TAGS, type TaggableModel } from "@/shared/ui/agent/model-tags";
-import { editedTags, unclearEditedTag } from "@/shared/ui/agent/tagged-content";
+import { MAX_MODEL_TAGS } from "@/shared/ui/agent/model-tags";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
 import { keptOriginals } from "@/shared/ui/agent/file-originals";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
@@ -98,7 +97,7 @@ export interface SessionEventContext {
 }
 
 /** What an edited message sends with its text, in place of what it had. */
-export type EditOptions = Pick<AgentMessage, "media" | "modelTags"> & { override?: WizardState };
+export type EditOptions = Pick<AgentMessage, "media"> & { override?: WizardState };
 
 export interface GeneralistAgentState {
   status: AgentStatus;
@@ -157,12 +156,13 @@ export interface GeneralistAgentState {
   /** The displayed chat's messages sent mid-turn: steered into the running
    *  turn or queued to run after it. */
   midTurn: MidTurnQueue;
-  /** Returns false when the edit was refused; the editor then stays open. With `options` the edit
-   *  sends their files and tags. Without, it keeps the message's files, and the text tags `models`. */
+  /** Returns false when the edit was refused; the editor then stays open. `modelTags` are the
+   *  models that `content` tags, with their places in it. With `options` the edit sends their
+   *  files. Without, it keeps the message's files. */
   editAndResend: (
     messageIndex: number,
     content: string,
-    models?: readonly TaggableModel[],
+    modelTags?: readonly ModelTag[],
     options?: EditOptions,
   ) => boolean | void;
   retry: () => void;
@@ -1721,7 +1721,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     (
       messageIndex: number,
       content: string,
-      models?: readonly TaggableModel[],
+      modelTags: readonly ModelTag[] = [],
       options?: EditOptions,
     ) => {
       const trimmed = content.trim();
@@ -1737,14 +1737,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         return false;
       }
       const current = sessionsRef.current.get(key)?.messages ?? [];
-      const unclear = options ? null : unclearEditedTag(current[messageIndex], trimmed, models);
-      if (unclear) {
-        toast.info(formatMsg("agent.model_tags.unclear", { tag: unclear }));
-        return false;
-      }
-      const modelTags = options
-        ? (options.modelTags ?? [])
-        : editedTags(current[messageIndex], trimmed, models);
       if (modelTags.length > MAX_MODEL_TAGS) {
         toast.info(formatMsg("agent.model_tags.limit", { count: MAX_MODEL_TAGS }));
         return false;

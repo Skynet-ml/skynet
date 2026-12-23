@@ -42,17 +42,16 @@ import {
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
 
-import { ANSWERS_TAIL, answersEnd } from "../answers-text";
 import { ModelTagLogo } from "../model-tag-token";
-import { asPlainText, modelTagKey, modelTokens, type TaggableModel } from "../model-tags";
+import { modelTagKey, sameTags, type TaggableModel } from "../model-tags";
 import type { ModelTag } from "../types";
-import { normalizeLink, parseMarkdown, schema, serializeMarkdown } from "./markdown";
+import { normalizeLink, parseMarkdown, schema, serializeMarkdown, serializeTagged } from "./markdown";
 import { markdownInputRules, markdownKeymaps } from "./rules";
+import { EXTERNAL, docModelTokens, modelsLoaded, tagRecordPlugin } from "./tag-records";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 const N = schema.nodes;
 const M = schema.marks;
-const EXTERNAL = "rich-markdown-external";
 const REPAINT = "rich-markdown-repaint";
 const MENTION = /(?<=^|\s)@[^\s@]+/g;
 // The backend's skill mention pattern (skills.py `_MENTION_RE`).
@@ -118,7 +117,7 @@ export interface EditorPaint {
   mentions: boolean;
   /** Installed skill names; only these `$name` tokens get the token style. */
   skills: readonly string[];
-  /** Models that the text can tag as `@name` or `@name effort`. Keep one array while the list is the same. */
+  /** Models that the user can tag by typing `@name` or `@name effort`. Keep one array while the list is the same. */
   models: readonly TaggableModel[];
 }
 
@@ -130,7 +129,9 @@ export interface RichEditorHandle {
 interface RichMarkdownEditorProps {
   /** The draft as Markdown. */
   value: string;
-  onChange: (text: string) => void;
+  /** The tagged models in `value`. Without it, a changed `value` has none. Text alone tags nothing. */
+  tags?: readonly ModelTag[];
+  onChange: (text: string, tags: ModelTag[]) => void;
   /** Runs before the editor's own keys; true means the host handled the key. */
   onKeyDown?: (event: KeyboardEvent, view: EditorView) => boolean;
   /** Runs before the editor's own paste; true means the host handled it. */
@@ -154,66 +155,22 @@ interface RichMarkdownEditorProps {
   handleRef?: React.Ref<RichEditorHandle>;
 }
 
-/** Where the answers to the agent's questions end in a document, as `answersEnd` in a text. */
-function docAnswersEnd(doc: PMNode): number {
-  let end = 0;
-  doc.descendants((node, pos) => {
-    if (!node.isTextblock) return;
-    const text = node.textBetween(0, node.content.size, "", "\ufffc");
-    const at = answersEnd(text);
-    if (text.includes(ANSWERS_TAIL)) end = pos + 1 + at;
-    else if (pos === 0 && at) end = doc.content.size;
-  });
-  return end;
-}
-
-/** The slice with each model tag in it broken, for a text that the user did not write. */
-function withoutTags(slice: Slice, models: readonly TaggableModel[]): Slice {
-  const walk = (content: Fragment): Fragment => {
-    const nodes: PMNode[] = [];
-    content.forEach((node) => {
-      if (node.type.spec.code || node.marks.some((m) => m.type === M.code)) nodes.push(node);
-      else if (node.isText) nodes.push(schema.text(asPlainText(node.text!, models), node.marks));
-      else nodes.push(node.copy(walk(node.content)));
-    });
-    return Fragment.fromArray(nodes);
-  };
-  return new Slice(walk(slice.content), slice.openStart, slice.openEnd);
-}
-
-/** The model tags of a document in order, with their positions in it. Inline code tags nothing. */
-export function docModelTokens(doc: PMNode, models: readonly TaggableModel[]) {
-  const out: Array<{ from: number; nameEnd: number; to: number; tag: ModelTag }> = [];
-  if (models.length) {
-    const own = docAnswersEnd(doc);
-    doc.descendants((node, pos) => {
-      if (node.type.spec.code) return false;
-      if (!node.isText || node.marks.some((m) => m.type === M.code)) return;
-      for (const { start, nameEnd, end, tag } of modelTokens(node.text!, models))
-        if (pos + start >= own)
-          out.push({ from: pos + start, nameEnd: pos + nameEnd, to: pos + end, tag });
-    });
-  }
-  return out;
-}
-
 /** Paint the slash command, `@path` mentions, `$skill` picks and `@model` tags without changing the text. */
 function paintPlugin(paintRef: React.RefObject<EditorPaint | undefined>) {
   return new Plugin({
     props: {
       decorations(state) {
         const paint = paintRef.current;
-        if (!paint) return null;
         const decos: Decoration[] = [];
         const first = state.doc.firstChild;
-        if (paint.slashLength > 0 && first?.isTextblock)
+        if (paint && paint.slashLength > 0 && first?.isTextblock)
           decos.push(
             Decoration.inline(1, 1 + Math.min(paint.slashLength, first.content.size), {
               class: TOKEN,
             }),
           );
-        const skills = new Set(paint.skills);
-        const tags = docModelTokens(state.doc, paint.models);
+        const skills = new Set(paint?.skills);
+        const tags = docModelTokens(state.doc);
         tags.forEach(({ from, nameEnd, to, tag }, index) => {
           // The number of the tag, not its position: a position would redraw the logo on every
           // key typed before it.
@@ -235,10 +192,10 @@ function paintPlugin(paintRef: React.RefObject<EditorPaint | undefined>) {
           if (to > nameEnd)
             decos.push(Decoration.inline(nameEnd, to, { class: MODEL_EFFORT, ...data }));
         });
-        if (paint.mentions || skills.size)
+        if (paint?.mentions || skills.size)
           state.doc.descendants((node, pos) => {
             if (!node.isText || node.marks.some((m) => m.type === M.code)) return;
-            if (paint.mentions)
+            if (paint?.mentions)
               for (const m of node.text!.matchAll(MENTION))
                 if (!tags.some((tag) => tag.from === pos + m.index))
                   decos.push(
@@ -286,16 +243,12 @@ function parseClipboardText(text: string, $context: { parent: PMNode }, plain: b
   return Slice.maxOpen(parseMarkdown(text).content);
 }
 
-// The last text that a composer copied. Only this text can bring its model tags along in a paste.
-let ownCopy: string | null = null;
-
 /** Copy a selection as Markdown, as the draft would send it. */
 function clipboardMarkdown(slice: Slice): string {
   const doc = schema.topNodeType.createAndFill(null, slice.content);
-  ownCopy = doc
+  return doc
     ? serializeMarkdown(doc)
     : slice.content.textBetween(0, slice.content.size, "\n\n", "\n");
-  return ownCopy;
 }
 
 /** The range of the link mark around a position, or null outside a link. */
@@ -505,6 +458,7 @@ function LinkField({
  */
 export function RichMarkdownEditor({
   value,
+  tags,
   onChange,
   onKeyDown,
   onPaste,
@@ -533,8 +487,10 @@ export function RichMarkdownEditor({
     props.current = { onChange, onKeyDown, onPaste, onSelectionChange, onFocus, onBlur };
   });
   const paintRef = React.useRef(paint);
-  // The text this editor last sent to the host; a different value came from outside.
-  const emitted = React.useRef(value);
+  // Only the first list of models tags what stands in the text; a later one could change its host.
+  const modelsSeen = React.useRef(false);
+  // The text and tags this editor last sent to the host; a different value came from outside.
+  const emitted = React.useRef({ text: value, tags: tags ?? [] });
   const [focused, setFocused] = React.useState(false);
   const [popupFocus, setPopupFocus] = React.useState(false);
   const [stylesOpen, setStylesOpen] = React.useState(false);
@@ -551,12 +507,12 @@ export function RichMarkdownEditor({
   React.useLayoutEffect(() => {
     const host = hostRef.current;
     if (!host) return;
-    // Whether the text that arrives now is from outside the composer.
-    let foreign = false;
+    const records = tagRecordPlugin(() => paintRef.current?.models ?? []);
     const view = new EditorView(host, {
       state: EditorState.create({
-        doc: parseMarkdown(value),
+        doc: parseMarkdown(value, tags),
         plugins: [
+          records.plugin,
           new Plugin({
             props: {
               handleKeyDown: (v, e) => {
@@ -572,24 +528,7 @@ export function RichMarkdownEditor({
                 v.dispatch(v.state.tr.addMark(from, to, M.link.create({ href })));
                 return true;
               },
-              transformPasted: (slice) =>
-                foreign ? withoutTags(slice, paintRef.current?.models ?? []) : slice,
-              // A part of the model's question loses its place in the answers when it is copied.
-              transformCopied: (slice, v) =>
-                v.state.selection.from < docAnswersEnd(v.state.doc) &&
-                !slice.content.textBetween(0, slice.content.size, "\n").includes(ANSWERS_TAIL)
-                  ? withoutTags(slice, paintRef.current?.models ?? [])
-                  : slice,
               handleDOMEvents: {
-                paste: (_, e) => {
-                  const text = e.clipboardData?.getData("text/plain") ?? "";
-                  foreign = text.replace(/\r\n/g, "\n") !== ownCopy;
-                  return false;
-                },
-                drop: (v) => {
-                  foreign = !v.dragging;
-                  return false;
-                },
                 focus: () => {
                   setFocused(true);
                   props.current.onFocus?.();
@@ -612,21 +551,24 @@ export function RichMarkdownEditor({
         ],
       }),
       dispatchTransaction(tr) {
-        const next = view.state.apply(tr);
+        records.stamp(tr);
+        const { state: next, transactions } = view.state.applyTransaction(tr);
         view.updateState(next);
-        if (tr.docChanged) {
+        // The first list of models can tag typed names with no change of the text.
+        const docChanged = transactions.some((one) => one.docChanged);
+        if (docChanged) {
           setEmpty(
             next.doc.textContent === "" &&
               next.doc.childCount === 1 &&
               next.doc.firstChild?.type === N.paragraph,
           );
           if (!tr.getMeta(EXTERNAL)) {
-            const text = serializeMarkdown(next.doc);
-            emitted.current = text;
-            props.current.onChange(text);
+            const sent = serializeTagged(next.doc);
+            emitted.current = sent;
+            props.current.onChange(sent.text, sent.tags);
           }
         }
-        if (tr.docChanged || tr.selectionSet) props.current.onSelectionChange?.(view);
+        if (docChanged || tr.selectionSet) props.current.onSelectionChange?.(view);
         setState(next);
       },
     });
@@ -651,19 +593,25 @@ export function RichMarkdownEditor({
   // replaces the document and puts the cursor at the end.
   React.useLayoutEffect(() => {
     const view = viewRef.current;
-    if (!view || value === emitted.current) return;
-    emitted.current = value;
-    const doc = parseMarkdown(value);
+    const last = emitted.current;
+    if (!view || (value === last.text && (!tags || sameTags(tags, last.tags)))) return;
+    emitted.current = { text: value, tags: tags ?? [] };
+    const doc = parseMarkdown(value, tags);
     const tr = view.state.tr.replaceWith(0, view.state.doc.content.size, doc.content);
     tr.setSelection(Selection.atEnd(tr.doc)).setMeta(EXTERNAL, true);
     view.dispatch(tr);
-  }, [value]);
+  }, [value, tags]);
 
   const paintKey = paint ? `${paint.slashLength}:${paint.mentions}:${paint.skills.join(" ")}` : "";
   React.useLayoutEffect(() => {
+    const canTag = (models?: readonly TaggableModel[]) => !!models?.some((m) => !m.signedOut);
+    const first = canTag(paint?.models) && !modelsSeen.current;
+    if (first) modelsSeen.current = true;
     paintRef.current = paint;
     const view = viewRef.current;
-    if (view) view.dispatch(view.state.tr.setMeta(REPAINT, true));
+    if (!view) return;
+    const tr = view.state.tr.setMeta(REPAINT, true);
+    view.dispatch(first ? modelsLoaded(tr) : tr);
     // The key holds every field of `paint` but the models.
   }, [paintKey, paint?.models]);
 

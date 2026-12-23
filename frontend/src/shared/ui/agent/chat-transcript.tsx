@@ -15,18 +15,24 @@ import { TimestampSeparator } from "./timestamp-separator";
 import { TtftIndicator } from "./ttft-indicator";
 import { UserBubble, UserBubbleEditor } from "./user-bubble";
 import { AnsweredQuestion } from "./answered-question";
-import { taggedContent } from "./tagged-content";
+import { shiftTags } from "./model-tags";
 import type {
   AgentMessage,
   AgentThinking,
   AgentToolCall,
   AnsweredItem,
   ChatCompaction,
+  ModelTag,
 } from "./types";
 
 type Pair = TranscriptPair<AgentMessage>;
 
-const editableText = (msg: AgentMessage) => taggedContent(msg.content, msg.modelTags);
+interface EditDraft {
+  text: string;
+  tags: readonly ModelTag[];
+}
+
+const NO_EDIT: EditDraft = { text: "", tags: [] };
 
 interface ChatTranscriptState {
   isEditingAny: boolean;
@@ -37,7 +43,11 @@ interface ChatTranscriptProps {
   messages: readonly AgentMessage[];
   streaming: boolean;
   /** Returns false when the edit was refused; the editor then stays open. */
-  editAndResend: (index: number, content: string) => boolean | void;
+  editAndResend: (
+    index: number,
+    content: string,
+    modelTags?: readonly ModelTag[],
+  ) => boolean | void;
   thinking?: AgentThinking;
   renderToolCall?: (call: AgentToolCall, ctx: { isRetry: boolean }) => React.ReactNode;
   isStepCall?: (call: AgentToolCall) => boolean;
@@ -109,7 +119,7 @@ export function ChatTranscript({
   answeredQuestion,
 }: ChatTranscriptProps) {
   const [editingIndex, setEditingIndex] = React.useState<number | null>(null);
-  const [editDraft, setEditDraft] = React.useState("");
+  const [editDraft, setEditDraft] = React.useState(NO_EDIT);
   const isEditingAny = editingIndex !== null;
 
   React.useEffect(() => {
@@ -164,35 +174,37 @@ export function ChatTranscript({
     if (editingIndex === null) return;
     if (editingIndex >= messages.length || messages[editingIndex]?.role !== "user") {
       setEditingIndex(null);
-      setEditDraft("");
+      setEditDraft(NO_EDIT);
     }
   }, [editingIndex, messages]);
 
-  const startEdit = React.useCallback((index: number, content: string) => {
+  const startEdit = React.useCallback(({ index, msg }: NonNullable<Pair["user"]>) => {
     setEditingIndex(index);
-    setEditDraft(content);
+    setEditDraft({ text: msg.content, tags: msg.modelTags ?? [] });
   }, []);
 
   const cancelEdit = React.useCallback(() => {
     setEditingIndex(null);
-    setEditDraft("");
+    setEditDraft(NO_EDIT);
   }, []);
 
   const submitEdit = React.useCallback(() => {
     if (editingIndex === null) return;
-    const trimmed = editDraft.trim();
+    const { text, tags } = editDraft;
+    const trimmed = text.trim();
     if (!trimmed) return;
-    if (editAndResend(editingIndex, trimmed) === false) return;
+    const sent = shiftTags(tags, -text.indexOf(trimmed), trimmed.length);
+    if (editAndResend(editingIndex, trimmed, sent) === false) return;
     setEditingIndex(null);
-    setEditDraft("");
+    setEditDraft(NO_EDIT);
   }, [editingIndex, editDraft, editAndResend]);
 
   const handleRegenerate = React.useCallback(
     (userIndex: number, userContent: string) => {
       if (streaming) return;
-      editAndResend(userIndex, userContent);
+      editAndResend(userIndex, userContent, messages[userIndex]?.modelTags);
     },
-    [streaming, editAndResend],
+    [streaming, editAndResend, messages],
   );
 
   const renderPairBody = (pair: Pair) => {
@@ -250,8 +262,9 @@ export function ChatTranscript({
             renderEditor(pair.user.index, cancelEdit)
           ) : isEditing ? (
             <UserBubbleEditor
-              value={editDraft}
-              onChange={setEditDraft}
+              value={editDraft.text}
+              tags={editDraft.tags}
+              onChange={(text, tags) => setEditDraft({ text, tags })}
               onSubmit={submitEdit}
               onCancel={cancelEdit}
               disabled={streaming}
@@ -264,7 +277,7 @@ export function ChatTranscript({
               declined={answered.declined}
               text={pair.user.msg.content}
               editable={editable && !streaming}
-              onEdit={() => pair.user && startEdit(pair.user.index, editableText(pair.user.msg))}
+              onEdit={() => pair.user && startEdit(pair.user)}
               onFork={onFork && (() => pair.user && onFork(pair.user.index))}
               createdAt={pair.user.msg.createdAt}
             />
@@ -275,7 +288,7 @@ export function ChatTranscript({
               media={pair.user.msg.media}
               modelTags={pair.user.msg.modelTags}
               editable={editable && !streaming}
-              onEdit={() => pair.user && startEdit(pair.user.index, editableText(pair.user.msg))}
+              onEdit={() => pair.user && startEdit(pair.user)}
               onFork={onFork && (() => pair.user && onFork(pair.user.index))}
             />
           ))}

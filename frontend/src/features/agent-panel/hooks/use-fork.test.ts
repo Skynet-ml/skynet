@@ -95,8 +95,8 @@ async function mountFork(typed: string, messages: unknown[] = chat): Promise<Har
       liveChatRef,
       draft,
       setDraft,
-      setDraftPins: (pins) => {
-        if (Object.keys(pins).length) calls.push(`pins:${JSON.stringify(pins)}`);
+      setModelTags: (text, tags) => {
+        if (tags.length) calls.push(`tags:${text}:${JSON.stringify(tags)}`);
       },
       restoreMedia: (media) => void calls.push(`media:${media.map((m) => m.id).join(",")}`),
     });
@@ -124,13 +124,13 @@ async function forkAt(h: Harness, index: number, result: unknown) {
   });
 }
 
-test("a forked message's tags keep the host they were sent to", async () => {
-  const modelTags = [{ value: "claude-code/opus", label: "Opus 5.5 · Claude Code" }];
+test("a forked message's tags keep the host and the place they were sent with", async () => {
+  const modelTags = [{ value: "claude-code/opus", label: "Opus 5.5 · Claude Code", at: [[4, 13]] }];
   const h = await mountFork("", [{ role: "user", content: "ask @Opus 5.5", modelTags }]);
   try {
     await React.act(() => h.fork().handleFork(0));
     assert.equal(h.draft(), "ask @Opus 5.5");
-    assert.ok(h.calls.includes('pins:{"Opus 5.5":"claude-code/opus"}'));
+    assert.ok(h.calls.includes(`tags:ask @Opus 5.5:${JSON.stringify(modelTags)}`));
   } finally {
     await h.unmount();
   }
