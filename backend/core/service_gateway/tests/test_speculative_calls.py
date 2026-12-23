@@ -24,7 +24,7 @@ from ..agents.speculative_calls import (
     early_events,
     guessing,
 )
-from .test_code_mode import _Driver, _until
+from .test_code_mode import _Driver, _part, _until
 
 _READ = "read_repo_file"
 _WRITE = "write_workspace_file"
@@ -550,18 +550,6 @@ async def test_an_early_read_that_needs_the_user_has_one_row_with_its_card(monke
     assert "more" not in outcome
 
 
-def _reported(text: str) -> list[str]:
-    """Give the lines of the ``calls`` part of a script's report.
-
-    Args:
-        text: The report.
-
-    Returns:
-        One line per call.
-    """
-    return text.partition("<calls>\n")[2].partition("\n</calls>")[0].splitlines()
-
-
 async def test_the_report_lists_the_calls_of_the_script_and_not_the_early_reads() -> None:
     """A used read, a thrown away one and one that the script never makes give only the script's own calls."""
     ran: list[str] = []
@@ -588,7 +576,7 @@ async def test_the_report_lists_the_calls_of_the_script_and_not_the_early_reads(
     for seq, path in enumerate(["used", "old", "late"]):
         assert (await script.driver.call(seq, _READ, path))["ok"]
     error = (await script.driver.end(error="boom"))["error"]
-    assert _reported(error) == [f"- {_READ} ok"] * 3
+    assert _part(error, "calls").splitlines() == [f"- {_READ} ok"] * 3
     assert f"Tools called: {_READ} ×3." in error
     assert ran == ["old", "used", "never", "old", "late"]
     assert script.early.hits == 1
@@ -633,7 +621,7 @@ async def test_an_early_read_that_the_end_of_the_script_cancels_has_no_row(stop:
     stopped_at = time.monotonic()
     if stop == "halt":
         script.driver.code_mode._scripts["code-1"].halt("Stopped.", "stopped")
-        quick, slow = _reported((await script.driver.end(stopped="stopped"))["error"])
+        quick, slow = _part((await script.driver.end(stopped="stopped"))["error"], "calls").splitlines()
         assert quick.startswith(f"- {_READ} ok")
         assert slow.startswith(f"- {_READ} was interrupted")
     else:
