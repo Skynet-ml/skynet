@@ -212,6 +212,21 @@ void test("typed Markdown turns into formatting and the draft keeps the syntax",
   assert.equal(draft, "say **hi** to `x`");
 });
 
+void test("a pasted format that ends after a mention stays a format", async () => {
+  const editor = await mount("");
+  const text = "_see @src/__init__.py_ and __ask @bob__, ok";
+  const event = new dom.window.Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", {
+    value: { getData: (type: string) => (type === "text/plain" ? text : ""), files: [] },
+  });
+  await React.act(async () => {
+    editor.editor.dispatchEvent(event);
+  });
+  const draft = editor.drafts.at(-1);
+  await editor.unmount();
+  assert.equal(draft, "*see @src/__init__.py* and **ask @bob**, ok");
+});
+
 void test("a typed list marker starts a list, and an escaped star stays text", async () => {
   const list = await mount("");
   await list.type("- item");

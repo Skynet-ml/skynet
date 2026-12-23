@@ -63,7 +63,15 @@ const tokenizer = () => {
   md.inline.ruler.before("emphasis", "mention", (state, silent) => {
     if (state.src[state.pos] !== "_") return false;
     const before = state.src.slice(Math.max(0, state.pos - 500), state.pos);
-    if (!/(^|[\s*~[])@[^\s@]*$/.test(before)) return false;
+    const mention = /(?<=^|[\s*~[])@[^\s@]*$/.exec(before)?.[0];
+    if (!mention) return false;
+    // A "_" after the path can close a format that is open, as in `_see @src/a.py_`. In a last name
+    // such as `__tests__`, the path has as many at the end as at the start.
+    const after = state.src.slice(state.pos, Math.min(state.pos + 500, state.posMax));
+    const ends = !/^_+[-+./\\*~#$%&=([{]*[\p{L}\p{N}]/u.test(after);
+    const [, first = "", last = ""] = /[@/](_+)[\p{L}\p{N}](?:[^/.]*[^/._])?(_*)$/u.exec(mention) ?? [];
+    const opened = state.delimiters.some(({ marker, open }) => marker === 0x5f && open);
+    if (ends && opened && last.length >= first.length) return false;
     if (!silent) state.pending += "_";
     state.pos++;
     return true;

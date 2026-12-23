@@ -308,3 +308,38 @@ test("a mention keeps its path when the user adds a word to the text, in each wa
       if (!path.includes("*")) assert.ok(doc.textContent.endsWith(path), `${way} shows ${path}`);
     }
 });
+
+test("a sign that closes a format after a mention closes it, and the signs of a path stay", () => {
+  const tag = TAGS["@GPT-6"];
+  // Each row: the stored text, and the text that the editor writes.
+  const rows = [
+    ["_see @src/a.py_", "*see @src/a.py*"],
+    ["_see @src/a.py_ ok", "*see @src/a.py* ok"],
+    ["_see @src/a.py_, ok", "*see @src/a.py*, ok"],
+    ["(_see @src/a.py_)", "(*see @src/a.py*)"],
+    ["a/__b _see @bob_ ok", "a/\\_\\_b *see @bob* ok"],
+    ["__ask @bob__", "**ask @bob**"],
+    ["__ask @bob__ ok", "**ask @bob** ok"],
+    ["__ask @bob__. Ok", "**ask @bob**. Ok"],
+    ["__ask @bob__'s", "**ask @bob**'s"],
+    ["_see @src/__init__.py_ ok", "*see @src/__init__.py* ok"],
+    ["_see @src/_base.scss_ ok", "*see @src/_base.scss* ok"],
+    ["_see @src/__tests__ ok_", "*see @src/__tests__ ok*"],
+    ["_see @src/__tests___ ok", "*see @src/__tests__* ok"],
+    ["@src/__init__.py ok", "@src/__init__.py ok"],
+    ["@src/__init__.py_ ok", "@src/__init__.py_ ok"],
+    ["@src/__init__.py, ok", "@src/__init__.py, ok"],
+    ["@src/__tests__ ok", "@src/__tests__ ok"],
+    ["@src/__tests__/ ok", "@src/__tests__/ ok"],
+    ["@lib/_x_/y.ts ok", "@lib/_x_/y.ts ok"],
+  ] as const;
+  for (const [stored, written] of rows) {
+    assert.equal(serializeTagged(parseMarkdown(stored)).text, written, "pasted text");
+    assert.equal(serializeTagged(parseDraft(`a ${stored}`)).text, `a ${written}`, "a draft");
+    const old = serializeTagged(parseDraft(`    f(*args)\n\n${stored}`)).text;
+    assert.equal(old, `\`\`\`\nf(*args)\n\`\`\`\n\n${written}`, "an old message");
+    const tagged = parseDraft(`@GPT-6 ${stored}`, [{ ...tag, at: [[0, 6]] }] as never);
+    assert.equal(chipsOf(tagged).length, 1);
+    assert.equal(serializeTagged(tagged).text, `@GPT-6 ${written}`, "a draft with a tag");
+  }
+});
