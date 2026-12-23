@@ -6,6 +6,8 @@
  */
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { undo } from "prosemirror-history";
@@ -79,7 +81,12 @@ const chat = (id: string | null): DraftView => ({
 
 type Extra = Partial<React.ComponentProps<typeof Composer>>;
 
-async function mountPanel(first: DraftView, extra: Extra = {}, keepStorage = false) {
+async function mountPanel(
+  first: DraftView,
+  extra: Extra = {},
+  keepStorage = false,
+  Mode: typeof React.StrictMode = React.Fragment,
+) {
   if (!keepStorage) window.localStorage.clear();
   const container = document.createElement("div");
   document.body.append(container);
@@ -106,11 +113,13 @@ async function mountPanel(first: DraftView, extra: Extra = {}, keepStorage = fal
   const show = (view: DraftView) =>
     React.act(async () =>
       root.render(
-        <LocaleProvider initialLocale="en">
-          <UserPrefsProvider>
-            <Panel view={view} />
-          </UserPrefsProvider>
-        </LocaleProvider>,
+        <Mode>
+          <LocaleProvider initialLocale="en">
+            <UserPrefsProvider>
+              <Panel view={view} />
+            </UserPrefsProvider>
+          </LocaleProvider>
+        </Mode>,
       ),
     );
   await show(first);
@@ -662,6 +671,57 @@ void test("each chat keeps its Undo history over chat changes, also when text fr
   assert.equal(p.drafts().draft, "alpha");
   await undoIn(p);
   assert.equal(p.drafts().draft, "");
+  await p.unmount();
+});
+
+// `next dev` uses Strict Mode, which runs the effects of each mount two times.
+void test("text from outside stays after a chat change in Strict Mode", async () => {
+  const p = await mountPanel(chat("a"), {}, false, React.StrictMode);
+  const { draftId } = p.drafts();
+  await keys(p, "alpha");
+  await p.show(chat("b"));
+  await React.act(async () => p.drafts().setDraftOf(draftId, (text) => `${text} late`));
+  await p.show(chat("a"));
+  assert.equal(p.view().state.doc.textContent, "alpha late");
+  await keys(p, "X");
+  assert.equal(p.drafts().draft, "alpha lateX");
+  await p.unmount();
+});
+
+void test("models that load while the chat is away tag its typed name in Strict Mode", async () => {
+  const extra: Extra = {};
+  const p = await mountPanel(chat("a"), extra, false, React.StrictMode);
+  await keys(p, "@Model One ");
+  await p.show(chat("b"));
+  extra.models = listed;
+  await p.show(chat("b"));
+  await p.show(chat("a"));
+  await keys(p, "x");
+  assert.equal(p.drafts().modelTags.length, 1);
+  assert.match(chips(p.container), /^@?Model One$/);
+  await p.unmount();
+});
+
+void test("a chat change keeps no closed editor in memory", async () => {
+  setFlagsFromString("--expose-gc");
+  const collect = runInNewContext("gc") as () => void;
+  const p = await mountPanel(chat("a"));
+  const closed: Array<WeakRef<EditorView>> = [];
+  for (let round = 0; round < 10; round++) {
+    await keys(p, "x");
+    closed.push(new WeakRef(p.view()));
+    await p.show(chat("b"));
+    await p.show(chat("a"));
+  }
+  for (let pass = 0; pass < 5; pass++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    collect();
+  }
+  // React itself can hold the last tree that it showed.
+  const alive = closed.filter((view) => view.deref()).length;
+  assert.ok(alive <= 2, `${alive} of 10 closed editors are still in memory`);
+  await undoIn(p);
+  assert.equal(p.drafts().draft, "x".repeat(9), "the Undo history stays");
   await p.unmount();
 });
 

@@ -144,6 +144,12 @@ export interface KeptDocument {
   modelsSeen: boolean;
 }
 
+/**
+ * The plugins of a kept state: the two whose data it carries, tied to no editor. The plugins of
+ * an editor hold its view, so a state with them would keep each closed editor in memory.
+ */
+const KEPT_PLUGINS = [tagRecordPlugin(() => []).plugin, history()];
+
 const isBlank = (doc: PMNode) =>
   doc.textContent === "" && doc.childCount === 1 && doc.firstChild?.type === N.paragraph;
 
@@ -523,11 +529,12 @@ export function RichMarkdownEditor({
   });
   const paintRef = React.useRef(paint);
   // Only the first list of models tags what stands in the text; a later one could change its host.
-  const modelsSeen = React.useRef(kept?.modelsSeen ?? false);
+  const modelsSeen = React.useRef(false);
   // The text and tags this editor last sent to the host; a different value came from outside.
-  const emitted = React.useRef<{ text: string; tags: readonly ModelTag[] }>(
-    kept ? { text: kept.text, tags: kept.tags } : { text: value, tags: tags ?? [] },
-  );
+  const emitted = React.useRef<{ text: string; tags: readonly ModelTag[] }>({
+    text: value,
+    tags: tags ?? [],
+  });
   const [focused, setFocused] = React.useState(false);
   const [popupFocus, setPopupFocus] = React.useState(false);
   const [stylesOpen, setStylesOpen] = React.useState(false);
@@ -583,6 +590,11 @@ export function RichMarkdownEditor({
       history(),
       paintPlugin(paintRef),
     ];
+    // Strict Mode mounts two times, so each mount sets these again to match its own state.
+    modelsSeen.current = kept?.modelsSeen ?? false;
+    emitted.current = kept
+      ? { text: kept.text, tags: kept.tags }
+      : { text: value, tags: tags ?? [] };
     let state: EditorState;
     if (kept) {
       // Only the Undo history and the typed ranges have a key, so all other plugins start new.
@@ -624,7 +636,7 @@ export function RichMarkdownEditor({
       view.dispatch(view.state.tr.setSelection(Selection.atEnd(view.state.doc)));
     }
     return () => {
-      const { state } = view;
+      const state = view.state.reconfigure({ plugins: KEPT_PLUGINS });
       props.current.onClose?.({ state, ...emitted.current, modelsSeen: modelsSeen.current });
       view.destroy();
       viewRef.current = null;
