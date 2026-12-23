@@ -34,13 +34,17 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Collection
 from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Protocol
 
 from .approval_choices import approval_comments
 from .code_mode_text import (
     MAX_OUTPUT_CHARS,
+    MAX_PART_CHARS,
+    NOT_STORED,
     OUTPUT_FOLDER,
     REPORTED_CALLS,
+    STATE_NOT_KEPT,
     EndedCall,
     as_text,
     call_lines,
@@ -470,11 +474,11 @@ class _Script:
 
         Args:
             name: The tool.
-            why: The reason.
+            why: The reason, whole: the longest one is a decline comment, which the API limits.
         """
         self.refusals += 1
         if len(self.refused) < REPORTED_CALLS:
-            self.refused.append(f"{name}: {cut(why, 500)}")
+            self.refused.append(f"{name}: {why}")
 
 
 _CURRENT: ContextVar[_Call | None] = ContextVar("code_mode_call", default=None)
@@ -771,6 +775,7 @@ class CodeMode:
             "open": MAX_CONCURRENT_CALLS,
             "minutes": int(SCRIPT_SECONDS // 60),
             "compute": COMPUTE_MS // 1000,
+            "part": MAX_PART_CHARS,
             "chars": MAX_OUTPUT_CHARS,
             "days": STATE_DAYS,
         }
@@ -873,7 +878,11 @@ class CodeMode:
         Returns:
             The reply for the script.
         """
-        text = await asyncio.to_thread(self._store.read_output, path)
+        try:
+            text = await asyncio.to_thread(self._store.read_output, path)
+        except Exception:
+            logger.exception("Could not read the full text of a script's result")
+            return _throw(f"{path} could not be read. Try again later.")
         if text is None:
             return _throw(f"{path} does not exist. The chat keeps only the last long results.")
         return {"ok": True, "value": text}
@@ -1176,7 +1185,8 @@ class CodeMode:
         unsent = [str(name) for name in body.get("unsent") or []]
         awaited = [call.name for call in still_open if call.state == "running"]
         await self._settle(script, stopped=bool(script.reason or report.get("stopped")))
-        self._keep_state(body.get("state"))
+        # The calls ran, so from here no failure may take the report from the model.
+        kept = self._keep_state(body.get("state"))
         printed = [part for part in body.get("output") or [] if isinstance(part, dict)]
         error = "" if report.get("error") is None else str(report["error"])
         if report.get("stopped") == "compute":
@@ -1184,6 +1194,8 @@ class CodeMode:
         failed = bool(script.reason or error or report.get("stopped"))
         notes: list[str] = [self._notice] if self._notice else []
         self._notice = ""
+        if not kept:
+            notes.append(STATE_NOT_KEPT)
         if awaited and not failed:
             these = "this call" if len(awaited) == 1 else "these calls"
             names = name_list(awaited)
@@ -1217,7 +1229,8 @@ class CodeMode:
         value = None if failed else report.get("value")
         main = (script.reason or error or "The script was stopped.") if failed else (value or {}).get("text", "")
         name = f"{OUTPUT_FOLDER}{script.id.removeprefix('code-')}.txt"
-        text, was_cut = result_text(
+        lay_out = partial(
+            result_text,
             [part["text"] for part in printed],
             main,
             failed=failed,
@@ -1225,12 +1238,15 @@ class CodeMode:
             comments=script.comments,
             unhandled=[str(reason) for reason in report.get("rejections") or []],
             calls=calls,
-            notes=notes,
-            where=f'; `await file("{name}")` reads the text without this cut',
         )
+        text, was_cut = lay_out(notes=notes, where=f'; `await file("{name}")` reads the text without this cut')
         if was_cut:
             full = "\n".join([*(part["text"] for part in printed), main])
-            await asyncio.to_thread(self._store.write_output, name, full)
+            try:
+                await asyncio.to_thread(self._store.write_output, name, full)
+            except Exception:
+                logger.exception("Could not store the full text of a script's result")
+                text, _ = lay_out(notes=[*notes, NOT_STORED], where="")
         parts = [*printed, *([value] if value else [])]
         if not failed:
             text = text or "The script ended and showed nothing. End with a value or use log()."
@@ -1290,16 +1306,23 @@ class CodeMode:
         for call in script.calls.values():
             script.keep(call)
 
-    def _keep_state(self, state: Any) -> None:
+    def _keep_state(self, state: Any) -> bool:
         """Remember the machine that a script left, for the next turn.
 
         Args:
             state: ``{key, data}``, or ``None`` when there is nothing that can be kept.
+
+        Returns:
+            ``False`` when the state cannot be read.
         """
+        self._machine = SavedMachine(key="", data=None)
         if isinstance(state, dict):
-            self._machine = SavedMachine(key=str(state["key"]), data=base64.b64decode(state["data"]))
-        else:
-            self._machine = SavedMachine(key="", data=None)
+            try:
+                self._machine = SavedMachine(key=str(state["key"]), data=base64.b64decode(state["data"]))
+            except (KeyError, TypeError, ValueError):
+                logger.exception("Could not read the state of a script")
+                return False
+        return True
 
     def _finish(self, script: _Script, status: str, result: str, outcome: dict[str, Any]) -> None:
         """End the script's chat row once.
@@ -1320,25 +1343,26 @@ class CodeMode:
             total = sum(script.rows.values()) + script.finds
         for call in script.last:
             script.held_back[call.reads] -= 1
-            # Its tool can still run, and then the chat also needs the row's end.
-            call.show(self._emit)
         more = {
             name: script.held_back[reads]
             for name, reads in (("changes", False), ("reads", True))
             if script.held_back[reads]
         }
-        self._emit(
-            {
-                "event": "tool_end",
-                "data": {
-                    "id": script.id,
-                    "tool": RUN_CODE_TOOL,
-                    "status": status,
-                    "result": result,
-                    "outcome": {**outcome, "calls": total, **({"more": more} if more else {})},
-                },
-            }
-        )
+        end = {
+            "id": script.id,
+            "tool": RUN_CODE_TOOL,
+            "status": status,
+            "result": result,
+            "outcome": {**outcome, "calls": total, **({"more": more} if more else {})},
+        }
+        try:
+            for call in script.last:
+                # Its tool can still run, and then the chat also needs the row's end.
+                call.show(self._emit)
+            self._emit({"event": "tool_end", "data": end})
+        except Exception:
+            # Only the chat's row is wrong then: the model still gets its report.
+            logger.exception("Could not end the chat row of a script")
 
 
 def _time_text() -> str:

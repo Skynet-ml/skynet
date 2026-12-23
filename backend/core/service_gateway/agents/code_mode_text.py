@@ -33,6 +33,8 @@ _HEAD_SHARE = 0.6
 OUTPUT_FOLDER = "code-output/"
 
 CHECK_FIRST = "Before you repeat a call that can change something, check the present state."
+NOT_STORED = "Skynet could not store the full text of what is cut here, so no file has it."
+STATE_NOT_KEPT = "Skynet could not keep the variables of this script for your next reply."
 _CALLS_NOTE = f"The calls block can leave out calls that ended or did not run. {CHECK_FIRST}"
 
 _DESCRIPTION = """\
@@ -62,8 +64,8 @@ matters. Await every call: one that did not start when the script ends does not 
 - Top-level variables and functions stay for your later scripts in this chat, so keep data in variables and do not \
 fetch it again. They are lost when the machine restarts or after {days} days; the result then says so.
 - Limits: {calls} calls in a script, {open} at the same time, {minutes} minutes, and {compute} seconds of its own \
-computing (`timeout` changes that). A result longer than {chars} characters is cut; the full text is then in a file \
-that `file(path)` reads.
+computing (`timeout` changes that). Each log and the result is cut past {part} characters, and all of them together \
+past {chars}; the full text is then in a file that `file(path)` reads.
 - There are no modules, network, environment or files outside the tools, and no Intl, URL or structuredClone. \
 `toLocaleString` knows only en-US. Dates are in UTC.
 
@@ -135,7 +137,8 @@ def tool_description(
         declarations: The TypeScript declaration of each tool that the text shows.
         names: The names of all tools that a script can call.
         connectors: How many connector tools only a search shows.
-        limits: The numbers for the text: ``calls``, ``open``, ``minutes``, ``compute``, ``chars`` and ``days``.
+        limits: The numbers for the text: ``calls``, ``open``, ``minutes``, ``compute``, ``part``, ``chars`` and
+            ``days``.
 
     Returns:
         The description.
