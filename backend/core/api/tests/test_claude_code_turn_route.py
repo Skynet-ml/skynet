@@ -1132,6 +1132,41 @@ async def test_a_wake_turn_that_a_message_already_streamed_stores_nothing(waking
     assert chat.rows()[-2:] == ["one", "re: one"]
 
 
+async def test_a_wake_turn_ends_its_stream_with_done(waking_chat: _WakingChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The turn that the kept CLI began has the same end event as a message's turn.
+
+    Args:
+        waking_chat: The chat.
+        monkeypatch: Records what the streams send.
+    """
+    chat = waking_chat
+    await chat.send("one")
+    sent: list[str] = []
+    serialize = agent_mod.sse_from_events
+
+    async def recorded(source: AsyncIterator[dict[str, Any]]) -> AsyncIterator[str]:
+        """Record the stream's text.
+
+        Args:
+            source: The events.
+
+        Yields:
+            The same text.
+        """
+        async for text in serialize(source):
+            sent.append(text)
+            yield text
+
+    monkeypatch.setattr(agent_mod, "sse_from_events", recorded)
+    chat.gate.set()
+    chat.begin()
+    await chat.settle()
+    assert chat.ran[-1] == "wake"
+    ends = [text for text in sent if text.startswith(("event: done\n", "event: error\n"))]
+    assert len(ends) == 1
+    assert ends[0].startswith("event: done\n")
+
+
 async def test_a_wake_turn_with_no_reply_leaves_no_row(waking_chat: _WakingChat) -> None:
     """The hidden row goes with the reply that never came.
 

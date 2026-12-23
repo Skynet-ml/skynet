@@ -119,7 +119,7 @@ from ...service_gateway.agents.generalist import (
     get_user_input_registry,
     run_generalist_agent,
 )
-from ...service_gateway.agents.local_command_runner import STOPPED_BY_USER
+from ...service_gateway.agents.local_command_runner import STOPPED_BY_USER, chat_deleted
 from ...service_gateway.agents.next_prompt import suggest_next_prompt
 from ...service_gateway.agents.steering import (
     STEER_APPLIED_EVENT,
@@ -1067,6 +1067,16 @@ def _cli_began_a_turn(conversation_id: str) -> bool:
     return isinstance(session_id, str) and woken(session_id)
 
 
+# The end of a stream whose chat was deleted while it ran. It is not ``agent.conversation.not_found``: that code
+# says that no work began, so a setup chat sends the refused turn again by itself.
+_CHAT_DELETED_EVENT = (
+    'event: error\ndata: {"error": "This chat was deleted.", "code": "agent.conversation.deleted"}\n\n'
+)
+
+# The end of a stream that broke on the server. The page words it, as the exception's text is internal.
+_FAILED_EVENT = "event: error\ndata: {}\n\n"
+
+
 class _ChatStreamingResponse(StreamingResponse):
     """An SSE response of a chat's paid work, which the user's Stop or a delete of the chat ends."""
 
@@ -1100,7 +1110,7 @@ class _ChatStreamingResponse(StreamingResponse):
             receive: The ASGI receive channel.
             send: The ASGI send channel.
         """
-        started = ended = False
+        started = ended = told_end = False
 
         async def tracked(message: Message) -> None:
             """Send one message, and note how far the response is.
@@ -1108,8 +1118,9 @@ class _ChatStreamingResponse(StreamingResponse):
             Args:
                 message: The ASGI message.
             """
-            nonlocal started, ended
+            nonlocal started, ended, told_end
             started = True
+            told_end = told_end or message.get("body", b"").startswith((b"event: done\n", b"event: error\n"))
             ended = message["type"] == "http.response.body" and not message.get("more_body", False)
             await send(message)
 
@@ -1134,7 +1145,16 @@ class _ChatStreamingResponse(StreamingResponse):
                         await send(
                             {"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers}
                         )
-                    await send({"type": "http.response.body", "body": b"", "more_body": False})
+                    # The page that shows the chat can be another one than the page that deleted it.
+                    deleted = self._conversation_id is not None and chat_deleted(self._conversation_id)
+                    body = _CHAT_DELETED_EVENT.encode() if deleted else b""
+                    await send({"type": "http.response.body", "body": body, "more_body": False})
+        except Exception:
+            # Without an end event, the page would show a lost connection for a turn that is stored as failed.
+            if started and not told_end:
+                with contextlib.suppress(OSError):
+                    await send({"type": "http.response.body", "body": _FAILED_EVENT.encode(), "more_body": False})
+            raise
         finally:
             await self.close()
 
