@@ -228,9 +228,11 @@ _FAKE = textwrap.dedent(
                 note("item/completed", item={**spawn, "status": "completed", "receiverThreadIds": ["thr_child"]})
                 if scenario == "background_agent_no_process":
                     child_command(processId=None)
-                elif scenario == "background_agent_resumed":
+                elif scenario.startswith("background_agent_resumed"):
                     child_answer("first answer")
-                    child_input()
+                    # Codex reads the state just after the input, so it can still be the one of the first task.
+                    child_input({"background_agent_resumed_old_state": "completed",
+                                 "background_agent_resumed_closed": "shutdown"}.get(scenario, "running"))
             elif scenario == "background_known_agent":
                 child_input()
             elif scenario != "background_late":
@@ -285,12 +287,12 @@ _FAKE = textwrap.dedent(
              item={"id": "cm", "type": "agentMessage", "text": text})
         done(thread="thr_child", turn=turn)
 
-    def child_input():
+    def child_input(state="running"):
         item = {"id": "i1", "type": "collabAgentToolCall", "tool": "sendInput", "prompt": "now fix it",
                 "status": "inProgress", "receiverThreadIds": ["thr_child"]}
         note("item/started", item=item)
         child_turn("ct2")
-        note("item/completed", item={**item, "status": "completed", "agentsStates": {"thr_child": {"status": "running"}}})
+        note("item/completed", item={**item, "status": "completed", "agentsStates": {"thr_child": {"status": state}}})
 
     TERMINAL = {"id": "c1", "type": "commandExecution", "command": "npm run dev", "cwd": "/w", "commandActions": [],
                 "status": "inProgress", "processId": "7"}
@@ -1561,6 +1563,7 @@ async def test_a_command_that_a_kept_subagent_waits_for_is_not_told(
     ("scenario", "rows"),
     [
         ("background_agent_resumed", [("s1", "check tests"), ("ct2", "now fix it")]),
+        ("background_agent_resumed_old_state", [("s1", "check tests"), ("ct2", "now fix it")]),
         ("background_known_agent", [("ct2", "now fix it")]),
     ],
 )
@@ -1597,6 +1600,18 @@ async def test_a_subagent_that_got_more_input_goes_on_after_the_reply(
     await _until(lambda: bool(ends))
     outcome, report = ("cancelled", "") if stops else ("completed", "all green")
     assert ends == [BackgroundEnded("ct2", outcome, report=report, title="now fix it")]
+
+
+async def test_a_closed_subagent_ends_its_newest_task(tmp_path: Path, fake_codex: Path) -> None:
+    """A closed thread runs no turn, so that state ends the row although no turn end came.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    events = await _run(codex.CodexChatSession(str(fake_codex)), _config(tmp_path, "background_agent_resumed_closed"))
+    ended = [event for event in events if isinstance(event, ToolFinished) and event.call_id == "ct2"]
+    assert ended == [ToolFinished("ct2", "", False)]
 
 
 async def test_a_command_with_no_process_id_shows_no_stop(

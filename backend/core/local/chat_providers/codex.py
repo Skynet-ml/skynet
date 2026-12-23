@@ -133,7 +133,8 @@ _PLAN_STATUSES: dict[str, Literal["pending", "in_progress", "completed"]] = {
     "inProgress": "in_progress",
     "completed": "completed",
 }
-_SUBAGENT_DONE = {"interrupted", "completed", "errored", "shutdown", "notFound"}
+_SUBAGENT_GONE = {"shutdown", "notFound"}
+_SUBAGENT_DONE = {"interrupted", "completed", "errored", *_SUBAGENT_GONE}
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 # T3's quoteGitPatchPath escapes.
 _PATCH_ESCAPES = {
@@ -1322,6 +1323,10 @@ class CodexChatSession:
         for thread, state in states.items() if isinstance(states, dict) else ():
             call_id = self._children.get(thread)
             status = (state or {}).get("status")
+            # Codex reads the state before the child must begin the new input, and each thread sends its events
+            # alone. So the state can be the one of the task before; the end of the open turn ends this row.
+            if call_id == self._child_turns.get(thread) and status not in _SUBAGENT_GONE:
+                continue
             if call_id is not None and status in _SUBAGENT_DONE:
                 message = str((state or {}).get("message") or "")
                 failed = status in ("errored", "notFound")
