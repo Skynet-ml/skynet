@@ -7,6 +7,7 @@ import contextlib
 import json
 import random
 import re
+import string
 import threading
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
@@ -939,6 +940,7 @@ async def test_the_main_cli_gets_the_tags_in_front_of_the_message(
     assert '"codex-cli/gpt"' in message
     assert message.endswith("ask GPT to look")
     assert "codex-cli/gpt" not in seen["system_prompt"]
+    assert seen["command_note"] == ""
 
 
 async def test_a_slash_command_keeps_its_first_place(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -947,6 +949,7 @@ async def test_a_slash_command_keeps_its_first_place(monkeypatch: pytest.MonkeyP
     assert seen["fields"]["user_message"] == "/review with GPT"
     assert '"codex-cli/gpt"' in seen["system_prompt"]
     assert '"codex-cli/gpt"' in seen["command_note"]
+    assert seen["command_note"] == seen["command_note"].strip()
 
 
 async def test_a_command_with_no_tag_gets_no_note_about_an_ended_helper(
@@ -1096,10 +1099,37 @@ def test_a_text_with_no_codex_mark_stays_as_it_is(text: str) -> None:
     assert cli_turn._plain_codex_text(text) == text
 
 
+def test_each_character_that_starts_a_codex_name_makes_a_mark() -> None:
+    """Codex reads ASCII letters, digits, ``_``, ``:`` and ``-`` as a name. Other text needs no escape."""
+    characters = [chr(code) for code in range(128)] + ["é"]
+    escaped = {char for char in characters if cli_turn._plain_codex_text(f"${char}") != f"${char}"}
+    assert escaped == set(string.ascii_letters + string.digits + "_:-")
+    assert [char for char in characters if cli_turn._plain_codex_text(f"[{char}") != f"[{char}"] == ["@"]
+
+
 def test_two_texts_never_look_the_same_to_codex() -> None:
     """Each text can be read back, also one that already holds escapes or the line about them."""
     draw = random.Random(0)
-    pieces = ["\\", "$", "[", "@", "u", "0024", "005b", "005c", "\\u0024", "\\u005b", "\\u005c", "a", " ", "{", "é"]
+    pieces = [
+        "\\",
+        "$",
+        "[",
+        "@",
+        "u",
+        "0024",
+        "005b",
+        "005c",
+        "\\u0024",
+        "\\u005b",
+        "\\u005c",
+        "a",
+        "_",
+        ":",
+        "-",
+        " ",
+        "{",
+        "é",
+    ]
     note = cli_turn._CODEX_ESCAPE_NOTE
     texts = {"".join(draw.choices(pieces, k=draw.randrange(12))) for _ in range(20_000)}
     texts |= {text + note for text in list(texts)[:2_000]}
