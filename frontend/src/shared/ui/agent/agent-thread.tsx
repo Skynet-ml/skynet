@@ -7,7 +7,10 @@ import { cn } from "@/shared/lib/utils";
 import { ArrowDown } from "@/shared/ui/icons";
 
 import { ReplyLoop } from "./reply-loop";
-import { isNearBottom } from "./scroll-position";
+import { isNearBottom, THREAD_JUMP_EVENT } from "./scroll-position";
+
+// A jump ends when the thread stops scrolling for this long.
+const JUMP_IDLE_MS = 150;
 
 interface AgentThreadProps {
   children: React.ReactNode;
@@ -48,19 +51,52 @@ export function AgentThread({
   const stickToBottomRef = React.useRef(true);
   const [atBottom, setAtBottom] = React.useState(true);
 
-  const handleScroll = React.useCallback(() => {
+  const jumpTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  const readPosition = React.useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
     stickToBottomRef.current = isNearBottom(el);
     setAtBottom(stickToBottomRef.current);
   }, []);
 
+  const endJump = React.useCallback(() => {
+    clearTimeout(jumpTimer.current);
+    jumpTimer.current = undefined;
+  }, []);
+
+  // A smooth jump up starts near the bottom, where a new token would pin the thread and
+  // stop the jump. So following stays off until the jump comes to rest.
+  const startJump = React.useCallback(() => {
+    clearTimeout(jumpTimer.current);
+    stickToBottomRef.current = false;
+    jumpTimer.current = setTimeout(() => {
+      jumpTimer.current = undefined;
+      readPosition();
+    }, JUMP_IDLE_MS);
+  }, [readPosition]);
+
+  React.useEffect(() => {
+    scrollBox?.addEventListener(THREAD_JUMP_EVENT, startJump);
+    return () => {
+      scrollBox?.removeEventListener(THREAD_JUMP_EVENT, startJump);
+      endJump();
+    };
+  }, [scrollBox, startJump, endJump]);
+
+  const handleScroll = React.useCallback(() => {
+    if (jumpTimer.current === undefined) return readPosition();
+    startJump();
+    if (scrollRef.current) setAtBottom(isNearBottom(scrollRef.current));
+  }, [readPosition, startJump]);
+
   // A send means the user wants to see the reply, even when they were reading
   // history. This effect runs before the pin below, so the pin follows; the
   // scroll event from the pin then clears the jump button.
   React.useEffect(() => {
+    endJump();
     stickToBottomRef.current = true;
-  }, [followKey]);
+  }, [followKey, endJump]);
 
   React.useEffect(() => {
     const el = scrollRef.current;
@@ -68,7 +104,7 @@ export function AgentThread({
     if (stickToBottomRef.current) el.scrollTop = el.scrollHeight;
     // A chat that shrinks (a reset, a new chat) can end at the bottom
     // without a scroll event.
-    else if (isNearBottom(el)) handleScroll();
+    else if (jumpTimer.current === undefined && isNearBottom(el)) handleScroll();
   }, [children, scrollDeps, handleScroll]);
 
   // Siblings mounting below the thread (answer choices, a growing composer)
@@ -88,9 +124,10 @@ export function AgentThread({
   const jumpToLatest = React.useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
+    endJump();
     const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     el.scrollTo({ top: el.scrollHeight, behavior: reduceMotion ? "auto" : "smooth" });
-  }, []);
+  }, [endJump]);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">

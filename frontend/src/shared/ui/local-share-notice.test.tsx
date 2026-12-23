@@ -20,7 +20,7 @@ const { linkState } = await import("@/shared/hooks/use-linked-account");
 void describe("LocalShareNotice", () => {
   void it("asks for a hosted account, offers sign-in, and shows no share link", () => {
     setServerMessages(buildActiveCatalog("en"), "en");
-    const html = renderToStaticMarkup(<LocalShareNotice link="unlinked" />);
+    const html = renderToStaticMarkup(<LocalShareNotice kind="chat" link="unlinked" />);
     assert.match(html, /Sign in to a hosted account to share/);
     const links = [...html.matchAll(/<a\s[^>]*href="([^"]*)"[^>]*>(.*?)<\/a>/gs)];
     assert.equal(links.length, 1);
@@ -35,23 +35,30 @@ void describe("LocalShareNotice", () => {
 
   void it("tells a linked Mac that local items cannot share, with no sign-in link", () => {
     setServerMessages(buildActiveCatalog("en"), "en");
-    const html = renderToStaticMarkup(<LocalShareNotice link="linked" />);
+    const html = renderToStaticMarkup(<LocalShareNotice kind="chat" link="linked" />);
     assert.match(html, /Local items cannot be shared/);
     assert.match(html, /use an item in Web mode/);
     assert.doesNotMatch(html, /Sign in/);
     assert.doesNotMatch(html, /<a\s/);
   });
 
+  void it("gives an artifact no Web mode advice, because Web mode has no artifacts", () => {
+    setServerMessages(buildActiveCatalog("en"), "en");
+    const html = renderToStaticMarkup(<LocalShareNotice kind="artifact" link="linked" />);
+    assert.match(html, /other people cannot open a link to it\./);
+    assert.doesNotMatch(html, /Web mode/);
+  });
+
   void it("shows nothing while the link loads, so a linked Mac never sees sign-in flash", () => {
     setServerMessages(buildActiveCatalog("en"), "en");
     assert.equal(linkState(undefined, false), "loading");
-    assert.equal(renderToStaticMarkup(<LocalShareNotice link="loading" />), "");
+    assert.equal(renderToStaticMarkup(<LocalShareNotice kind="chat" link="loading" />), "");
   });
 
   void it("does not claim the user is signed out when the link load fails", () => {
     setServerMessages(buildActiveCatalog("en"), "en");
     assert.equal(linkState(undefined, true), "failed");
-    const html = renderToStaticMarkup(<LocalShareNotice link="failed" />);
+    const html = renderToStaticMarkup(<LocalShareNotice kind="chat" link="failed" />);
     assert.match(html, /Local items cannot be shared/);
     assert.doesNotMatch(html, /Sign in/);
     assert.doesNotMatch(html, /<a\s/);
@@ -66,7 +73,7 @@ void describe("LocalShareNotice", () => {
 
   void it("has the Hebrew copy", () => {
     setServerMessages(buildActiveCatalog("he"), "he");
-    const html = renderToStaticMarkup(<LocalShareNotice link="unlinked" />);
+    const html = renderToStaticMarkup(<LocalShareNotice kind="chat" link="unlinked" />);
     assert.match(html, /התחבר\/י לחשבון בענן כדי לשתף/);
     assert.match(html, /התחברות באתר/);
   });
@@ -75,7 +82,7 @@ void describe("LocalShareNotice", () => {
     setServerMessages(buildActiveCatalog("en"), "en");
     process.env.NEXT_PUBLIC_HOSTED_APP_URL = "http://127.0.0.1:53001";
     try {
-      const html = renderToStaticMarkup(<LocalShareNotice link="unlinked" />);
+      const html = renderToStaticMarkup(<LocalShareNotice kind="chat" link="unlinked" />);
       assert.match(html, /Sign in to a hosted account to share/);
       assert.doesNotMatch(html, /<a\s|127\.0\.0\.1/);
     } finally {

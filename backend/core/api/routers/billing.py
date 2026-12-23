@@ -352,6 +352,7 @@ class PricingTermsResponse(BaseModel):
     byok_fee_fraction: float = Field(
         description="Skynet model fee for BYOK calls, as a fraction of provider cost; currently zero."
     )
+    # Installed Mac apps still read both purchase fee fields for their Buy label, so keep them.
     purchase_fee_rate: float = Field(description="Top-up service fee, as a fraction of the top-up amount.")
     purchase_fee_fixed_cents: int = Field(description="Flat top-up service fee, in cents.")
 
