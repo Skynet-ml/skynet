@@ -151,6 +151,8 @@ interface ComposerProps {
   slash?: {
     commands: readonly SlashCommand[];
     run: (command: SlashCommand, arg: string, fromMenu: boolean) => void;
+    /** The text a command leaves in the draft; empty without it. */
+    rest?: string;
   };
   /** Items that go with the next message, such as line comments, shown above the draft. */
   chips?: React.ReactNode;
@@ -624,7 +626,7 @@ export function Composer({
     const call = parseSlashCommand(text, slash.commands);
     if (!call) return false;
     // Clear first: a command may set the draft itself (a /fork at the first message restores it).
-    onChange("");
+    onChange(slash.rest ?? "");
     if (call.command.hidden)
       // The isolates keep "/name" whole between right-to-left words.
       toast.error(msg("agent.slash.unavailable", { command: `\u2066/${call.command.name}\u2069` }));

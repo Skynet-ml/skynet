@@ -55,6 +55,8 @@ interface ChatTranscriptProps {
   trailing?: (state: ChatTranscriptState) => React.ReactNode;
   /** Told when an edit of an earlier message opens or closes, for UI outside the transcript. */
   onEditingChange?: (editing: boolean) => void;
+  /** The editor of the message at `index`, in its place; `close` ends the edit. Without it, a text-only editor. */
+  renderEditor?: (index: number, close: () => void) => React.ReactNode;
   /** Start a new chat from the message at `index`; no fork button without it. */
   onFork?: (index: number) => void;
   /** False hides the edit button of every user message, as T3 does for a CLI with no rollback. */
@@ -96,6 +98,7 @@ export function ChatTranscript({
   animatePairs,
   trailing,
   onEditingChange,
+  renderEditor,
   onFork,
   editable = true,
   renderCompaction,
@@ -241,7 +244,9 @@ export function ChatTranscript({
         {rows("before")}
         {pair.user && renderBeforeUser?.(pair.user.index)}
         {pair.user &&
-          (isEditing ? (
+          (isEditing && renderEditor ? (
+            renderEditor(pair.user.index, cancelEdit)
+          ) : isEditing ? (
             <UserBubbleEditor
               value={editDraft}
               onChange={setEditDraft}

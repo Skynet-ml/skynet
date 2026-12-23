@@ -75,8 +75,11 @@ export interface ChatMediaDraft {
    * URLs go on a chat switch. An original that did not go is deleted.
    */
   clear: (files: DraftFiles) => void;
-  /** Upload a sent message's files again into an empty draft, as a fork puts back its text. */
-  restore: (media: readonly MediaAttachment[]) => void;
+  /**
+   * Upload a sent message's files again into an empty draft, as a fork puts back its text.
+   * Files the user adds while these load replace them, or with ``keep`` go after them.
+   */
+  restore: (media: readonly MediaAttachment[], options?: { keep?: boolean }) => void;
 }
 
 /** The toast for a failed upload, from the server's status. */
@@ -384,7 +387,7 @@ export function useChatMedia(): ChatMediaDraft {
   );
 
   const restore = React.useCallback(
-    (media: readonly MediaAttachment[]) => {
+    (media: readonly MediaAttachment[], { keep = false }: { keep?: boolean } = {}) => {
       if (!media.length || itemsRef.current.length) return;
       const run = ++restoreRef.current;
       // An original sent before SKY-782 has no card to link, so its file
@@ -397,7 +400,7 @@ export function useChatMedia(): ChatMediaDraft {
       void Promise.allSettled(wanted.map((m) => fetchChatMedia(m.id))).then((blobs) => {
         setRestoring((n) => n - 1);
         // The user added files while these loaded, or the panel closed: the draft is theirs now.
-        if (run !== restoreRef.current || itemsRef.current.length) return;
+        if (run !== restoreRef.current || (itemsRef.current.length && !keep)) return;
         // A document is a file's stored original (SKY-735), not a tile. It keeps
         // its card, which the restored text keeps too. One that does not load
         // stays out, and its card goes with no path, so the toast tells the user.
@@ -438,7 +441,14 @@ export function useChatMedia(): ChatMediaDraft {
           };
           return [{ item, file }];
         });
-        update(() => added.map((a) => a.item));
+        const all = [...added.map((a) => a.item), ...itemsRef.current];
+        const over = all.slice(MAX_MEDIA_PER_MESSAGE);
+        update(() => all.slice(0, MAX_MEDIA_PER_MESSAGE));
+        if (over.length) toast.error(msg("agent.media.too_many", { max: MAX_MEDIA_PER_MESSAGE }));
+        for (const m of over) {
+          if (m.serverId) void deleteChatMedia(m.serverId);
+          freeMediaUrl(m.url);
+        }
         for (const { item, file } of added) if (file) upload(item, file);
         if (originals.length) addOriginals(originals);
       });

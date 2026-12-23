@@ -1118,7 +1118,7 @@ void test("with suggestions off, no suggestion shows and none is asked for", asy
   }
 });
 
-test("in an edit the composer takes focus, and Escape closes its menu first and the edit next", async () => {
+void test("in an edit the composer takes focus, and Escape closes its menu first and the edit next", async () => {
   let cancelled = 0;
   let reached = 0;
   const outside = () => (reached += 1);
@@ -1145,7 +1145,7 @@ test("in an edit the composer takes focus, and Escape closes its menu first and 
   }
 });
 
-test("the normal composer has no Cancel, and its menu opens above it", async () => {
+void test("the normal composer has no Cancel, and its menu opens above it", async () => {
   const composer = await mount("/", false);
   await React.act(async () => composer.editor.focus());
   const form = composer.editor.closest("form")!;
