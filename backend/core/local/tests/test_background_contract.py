@@ -22,6 +22,7 @@ from core.api.auth import AuthenticatedUser, get_authenticated_user
 from core.api.routers import agent_history, generalist_agent
 from core.api.routers import local_cli_usage as local_cli_usage_router
 from core.config import settings
+from core.local import cli_login_folders
 from core.local.chat_providers import acp_registry, kept_clis, registry
 from core.local.chat_providers.base import BackgroundEnded, ChatMode, ChatProvider, ProviderFactory, SessionConfig
 from core.local.cli_catalog import CLI_PROVIDER_IDS, CliProvider
@@ -32,11 +33,14 @@ from core.local.tests import test_chat_provider_fx as fx_fakes
 from core.local.tests import test_chat_provider_muse as muse_fakes
 from core.local.tests import test_chat_provider_opencode_v2 as opencode_fakes
 from core.local.tests import test_chat_provider_pi as pi_fakes
+from core.local.tests import test_cli_login_folders as login_fakes
+from core.sandbox.environment import ExecResult
 from core.service_gateway.agents import cli_turn
 from core.service_gateway.agents.agent_program import SUBMIT_TOOL
 
 fake_cli = claude_fakes.fake_cli
 fake_codex = codex_fakes.fake_codex
+fake_vms = login_fakes._fake_vms
 
 
 @dataclass(frozen=True)
@@ -550,3 +554,69 @@ async def test_a_sign_out_ends_the_kept_cli_of_that_provider_only(
         assert len(pids) == 2
     for each in pids:
         assert await claude_fakes._gone(each)
+
+
+@pytest.mark.parametrize(
+    "result", [ExecResult(exit_code=0), ExecResult(exit_code=1), ExecResult(exit_code=0, timed_out=True)]
+)
+@pytest.mark.parametrize("cli", get_args(CliProvider))
+@pytest.mark.parametrize("provider_id", KEPT)
+async def test_only_a_sign_in_that_works_ends_the_kept_cli_of_that_provider(
+    provider_id: str,
+    cli: CliProvider,
+    result: ExecResult,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    ends: list[BackgroundEnded],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sign-in route ends the kept CLI on the API loop when the vendor's sign-in works, and only then.
+
+    Args:
+        provider_id: The provider whose CLI is kept.
+        cli: The CLI that the user signs in.
+        result: How the vendor's sign-in command ends in the fake helper VM.
+        request: Gives the provider's fake CLI.
+        tmp_path: The test's folder.
+        ends: The ends after the turn.
+        monkeypatch: Sets the Mac app's settings.
+    """
+    pid = await _keep(provider_id, request, tmp_path, ends)
+    calls = kept_clis.open_background_calls()
+    mac = login_fakes._settings(tmp_path)
+    login_fakes._install(mac, cli)
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(local_cli_usage_router, "settings", mac)
+    login_fakes.FakeEnvironment.script = lambda *_a: result
+    stops: list[tuple[str, bool]] = []
+    api_loop = asyncio.get_running_loop()
+    stop_provider = kept_clis.stop_provider
+
+    async def record_stop(stopped: str) -> None:
+        """Record the provider and whether the stop runs on the API loop, then stop it."""
+        stops.append((stopped, asyncio.get_running_loop() is api_loop))
+        await stop_provider(stopped)
+
+    monkeypatch.setattr(kept_clis, "stop_provider", record_stop)
+    app = FastAPI()
+    app.include_router(local_cli_usage_router.create_local_cli_usage_router(job_store=SimpleNamespace(engine=None)))
+    app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
+        username="local@skynet.local", role="user", groups=()
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        assert (await client.post(f"/local/cli-usage/{cli}/login")).status_code == 200
+    await codex_fakes._until(cli_login_folders._logins[cli]["task"].done)
+    # The stop was scheduled before the sign-in task ended, so it starts within these turns of the loop.
+    await asyncio.sleep(0.05)
+    assert stops == ([(CLI_PROVIDER_IDS[cli], True)] if result.ok else [])
+    if not result.ok or CLI_PROVIDER_IDS[cli] != provider_id:
+        assert kept_clis.open_background_calls() == calls
+        assert not ends
+        return
+    assert not kept_clis.kept
+    await codex_fakes._until(lambda: bool(ends))
+    assert [(end.call_id, end.outcome, end.reason) for end in ends] == [
+        (call, "lost", kept_clis.LOST_SIGNED_OUT) for call in calls
+    ]
+    assert await claude_fakes._gone(pid)

@@ -169,13 +169,14 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         return {"outcome": use_cli_reset(cli, settings)}
 
     @router.post("/local/cli-usage/{cli}/login", include_in_schema=False, dependencies=[Depends(require_local_mode)])
-    def cli_login(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, Any]:
+    async def cli_login(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, Any]:
         """Start the CLI's own sign-in in a helper VM.
 
         The CLI runs in a helper VM (``claude setup-token``, ``codex login
         --device-auth`` or ``agy login --no-browser``), nothing opens a browser
         on the host, and the app must open the returned ``url``. With no login
-        folder, the answer is ``error``.
+        folder, the answer is ``error``. A sign-in that works also stops the
+        processes that the CLI's chats keep, because they hold the old login.
 
         Args:
             cli: The CLI to sign in.
@@ -185,7 +186,13 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
             ``{status, url, user_code, seconds_left}`` from :func:`start_cli_login`.
         """
         del user
-        return start_cli_login(cli, settings)
+        loop = asyncio.get_running_loop()
+
+        def stop_kept() -> None:
+            """Stop the provider's kept CLIs on the API loop, which owns their timers and locks."""
+            asyncio.run_coroutine_threadsafe(kept_clis.stop_provider(CLI_PROVIDER_IDS[cli]), loop)
+
+        return await asyncio.to_thread(start_cli_login, cli, settings, on_signed_in=stop_kept)
 
     @router.post("/local/cli-usage/{cli}/logout", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     async def cli_logout(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:
