@@ -30,7 +30,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
-from .pi_bridge import joined_turn_stop
+from .pi_bridge import joined_turn_stop, turn_stopped
 from .read_only_tools import READ_ONLY_TOOLS
 
 logger = logging.getLogger(__name__)
@@ -58,6 +58,7 @@ MAX_PER_TURN = 64
 # A last limit: a read of a file on disk also checks that the file did not change (repo_browser.py).
 MAX_AGE_SECONDS = 30.0
 _CLOSE_WAIT_SECONDS = 1.0
+_STOP_POLL_SECONDS = 0.25
 
 
 @dataclass(eq=False)
@@ -250,6 +251,9 @@ class EarlyCalls:
 
         Returns:
             The tool's value.
+
+        Raises:
+            RuntimeError: When the turn or the script stops while the call waits for its guess.
         """
         if name not in READ_ONLY_TOOLS:
             with self.write():
@@ -257,8 +261,11 @@ class EarlyCalls:
         guess = self._take(scope, name, args)
         if guess is not None:
             try:
-                await asyncio.wait({guess.task})
-            except asyncio.CancelledError:
+                while not (await asyncio.wait({guess.task}, timeout=_STOP_POLL_SECONDS))[0]:
+                    # The guess began before the call, so it does not see the stop of the call's script.
+                    if turn_stopped():
+                        raise RuntimeError(f"The agent turn stopped before {name} finished")
+            except (asyncio.CancelledError, RuntimeError):
                 guess.cancel()
                 self.wasted += 1
                 raise

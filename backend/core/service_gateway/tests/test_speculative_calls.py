@@ -11,8 +11,10 @@ from typing import Any
 import dspy
 import pytest
 
+from ..agents import code_mode as code_mode_module
 from ..agents import speculative_calls as module
-from ..agents.generalist import ApprovalRegistry, _wrap_tool_with_approval
+from ..agents.code_mode import observe_calls
+from ..agents.generalist import ApprovalRegistry, _wrap_tool_with_approval, approval_key
 from ..agents.pi_bridge import turn_stopped
 from ..agents.read_only_tools import READ_ONLY_TOOLS
 from ..agents.speculative_calls import (
@@ -24,6 +26,7 @@ from ..agents.speculative_calls import (
     guessing,
     on_use,
 )
+from .test_code_mode import _Driver, _until
 
 _READ = "read_repo_file"
 _WRITE = "write_workspace_file"
@@ -388,3 +391,198 @@ async def test_a_guess_that_needs_the_user_shows_no_card() -> None:
     assert isinstance(guess.task.exception(), PermissionError)
     assert ran == []
     assert sent == []
+
+
+class _Script:
+    """A script whose reads can start early, with the rows that the chat gets."""
+
+    def __init__(self, read: Callable[[str], Any], *, early: bool = True, asks: bool = False) -> None:
+        """Bind code mode and the early calls to one gated read tool.
+
+        Args:
+            read: The tool's function.
+            early: Whether the setting is on.
+            asks: Whether each read waits for the user.
+        """
+        self.events: list[dict[str, Any]] = []
+        self.registry = ApprovalRegistry()
+
+        async def run(path: str) -> Any:
+            """Run the read in a thread.
+
+            Args:
+                path: The file.
+
+            Returns:
+                What the read returns.
+            """
+            return await asyncio.to_thread(read, path)
+
+        tool = _wrap_tool_with_approval(
+            dspy.Tool(run, name=_READ),
+            trust_mode="supervised",
+            registry=self.registry,
+            emit=early_events(observe_calls(self.events.append)),
+            outer_loop=asyncio.get_running_loop(),
+            needs_approval=lambda _name, _mode: asks,
+            approval_owner="user",
+        )
+        self.driver = _Driver([tool], self.events)
+        handlers = self.driver.handlers
+        self.early = handlers.early = EarlyCalls(handlers._run_tool, [_READ]) if early else None
+
+    async def guess(self, path: str) -> dict[str, Any]:
+        """Start a read early, as the trial run of the partial script does.
+
+        Args:
+            path: The file.
+
+        Returns:
+            The reply for the trial run.
+        """
+        return await self.driver.handlers.code_step({"step": "guess", "name": _READ, "args": {"path": path}, "nth": 0})
+
+    def rows(self) -> list[tuple[str, str]]:
+        """Check the events of the script's rows and list the rows.
+
+        Returns:
+            The path and the end status of each row, in the order of the chat.
+        """
+        kinds: dict[str, list[str]] = {}
+        rows: dict[str, list[str]] = {}
+        for event in self.events:
+            data = event["data"]
+            if data.get("parent_id") != "code-1":
+                continue
+            kinds.setdefault(data["id"], []).append(event["event"])
+            if event["event"] == "tool_start":
+                rows[data["id"]] = [data["arguments"]["path"]]
+            elif event["event"] == "tool_end":
+                rows[data["id"]].append(data["status"])
+        assert all(kind == ["tool_start", "tool_end"] for kind in kinds.values()), kinds
+        return [(path, status) for path, status in rows.values()]
+
+
+@pytest.mark.parametrize("fails", ["never", "early", "always"])
+@pytest.mark.parametrize("last", [1, 20], ids=["some-stay-hidden", "all-shown-at-the-end"])
+async def test_an_early_read_of_a_script_has_the_row_and_the_count_of_a_normal_one(
+    monkeypatch: pytest.MonkeyPatch, fails: str, last: int
+) -> None:
+    """Past the limit of rows too, the chat is the same with the setting on and off, and an unused read adds nothing.
+
+    Args:
+        monkeypatch: Lowers the limits.
+        fails: Which reads fail.
+        last: How many hidden rows the script's end shows.
+    """
+    monkeypatch.setattr(code_mode_module, "SHOWN_CALLS", 2)
+    monkeypatch.setattr(code_mode_module, "LAST_CALLS", last)
+
+    def read(path: str) -> dict[str, str]:
+        """Read a file, or give the error that some tools return as a value.
+
+        Args:
+            path: The file.
+
+        Returns:
+            Its text or an error.
+        """
+        if fails == "always" or (fails == "early" and guessing()):
+            return {"error": f"no {path}"}
+        return {"text": path}
+
+    seen = []
+    for on in (False, True):
+        script = _Script(read, early=on)
+        await script.driver.start()
+        for seq in range(6):
+            if on:
+                await script.guess(f"unused-{seq}")
+                assert (await script.guess(f"r{seq}"))["ok"] is (fails == "never")
+            await script.driver.call(seq, _READ, f"r{seq}")
+        await script.driver.end(value=1)
+        outcome = script.events[-1]["data"]["outcome"]
+        assert outcome["calls"] == len(script.rows()) + sum(outcome.get("more", {}).values()) == 6
+        seen.append((script.rows(), outcome))
+        if script.early is not None:
+            assert (script.early.started, script.early.hits) == (12, 6 if fails == "never" else 0)
+    assert seen[0] == seen[1]
+
+
+async def test_an_early_read_that_needs_the_user_has_one_row_with_its_card(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the real call asks, also when it is past the limit of rows.
+
+    Args:
+        monkeypatch: Lowers the limit.
+    """
+    monkeypatch.setattr(code_mode_module, "SHOWN_CALLS", 0)
+    ran: list[str] = []
+    script = _Script(ran.append, asks=True)
+    await script.driver.start()
+    assert await script.guess("a") == {"ok": False}
+    assert ran == []
+    call = asyncio.create_task(script.driver.call(0, _READ, "a"))
+    await _until(lambda: any(event["event"] == "pending_approval" for event in script.events))
+    cards = [event["data"]["id"] for event in script.events if event["event"] == "pending_approval"]
+    assert script.registry.resolve(approval_key(cards[0], "user"), True)
+    assert (await call)["ok"]
+    await script.driver.end(value=1)
+    kinds = [event["event"] for event in script.events if event["data"].get("id") == cards[0]]
+    assert kinds == ["tool_start", "pending_approval", "approval_resolved", "tool_end"]
+    assert ran == ["a"]
+    assert len(cards) == 1
+    outcome = script.events[-1]["data"]["outcome"]
+    assert outcome["calls"] == 1
+    assert "more" not in outcome
+
+
+@pytest.mark.parametrize("stop", ["halt", "close"])
+async def test_an_early_read_that_the_end_of_the_script_cancels_has_no_row(stop: str) -> None:
+    """The real call never took the result, so the chat gets no row for it, also not after the end.
+
+    A stopped script does not wait for the slow read.
+
+    Args:
+        stop: What ends the script.
+    """
+    begun, go_on, ended = threading.Event(), threading.Event(), threading.Event()
+
+    def read(path: str) -> str:
+        """Read a slow file.
+
+        Args:
+            path: The file.
+
+        Returns:
+            Its text.
+        """
+        if path == "slow":
+            begun.set()
+            go_on.wait(10)
+            ended.set()
+        return path
+
+    script = _Script(read)
+    await script.driver.start()
+    assert (await script.guess("quick"))["ok"]
+    await script.driver.call(0, _READ, "quick")
+    trial = asyncio.create_task(script.guess("slow"))
+    await _until(begun.is_set)
+    call = asyncio.create_task(script.driver.call(1, _READ, "slow"))
+    await _until(lambda: any(c.state == "running" for c in script.driver.code_mode._scripts["code-1"].calls.values()))
+    stopped_at = time.monotonic()
+    if stop == "halt":
+        script.driver.code_mode._scripts["code-1"].halt("Stopped.", "stopped")
+        await script.driver.end(stopped="stopped")
+    else:
+        await script.driver.code_mode.close()
+    assert not (await call)["ok"]
+    assert time.monotonic() - stopped_at < 5
+    sent = len(script.events)
+    go_on.set()
+    await _until(ended.is_set)
+    await trial
+    await asyncio.sleep(0.05)
+    assert len(script.events) == sent
+    assert script.rows() == [("quick", "ok")]
+    assert script.events[-1]["data"]["outcome"]["calls"] == 1
