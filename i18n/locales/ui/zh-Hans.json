@@ -3922,6 +3922,7 @@
   "localUsage.period.7": "7 天",
   "localUsage.period.30": "30 天",
   "localUsage.period.90": "90 天",
+  "localUsage.tokens.allAccounts": "以下费用和 token 为所有账户的合计。",
   "localUsage.tokens.loading": "正在读取本地 CLI 日志…",
   "localUsage.tokens.loadFailed": "无法读取费用和 token 用量。",
   "localUsage.pricesOffline": "目前无法获取模型价格，因此部分费用未显示。",

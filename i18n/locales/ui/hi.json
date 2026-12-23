@@ -3922,6 +3922,7 @@
   "localUsage.period.7": "7 दिन",
   "localUsage.period.30": "30 दिन",
   "localUsage.period.90": "90 दिन",
+  "localUsage.tokens.allAccounts": "नीचे दी गई लागत और टोकन में सभी खाते एक साथ शामिल हैं।",
   "localUsage.tokens.loading": "लोकल CLI लॉग पढ़े जा रहे हैं…",
   "localUsage.tokens.loadFailed": "लागत और टोकन का उपयोग पढ़ा नहीं जा सका।",
   "localUsage.pricesOffline": "मॉडल की कीमतें अभी उपलब्ध नहीं हैं, इसलिए कुछ लागतें नहीं दिख रही हैं।",

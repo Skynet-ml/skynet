@@ -4,14 +4,14 @@ import * as React from "react";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import type { CliProvider } from "@/features/billing";
-import { noteSignIn } from "@/features/local-runtime";
+import { ACCOUNTS_CHANGED_EVENT, noteSignIn } from "@/features/local-runtime";
 import type {
   CliLoginResult,
   CliLogoutStatus,
   CliUsageReport,
   CliResetOutcome,
 } from "../lib/cli-usage";
-import { mergeLoadingQuotas } from "../lib/cli-usage";
+import { isRefreshing, mergeLoadingQuotas } from "../lib/cli-usage";
 
 // The backend caches the Claude read for 180 s and each other CLI read for 30 s,
 // so a faster poll only reads the cache.
@@ -100,7 +100,7 @@ export async function postCliLogout(cli: CliProvider): Promise<CliLogoutStatus> 
 
 /**
  * The local CLI usage report, read again every 30 s while the page is
- * visible, and at once when it becomes visible or the window gets focus. A
+ * visible, and at once when it becomes visible, the window gets focus or an account changes. A
  * Mac app window behind another window stays "visible", so focus matters there. Hosted builds never call the
  * route: it exists only in local mode and answers 404 elsewhere. `reload`
  * reads it again at once, for example after a limit reset. `patch` changes
@@ -151,7 +151,7 @@ export function useLocalCliUsage(): {
     setLoading(false);
   }, [enabled]);
 
-  const refreshing = report?.clis.some((entry) => entry.quota.refreshing) ?? false;
+  const refreshing = isRefreshing(report);
   React.useEffect(() => {
     if (!refreshing) return;
     const timer = window.setTimeout(load, CLI_USAGE_REFRESH_MS);
@@ -169,10 +169,13 @@ export function useLocalCliUsage(): {
     };
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("focus", onVisible);
+    // An added, renamed, removed or signed-in account changes the list of limits.
+    window.addEventListener(ACCOUNTS_CHANGED_EVENT, load);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onVisible);
+      window.removeEventListener(ACCOUNTS_CHANGED_EVENT, load);
       // Drop an answer that arrives after unmount.
       request.current += 1;
     };

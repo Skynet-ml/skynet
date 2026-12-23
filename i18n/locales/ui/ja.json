@@ -3922,6 +3922,7 @@
   "localUsage.period.7": "7日間",
   "localUsage.period.30": "30日間",
   "localUsage.period.90": "90日間",
+  "localUsage.tokens.allAccounts": "以下のコストとトークンは、すべてのアカウントの合計です。",
   "localUsage.tokens.loading": "ローカルの CLI ログを読み込んでいます…",
   "localUsage.tokens.loadFailed": "コストとトークン使用量を読み込めませんでした。",
   "localUsage.pricesOffline": "現在モデルの価格を取得できないため、一部のコストは表示されません。",

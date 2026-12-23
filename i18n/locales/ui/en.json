@@ -4149,6 +4149,7 @@
   "localUsage.period.7": "7 days",
   "localUsage.period.30": "30 days",
   "localUsage.period.90": "90 days",
+  "localUsage.tokens.allAccounts": "The cost and tokens below cover all accounts together.",
   "localUsage.tokens.loading": "Reading the local CLI logs…",
   "localUsage.tokens.loadFailed": "Could not read the cost and token use.",
   "localUsage.pricesOffline": "Model prices are not available now, so some costs do not show.",

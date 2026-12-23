@@ -3922,6 +3922,7 @@
   "localUsage.period.7": "7 giorni",
   "localUsage.period.30": "30 giorni",
   "localUsage.period.90": "90 giorni",
+  "localUsage.tokens.allAccounts": "Il costo e i token qui sotto comprendono tutti gli account insieme.",
   "localUsage.tokens.loading": "Lettura dei log locali della CLI…",
   "localUsage.tokens.loadFailed": "Impossibile leggere il costo e l’uso dei token.",
   "localUsage.pricesOffline": "I prezzi dei modelli non sono disponibili ora, quindi alcuni costi non vengono mostrati.",

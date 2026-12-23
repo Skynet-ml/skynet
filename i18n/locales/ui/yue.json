@@ -3922,6 +3922,7 @@
   "localUsage.period.7": "7 日",
   "localUsage.period.30": "30 日",
   "localUsage.period.90": "90 日",
+  "localUsage.tokens.allAccounts": "以下嘅費用同 token 係所有帳戶嘅總和。",
   "localUsage.tokens.loading": "讀取緊本機 CLI 記錄…",
   "localUsage.tokens.loadFailed": "讀取唔到費用同 token 用量。",
   "localUsage.pricesOffline": "而家攞唔到模型價格，所以有啲費用冇顯示。",

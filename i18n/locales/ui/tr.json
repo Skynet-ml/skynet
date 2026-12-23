@@ -3922,6 +3922,7 @@
   "localUsage.period.7": "7 gün",
   "localUsage.period.30": "30 gün",
   "localUsage.period.90": "90 gün",
+  "localUsage.tokens.allAccounts": "Aşağıdaki maliyet ve token'lar tüm hesapların toplamıdır.",
   "localUsage.tokens.loading": "Yerel CLI günlükleri okunuyor…",
   "localUsage.tokens.loadFailed": "Maliyet ve token kullanımı okunamadı.",
   "localUsage.pricesOffline": "Model fiyatları şu anda kullanılamıyor, bu yüzden bazı maliyetler gösterilmiyor.",

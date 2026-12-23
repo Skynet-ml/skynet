@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { motion, useReducedMotion } from "motion/react";
 
 import type { CliProvider } from "@/features/billing";
-import { cliLabel, tellAccountsChanged } from "@/features/local-runtime";
+import { cliAccountName, cliLabel, tellAccountsChanged } from "@/features/local-runtime";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
@@ -61,6 +61,7 @@ import {
   signInFrom,
   signInPollActive,
   SIGN_IN_POLL_MS,
+  type CliAccountUsage,
   type CliCredits,
   type CliModelLimit,
   type CliQuotaWindow,
@@ -517,6 +518,20 @@ function CliQuota({
     </div>
   );
 }
+
+/** The limits of one account that the user added, under its name. Its sign-in is in the Providers settings. */
+function AddedAccountQuota({ entry, account, locale }: { entry: CliUsageEntry; account: CliAccountUsage; locale: string }) {
+  return (
+    <Section title={account.name}>
+      {account.quota.status === "reconnect" ? (
+        <p className="text-sm text-muted-foreground">{msg("localUsage.signedOut", { cli: cliLabel(entry.cli) })}</p>
+      ) : (
+        <CliQuota entry={{ ...entry, quota: account.quota }} locale={locale} access={null} />
+      )}
+    </Section>
+  );
+}
+
 /**
  * The plan use of a provider the user added: its limit bars, a button that allows the read of
  * its stored key, or a note that it has no plan use to show.
@@ -683,12 +698,15 @@ function TokenParts({
   provider,
   name,
   tokens,
+  manyAccounts,
   locale,
 }: {
   provider: string;
   /** The added provider's own name; absent uses the token report's name for `provider`. */
   name?: string;
   tokens: TokenUsageState;
+  /** The CLI has added accounts, and its local logs do not split the use between them. */
+  manyAccounts: boolean;
   locale: string;
 }) {
   const { report } = tokens;
@@ -716,6 +734,9 @@ function TokenParts({
           onPreset={(value) => tokens.onDays(Number(value) as UsagePeriod)}
           onCustom={tokens.onCustom}
         />
+      )}
+      {manyAccounts && report && (
+        <p className="text-xs text-muted-foreground">{msg("localUsage.tokens.allAccounts")}</p>
       )}
       {tokens.failed && <InlineErrorRow message={msg("localUsage.tokens.loadFailed")} />}
       {report?.pricing.status === "unavailable" && (
@@ -801,6 +822,7 @@ export function LocalCliUsageView({
   const added = cli ? null : providerEntry;
   const entryOf = (each: CliProvider) => report?.clis.find((item) => item.cli === each);
   const entry = cli ? entryOf(cli) : undefined;
+  const addedAccounts = entry?.accounts ?? [];
   const terminal = cli !== null && connect && report !== null && showsConnect(setups[cli], entry);
   const access = useCliAccess(
     cli,
@@ -818,6 +840,7 @@ export function LocalCliUsageView({
     !access.pending &&
     extra.length === 0 &&
     providers.length === 0 &&
+    !report.clis.some((each) => each.accounts?.length) &&
     CLI_ORDER.every((each) => showsConnect(setups[each], entryOf(each)));
   return (
     <div className="flex flex-col gap-4">
@@ -893,6 +916,12 @@ export function LocalCliUsageView({
           >
             {failed && <InlineErrorRow message={msg("localUsage.loadFailed")} />}
             {!report && loading && <QuotaSkeleton />}
+            {/* With one account, the limits need no name. */}
+            {addedAccounts.length > 0 && (
+              <div className="pb-3">
+                <SettingsHeading>{cliAccountName({ name: entry?.account_name ?? "" })}</SettingsHeading>
+              </div>
+            )}
             {/* Each body fades in on its own; an exit animation would hold the next body back. */}
             {terminal ? (
               <div
@@ -928,6 +957,10 @@ export function LocalCliUsageView({
             )}
           </motion.div>
         )}
+        {entry &&
+          addedAccounts.map((account) => (
+            <AddedAccountQuota key={account.id} entry={entry} account={account} locale={locale} />
+          ))}
         {added && (
           <div
             key={`provider-${added.id}`}
@@ -941,6 +974,7 @@ export function LocalCliUsageView({
             provider={added ? (added.usage_key ?? added.id) : shown}
             name={added?.name}
             tokens={tokens}
+            manyAccounts={addedAccounts.length > 0}
             locale={locale}
           />
         )}

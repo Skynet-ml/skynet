@@ -3922,6 +3922,7 @@
   "localUsage.period.7": "7일",
   "localUsage.period.30": "30일",
   "localUsage.period.90": "90일",
+  "localUsage.tokens.allAccounts": "아래 비용과 토큰은 모든 계정을 합한 값입니다.",
   "localUsage.tokens.loading": "로컬 CLI 로그를 읽는 중…",
   "localUsage.tokens.loadFailed": "비용과 토큰 사용량을 읽을 수 없습니다.",
   "localUsage.pricesOffline": "지금은 모델 가격을 사용할 수 없어 일부 비용이 표시되지 않습니다.",

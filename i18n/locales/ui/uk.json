@@ -3922,6 +3922,7 @@
   "localUsage.period.7": "7 днів",
   "localUsage.period.30": "30 днів",
   "localUsage.period.90": "90 днів",
+  "localUsage.tokens.allAccounts": "Вартість і токени нижче — спільні для всіх облікових записів.",
   "localUsage.tokens.loading": "Читання локальних журналів CLI…",
   "localUsage.tokens.loadFailed": "Не вдалося прочитати вартість і використання токенів.",
   "localUsage.pricesOffline": "Ціни моделей зараз недоступні, тому частина вартості не показана.",

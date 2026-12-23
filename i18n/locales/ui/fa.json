@@ -3922,6 +3922,7 @@
   "localUsage.period.7": "۷ روز",
   "localUsage.period.30": "۳۰ روز",
   "localUsage.period.90": "۹۰ روز",
+  "localUsage.tokens.allAccounts": "هزینه و توکن‌های زیر همهٔ حساب‌ها را با هم در بر می‌گیرد.",
   "localUsage.tokens.loading": "در حال خواندن گزارش‌های محلی CLI…",
   "localUsage.tokens.loadFailed": "خواندن هزینه و مصرف توکن ممکن نشد.",
   "localUsage.pricesOffline": "قیمت مدل‌ها اکنون در دسترس نیست، بنابراین برخی هزینه‌ها نمایش داده نمی‌شوند.",
