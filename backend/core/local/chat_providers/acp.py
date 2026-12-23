@@ -2209,11 +2209,14 @@ class AcpChatProvider:
         T3 ``terminalizeOpenForegroundTools`` and ``terminalizeOpenRunOwnedItems``: a completed or
         failed turn leaves subagent tools open, because their own events end them.
 
+        Unlike T3, a completed turn also leaves a command open when the agent reported no end of it. Nothing
+        proves that the command finished, so the turn shows it as lost.
+
         Args:
             status: How the prompt ended.
 
         Returns:
-            One ``ToolFinished`` for each open tool.
+            One ``ToolFinished`` for each open tool that ends with the prompt.
         """
         closed = []
         for key in self._turn_tools:
@@ -2223,11 +2226,14 @@ class AcpChatProvider:
             shown = self.normalize_tool(self._tools[key])
             if shown.get("status") in _FINISHED_STATUSES:
                 continue
-            if status != "interrupted" and self.tool_kind(shown) == "subagent":
+            kind, exit_code = self.tool_kind(shown), _exit_code(shown)
+            if status != "interrupted" and kind == "subagent":
+                continue
+            if status == "completed" and kind == "command" and exit_code is None:
                 continue
             self._finished.add(call_id)
             output = clip_output(_tool_output(shown))
-            closed.append(ToolFinished(call_id, output, status != "completed", tool_changes(shown), _exit_code(shown)))
+            closed.append(ToolFinished(call_id, output, status != "completed", tool_changes(shown), exit_code))
         return closed
 
     def _queue_closed_tools(self, status: Literal["completed", "failed", "interrupted"]) -> None:

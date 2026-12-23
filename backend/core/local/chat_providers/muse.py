@@ -879,6 +879,10 @@ class MuseChatSession:
             # A subagent or workflow outlives a turn that ends well; T3 leaves it running.
             if seen.kind in ("subagent", "workflow") and status == "completed":
                 continue
+            # Unlike T3: without an exit code nothing proves that the command finished, so the turn shows it as lost.
+            unproven = tool_presentation(seen.item)[0] == "command" and not isinstance(seen.item.get("exitCode"), int)
+            if unproven and status == "completed":
+                continue
             self._on_tool(item_id, seen.item, seen, status)
         self._turn_id = None
         self._compacting = False

@@ -1319,16 +1319,21 @@ class FxChatSession:
         T3 ``terminalizeOpenForegroundTools`` and ``terminalizeOpenRunOwnedItems``: a completed or
         failed turn leaves subagent tools open, because their own events end them.
 
+        Unlike T3, a completed turn also leaves a command open. Nothing proves that the command finished, so
+        the turn shows it as lost.
+
         Args:
             failed: Whether the prompt failed or was cancelled.
             interrupted: Whether the prompt was cancelled; this also ends subagent tools.
 
         Returns:
-            One ``ToolFinished`` for each open tool.
+            One ``ToolFinished`` for each open tool that ends with the prompt.
         """
         closed = []
         for call_id, tool in list(self._tools.items()):
             if tool.kind == "subagent" and not interrupted:
+                continue
+            if tool.kind == "command" and not failed:
                 continue
             del self._tools[call_id]
             closed.append(ToolFinished(call_id, tool.output, failed))

@@ -55,11 +55,11 @@ class _Cli:
     prompts: tuple[str, str] | None = None
     # The model of the turns.
     model: str = "default"
-    # The calls that the second turn leaves open. A CLI that ends a plain tool with its prompt leaves subagents.
+    # The calls that the second turn leaves open: a command, and a subagent where the CLI has them.
     calls: tuple[str, ...] = ("o1",)
 
 
-_ACP = _Cli(False, acp_fakes._FAKE_AGENT, "FAKE_LOG", prompts=("hello", "open-subagent"), calls=("c1",))
+_ACP = _Cli(False, acp_fakes._FAKE_AGENT, "FAKE_LOG", prompts=("hello", "open-work"), calls=("c1", "o1"))
 # Any agent of the ACP registry runs the same session class, so one stands for all of them.
 _REGISTRY_AGENT = "acp:any-agent"
 # Every chat provider. A new provider without an entry fails the first test.
@@ -98,15 +98,15 @@ CLIS = {
         "FAKE_MUSE_LOG",
         {"FAKE_MUSE_SCENARIO": "text"},
         {"FAKE_MUSE_SCENARIO": "open"},
-        calls=("s1", "s2"),
+        calls=("t1", "s1", "s2"),
     ),
     "fx": _Cli(
         False,
         fx_fakes._FAKE,
         "FAKE_FX_LOG",
         {"FAKE_FX_SCENARIO": "text"},
-        {"FAKE_FX_SCENARIO": "opensubagent"},
-        calls=("s1",),
+        {"FAKE_FX_SCENARIO": "openwork"},
+        calls=("s1", "o1"),
     ),
 }
 KEPT = tuple(name for name, cli in CLIS.items() if cli.keeps)
