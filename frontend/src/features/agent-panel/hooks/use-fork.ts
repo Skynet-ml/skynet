@@ -8,9 +8,10 @@ import { toast } from "react-toastify";
 
 import { msg } from "@/shared/lib/messages";
 import type { MediaAttachment } from "@/shared/ui/agent/media-attachments";
+import type { ModelTag } from "@/shared/ui/agent/types";
 
 import { forkConversation, loadConversation } from "../lib/conversation-api";
-import { forkOpening, forkSlice } from "../lib/fork";
+import { forkOpening, forkSlice, type ForkSlice } from "../lib/fork";
 import type { ConversationStoreState } from "./use-conversation-store";
 import type { GeneralistAgentState } from "./use-generalist-agent";
 
@@ -27,10 +28,20 @@ interface UseForkArgs {
   setDraft: React.Dispatch<React.SetStateAction<string>>;
   /** Puts the forked message's media into the composer when it has none. */
   restoreMedia: (media: readonly MediaAttachment[]) => void;
+  /** Puts the forked message's tagged models into the composer. */
+  restoreModelTags: (tags: readonly ModelTag[]) => void;
 }
 
 /** Fork the chat on view at a message index; `forking` is true while the calls run. */
-export function useFork({ agent, store, liveChatRef, draft, setDraft, restoreMedia }: UseForkArgs) {
+export function useFork({
+  agent,
+  store,
+  liveChatRef,
+  draft,
+  setDraft,
+  restoreMedia,
+  restoreModelTags,
+}: UseForkArgs) {
   const forkingRef = React.useRef(false);
   // A fork ends after its calls, so it reads the text typed in the meantime.
   const draftRef = React.useRef(draft);
@@ -39,12 +50,13 @@ export function useFork({ agent, store, liveChatRef, draft, setDraft, restoreMed
   });
   // Typed text stays, and then the message's media stays out with its text.
   const fillComposer = React.useCallback(
-    (slice: { draft: string; media: readonly MediaAttachment[] }) => {
+    (slice: Omit<ForkSlice, "history">) => {
       if (draftRef.current.trim()) return;
       setDraft(slice.draft);
       restoreMedia(slice.media);
+      restoreModelTags(slice.modelTags);
     },
-    [setDraft, restoreMedia],
+    [setDraft, restoreMedia, restoreModelTags],
   );
   const [forking, setForking] = React.useState(false);
   const handleFork = React.useCallback(

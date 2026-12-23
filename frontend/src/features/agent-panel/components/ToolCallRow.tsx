@@ -128,6 +128,7 @@ export function ToolCallRow({
   const isSubagent = payload.kind === "subagent" || subagentCalls !== undefined;
   // A background subagent's call ends at once; its time would read "0s" while it works on.
   const background = payload.background === true;
+  const followUp = isSubagent && Boolean(args.helper);
   const elapsed = useElapsedMs(isSubagent && !background ? call : null);
   const canStop = isSubagent && call.status === "running" && Boolean(onStop);
   const canOpen = isSubagent && Boolean(onOpen);
@@ -208,6 +209,7 @@ export function ToolCallRow({
           {elapsed !== null && (
             <span className="shrink-0 tabular-nums opacity-70">{formatElapsed(elapsed)}</span>
           )}
+          {followUp && <span className="shrink-0 opacity-70">{msg("agent.subagent.follow_up")}</span>}
           {background && <span className="shrink-0 opacity-70">{msg("agent.subagent.background")}</span>}
         </>
       }

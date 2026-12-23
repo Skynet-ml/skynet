@@ -1580,3 +1580,33 @@ test("a reload leaves a failed turn on view with its error", async () => {
     await unmount();
   }
 });
+
+test("a turn sends its tagged models, and an edit and a retry send them again", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const modelTags = [{ value: "codex-cli/gpt", label: "GPT-6 · Codex" }];
+  try {
+    await act(() => agent().send("ask GPT-6", undefined, { modelTags }));
+    assert.deepEqual(calls[0]!.req.model_tags, modelTags);
+    assert.deepEqual(agent().messages[0]?.modelTags, modelTags);
+    await act(() => {
+      calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "ask" });
+      calls[0]!.handlers.onDone!(done);
+    });
+    await act(() => agent().editAndResend(0, "ask GPT-6 again"));
+    assert.deepEqual(calls[1]!.req.model_tags, modelTags);
+    await act(() => agent().retry());
+    assert.deepEqual(calls[2]!.req.model_tags, modelTags);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a turn with no tagged models sends none, whatever its text says", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("ask @GPT-6"));
+    assert.equal("model_tags" in calls[0]!.req, false);
+  } finally {
+    await unmount();
+  }
+});

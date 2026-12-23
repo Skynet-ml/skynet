@@ -37,6 +37,7 @@ CORE_TOOLS = frozenset(
         "TodoWrite",
         "Skill",
         "subagent",
+        "subagent_tasks",
         "update_wizard_state",
         "exec_command",
         "write_stdin",

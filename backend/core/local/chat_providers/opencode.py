@@ -50,6 +50,7 @@ from core.local.chat_providers.base import (
     ProviderModel,
     ReasoningDelta,
     SessionConfig,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolKind,
@@ -72,6 +73,7 @@ _REQUEST_TIMEOUT_SECONDS = 30.0
 _ABORT_TIMEOUT_SECONDS = 10.0
 _COMMAND = re.compile(r"/(\S+)(?:\s+([\s\S]*))?")
 _STOP_GRACE_SECONDS = 1.0
+_NOTE_HEAD = "This note from Skynet belongs to the user's next command, "
 _OUTPUT_TAIL = 4000
 _LISTENING = re.compile(r"server listening on\s+(https?://\S+)", re.IGNORECASE)
 _ALWAYS_ALLOWED = ("question", "read", "glob", "grep", "lsp", "todowrite", "task", "skill")
@@ -331,6 +333,19 @@ def _typed_user_message(entry: Any) -> bool:
     return not parts or any(part.get("type") != "text" or not part.get("synthetic") for part in parts)
 
 
+def _is_note(entry: Any) -> bool:
+    """Tell whether a stored message is Skynet's note for the command after it.
+
+    Args:
+        entry: One entry of ``GET /session/{id}/message``.
+
+    Returns:
+        Whether it is such a note.
+    """
+    parts = entry.get("parts") if isinstance(entry, dict) else None
+    return bool(parts) and str(parts[0].get("text") or "").startswith(_NOTE_HEAD)
+
+
 def _error_message(error: Any) -> str:
     """Read a readable message from an OpenCode error (T3 ``openCodeErrorMessage``).
 
@@ -553,10 +568,14 @@ class OpenCodeSession:
         body: dict[str, Any] = {}
         if rollback_turns > 0:
             messages = await self._call("GET", f"/session/{session_id}/message") or []
-            users = [str(entry["info"]["id"]) for entry in messages if _typed_user_message(entry)]
+            users = [index for index, entry in enumerate(messages) if _typed_user_message(entry)]
             if len(users) < rollback_turns:
                 raise OpenCodeError("The OpenCode fork or rewind boundary is no longer available.")
-            body["messageID"] = users[-rollback_turns]
+            index = users[-rollback_turns]
+            # A command's note goes with it, or a later turn would read the tags again.
+            while index and _is_note(messages[index - 1]):
+                index -= 1
+            body["messageID"] = str(messages[index]["info"]["id"])
         fork = await self._call("POST", f"/session/{session_id}/fork", body)
         return str(fork["id"])
 
@@ -624,6 +643,12 @@ class OpenCodeSession:
             self._prompt = await self._prompt_options(config, model)
             parts = [{"type": "text", "text": prompt}, *file_parts(config.attachments)]
             command = await self._find_command(prompt)
+            if command and config.command_note and not self._interrupted:
+                # A command takes no ``system`` text, and OpenCode runs the shell spans of a template after it
+                # fills in the arguments. A message of its own is never expanded, and the model still reads it.
+                note = f"{_NOTE_HEAD}/{command[0]}.\n\n{config.command_note}"
+                body = {"noReply": True, "parts": [{"type": "text", "text": note, "synthetic": True}]}
+                await self._call("POST", f"/session/{self._session_id}/message", {**self._prompt, **body})
             sent = not self._interrupted
             if sent and command:
                 self._tasks.append(asyncio.create_task(self._send_command(*command, parts)))
@@ -1064,6 +1089,8 @@ class OpenCodeSession:
             return []
         finally:
             await self.close()
+        if listing.get("connected") == []:
+            return SignedOutModels()
         connected = set(listing.get("connected") or [])
         models = [
             ProviderModel(f"{provider['id']}/{model['id']}", str(model["name"]))

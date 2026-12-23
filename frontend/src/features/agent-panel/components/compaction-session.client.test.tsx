@@ -45,6 +45,12 @@ dom.window.matchMedia = (query: string) =>
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
   buildActiveCatalog("en");
 
+// The provider-logo styles read these from the global scope when they load.
+Object.assign(globalThis, {
+  matchMedia: dom.window.matchMedia,
+  customElements: dom.window.customElements,
+});
+
 const { createRoot } = await import("react-dom/client");
 const { CompactionHold, CompactionMarker, CompactionStatus } = await import("./CompactionRow");
 const { SessionStatsCard, useSessionCard } = await import("./SessionStatsCard");

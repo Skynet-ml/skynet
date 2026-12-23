@@ -198,20 +198,25 @@ def test_the_host_cli_models_route_lists_the_signed_in_rows(monkeypatch: pytest.
     """
     rows = [{"value": _PICK, "label": "Haiku"}, {"value": _CODEX_PICK, "label": "GPT-6.3 Astra"}]
 
-    async def models() -> list[dict[str, str]]:
-        """Return the fixed rows.
+    signed_out = [{"provider": "codex-cli", "provider_label": "Codex"}]
+
+    async def listing() -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+        """Return the fixed listing.
 
         Returns:
-            The rows.
+            The rows and the signed-out CLIs.
         """
-        return rows
+        return rows, signed_out
 
-    monkeypatch.setattr(local_runtime.registry, "host_cli_models", models)
+    monkeypatch.setattr(local_runtime.registry, "host_cli_listing", listing)
     app = FastAPI()
     app.include_router(local_runtime.create_local_runtime_router())
     app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username=_USER, role="user", groups=())
     monkeypatch.setattr(local_runtime.settings, "local_mode", True)
-    assert TestClient(app).get("/local/host-cli/models").json() == {"models": rows}
+    assert TestClient(app).get("/local/host-cli/models").json() == {
+        "models": rows,
+        "signed_out": signed_out,
+    }
     monkeypatch.setattr(local_runtime.settings, "local_mode", False)
     assert TestClient(app).get("/local/host-cli/models").status_code == 404
 
@@ -700,6 +705,7 @@ class _WakingChat:
         self.wake: Any = None
         self.lost: Any = None
         self.auth_headers: list[str | None] = []
+        self.tags: list[Any] = []
         self.break_first = False
 
     async def turn(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
@@ -714,6 +720,7 @@ class _WakingChat:
         cli = kwargs["cli_settings"]
         self.wake, self.lost = cli.on_wake, cli.on_lost
         self.auth_headers.append(kwargs["auth_header"])
+        self.tags.append(kwargs["model_tags"])
         self.ran.append("wake" if cli.wake else kwargs["user_message"])
         self.started.set()
         if cli.wake or kwargs["user_message"] == "slow":
@@ -852,6 +859,25 @@ def waking_chat(client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPa
     session_file.parent.mkdir(parents=True, exist_ok=True)
     session_file.write_text(json.dumps({"provider": "claude-code", "cwd": "/r", "resume_id": "s-1"}), encoding="utf-8")
     return chat
+
+
+async def test_a_wake_turn_carries_no_tag_of_the_message_before_it(waking_chat: _WakingChat) -> None:
+    """The user typed nothing for that turn, so nothing in it asks for the tagged model again.
+
+    Args:
+        waking_chat: The chat.
+    """
+    chat = waking_chat
+    tag = {"value": "codex-cli/gpt", "label": "GPT"}
+    await chat.send("one", model_tags=[tag])
+    chat.gate.set()
+    chat.begin()
+    await chat.settle()
+    assert chat.ran[-2:] == ["one", "wake"]
+    assert chat.tags[-2:] == [[tag], []]
+    with Session(chat.engine) as session:
+        [row] = session.query(AgentMessageModel).filter_by(content=agent_mod._WAKE_MARK).all()
+        assert "model_tags" not in (row.router_metadata or {})
 
 
 async def test_a_message_sent_during_a_wake_turn_is_stored_and_runs_after_it(waking_chat: _WakingChat) -> None:

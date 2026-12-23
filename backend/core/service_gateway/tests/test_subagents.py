@@ -41,6 +41,7 @@ from core.service_gateway.agents import generalist, pi_bridge, pi_react, subagen
 from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.host_shell import SCRATCH_PATH_REFUSAL, request_folder_tool, use_folder_tool
 from core.service_gateway.agents.secret_request import secret_request_tool
+from core.service_gateway.agents.subagent_runs import SUBAGENT_BEGAN_EVENT, SUBAGENT_COLLECTED_EVENT
 from core.service_gateway.agents.subagents import (
     BALANCE_RAN_OUT,
     STOPPED_REPORT,
@@ -62,6 +63,22 @@ from core.service_gateway.agents.subagents import (
 from core.service_gateway.agents.todo_tools import todo_tool
 from core.service_gateway.tests.test_pi_react import _ScriptedLM, _simulated_pi
 from core.storage.models import AgentApprovalModel, Base
+
+
+def _report(text: str) -> str:
+    """Take the helper id and the warning about a shared folder off the end of the text that a finished subagent gives its parent.
+
+    Args:
+        text: The tool's result.
+
+    Returns:
+        The subagent's report.
+    """
+    report, found = re.subn(
+        r"(\n\n\(This subagent can change files [^)]*\))?\n\n\(helper id: [0-9a-f]{12}\)$", "", text
+    )
+    assert found == 1, text
+    return report
 
 
 def _entry(
@@ -247,7 +264,7 @@ async def test_a_plain_subagent_call_runs_on_the_parent_route(
         binary="pi",
     )
 
-    assert await asyncio.to_thread(tool, task="x") == "ok"
+    assert _report(await asyncio.to_thread(tool, task="x")) == "ok"
     expected = {
         ("openrouter/a/parent", "medium"): {"reasoning_effort": "medium"},
         ("openrouter/a/parent", "none"): {"reasoning_effort": "none"},
@@ -573,12 +590,25 @@ async def _report_ok(program: AgentProgram, inputs: dict[str, Any], lm: Any, **_
     return {"report": "ok"}
 
 
+class _Events(list[dict[str, Any]]):
+    """The turn's streamed events, without the internal marks that the router keeps off the stream."""
+
+    def append(self, event: dict[str, Any], /) -> None:
+        """Record one event that the client can get.
+
+        Args:
+            event: The event.
+        """
+        if event["event"] not in {SUBAGENT_BEGAN_EVENT, SUBAGENT_COLLECTED_EVENT}:
+            super().append(event)
+
+
 class _Turn:
     """A fake turn: records events, routed configs and built LMs."""
 
     def __init__(self) -> None:
         """Start with nothing recorded."""
-        self.events: list[dict[str, Any]] = []
+        self.events = _Events()
         self.routed: list[tuple[str, str | None]] = []
         self.usage_sink: list[Any] = []
 
@@ -708,7 +738,7 @@ async def test_subagent_runs_nested_with_metering_and_nested_rows(monkeypatch: p
 
     report = await asyncio.to_thread(tool, task="x", model="openrouter/b/wide", effort="high")
 
-    assert report == "report: found x"
+    assert _report(report) == "report: found x"
     assert turn.routed == [("openrouter/b/wide", "high")]
     assert turn.usage_sink == lms == [("lm", "openrouter/b/wide")]
     assert set(programs[0].tools) == {"lookup", "submit"}
@@ -720,9 +750,11 @@ async def test_subagent_runs_nested_with_metering_and_nested_rows(monkeypatch: p
         "arguments": {"task": "x", "model": "openrouter/b/wide", "effort": "high"},
         "kind": "subagent",
         "stoppable": False,
+        "uncollected": True,
+        "not_started": True,
     }
     assert inner["data"]["parent_id"] == start["data"]["id"]
-    assert end["data"] == {"id": start["data"]["id"], "tool": SUBAGENT_TOOL, "status": "ok", "result": report}
+    assert end["data"] == {"id": start["data"]["id"], "tool": SUBAGENT_TOOL, "status": "ok", "result": _report(report)}
 
 
 async def test_subagent_defaults_to_the_parent_model_and_effort(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -820,9 +852,9 @@ async def test_an_empty_report_reads_as_no_answer(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(subagents, "run_react_program_on_pi", silent)
     report = await asyncio.to_thread(tool, task="x")
-    assert report == "The subagent gave no answer."
+    assert _report(report) == "The subagent gave no answer."
     assert turn.events[-1]["data"]["status"] == "ok"
-    assert turn.events[-1]["data"]["result"] == report
+    assert turn.events[-1]["data"]["result"] == _report(report)
 
 
 async def test_subagent_runs_as_a_nested_pi_turn(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -977,7 +1009,7 @@ async def test_subagent_text_thinking_and_tool_end_carry_the_parent_id(monkeypat
 
     report = await asyncio.to_thread(tool, task="x")
 
-    assert report == "done x"
+    assert _report(report) == "done x"
     call_id = turn.events[0]["data"]["id"]
     shown = [
         (e["event"], e["data"].get("chunk") or e["data"].get("id"), e["data"].get("parent_id")) for e in turn.events
@@ -1009,7 +1041,7 @@ async def test_stopping_one_subagent_reports_stopped_and_the_parent_goes_on(monk
     assert get_subagent_stops().stop(call_id, "someone-else") == "forbidden"
     assert get_subagent_stops().stop(call_id, "u") == "stopped"
 
-    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    assert _report(await asyncio.wait_for(running, 5)) == STOPPED_REPORT
     assert turn.events[-1]["data"] == {
         "id": call_id,
         "tool": SUBAGENT_TOOL,
@@ -1017,7 +1049,7 @@ async def test_stopping_one_subagent_reports_stopped_and_the_parent_goes_on(monk
         "result": STOPPED_REPORT,
     }
     assert get_subagent_stops().stop(call_id, "u") == "unknown"
-    assert await asyncio.to_thread(tool, task="next") == "done next"
+    assert _report(await asyncio.to_thread(tool, task="next")) == "done next"
 
 
 async def test_a_stop_that_comes_with_the_report_still_reports_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1047,7 +1079,7 @@ async def test_a_stop_that_comes_with_the_report_still_reports_stopped(monkeypat
 
     monkeypatch.setattr(subagents, "run_react_program_on_pi", stop_then_report)
 
-    assert await asyncio.to_thread(tool, task="x") == STOPPED_REPORT
+    assert _report(await asyncio.to_thread(tool, task="x")) == STOPPED_REPORT
     assert outcomes == ["stopped"]
     assert turn.events[0]["data"]["stoppable"] is True
     assert turn.events[-1]["data"]["status"] == "stopped"
@@ -1080,7 +1112,7 @@ async def test_the_hosted_route_stops_a_remote_pi_subagent(monkeypatch: pytest.M
     ]
 
     assert [(r.status_code, r.json()) for r in responses] == [(200, {"outcome": "cancelled"})]
-    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    assert _report(await asyncio.wait_for(running, 5)) == STOPPED_REPORT
     unknown = await asyncio.to_thread(
         client.post, "/optimizations/generalist-agent/subagent-stop", json={"call_id": running_ids[0]}
     )
@@ -1191,7 +1223,7 @@ async def test_a_stop_through_another_api_task_stops_the_subagent(
 
     assert await other_task.stop_elsewhere(call_id, "someone-else") is False
     assert await other_task.stop_elsewhere(call_id, "u") is True
-    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    assert _report(await asyncio.wait_for(running, 5)) == STOPPED_REPORT
     assert turn.events[-1]["data"]["status"] == "stopped"
     assert await other_task.stop_elsewhere(call_id, "u") is False
     with Session(engine) as session:
@@ -1277,7 +1309,7 @@ async def test_a_subagent_stop_reaches_its_own_tool_threads(monkeypatch: pytest.
 
     assert get_subagent_stops().stop(turn.events[0]["data"]["id"], "u") == "stopped"
 
-    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    assert _report(await asyncio.wait_for(running, 5)) == STOPPED_REPORT
     assert await asyncio.to_thread(saw_stop.wait, 5)
     assert not pi_bridge.turn_stopped()
 
@@ -1302,7 +1334,7 @@ async def test_a_confirmed_stop_wins_over_a_turn_stop(monkeypatch: pytest.Monkey
     assert get_subagent_stops().stop(call_id, "u") == "stopped"
     turn_stop.set()
 
-    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    assert _report(await asyncio.wait_for(running, 5)) == STOPPED_REPORT
     assert turn.events[-1]["data"]["status"] == "stopped"
 
 
@@ -1369,7 +1401,7 @@ async def test_subagent_gets_no_ask_user_or_set_environment(monkeypatch: pytest.
         )
     )
 
-    assert await asyncio.to_thread(tools[-1], task="x") == "ok"
+    assert _report(await asyncio.to_thread(tools[-1], task="x")) == "ok"
 
     assert set(programs[0].tools) == {"lookup", "submit"}
     question = {
@@ -1447,7 +1479,7 @@ async def test_a_subagents_scratch_refusal_names_no_tool_it_lacks(monkeypatch: p
         exclude=generalist.SUBAGENT_EXCLUDED_TOOLS,
     )
 
-    assert await asyncio.to_thread(tool, task="x") == "ok"
+    assert _report(await asyncio.to_thread(tool, task="x")) == "ok"
 
     named = sorted(name for name in generalist.SUBAGENT_EXCLUDED_TOOLS if re.search(rf"\b{name}\b", results[0]))
     assert named == []
@@ -1654,7 +1686,7 @@ async def test_subagent_gets_the_parents_environment_instructions(monkeypatch: p
     # The parent fills its notes after the tool is built.
     notes.extend(["HOST SHELL: run commands in /work.", "SKILLS: deploy, review."])
 
-    assert await asyncio.to_thread(tool, task="x") == "ok"
+    assert _report(await asyncio.to_thread(tool, task="x")) == "ok"
 
     instructions = programs[0].signature.instructions
     # A Mac app Pi subagent gets the same instructions as its system prompt.
@@ -2281,7 +2313,7 @@ async def test_subagents_of_one_reply_run_at_the_same_time_and_answer_in_call_or
         took = time.monotonic() - begin
     finally:
         await fanout.close()
-    assert [reply["text"] for reply in replies] == ["done 1.5", "done 1.0", "done 0.5"]
+    assert [_report(reply["text"]) for reply in replies] == ["done 1.5", "done 1.0", "done 0.5"]
     # The sum is 3 s; the margin is for a loaded CI box.
     assert 1.5 <= took < 2.5, took
     assert len(fanout.turn.usage_sink) == 3
@@ -2320,7 +2352,7 @@ async def test_more_subagents_than_the_shared_thread_pool_run_at_the_same_time(
         replies = await asyncio.wait_for(fanout.call(*(str(index) for index in range(6))), 10)
     finally:
         await fanout.close()
-    assert [reply["text"] for reply in replies] == [f"found {index}" for index in range(6)]
+    assert [_report(reply["text"]) for reply in replies] == [f"found {index}" for index in range(6)]
 
 
 async def test_one_failing_subagent_does_not_cancel_its_siblings(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2334,10 +2366,10 @@ async def test_one_failing_subagent_does_not_cancel_its_siblings(monkeypatch: py
         replies = await fanout.call("0.3", "fail", "0.2")
     finally:
         await fanout.close()
-    assert replies[0] == {"ok": True, "text": "done 0.3", "terminate": False}
+    assert {**replies[0], "text": _report(replies[0]["text"])} == {"ok": True, "text": "done 0.3", "terminate": False}
     assert replies[1]["ok"] is False
     assert "the subagent broke" in replies[1]["error"]
-    assert replies[2] == {"ok": True, "text": "done 0.2", "terminate": False}
+    assert _report(replies[2]["text"]) == "done 0.2"
     assert fanout.cancelled == []
     ends = {
         event["data"]["id"]: event["data"]["status"] for event in fanout.turn.events if event["event"] == "tool_end"
@@ -2384,9 +2416,9 @@ async def test_a_subagent_with_no_headroom_returns_no_credit_and_its_siblings_go
         await fanout.close()
     assert refused["ok"] is False
     assert "balance is too low" in refused["error"]
-    assert [reply["text"] for reply in reports] == ["done 0.6", "done 0.6"]
+    assert [_report(reply["text"]) for reply in reports] == ["done 0.6", "done 0.6"]
     # The refused subagent shows no row and starts no nested turn; the ended ones gave their headroom back.
-    assert after["text"] == "done 0.1"
+    assert _report(after["text"]) == "done 0.1"
     assert fanout.started == 3
     assert list(fanout.call_ids()) == ["0.6", "0.1"]
 
@@ -2405,8 +2437,8 @@ async def test_stopping_one_subagent_leaves_its_siblings_running(monkeypatch: py
         stopped, finished = await asyncio.wait_for(replies, 10)
     finally:
         await fanout.close()
-    assert stopped["text"] == STOPPED_REPORT
-    assert finished["text"] == "done 1.0"
+    assert _report(stopped["text"]) == STOPPED_REPORT
+    assert _report(finished["text"]) == "done 1.0"
     assert fanout.cancelled == ["wait"]
 
 
@@ -2565,7 +2597,9 @@ async def test_a_mac_subagent_reads_the_model_picker_again_at_each_call(monkeypa
         """
         return SubagentRouting(await router_module._subagent_catalog(parent, engine, "u"), route=turn.route)
 
-    async def run_cli(program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any) -> str:
+    async def run_cli(
+        program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any, thread: Any
+    ) -> str:
         """Stand in for the child host CLI turn.
 
         Args:
@@ -2574,6 +2608,7 @@ async def test_a_mac_subagent_reads_the_model_picker_again_at_each_call(monkeypa
             model: The host CLI model.
             effort: The effort.
             child_emit: Ignored.
+            thread: Ignored.
 
         Returns:
             The CLI's reply.
@@ -2598,8 +2633,8 @@ async def test_a_mac_subagent_reads_the_model_picker_again_at_each_call(monkeypa
 
     keyed.append(_KEYED[1])
     cli.append(_CLI_ROWS[0])
-    assert await asyncio.to_thread(tool, task="x", model="openrouter/b/wide") == "ok"
-    assert await asyncio.to_thread(tool, task="y", model="claude-code/sonnet", effort="high") == "cli ok"
+    assert _report(await asyncio.to_thread(tool, task="x", model="openrouter/b/wide")) == "ok"
+    assert _report(await asyncio.to_thread(tool, task="y", model="claude-code/sonnet", effort="high")) == "cli ok"
     assert (turn.routed, cli_runs) == ([("openrouter/b/wide", None)], [("claude-code/sonnet", "high")])
 
     keyed.remove(_KEYED[1])
@@ -2644,7 +2679,9 @@ async def test_a_turn_start_lists_no_host_cli_and_a_subagent_call_still_reads_th
     turn = _Turn()
     cli_runs: list[str] = []
 
-    async def run_cli(program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any) -> str:
+    async def run_cli(
+        program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any, thread: Any
+    ) -> str:
         """Stand in for the child host CLI turn.
 
         Args:
@@ -2653,6 +2690,7 @@ async def test_a_turn_start_lists_no_host_cli_and_a_subagent_call_still_reads_th
             model: The host CLI model.
             effort: Ignored.
             child_emit: Ignored.
+            thread: Ignored.
 
         Returns:
             The CLI's reply.
@@ -2681,7 +2719,7 @@ async def test_a_turn_start_lists_no_host_cli_and_a_subagent_call_still_reads_th
         binary="pi",
         run_cli=run_cli,
     )
-    assert await asyncio.to_thread(tool, task="x", model="claude-code/sonnet") == "cli ok"
+    assert _report(await asyncio.to_thread(tool, task="x", model="claude-code/sonnet")) == "cli ok"
     assert (cli_runs, listings) == (["claude-code/sonnet"], [1])
 
     # The next turn's hint shows the rows of that last listing, still with no listing of its own.
@@ -2729,7 +2767,9 @@ async def test_a_cli_parent_missing_from_the_picker_still_runs_its_subagent_as_a
         """
         return SubagentRouting(await router_module._subagent_catalog(parent, engine, "u"), route=turn.route, hold=hold)
 
-    async def run_cli(program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any) -> str:
+    async def run_cli(
+        program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any, thread: Any
+    ) -> str:
         """Stand in for the child host CLI turn.
 
         Args:
@@ -2738,6 +2778,7 @@ async def test_a_cli_parent_missing_from_the_picker_still_runs_its_subagent_as_a
             model: The host CLI model.
             effort: The effort.
             child_emit: Ignored.
+            thread: Ignored.
 
         Returns:
             The CLI's reply.
@@ -2756,7 +2797,7 @@ async def test_a_cli_parent_missing_from_the_picker_still_runs_its_subagent_as_a
         run_cli=run_cli,
     )
 
-    assert await asyncio.to_thread(tool, task="x") == "cli ok"
+    assert _report(await asyncio.to_thread(tool, task="x")) == "cli ok"
     assert (cli_runs, turn.routed, turn.usage_sink) == ([("claude-code/sonnet", None)], [], [])
 
 
@@ -2793,7 +2834,9 @@ async def test_a_cli_pick_runs_the_child_cli_turn_and_shows_its_rows_in_the_suba
         """
         raise AssertionError("held the wallet")
 
-    async def run_cli(program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any) -> str:
+    async def run_cli(
+        program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any, thread: Any
+    ) -> str:
         """Stream like a child CLI turn: a session event, its own tool row, and the reply.
 
         Args:
@@ -2802,6 +2845,7 @@ async def test_a_cli_pick_runs_the_child_cli_turn_and_shows_its_rows_in_the_suba
             model: The host CLI model.
             effort: The effort.
             child_emit: The subagent's transcript emitter.
+            thread: Ignored.
 
         Returns:
             The CLI's reply.
@@ -2825,7 +2869,7 @@ async def test_a_cli_pick_runs_the_child_cli_turn_and_shows_its_rows_in_the_suba
         run_cli=run_cli,
     )
 
-    assert await asyncio.to_thread(tool, task="look", model="codex-cli/gpt-5", effort="low") == "cli report"
+    assert _report(await asyncio.to_thread(tool, task="look", model="codex-cli/gpt-5", effort="low")) == "cli report"
 
     assert (seen["task"], seen["model"], seen["effort"]) == ("look", "codex-cli/gpt-5", "low")
     assert "lookup" in seen["tools"]
@@ -2851,7 +2895,9 @@ def _waiting_cli_tool(turn: _Turn) -> tuple[dspy.Tool, asyncio.Event, asyncio.Ev
     """
     started, cancelled = asyncio.Event(), asyncio.Event()
 
-    async def run_cli(program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any) -> str:
+    async def run_cli(
+        program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any, thread: Any
+    ) -> str:
         """Run until cancelled, as a long child CLI turn does.
 
         Args:
@@ -2860,6 +2906,7 @@ def _waiting_cli_tool(turn: _Turn) -> tuple[dspy.Tool, asyncio.Event, asyncio.Ev
             model: Ignored.
             effort: Ignored.
             child_emit: Ignored.
+            thread: Ignored.
 
         Returns:
             Never.
@@ -2900,7 +2947,7 @@ async def test_a_row_stop_cancels_a_cli_subagent_and_reports_stopped() -> None:
     await asyncio.wait_for(started.wait(), 5)
     assert get_subagent_stops().stop(turn.events[0]["data"]["id"], "u") == "stopped"
 
-    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    assert _report(await asyncio.wait_for(running, 5)) == STOPPED_REPORT
     await asyncio.wait_for(cancelled.wait(), 5)
     assert turn.events[-1]["data"]["status"] == "stopped"
     assert turn.events[-1]["data"]["result"] == STOPPED_REPORT

@@ -56,6 +56,7 @@ from core.local.chat_providers.base import (
     ReasoningDelta,
     RequestWithdrawn,
     SessionConfig,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolKind,
@@ -2402,7 +2403,8 @@ class PiChatSession:
             return []
         finally:
             await self.close()
-        return models
+        # Pi lists only models it has a sign-in or a key for (T3 ``ProviderRegistry.ts``).
+        return models if seen else SignedOutModels(models)
 
 
 class _PiFactory:

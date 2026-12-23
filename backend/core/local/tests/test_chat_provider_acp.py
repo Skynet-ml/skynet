@@ -39,6 +39,7 @@ from core.local.chat_providers.acp import (
     tool_changes,
 )
 from core.local.chat_providers.base import (
+    COMMAND_NOTE_REFUSED,
     ApprovalDecision,
     ApprovalRequested,
     Attachment,
@@ -55,6 +56,7 @@ from core.local.chat_providers.base import (
     ProviderModel,
     ReasoningDelta,
     SessionConfig,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolOutputDelta,
@@ -133,6 +135,8 @@ for line in sys.stdin:
         send({"id": rpc_id, "result": result})
     elif method == "authenticate":
         send({"id": rpc_id, "result": {}})
+    elif method == "session/new" and "FAKE_NEW_ERROR" in os.environ:
+        send({"id": rpc_id, "error": {"code": int(os.environ["FAKE_NEW_ERROR"]), "message": "no session"}})
     elif method == "session/new":
         result = {"sessionId": "s1", "configOptions": options}
         if models is not None:
@@ -253,7 +257,7 @@ for line in sys.stdin:
             send({"id": state.pop("first"), "result": {"stopReason": "end_turn"}})
             chunk("agent_message_chunk", "steered")
             send({"id": rpc_id, "result": {"stopReason": "end_turn"}})
-        elif text.startswith("<skynet_instructions>") or text.startswith("hello\n\n"):
+        elif text.startswith(("<skynet_instructions>", "<conversation>", "hello\n\n", "/review")):
             chunk("agent_message_chunk", "1. Do it")
             send({"id": rpc_id, "result": {"stopReason": "end_turn"}})
         elif text == "devin-sub":
@@ -951,6 +955,25 @@ async def test_list_models_reads_model_option_then_available_models(
     assert [(m.id, m.label) for m in session_models([], available)] == [("x", "X")]
 
 
+@pytest.mark.parametrize(("code", "signed_out"), [("-32000", True), ("-32603", False)])
+async def test_list_models_says_when_nobody_is_signed_in(
+    code: str, signed_out: bool, agent: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ACP error for "sign in first" tells it; another error says nothing.
+
+    Args:
+        code: The error code of the fake's ``session/new``.
+        signed_out: Whether the models say that nobody is signed in.
+        agent: The fake ACP agent executable.
+        monkeypatch: Sets the fake's error and the provider's launch environment.
+    """
+    provider = _PlainChatProvider(str(agent))
+    monkeypatch.setenv("FAKE_NEW_ERROR", code)
+    monkeypatch.setattr(provider, "launch_env", lambda: dict(os.environ))
+    models = await provider.list_models()
+    assert (list(models), isinstance(models, SignedOutModels)) == ([], signed_out)
+
+
 def test_every_acp_agent_rolls_back_by_replay() -> None:
     """T3's ACP capabilities declare ``canRollbackThread`` with no provider truncation, so a rollback replays."""
     for provider in (AcpChatProvider, antigravity.PROVIDER, copilot.PROVIDER, kiro.PROVIDER):
@@ -1477,6 +1500,32 @@ async def test_interrupt_cancels_open_elicitation(agent: Path, tmp_path: Path) -
     assert _requests(tmp_path, "session/cancel") == [{"sessionId": "s1"}]
 
 
+@pytest.mark.parametrize("offers_plan", [True, False])
+async def test_a_required_plan_mode_that_the_agent_does_not_offer_stops_the_turn(
+    agent: Path, tmp_path: Path, offers_plan: bool
+) -> None:
+    """A subagent of a planning chat gets no prompt on an agent that could only be asked not to write.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+        offers_plan: Whether the agent has a plan mode.
+    """
+    modes = {"currentModeId": "default", "availableModes": [{"id": "default"}, *([{"id": "plan"}] * offers_plan)]}
+    provider = _PLAIN.create()
+    provider._binary = str(agent)
+    config = _config(tmp_path, env=_fake_env(modes=modes), interaction_mode="plan", plan_required=True)
+    try:
+        events = await _turn(provider, config, "hi")
+    finally:
+        await provider.close()
+    assert len(_requests(tmp_path, "session/prompt")) == int(offers_plan)
+    end = events[-1]
+    assert isinstance(end, TurnCompleted)
+    assert (end.stop_reason == "end_turn") is offers_plan
+    assert offers_plan or "no plan mode" in str(end.error)
+
+
 async def test_plan_mode_switches_and_restores_session_mode(agent: Path, tmp_path: Path) -> None:
     """A plan turn sets the plan mode; a resumed default turn leaves plan mode and says so (T3).
 
@@ -1520,6 +1569,63 @@ async def test_plan_mode_switches_and_restores_session_mode(agent: Path, tmp_pat
     assert "interaction mode: Plan" in prompts[0]
     assert "<user_request>\nhi\n</user_request>" in prompts[0]
     assert "interaction mode: Default" in prompts[1]
+
+
+@pytest.mark.parametrize("resume_id", [None, "s1"])
+@pytest.mark.parametrize("factory", [antigravity.PROVIDER, kiro.PROVIDER, copilot.PROVIDER, _PLAIN])
+async def test_a_command_note_never_joins_the_command(
+    factory, resume_id: str | None, agent: Path, tmp_path: Path
+) -> None:
+    """An agent can run the command's text in a shell, so the user sees that the note did not go.
+
+    Args:
+        factory: The provider factory of the flavor.
+        resume_id: The earlier session, if any.
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
+    provider = factory.create()
+    provider._binary = str(agent)
+    config = _config(
+        tmp_path,
+        env=_fake_env(caps={"loadSession": True, "sessionCapabilities": {"resume": {}}}),
+        resume_id=resume_id,
+        system_prompt="rules",
+        command_note="ask GPT",
+    )
+    try:
+        events = await _turn(provider, config, "/review")
+    finally:
+        await provider.close()
+    [prompt] = _requests(tmp_path, "session/prompt")
+    assert prompt["prompt"][0]["text"] == "/review"
+    assert COMMAND_NOTE_REFUSED in events
+
+
+@pytest.mark.parametrize("resume_id", [None, "s1"])
+async def test_agy_reads_the_command_note_in_the_instructions_of_a_new_session(
+    resume_id: str | None, agent: Path, tmp_path: Path
+) -> None:
+    """The user gets the notice only when agy did not get the note.
+
+    Args:
+        resume_id: The earlier session, if any.
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
+    provider = antigravity.PROVIDER.create()
+    provider._binary = str(agent)
+    caps = {"loadSession": True, "sessionCapabilities": {"resume": {}}}
+    caps["_meta"] = {"antigravity": {"systemPrompt": {"append": True}}}
+    env = _fake_env(caps=caps)
+    config = _config(tmp_path, env=env, resume_id=resume_id, system_prompt="ask GPT", command_note="ask GPT")
+    try:
+        events = await _turn(provider, config, "/review")
+    finally:
+        await provider.close()
+    metas = [params.get("_meta") for params in _requests(tmp_path, "session/new")]
+    assert metas == ([] if resume_id else [{"antigravity": {"systemPrompt": {"append": "ask GPT"}}}])
+    assert (COMMAND_NOTE_REFUSED in events) == bool(resume_id)
 
 
 async def test_attachments_follow_prompt_capabilities(agent: Path, tmp_path: Path) -> None:
