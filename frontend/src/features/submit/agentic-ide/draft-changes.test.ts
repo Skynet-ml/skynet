@@ -25,7 +25,6 @@ const {
   replaceLine,
   turnChanges,
 } = await import("./draft-changes.ts");
-const { lineDiff } = await import("../../../shared/lib/line-diff.ts");
 
 const lines = (n: number, from = 1) => Array.from({ length: n }, (_, i) => `line ${i + from}`);
 
@@ -149,7 +148,7 @@ test("a comment on an unchanged line keeps it when far apart lines of a large fi
 
 test("a large file with thousands of changed lines is mapped, and fast", () => {
   const old = lines(20_000);
-  // Every other line changes: more edits than the smallest diff looks for.
+  // Every other line changes.
   const next = ["import x", ...old.map((l, i) => (i % 2 ? `${l} changed` : l))];
   const start = performance.now();
   const to = lineMap(old.join("\n"), next.join("\n"));
@@ -160,23 +159,87 @@ test("a large file with thousands of changed lines is mapped, and fast", () => {
   assert.ok(performance.now() - start < 3000);
 });
 
-test("a line map pairs as many equal lines as a full diff, in order", () => {
+test("a changed line in each of many equal records keeps the other lines", () => {
+  const records = (score: number) =>
+    Array.from({ length: 2000 }, (_, i) => ["{", `"score": ${i * score},`, "},"]).flat();
+  const [old, next] = [records(1), records(-3)];
+  const to = lineMap(old.join("\n"), next.join("\n"));
+  for (const line of [4, 3001, 3003, 5998]) assert.equal(to(line), line);
+  assert.equal(to(3002), null);
+});
+
+test("a comment stays with its record when an equal-looking record goes in above it", () => {
+  const record = (name: string) => ["{", name, "}"];
+  const old = ["top", ...record("a"), ...record("b"), "end"].join("\n");
+  const next = ["new top", ...record("a"), ...record("x"), ...record("b"), "new end"].join("\n");
+  const to = lineMap(old, next);
+  assert.deepEqual([5, 6, 7].map(to), [8, 9, 10]);
+});
+
+/** The slow reference: whether some smallest diff keeps a line, from the table of all line pairs. */
+function keptLines(a: readonly string[], b: readonly string[]): (i: number, j: number) => boolean {
+  const table = (x: readonly string[], y: readonly string[]) => {
+    const w = y.length + 1;
+    const t = new Uint16Array((x.length + 1) * w);
+    for (let i = 1; i <= x.length; i++)
+      for (let j = 1; j <= y.length; j++)
+        t[i * w + j] =
+          x[i - 1] === y[j - 1]
+            ? t[(i - 1) * w + j - 1]! + 1
+            : Math.max(t[(i - 1) * w + j]!, t[i * w + j - 1]!);
+    return (i: number, j: number) => t[i * w + j]!;
+  };
+  const start = table(a, b);
+  const end = table(a.toReversed(), b.toReversed());
+  const all = start(a.length, b.length);
+  return (i, j) =>
+    a[i] === b[j] && start(i, j) + 1 + end(a.length - 1 - i, b.length - 1 - j) === all;
+}
+
+test("a line is gone only when no smallest diff keeps it, in any file and for any edits", () => {
   let seed = 7;
   const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
-  const text = () => Array.from({ length: 1 + random(12) }, () => "abc"[random(3)]!);
-  for (let round = 0; round < 300; round++) {
-    const [a, b] = [text(), text()];
+  const check = (a: readonly string[], b: readonly string[], asked: readonly number[]) => {
     const to = lineMap(a.join("\n"), b.join("\n"));
-    const pairs = a.flatMap((line, i) => {
-      const at = to(i + 1);
-      return at === null ? [] : [{ line, at }];
-    });
-    for (const [i, { line, at }] of pairs.entries()) {
-      assert.equal(b[at - 1], line);
-      assert.ok(i === 0 || at > pairs[i - 1]!.at);
+    const kept = keptLines(a, b);
+    for (const i of asked) {
+      const line = to(i + 1);
+      if (line === null) assert.ok(!b.some((_, j) => kept(i, j)), `line ${i + 1} is not gone`);
+      else assert.ok(kept(i, line - 1), `line ${i + 1} does not go to ${line}`);
     }
-    const kept = lineDiff(a.join("\n"), b.join("\n")).filter((l) => l.type === "same");
-    assert.equal(pairs.length, kept.length);
+  };
+  // Line counts around the 32 lines of one step, too.
+  for (let round = 0; round < 400; round++) {
+    const text = () => Array.from({ length: 1 + random(70) }, () => "abcd"[random(1 + random(4))]!);
+    const a = text();
+    check(a, text(), [...a.keys()]);
+  }
+  // Large files of mostly repeated lines; [edits, how many lines lie between them].
+  for (const [edits, gap] of [
+    [2, 2000],
+    [40, 50],
+    [1500, 1],
+    [2400, 0],
+  ] as const) {
+    const line = () => (random(4) ? ["", "}", "{", "  return"][random(4)]! : `x = ${random(900)}`);
+    const a = Array.from({ length: 2500 }, line);
+    const b: string[] = [];
+    let left = edits;
+    let next = 1;
+    a.forEach((old, i) => {
+      if (left === 0 || i < next) return b.push(old);
+      left--;
+      next = i + 1 + random(2 * gap + 1);
+      const kind = random(3);
+      if (kind === 0) b.push(line(), old);
+      else if (kind === 1) b.push(`changed ${i}`);
+      return b.length;
+    });
+    check(
+      a,
+      b,
+      Array.from({ length: 25 }, () => random(a.length)),
+    );
   }
 });
 

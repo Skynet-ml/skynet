@@ -679,6 +679,21 @@ void test("a send that fails after a chat change stays whole in the chat that se
   }
 });
 
+const deleteOwnAccount = async () => {
+  await press("Delete account");
+  await wait(50);
+  const field = document.querySelector<HTMLInputElement>("#delete-confirm")!;
+  const setValue = Object.getOwnPropertyDescriptor(
+    dom.window.HTMLInputElement.prototype,
+    "value",
+  )!.set!;
+  await React.act(async () => {
+    setValue.call(field, "DELETE");
+    field.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+  await press("Delete my account");
+};
+
 /** The answers of next-auth to a sign-out that does not work. */
 const failedSignOuts = {
   "that finds no network": () => undefined,
@@ -717,6 +732,35 @@ for (const [how, signOutAnswer] of Object.entries(failedSignOuts)) {
   });
 }
 
+for (const [how, signOutAnswer] of Object.entries(failedSignOuts)) {
+  void test(`an account delete with a sign-out ${how} does not say that the delete failed`, async (t) => {
+    const failed = t.mock.method(toast, "error", () => "id");
+    storeDraft("secret of a");
+    answer = (url, init) => {
+      if (url.endsWith("/account/delete")) return {};
+      if (url.includes("/api/auth/csrf")) return { csrfToken: "t" };
+      if (url.includes("/api/auth/signout")) return signOutAnswer();
+      return savedChat(url, init);
+    };
+    const { root } = await renderChat("chat=a", <PrivacyTab key="privacy" />);
+    try {
+      await wait(300);
+      await deleteOwnAccount();
+      await wait(100);
+      assert.deepEqual(
+        failed.mock.calls.map((call) => call.arguments[0]),
+        ["Could not log out. Try again."],
+      );
+      assert.deepEqual(storedDrafts(), [], "the deleted account leaves no draft");
+    } finally {
+      await React.act(async () => root.unmount());
+      pageErrors.length = 0;
+      localStorage.clear();
+      answer = () => undefined;
+    }
+  });
+}
+
 for (const [name, extra, signOut] of [
   [
     "the account menu",
@@ -739,24 +783,7 @@ for (const [name, extra, signOut] of [
       await React.act(async () => row!.click());
     },
   ],
-  [
-    "the account delete",
-    <PrivacyTab key="privacy" />,
-    async () => {
-      await press("Delete account");
-      await wait(50);
-      const field = document.querySelector<HTMLInputElement>("#delete-confirm")!;
-      const setValue = Object.getOwnPropertyDescriptor(
-        dom.window.HTMLInputElement.prototype,
-        "value",
-      )!.set!;
-      await React.act(async () => {
-        setValue.call(field, "DELETE");
-        field.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-      });
-      await press("Delete my account");
-    },
-  ],
+  ["the account delete", <PrivacyTab key="privacy" />, deleteOwnAccount],
   ["a missing account", null, async () => React.act(async () => announceAccountMissing())],
 ] as const) {
   void test(`a sign-out by ${name} clears the drafts`, async () => {

@@ -261,7 +261,8 @@ export function PrivacyTab() {
       setDeleteOpen(false);
       // Its drafts go now: they must not stay when the sign-out fails.
       clearAllDrafts();
-      await endSession("/");
+      // The account is deleted, so this failure must not say that it is not.
+      await endSession("/").catch(() => toast.error(msg("local_identity.sign_out_failed")));
     } catch (err) {
       toast.error(describeError(err, msg("settings.privacy.delete.error")));
     } finally {

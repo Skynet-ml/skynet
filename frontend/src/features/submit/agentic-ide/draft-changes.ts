@@ -138,114 +138,73 @@ export function replaceLine(text: string, line: number, next: string | null): st
   return text.endsWith("\n") && (joined !== "" || next !== null) ? `${joined}\n` : joined;
 }
 
-// The search for equal lines costs at most this many steps for each line, so
-// it stays fast in a file of any size.
-const MAX_EDITS = 1000;
+/**
+ * Count the lines that `a` and each start of `b` have in common, in order (the
+ * longest common subsequence). One step handles 32 lines of `b`, so files of
+ * many thousand lines stay fast (bit-parallel LCS, Hyyrö 2004).
+ *
+ * Args:
+ *   a: The lines to look for.
+ *   b: The lines whose starts are counted.
+ *
+ * Returns:
+ *   At index j, the count for the first j lines of `b`.
+ */
+function commonCounts(a: readonly string[], b: readonly string[]): Int32Array {
+  // Where each line is in `b`: pairs of a word's index and the line's bits in it.
+  const places = new Map<string, number[]>();
+  b.forEach((line, j) => {
+    const at = places.get(line);
+    const word = j >>> 5;
+    const bit = (1 << (j & 31)) >>> 0;
+    if (!at) places.set(line, [word, bit]);
+    else if (at[at.length - 2] === word) at[at.length - 1]! += bit;
+    else at.push(word, bit);
+  });
+  // A bit is 0 where the count goes up by one.
+  const row = new Uint32Array((b.length + 31) >>> 5).fill(0xffffffff);
+  for (const line of a) {
+    const at = places.get(line);
+    if (!at) continue;
+    let carry = 0;
+    // A word with no match and no carry does not change.
+    for (let k = 0, w = at[0]!; w < row.length; w = carry ? w + 1 : (at[k] ?? row.length)) {
+      const bits = at[k] === w ? at[k + 1]! : 0;
+      if (bits) k += 2;
+      const old = row[w]!;
+      const sum = old + ((old & bits) >>> 0) + carry;
+      row[w] = sum | (old & ~bits);
+      carry = sum > 0xffffffff ? 1 : 0;
+    }
+  }
+  const counts = new Int32Array(b.length + 1);
+  for (let j = 0; j < b.length; j++) {
+    counts[j + 1] = counts[j]! + (((row[j >>> 5]! >>> (j & 31)) & 1) ^ 1);
+  }
+  return counts;
+}
 
-/** Old lines from the first number up to the second, new lines from the third up to the fourth. */
-type Span = readonly [aStart: number, aEnd: number, bStart: number, bEnd: number];
+// Enough to tell equal blocks apart; it bounds the cost in a file of one repeated line.
+const MAX_CONTEXT = 50;
 
 /**
- * Pair the equal lines of two texts, in order. Few edits get the smallest
- * diff. Past `MAX_EDITS` the lines that occur once in both texts split the
- * span, and each part is paired alone.
+ * Score how well the lines around line `i` of `a` match those around line `j`
+ * of `b`. Equal lines on both sides score higher than as many on one side.
  */
-function pairLines(
-  a: readonly string[],
-  b: readonly string[],
-  [aStart, aEnd, bStart, bEnd]: Span,
-  pair: (i: number, j: number) => void,
-  split = true,
-): void {
-  while (aStart < aEnd && bStart < bEnd && a[aStart] === b[bStart]) pair(aStart++, bStart++);
-  while (aStart < aEnd && bStart < bEnd && a[aEnd - 1] === b[bEnd - 1]) pair(--aEnd, --bEnd);
-  if (aStart === aEnd || bStart === bEnd) return;
-  const span: Span = [aStart, aEnd, bStart, bEnd];
-  if (pairByEdits(a, b, span, pair) || !split) return;
-  let [i, j] = [aStart, bStart];
-  for (const [x, y] of [...uniquePairs(a, b, span), [aEnd, bEnd] as const]) {
-    pairLines(a, b, [i, x, j, y], pair, false);
-    if (x < aEnd) pair(x, y);
-    [i, j] = [x + 1, y + 1];
-  }
-}
-
-/** Pair the lines of the smallest diff (Myers); false, with no pair, past `MAX_EDITS`. */
-function pairByEdits(
-  a: readonly string[],
-  b: readonly string[],
-  [aStart, aEnd, bStart, bEnd]: Span,
-  pair: (i: number, j: number) => void,
-): boolean {
-  const n = aEnd - aStart;
-  const m = bEnd - bStart;
-  const max = Math.min(MAX_EDITS, n + m);
-  // The furthest old line on each diagonal (old minus new), and its state before each edit.
-  const far = new Int32Array(2 * max + 3);
-  const mid = max + 1;
-  const steps: Int32Array[] = [];
-  const fromAdd = (row: Int32Array, zero: number, k: number, d: number) =>
-    k === -d || (k !== d && row[zero + k - 1]! < row[zero + k + 1]!);
-  for (let d = 0; d <= max; d++) {
-    steps.push(far.slice(mid - d - 1, mid + d + 2));
-    for (let k = -d; k <= d; k += 2) {
-      let x = fromAdd(far, mid, k, d) ? far[mid + k + 1]! : far[mid + k - 1]! + 1;
-      while (x < n && x - k < m && a[aStart + x] === b[bStart + x - k]) x++;
-      far[mid + k] = x;
-      if (x < n || x - k < m) continue;
-      let diagonal = k;
-      for (let e = d; e >= 0; e--) {
-        const row = steps[e]!;
-        const add = fromAdd(row, e + 1, diagonal, e);
-        const start = add ? row[e + 1 + diagonal + 1]! : row[e + 1 + diagonal - 1]! + 1;
-        while (x > start) {
-          x--;
-          pair(aStart + x, bStart + x - diagonal);
-        }
-        x = add ? start : start - 1;
-        diagonal += add ? 1 : -1;
-      }
-      return true;
-    }
-  }
-  return false;
-}
-
-/** The longest run, in order in both texts, of lines that occur once in each. */
-function uniquePairs(
-  a: readonly string[],
-  b: readonly string[],
-  [aStart, aEnd, bStart, bEnd]: Span,
-): Array<readonly [number, number]> {
-  const once = (lines: readonly string[], start: number, end: number) => {
-    const found = new Map<string, number>();
-    for (let i = start; i < end; i++) found.set(lines[i]!, found.has(lines[i]!) ? -1 : i);
-    return found;
+function sameAround(a: readonly string[], b: readonly string[], i: number, j: number): number {
+  const count = (step: number) => {
+    let n = 1;
+    while (n <= MAX_CONTEXT && i + n * step in a && a[i + n * step] === b[j + n * step]) n++;
+    return n;
   };
-  const inNew = once(b, bStart, bEnd);
-  type Link = { i: number; j: number; prev: Link | undefined };
-  // The run of each length that ends at the lowest new line.
-  const ends: Link[] = [];
-  for (const [text, i] of once(a, aStart, aEnd)) {
-    const j = inNew.get(text) ?? -1;
-    if (i < 0 || j < 0) continue;
-    let low = 0;
-    let high = ends.length;
-    while (low < high) {
-      const half = (low + high) >> 1;
-      if (ends[half]!.j < j) low = half + 1;
-      else high = half;
-    }
-    ends[low] = { i, j, prev: ends[low - 1] };
-  }
-  const run: Array<readonly [number, number]> = [];
-  for (let link = ends.at(-1); link; link = link.prev) run.push([link.i, link.j]);
-  return run.reverse();
+  return count(-1) * count(1);
 }
 
 /**
  * Map each line number of a file's old text to the same line in its new
- * text, so a comment stays on its line when lines above it move.
+ * text, so a comment stays on its line when lines above it move. A line is
+ * kept when a smallest diff of the two texts keeps it. When it could go to
+ * more than one equal line, it goes to the one whose surroundings match best.
  *
  * Args:
  *   from: The file's old text.
@@ -258,11 +217,35 @@ export function lineMap(from: string, to: string): (line: number) => number | nu
   const split = (text: string) => (body(text) ? body(text).split("\n") : []);
   const a = split(from);
   const b = split(to);
-  const at: number[] = [];
-  pairLines(a, b, [0, a.length, 0, b.length], (i, j) => {
-    at[i + 1] = j + 1;
-  });
-  return (line) => at[line] ?? null;
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  let tail = 0;
+  const most = Math.min(a.length, b.length) - head;
+  while (tail < most && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+  return (line) => {
+    if (line <= head) return line;
+    if (line > a.length) return null;
+    if (line > a.length - tail) return line + b.length - a.length;
+    const i = line - 1;
+    const before = commonCounts(a.slice(0, i), b);
+    const after = commonCounts(a.slice(i + 1).reverse(), [...b].reverse());
+    // The most common lines when the line is dropped, then when it is kept.
+    let best = 0;
+    for (let j = 0; j <= b.length; j++) best = Math.max(best, before[j]! + after[b.length - j]!);
+    let found: number | null = null;
+    let around = 0;
+    b.forEach((text, j) => {
+      if (text !== a[i]) return;
+      const common = before[j]! + 1 + after[b.length - 1 - j]!;
+      if (common < best) return;
+      const same = sameAround(a, b, i, j);
+      if (common === best && same <= around) return;
+      best = common;
+      around = same;
+      found = j + 1;
+    });
+    return found;
+  };
 }
 
 /**
