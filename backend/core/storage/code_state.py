@@ -24,7 +24,7 @@ from ..service_gateway.agents.code_mode import (
     STATE_DAYS,
     SavedMachine,
 )
-from ..service_gateway.agents.code_mode_text import REPORTED_CALLS, counted
+from ..service_gateway.agents.code_mode_text import REPORTED_CALLS, counted, inert
 from .artifacts import make_storable
 from .models import AgentCodeCallModel, AgentCodeStateModel, AgentConversationModel, AgentMessageModel
 
@@ -320,7 +320,8 @@ def _lost_text(record: list[list[Any]], *, of_subagent: bool = False) -> str:
         The text, with the last changes.
     """
     lines = [
-        f"{tool} {arguments}: {_STATE_TEXT.get(state, state)}" for tool, arguments, state in record[-REPORTED_CALLS:]
+        inert(f"{tool} {_STATE_TEXT.get(state, state)}: {arguments}", one_line=True)
+        for tool, arguments, state in record[-REPORTED_CALLS:]
     ]
     return (
         f"This script{' of a subagent' if of_subagent else ''} was cut off before it ended. "

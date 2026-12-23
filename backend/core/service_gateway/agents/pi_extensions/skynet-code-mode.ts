@@ -26,7 +26,8 @@ type Report = {
   stopped?: "stopped" | "compute";
   value?: { text: string; json?: unknown };
   error?: string;
-  consoleLines: number;
+  // Whether the script wrote to the console, and the machine still has it.
+  console?: boolean;
   unset: string[];
   rejections: string[];
   reset?: "stop" | "memory" | "crash";
@@ -148,7 +149,6 @@ class Machine {
   private lose() {
     this.worker = undefined;
     this.finish({
-      consoleLines: 0,
       unset: [],
       rejections: [],
       error: "The machine that runs scripts ended.",
@@ -179,7 +179,7 @@ class Machine {
       if (this.script?.run !== run) return;
       const worker = this.worker;
       this.worker = undefined;
-      this.finish({ stopped: "stopped", consoleLines: 0, unset: [], rejections: [], reset: "stop" });
+      this.finish({ stopped: "stopped", unset: [], rejections: [], reset: "stop" });
       void worker?.terminate();
     }, STOP_MS).unref();
   }
@@ -187,8 +187,11 @@ class Machine {
 
 /** One script: it sends the calls to the backend and collects what the script prints. */
 async function runScript(machine: Machine, send: Send, limits: Limits, run: string, code: string, timeout: unknown) {
-  const waiting: { id: number; name: string; start: () => void }[] = [];
+  const waiting: { id: number; kind: string; name: string; start: () => void }[] = [];
+  // The tool calls that never became a request: those that still waited, and those that were too large.
+  // Searches and reads of old output are not in them, because they change nothing.
   const unsent: string[] = [];
+  const refused: { name: string; why: string }[] = [];
   const output: unknown[] = [];
   let printed = 0;
   let hidden = 0;
@@ -206,16 +209,19 @@ async function runScript(machine: Machine, send: Send, limits: Limits, run: stri
   // the limit is refused here, and the others wait here in the order the script made them.
   const drop = () => {
     ended = true;
-    for (const { id, name } of waiting.splice(0)) {
-      unsent.push(name);
+    for (const { id, kind, name } of waiting.splice(0)) {
+      if (kind === "call") unsent.push(name);
       machine.settle(run, id, refusal(STOPPED));
     }
   };
   const call = ({ id, kind, name, args }: { id: number; kind: string; name: string; args: string }) => {
     if (ended || used >= limits.calls) return machine.settle(run, id, refusal(ended ? STOPPED : limits.error));
-    if (Buffer.byteLength(args) > SCRIPT_BYTES)
-      return machine.settle(run, id, refusal(`${name}: the arguments are too large. The limit is 8 MiB.`));
     used++;
+    if (Buffer.byteLength(args) > SCRIPT_BYTES) {
+      const why = "the arguments are too large. The limit is 8 MiB.";
+      if (kind === "call") refused.push({ name, why });
+      return machine.settle(run, id, refusal(`${name}: ${why}`));
+    }
     const body = kind === "call" ? { seq: seq++, name, args: JSON.parse(args) } : JSON.parse(args);
     const start = () =>
       void send(kind, { run, ...body })
@@ -225,7 +231,7 @@ async function runScript(machine: Machine, send: Send, limits: Limits, run: stri
           machine.settle(run, id, reply);
           sendNext();
         });
-    waiting.push({ id, name, start });
+    waiting.push({ id, kind, name, start });
     sendNext();
   };
   // The backend answers when the script must stop, or after it ended.
@@ -248,7 +254,7 @@ async function runScript(machine: Machine, send: Send, limits: Limits, run: stri
     }
   });
   drop();
-  return { report: fitReport(report, SCRIPT_BYTES - printed), output, hidden, unsent };
+  return { report: fitReport(report, SCRIPT_BYTES - printed), output, hidden, unsent, refused };
 }
 
 export default async function (pi: ExtensionAPI) {

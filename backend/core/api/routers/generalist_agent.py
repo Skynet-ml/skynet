@@ -313,7 +313,8 @@ class GeneralistAgentRequest(BaseModel):
         default=False,
         description=(
             "Whether the model may call its tools from a script, so only the script's output enters "
-            "the context. A host CLI turn turns on the CLI's own code mode instead, where Skynet knows "
+            "the context. It applies to managed and own-key models, and to subagents on such a model, also in "
+            "a host CLI chat. A host CLI model turns on the CLI's own code mode instead, where Skynet knows "
             "how. A setup screen ignores it."
         ),
     )
