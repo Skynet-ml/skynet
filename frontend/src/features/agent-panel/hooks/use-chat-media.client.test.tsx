@@ -5,7 +5,7 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { after, afterEach, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import type { ToastTransitionProps } from "react-toastify";
@@ -66,7 +66,7 @@ globalThis.fetch = (async (_url: string, init?: RequestInit) => {
   return Response.json({ id: `s-${uploads}`, name, kind });
 }) as typeof fetch;
 
-const { createRoot } = await import("react-dom/client");
+const { createRoot: reactRoot } = await import("react-dom/client");
 const { ToastContainer, toast } = await import("react-toastify");
 const { useChatMedia } = await import("./use-chat-media");
 const { useDatasetDraft } = await import("../components/DatasetUploadCard");
@@ -74,6 +74,23 @@ const { splitPastes } = await import("@/shared/ui/agent/pasted-text");
 const { MAX_MEDIA_PER_MESSAGE, freeChatMediaUrls, localMediaUrl } = await import(
   "../lib/chat-media"
 );
+
+// A test that fails leaves its roots and its stubs; without this the next tests fail too.
+const roots = new Set<ReturnType<typeof reactRoot>>();
+const createRoot: typeof reactRoot = (container, options) => {
+  const root = reactRoot(container, options);
+  roots.add(root);
+  return root;
+};
+const { createObjectURL, revokeObjectURL } = URL;
+afterEach(async () => {
+  nextUpload = null;
+  heldReads = null;
+  Object.assign(URL, { createObjectURL, revokeObjectURL });
+  for (const root of roots) await React.act(async () => root.unmount());
+  roots.clear();
+  document.body.replaceChildren();
+});
 
 const errors: unknown[] = [];
 toast.error = ((content: unknown) => {
