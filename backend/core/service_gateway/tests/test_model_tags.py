@@ -11,12 +11,13 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import dspy
 import pytest
 
 from core.config import settings
-from core.local.chat_providers.base import ProviderEvent, SessionConfig, TextDelta, TurnCompleted
+from core.local.chat_providers.base import ChatMode, ProviderEvent, SessionConfig, TextDelta, TurnCompleted
 from core.service_gateway.agents import cli_turn, subagents
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.agent_program import AgentProgram
@@ -738,6 +739,27 @@ async def test_a_slash_command_keeps_its_first_place(monkeypatch: pytest.MonkeyP
     seen = await _tagged_turn(monkeypatch, tmp_path, "/review with GPT")
     assert seen["fields"]["user_message"] == "/review with GPT"
     assert '"codex-cli/gpt"' in seen["system_prompt"]
+    assert '"codex-cli/gpt"' in seen["command_note"]
+
+
+async def test_the_cli_session_gets_the_command_note(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The adapter decides where the note goes, so the command itself stays as the user typed it."""
+    factory = _install(monkeypatch, _events(TurnCompleted("s1")))
+    await cli_turn.run_host_cli_turn(
+        _program(),
+        model="fake/m",
+        cwd=tmp_path,
+        mode=ChatMode.SUPERVISED,
+        system_prompt="rules",
+        history=[],
+        fields={"user_message": "/review"},
+        state_file=None,
+        emit=lambda event: None,
+        approve=AsyncMock(),
+        command_note="ask GPT",
+    )
+    session = factory.sessions[0]
+    assert (session.prompts, session.configs[0].command_note) == (["/review"], "ask GPT")
 
 
 async def test_a_cli_helper_keeps_its_own_session_between_messages(

@@ -2116,9 +2116,10 @@ class AcpChatProvider:
             await self._apply_interaction_mode(config.interaction_mode, config.plan_required)
             await self._apply_model(config.model)
             await self._apply_effort(config.options.effort)
-            blocks = self.attachment_prompt(
-                self._wrap_prompt(prompt, config.interaction_mode, config.resume_id is not None), config.attachments
-            )
+            text = self._wrap_prompt(prompt, config.interaction_mode, config.resume_id is not None)
+            if config.command_note and prompt.startswith("/"):
+                text = f"{text}\n\n{config.command_note}"
+            blocks = self.attachment_prompt(text, config.attachments)
         except (AcpError, OSError, KeyError, TypeError) as exc:
             # Like codex: a failed resume lets the caller run the turn again in a new session.
             failed = isinstance(exc, AcpResumeError)

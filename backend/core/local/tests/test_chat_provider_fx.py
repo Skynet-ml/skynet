@@ -360,19 +360,22 @@ def _answers(tmp_path: Path) -> dict[str, Any]:
     return {m["id"]: m["result"]["outcome"] for m in _log(tmp_path) if "method" not in m and "result" in m}
 
 
-async def _run(session: fx.FxChatSession, config: SessionConfig, decision: ApprovalDecision | None = None) -> list[Any]:
+async def _run(
+    session: fx.FxChatSession, config: SessionConfig, decision: ApprovalDecision | None = None, prompt: str = "hi"
+) -> list[Any]:
     """Run one turn and answer each approval with one decision.
 
     Args:
         session: The provider session.
         config: The session config.
         decision: The answer to every approval.
+        prompt: The user's message.
 
     Returns:
         The turn's events.
     """
     events = []
-    async for event in session.run_turn(config, "hi"):
+    async for event in session.run_turn(config, prompt):
         events.append(event)
         if isinstance(event, ApprovalRequested) and decision is not None:
             await session.respond(event.request_id, decision)
@@ -1144,3 +1147,28 @@ def test_capabilities() -> None:
     """The factory declares exactly what fx implements."""
     assert fx.PROVIDER.capabilities == {"attachments", "effort", "interrupt", "replay_rollback", "steer", "user_input"}
     assert fx.PROVIDER.capabilities <= PROVIDER_CAPABILITIES
+
+
+@pytest.mark.parametrize(
+    ("prompt", "sent"),
+    [
+        ("/review", "/review\n\nask GPT"),
+        ("hi", "<instructions>\nrules\n</instructions>\n\n<user_request>\nhi\n</user_request>"),
+    ],
+)
+async def test_a_command_note_follows_the_command(tmp_path: Path, fake_fx: Path, prompt: str, sent: str) -> None:
+    """A command gets no instructions block, so its note goes after it; other text has the note in the block.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+        prompt: The user's message.
+        sent: The text that the CLI must get.
+    """
+    session = fx.FxChatSession(binary=str(fake_fx))
+    try:
+        await _run(session, _config(tmp_path, "text", system_prompt="rules", command_note="ask GPT"), prompt=prompt)
+    finally:
+        await session.close()
+    [call] = _calls(tmp_path, "session/prompt")
+    assert call["prompt"][0]["text"] == sent

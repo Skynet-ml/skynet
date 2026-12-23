@@ -1857,6 +1857,7 @@ async def run_host_cli_turn(
     owner: str | None = None,
     subagent_excluded: frozenset[str] = frozenset(),
     subagent_prompt: str = "",
+    command_note: str = "",
     typed_commands: bool = True,
     keep_alive: bool = True,
     keep_session: bool = False,
@@ -1881,6 +1882,7 @@ async def run_host_cli_turn(
         owner: The user who can stop the turn's subagents, when the provider declares ``stop_subagent``.
         subagent_excluded: The served tools that the CLI's subagents do not get.
         subagent_prompt: The instructions of the CLI's subagents, which name none of ``subagent_excluded``.
+        command_note: What the CLI must know beside a message that starts with ``/``.
         typed_commands: Whether a message that starts with ``/`` goes to the CLI as its own command.
         keep_alive: Whether the CLI of a stored chat may stay up after the turn.
         keep_session: Whether the next turn resumes the CLI's session also after a stop or an error, when
@@ -1948,6 +1950,7 @@ async def run_host_cli_turn(
             owner=owner,
             subagent_excluded=subagent_excluded,
             subagent_prompt=subagent_prompt,
+            command_note=command_note,
             typed_commands=typed_commands,
             keep_alive=keep_alive,
             keep_session=keep_session,
@@ -2051,6 +2054,7 @@ async def _run_host_cli_turn(
     owner: str | None,
     subagent_excluded: frozenset[str] = frozenset(),
     subagent_prompt: str = "",
+    command_note: str = "",
     typed_commands: bool = True,
     keep_alive: bool = True,
     keep_session: bool = False,
@@ -2077,6 +2081,7 @@ async def _run_host_cli_turn(
         owner: The user who can stop the turn's subagents.
         subagent_excluded: The served tools that the CLI's subagents do not get.
         subagent_prompt: The instructions of the CLI's subagents.
+        command_note: What the CLI must know beside a message that starts with ``/``.
         typed_commands: Whether a message that starts with ``/`` goes to the CLI as its own command.
         keep_alive: Whether the CLI of a stored chat may stay up after the turn.
         keep_session: Whether the next turn resumes the CLI's session also after a stop or an error, when
@@ -2179,6 +2184,7 @@ async def _run_host_cli_turn(
                     mcp=McpEndpoint(MCP_SERVER_NAME, url, token),
                     system_prompt=system_prompt,
                     subagent_prompt=subagent_prompt,
+                    command_note=command_note,
                     resume_id=resume,
                     env=env,
                     options=_options(capabilities, turn),

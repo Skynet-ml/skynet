@@ -253,7 +253,7 @@ for line in sys.stdin:
             send({"id": state.pop("first"), "result": {"stopReason": "end_turn"}})
             chunk("agent_message_chunk", "steered")
             send({"id": rpc_id, "result": {"stopReason": "end_turn"}})
-        elif text.startswith("<skynet_instructions>") or text.startswith("hello\n\n"):
+        elif text.startswith(("<skynet_instructions>", "hello\n\n", "/review")):
             chunk("agent_message_chunk", "1. Do it")
             send({"id": rpc_id, "result": {"stopReason": "end_turn"}})
         elif text == "devin-sub":
@@ -1546,6 +1546,34 @@ async def test_plan_mode_switches_and_restores_session_mode(agent: Path, tmp_pat
     assert "interaction mode: Plan" in prompts[0]
     assert "<user_request>\nhi\n</user_request>" in prompts[0]
     assert "interaction mode: Default" in prompts[1]
+
+
+@pytest.mark.parametrize("resume_id", [None, "s1"])
+@pytest.mark.parametrize("factory", [antigravity.PROVIDER, kiro.PROVIDER, copilot.PROVIDER, _PLAIN])
+async def test_a_command_note_follows_the_command(factory, resume_id: str | None, agent: Path, tmp_path: Path) -> None:
+    """ACP has no field for instructions, so the note goes after the command, which keeps its first place.
+
+    Args:
+        factory: The provider factory of the flavor.
+        resume_id: The earlier session, if any.
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
+    provider = factory.create()
+    provider._binary = str(agent)
+    config = _config(
+        tmp_path,
+        env=_fake_env(caps={"loadSession": True, "sessionCapabilities": {"resume": {}}}),
+        resume_id=resume_id,
+        system_prompt="rules",
+        command_note="ask GPT",
+    )
+    try:
+        await _turn(provider, config, "/review")
+    finally:
+        await provider.close()
+    [prompt] = _requests(tmp_path, "session/prompt")
+    assert prompt["prompt"][0]["text"] == "/review\n\nask GPT"
 
 
 async def test_attachments_follow_prompt_capabilities(agent: Path, tmp_path: Path) -> None:

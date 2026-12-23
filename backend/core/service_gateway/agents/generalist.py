@@ -6773,6 +6773,8 @@ async def _drive_generalist_agent(
                     subagent_prompt=subagent_instructions(
                         [note for note in subagent_notes if not (own_skills and note == listing_text)]
                     ),
+                    # Some CLIs take no instructions with a command, and the tagged models must not get lost there.
+                    command_note=helpers.strip() if slash and model_tags and not wake else "",
                 )
             else:
                 calls = _record_model_calls(lm)

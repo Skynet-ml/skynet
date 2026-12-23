@@ -1359,6 +1359,8 @@ class FxChatSession:
             if config.system_prompt and not prompt.startswith("/")
             else prompt
         )
+        if config.command_note and prompt.startswith("/"):
+            text = f"{text}\n\n{config.command_note}"
         try:
             await self._ensure_session(config)
             await self._select_model(config.model)
