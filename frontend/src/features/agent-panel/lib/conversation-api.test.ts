@@ -28,7 +28,9 @@ registerHooks({
   },
 });
 
-const { toSummary } = await import("./conversation-api.ts");
+const { deleteConversation, getSharedChat, toSummary } = await import("./conversation-api.ts");
+
+const { BACKGROUND_WAKE } = await import("./screen-agent.ts");
 
 const ROW = {
   id: "c1",

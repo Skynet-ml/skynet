@@ -59,6 +59,8 @@ async function mount(
     streaming = false,
     earlier,
     plan,
+    narration,
+    renderNarration,
     stepKind,
     stepLabel,
     thinking = [],
@@ -66,6 +68,8 @@ async function mount(
     streaming?: boolean;
     earlier?: Props["earlier"];
     plan?: string;
+    narration?: Props["narration"];
+    renderNarration?: Props["renderNarration"];
     stepKind?: Props["stepKind"];
     stepLabel?: Props["stepLabel"];
     thinking?: Props["thinking"];
@@ -84,6 +88,8 @@ async function mount(
           steps={steps}
           earlier={earlier}
           plan={plan}
+          narration={narration}
+          renderNarration={renderNarration}
           stepKind={stepKind}
           stepLabel={stepLabel}
           renderStep={(c) => <span data-step={c.id}>{c.id}</span>}
@@ -256,6 +262,41 @@ void it("folds a run of reads and searches apart from the edits after it", async
   const groups = [...host.querySelectorAll("button[aria-expanded]")].filter((b) => b !== row);
   assert.equal(groups.length, 2, "one group for the exploration, one for the edits");
   assert.match(groups[0]?.textContent ?? "", /xplored/, "the first group names what it explored");
+  await unmount();
+});
+
+// A long turn reads as a few steps: what the agent said, then one group for the calls it led to.
+void it("heads each group with the narration before its calls", async () => {
+  const ids = ["read-a", "edit-b", "edit-c", "read-d"];
+  const { host, unmount } = await mount(
+    ids.map((id, index) => ({ call: call(id), isRetry: false, index })),
+    {
+      narration: [
+        { text: "Let me look first.", toolsBefore: 0 },
+        { text: "Now the fix.", toolsBefore: 1 },
+      ],
+      stepKind: (c) => c.id.split("-")[0] as "read" | "edit",
+    },
+  );
+  const row = await openTurn(host);
+  const text = host.textContent ?? "";
+  assert.ok(text.indexOf("Let me look first.") < text.indexOf("read-a"), host.innerHTML);
+  assert.ok(text.indexOf("read-a") < text.indexOf("Now the fix."), host.innerHTML);
+  const groups = [...host.querySelectorAll("button[aria-expanded]")].filter((b) => b !== row);
+  assert.equal(groups.length, 1, "the three calls after the second part fold into one group, reads too");
+  assert.equal(groups[0]?.getAttribute("aria-expanded"), "false", "a finished group starts folded");
+  await unmount();
+});
+
+void it("draws narration with the chat's own text renderer", async () => {
+  const { host, unmount } = await mount([{ call: call("read-a"), isRetry: false, index: 0 }], {
+    narration: [{ text: "Look at `app.ts`.", toolsBefore: 0 }],
+    renderNarration: (text) => <code data-testid="narration">{text.replaceAll("`", "")}</code>,
+    stepKind: () => "read",
+  });
+  await openTurn(host);
+  assert.equal(host.querySelector("[data-testid=narration]")?.textContent, "Look at app.ts.");
+  assert.ok(!host.textContent?.includes("`"), host.innerHTML);
   await unmount();
 });
 
@@ -1075,13 +1116,13 @@ void it("leaves the idle wait out when a turn joins a finished block", async () 
 void it("keeps the end of a long live line in view as it grows", async () => {
   const { host, render, unmount } = liveTurn();
   try {
-    const words = Array.from({ length: 60 }, (_, i) => `word${i}`).join(" ");
+    const words = Array.from({ length: 200 }, (_, i) => `word${i}`).join(" ");
     const line = () => host.querySelector("[data-live-reasoning]")?.textContent ?? "";
     await render({ thinking: [live(words)] });
     assert.ok(line().startsWith("…"), line());
-    assert.ok(line().endsWith("word59"), line());
+    assert.ok(line().endsWith("word199"), line());
     await render({ thinking: [live(`${words} fresh`)] });
-    assert.ok(line().endsWith("word59 fresh"), "new tokens show at once");
+    assert.ok(line().endsWith("word199 fresh"), "new tokens show at once");
   } finally {
     await unmount();
   }
@@ -1095,7 +1136,8 @@ void it("reads the newest line of the reasoning as plain text", () => {
   assert.equal(lastLine("> quoted **bold**"), "quoted bold");
   assert.equal(lastLine("\n\n"), "");
   assert.equal(liveTail("short"), "short");
-  assert.equal(liveTail("x".repeat(400)).length, 161, "an ellipsis and the newest characters");
+  assert.equal(liveTail("x".repeat(400)), "x".repeat(400), "a line that a wide row can hold is not cut");
+  assert.equal(liveTail("x".repeat(3000)).length, 1001, "an ellipsis and the newest characters");
 });
 
 void it("never reads a line of bare markup as the live line", () => {
@@ -1142,15 +1184,15 @@ void it("shows a numbered heading the same way, ATX or bold", () => {
 
 void it("never starts a cut live line with a lone combining mark or ZWJ", () => {
   // A Hebrew letter with a point (qamats), from code points; the cut lands on a point.
-  const pointed = `${String.fromCharCode(0x5e9, 0x5b8).repeat(100)}.`;
+  const pointed = `${String.fromCharCode(0x5e9, 0x5b8).repeat(600)}.`;
   const tail = liveTail(pointed);
   assert.equal(tail.charAt(1), String.fromCharCode(0x5e9), "the tail starts at a letter");
-  const joined = liveTail(`${"a\u200D".repeat(100)}.`);
+  const joined = liveTail(`${"a\u200D".repeat(600)}.`);
   assert.equal(joined.charAt(1), "a", "the tail does not start with a ZWJ");
 });
 
 void it("cuts a long live line between characters, never inside a surrogate pair", () => {
-  const tail = liveTail(`${"😀".repeat(100)}a`);
+  const tail = liveTail(`${"😀".repeat(600)}a`);
   assert.ok(tail.startsWith("…"), tail);
   assert.ok(!/^[\uDC00-\uDFFF]/.test(tail.slice(1)), "no lone low surrogate after the ellipsis");
   assert.ok(tail.endsWith("😀a"), tail);
@@ -1231,8 +1273,8 @@ void it("lays a short live line at the start and clips a long one at its start",
 void it("keeps a long Hebrew line right to left when its tail starts in an English word", async () => {
   const { host, render, unmount } = liveTurn();
   try {
-    // The 160-character tail starts at "onfig", inside "config".
-    const line = `${`${HEBREW} `.repeat(40)}config${` ${HEBREW}`.repeat(31)}`;
+    // The 1000-character tail starts at "onfig", inside "config".
+    const line = `${`${HEBREW} `.repeat(240)}config${` ${HEBREW}`.repeat(199)}`;
     await render({ thinking: [live(line)] });
     const p = host.querySelector<HTMLElement>("[data-live-reasoning]")!;
     const text = p.querySelector("bdi")!;

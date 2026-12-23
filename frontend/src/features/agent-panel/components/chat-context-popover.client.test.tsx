@@ -293,8 +293,8 @@ void test("from 50% the compact button shows; each block disables it with its ow
   assert.equal(open.q("context-autocompact")?.textContent, "Auto-compacts soon");
   await open.cleanup();
 
-  const messages: Record<string, string> = {
-    turn: "Wait for the reply to finish.",
+  const messages: Record<string, string | undefined> = {
+    turn: undefined,
     answer: "Answer the agent's request first.",
     files: "Send or remove the attached files first.",
   };

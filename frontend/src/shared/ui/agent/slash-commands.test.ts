@@ -231,6 +231,19 @@ test("a hidden command stays out of the menu but still parses", () => {
   assert.equal(slashTokenLength("/model", hidden), "/model".length);
 });
 
+test("an alias runs its command but the menu lists the command once", () => {
+  const withChat = [...commands, { name: "chat", description: "Chat info", aliases: ["session"] }];
+  assert.equal(parseSlashCommand("/session", withChat)?.command.name, "chat");
+  assert.equal(parseSlashCommand("/Session", withChat)?.command.name, "chat");
+  assert.equal(slashTokenLength("/session", withChat), "/session".length);
+  assert.deepEqual(
+    slashMenu("/", withChat)?.items.map((c) => ("name" in c ? c.name : c.value)),
+    ["model", "thinking", "new", "name", "chat"],
+  );
+  // The menu matches names only, so "/se" shows nothing.
+  assert.equal(slashMenu("/se", withChat), null);
+});
+
 test("a menu pick opens options, runs, or fills the draft by the command", () => {
   const all = [
     ...commands,

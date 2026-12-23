@@ -39,6 +39,7 @@ const {
   unansweredTurn,
   keepHiddenTurns,
   backRequest,
+  BACKGROUND_WAKE,
   opensSetup,
   handedOverSetupChat,
   reachedReturnScreen,
@@ -175,6 +176,7 @@ function setupChat(options: {
     keepSetupChat, newSetupChatId, isSavedSetupChat, openConversation, settleSetupLoad, setupChatRef,
     shownScreenRef, setupRunRef, kickedScreensRef,
     newSession: () => log.push(["new"]),
+    noteMissedReply: (id: string) => log.push(["missed", id]),
     activateConversation: (id: string) => (log.push(["activate", id]), options.active ?? false),
     setKickoffScreen: (screen: string) => log.push(["kickoff", screen]),
     loadConversation: (id: string) => (log.push(["load", id]), (options.load ?? (async () => ({ detail: null, missing: false })))(id)),
@@ -217,10 +219,10 @@ test("a reopened setup chat shows the tab copy, loads the server copy, then send
   ]);
 });
 
-test("a setup chat already open in the panel sends its kickoff at once", async () => {
+test("a setup chat kept in the panel notes a missed reply, then sends its kickoff at once", async () => {
   const chat = setupChat({ active: true });
   await chat.openSetupChat({ id: "c1", messages: tab }, "brief");
-  assert.deepEqual(chat.log, [["activate", "c1"], ["kickoff", "brief"]]);
+  assert.deepEqual(chat.log, [["activate", "c1"], ["missed", "c1"], ["kickoff", "brief"]]);
 });
 
 test("a load for a setup that closed changes nothing and sends no kickoff", async () => {
@@ -379,6 +381,14 @@ test("discardActive stops and drops the chat on view and shows a new one", () =>
   assert.equal(runtimesRef.current.has("k0"), false);
   assert.deepEqual([...draft.keys()], ["k1", "k2"]);
   assert.equal(activeKeyRef.current, "k2");
+});
+
+test("the turn the server starts after background agents end stays hidden", () => {
+  const shown = hideKickoffs([
+    { role: "user", content: BACKGROUND_WAKE },
+    { role: "assistant", content: "The agents finished." },
+  ]);
+  assert.deepEqual(shown.map((m) => m.hidden), [true, undefined]);
 });
 
 test("a Back request of only spaces stays hidden after send trims it", () => {

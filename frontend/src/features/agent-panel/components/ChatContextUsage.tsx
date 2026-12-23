@@ -7,6 +7,8 @@ import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { ContextMeter } from "@/shared/ui/agent/context-meter";
 import { contextPanel, type ContextReport } from "@/shared/ui/agent/context-usage";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
+import { TooltipBody } from "@/shared/ui/tooltip-button";
 
 import { ChatContextPopover, type ContextCompactControls } from "./ChatContextPopover";
 
@@ -36,9 +38,31 @@ export function ChatContextUsage({
       : formatMsg("shared.agent.context_aria", { percent: panel.percent });
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <ContextMeter percent={panel.percent} level={panel.level} aria-label={label} />
-      </PopoverTrigger>
+      <Tooltip open={open ? false : undefined}>
+        <TooltipTrigger asChild>
+          <PopoverTrigger asChild>
+            <ContextMeter percent={panel.percent} level={panel.level} aria-label={label} />
+          </PopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="top">
+          <TooltipBody
+            centered
+            title={
+              panel.window == null
+                ? label
+                : formatMsg("agent.context.tooltip_used", {
+                    used: compactCount(panel.used),
+                    window: compactCount(panel.window),
+                  })
+            }
+            detail={
+              panel.percent == null
+                ? null
+                : formatMsg("agent.context.tooltip_left", { percent: 100 - panel.percent })
+            }
+          />
+        </TooltipContent>
+      </Tooltip>
       <PopoverContent
         side="top"
         align="end"
@@ -61,4 +85,12 @@ export function ChatContextUsage({
       </PopoverContent>
     </Popover>
   );
+}
+
+/** A token count in the viewer's locale, compact ("84.4K"). */
+function compactCount(tokens: number): string {
+  return new Intl.NumberFormat(getActiveIntlLocale(), {
+    notation: "compact",
+    maximumFractionDigits: 1,
+  }).format(tokens);
 }

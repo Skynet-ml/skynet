@@ -368,3 +368,66 @@ async def test_stream_with_llm_metering_skips_empty_sink(engine: Engine) -> None
     assert [e["event"] for e in events] == ["error"]
     with Session(engine) as session:
         assert session.query(WalletLedgerModel).count() == 0
+
+
+@pytest.mark.parametrize(("cli_turn", "cents"), [(True, 51.0), (False, 1.0)])
+async def test_stream_with_llm_metering_adds_the_cli_cost_to_its_subagents_cost(
+    monkeypatch: pytest.MonkeyPatch, cli_turn: bool, cents: float
+) -> None:
+    """A CLI turn shows its own cost and its subagents' cost; another turn's reported cost is the metered one.
+
+    Args:
+        monkeypatch: Prices the metered calls at one cent, then two.
+        cli_turn: Whether the turn's own model calls run on a host CLI.
+        cents: The cost that ``done`` shows.
+    """
+    price = [1.0]
+    monkeypatch.setattr(_helpers, "usage_by_model_from_history", lambda *lms: {"m": (10, 5)})
+    monkeypatch.setattr(_helpers, "estimate_run_cents", lambda lms, billing: price[0])
+
+    async def source() -> AsyncIterator[dict[str, Any]]:
+        """Report the turn's cost, end the turn, then let a late call add a cent."""
+        yield {"event": "context_usage", "data": {"cost_usd": 0.50}}
+        yield {"event": "done", "data": {"model": "m"}}
+        price[0] = 2.0
+
+    events = [
+        event
+        async for event in stream_with_llm_metering(
+            source(),
+            job_store=SimpleNamespace(engine=None),
+            username="alice@x.io",
+            description="Agent chat",
+            usage_sink=[SimpleNamespace()],
+            cli_turn=cli_turn,
+        )
+    ]
+    assert [e["event"] for e in events] == ["context_usage", "done", "turn_stats"]
+    assert events[1]["data"]["stats"]["cents"] == pytest.approx(cents)
+    assert events[2]["data"]["stats"]["cents"] == pytest.approx(cents + 1)
+
+
+async def test_stream_with_llm_metering_shows_a_cli_turns_own_cost(engine: Engine) -> None:
+    """A local CLI turn meters nothing, so its done stats carry the CLI's cost estimate; a subagent's does not count."""
+
+    async def source() -> AsyncIterator[dict[str, Any]]:
+        """Yield a subagent's and the turn's context usage, then done."""
+        yield {"event": "context_usage", "data": {"cost_usd": 9.0, "parent_id": "sub"}}
+        yield {"event": "context_usage", "data": {"cost_usd": 0.0425}}
+        yield {"event": "done", "data": {"model": "m"}}
+
+    events = [
+        event
+        async for event in stream_with_llm_metering(
+            source(),
+            job_store=_StubStore(engine),
+            username="alice@x.io",
+            description="Agent chat",
+            usage_sink=[],
+            cli_turn=True,
+        )
+    ]
+    assert [e["event"] for e in events] == ["context_usage", "context_usage", "done"]
+    assert events[-1]["data"]["stats"]["cents"] == pytest.approx(4.25)
+    with Session(engine) as session:
+        assert session.query(WalletLedgerModel).count() == 0

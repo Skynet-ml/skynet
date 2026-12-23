@@ -78,3 +78,11 @@ export function stopToolCalls(calls: readonly AgentToolCall[], now: number): Age
     row.status === "running" ? { ...row, status: "error", endedAt: now } : row,
   );
 }
+
+/**
+ * End the rows of a finished turn. A row still running then lost its
+ * `tool_end`, and no later event of this stream can end it.
+ */
+export function settleToolCalls(calls: readonly AgentToolCall[], now: number): AgentToolCall[] {
+  return calls.map((row) => (row.status === "running" ? { ...row, status: "done", endedAt: now } : row));
+}

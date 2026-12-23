@@ -371,7 +371,7 @@ void test("a local CLI's approval reads as T3 Code's, and its fourth answer canc
     ["once", "conversation", "decline", "cancel"],
   );
   assert.match(options[0]?.textContent ?? "", /^1?Approve/);
-  assert.match(options[1]?.textContent ?? "", /Always allow this session/);
+  assert.match(options[1]?.textContent ?? "", /Always allow in this chat/);
   assert.match(options[3]?.textContent ?? "", /Cancel turn/);
   await press(container, "4");
   assert.equal(cancelled, 1);

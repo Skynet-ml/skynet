@@ -453,7 +453,7 @@ def test_export_lists_and_delete_removes_the_chat_media(
 def test_delete_stops_only_the_account_chat_sandboxes(
     harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Deleting an account stops each of its chats' file sandboxes and Mac terminals, and no other account's.
+    """Deleting an account stops each of its chats' file sandboxes, CLIs and Mac terminals, and no other account's.
 
     Args:
         harness: The test client and its engine.
@@ -461,6 +461,9 @@ def test_delete_stops_only_the_account_chat_sandboxes(
     """
     stopped: list[str] = []
     monkeypatch.setattr(account_data_mod, "stop_chat_runner", stopped.append)
+    ended: list[tuple[str, bool]] = []
+    # The stop deletes the session file that names the CLI, so the CLI must end first.
+    monkeypatch.setattr(account_data_mod, "end_chat_cli", lambda chat: ended.append((chat, chat in stopped)))
     closed: list[str] = []
     monkeypatch.setattr(account_data_mod.app_terminal, "close", closed.append)
     drafts_of: list[str] = []
@@ -478,6 +481,7 @@ def test_delete_stops_only_the_account_chat_sandboxes(
 
     assert resp.status_code == 200
     assert sorted(stopped) == owned
+    assert sorted(ended) == [(chat, False) for chat in owned]
     assert sorted(closed) == owned
     assert drafts_of == [_EMAIL]
 

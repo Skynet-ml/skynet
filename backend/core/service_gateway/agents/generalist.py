@@ -69,8 +69,9 @@ from ...connectors.github import PROVIDER as GITHUB_PROVIDER
 from ...connectors.saved_secrets import SavedSecretStore
 from ...constants import TOKEN_SOURCE_BYOK
 from ...exceptions import ServiceError
-from ...local.chat_providers.base import LEGACY_TRUST_MODES, ChatMode
+from ...local.chat_providers.base import LEGACY_TRUST_MODES, USER_AWAY, ChatMode
 from ...local.chat_providers.registry import is_host_cli_model
+from ...local.chat_providers.registry import resolve as resolve_host_cli
 from ...local.managed_models import HOSTED_INFERENCE_KEY
 from ...local.picked_folders import folder_refusal, is_picked, record_picked
 from ...models import ModelConfig
@@ -159,6 +160,7 @@ from .skills import (
 )
 from .steering import STEER_APPLIED_EVENT, SteerInbox, get_steer_store
 from .subagents import SUBAGENT_TOOL, SubagentRouting, subagent_instructions, subagent_tool, tag_parent
+from .todo_tools import TODO_WRITE_TOOL, todo_tool
 from .tool_output import ToolOutputStream, tool_stream
 from .workspace_tools import (
     DRAFT_BASE_FIELD,
@@ -733,6 +735,34 @@ def chat_rules(tool_names: list[str] | None) -> set[str]:
     return {name for name in (tool_names or [])[:CHAT_RULES_MAX_TOOLS] if chat_rule_allowed(name)}
 
 
+_AWAY_SUBAGENT_PROMPT = (
+    "The user is not here now, so an action that needs approval is declined at once. Do not do it in another way. "
+    "Say in your reply what needs the user's approval and why."
+)
+
+# Tools with no approval gate that still ask the user something in the chat.
+_ASKS_USER_TOOLS: frozenset[str] = frozenset(
+    {
+        "ask_user",
+        REQUEST_FOLDER_TOOL,
+        "request_user_dataset_datasets_request_upload_post",
+        "request_user_dataset_from_library",
+    }
+)
+
+
+async def _decline_away(_pending: dict[str, Any]) -> tuple[bool, str]:
+    """Decline a host CLI's approval in a wake turn, with no card.
+
+    Args:
+        _pending: The approval card's data, unused.
+
+    Returns:
+        A decline for this one call.
+    """
+    return False, "once"
+
+
 class _TurnAuthoringFlag:
     """Turn-scoped state shared by the tool wrappers of one user turn.
 
@@ -743,6 +773,8 @@ class _TurnAuthoringFlag:
 
     def __init__(self) -> None:
         """Initialize the turn state with nothing written yet."""
+        # A wake turn began by itself, so a call that asks the user is declined at once.
+        self.away = False
         # The wrappers only hold the turn-start snapshot, so a name the agent
         # sets mid-turn is tracked here for the sample-staging guard.
         self.job_named = False
@@ -1438,6 +1470,14 @@ class _ApprovalGatedTool:
                     }
                 )
                 return refusal
+            if self._authoring_flag.away and (gated or self._tool_name in _ASKS_USER_TOOLS):
+                self._emit(
+                    {
+                        "event": "tool_end",
+                        "data": {"id": call_id, "tool": self._tool_name, "status": "error", "result": USER_AWAY},
+                    }
+                )
+                return USER_AWAY
             if gated:
                 fut = self._registry.register(pending_key)
                 pending: dict[str, Any] = {
@@ -4249,6 +4289,9 @@ Report only tool results you saw:
 Your current tool list is the only source of tool availability:
 * If a tool is in your tool list this turn, you have it. Don't claim
   you lack it.
+* Some tools load on demand: a rule here can name a tool that you do
+  not see yet. Search for it with your tool search tool and load it
+  before you say that you lack it.
 * A listed name can be longer than the name in these rules, for example
   ``pause_job_optimizations`` for ``pause_job``. Call the listed tool by
   its full listed name.
@@ -4495,6 +4538,11 @@ _LOCAL_TERMINAL = (
     "runs). Use ``terminal_write`` only for keys a running program waits for (end a line with \\r). Stop a "
     "command you started with ``terminal_stop``. Never type passwords, keys or codes: the user types them."
 )
+# Claude Code plans each multi-step task on its own; the agent waited for the user to ask for a list.
+_TODO_RULE = (
+    "* The to-do list: for any task with 3 or more steps, write the list with ``TodoWrite`` first, on your "
+    "own, before any other tool call. Update it as each step finishes."
+)
 _LOCAL_MODEL_SCREENS = frozenset({"plan", "models"})
 # The GitHub read tools come only with a linked GitHub token, so this rule is its own and leaves with them.
 _GITHUB_READ_RULE = (
@@ -4661,6 +4709,8 @@ def chat_instructions(tool_names: Collection[str]) -> str:
         app also gets its own Git-host and empty-model-list rules.
     """
     instructions = callable_rules(GeneralistSig.instructions, tool_names)
+    if TODO_WRITE_TOOL in tool_names:
+        instructions = f"{instructions}\n{_TODO_RULE}"
     if settings.local_mode:
         # The full prompt still names the Connect GitHub flow; the Mac links no host (SKY-1265).
         instructions = f"{instructions}\n\n{_LOCAL_REPO_HOSTS}\n{_LOCAL_NO_MODELS}"
@@ -4829,15 +4879,17 @@ def _emit_to_queue_threadsafe(loop: asyncio.AbstractEventLoop, out_queue: asynci
 
 
 SHARE_PLAN_TOOL = "share_plan"
-# Tools that get no pending row: the reply's ``submit`` and the plan.
-_PENDING_SKIP = frozenset({"submit", "finish", SHARE_PLAN_TOOL})
+# Tools that get no pending row: the reply's ``submit``, the plan and the to-do list.
+_PENDING_SKIP = frozenset({"submit", "finish", SHARE_PLAN_TOOL, TODO_WRITE_TOOL})
 # Parent tools a subagent does not get. Nobody answers a subagent, and ``ask_user`` and
 # ``set_environment`` change the turn's shared flag: a subagent's question would block the
 # parent's, and a subagent must not move the parent's chat. The folder and secret tools
 # ask the user through a card, and ``use_folder`` would also move the parent's chat.
+# A subagent's to-do list would replace the parent's list in the card.
 SUBAGENT_EXCLUDED_TOOLS = frozenset(
     {
         SHARE_PLAN_TOOL,
+        TODO_WRITE_TOOL,
         ASK_USER_TOOL,
         SET_ENVIRONMENT_TOOL,
         USE_FOLDER_TOOL,
@@ -6001,6 +6053,10 @@ async def _drive_generalist_agent(
         # One per turn, shared across every wrapper, so a later call sees the
         # wizard fields an earlier call wrote this turn.
         authoring_flag = _TurnAuthoringFlag()
+        authoring_flag.away = cli_settings is not None and cli_settings.wake
+        cli_approve = (
+            _decline_away if authoring_flag.away else partial(_ask_native_approval, registry, emit, approval_owner)
+        )
         authoring_flag.chat_allowed = chat_rules(chat_allowed_tools)
         authoring_flag.auto_review = auto_review
         screen = wizard_state.get("wizard_screen") if "wizard_screen" in wizard_state else None
@@ -6337,13 +6393,16 @@ async def _drive_generalist_agent(
                     model=model,
                     cwd=cwd,
                     mode=ChatMode(trust_mode),
-                    system_prompt=program.signature.instructions,
+                    # The child's own session does not know that its parent turn began by itself.
+                    system_prompt=f"{program.signature.instructions}\n\n{_AWAY_SUBAGENT_PROMPT}"
+                    if authoring_flag.away
+                    else program.signature.instructions,
                     history=[],
                     fields={"task": task},
                     # No session file: a subagent's CLI session never resumes, and never takes the chat's lock.
                     state_file=None,
                     emit=child_emit,
-                    approve=partial(_ask_native_approval, registry, emit, approval_owner),
+                    approve=cli_approve,
                     owner=approval_owner,
                     # A subagent cannot ask the user, as a Pi subagent cannot: the CLI gets no answers at once.
                     ask_input=None,
@@ -6372,6 +6431,7 @@ async def _drive_generalist_agent(
                 )
             )
         dspy_tools.append(plan_tool(emit))
+        dspy_tools.append(todo_tool(emit))
         # Snapshot the live tool surface for downstream training-ground
         # persistence (training_ground_SPEC.md §4). The persistence wrapper
         # consumes this event and writes the recorded values into
@@ -6405,8 +6465,12 @@ async def _drive_generalist_agent(
                 environment = environment.replace(_NO_CHANGES_SENTENCE, _HOST_CHANGES_SENTENCE)
             signature = signature.with_instructions(f"{signature.instructions}\n\n{environment}")
             subagent_notes.append(environment)
+        host_cli = resolve_host_cli(cli_model)
+        # Claude Code lists the same skills itself, so a second listing only fills the context.
+        own_skills = host_cli is not None and "own_skills" in host_cli[0].capabilities
         if listing_text := skills_prompt(skills):
-            signature = signature.with_instructions(f"{signature.instructions}\n\n{listing_text}")
+            if not own_skills:
+                signature = signature.with_instructions(f"{signature.instructions}\n\n{listing_text}")
             subagent_notes.append(listing_text)
         picked = mentioned_skills(user_message, found_skills)
         if picked_text := mentions_prompt(picked, session_key or ""):
@@ -6464,15 +6528,19 @@ async def _drive_generalist_agent(
                     fields={k: inputs[k] for k in ("wizard_state", "reply_language", "user_message")},
                     state_file=state_file,
                     emit=emit,
-                    approve=partial(_ask_native_approval, registry, emit, approval_owner),
+                    approve=cli_approve,
                     owner=approval_owner,
-                    ask_input=partial(_ask_user_input, get_user_input_registry(), emit, approval_owner),
+                    ask_input=None
+                    if authoring_flag.away
+                    else partial(_ask_user_input, get_user_input_registry(), emit, approval_owner),
                     # A provider without the ``steer`` capability leaves the steer for the next turn.
                     steer_inbox=inbox,
                     turn_settings=cli_settings,
                     # The CLI's own subagents do not start Skynet subagents: one level of subagents, as on Pi.
                     subagent_excluded=SUBAGENT_EXCLUDED_TOOLS | {SUBAGENT_TOOL},
-                    subagent_prompt=subagent_instructions(subagent_notes),
+                    subagent_prompt=subagent_instructions(
+                        [note for note in subagent_notes if not (own_skills and note == listing_text)]
+                    ),
                 )
             else:
                 calls = _record_model_calls(lm)

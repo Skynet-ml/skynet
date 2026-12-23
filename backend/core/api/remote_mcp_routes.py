@@ -70,7 +70,7 @@ def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
-def session_token(username: str, secret: str, now: int | None = None) -> str:
+def session_token(username: str, secret: str, now: int | None = None, seconds: int = _SESSION_TOKEN_SECONDS) -> str:
     """Sign a short-lived backend session token for ``username``.
 
     The token has the shape that ``get_authenticated_user`` accepts from the
@@ -80,6 +80,7 @@ def session_token(username: str, secret: str, now: int | None = None) -> str:
         username: The account the token acts for.
         secret: The backend auth secret.
         now: The issue time in Unix seconds; the current time when omitted.
+        seconds: How long the token is valid.
 
     Returns:
         The signed HS256 token.
@@ -94,7 +95,7 @@ def session_token(username: str, secret: str, now: int | None = None) -> str:
                 "name": username,
                 "role": "user",
                 "iat": issued,
-                "exp": issued + _SESSION_TOKEN_SECONDS,
+                "exp": issued + seconds,
             },
             separators=(",", ":"),
         ).encode()

@@ -26,9 +26,11 @@ const loadMarkdown = () =>
 // momentum scrolling and fractional positions don't break follow mode.
 const STICKY_BOTTOM_SLACK_PX = 48;
 
-// The live line shows at most this many of the newest characters. A long
-// paragraph streams with no line break; the tail keeps new tokens in view.
-const LIVE_TAIL_CHARS = 160;
+// The live line keeps at most this many of the newest characters. A long
+// paragraph streams with no line break; the cap only bounds the DOM text. It is
+// wider than any row, so the CSS clip, not this cut, decides where the visible
+// line starts and the line fills the row's full width at any viewport size.
+const LIVE_TAIL_CHARS = 1000;
 
 interface ThinkingSectionProps {
   thinking: AgentThinking;

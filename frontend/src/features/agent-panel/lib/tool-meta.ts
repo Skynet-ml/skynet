@@ -536,6 +536,8 @@ const TOOL_TITLES: Record<string, LocaleString> = {
   job_output: () => msg("agent.tool.job_output.title"),
   job_message: () => msg("agent.tool.job_message.title"),
   artifact_job_notice: () => msg("artifacts.job.notice_title"),
+  // The agent's to-do list; its card shows the list, this row marks each update.
+  TodoWrite: () => msg("agent.tool.todo_write.title"),
 };
 
 // Icons for the tools that have only a title above, so every tool row and the
@@ -600,6 +602,7 @@ export const TOOL_ICONS: Record<string, Icon> = {
   job_output: Scroll,
   job_message: ChatCenteredDots,
   artifact_job_notice: Check,
+  TodoWrite: ListChecks,
 };
 
 function prettifyToolName(tool: string): string {
@@ -749,6 +752,11 @@ function nativeTool(tool: string): NativeTool | undefined {
   return Object.hasOwn(NATIVE_TOOLS, name) ? NATIVE_TOOLS[name] : undefined;
 }
 
+/** The verb of a local CLI's own tool ("Bash" runs); undefined for any other tool. */
+export function nativeToolVerb(tool: string): NativeTool["verb"] {
+  return nativeTool(tool)?.verb;
+}
+
 export function getToolMeta(tool: string): ToolMeta {
   const def = TOOL_META[tool];
   if (def) return resolveMeta(def);
@@ -819,7 +827,8 @@ const TOOL_VERBS: Record<string, keyof typeof VERB_KEYS> = {
 
 /** The step's label: its verb for a known tool, in the running or done form, else its title. */
 export function getToolLabel(tool: string, status: "running" | "done" | "error"): string {
-  const verb = TOOL_VERBS[tool] ?? (TOOL_META[tool] || TOOL_TITLES[tool] ? undefined : nativeTool(tool)?.verb);
+  const verb =
+    TOOL_VERBS[tool] ?? (TOOL_META[tool] || TOOL_TITLES[tool] ? undefined : nativeTool(tool)?.verb);
   if (!verb) return getToolTitle(tool);
   const [running, done] = VERB_KEYS[verb];
   return msg(status === "running" ? running : done);

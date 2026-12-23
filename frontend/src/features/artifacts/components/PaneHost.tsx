@@ -24,8 +24,8 @@ import {
   Plus,
   Pulse,
   ChartLineUp,
-  AgentRobot,
   SlidersHorizontal,
+  Stack,
   Table,
   Terminal,
   X,
@@ -71,7 +71,7 @@ import {
   type TabView,
 } from "../tabs/registry";
 import { setupTab } from "../tabs/setup-tab";
-import { subagentCounts, subagentsTab, useSubagents } from "../tabs/subagents-tab";
+import { subagentsTab, useBackgroundRunning } from "../tabs/subagents-tab";
 import { optimizationsTab } from "../tabs/optimizations-tab";
 import { tasksTab } from "../tabs/tasks-tab";
 import { adoptTerminals, terminalTab, useMovedShells } from "../tabs/terminal-tab";
@@ -137,7 +137,7 @@ const LAUNCH_TILES: ReadonlyArray<{ kind: TabKind; Icon: typeof X; label: () => 
   { kind: "library", Icon: Books, label: () => msg("artifacts.library.tab") },
   { kind: "data", Icon: Table, label: () => msg("artifacts.data_tab") },
   { kind: "setup", Icon: SlidersHorizontal, label: () => msg("artifacts.setup_tab") },
-  { kind: "subagents", Icon: AgentRobot, label: () => msg("agent.subagents.tab") },
+  { kind: "subagents", Icon: Stack, label: () => msg("agent.background.tab") },
   { kind: "terminal", Icon: Terminal, label: () => msg("agent.terminal.tab") },
 ];
 
@@ -410,7 +410,7 @@ export function PaneHost({
     root,
   );
   const library = useUiLibrary(true);
-  const subagents = useSubagents();
+  const backgroundRunning = useBackgroundRunning({ chatKey, background });
   // The agent's queued launches wait here, as only the selected tab's body mounts (SKY-1152).
   const [setupLaunch, setSetupLaunch] = React.useState(0);
   const onOpenRef = React.useRef(onOpen);
@@ -657,6 +657,12 @@ export function PaneHost({
       if (background.runsDot)
         return { text: msg("artifacts.optimizations_tab.ended"), mark: "unread" };
     }
+    // Shown only while a background task runs; ended tasks need no note on the row.
+    if (kind === "subagents" && backgroundRunning > 0)
+      return {
+        text: formatMsg("agent.background.running_count", { count: backgroundRunning }),
+        mark: "working",
+      };
     if (kind === "library" && library.shares.length > 0)
       return { text: formatMsg("artifacts.overview.shared", { count: library.shares.length }) };
     return null;

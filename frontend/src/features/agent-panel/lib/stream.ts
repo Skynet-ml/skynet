@@ -75,6 +75,16 @@ interface ConversationMetaPayload {
   title: string;
   /** The saved row of the turn's user message. */
   user_message_id?: number;
+  /** The server ran a turn by itself just before this one, and this tab may not show it. */
+  after_wake?: boolean;
+}
+
+/** The end of work that a call left running, as the backend saves it on the call's payload. */
+export interface BackgroundEndPayload {
+  /** The call that started the work. */
+  id: string;
+  backgroundEnd: string;
+  backgroundEndedAt?: number;
 }
 
 export interface GeneralistAgentHandlers {
@@ -94,6 +104,8 @@ export interface GeneralistAgentHandlers {
   onToolPendingClear?: () => void;
   onToolStart?: (ev: ToolStartPayload) => void;
   onToolEnd?: (ev: ToolEndPayload) => void;
+  /** Work that a call of this or an earlier turn left in the background ended. */
+  onBackgroundEnd?: (ev: BackgroundEndPayload) => void;
   /** New output of a running shell command, for display only; `skipped` marks lost text before `chunk`. */
   onToolOutput?: (ev: { id: string; chunk: string; skipped: boolean }) => void;
   onPendingApproval?: (ev: PendingApprovalPayload) => void;

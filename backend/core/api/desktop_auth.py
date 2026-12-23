@@ -49,6 +49,8 @@ _SYNC_ROUTE_PREFIXES: tuple[str, ...] = (
     "/account",
     "/agent",
     "/analytics",
+    # Only the run list: the Mac app shows a hosted chat's runs in its Background tab.
+    "/artifact-jobs/runs",
     "/billing",
     "/blackbox",
     "/connectors",
