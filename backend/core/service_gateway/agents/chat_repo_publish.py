@@ -19,10 +19,13 @@ import hashlib
 import io
 import logging
 import os
+import posixpath
 import re
 import subprocess
 import tarfile
 import tempfile
+import tomllib
+import unicodedata
 from collections.abc import Callable, Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -37,7 +40,8 @@ from ...connectors.github_repo import RepoFetchError, github_token, resolve_comm
 from ...models.blackbox import REPO_COMMIT_PATTERN
 from ...sandbox import sync_bridge
 from ...sandbox.environment import SandboxEnvironment
-from ..optimization.blackbox.repo_tree import patch_violations
+from ..optimization.blackbox.repo_constraints import CONSTRAINTS_FILE
+from ..optimization.blackbox.repo_tree import MAX_PATCH_BYTES, patch_violations
 from .attachment_sandbox import REPO_FOLDER, ChatCheckout, NoLiveCheckoutError, SandboxCommandRunner, held_chat_runner
 from .chat_repo import PULL_REQUEST_TOOL
 from .repo_browser import RepoCheckoutError, checkout_fetcher
@@ -48,6 +52,8 @@ MAX_CHANGED_FILES = 300
 MAX_CHANGE_BYTES = 8 * 1024 * 1024
 MAX_TITLE_CHARS = 200
 MAX_BODY_CHARS = 20_000
+# The approval card is one event of the chat stream, so it holds only the first part of a long diff.
+MAX_SHOWN_DIFF_BYTES = 60_000
 
 _LIST_BYTES = 32 * 1024 * 1024
 # Each file adds a header and padding to its content in the tar archive.
@@ -59,8 +65,9 @@ _TOO_LARGE_EXIT = 73
 _OUT = ".skynet-upload/changes"
 _NO_GIT = r"\( -iname .git -prune \) -o"
 _ATTRIBUTE_FILES = (".gitignore", ".gitattributes")
-# Git's own patch header quotes these, and tar reads a backslash in a file list as an escape.
-_ODD_PATH = re.compile(r"[\x00-\x1f\x7f\\\ud800-\udfff]")
+# Control, format, line and paragraph separator, and surrogate characters: they hide or reorder text on the card.
+_UNSEEN = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs"})
+_TOO_LARGE = f"The changed files hold more than {MAX_CHANGE_BYTES // 1024**2} MB. Remove large files and try again."
 _GONE = (
     f"The sandbox has no open copy of the repository and branch that this chat selects now, so there are no edits "
     f"to send. Edits from an earlier sandbox are gone. Tell the user, and make the edits again in {REPO_FOLDER}/."
@@ -83,8 +90,10 @@ class PreparedChange:
     patch: str
     title: str
     body: str
-    # The card's text: where the change goes, and each file with its added and removed lines.
+    # The card's text: where the change goes, each file with its counts and mode, and the text diff.
     detail: str
+    # Whether the diff in ``detail`` stops before its end.
+    truncated: bool = False
 
 
 # The approval gate sets the change it showed, so the tool can send nothing else.
@@ -202,13 +211,82 @@ def _base_contents(archive: bytes, paths: set[str]) -> dict[str, bytes]:
 
     Returns:
         Each file's bytes.
+
+    Raises:
+        ChangeRefusedError: When the files together are too large to hold in memory.
     """
+    contents: dict[str, bytes] = {}
+    total = 0
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
-        return {
-            member.name: source.read()
-            for member in tar
-            if member.name in paths and (source := tar.extractfile(member)) is not None
-        }
+        for member in tar:
+            if member.name not in paths or (source := tar.extractfile(member)) is None:
+                continue
+            total += member.size
+            if total > MAX_CHANGE_BYTES:
+                raise ChangeRefusedError(_TOO_LARGE)
+            contents[member.name] = source.read()
+    return contents
+
+
+def _odd(path: str) -> bool:
+    """Tell whether a path holds a character that a reader cannot see, or that a tool reads as an escape.
+
+    Args:
+        path: The path.
+
+    Returns:
+        Whether Skynet refuses it; letters of every script are fine.
+    """
+    # Git's own patch header quotes a backslash, and tar reads one in a file list as an escape.
+    return "\\" in path or any(unicodedata.category(char) in _UNSEEN for char in path)
+
+
+def _visible(text: str) -> str:
+    """Write the characters that a reader cannot see as their escapes.
+
+    Args:
+        text: Untrusted text for the card.
+
+    Returns:
+        The text; line ends and tabs stay.
+    """
+    return "".join(
+        char
+        if char in "\n\t" or unicodedata.category(char) not in _UNSEEN
+        # Each line of a Windows file ends with one, so it gets a short sign.
+        else "\u240d"
+        if char == "\r"
+        else f"\\u{ord(char):04x}"
+        for char in text
+    )
+
+
+def _protected_paths(rules: bytes | None, changed: set[str]) -> list[str]:
+    """Read the paths that the repository's own rules protect.
+
+    Args:
+        rules: The commit's constraints file, or None without one.
+        changed: The changed paths.
+
+    Returns:
+        The ``[paths] protected`` list.
+
+    Raises:
+        ChangeRefusedError: When the list is not readable, unless the change is only to that file.
+    """
+    if rules is None:
+        return []
+    # Only this list matters here: a file that is not ready for a run still protects its paths.
+    try:
+        protected = tomllib.loads(rules.decode("utf-8")).get("paths", {}).get("protected", [])
+        return [posixpath.normpath(path) for path in protected]
+    except (ValueError, AttributeError, TypeError) as error:
+        if changed == {CONSTRAINTS_FILE}:
+            return []
+        raise ChangeRefusedError(
+            f"Skynet cannot read the protected paths in the repository's {CONSTRAINTS_FILE}. Repair that file first, "
+            "in a change of its own."
+        ) from error
 
 
 def _check_path(path: str) -> None:
@@ -220,15 +298,15 @@ def _check_path(path: str) -> None:
     Raises:
         ChangeRefusedError: When the path leaves the repository, is git's own, starts workflows or is not readable.
     """
-    if _ODD_PATH.search(path):
+    if _odd(path):
         raise ChangeRefusedError(f"A changed file has a name that Skynet cannot send: {path!r}. Rename it.")
     parts = path.casefold().split("/")
     if path.startswith("/") or any(part in ("", ".", "..", ".git") for part in parts):
         raise ChangeRefusedError(f"'{path}' is not a path inside the repository.")
-    if parts[:2] == [".github", "workflows"]:
+    if parts[:2] in ([".github", "workflows"], [".github", "actions"]) or parts[-1] in ("action.yml", "action.yaml"):
         raise ChangeRefusedError(
-            f"'{path}' is a GitHub Actions workflow. This chat cannot change workflow files, because GitHub runs "
-            "them with the repository's own secrets. Undo that change and try again."
+            f"'{path}' is part of a GitHub Actions workflow. This chat cannot change workflow or action files, "
+            "because GitHub runs them with the repository's own secrets. Undo that change and try again."
         )
 
 
@@ -247,10 +325,9 @@ def _box_contents(env: SandboxEnvironment, paths: set[str]) -> dict[str, bytes]:
     """
     if not paths:
         return {}
-    too_large = f"The changed files hold more than {MAX_CHANGE_BYTES // 1024**2} MB. Remove large files and try again."
     listing = ".skynet-upload/changes.list"
     sync_bridge.run(partial(env.upload_files, {listing: "".join(f"./{path}\n" for path in sorted(paths))}))
-    data = _read_out(env, f"tar -C {REPO_FOLDER} --no-recursion -cf - -T {listing}", _TAR_BYTES, too_large)
+    data = _read_out(env, f"tar -C {REPO_FOLDER} --no-recursion -cf - -T {listing}", _TAR_BYTES, _TOO_LARGE)
     contents: dict[str, bytes] = {}
     total = 0
     try:
@@ -262,7 +339,7 @@ def _box_contents(env: SandboxEnvironment, paths: set[str]) -> dict[str, bytes]:
                 if name not in paths or name in contents or not member.isreg():
                     raise ChangeRefusedError(_MOVING)
                 if total > MAX_CHANGE_BYTES:
-                    raise ChangeRefusedError(too_large)
+                    raise ChangeRefusedError(_TOO_LARGE)
                 source = tar.extractfile(member)
                 contents[name] = source.read() if source is not None else b""
     except (tarfile.TarError, OSError, ValueError, EOFError) as error:
@@ -272,7 +349,14 @@ def _box_contents(env: SandboxEnvironment, paths: set[str]) -> dict[str, bytes]:
     return contents
 
 
-def _git(root: Path, *arguments: str, stdin: bytes = b"", accept: tuple[int, ...] = (0,)) -> bytes:
+def _git(
+    root: Path,
+    *arguments: str,
+    stdin: bytes = b"",
+    accept: tuple[int, ...] = (0,),
+    limit: int = MAX_PATCH_BYTES,
+    cut: bool = False,
+) -> bytes:
     """Run git in a temporary repository with no configuration of the host or the user.
 
     Args:
@@ -280,32 +364,41 @@ def _git(root: Path, *arguments: str, stdin: bytes = b"", accept: tuple[int, ...
         *arguments: Arguments after ``git``.
         stdin: Standard input.
         accept: The exit codes that are not failures.
+        limit: The most bytes of output to hold in memory.
+        cut: Whether a longer output comes back as its first ``limit`` bytes and one more, not as a refusal.
 
     Returns:
         Standard output.
 
     Raises:
-        ChangeRefusedError: When git failed.
+        ChangeRefusedError: When git failed, or its output is too large.
     """
-    result = subprocess.run(
-        ["git", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "-c", "core.fileMode=true", *arguments],
-        cwd=root,
-        env={
-            "PATH": os.environ.get("PATH", os.defpath),
-            "HOME": str(root),
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CEILING_DIRECTORIES": str(root.parent),
-        },
-        input=stdin,
-        capture_output=True,
-        timeout=_READ_SECONDS,
-        check=False,
-    )
+    configured = ("core.autocrlf=false", "core.safecrlf=false", "core.fileMode=true")
+    with tempfile.TemporaryFile() as output:
+        result = subprocess.run(
+            ["git", *(part for setting in configured for part in ("-c", setting)), *arguments],
+            cwd=root,
+            env={
+                "PATH": os.environ.get("PATH", os.defpath),
+                "HOME": str(root),
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CEILING_DIRECTORIES": str(root.parent),
+            },
+            input=stdin,
+            stdout=output,
+            stderr=subprocess.DEVNULL,
+            timeout=_READ_SECONDS,
+            check=False,
+        )
+        output.seek(0)
+        text = output.read(limit + 1)
     if result.returncode not in accept:
         logger.warning("git %s failed for a chat's change with exit code %s", arguments[0], result.returncode)
         raise ChangeRefusedError("Skynet could not compare the edited files with the repository.")
-    return result.stdout
+    if len(text) > limit and not cut:
+        raise ChangeRefusedError("The change is too large to compare. Remove large files and try again.")
+    return text
 
 
 def _write(root: Path, files: dict[str, bytes], executable: set[str]) -> None:
@@ -359,8 +452,8 @@ def _ignored(rules: dict[str, bytes], paths: set[str]) -> set[str]:
 
 def _build_patch(
     base: dict[str, bytes], edited: dict[str, bytes], changed: set[str], executable: tuple[set[str], set[str]]
-) -> tuple[str, str]:
-    """Build the change's patch, and its list of files, with git.
+) -> tuple[str, str, bool]:
+    """Build the change's patch, and the text that shows it, with git.
 
     Args:
         base: The commit's version of the changed files and of every ``.gitattributes`` file.
@@ -369,7 +462,7 @@ def _build_patch(
         executable: The executable paths of the commit, and of the edited copy.
 
     Returns:
-        The patch, and one line for each changed file.
+        The patch, the card's text, and whether that text stops before the end of the diff.
 
     Raises:
         ChangeRefusedError: When git sees no change, or a changed file is in Git LFS.
@@ -398,8 +491,8 @@ def _build_patch(
         patch = _git(root, *diff, "--binary", "--full-index", old).decode("ascii")
         if not patch:
             raise ChangeRefusedError(f"There is no change in {REPO_FOLDER}/ to send.")
-        status = _git(root, *diff, "--name-status", "-z", old).decode().split("\0")
-        # The counts must not depend on the change's own .gitattributes, which can mark any file as binary.
+        status = _git(root, *diff, "--raw", "-z", old).decode().split("\0")
+        # What the card shows must not depend on the change's own .gitattributes, which can mark any file as binary.
         attributes.write_text("* !diff\n", encoding="utf-8")
         lines = {
             path: (added, removed)
@@ -407,16 +500,27 @@ def _build_patch(
                 row.split("\t", 2) for row in _git(root, *diff, "--numstat", "-z", old).decode().split("\0") if row
             )
         }
+        text = _git(root, "-c", "core.quotePath=false", *diff, old, limit=MAX_SHOWN_DIFF_BYTES, cut=True)
     shown = []
-    for kind, path in zip(status[::2], status[1::2], strict=False):
+    for row, path in zip(status[::2], status[1::2], strict=False):
+        before, after, _, _, kind = row.removeprefix(":").split(" ")
         added, removed = lines.get(path, ("0", "0"))
         counts = "(binary)" if added == "-" else f"+{added} -{removed}"
+        mode = ""
+        if kind[:1] == "M" and before != after:
+            mode = f"  mode {before} \u2192 {after}"
+        elif kind[:1] == "A" and after == "100755":
+            mode = f"  mode {after}"
+        if mode and after == "100755":
+            mode += " (executable)"
         # The marks keep a path with right-to-left letters in one readable piece.
-        shown.append(f"{kind[:1]}  \u2066{path}\u2069  {counts}")
-    return patch, "\n".join(shown)
+        shown.append(f"{kind[:1]}  \u2066{path}\u2069  {counts}{mode}")
+    truncated = len(text) > MAX_SHOWN_DIFF_BYTES
+    body = _visible(text[:MAX_SHOWN_DIFF_BYTES].decode("utf-8", "replace")).rstrip("\n")
+    return patch, "\n".join(shown) + f"\n\n{body}", truncated
 
 
-def _compare(env: SandboxEnvironment, checkout: ChatCheckout, *, archive: bytes) -> tuple[str, str]:
+def _compare(env: SandboxEnvironment, checkout: ChatCheckout, *, archive: bytes) -> tuple[str, str, bool]:
     """Compare the edited copy with its commit.
 
     Args:
@@ -425,7 +529,7 @@ def _compare(env: SandboxEnvironment, checkout: ChatCheckout, *, archive: bytes)
         archive: The commit's checkout archive, downloaded again by the backend.
 
     Returns:
-        The patch, and one line for each changed file.
+        The patch, the card's text, and whether that text stops before the end of the diff.
 
     Raises:
         ChangeRefusedError: When the edits cannot be sent.
@@ -444,7 +548,7 @@ def _compare(env: SandboxEnvironment, checkout: ChatCheckout, *, archive: bytes)
         Returns:
             The ``.gitignore`` and ``.gitattributes`` files.
         """
-        return {path for path in paths if path.rsplit("/", 1)[-1] in _ATTRIBUTE_FILES and not _ODD_PATH.search(path)}
+        return {path for path in paths if path.rsplit("/", 1)[-1] in _ATTRIBUTE_FILES and not _odd(path)}
 
     changed_rules = attribute_files(edited | new)
     for path in changed_rules:
@@ -472,15 +576,17 @@ def _compare(env: SandboxEnvironment, checkout: ChatCheckout, *, archive: bytes)
     for path in changed:
         _check_path(path)
     attributes = {path: data for path, data in base_rules.items() if path.endswith(".gitattributes")}
-    patch, shown = _build_patch(
+    constraints = _base_contents(archive, {CONSTRAINTS_FILE}).get(CONSTRAINTS_FILE)
+    protected = _protected_paths(constraints, changed)
+    patch, shown, truncated = _build_patch(
         attributes | _base_contents(archive, changed),
         _box_contents(env, changed & set(files)),
         changed,
         ({path for path, (_, runs) in base.items() if runs}, {path for path, (_, runs) in files.items() if runs}),
     )
-    if problems := patch_violations(patch, ["."]):
+    if problems := patch_violations(patch, ["."], protected_paths=protected):
         raise ChangeRefusedError(problems[0])
-    return patch, shown
+    return patch, shown, truncated
 
 
 def prepare_change(engine: Any, username: str, conversation_id: str, arguments: dict[str, Any]) -> PreparedChange:
@@ -515,7 +621,7 @@ def prepare_change(engine: Any, username: str, conversation_id: str, arguments: 
         # The branch can be gone since the copy, and GitHub refuses a pull request into it only after the push.
         resolve_commit(token, checkout.repository, base)
         archive = checkout_fetcher(lambda: token, checkout.repository, checkout.commit)()
-        patch, files = runner.read_checkout(partial(_compare, archive=archive))
+        patch, shown, truncated = runner.read_checkout(partial(_compare, archive=archive))
     except NoLiveCheckoutError as error:
         raise ChangeRefusedError(_GONE) from error
     except (RepoFetchError, RepoCheckoutError) as error:
@@ -530,7 +636,8 @@ def prepare_change(engine: Any, username: str, conversation_id: str, arguments: 
         patch=patch,
         title=title,
         body=body,
-        detail=f"{checkout.repository}\n{head} \u2192 {base}\n\n{files}",
+        detail=f"{checkout.repository}\n{head} \u2192 {_visible(base)}\n\n{shown}",
+        truncated=truncated,
     )
 
 

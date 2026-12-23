@@ -143,6 +143,8 @@ class Chat:
             "kept.log": b"tracked\n",
             "win.txt": b"one\r\ntwo\r\n",
             ".github/workflows/ci.yml": b"on: push\n",
+            "locked/key.txt": b"k\n",
+            "ascent.toml": b'[paths]\nprotected = ["./locked/"]\n',
         }
         for path, data in files.items():
             (source / path).parent.mkdir(parents=True, exist_ok=True)
@@ -372,6 +374,14 @@ def test_the_token_never_enters_the_sandbox(chat: Chat) -> None:
         ("echo x > .github/workflows/ci.yml", "workflow"),
         ("rm .github/workflows/ci.yml", "workflow"),
         ("mkdir -p .GitHub/Workflows2 .gitHUB/workflowS && echo x > .gitHUB/workflowS/new.yml", "workflow"),
+        ("mkdir -p .github/actions/a && echo x > .github/actions/a/run.sh", "GitHub Actions"),
+        ("mkdir -p tools/a && echo x > tools/a/Action.YML", "GitHub Actions"),
+        ("echo x > action.yaml", "GitHub Actions"),
+        ("echo x > locked/key.txt", "protected"),
+        ("sed -i.bak d ascent.toml; echo > ascent.toml; echo x > locked/new.txt", "protected"),
+        ("echo x > \"$(printf 'a\\342\\200\\256b')\"", "cannot send"),
+        ("echo x > \"$(printf 'a\\342\\200\\213b')\"", "cannot send"),
+        ("echo x > \"$(printf 'a\\342\\200\\250b')\"", "cannot send"),
         ("echo x > 'a\\b'", "cannot send"),
         ("echo x > \"$(printf 'a\\nb')\"", "cannot send"),
         ("echo x > model.big", "Git LFS"),
@@ -387,6 +397,76 @@ def test_unsafe_or_empty_changes_are_refused_before_the_card(chat: Chat, command
 
     with pytest.raises(ChangeRefusedError, match=reason):
         chat.prepare()
+
+
+def test_the_card_shows_the_text_diff_and_the_mode_changes(chat: Chat) -> None:
+    """Check that the user reads the changed lines, a changed mode, and a new executable file."""
+    chat.run("cd repo && echo \"print('new')\" > app.py && chmod +x run.sh && echo hi > tool.sh && chmod +x tool.sh")
+
+    change = chat.prepare()
+
+    for line in ("-print('old')", "+print('new')", "+hi"):
+        assert line in change.detail.splitlines()
+    assert "M  \u2066run.sh\u2069  +0 -0  mode 100644 \u2192 100755 (executable)" in change.detail
+    assert "A  \u2066tool.sh\u2069  +1 -0  mode 100755 (executable)" in change.detail
+    assert not change.truncated
+
+
+def test_a_long_diff_is_cut_with_every_file_still_listed(chat: Chat) -> None:
+    """Check that a long first file cannot hide a later one from the user."""
+    chat.run("cd repo && seq 1 100000 > a.txt && echo x > z.txt")
+
+    change = chat.prepare()
+
+    assert change.truncated
+    assert len(change.detail) < chat_repo_publish.MAX_SHOWN_DIFF_BYTES + 1000
+    assert "A  \u2066z.txt\u2069  +1 -0" in change.detail
+
+
+def test_invisible_text_in_the_diff_is_visible(chat: Chat) -> None:
+    """Check that a changed line cannot reorder or hide its text on the card, and that Hebrew stays."""
+    chat.run("cd repo && printf 'a\\342\\200\\256b \\033[8m שלום\\r\\n' > new.txt")
+
+    assert "+a\\u202eb \\u001b[8m שלום\u240d" in chat.prepare().detail
+
+
+def test_large_files_of_the_commit_are_refused_before_they_are_read(
+    chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check the size limit of the old side: a deleted large file never fills the backend's memory."""
+    monkeypatch.setattr(chat_repo_publish, "MAX_CHANGE_BYTES", 200)
+    chat.run("rm repo/logo.bin")
+
+    with pytest.raises(ChangeRefusedError, match="changed files hold more than"):
+        chat.prepare()
+
+
+def test_large_rule_files_are_refused(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that the commit's own .gitignore and .gitattributes files count too."""
+    monkeypatch.setattr(chat_repo_publish, "MAX_CHANGE_BYTES", 10)
+    chat.run("echo x > repo/new.txt")
+
+    with pytest.raises(ChangeRefusedError, match="hold more than"):
+        chat.prepare()
+
+
+def test_gits_own_output_has_a_limit(tmp_path: Path) -> None:
+    """Check that a large answer of git is refused, not held in memory."""
+    _git(tmp_path, "init", "--quiet")
+    (tmp_path / "a").write_bytes(b"x" * 5000)
+    _git(tmp_path, "add", "a")
+
+    with pytest.raises(ChangeRefusedError, match="too large"):
+        chat_repo_publish._git(tmp_path, "show", ":a", limit=1000)
+    assert chat_repo_publish._git(tmp_path, "show", ":a", limit=1000, cut=True) == b"x" * 1001
+
+
+def test_a_constraints_file_that_skynet_cannot_read_protects_everything_else(chat: Chat) -> None:
+    """Check that broken rules stop a change, except the change that repairs them."""
+    with pytest.raises(ChangeRefusedError, match=r"ascent\.toml"):
+        chat_repo_publish._protected_paths(b"[paths", {"app.py", "ascent.toml"})
+    assert chat_repo_publish._protected_paths(b"[paths", {"ascent.toml"}) == []
+    assert chat_repo_publish._protected_paths(b'[paths]\nprotected = ["./a/", "b"]', {"x"}) == ["a", "b"]
 
 
 def test_a_nested_git_folder_is_left_out(chat: Chat) -> None:
