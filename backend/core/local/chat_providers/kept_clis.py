@@ -70,6 +70,9 @@ REPLY_SECONDS = 30.0
 # time limit              2 h, calls lost   15 min                        2 h                         15 min
 #
 # Stop acts only on a turn that streams: it stops the CLI, and the open calls are lost.
+# Cancel on an approval does the same, also in a turn that the CLI began by itself.
+# No row stops a CLI without the ends of its open calls: the turn gives them in its stream, and ``tell_lost``
+# between turns. Only a deleted chat and an app close tell nobody.
 #
 # Claude Code follows the whole table. Codex (``takes_turns`` is false) is only ever open, and differs so:
 # - The end of its last task with a Stop stops it. Codex begins no turn about that end, so it has no owed or
@@ -340,10 +343,10 @@ def park(session_id: str, entry: KeptCli) -> None:
         entry: The CLI.
     """
     set_limit(session_id, entry)
-    old = kept.pop(session_id, None)
-    kept[session_id] = entry
+    old = kept.get(session_id)
     if old is not None:
-        end_soon(old)
+        lose(session_id, old, LOST_CLI_CLOSED)
+    kept[session_id] = entry
     while len(kept) > LIMIT:
         # A CLI that still works goes last, so its tasks and its reply are not cut off.
         idle = [sid for sid, other in kept.items() if not other.works]

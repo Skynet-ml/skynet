@@ -39,6 +39,7 @@ import anyio
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, ValidationError, model_validator
 from sqlalchemy import delete, select, update
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
@@ -219,7 +220,7 @@ _WIZARD_BACK_MARK = "[The wizard went back to this screen for your request; I ty
 # As long as the web app's own session token (``BACKEND_AUTH_TOKEN_TTL_SECONDS`` in ``shared/lib/auth.ts``).
 _WAKE_TOKEN_SECONDS = 900
 # A wake turn runs with no client, so its task needs a reference until it ends.
-_WAKE_TASKS: set[asyncio.Task[None]] = set()
+_WAKE_TASKS: set[asyncio.Task[Any]] = set()
 
 NEXT_PROMPT_MAX_TURNS = 100
 NEXT_PROMPT_MAX_ACTIONS = 20
@@ -1905,6 +1906,107 @@ async def _while_chat_exists(
         watch_task.cancel()
 
 
+class _TurnEnds:
+    """The ends of background work that a turn's kept CLI reports outside the turn's stream.
+
+    An end is stored on the call that started the work, and that call can be in the reply of the turn that
+    still runs. So the ends wait here until the turn has stored its reply, or never will.
+    """
+
+    def __init__(self, engine: Engine, conversation_id: str) -> None:
+        """Hold the ends of one turn.
+
+        Args:
+            engine: The chat database.
+            conversation_id: The stored chat.
+        """
+        self._engine = engine
+        self._conversation_id = conversation_id
+        # ``None`` once the reply is saved or never will be. Only the event loop changes it, so no end falls between.
+        self._held: list[tuple[str, dict[str, Any]]] | None = []
+
+    def record(self, ends: list[BackgroundEnded]) -> None:
+        """Take ends from the CLI: hold them while the turn runs, and save them after it.
+
+        Args:
+            ends: The ended work.
+        """
+        now = int(time.time() * 1000)
+        rows = []
+        for ended in ends:
+            data = background_end_data(ended)
+            call_id, outcome = data.pop("id"), data.pop("outcome")
+            rows.append((call_id, {"backgroundEnd": outcome, "backgroundEndedAt": now, **data}))
+        note_cli_ends(self._conversation_id, ends)
+        if self._held is not None:
+            self._held.extend(rows)
+        else:
+            self._save_soon(rows)
+
+    def held(self) -> list[dict[str, Any]]:
+        """Read the held ends, for a turn that fails: its reply is stored only after its stream.
+
+        Returns:
+            Their stream events.
+        """
+        return self._events(self._held or [])
+
+    async def take(self) -> list[dict[str, Any]]:
+        """Save the held ends, once the turn's reply is stored.
+
+        Returns:
+            The stream events of the saved ends, for the client that still reads the turn.
+        """
+        rows, self._held = self._held or [], None
+        return self._events(await _finish_in_thread(self._save, rows)) if rows else []
+
+    def release(self) -> None:
+        """Save what is still held when the turn's stream ends; an end whose reply is not stored is dropped."""
+        rows, self._held = self._held, None
+        if rows:
+            self._save_soon(rows)
+
+    @staticmethod
+    def _events(rows: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
+        """Word ends as the stream's events.
+
+        Args:
+            rows: The call ids and their ends.
+
+        Returns:
+            The events.
+        """
+        return [{"event": "background_end", "data": {"id": call_id, **end}} for call_id, end in rows]
+
+    def _save(self, rows: list[tuple[str, dict[str, Any]]]) -> list[tuple[str, dict[str, Any]]]:
+        """Store each end on the call that started the work; never raise.
+
+        Args:
+            rows: The call ids and their ends.
+
+        Returns:
+            The ends whose call is in a stored reply.
+        """
+        saved = []
+        for call_id, end in rows:
+            try:
+                if end_background_call(self._engine, self._conversation_id, call_id, end):
+                    saved.append((call_id, end))
+            except Exception:
+                logger.exception("The end of the background work was not saved")
+        return saved
+
+    def _save_soon(self, rows: list[tuple[str, dict[str, Any]]]) -> None:
+        """Save off the event loop, with nobody that waits.
+
+        Args:
+            rows: The call ids and their ends.
+        """
+        task = asyncio.get_running_loop().create_task(asyncio.to_thread(self._save, rows))
+        _WAKE_TASKS.add(task)
+        task.add_done_callback(_WAKE_TASKS.discard)
+
+
 async def _wrap_with_persistence(
     source: AsyncIterator[dict[str, Any]],
     *,
@@ -1921,6 +2023,7 @@ async def _wrap_with_persistence(
     stopped_context: Callable[[], Awaitable[dict[str, Any] | None]] | None = None,
     cli_model: str | None = None,
     wake: bool = False,
+    background_ends: _TurnEnds | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Mirror upstream SSE events, accumulate state, persist on ``done``.
 
@@ -1963,6 +2066,7 @@ async def _wrap_with_persistence(
             CLI reports; ``None`` for other turns.
         wake: Whether the turn streams what a kept CLI began by itself. Such a
             turn with no output stores no reply, because the user asked nothing.
+        background_ends: The ends that wait for this turn's reply, or ``None``.
 
     Yields:
         The same ``{event, data}`` mappings the SSE serializer expects, with
@@ -2352,6 +2456,13 @@ async def _wrap_with_persistence(
                 await _wait_for_pending_stops(tool_calls)
                 await _do_persist(content)
                 await _settle()
+                if background_ends is not None:
+                    # Before ``done``: the client ignores what comes after it.
+                    for end_event in await background_ends.take():
+                        yield end_event
+            elif name == "error" and background_ends is not None:
+                for end_event in background_ends.held():
+                    yield end_event
             elif name == "thinking_summary" and persisted:
                 late_labels = True
             elif name == "turn_stats" and persisted and isinstance(data.get("stats"), dict):
@@ -2406,6 +2517,8 @@ async def _wrap_with_persistence(
                 except Exception:
                     logger.exception("Failed to delete the wake turn's empty row")
         finally:
+            if background_ends is not None:
+                background_ends.release()
             # Last, and also when a cancel stops the steps above: on a cancelled
             # stream it re-raises the cancel once it ends.
             await _settle()
@@ -3798,64 +3911,6 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
 
             return start
 
-        def _end_recorder(conversation_id: str) -> Callable[[list[BackgroundEnded]], None]:
-            """Bind the record of the kept CLI's background work that ended while no turn ran.
-
-            Args:
-                conversation_id: The stored chat.
-
-            Returns:
-                The callback for the ends.
-            """
-
-            def save(ends: list[BackgroundEnded], now: int) -> list[BackgroundEnded]:
-                """Store each end on the call that started the work.
-
-                Args:
-                    ends: The ended work.
-                    now: When it ended, in milliseconds.
-
-                Returns:
-                    The ends whose reply is not stored yet.
-                """
-                if job_store is None:
-                    return []
-                missed = []
-                for end in ends:
-                    data = background_end_data(end)
-                    call_id, outcome = data.pop("id"), data.pop("outcome")
-                    stored = {"backgroundEnd": outcome, "backgroundEndedAt": now, **data}
-                    if not end_background_call(job_store.engine, conversation_id, call_id, stored):
-                        missed.append(end)
-                return missed
-
-            async def record(ends: list[BackgroundEnded]) -> None:
-                """Save the ends; work can end before the turn that started it stores its reply.
-
-                Args:
-                    ends: The ended work.
-                """
-                now = int(time.time() * 1000)
-                try:
-                    if missed := await asyncio.to_thread(save, ends, now):
-                        async with _turn_order_lock(conversation_id):
-                            await asyncio.to_thread(save, missed, now)
-                except Exception:
-                    logger.exception("The end of the background work was not saved")
-
-            def start(ends: list[BackgroundEnded]) -> None:
-                """Save off the event loop.
-
-                Args:
-                    ends: The ended work.
-                """
-                note_cli_ends(conversation_id, ends)
-                task = asyncio.get_running_loop().create_task(record(ends))
-                _WAKE_TASKS.add(task)
-                task.add_done_callback(_WAKE_TASKS.discard)
-
-            return start
-
         def _setup_turn() -> tuple[str | None, str | None, int | None, dict[str, str], tuple[str, int] | None]:
             """Persist the user turn off the event loop.
 
@@ -4123,14 +4178,17 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 # model, or its edit, leaves it behind the chat; the next CLI turn replays the chat.
                 # The forget runs once the turn is stored, so a refused turn keeps the session.
                 await forget_cli_session(local_workspace(req.conversation_id) / CLI_SESSION_FILE)
+            turn_ends: _TurnEnds | None = None
             if cli_settings is not None:
                 wakes = bool(conversation_id) and req.persist and settings.local_mode and not guest
+                if wakes and conversation_id and job_store is not None:
+                    turn_ends = _TurnEnds(job_store.engine, conversation_id)
                 cli_settings = dataclasses.replace(
                     cli_settings,
                     keep=keep,
                     wake=req.user_message == _WAKE_MARK,
                     on_wake=_wake_starter(conversation_id) if wakes and conversation_id else None,
-                    on_background_end=_end_recorder(conversation_id) if wakes and conversation_id else None,
+                    on_background_end=turn_ends.record if turn_ends is not None else None,
                 )
             if "wizard_screen" not in wizard_state:
                 # A plain chat works in its stored environment; the setup screens send their own source.
@@ -4481,6 +4539,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             stopped_context=None if cli_turn else _stopped_context,
             cli_model=model_config.name if cli_turn else None,
             wake=cli_settings is not None and cli_settings.wake,
+            background_ends=turn_ends,
         )
         if title_task is not None and conversation_id:
             if cli_title:
