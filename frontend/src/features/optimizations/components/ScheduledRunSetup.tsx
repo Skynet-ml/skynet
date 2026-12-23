@@ -13,8 +13,8 @@ import type {
 } from "@/shared/types/continuous";
 import { cn } from "@/shared/lib/utils";
 import { enableProblem } from "../lib/continuous";
-import { browserTimeZone, defaultRule, scheduleProblem } from "../lib/continuous-schedule";
-import { ScheduleEditor } from "./ScheduleEditor";
+import { browserTimeZone, defaultRule, scheduleProblem } from "@/shared/lib/schedule-rule";
+import { ScheduleEditor } from "@/shared/ui/schedule/schedule-editor";
 
 type WalkStep = "models" | "schedule";
 

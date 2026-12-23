@@ -4,7 +4,7 @@ import * as React from "react";
 import { toast } from "react-toastify";
 
 import { formatCentsUsd } from "@/features/billing";
-import { browserTimeZone, scheduleSummary } from "@/features/optimizations/schedule";
+import { browserTimeZone, scheduleSummary } from "@/shared/lib/schedule-rule";
 import type { ApiSource } from "@/shared/lib/api-route";
 import { CHAT_MODE_LABEL, knownChatMode } from "@/shared/lib/chat-mode";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";

@@ -76,8 +76,8 @@ import {
   scoreGain,
   type CycleTone,
 } from "../lib/continuous";
-import { browserTimeZone, defaultRule, scheduleProblem } from "../lib/continuous-schedule";
-import { ScheduleEditor, describeSchedule } from "./ScheduleEditor";
+import { browserTimeZone, defaultRule, scheduleProblem } from "@/shared/lib/schedule-rule";
+import { ScheduleEditor, describeSchedule } from "@/shared/ui/schedule/schedule-editor";
 import { ScheduledRunSetup } from "./ScheduledRunSetup";
 
 const STATUS_KEYS: Record<ContinuousCycle["status"], MessageKey> = {

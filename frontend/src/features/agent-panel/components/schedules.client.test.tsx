@@ -78,7 +78,7 @@ const { ScheduleStrip } = await import("./ScheduleStrip");
 const { refreshSchedules } = await import("../lib/chat-schedules-api");
 const { UserBubble } = await import("@/shared/ui/agent/user-bubble");
 const { ChatSourceContext } = await import("./JobSummaryCard");
-const { browserTimeZone } = await import("@/features/optimizations/schedule");
+const { browserTimeZone } = await import("@/shared/lib/schedule-rule");
 const { toast } = await import("react-toastify");
 
 const mounted = new Set<{ unmount: () => void }>();

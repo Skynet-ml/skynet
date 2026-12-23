@@ -10,7 +10,7 @@ import {
   localModelRefusalMessage,
   useLocalStatus,
 } from "@/features/local-runtime";
-import { browserTimeZone } from "@/features/optimizations/schedule";
+import { browserTimeZone } from "@/shared/lib/schedule-rule";
 import { composerSeed, rememberComposerPick } from "@/features/settings";
 import { listBackgroundShells, worksInBackground } from "@/features/artifacts/tabs/subagents-tab";
 import { formatMsg, msg } from "@/shared/lib/messages";

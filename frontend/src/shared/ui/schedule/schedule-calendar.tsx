@@ -20,7 +20,7 @@ import {
   weekdayNames,
   weekdayOf,
   weekdayOrder,
-} from "../lib/continuous-schedule";
+} from "@/shared/lib/schedule-rule";
 
 /** Six rows cover every month, so the grid keeps its height while paging. */
 const CELLS = 42;

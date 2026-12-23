@@ -6,7 +6,7 @@ import { cn } from "@/shared/lib/utils";
 import { CaretDown, Clock } from "@/shared/ui/icons";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 import { selectTriggerClass } from "@/shared/ui/primitives/select";
-import { clockColumns, formatClock, joinClock, splitClock } from "../lib/continuous-schedule";
+import { clockColumns, formatClock, joinClock, splitClock } from "@/shared/lib/schedule-rule";
 
 /** One scrolling column of choices; it centers the chosen one when it opens. */
 function Column({

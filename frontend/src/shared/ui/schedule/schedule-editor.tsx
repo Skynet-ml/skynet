@@ -25,9 +25,9 @@ import {
   scheduleSummary,
   timeZoneOptions,
   type SchedulePreset,
-} from "../lib/continuous-schedule";
-import { ScheduleCalendar } from "./ScheduleCalendar";
-import { TimePicker } from "./TimePicker";
+} from "@/shared/lib/schedule-rule";
+import { ScheduleCalendar } from "./schedule-calendar";
+import { TimePicker } from "./time-picker";
 
 const PRESET_KEYS: Record<SchedulePreset, MessageKey> = {
   hourly: "continuous_tab.schedule.preset.hourly",

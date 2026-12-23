@@ -20,7 +20,7 @@ import {
   weekdayNames,
   weekdayOrder,
   workweek,
-} from "./continuous-schedule.ts";
+} from "./schedule-rule.ts";
 
 const base = defaultRule("Europe/Berlin");
 
