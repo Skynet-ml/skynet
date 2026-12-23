@@ -272,6 +272,34 @@ const now = await tools.{_READ}({{ path: "b" }});{_REST}return [n, old, now].joi
     assert turn.runs == [("read", "b", True), ("write", "b", False), ("read", "b", False)]
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        # The write and the read stand in one open statement.
+        f"""const all = await Promise.all([
+  tools.{_WRITE}({{ path: "b" }}),
+  tools.{_READ}({{ path: "b" }}),{_REST}]);
+return all.join("|");""",
+        # Both statements are complete, and nothing waits for the write.
+        f"""const wrote = tools.{_WRITE}({{ path: "b" }});
+const now = await tools.{_READ}({{ path: "b" }});{_REST}return [await wrote, now].join("|");""",
+    ],
+    ids=["open-statement", "no-await"],
+)
+async def test_a_partial_script_reads_nothing_after_a_write(monkeypatch: pytest.MonkeyPatch, code: str) -> None:
+    """A read that stands after a write never starts early.
+
+    Args:
+        monkeypatch: Keeps the store.
+        code: The script.
+    """
+    turn = await _turn(monkeypatch, _script(code), code_mode=True)
+    assert [run for run in turn.runs if run[2]] == []
+    assert turn.early is not None
+    assert turn.early.started == 0
+    assert "ok|" in turn.read_by_model[-1]
+
+
 async def test_a_partial_script_starts_from_the_variables_of_earlier_scripts(monkeypatch: pytest.MonkeyPatch) -> None:
     """The trial sees what an earlier script left, and what it changes there does not stay.
 

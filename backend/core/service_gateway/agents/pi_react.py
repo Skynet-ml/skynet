@@ -815,7 +815,7 @@ class ReactOnPi:
             output_field: The ``submit`` argument that holds the reply.
             steer_inbox: The turn's steer inbox, or ``None``.
             code_mode: The turn's ``run_code`` tool, or ``None`` when code mode is off.
-        speculative_calls: Start safe reads while the model still writes the call.
+            speculative_calls: Start safe reads while the model still writes the call.
         """
         self._react = react
         self._lm = lm
