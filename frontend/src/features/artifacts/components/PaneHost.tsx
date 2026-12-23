@@ -21,6 +21,7 @@ import {
   ArrowLineRight,
   Books,
   FolderOpen,
+  Globe,
   Plus,
   Pulse,
   ChartLineUp,
@@ -56,6 +57,7 @@ import {
   keepTab,
   markPaneTabShown,
   MULTI_KINDS,
+  openPageTab,
   openTab,
   PANE_TAB_OPEN_EVENT,
   paneTabsSnapshot,
@@ -76,6 +78,8 @@ import { optimizationsTab } from "../tabs/optimizations-tab";
 import { tasksTab } from "../tabs/tasks-tab";
 import { adoptTerminals, terminalTab, useMovedShells } from "../tabs/terminal-tab";
 import { newPaneChat, terminalId, terminalsFull } from "../tabs/terminal-tabs";
+import { browserBridge, parseBrowserState } from "../tabs/browser-state";
+import { browserTab, closing } from "../tabs/browser-tab";
 
 // The record type makes every tab kind register a view.
 const TAB_VIEWS: Record<TabKind, TabView> = {
@@ -89,6 +93,7 @@ const TAB_VIEWS: Record<TabKind, TabView> = {
   subagents: subagentsTab,
   optimizations: optimizationsTab,
   terminal: terminalTab,
+  browser: browserTab,
 };
 
 // The artifact pane state names the fixed tabs with its own keys.
@@ -98,14 +103,15 @@ const PANE_KEYS: Partial<Record<TabKind, string>> = {
   library: LIBRARY_TAB,
 };
 
-// Setup, Data, File, Subagents, Optimizations, and Terminal tabs keep their selection in the opened tabs; the artifact pane holds the rest.
+// Setup, Data, File, Subagents, Optimizations, Terminal and Browser tabs keep their selection in the opened tabs; the artifact pane holds the rest.
 const ownKind = (kind: TabKind) =>
   kind === "setup" ||
   kind === "data" ||
   kind === "file" ||
   kind === "subagents" ||
   kind === "optimizations" ||
-  kind === "terminal";
+  kind === "terminal" ||
+  kind === "browser";
 // An extra Files, Tasks or Library tab also keeps its selection in the opened tabs.
 const ownTab = (tab: OpenTab) => ownKind(tab.kind) || isInstance(tab.id);
 // The Changes pane draws the Changes tab and every File tab, so one mounted pane serves them all.
@@ -122,7 +128,7 @@ export interface FilePickerProps {
 }
 
 // These tabs run on this Mac, so a hosted chat does not offer or restore them.
-const LOCAL_ONLY_KINDS: readonly TabKind[] = ["terminal"];
+const LOCAL_ONLY_KINDS: readonly TabKind[] = ["terminal", "browser"];
 
 // The Overview page's choices, in the row's order. A kind in MULTI_KINDS opens one more tab
 // each time; the others focus their tab.
@@ -139,6 +145,7 @@ const LAUNCH_TILES: ReadonlyArray<{ kind: TabKind; Icon: typeof X; label: () => 
   { kind: "setup", Icon: SlidersHorizontal, label: () => msg("artifacts.setup_tab") },
   { kind: "subagents", Icon: Stack, label: () => msg("agent.background.tab") },
   { kind: "terminal", Icon: Terminal, label: () => msg("agent.terminal.tab") },
+  { kind: "browser", Icon: Globe, label: () => msg("agent.browser.tab") },
 ];
 
 // An artifact tab's row id follows its slot, which a draft's takeover keeps.
@@ -267,7 +274,7 @@ export function PaneHost({
   const root = React.useRef<HTMLDivElement>(null);
   const [state, dispatch] = useArtifactPane(onOpen, root);
   const [opened, setOpened] = React.useState<PaneTabs>(EMPTY_TABS);
-  // The Terminal runs on this Mac, so a hosted chat (or a new one that will be) has none.
+  // The Terminal and Browser run on this Mac, so a hosted chat (or a new one that will be) has neither.
   const localTabs = isLocalMode() && (chatKey === null ? !webPicked() : conversationId !== null);
   const localTabsRef = React.useRef(localTabs);
   React.useLayoutEffect(() => {
@@ -417,6 +424,29 @@ export function PaneHost({
   React.useEffect(() => {
     onOpenRef.current = onOpen;
   }, [onOpen]);
+  // The agent used the browser. The desktop app knows the active page, so its tab opens; a
+  // Browser tab that is in front already follows the active page itself.
+  const showBrowser = React.useRef(async (_request: TabRequest) => {});
+  const browserInFront = React.useRef(false);
+  React.useLayoutEffect(() => {
+    browserInFront.current = currentKind === "browser";
+    showBrowser.current = async (request) => {
+      if (!localTabsRef.current) return;
+      touched.current = true;
+      const raw = await browserBridge()?.state().catch(() => null);
+      // A chat change in between clears `touched`: the new chat gets no tab.
+      if (!touched.current || browserInFront.current) return;
+      const pages = parseBrowserState(raw).tabs.filter((p) => !closing.has(p.tabId));
+      const active = pages.find((p) => p.active)?.tabId;
+      if (!active) {
+        if (!request.usedPage) enqueue({ kind: "browser", ref: null, preview: false });
+        return;
+      }
+      setOverview(false);
+      const live = new Set(pages.map((p) => p.tabId));
+      setOpened((s) => openPageTab(s, "browser", active, live));
+    };
+  });
   const [picking, setPicking] = React.useState(false);
   React.useEffect(() => {
     // UnifiedWizard keeps a visited step mounted under `hidden`.
@@ -424,7 +454,9 @@ export function PaneHost({
     const open = (e: Event) => {
       if (!onScreen()) return;
       markPaneTabShown();
-      enqueue((e as CustomEvent<TabRequest>).detail);
+      const request = (e as CustomEvent<TabRequest>).detail;
+      if (request.kind === "browser") void showBrowser.current(request);
+      else enqueue(request);
       onOpenRef.current?.();
     };
     const launch = () => {
@@ -599,8 +631,15 @@ export function PaneHost({
   });
 
   const [asks, setAsks] = React.useState(0);
+  const [closeAsk, setCloseAsk] = React.useState<string | null>(null);
   const ask = React.useCallback(() => setAsks((n) => n + 1), []);
 
+  const openPage = React.useCallback((kind: TabKind, ref: string, behind = false) => {
+    setOpened((s) => {
+      const next = openPageTab(s, kind, ref);
+      return behind ? { ...next, active: s.active } : next;
+    });
+  }, []);
   const ctx: TabContext = {
     changes,
     conversationId,
@@ -617,6 +656,9 @@ export function PaneHost({
     setupLaunch,
     takeSetupLaunch: () => setSetupLaunch(0),
     setTabRef: (id, ref) => setOpened((s) => setTabRef(s, id, ref)),
+    closeTab: setCloseAsk,
+    tabRefs: (kind) => opened.tabs.filter((t) => t.kind === kind).map((t) => t.ref),
+    openTab: openPage,
   };
   const artifactOf = (tab: OpenTab) =>
     tab.kind === "artifact" ? state.tabs.find((t) => slotId(t) === tab.id) : undefined;
@@ -719,6 +761,14 @@ export function PaneHost({
     );
     if (gone.some((t) => t.id === current)) select(keep);
   };
+
+  // A tab asks for its own close; the close runs after render, where it may touch refs.
+  React.useEffect(() => {
+    if (closeAsk === null) return;
+    const tab = opened.tabs.find((t) => t.id === closeAsk);
+    setCloseAsk(null);
+    if (tab) close(tab);
+  });
 
   // Closes the tabs of files that left the draft; a selected one gives the selection to its neighbor.
   const closeFiles = (paths: readonly string[]) => {
