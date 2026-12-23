@@ -443,7 +443,8 @@ async def test_an_approval_comment_follows_the_result_of_its_own_call(fails: boo
             raise ValueError("no such thing")
         return "saved"
 
-    program = AgentProgram(dspy.Signature(f"user_message: str -> {_REPLY}: str", "Be helpful."), tools=[save])
+    signature = cast(Any, dspy.Signature)(f"user_message: str -> {_REPLY}: str", "Be helpful.")
+    program = AgentProgram(signature, tools=[save])
     handlers, _ = _handlers(_ScriptedLM([]), program=program)
 
     first = await handlers.call_tool("save", {"name": "a"})
