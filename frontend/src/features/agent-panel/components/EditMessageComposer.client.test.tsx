@@ -4,7 +4,7 @@
  * `npm run test:unit`.
  */
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { after, afterEach, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { TextSelection } from "prosemirror-state";
@@ -99,6 +99,13 @@ const { useDraftTags } = await import("../hooks/use-draft-tags");
 const { forkSlice } = await import("../lib/fork");
 
 after(() => dom.window.close());
+
+// A test that fails leaves its chat in the page; the child then hangs and shows no message.
+const open = new Set<() => Promise<void>>();
+afterEach(async () => {
+  for (const unmount of open) await unmount();
+  uploadsWait = null;
+});
 
 const notes: string[] = [];
 toast.info = ((text: string) => (notes.push(text), "")) as typeof toast.info;
@@ -236,6 +243,12 @@ async function mountChat(
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
+  const unmount = async () => {
+    open.delete(unmount);
+    await React.act(async () => root.unmount());
+    container.remove();
+  };
+  open.add(unmount);
   const render = (props: { chat: string; busy: boolean }) =>
     React.act(async () =>
       root.render(
@@ -329,10 +342,7 @@ async function mountChat(
         });
         editor().dispatchEvent(event);
       }),
-    unmount: async () => {
-      await React.act(async () => root.unmount());
-      container.remove();
-    },
+    unmount,
   };
 }
 
@@ -410,6 +420,41 @@ void test("an edit opens with each stored tag as a chip, and its place moves wit
   assert.deepEqual(chat.saved[0]!.options.modelTags, [{ ...gptHigh, at: [[11, 20]] }]);
   await chat.unmount();
 });
+
+// Each text is as the composer writes it, so an edit sends it back unchanged.
+const formatted: Record<string, string> = {
+  "bold beside the tag": `**ask** ${GPT_HIGH} **to check** @src/__init__.py`,
+  "bold over the tag": `**ask ${GPT_HIGH} now** and read @src/app.ts`,
+  "code, a link and a mention with a star": `run \`a*b\` ${GPT_HIGH} with @src/a\\*b.ts and [docs](https://a.test/x_y)`,
+  "a list and a strike": `- first *thing*\n- ~~old~~ ${GPT_HIGH} reads @src/__init__.py`,
+};
+for (const [kind, content] of Object.entries(formatted)) {
+  void test(`an edit keeps ${kind} through two edits`, async () => {
+    const at = content.indexOf(GPT_HIGH);
+    let message: Partial<AgentMessage> = {
+      content,
+      modelTags: [{ ...gptHigh, at: [[at, at + GPT_HIGH.length]] }],
+    };
+    for (const typed of ["", " again"]) {
+      const chat = await mountChat(message);
+      assert.match(chat.chips(), /GPT.*High/s);
+      if (typed) {
+        await chat.caret();
+        await chat.keys(typed);
+      }
+      // Enter makes a list item in a list and picks a file in an open menu, so the button sends.
+      await React.act(async () =>
+        chat.form()!.querySelector<HTMLElement>('button[type="submit"]')!.click(),
+      );
+      const { content: sent, options } = chat.saved[0]!;
+      if (typed) assert.match(sent, / again/);
+      assert.equal(sent.replace(typed, ""), content);
+      assert.deepEqual(options.modelTags, message.modelTags);
+      message = { content: sent, modelTags: options.modelTags };
+      await chat.unmount();
+    }
+  });
+}
 
 void test("a message from an older version, with no places for its tags, opens as plain text and sends", async () => {
   for (const content of [`ask ${GPT_HIGH}`, "ask"]) {
