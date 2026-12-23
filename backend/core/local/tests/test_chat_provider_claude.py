@@ -9,6 +9,7 @@ import signal
 import stat
 import sys
 import threading
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from functools import partial
@@ -2162,6 +2163,57 @@ async def test_an_idle_cli_is_not_kept_when_every_kept_cli_has_open_work(
     assert list(kept_clis.kept) == ["busy-1", "busy-2"]
     assert [kept.returncode for kept in busy] == [None, None]
     assert lost == []
+
+
+async def test_a_cli_that_owes_a_reply_counts_as_working_at_the_cap(
+    fake_cli: Path, tmp_path: Path, no_live: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its task ended and its own turn did not begin yet: an idle CLI goes first, and none comes when only it stays.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+        monkeypatch: Sets the cap.
+    """
+    monkeypatch.setattr(kept_clis, "LIMIT", 2)
+    for name in ("owes", "idle", "sess-1"):
+        session = claude.PROVIDER.create()
+        await _collect(session, _kept_config(tmp_path))
+        if name == "sess-1":
+            kept_clis.kept["owes"].reply_until = time.monotonic() + 60
+        await session.close()
+        # The fake names every session sess-1; the chat moves aside under another id.
+        kept_clis.kept[name] = kept_clis.kept.pop("sess-1")
+    assert list(kept_clis.kept) == ["owes", "sess-1"]
+    monkeypatch.setattr(kept_clis, "LIMIT", 1)
+    assert not kept_clis.full_of_work("owes")
+    assert kept_clis.full_of_work("sess-1")
+
+
+async def test_an_update_waits_after_a_task_ended_between_turns(
+    fake_cli: Path, tmp_path: Path, no_live: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The watcher reads the task's end, and the CLI can still begin its turn about it, so no update runs yet.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+        monkeypatch: Replaces the updater.
+    """
+    env = {"FAKE_SCENARIO": "multi", "FAKE_TASK": "open"}
+    session = claude.PROVIDER.create()
+    await _collect(session, _kept_config(tmp_path, env=env, on_wake=lambda: None))
+    await session.close()
+    entry = kept_clis.kept["sess-1"]
+    assert entry.proc.stdin is not None
+    stop = {"type": "control_request", "request_id": "stop", "request": {"subtype": "stop_task", "task_id": "bg1"}}
+    entry.proc.stdin.write(json.dumps(stop).encode() + b"\n")
+    await _until(lambda: not entry.open_tasks)
+    assert await _update(monkeypatch) == "busy"
+    entry.reply_until = 0.0
+    assert await _update(monkeypatch) == "updated"
 
 
 async def test_a_stopped_turn_does_not_keep_its_cli(fake_cli: Path, tmp_path: Path, no_live: None) -> None:
