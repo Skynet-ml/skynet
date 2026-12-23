@@ -903,6 +903,32 @@ def test_a_reload_ends_the_shells_that_the_chats_runner_no_longer_holds(
     assert (both["old"], both["new"], both["two"]) == (None, "lost", "lost")
 
 
+def test_a_reload_dates_the_newest_output_of_a_running_shell(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The panel compares this time with the agent's reads, so an older read never replaces newer output."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    table = _shells(None)
+    table.held()[0].append("newest")
+    before = int(time.time() * 1000)
+    monkeypatch.setitem(cast(Any, attachment_sandbox._RUNNERS), "c-1", table)
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    payload = {"result": "Process running with session ID 1\nOutput:\n"}
+    with store._session_factory() as session:
+        session.add(
+            AgentMessageModel(
+                conversation_id="c-1",
+                role="assistant",
+                content="ok",
+                tool_calls=[{"id": "old", "tool": "exec_command", "status": "done", "payload": payload}],
+            )
+        )
+        session.commit()
+    read = client.get("/agent/conversations/c-1").json()["messages"][0]["tool_calls"][0]["payload"]
+    assert read["backgroundOutput"] == "newest"
+    assert before <= read["backgroundOutputAt"] <= time.time() * 1000
+
+
 def test_a_reload_on_the_web_ends_a_shell_only_when_its_box_is_surely_gone(monkeypatch: pytest.MonkeyPatch) -> None:
     """Another web process can hold the runner, so an unknown shell ends only after a whole box lifetime."""
     monkeypatch.setattr(settings, "local_mode", False)

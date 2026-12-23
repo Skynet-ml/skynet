@@ -897,7 +897,8 @@ def _end_lost_background_calls(detail: ConversationDetail) -> None:
 def _end_lost_shells(detail: ConversationDetail) -> None:
     """Fill in how a Skynet command stands when its row has no stored end.
 
-    A command that this process runs gets its newest output. The Mac app is
+    A command that this process runs gets its newest output and the time of
+    it, so the panel can tell an older read by the agent. The Mac app is
     one process, so a command that no table holds is lost. On the web another
     process can hold the runner, so such a command counts as running until
     its box is surely gone: one box lifetime after its turn was saved.
@@ -915,7 +916,13 @@ def _end_lost_shells(detail: ConversationDetail) -> None:
                 continue
             session = sessions.get(call.get("id"))
             if session is not None:
-                known = session.end() if session.done else {"backgroundOutput": session.last_output()}
+                # The time comes first, so the output holds everything that a read took before it.
+                at = int(datetime.now(UTC).timestamp() * 1000)
+                known = (
+                    session.end()
+                    if session.done
+                    else {"backgroundOutputAt": at, "backgroundOutput": session.last_output()}
+                )
             elif settings.local_mode:
                 known = {"backgroundEnd": "lost", "backgroundReason": LOST_APP_CLOSED}
             elif _aware(message.created_at) < box_gone:
