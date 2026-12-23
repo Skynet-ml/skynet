@@ -287,3 +287,22 @@ test("a random old message gives its own text or the text from before tags exist
   }
   assert.ok(kept > 300, `${kept} texts came back as they were`);
 });
+
+test("a mention keeps its path when the user adds a word to the text, in each way to read a draft", () => {
+  const tag = TAGS["@GPT-6"];
+  // Each way: the text before the mention, and its tags. No editor writes the indented code.
+  const ways = [
+    ["a draft", "read ", []],
+    ["an old message", "    x = 1\n\nread ", []],
+    ["a draft with a tag", "@GPT-6 read ", [{ ...tag, at: [[0, 6]] }]],
+  ] as const;
+  for (const [way, before, tags] of ways)
+    for (const path of ["@src/__init__.py", "@lib/_a_/b_c.ts", "@docs/a*b*.md", "@src/**/_x_*.py"]) {
+      const doc = parseDraft(`${before}${path}`, tags as never);
+      const state = EditorState.create({ schema, doc });
+      const added = state.apply(state.tr.insertText(" now", doc.content.size - 1)).doc;
+      const { text } = serializeTagged(added);
+      assert.equal(text.slice(text.indexOf("read ")), `read ${path} now`, way);
+      if (!path.includes("*")) assert.ok(doc.textContent.endsWith(path), `${way} shows ${path}`);
+    }
+});
