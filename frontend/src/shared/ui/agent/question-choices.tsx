@@ -8,6 +8,7 @@ import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { Check } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
+import { BADGE_ON_FILL } from "./answered-question";
 import type { AskAnswer, AskedQuestion, QuestionChoice } from "./types";
 import { answerValues, arrowStep, moveStep, nextUnanswered, pickOption } from "./types";
 
@@ -130,11 +131,8 @@ export function QuestionChoices({
                 aria-hidden
                 className={cn(
                   "mt-px flex size-5 shrink-0 items-center justify-center rounded-md text-[11px] font-medium tabular-nums",
-                  pressed
-                    ? "border on-primary on-ink-fill"
-                    : "border border-border/70 bg-muted text-muted-foreground",
+                  pressed ? BADGE_ON_FILL : cn(BADGE_IDLE, BADGE_HOVER),
                   "transition-colors duration-100 motion-reduce:transition-none",
-                  "group-hover:border-primary-fill/40 group-hover:bg-primary-fill/10 group-hover:text-primary",
                 )}
               >
                 {index + 1}
@@ -212,6 +210,9 @@ const BADGE = cn(
   "transition-colors duration-100 motion-reduce:transition-none",
 );
 const BADGE_IDLE = "border border-border/70 bg-muted text-muted-foreground";
+/** For unfilled rows only: on a filled row this tint would hide the number and its frame. */
+const BADGE_HOVER =
+  "group-hover:border-primary-fill/40 group-hover:bg-primary-fill/10 group-hover:text-primary";
 
 // A preview shows static formatted text only: no tag or attribute that loads
 // a file, runs code, styles the page, links away or takes focus.
@@ -439,18 +440,14 @@ export function AskQuestions({
     question?.multiSelect ? (
       <span
         aria-hidden
-        className={cn(BADGE, checked ? "border on-primary on-ink-fill" : "border border-border bg-background")}
+        className={cn(BADGE, checked ? BADGE_ON_FILL : "border border-border bg-background")}
       >
         {checked && <Check className="size-3" />}
       </span>
     ) : (
       <span
         aria-hidden
-        className={cn(
-          BADGE,
-          checked ? "border on-primary on-ink-fill" : BADGE_IDLE,
-          "group-hover:border-primary-fill/40 group-hover:bg-primary-fill/10 group-hover:text-primary",
-        )}
+        className={cn(BADGE, checked ? BADGE_ON_FILL : cn(BADGE_IDLE, BADGE_HOVER))}
       >
         {number}
       </span>

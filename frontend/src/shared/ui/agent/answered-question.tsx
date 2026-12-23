@@ -11,6 +11,9 @@ import { ForkButton } from "./fork-button";
 import { MessageTime } from "./message-actions";
 import type { AnsweredItem } from "./types";
 
+/** A badge on a filled row: the row's own fill would hide a frame of the same color. */
+export const BADGE_ON_FILL = "border border-primary-foreground/60 bg-primary-foreground/15";
+
 /** A picked answer: a check, then the text. */
 function PickedLine({ children }: { children: React.ReactNode }) {
   return (
@@ -47,8 +50,7 @@ function AnsweredOptions({ item }: { item: AnsweredItem }) {
               aria-hidden
               className={cn(
                 "mt-px flex size-5 shrink-0 items-center justify-center rounded-md border text-[11px] font-medium tabular-nums",
-                // The row's own fill would hide a frame of the same color.
-                picked ? "border-primary-foreground/60 bg-primary-foreground/15" : "border-border/70 bg-muted",
+                picked ? BADGE_ON_FILL : "border-border/70 bg-muted",
               )}
             >
               {index + 1}
