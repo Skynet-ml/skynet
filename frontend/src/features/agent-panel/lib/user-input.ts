@@ -73,39 +73,69 @@ export function userInputAnswers(
 }
 
 /**
+ * Starts each line that a model wrote in a late answer. It shows nothing. The server takes it off, and
+ * keeps such a line from loading a Codex skill (`_MODEL_MARK` in cli_turn.py).
+ */
+const MODEL_MARK = "\u2063";
+
+/** The question as a quote; one with no words quotes `choose`, as its card shows. */
+function quoted(question: UserInputQuestion, choose: string): string {
+  return ((question.question || question.header).trim() || choose).replace(/^/gm, `> ${MODEL_MARK}`);
+}
+
+/**
  * The chat message that carries answers the CLI can no longer take: each
  * question as a quote, then its answer.
  *
  * Args:
  *   questions: The request's questions.
  *   answers: Each question's values, keyed by question id.
+ *   choose: The words for a question that has none.
  *   none: The words for a question answered with no option; without it, such a question drops out.
  */
 export function lateAnswerMessage(
   questions: readonly UserInputQuestion[],
   answers: Record<string, string[]>,
+  choose: string,
   none = "",
 ): string {
   return questions
     .flatMap((q) => {
-      const answer = answers[q.id]?.join(", ") || none;
-      if (!answer) return [];
-      const quote = (q.question || q.header).trim().replace(/^/gm, "> ");
-      return [quote === "> " ? answer : `${quote}\n${answer}`];
+      const values = answers[q.id] ?? [];
+      const answer = values.join(", ");
+      if (!answer) return none ? [`${quoted(q, choose)}\n${none}`] : [];
+      const picked = values.every((value) => q.options.some((option) => option.label === value));
+      return [`${quoted(q, choose)}\n${picked ? answer.replace(/^/gm, MODEL_MARK) : answer}`];
     })
     .join("\n\n");
 }
 
-/** Text typed under late questions carries the answers picked so far, as those cards then close. */
+/**
+ * A message sent under late questions carries the answers picked so far, as those cards then close.
+ *
+ * Args:
+ *   late: The late questions, the one on screen first.
+ *   states: Each card's answers and step, by request id.
+ *   text: The message.
+ *   choose: The words for a question that has none.
+ *   typed: The user typed the text under the card, so it answers the question on screen if that is open.
+ */
 export function withLatePicks(
   late: readonly UserInputRequestPayload[],
-  states: Record<string, { answers: AskAnswer[] }>,
-  typed: string,
+  states: Record<string, { answers: AskAnswer[]; step: number }>,
+  text: string,
+  choose: string,
+  typed = false,
 ): string {
   const picked = late.map(({ requestId, questions }) =>
-    lateAnswerMessage(questions, userInputAnswers(questions, states[requestId]?.answers ?? [])),
+    lateAnswerMessage(questions, userInputAnswers(questions, states[requestId]?.answers ?? []), choose),
   );
-  return [...picked, typed].filter(Boolean).join("\n\n");
+  const state = late[0] && states[late[0].requestId];
+  const step = state?.step ?? 0;
+  const shown = late[0]?.questions[step];
+  // A slash command works only at the start of a message, and it is no answer.
+  const names = typed && shown && text && !text.trimStart().startsWith("/") && !answerValues(shown, state?.answers[step]).length;
+  return [...picked, names ? `${quoted(shown, choose)}\n${text}` : text].filter(Boolean).join("\n\n");
 }
 
 /**

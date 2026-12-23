@@ -428,25 +428,33 @@ export async function prewarmHostCli(body: CliPrewarmRequest): Promise<void> {
 
 /**
  * Send the user's answers to a local CLI's questions. `gone`: the CLI no longer
- * waits for them. `failed`: the answers may not have arrived.
+ * waits for them. `failed`: the answers may not have arrived. A lost response asks
+ * once more: the server takes the same answers for one request id only once.
  */
 export async function submitUserInput(
   requestId: string,
   answers: Record<string, string[]>,
   source: ApiSource = "local",
 ): Promise<"sent" | "gone" | "failed"> {
-  try {
-    const res = await fetchWithAuthRetry(
-      agentUrl("/optimizations/generalist-agent/input", source),
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ call_id: requestId, answers }),
-      },
-    );
-    if (res.status === 404) return "gone";
-    return res.ok ? "sent" : "failed";
-  } catch {
-    return "failed";
+  const body = JSON.stringify({ call_id: requestId, answers });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetchWithAuthRetry(
+        agentUrl("/optimizations/generalist-agent/input", source),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body,
+          // Outlives a closed tab. A browser refuses it for a body over 64 KB.
+          keepalive: body.length < 16_000,
+        },
+      );
+      if (res.ok) return "sent";
+      if (res.status === 404) return "gone";
+      if (res.status < 500) return "failed";
+    } catch {
+      // The answers may have arrived all the same.
+    }
   }
+  return "failed";
 }

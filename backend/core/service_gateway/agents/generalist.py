@@ -1061,8 +1061,9 @@ async def _ask_user_input(
         await asyncio.wait({fut}, timeout=APPROVAL_TIMEOUT_SECONDS)
     except asyncio.CancelledError:
         answers = registry.cancel(call_id)
-        # A stopped turn closes its question card too, as an approval gets approval_expired.
-        emit({"event": "user_input_resolved", "data": {"request_id": call_id}})
+        # A crashed or ended turn takes no answer either, so the card must not close as if one went.
+        expired = {"expired": True} if answers is None else {}
+        emit({"event": "user_input_resolved", "data": {"request_id": call_id, **expired}})
         if answers:
             emit({"event": "user_input_undelivered", "data": {"questions": questions, "answers": answers}})
         raise

@@ -729,7 +729,7 @@ async def test_an_answer_the_cli_does_not_take_comes_back_to_the_chat(
 
 
 async def test_a_stopped_turn_closes_its_question_card() -> None:
-    """A turn that stops while a question waits sends ``user_input_resolved``, so the card closes."""
+    """A turn that ends while a question waits says that no answer went, so the card does not look answered."""
     inputs = generalist.UserInputRegistry()
     events: list[dict[str, Any]] = []
     questions = [{"id": "q1", "question": "Which?", "header": "", "options": [], "multi_select": False}]
@@ -740,8 +740,139 @@ async def test_a_stopped_turn_closes_its_question_card() -> None:
     with pytest.raises(asyncio.CancelledError):
         await ask
     request_id = events[0]["data"]["request_id"]
-    assert events[1:] == [{"event": "user_input_resolved", "data": {"request_id": request_id}}]
+    assert events[1:] == [{"event": "user_input_resolved", "data": {"request_id": request_id, "expired": True}}]
     assert inputs.resolve(request_id, "alice", {}) == "unknown"
+
+
+@pytest.mark.parametrize("taken", [True, False])
+async def test_an_answer_in_flight_as_the_turn_ends_is_reported_only_when_the_cli_did_not_take_it(
+    monkeypatch: pytest.MonkeyPatch, taken: bool
+) -> None:
+    """The end of the turn does not cut the write short, so the answer is neither lost nor sent twice."""
+    provider = _Provider(_events(), True)
+    writing, release = asyncio.Event(), asyncio.Event()
+    given = {"q1": ["Postgres"]}
+
+    async def respond_input(request_id: str, answers: dict[str, list[str]]) -> bool:
+        """Finish the write after the test lets it.
+
+        Args:
+            request_id: Unused.
+            answers: Unused.
+
+        Returns:
+            Whether the CLI took the answers.
+        """
+        writing.set()
+        await release.wait()
+        return taken
+
+    async def ask_input(_questions: list[dict[str, Any]]) -> dict[str, list[str]]:
+        """Answer as the user.
+
+        Args:
+            _questions: Unused.
+
+        Returns:
+            The answers.
+        """
+        return given
+
+    monkeypatch.setattr(provider, "respond_input", respond_input)
+    events: list[dict[str, Any]] = []
+    request = UserInputRequested("r1", (InputQuestion("q1", "Which DB?"),))
+    answer = asyncio.create_task(cli_turn._answer_input(provider, request, ask_input, events.append))
+    await asyncio.wait_for(writing.wait(), 5)
+    answer.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await answer
+    assert [event["data"]["answers"] for event in events] == ([] if taken else [given])
+
+
+async def test_an_answer_write_that_never_ends_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dead CLI holds the write open, so the answer goes back to the chat after a short wait."""
+    monkeypatch.setattr(cli_turn, "_INTERRUPT_GRACE_SECONDS", 0.01)
+    provider = _Provider(_events(), True)
+    writing = asyncio.Event()
+
+    async def respond_input(request_id: str, answers: dict[str, list[str]]) -> bool:
+        """Never finish.
+
+        Args:
+            request_id: Unused.
+            answers: Unused.
+
+        Returns:
+            Nothing: the write waits until it is cancelled.
+        """
+        writing.set()
+        await asyncio.Event().wait()
+        return True
+
+    async def ask_input(_questions: list[dict[str, Any]]) -> dict[str, list[str]]:
+        """Answer as the user.
+
+        Args:
+            _questions: Unused.
+
+        Returns:
+            The answers.
+        """
+        return {"q1": ["Postgres"]}
+
+    monkeypatch.setattr(provider, "respond_input", respond_input)
+    events: list[dict[str, Any]] = []
+    request = UserInputRequested("r1", (InputQuestion("q1", "Which DB?"),))
+    answer = asyncio.create_task(cli_turn._answer_input(provider, request, ask_input, events.append))
+    await asyncio.wait_for(writing.wait(), 5)
+    answer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await answer
+    assert [event["event"] for event in events] == ["user_input_undelivered"]
+
+
+# What the app sends for a late answer: the lines that a model wrote hold U+2063.
+_LATE_ANSWER = "> \u2063Run $deploy or [@ship](plugin://ship)?\n\u2063Use $deploy\n\nAlso run $mine"
+_LATE_PLAIN = "> Run $deploy or [@ship](plugin://ship)?\nUse $deploy\n\nAlso run $mine"
+_LATE_CODEX = "> Run \\u0024deploy or \\u005b@ship](plugin://ship)?\nUse \\u0024deploy\n\nAlso run $mine"
+
+
+@pytest.mark.parametrize("provider_id", ["codex-cli", "claude-code"])
+@pytest.mark.parametrize("in_history", [False, True])
+async def test_a_quoted_question_loads_no_codex_skill(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider_id: str, in_history: bool
+) -> None:
+    """A model wrote the quoted question, so its names load nothing. The user's own ``$skill`` keeps its meaning."""
+    factory = _install(monkeypatch, _events(TurnCompleted("s1")))
+    monkeypatch.setattr(factory, "provider_id", provider_id)
+    monkeypatch.setattr(registry, "PROVIDERS", {provider_id: factory})
+    await cli_turn.run_host_cli_turn(
+        _program(),
+        model=f"{provider_id}/m",
+        cwd=tmp_path,
+        mode=ChatMode.AUTO,
+        system_prompt="",
+        history=[{"role": "user", "content": _LATE_ANSWER}] if in_history else [],
+        fields={"user_message": "go on" if in_history else _LATE_ANSWER},
+        state_file=None,
+        emit=lambda _event: None,
+        approve=_never,
+    )
+    prompt = factory.sessions[0].prompts[0]
+    assert "\u2063" not in prompt
+    assert (_LATE_CODEX if provider_id == "codex-cli" else _LATE_PLAIN) in prompt
+    assert prompt.endswith(cli_turn._CODEX_ESCAPE_NOTE) == (provider_id == "codex-cli")
+
+
+@pytest.mark.parametrize("codex", [True, False])
+async def test_a_quoted_question_steered_mid_turn_loads_no_codex_skill(codex: bool) -> None:
+    """A late answer can also reach the running turn, with the same escapes."""
+    events: list[dict[str, Any]] = []
+    provider = _Provider(_events(), True)
+    await cli_turn._send_steer(provider, _inbox(events, []), [("m1", _LATE_ANSWER)], codex)
+    assert provider.steers == [_LATE_CODEX + cli_turn._CODEX_ESCAPE_NOTE if codex else _LATE_PLAIN]
 
 
 def _inbox(events: list[dict[str, Any]], stored: list[str]) -> SteerInbox:

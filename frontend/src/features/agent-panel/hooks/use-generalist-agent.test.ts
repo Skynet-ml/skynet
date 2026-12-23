@@ -37,7 +37,8 @@ const stubs: Record<string, string> = {
     "export const confirmGeneralistApproval = async (...args) => {" +
     " (globalThis.approvalCalls ??= []).push(args); await globalThis.approvalGate;" +
     " return globalThis.approvalOk ?? true; };" +
-    "export const submitUserInput = async () => {" +
+    "export const submitUserInput = async (...args) => {" +
+    " (globalThis.inputCalls ??= []).push(args);" +
     " await globalThis.inputGate; return globalThis.inputOutcome ?? 'sent'; };" +
     "export const stopCliSubagent = async (id) => {" +
     " (globalThis.subagentStops ??= []).push(id); await globalThis.subagentGate;" +
@@ -1000,7 +1001,7 @@ test("a failed answer brings no old card into the next queued turn", async () =>
   };
   g.approvalCalls = [];
   g.approvalOk = false;
-  g.inputOutcome = "failed";
+  g.inputOutcome = "gone";
   let open!: () => void;
   const gate = new Promise<void>((resolve) => {
     open = resolve;
@@ -1032,7 +1033,7 @@ test("a failed answer brings no old card into the next queued turn", async () =>
       calls[1]!.handlers.onDone!(done);
       calls[1]!.close();
     });
-    assert.equal(calls[2]?.req.user_message, "> Which?\ny");
+    assert.equal(calls[2]?.req.user_message, "> \u2063Which?\ny");
   } finally {
     delete g.approvalCalls;
     delete g.approvalOk;
@@ -1050,6 +1051,8 @@ const lateQuestion = {
 
 test("an answer after the time limit becomes the next message, once", async () => {
   const { agent, calls, act, unmount } = await mount();
+  const g = globalThis as { inputOutcome?: string };
+  g.inputOutcome = "gone";
   try {
     await act(() => agent().send("fix it"));
     const h = calls[0]!.handlers;
@@ -1066,15 +1069,18 @@ test("an answer after the time limit becomes the next message, once", async () =
     await act(() => void agent().answerInput("q1", { x: ["Hide it"] }));
     await act(() => void agent().answerInput("q1", { x: ["Hide it"] }));
     assert.equal(calls.length, 2);
-    assert.equal(calls[1]!.req.user_message, "> Hide the header?\nHide it");
+    assert.equal(calls[1]!.req.user_message, "> \u2063Hide the header?\nHide it");
     assert.deepEqual(agent().lateInputs, []);
   } finally {
+    delete g.inputOutcome;
     await unmount();
   }
 });
 
 test("a late answer while the turn goes on waits for its end", async () => {
   const { agent, calls, act, unmount } = await mount();
+  const g = globalThis as { inputOutcome?: string };
+  g.inputOutcome = "gone";
   try {
     await act(() => agent().send("fix it"));
     const h = calls[0]!.handlers;
@@ -1086,8 +1092,9 @@ test("a late answer while the turn goes on waits for its end", async () => {
       h.onDone!(done);
       calls[0]!.close();
     });
-    assert.equal(calls[1]?.req.user_message, "> Hide the header?\nHide it");
+    assert.equal(calls[1]?.req.user_message, "> \u2063Hide the header?\nHide it");
   } finally {
+    delete g.inputOutcome;
     await unmount();
   }
 });
@@ -1109,7 +1116,7 @@ test("an answer the server no longer waits for, or that the CLI did not take, be
         h.onDone!(done);
         calls[0]!.close();
       });
-      assert.equal(calls[1]?.req.user_message, "> Hide the header?\nHide it", way);
+      assert.equal(calls[1]?.req.user_message, "> \u2063Hide the header?\nHide it", way);
     } finally {
       delete g.inputOutcome;
       await unmount();
@@ -1140,6 +1147,154 @@ test("a failed answer after a Stop brings the question back instead of starting 
   } finally {
     delete g.inputOutcome;
     delete g.inputGate;
+    await unmount();
+  }
+});
+
+/** Answer the open question `q1`; `during` runs while the answer is on its way. */
+async function answerDuring(
+  { agent, act }: Awaited<ReturnType<typeof mount>>,
+  outcome: string,
+  during: () => Promise<unknown>,
+) {
+  const g = globalThis as { inputOutcome?: string; inputGate?: Promise<void> };
+  g.inputOutcome = outcome;
+  let open!: () => void;
+  g.inputGate = new Promise((resolve) => {
+    open = resolve;
+  });
+  try {
+    let answered!: Promise<boolean>;
+    await act(() => {
+      answered = agent().answerInput("q1", { x: ["Hide it"] });
+    });
+    await during();
+    open();
+    let result!: boolean;
+    await React.act(async () => {
+      result = await answered;
+    });
+    return result;
+  } finally {
+    delete g.inputOutcome;
+    delete g.inputGate;
+  }
+}
+
+test("a question that waits as its turn ends stays on screen as a late one, an approval does not", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("fix it"));
+    const h = calls[0]!.handlers;
+    await act(() => h.onUserInputRequest!(lateQuestion));
+    await act(() => h.onPendingApproval!({ id: "a1", tool: "Bash", arguments: {}, kind: "command", title: "a1" }));
+    await act(() => {
+      h.onDone!(done);
+      calls[0]!.close();
+    });
+    assert.deepEqual(agent().pendingInputs, []);
+    assert.deepEqual(agent().lateInputs, [lateQuestion]);
+    assert.deepEqual(agent().pendingApprovals, []);
+    // An approval that is over starts nothing.
+    await act(() => void agent().confirmApproval("a1", true));
+    assert.equal(calls.length, 1);
+    await act(() => agent().closeLateInputs());
+    assert.deepEqual(agent().lateInputs, []);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a failed answer never shows as open again once the CLI stopped waiting", async () => {
+  for (const way of ["expired", "done", "error"]) {
+    const view = await mount();
+    const { agent, calls, act, unmount } = view;
+    try {
+      await act(() => agent().send("fix it"));
+      const h = calls[0]!.handlers;
+      await act(() => h.onUserInputRequest!(lateQuestion));
+      const sent = await answerDuring(view, "failed", () =>
+        act(() => {
+          if (way === "expired") return h.onUserInputResolved!("q1", true);
+          if (way === "done") h.onDone!(done);
+          else h.onError!("boom");
+          calls[0]!.close();
+        }),
+      );
+      assert.equal(sent, false, way);
+      assert.deepEqual(agent().pendingInputs, [], way);
+      assert.deepEqual(agent().lateInputs, [lateQuestion], way);
+      // Nobody knows if the answer arrived, so no paid turn starts on its own.
+      assert.equal(calls.length, 1, way);
+    } finally {
+      await unmount();
+    }
+  }
+});
+
+test("an answer that the CLI took is not sent again when its response got lost", async () => {
+  const view = await mount();
+  const { agent, calls, act, unmount } = view;
+  try {
+    await act(() => agent().send("fix it"));
+    const h = calls[0]!.handlers;
+    await act(() => h.onUserInputRequest!(lateQuestion));
+    assert.equal(await answerDuring(view, "failed", () => act(() => h.onUserInputResolved!("q1", false))), true);
+    assert.deepEqual([agent().pendingInputs, agent().lateInputs], [[], []]);
+    await act(() => {
+      h.onDone!(done);
+      calls[0]!.close();
+    });
+    assert.equal(calls.length, 1);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a late answer asks the server first, and starts no turn when it arrived before or nobody knows", async () => {
+  for (const [outcome, stays] of [["sent", false], ["failed", true]] as const) {
+    const view = await mount();
+    const { agent, calls, act, unmount } = view;
+    const g = globalThis as { inputCalls?: unknown[][] };
+    try {
+      await act(() => agent().send("fix it"));
+      const h = calls[0]!.handlers;
+      await act(() => h.onUserInputRequest!(lateQuestion));
+      await act(() => h.onUserInputResolved!("q1", true));
+      await act(() => {
+        h.onDone!(done);
+        calls[0]!.close();
+      });
+      g.inputCalls = [];
+      await answerDuring(view, outcome, async () => {});
+      assert.deepEqual(g.inputCalls.map((args) => args[0]), ["q1"], outcome);
+      assert.equal(calls.length, 1, outcome);
+      assert.deepEqual(agent().lateInputs, stays ? [lateQuestion] : [], outcome);
+    } finally {
+      await unmount();
+    }
+  }
+});
+
+test("an answer sent as the user leaves the chat goes to the chat that asked", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const g = globalThis as { inputCalls?: unknown[][] };
+  try {
+    await act(() => agent().send("fix it"));
+    const h = calls[0]!.handlers;
+    await act(() => h.onConversationMeta!({ conversation_id: "c1", title: "one" }));
+    await act(() => h.onUserInputRequest!(lateQuestion));
+    await act(() => agent().openConversation("c2", []));
+    g.inputCalls = [];
+    let sent!: boolean;
+    await React.act(async () => {
+      sent = await agent().answerInput("q1", { x: ["Hide it"] });
+    });
+    assert.equal(sent, true);
+    assert.deepEqual(g.inputCalls.map((args) => args.slice(0, 2)), [["q1", { x: ["Hide it"] }]]);
+    await act(() => void agent().activateConversation("c1"));
+    assert.deepEqual(agent().pendingInputs, []);
+  } finally {
     await unmount();
   }
 });

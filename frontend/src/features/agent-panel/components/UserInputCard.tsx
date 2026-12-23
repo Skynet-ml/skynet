@@ -71,7 +71,6 @@ export function UserInputCard({
     picked.current = null;
   };
 
-  React.useEffect(() => cancelAdvance, []);
   // A composer answer or a step change from outside replaces the pick the timer waits on.
   React.useEffect(() => {
     if (timer.current && answers !== picked.current) cancelAdvance();
@@ -99,6 +98,19 @@ export function UserInputCard({
   };
   // The timer fires after a render; it reads the answers and step of that render.
   const advance = React.useEffectEvent(() => go(answers));
+
+  // The screen shows a pick as chosen at once, so a chat change, an edit or a closed tab must not drop it.
+  const flush = React.useEffectEvent(() => {
+    if (timer.current && picked.current) go(picked.current);
+  });
+  React.useEffect(() => {
+    const onHide = () => flush();
+    window.addEventListener("pagehide", onHide);
+    return () => {
+      window.removeEventListener("pagehide", onHide);
+      flush();
+    };
+  }, []);
 
   const pick = (label: string) => {
     const all = questions.map((_, i) =>
@@ -284,12 +296,11 @@ export function UserInputCard({
           )}
           <div className="flex items-center gap-2 pt-1">
             <p className="min-w-0 flex-1 text-xs text-muted-foreground/70">
-              {late ? (
-                msg("agent.input.late")
-              ) : question.multiSelect ? (
+              {late && <span className="block">{msg("agent.input.late")}</span>}
+              {question.multiSelect ? (
                 <MultiSelectHint />
               ) : (
-                msg(question.options.length ? "agent.input.hint" : "agent.input.hint_free")
+                !late && msg(question.options.length ? "agent.input.hint" : "agent.input.hint_free")
               )}
             </p>
             {index > 0 && (

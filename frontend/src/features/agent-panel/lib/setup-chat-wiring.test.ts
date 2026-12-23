@@ -47,6 +47,7 @@ const {
 } = await import("./screen-agent.ts");
 const { SteerQueue } = await import("../../../shared/ui/agent/steer-queue.ts");
 const { withLatePicks } = await import("./user-input.ts");
+type UserInputRequestPayload = import("./types").UserInputRequestPayload;
 
 const hook = "src/features/agent-panel/hooks/use-generalist-agent.ts";
 const panel = "src/features/agent-panel/components/GeneralistPanel.tsx";
@@ -1060,6 +1061,7 @@ function datasetSubmit(options: {
   modelTags?: { value: string; label: string }[];
   noCard?: boolean;
   sendFails?: boolean;
+  late?: UserInputRequestPayload[];
 }) {
   const calls: unknown[][] = [];
   const submit = expression(panel, "handleSubmit", {
@@ -1084,7 +1086,7 @@ function datasetSubmit(options: {
       take: () => (calls.push(["take"]), options.noCard ? null : { override: { staged_dataset_id: "s1" } }),
     },
     sendAfterRender: (...args: unknown[]) => calls.push(["sendAfterRender", ...args]),
-    agent: { lateInputs: [], send: (...args: unknown[]) => (calls.push(["send", ...args]), !options.sendFails) },
+    agent: { lateInputs: options.late ?? [], pendingInputs: [], send: (...args: unknown[]) => (calls.push(["send", ...args]), !options.sendFails) },
     setDraft: (text: string) => calls.push(["setDraft", text]),
     clearLineComments: () => {},
     asked: null,
@@ -1092,6 +1094,7 @@ function datasetSubmit(options: {
     streaming: false,
     withAnswersSoFar: (_questions: unknown, _answers: unknown, typed: string) => typed,
     inputStates: {},
+    editingTurn: false,
     withLatePicks,
   });
   submit();
@@ -1116,6 +1119,78 @@ test("Send with no dataset card sends at once (SKY-780)", () => {
     ["setDraft", ""],
     ["clear media"],
   ]);
+});
+
+const late: UserInputRequestPayload = {
+  requestId: "q1",
+  questions: [
+    { id: "a", question: "Which one?", header: "", options: [{ label: "This", description: "" }], multiSelect: false },
+    { id: "b", question: "And then?", header: "", options: [], multiSelect: false },
+  ],
+};
+// The first question has a pick and the second one is on screen.
+const lateStates = { q1: { answers: [{ picks: ["This"], other: "" }], step: 1 } };
+const PICKED = "> \u2063Which one?\n\u2063This\n\n";
+
+test("Send under a late question names the question that the text answers", () => {
+  assert.equal(datasetSubmit({ noCard: true, late: [late] })[1]![1], "> \u2063Which one?\nuse it <card>");
+});
+
+test("a message sent mid-turn carries the picks of a late question, then closes its card", () => {
+  const calls: unknown[][] = [];
+  const queue = Object.fromEntries(
+    ["steer", "queue", "interruptWith"].map((name) => [name, (text: string) => calls.push([name, text])]),
+  );
+  const make = (lateInputs: unknown[]) =>
+    expression(panel, "midTurn", {
+      withLineComments: (controls: unknown) => controls,
+      agent: { midTurn: queue },
+      lineComments: [],
+      clearLineComments: () => {},
+      lateInputs,
+      inputStates: lateStates,
+      inputLate: true,
+      withLatePicks,
+      msg: (key: string) => key,
+      closeLateInputs: () => calls.push(["close"]),
+    })();
+  for (const name of ["steer", "queue", "interruptWith"]) {
+    calls.length = 0;
+    make([late])[name]("stop there");
+    assert.deepEqual(calls, [[name, `${PICKED}> \u2063And then?\nstop there`], ["close"]]);
+  }
+  assert.equal(make([]), queue);
+});
+
+test("a prompt from another feature and a picked folder take the picks of a late question along", async () => {
+  const sent: string[] = [];
+  const sendWithPicks = expression(panel, "sendWithPicks", {
+    agentSend: (text: string) => sent.push(text),
+    withLatePicks,
+    lateInputs: [late],
+    inputStates: lateStates,
+    msg: (key: string) => key,
+  });
+  const listeners: Record<string, (event: unknown) => void> = {};
+  const scope = {
+    agentSend: (text: string) => sent.push(text),
+    sendWithPicks,
+    window: { addEventListener: (name: string, fn: (event: unknown) => void) => (listeners[name] = fn) },
+  };
+  runEffect("takeQueuedAgentPrompt", { ...scope, AGENT_PROMPT_EVENT: "prompt", takeQueuedAgentPrompt: () => "ask" });
+  runEffect("FOLDER_PICKED_EVENT", {
+    ...scope,
+    FOLDER_PICKED_EVENT: "folder",
+    agentConversationId: "c1",
+    setChatWorkspace: async () => true,
+    setWorkspaceOverride: () => {},
+    formatMsg: () => "picked",
+  });
+  listeners.folder!({ detail: { path: "/tmp/x" } });
+  await new Promise((resolve) => setTimeout(resolve));
+  assert.deepEqual(sent, [`${PICKED}ask`, `${PICKED}picked`]);
+  // Run plan and the answers to the agent's own questions go the same way.
+  assert.doesNotMatch(source(panel), /agent\.send\((answersMessage|DECLINED_ANSWER)|agentSend\(`/);
 });
 
 test("a refused Send with media and no dataset card keeps the draft (SKY-780)", () => {
@@ -1629,10 +1704,7 @@ function uiButton(options: { uiBusy?: boolean; asked?: boolean; refused?: boolea
     asked: options.asked ? { questions: ["q"] } : null,
     askAnswers: ["a"],
     withAnswersSoFar: (_q: unknown, answers: string[], typed: string) => `${answers.join()} | ${typed}`,
-    lateInputs: [],
-    inputStates: {},
-    withLatePicks,
-    agentSend: (text: string) => (calls.push(["send", text]), !options.refused),
+    sendWithPicks: (text: string) => (calls.push(["send", text]), !options.refused),
     clearLineComments: () => calls.push(["clear comments"]),
     shownChatId: "conv-1",
     isLocalMode: () => false,

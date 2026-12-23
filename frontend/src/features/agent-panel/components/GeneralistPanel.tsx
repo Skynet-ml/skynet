@@ -1364,6 +1364,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const [inputStates, setInputStates] = React.useState<
     Record<string, { answers: AskAnswer[]; step: number }>
   >({});
+  const [editingTurn, setEditingTurn] = React.useState(false);
   const handleSubmit = React.useCallback(() => {
     const trimmed = draft.trim();
     const files = splitPastes(draft).files;
@@ -1382,7 +1383,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     const typed = joinLineComments(withFilePaths(trimmed, paths), lineComments);
     // Text typed while questions show carries the answers picked so far.
     const withAsked = asked && !streaming ? withAnswersSoFar(asked.questions, askAnswers, typed) : typed;
-    const message = withLatePicks(agent.lateInputs, inputStates, withAsked);
+    const lateShown = !editingTurn && agent.pendingInputs.length === 0;
+    const message = withLatePicks(agent.lateInputs, inputStates, withAsked, msg("agent.input.choose"), lateShown);
     const options =
       media.length || modelTags.length
         ? {
@@ -1432,12 +1434,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     asked,
     askAnswers,
     inputStates,
+    editingTurn,
     streaming,
     modelTags,
   ]);
   // A local CLI's questions wait mid-turn; the first one shows its card,
   // except while the user edits an earlier message.
-  const [editingTurn, setEditingTurn] = React.useState(false);
   // A question the CLI stopped waiting for shows after the live ones.
   const pendingInput = shownInput([...agent.pendingInputs, ...agent.lateInputs], editingTurn);
   const inputLate = pendingInput !== null && agent.lateInputs.includes(pendingInput);
@@ -1504,27 +1506,42 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     },
     [datasetDraft, handleSubmit, pendingInput, inputLate, sendInput, inputAnswerList, inputStep, setInputState],
   );
-  const midTurn = React.useMemo(
-    () => withLineComments(agent.midTurn, lineComments, clearLineComments),
-    [agent.midTurn, lineComments, clearLineComments],
-  );
+  const lateInputs = agent.lateInputs;
+  const closeLateInputs = agent.closeLateInputs;
+  const midTurn = React.useMemo(() => {
+    const controls = withLineComments(agent.midTurn, lineComments, clearLineComments);
+    if (!controls || lateInputs.length === 0) return controls;
+    const carry = (send: (text: string) => void) => (text: string) => {
+      send(withLatePicks(lateInputs, inputStates, text, msg("agent.input.choose"), inputLate));
+      closeLateInputs();
+    };
+    return {
+      ...controls,
+      steer: carry(controls.steer),
+      queue: carry(controls.queue),
+      interruptWith: carry(controls.interruptWith),
+    };
+  }, [agent.midTurn, lineComments, clearLineComments, lateInputs, inputStates, inputLate, closeLateInputs]);
 
   // Prompts other features queue (global search's "ask") go out as if typed;
   // the caller shows the chat. One queued before the lazy panel mounted drains here.
   const agentSend = agent.send;
+  // Each send closes the late cards, so it takes their picks along.
+  const sendWithPicks = React.useCallback(
+    (text: string) => agentSend(withLatePicks(lateInputs, inputStates, text, msg("agent.input.choose"))),
+    [agentSend, lateInputs, inputStates],
+  );
   // A button in an answer's ui block sends its label as the user's next message.
   // It is off while the chat shows the agent working: a send would stop that turn.
   const uiBusy = activeBusy || shownStreaming;
   // Like Send, it carries the answers picked in open questions and the line comments.
-  const lateInputs = agent.lateInputs;
   const uiActions = React.useMemo<UiActions>(
     () => ({
       send: (text) => {
         if (uiBusy) return;
         const typed = joinLineComments(text, lineComments);
         const withAsked = asked ? withAnswersSoFar(asked.questions, askAnswers, typed) : typed;
-        const message = withLatePicks(lateInputs, inputStates, withAsked);
-        if (agentSend(message)) clearLineComments?.();
+        if (sendWithPicks(withAsked)) clearLineComments?.();
       },
       busy: uiBusy,
       conversationId: shownChatId,
@@ -1534,18 +1551,18 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           ? (command) => void runInTerminal(shownChatId, command)
           : undefined,
     }),
-    [agentSend, uiBusy, lineComments, clearLineComments, asked, askAnswers, lateInputs, inputStates, shownChatId, webChat],
+    [sendWithPicks, uiBusy, lineComments, clearLineComments, asked, askAnswers, shownChatId, webChat],
   );
   React.useEffect(() => {
     const drain = () => {
       const prompt = takeQueuedAgentPrompt();
       if (!prompt) return;
-      agentSend(prompt);
+      sendWithPicks(prompt);
     };
     drain();
     window.addEventListener(AGENT_PROMPT_EVENT, drain);
     return () => window.removeEventListener(AGENT_PROMPT_EVENT, drain);
-  }, [agentSend]);
+  }, [sendWithPicks]);
 
   // The agent's folder card (request_folder) binds the picked folder, then the chat goes on there,
   // as Claude Code goes on after request_directory. The next turn has the folder's shell.
@@ -1558,13 +1575,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       const workspace: ChatWorkspace = { provider: "local", repository: null, path };
       void setChatWorkspace(id, workspace).then((ok) => {
         if (ok) setWorkspaceOverride({ id, workspace });
-        if (ok) agentSend(formatMsg("agent.folder_request.picked", { path }));
+        if (ok) sendWithPicks(formatMsg("agent.folder_request.picked", { path }));
         else toast.error(msg("submit.v2.repo.folder.pick_failed"));
       });
     };
     window.addEventListener(FOLDER_PICKED_EVENT, onPicked);
     return () => window.removeEventListener(FOLDER_PICKED_EVENT, onPicked);
-  }, [agentConversationId, agentSend, setChatWorkspace]);
+  }, [agentConversationId, sendWithPicks, setChatWorkspace]);
 
   const pendingApprovalIds = React.useMemo(
     () => new Set(agent.pendingApprovals.map((pa) => pa.id)),
@@ -1714,7 +1731,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               {message === lastMessage && (
                 <RunPlanButton
                   disabled={activeBusy}
-                  onRun={() => agentSend(`${PLAN_IMPLEMENTATION_PROMPT_PREFIX}${plan}`)}
+                  onRun={() => sendWithPicks(`${PLAN_IMPLEMENTATION_PROMPT_PREFIX}${plan}`)}
                 />
               )}
             </ProposedPlanCard>
@@ -1722,7 +1739,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         </>
       );
     },
-    [inSetup, renderEditedFiles, lastMessage, activeBusy, agentSend],
+    [inSetup, renderEditedFiles, lastMessage, activeBusy, sendWithPicks],
   );
   const renderBeforeAnswer = React.useCallback(
     (message: AgentMessage) =>
@@ -2387,9 +2404,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                   answers={askAnswers}
                                   onAnswersChange={(answers) => setAskState({ key: askedKey, answers })}
                                   onSubmit={(answers) =>
-                                    agent.send(answersMessage(asked.questions, answers))
+                                    sendWithPicks(answersMessage(asked.questions, answers))
                                   }
-                                  onDecline={() => agent.send(DECLINED_ANSWER)}
+                                  onDecline={() => sendWithPicks(DECLINED_ANSWER)}
                                   hint={msg("agent.choices.hint")}
                                 />
                               )}

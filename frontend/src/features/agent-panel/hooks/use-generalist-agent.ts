@@ -118,6 +118,8 @@ export interface GeneralistAgentState {
   pendingInputs: UserInputRequestPayload[];
   /** Questions the CLI no longer waits for; an answer goes to the agent as the next message. */
   lateInputs: UserInputRequestPayload[];
+  /** Closes the late questions, as a mid-turn message carries their answers. */
+  closeLateInputs: () => void;
   /** The chat's latest `context_usage` report (total, window, rows), or null. */
   contextUsage: ContextReport | null;
   /**
@@ -280,9 +282,7 @@ interface SessionView {
   capacityFailures: number;
   reconnect: ReconnectProgress | null;
   pendingApprovals: PendingApprovalPayload[];
-  pendingInputs: UserInputRequestPayload[];
-  /** Questions the CLI no longer waits for; an answer goes to the agent as the next message. */
-  lateInputs: UserInputRequestPayload[];
+  inputs: InputEntry[];
   contextUsage: ContextReport | null;
   /** The chip's model when the turn that reported ``contextUsage`` started. */
   contextUsageModel: string | null;
@@ -417,8 +417,7 @@ function blankSession(key: string): SessionView {
     capacityFailures: 0,
     reconnect: null,
     pendingApprovals: [],
-    pendingInputs: [],
-    lateInputs: [],
+    inputs: [],
     contextUsage: null,
     contextUsageModel: null,
     turnModel: null,
@@ -441,6 +440,27 @@ function blankRuntime(): SessionRuntime {
     chatAllowedTools: new Set(),
   };
 }
+
+/**
+ * One question of a local CLI. `open`: the CLI waits for the answer. `sending`: the answer is on its way.
+ * `late`: the CLI no longer waits, so the answer goes as the next message. A delivered answer or a dismissed
+ * card removes the entry. `expired`: the CLI stopped waiting while the answer was on its way.
+ */
+interface InputEntry {
+  request: UserInputRequestPayload;
+  state: "open" | "sending" | "late";
+  expired?: boolean;
+}
+
+/** The entries once the CLI stops waiting: an open question becomes late, or goes when `drop` is set. */
+function endInputs(inputs: InputEntry[], drop = false): InputEntry[] {
+  return inputs
+    .filter((entry) => !drop || entry.state !== "open")
+    .map((entry) => (entry.state === "sending" ? { ...entry, expired: true } : { ...entry, state: "late" }));
+}
+
+const requestsIn = (inputs: InputEntry[], state: InputEntry["state"]) =>
+  inputs.filter((entry) => entry.state === state).map((entry) => entry.request);
 
 // A manual /compact counts as busy: its chat must not be pruned mid-call,
 // and the busy badges and counts must include it.
@@ -505,7 +525,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       if (!session) return;
       const queue = steerQueueFor(key);
       if (isBusy(session)) queue.setBusy(true);
-      queue.enqueue(lateAnswerMessage(questions, answers, msg("agent.input.none")));
+      queue.enqueue(lateAnswerMessage(questions, answers, msg("agent.input.choose"), msg("agent.input.none")));
     },
     [steerQueueFor],
   );
@@ -621,6 +641,20 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       });
     },
     [commit],
+  );
+
+  const patchInputs = React.useCallback(
+    (key: string, updater: (prev: InputEntry[]) => InputEntry[]) => {
+      commit((draft) => {
+        const cur = draft.get(key);
+        if (cur) draft.set(key, { ...cur, inputs: updater(cur.inputs) });
+      });
+    },
+    [commit],
+  );
+  const dropLateInputs = React.useCallback(
+    (key: string) => patchInputs(key, (inputs) => inputs.filter((entry) => entry.state !== "late")),
+    [patchInputs],
   );
 
   const patchApprovals = React.useCallback(
@@ -903,7 +937,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         error: null,
         errorCode: null,
         pendingApprovals: [],
-        pendingInputs: [],
+        inputs: endInputs(sessionsRef.current.get(key)?.inputs ?? [], true),
       });
       patchThinking(key, (segments, toolCount) => startThinking(segments, Date.now(), toolCount));
       const patchLast = (fn: (last: AgentMessage) => AgentMessage) =>
@@ -986,7 +1020,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         if (session?.pendingApprovals.length) {
           return msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.2");
         }
-        if (session?.pendingInputs.length) return msg("agent.input.waiting");
+        if (session?.inputs.some((entry) => entry.state === "open")) return msg("agent.input.waiting");
         return busy;
       };
       rememberComposerPick(isLocalMode(), modelRef.current, effortRef.current);
@@ -1122,32 +1156,19 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             },
             onUserInputRequest: (ev) => {
               if (ended()) return;
-              patchSession(key, {
-                pendingInputs: [
-                  ...(sessionsRef.current.get(key)?.pendingInputs ?? []).filter(
-                    (r) => r.requestId !== ev.requestId,
-                  ),
-                  ev,
-                ],
-              });
+              patchInputs(key, (inputs) => [
+                ...inputs.filter((entry) => entry.request.requestId !== ev.requestId),
+                { request: ev, state: "open" },
+              ]);
               patchSession(key, { statusLabel: waitLabel() });
             },
             onUserInputResolved: (requestId, expired) => {
               if (ended()) return;
-              const session = sessionsRef.current.get(key);
-              const pending = session?.pendingInputs ?? [];
-              patchSession(key, {
-                pendingInputs: pending.filter((r) => r.requestId !== requestId),
-                // The user may still answer, or be in the middle of it, so the card stays.
-                ...(expired
-                  ? {
-                      lateInputs: [
-                        ...(session?.lateInputs ?? []),
-                        ...pending.filter((r) => r.requestId === requestId),
-                      ],
-                    }
-                  : {}),
-              });
+              // With no answer the user may still give one, or be in the middle of it, so the card stays.
+              patchInputs(key, (inputs) => [
+                ...inputs.filter((entry) => entry.request.requestId !== requestId),
+                ...(expired ? endInputs(inputs.filter((entry) => entry.request.requestId === requestId)) : []),
+              ]);
               patchSession(key, { statusLabel: waitLabel() });
             },
             onUserInputUndelivered: ({ questions, answers }) => {
@@ -1364,7 +1385,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 capacityFailures: 0,
                 // The stream that would act on an answer is over.
                 pendingApprovals: [],
-                pendingInputs: [],
+                inputs: endInputs(sessionsRef.current.get(key)?.inputs ?? []),
               });
               patchThinking(key, (segments) => closeThinking(segments, Date.now()));
               patchMessages(key, (prev) => {
@@ -1450,11 +1471,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 reconnect: null,
                 // The stream that would act on the decision is gone.
                 pendingApprovals: [],
-                pendingInputs: [],
-                lateInputs: [
-                  ...(sessionsRef.current.get(key)?.lateInputs ?? []),
-                  ...(sessionsRef.current.get(key)?.pendingInputs ?? []),
-                ],
+                inputs: endInputs(sessionsRef.current.get(key)?.inputs ?? []),
                 compacting: null,
               });
               patchThinking(key, (segments) => closeThinking(segments, Date.now()));
@@ -1664,7 +1681,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           error: null,
           errorCode: null,
           pendingApprovals: [],
-          pendingInputs: [],
+          inputs: endInputs(cur.inputs, true),
           promptSuggestions: [],
           compacting: null,
           ...(usageStays ? {} : { contextUsage: null }),
@@ -1723,7 +1740,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         const queue = steerQueueFor(key);
         queue.setBusy(true);
         queue.enqueue(trimmed);
-        patchSession(key, { lateInputs: [] });
+        dropLateInputs(key);
         return true;
       }
       const history = sessionsRef.current.get(key)?.messages ?? [];
@@ -1740,10 +1757,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         options?.modelTags,
       );
       // The user went on without the late questions; the panel puts their picks in this message.
-      if (!options?.hidden) patchSession(key, { lateInputs: [] });
+      if (!options?.hidden) dropLateInputs(key);
       return true;
     },
-    [getRuntime, patchSession, requestRun, steerQueueFor],
+    [dropLateInputs, getRuntime, requestRun, steerQueueFor],
   );
 
   const editAndResend = React.useCallback(
@@ -1785,10 +1802,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         current[messageIndex]?.media,
         current[messageIndex]?.modelTags,
       );
-      patchSession(key, { lateInputs: [] });
+      dropLateInputs(key);
       if (rt && held) rt.afterCompact = held;
     },
-    [patchSession, requestRun, steerQueueFor],
+    [dropLateInputs, requestRun, steerQueueFor],
   );
 
   // Re-run the most recent user turn (used by the error-banner retry button
@@ -1827,15 +1844,16 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       lastUser.media,
       lastUser.modelTags,
     );
-    patchSession(key, { lateInputs: [] });
-  }, [patchSession, requestRun, steerQueueFor]);
+    dropLateInputs(key);
+  }, [dropLateInputs, requestRun, steerQueueFor]);
 
   const stopSession = React.useCallback((key: string) => {
     steerQueueFor(key).pause();
     const wasQueued = sessionsRef.current.get(key)?.status === "queued";
     abortSession(key);
     // The stopped stream can no longer act on an answer.
-    patchSession(key, { status: "idle", statusLabel: "", compacting: null, pendingApprovals: [], pendingInputs: [] });
+    const inputs = endInputs(sessionsRef.current.get(key)?.inputs ?? [], true);
+    patchSession(key, { status: "idle", statusLabel: "", compacting: null, pendingApprovals: [], inputs });
     patchThinking(key, (segments) => closeThinking(segments, Date.now()));
     patchMessages(key, (prev) => {
       const last = prev[prev.length - 1];
@@ -2066,8 +2084,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         if (isBusy(session) || session.status === "error") continue;
         if (session.conversationId === null && session.messages.length > 0) continue;
         if (steerQueues.get(key)?.hasPending()) continue;
-        // Only this session holds a late question.
-        if (session.lateInputs.length > 0) continue;
+        // Only this session holds a late question or an answer on its way.
+        if (session.inputs.length > 0) continue;
         // T3 keeps a thread's goal; a reload of a saved chat would lose it. The CLI sends a goal
         // again only when it changes. A chat with no id can never open again, and a cleared goal shows nothing.
         if (session.conversationId !== null && session.goal?.objective.trim()) continue;
@@ -2301,42 +2319,43 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
 
   const answerInput = React.useCallback(
     async (requestId: string, answers: Record<string, string[]>) => {
-      const key = activeKeyRef.current;
-      const asking = sessionsRef.current.get(key);
-      const late = asking?.lateInputs.find((r) => r.requestId === requestId);
-      if (asking && late) {
-        patchSession(key, { lateInputs: asking.lateInputs.filter((r) => r !== late) });
-        sendLateAnswer(key, late.questions, answers);
-        return true;
-      }
-      const request = asking?.pendingInputs.find((r) => r.requestId === requestId);
-      if (!asking || !request) return false;
-      patchSession(key, { pendingInputs: asking.pendingInputs.filter((r) => r !== request) });
+      const entryIn = (session: SessionView | undefined) =>
+        session?.inputs.find((entry) => entry.request.requestId === requestId);
+      // Not the shown chat: a card sends its pick also as the user leaves its chat.
+      const key = [...sessionsRef.current].find(([, session]) => entryIn(session))?.[0];
+      const asked = key === undefined ? undefined : entryIn(sessionsRef.current.get(key));
+      if (key === undefined || !asked || asked.state === "sending") return false;
+      const patchEntry = (patch: Partial<InputEntry> | null) =>
+        patchInputs(key, (inputs) =>
+          inputs.flatMap((entry) =>
+            entry.request.requestId !== requestId ? [entry] : patch ? [{ ...entry, ...patch }] : [],
+          ),
+        );
+      patchEntry({ state: "sending", expired: asked.state === "late" });
       const runtime = runtimesRef.current.get(key);
-      const source = runtime?.source ?? "local";
       const turn = runtime?.controller;
-      const outcome = await submitUserInput(requestId, answers, source);
-      if (outcome === "sent") return true;
-      const session = sessionsRef.current.get(key);
-      if (!session) return false;
-      const sameTurn = turn != null && runtimesRef.current.get(key)?.controller === turn;
-      if (outcome === "failed" && isBusy(session) && sameTurn) {
-        // The answer never reached the CLI, so the card comes back for a retry while the same turn runs.
-        if (!session.pendingInputs.some((r) => r.requestId === requestId)) {
-          patchSession(key, { pendingInputs: [...session.pendingInputs, request] });
-        }
-      } else if (turn?.signal.aborted) {
-        // The user stopped that turn, so the answer must not start a new one on its own.
-        patchSession(key, { lateInputs: [...session.lateInputs, request] });
-      } else {
-        sendLateAnswer(key, request.questions, answers);
-        toast.info(msg("agent.input.sent_as_message"));
+      // Also for a late question: only the server knows if an earlier try arrived.
+      const outcome = await submitUserInput(requestId, answers, runtime?.source ?? "local");
+      const entry = entryIn(sessionsRef.current.get(key));
+      // The CLI's own event can tell first that the answer arrived.
+      if (outcome === "sent" || !entry) {
+        patchEntry(null);
         return true;
       }
+      const stopped = asked.state === "open" && turn?.signal.aborted;
+      if (outcome === "gone" && !stopped) {
+        patchEntry(null);
+        sendLateAnswer(key, entry.request.questions, answers);
+        // The late card already says so.
+        if (asked.state === "open") toast.info(msg("agent.input.sent_as_message"));
+        return true;
+      }
+      // Nobody knows if the answer arrived, or the user stopped the turn: it must not start a new turn on its own.
+      patchEntry({ state: entry.expired || outcome === "gone" ? "late" : "open" });
       toast.error(msg("agent.input.submit_failed"));
       return false;
     },
-    [patchSession, sendLateAnswer],
+    [patchInputs, sendLateAnswer],
   );
 
   const busyConversationIds = React.useMemo(() => {
@@ -2352,8 +2371,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     for (const session of sessions.values()) {
       const waits =
         session.pendingApprovals.length > 0 ||
-        session.pendingInputs.length > 0 ||
-        (!isBusy(session) && session.lateInputs.length > 0) ||
+        session.inputs.some((entry) => entry.state === "open" || (entry.state === "late" && !isBusy(session))) ||
         (!isBusy(session) && askedQuestions(session.messages) !== null);
       if (waits && session.conversationId) out.add(session.conversationId);
     }
@@ -2388,6 +2406,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     return count;
   }, [sessions, activeKey]);
 
+  const pendingInputs = React.useMemo(() => requestsIn(active.inputs, "open"), [active.inputs]);
+  const lateInputs = React.useMemo(() => requestsIn(active.inputs, "late"), [active.inputs]);
+  const closeLateInputs = React.useCallback(() => dropLateInputs(activeKeyRef.current), [dropLateInputs]);
+
   return {
     status: active.status,
     statusLabel: active.statusLabel,
@@ -2397,8 +2419,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     capacityFailures: active.capacityFailures,
     reconnect: active.reconnect,
     pendingApprovals: active.pendingApprovals,
-    pendingInputs: active.pendingInputs,
-    lateInputs: active.lateInputs,
+    pendingInputs,
+    lateInputs,
+    closeLateInputs,
     // Another model's window and tokens say nothing about the chip's model.
     contextUsage: active.contextUsageModel === model ? active.contextUsage : null,
     turnModel: active.turnModel,
