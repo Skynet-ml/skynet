@@ -1491,8 +1491,12 @@ async def test_kept_codex_gets_no_approval(tmp_path: Path, fake_codex: Path, end
     assert kept_clis.running_background_calls("thr_1") == {"c1"}
 
 
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [({}, "next_message"), ({"mode": ChatMode.FULL_ACCESS}, "next_message"), ({"rollback_turns": 1}, "chat_rewound")],
+)
 async def test_next_turn_ends_the_kept_codex_first(
-    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded]
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded], changes: dict[str, Any], reason: str
 ) -> None:
     """A thread has one writer, so the kept process is gone before the next turn opens the thread.
 
@@ -1500,16 +1504,18 @@ async def test_next_turn_ends_the_kept_codex_first(
         tmp_path: The test's folder.
         fake_codex: The fake ``codex`` executable.
         ends: The ends after the turn.
+        changes: What the next turn changes.
+        reason: Why the work is lost.
     """
     await _keep(tmp_path, fake_codex, ends)
     entry = kept_clis.kept["thr_1"]
     session = codex.CodexChatSession(str(fake_codex))
     try:
-        events = await _run(session, _config(tmp_path, "text", resume_id="thr_1"))
+        events = await _run(session, _config(tmp_path, "text", resume_id="thr_1", **changes))
     finally:
         await session.close()
     assert events[-1] == TurnCompleted("thr_1")
-    assert ends == [BackgroundEnded("c1", "lost", "next_message", title="npm run dev")]
+    assert ends == [BackgroundEnded("c1", "lost", reason, title="npm run dev")]
     assert entry.proc.returncode is not None
     methods = [m.get("method") for m in _log(tmp_path)]
     assert methods.index("thread/backgroundTerminals/clean") < methods.index("thread/resume")
@@ -1532,6 +1538,98 @@ async def test_fork_leaves_the_kept_codex_of_the_source_chat(
     finally:
         await session.close()
     assert kept_clis.running_background_calls("thr_1") == {"c1"}
+    assert not ends
+
+
+async def test_the_time_limit_of_a_kept_codex_is_the_one_of_open_work(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A kept Codex always has open work, so it gets the long limit and not the one of an idle CLI.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+        monkeypatch: Sets the limits.
+    """
+    monkeypatch.setattr(kept_clis, "IDLE_SECONDS", 0.0)
+    await _keep(tmp_path, fake_codex, ends)
+    entry = kept_clis.kept["thr_1"]
+    assert entry.limit == kept_clis.TASK_SECONDS
+    await asyncio.sleep(0.05)
+    assert kept_clis.kept["thr_1"] is entry
+    monkeypatch.setattr(kept_clis, "TASK_SECONDS", 0.1)
+    kept_clis.set_limit("thr_1", entry)
+    await _until(lambda: bool(ends))
+    assert ends == [BackgroundEnded("c1", "lost", "time_limit", title="npm run dev")]
+    await _until(lambda: entry.proc.returncode is not None)
+
+
+async def test_the_cap_ends_a_working_codex_last(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An idle CLI goes first though a Codex with open work is older; with no idle CLI the oldest goes.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+        monkeypatch: Sets the cap.
+    """
+    monkeypatch.setattr(kept_clis, "LIMIT", 2)
+    await _keep(tmp_path, fake_codex, ends)
+    await _keep(tmp_path, fake_codex, ends, resume_id="thr_2")
+    # Codex ends an idle process by itself, so this one stands for an idle CLI of another provider.
+    idle = kept_clis.kept["thr_2"]
+    assert idle.watcher is not None
+    idle.watcher.cancel()
+    idle.open_tasks.clear()
+    await _keep(tmp_path, fake_codex, ends, resume_id="thr_3")
+    assert list(kept_clis.kept) == ["thr_1", "thr_3"]
+    assert not ends
+    await _keep(tmp_path, fake_codex, ends, resume_id="thr_4")
+    assert list(kept_clis.kept) == ["thr_3", "thr_4"]
+    await _until(lambda: bool(ends))
+    assert ends == [BackgroundEnded("c1", "lost", "too_many", title="npm run dev")]
+
+
+async def test_an_update_leaves_a_working_codex_until_its_work_ends(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded]
+) -> None:
+    """The chat gets the real end of the work, and then the old binary is gone.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+    """
+    await _keep(tmp_path, fake_codex, ends)
+    entry = kept_clis.kept["thr_1"]
+    await kept_clis.retire_provider("codex-cli")
+    assert kept_clis.kept["thr_1"] is entry
+    _next(tmp_path, "0")
+    await _until(lambda: bool(ends))
+    assert [(end.call_id, end.outcome) for end in ends] == [("c1", "completed")]
+    await _until(lambda: not kept_clis.kept and entry.proc.returncode is not None)
+
+
+async def test_a_deleted_chat_stops_its_kept_codex(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded]
+) -> None:
+    """Nobody hears of the end, because the chat is gone.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+    """
+    await _keep(tmp_path, fake_codex, ends)
+    entry = kept_clis.kept["thr_1"]
+    kept_clis.end_session("thr_1")
+    assert not kept_clis.kept
+    await _until(lambda: entry.proc.returncode is not None)
+    child = next(m["child"] for m in _log(tmp_path) if "child" in m)
+    await _until(lambda: not _alive(child))
     assert not ends
 
 
