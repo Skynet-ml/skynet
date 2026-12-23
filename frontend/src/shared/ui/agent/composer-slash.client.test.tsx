@@ -1117,3 +1117,39 @@ void test("with suggestions off, no suggestion shows and none is asked for", asy
     localStorage.clear();
   }
 });
+
+test("in an edit the composer takes focus, and Escape closes its menu first and the edit next", async () => {
+  let cancelled = 0;
+  let reached = 0;
+  const outside = () => (reached += 1);
+  document.addEventListener("keydown", outside);
+  const composer = await mount("/", false, undefined, undefined, { onCancel: () => (cancelled += 1) });
+  try {
+    const form = composer.editor.closest("form")!;
+    assert.ok(document.activeElement === composer.editor, "the message is ready to edit");
+    const menu = form.querySelector(".bui-menu")!;
+    assert.ok(menu.classList.contains("top-full"), "the menu opens under the message");
+    await composer.press("Escape");
+    assert.equal(form.querySelector(".bui-menu"), null);
+    assert.equal(cancelled, 0, "the first Escape is the menu's");
+    await composer.press("Escape");
+    assert.equal(cancelled, 1);
+    assert.equal(reached, 0, "no other handler of the page sees these keys");
+    const cancel = [...form.querySelectorAll("button")].find((b) => b.textContent === "Cancel")!;
+    await React.act(async () => cancel.click());
+    assert.equal(cancelled, 2);
+    assert.deepEqual(composer.sent, []);
+  } finally {
+    document.removeEventListener("keydown", outside);
+    await composer.unmount();
+  }
+});
+
+test("the normal composer has no Cancel, and its menu opens above it", async () => {
+  const composer = await mount("/", false);
+  await React.act(async () => composer.editor.focus());
+  const form = composer.editor.closest("form")!;
+  assert.ok(form.querySelector(".bui-menu")!.classList.contains("bottom-full"));
+  assert.ok(![...form.querySelectorAll("button")].some((b) => b.textContent === "Cancel"));
+  await composer.unmount();
+});

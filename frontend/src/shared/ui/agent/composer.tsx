@@ -165,6 +165,14 @@ interface ComposerProps {
   /** Models that "@" lists first; a pick puts the plain name in the draft and calls `onPickModel`. */
   models?: readonly ModelMention[];
   onPickModel?: (model: ModelMention) => void;
+  /** Set while this composer edits a sent message in the transcript: it takes focus, shows
+   *  Cancel, and Escape cancels. Its menus open down, as the message can sit at the top. */
+  onCancel?: () => void;
+}
+
+/** A menu that opens under an edited message can start below the fold. */
+function revealMenu(menu: HTMLElement | null) {
+  menu?.scrollIntoView?.({ block: "nearest" });
 }
 
 /** One "@" menu row: a model, a skill or a repository file. */
@@ -320,8 +328,10 @@ export function Composer({
   skills,
   models,
   onPickModel,
+  onCancel,
 }: ComposerProps) {
   const inline = layout === "inline";
+  const menuSide = onCancel ? "origin-top top-full mt-2" : "origin-bottom bottom-full mb-2";
   const hasBar = Boolean(barStart || barEnd);
   const editorRef = React.useRef<RichEditorHandle | null>(null);
   const { locale } = useLocale();
@@ -830,6 +840,12 @@ export function Composer({
       dismissSuggestion();
       return;
     }
+    if (onCancel && e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      onCancel();
+      return;
+    }
     // In a list, a heading or code, Enter and Tab edit the draft instead of sending it.
     const plainKey = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
     if (plainKey && e.key === "Enter" && enterIsEditing(view.state)) return;
@@ -975,11 +991,13 @@ export function Composer({
           {menu && (
             // The highlight block sits beside the listbox, so the listbox owns only its rows.
             <div
+              ref={onCancel ? revealMenu : undefined}
               data-state="open"
               // A click on the header, padding or scrollbar must not blur the textarea and close the menu.
               onMouseDown={(e) => e.preventDefault()}
               className={cn(
-                "bui-menu origin-bottom absolute inset-x-0 bottom-full z-20 mb-2",
+                "bui-menu absolute inset-x-0 z-20",
+                menuSide,
                 "isolate max-h-72 overflow-y-auto overscroll-contain border border-border/70 bg-popover p-1 shadow-[var(--shadow-float)]",
               )}
             >
@@ -1076,10 +1094,12 @@ export function Composer({
           {mention && (
             // The highlight block sits beside the listbox, so the listbox owns only its rows.
             <div
+              ref={onCancel ? revealMenu : undefined}
               data-state="open"
               onMouseDown={(e) => e.preventDefault()}
               className={cn(
-                "bui-menu origin-bottom absolute inset-x-0 bottom-full z-20 mb-2",
+                "bui-menu absolute inset-x-0 z-20",
+                menuSide,
                 "isolate max-h-72 overflow-y-auto overscroll-contain border border-border/70 bg-popover p-1 shadow-[var(--shadow-float)]",
               )}
             >
@@ -1252,6 +1272,7 @@ export function Composer({
             >
               <RichMarkdownEditor
                 handleRef={editorRef}
+                autoFocus={Boolean(onCancel)}
                 value={draft.text}
                 onChange={(text) => {
                   setSlashIndex(0);
@@ -1395,6 +1416,11 @@ export function Composer({
               </div>
             )}
             <div className="ms-auto flex min-w-0 items-center justify-end gap-1.5">
+              {onCancel && !dictating && (
+                <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
+                  {msg("shared.agent.cancel")}
+                </Button>
+              )}
               {showMic && !recording && (
                 <TooltipButton tooltip={msg("agent.composer.record")} side="top">
                   <Button
