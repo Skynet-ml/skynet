@@ -95,8 +95,8 @@ const COMPUTED_TITLES: Record<string, string[][]> = {
   "connectors/components/LocalMcpServers.tsx": [[]],
   "connectors/components/McpConnectionsList.tsx": [[], [], []],
   "local-usage/components/LocalCliUsagePanel.tsx": [
-    [],
     ["localUsage.cost", "localUsage.tokens"],
+    [],
     [],
   ],
   "local-usage/components/TokenUsage.tsx": [
