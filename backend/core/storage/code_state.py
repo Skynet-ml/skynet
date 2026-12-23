@@ -24,7 +24,7 @@ from ..service_gateway.agents.code_mode import (
     STATE_DAYS,
     SavedMachine,
 )
-from ..service_gateway.agents.code_mode_text import REPORTED_CALLS, counted, inert
+from ..service_gateway.agents.code_mode_text import REPORTED_CALLS, counted, json_line
 from .artifacts import make_storable
 from .models import AgentCodeCallModel, AgentCodeStateModel, AgentConversationModel, AgentMessageModel
 
@@ -320,7 +320,7 @@ def _lost_text(record: list[list[Any]], *, of_subagent: bool = False) -> str:
         The text, with the last changes.
     """
     lines = [
-        inert(f"{tool} {_STATE_TEXT.get(state, state)}: {arguments}", one_line=True)
+        f"{tool} {_STATE_TEXT.get(state, state)}: {json_line(arguments)}"
         for tool, arguments, state in record[-REPORTED_CALLS:]
     ]
     return (
