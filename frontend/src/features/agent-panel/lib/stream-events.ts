@@ -4,6 +4,7 @@ import type {
   ApprovalOffer,
   FileChange,
   ProviderNotice,
+  ScheduleApproval,
   UserInputQuestion,
 } from "./types";
 import type { TodoList, TodoStep } from "@/shared/ui/agent/types";
@@ -34,6 +35,21 @@ function offers(value: unknown): ApprovalOffer[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const known = value.filter((v): v is ApprovalOffer => typeof v === "string" && APPROVAL_OFFERS.includes(v));
   return known.length ? known : undefined;
+}
+
+/** The schedule an approval is about, or undefined when the server names none. */
+function scheduleApproval(value: unknown): ScheduleApproval | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const fields = value as Record<string, unknown>;
+  const mode = text(fields.trust_mode);
+  return mode
+    ? {
+        title: text(fields.title) ?? null,
+        chat_title: text(fields.chat_title) ?? null,
+        this_chat: fields.this_chat === true,
+        trust_mode: mode,
+      }
+    : undefined;
 }
 
 /** A non-empty string, else undefined. */
@@ -296,6 +312,7 @@ export function dispatchGeneralistEvent(
         ...(data.session_scope === false ? { session_scope: false } : {}),
         ...(text(data.session_warning) ? { session_warning: text(data.session_warning) } : {}),
         ...(offers(data.options) ? { options: offers(data.options) } : {}),
+        ...(scheduleApproval(data.schedule) ? { schedule: scheduleApproval(data.schedule) } : {}),
       });
       break;
     case "approval_resolved":

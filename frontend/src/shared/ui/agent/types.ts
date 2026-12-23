@@ -36,6 +36,8 @@ export interface AgentMessage {
   stats?: TurnStats | null;
   /** A user turn the app sent on the user's behalf: the transcript shows no bubble for it. */
   hidden?: boolean;
+  /** A user turn that a loop or a schedule started: the transcript labels it, and it is not the user's message. */
+  scheduled?: { title: string };
   /** Images, video and audio sent with a user turn; each id is the stored file's id. */
   media?: readonly MediaAttachment[];
   /**

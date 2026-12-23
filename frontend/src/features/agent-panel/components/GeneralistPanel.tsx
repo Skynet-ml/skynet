@@ -26,6 +26,7 @@ import {
   PencilSimple,
   Plus,
   Power,
+  Repeat,
   ShareNetwork,
   SignIn,
   SignOut,
@@ -227,6 +228,7 @@ import { getActiveDir } from "@/shared/lib/runtime-locale";
 
 import { ApprovalCard } from "./ApprovalCard";
 import { ComputerAccessCards, ComputerUseBar, useChatComputer } from "./ComputerUse";
+import { ScheduleStrip } from "./ScheduleStrip";
 import { TodoProgressPanel } from "./TodoProgressPanel";
 import {
   CliTurnParts,
@@ -1869,6 +1871,19 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         needsText: true,
         hidden: setupChat || !agent.conversationId,
       },
+      // A CLI's chat keeps its own /loop: the text goes to the CLI as it is.
+      ...(effective && isHostCliModelId(effective)
+        ? []
+        : [
+            {
+              name: "loop",
+              argHint: msg("chat_schedule.slash_hint"),
+              description: msg("chat_schedule.slash"),
+              icon: Repeat,
+              needsText: true,
+              hidden: setupChat,
+            },
+          ]),
       // Pi's name stays a typed alias; the menu shows one row, as the app says "chats".
       {
         name: "chat",
@@ -2057,6 +2072,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           }
           void store.rename(agent.conversationId, arg);
           return;
+        case "loop":
+          if (!arg || setupChat) {
+            toast.error(msg("chat_schedule.slash_needed"));
+            return;
+          }
+          // Plain words from the user, so the agent sets the loop up as for any other request.
+          agent.send(formatMsg("chat_schedule.slash_message", { request: arg }));
+          return;
         case "copy": {
           const last = agent.messages.findLast((m) => m.role === "assistant" && m.content.trim());
           if (!last) return;
@@ -2136,6 +2159,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       showSessionCard,
       showHotkeysCard,
       handlePickConversation,
+      setupChat,
     ],
   );
   const slash = React.useMemo(
@@ -2412,6 +2436,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         streaming={streaming}
         className={CHAT_COLUMN}
       />
+      {agent.conversationId && !setupChat && (
+        <ScheduleStrip
+          key={`schedules-${agent.conversationId}`}
+          conversationId={agent.conversationId}
+          streaming={streaming}
+          onOpenChat={(id) => void handlePickConversation(id)}
+          className={CHAT_COLUMN}
+        />
+      )}
       <Composer
         // Claude's composer dock: the chat column's box, with no rule above it.
         className={cn(CHAT_COLUMN, "border-t-0")}

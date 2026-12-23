@@ -10,6 +10,7 @@ import {
   localModelRefusalMessage,
   useLocalStatus,
 } from "@/features/local-runtime";
+import { browserTimeZone } from "@/features/optimizations/schedule";
 import { composerSeed, rememberComposerPick } from "@/features/settings";
 import { listBackgroundShells, worksInBackground } from "@/features/artifacts/tabs/subagents-tab";
 import { formatMsg, msg } from "@/shared/lib/messages";
@@ -990,6 +991,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             edit_user_text: run.editUserTurn?.text,
             edit_user_occurrence: run.editUserTurn?.occurrence,
             locale: getActiveLocale(),
+            timezone: browserTimeZone(),
             model: sentModel ?? undefined,
             reasoning_effort:
               localAgentEffort(modelRef.current, effortRef.current, sentModel, hosted) ??

@@ -49,6 +49,8 @@ export interface ConversationSummary {
   lastSeenAt?: string | null;
   /** How many commands and CLI tasks still run after their tool call; absent when none do. */
   backgroundRunning?: number;
+  /** The chat has a loop or a schedule: it runs by itself, or its last run needs the user. */
+  schedule?: "active" | "needs_user";
 }
 
 export type ConversationActivity = "idle" | "working" | "waiting";
@@ -69,6 +71,7 @@ interface RawSummary {
   activity?: unknown;
   last_seen_at?: string | null;
   background_running?: number;
+  schedule?: unknown;
 }
 
 interface RawMessage {
@@ -88,6 +91,7 @@ interface RawMessage {
   compaction?: unknown;
   side_cents?: number | null;
   media?: unknown;
+  scheduled?: { title?: unknown } | null;
   id?: number | null;
   created_at: string;
 }
@@ -113,6 +117,9 @@ export function toSummary(raw: RawSummary, source: ApiSource = "local"): Convers
       : {}),
     ...(raw.last_seen_at !== undefined ? { lastSeenAt: raw.last_seen_at } : {}),
     ...(raw.background_running ? { backgroundRunning: raw.background_running } : {}),
+    ...(raw.schedule === "active" || raw.schedule === "needs_user"
+      ? { schedule: raw.schedule }
+      : {}),
   };
 }
 
@@ -148,6 +155,9 @@ function toMessage(raw: RawMessage): AgentMessage {
     createdAt: parseMessageTime(raw.created_at),
     ...(compaction ? { compaction } : {}),
     ...(media ? { media } : {}),
+    ...(role === "user" && typeof raw.scheduled?.title === "string"
+      ? { scheduled: { title: raw.scheduled.title } }
+      : {}),
     ...(typeof raw.id === "number" ? { id: raw.id } : {}),
     ...(typeof raw.side_cents === "number" && raw.side_cents > 0 ? { sideCents: raw.side_cents } : {}),
   };

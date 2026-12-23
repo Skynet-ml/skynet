@@ -264,6 +264,7 @@ export function ChatTranscript({
               content={pair.user.msg.content}
               createdAt={pair.user.msg.createdAt}
               media={pair.user.msg.media}
+              scheduled={pair.user.msg.scheduled}
               editable={editable && !streaming}
               onEdit={() => pair.user && startEdit(pair.user.index, pair.user.msg.content)}
               onFork={onFork && (() => pair.user && onFork(pair.user.index))}

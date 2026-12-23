@@ -6,6 +6,7 @@ import { Reorder, useDragControls } from "motion/react";
 import { toast } from "react-toastify";
 import {
   CalendarDots,
+  Clock,
   DotsThree,
   Envelope,
   EnvelopeOpen,
@@ -427,6 +428,14 @@ function ConversationRow({
   // A quiet dot, and only when nothing else about the chat needs the row's end.
   const mark = status ? (
     <SidebarRowStatusMark status={status} label={STATUS_LABEL[status]()} />
+  ) : row.schedule === "needs_user" ? (
+    <SidebarRowStatusMark status="question" label={msg("chat_schedule.mark_needs_user")} />
+  ) : row.schedule ? (
+    <Clock
+      role="img"
+      aria-label={msg("sidebar.automated")}
+      className="size-3.5 text-muted-foreground"
+    />
   ) : row.backgroundRunning ? (
     <SidebarRowStatusMark
       status={null}

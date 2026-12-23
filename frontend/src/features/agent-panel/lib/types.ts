@@ -214,6 +214,15 @@ export interface PendingApprovalPayload {
   session_warning?: string;
   /** The answers the CLI offers; a missing list offers all four. */
   options?: ApprovalOffer[];
+  /** What a schedule tool's call is about: which chat it runs in, and with which rights. */
+  schedule?: ScheduleApproval;
+}
+
+export interface ScheduleApproval {
+  title: string | null;
+  chat_title: string | null;
+  this_chat: boolean;
+  trust_mode: string;
 }
 
 /** A local CLI's approval answer, as the backend names T3 Code's decisions. */

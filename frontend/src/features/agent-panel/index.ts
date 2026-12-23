@@ -2,6 +2,7 @@ export { GeneralistPanel } from "./components/GeneralistPanel.lazy";
 export { AgentPanelDock } from "./components/AgentPanelDock";
 export { AgentChatPage } from "./components/AgentChatPage";
 export { MinimizedPill } from "./components/MinimizedPill";
+export { SchedulesDialog } from "./components/SchedulesDialog";
 export { ToolCallRow } from "./components/ToolCallRow";
 export { Carousel, CarouselNav } from "./components/Carousel";
 export { GeneralistPanelProvider, useGeneralistPanelStateOptional } from "./hooks/use-panel-state";

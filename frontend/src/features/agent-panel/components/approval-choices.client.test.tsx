@@ -11,6 +11,7 @@ import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import type { SetupSummary } from "../hooks/use-wizard-state";
+import type { GeneralistAgentHandlers } from "../lib/stream";
 
 // The billing feature index, which the launch summary uses, reaches a skeleton stylesheet that Node cannot load.
 registerHooks({
@@ -103,6 +104,28 @@ void test("three numbered answers; 2 allows the tool for this chat", async () =>
   assert.deepEqual(options, ["once", "conversation", "decline"]);
   await press(container, "2");
   assert.deepEqual(calls, [[true, { scope: "conversation" }]]);
+  await React.act(async () => root.unmount());
+});
+
+void test("a schedule's approval names its home chat and its permission mode", async () => {
+  const { dispatchGeneralistEvent } = await import("../lib/stream-events");
+  let payload: Record<string, unknown> = {};
+  dispatchGeneralistEvent(
+    { onPendingApproval: (sent) => void (payload = { ...sent }) } as GeneralistAgentHandlers,
+    "pending_approval",
+    {
+      id: "c1",
+      tool: "resume_schedule",
+      arguments: { schedule_id: "s1" },
+      schedule: { title: "Build", chat_title: "Release", this_chat: false, trust_mode: "full_access" },
+    },
+    () => "",
+  );
+  const { container, root } = await mount(payload);
+  const shown = container.querySelector('[data-testid="approval-schedule"]')?.textContent ?? "";
+  assert.match(shown, /Build/);
+  assert.match(shown, /In the chat: Release/);
+  assert.match(shown, /Permission mode: Full access/);
   await React.act(async () => root.unmount());
 });
 

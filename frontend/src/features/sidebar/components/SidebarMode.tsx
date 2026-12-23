@@ -11,6 +11,7 @@ import {
   forkConversation,
   listSharedChats,
   newChatHref,
+  SchedulesDialog,
   type SharedChatItem,
   useConversationStore,
   useGeneralistPanelStateOptional,
@@ -47,6 +48,7 @@ import {
   ListBullets,
   Plus,
   Pulse,
+  Repeat,
   Rows,
   SortAscending,
   SortDescending,
@@ -69,6 +71,7 @@ import {
   SIDEBAR_ROW_HIT_CLASS,
   SIDEBAR_ROW_IDLE_CLASS,
 } from "@/shared/ui/sidebar-row";
+import { webPicked } from "@/shared/lib/api";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { applyChatOrder, reorderChatIds } from "../lib/chat-order";
 import {
@@ -505,6 +508,8 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     [store],
   );
 
+  const [listing, setListing] = React.useState(false);
+
   // The chats of the group whose "Delete all chats" waits for the user's confirm.
   // The ids stay after the dialog closes, so its count does not change while it fades out.
   const [deletingIds, setDeletingIds] = React.useState<readonly string[]>([]);
@@ -693,6 +698,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
         ),
       )}
       <P.Separator />
+      {menuAction(P, "schedules", Repeat, msg("chat_schedule.all"), () => setListing(true))}
       {menuAction(
         P,
         "mark-all-read",
@@ -900,6 +906,12 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
           {viewMenuItems(CONTEXT_MENU_PARTS)}
         </ContextMenuContent>
       </ContextMenu>
+      <SchedulesDialog
+        open={listing}
+        onOpenChange={setListing}
+        source={webPicked() ? "hosted" : "local"}
+        onOpenChat={pick}
+      />
       <ConfirmDialog
         open={confirmingDelete}
         onOpenChange={setConfirmingDelete}
