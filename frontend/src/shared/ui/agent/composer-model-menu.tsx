@@ -522,9 +522,9 @@ export function ComposerModelMenu({
               tabIndex={search ? 0 : -1}
               onClick={clearSearch}
               onKeyDown={(e) => { if (e.key === "Tab") e.stopPropagation(); }}
-              className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-[opacity,background-color] duration-150 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-0 motion-reduce:transition-none"
+              className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-[opacity,background-color] duration-150 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-0 motion-reduce:transition-none"
             >
-              <X aria-hidden className="size-3.5 group-hover/btn:rotate-90" />
+              <X aria-hidden className="size-3.5" />
             </button>
           </TooltipButton>
         </div>
@@ -625,16 +625,13 @@ export function ComposerModelMenu({
         <DropdownMenuItem
           // An action, not a model: it lights up in the brand color, unlike the grey model rows. The list
           // stops pointer moves while the search has focus, so Radix never highlights it then: hover styles too.
-          className="group/add justify-center gap-2 rounded-none border-t border-border/60 text-sm duration-150 motion-reduce:transition-none hover:bg-primary/10 hover:text-primary data-[highlighted]:bg-primary/10 data-[highlighted]:text-primary"
+          className="justify-center gap-2 rounded-none border-t border-border/60 text-sm duration-150 motion-reduce:transition-none hover:bg-primary/10 hover:text-primary data-[highlighted]:bg-primary/10 data-[highlighted]:text-primary"
           onSelect={() => {
             setOpen(false);
             onAddProvider();
           }}
         >
-          <Plus
-            aria-hidden
-            className="size-4 shrink-0 motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-out group-hover/add:rotate-90 group-data-[highlighted]/add:rotate-90"
-          />
+          <Plus aria-hidden className="size-4 shrink-0" />
           {msg("local_providers.add")}
         </DropdownMenuItem>
       )}

@@ -299,7 +299,7 @@ function FindPanel({ view, listeners, replaceOpen, onReplaceOpenChange }: FindPa
             onClick={() => closeSearchPanel(view)}
             className={ICON_BUTTON_CLASS}
           >
-            <X className="size-3 group-hover/btn:rotate-90" />
+            <X className="size-3" />
           </button>
         </TooltipButton>
       </div>

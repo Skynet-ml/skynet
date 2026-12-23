@@ -373,7 +373,7 @@ export function AddProviderWizard({
             disabled={saving}
             onClick={onCancel}
           >
-            <X className="size-4 group-hover/btn:rotate-90" aria-hidden />
+            <X className="size-4" aria-hidden />
           </Button>
         ) : (
           <Button
@@ -529,7 +529,7 @@ function RegistrySearch({
                   {added(row) ? (
                     <Check className="size-4" aria-hidden />
                   ) : (
-                    <Plus className="size-4 group-hover/btn:rotate-90" aria-hidden />
+                    <Plus className="size-4" aria-hidden />
                   )}
                 </Button>
               </li>

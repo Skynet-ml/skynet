@@ -102,7 +102,7 @@ export function shortBalanceMessage(neededCents: number): string {
   });
 }
 const BUDGET_STEP_BUTTON_CLASS =
-  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex h-full w-12 shrink-0 cursor-pointer items-center justify-center text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent/60 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30 motion-reduce:transition-none";
+  "flex h-full w-12 shrink-0 cursor-pointer items-center justify-center text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent/60 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30 motion-reduce:transition-none";
 const ISOLATE_START = "⁦";
 const ISOLATE_END = "⁩";
 

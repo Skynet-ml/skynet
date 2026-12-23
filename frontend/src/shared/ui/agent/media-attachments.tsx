@@ -182,7 +182,7 @@ function RemoveButton({ name, onRemove }: { name: string; onRemove: () => void }
       onClick={onRemove}
       aria-label={msg("shared.agent.media_remove", { name })}
       className={cn(
-        "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 absolute -end-2 -top-2 z-[2] flex size-5 cursor-pointer items-center justify-center rounded-full border border-border bg-background text-muted-foreground transition-[opacity,color,background-color] duration-150 hover:bg-accent hover:text-foreground",
+        "absolute -end-2 -top-2 z-[2] flex size-5 cursor-pointer items-center justify-center rounded-full border border-border bg-background text-muted-foreground transition-[opacity,color,background-color] duration-150 hover:bg-accent hover:text-foreground",
         // A ring in the surface tone keeps a gap round the X, so it reads on any image.
         "ring-2 ring-background",
         // The hit area reaches a little past the 20px circle.
@@ -191,7 +191,7 @@ function RemoveButton({ name, onRemove }: { name: string; onRemove: () => void }
         "opacity-0 group-hover/tile:opacity-100 group-focus-within/tile:opacity-100 any-pointer-coarse:opacity-100 [@media(hover:none)]:opacity-100",
       )}
     >
-      <Remove className="size-3 group-hover/btn:rotate-90" aria-hidden />
+      <Remove className="size-3" aria-hidden />
     </button>
     </TooltipButton>
   );
@@ -1574,7 +1574,7 @@ export function MediaViewer({
                 )}
                 <TooltipButton tooltip={msg("shared.dialog.close")} side="bottom">
                   <DialogPrimitive.Close aria-label={msg("shared.dialog.close")} className={tool}>
-                    <Close className="size-4 group-hover/btn:rotate-90" aria-hidden />
+                    <Close className="size-4" aria-hidden />
                   </DialogPrimitive.Close>
                 </TooltipButton>
               </div>
