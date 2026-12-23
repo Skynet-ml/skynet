@@ -339,6 +339,31 @@ def test_turn_forwards_chosen_model(
     assert seen["model_config"].extra == {"reasoning_effort": "high"}
 
 
+def test_each_message_decides_whether_its_commands_run_in_the_sandbox(
+    persistence_client: tuple[TestClient, Engine],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The turn gets the sandbox setting of its own message, and a message without one gets it off."""
+    client, engine = persistence_client
+    _fund(engine)
+    seen: list[bool] = []
+
+    async def capture_stream(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record the forwarded setting and finish in one turn."""
+        seen.append(kwargs["command_sandbox"])
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", capture_stream)
+    for body in ({}, {"command_sandbox": True}):
+        response = client.post(
+            "/optimizations/generalist-agent",
+            json={"user_message": "hi"} | body,
+            headers={"Authorization": f"Bearer {_session_token()}"},
+        )
+        assert response.status_code == 200
+    assert seen == [False, True]
+
+
 def test_the_first_message_fixes_the_code_mode_of_a_chat(
     persistence_client: tuple[TestClient, Engine],
     monkeypatch: pytest.MonkeyPatch,

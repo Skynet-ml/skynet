@@ -4979,10 +4979,18 @@ async def test_stored_chat_turn_offers_send_feedback_and_stores_one_report(monke
     )
 
 
+@pytest.mark.parametrize("sandbox", [False, True])
 async def test_a_mac_chat_on_a_picked_folder_asks_then_runs_a_host_command(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sandbox: bool
 ) -> None:
-    """A Mac plain chat runs exec_command in the picked folder after an Ask-mode card, and streams its output."""
+    """A Mac plain chat runs exec_command in the picked folder after an Ask-mode card, and streams its output.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+        tmp_path: Pytest's temporary directory.
+        sandbox: Whether the command sandbox is on. This app has no sandbox runtime, so the command must not run.
+    """
+    monkeypatch.delenv("APP_SANDBOX_RUNTIME", raising=False)
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setenv("SHELL", "/bin/sh")
     (tmp_path / "marker.txt").write_text("here")
@@ -5020,6 +5028,7 @@ async def test_a_mac_chat_on_a_picked_folder_asks_then_runs_a_host_command(
             lm=lm,
             reply_language="English",
             feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
+            command_sandbox=sandbox,
         )
     )
     for _ in range(500):
@@ -5033,6 +5042,10 @@ async def test_a_mac_chat_on_a_picked_folder_asks_then_runs_a_host_command(
     assert await turn == "Done."
     assert {"exec_command", "write_stdin"} <= set(events[0]["data"]["allowed_tools"])
     [end] = [e["data"] for e in events if e["event"] == "tool_end" and e["data"]["tool"] == "exec_command"]
+    if sandbox:
+        assert "the command sandbox cannot start" in end["result"]
+        assert "marker.txt" not in end["result"]
+        return
     assert end["status"] == "ok"
     assert "Process exited with code 0" in end["result"]
     assert "marker.txt" in end["result"]

@@ -54,6 +54,8 @@ export interface GeneralistAgentRequest {
   ultrafast_mode?: boolean;
   /** Let the model call its tools from a script; a CLI host turns on its own code mode instead, if it has one. */
   code_mode?: boolean;
+  /** Run the Skynet agent's commands on this Mac in the OS sandbox. */
+  command_sandbox?: boolean;
   /** Client-generated id of this turn; `/agent-steer` messages posted with
    *  it are delivered into the running turn. */
   steer_key?: string;

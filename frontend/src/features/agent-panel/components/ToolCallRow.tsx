@@ -34,6 +34,7 @@ import {
   WaitedAgentsBody,
 } from "./AgentToolBody";
 import { FileChangesList, fileChangesOf } from "./CliTurnParts";
+import { CommandAccess } from "./CommandAccess";
 import { CommandBox, parseExecResult } from "./CommandBox";
 import { FoldedRows } from "./EntryRow";
 import { McpHeader, NativeToolBody } from "./NativeToolBody";
@@ -121,6 +122,7 @@ export function ToolCallRow({
       : null;
   const commandBox = command && (!hasResult || exec) && (
     <CommandBox
+      access={call.tool === EXEC_COMMAND_TOOL ? <CommandAccess args={args} /> : null}
       command={command}
       // The call's own result tells only how a background command started.
       output={shell ? (shell.output ?? "") : exec?.output || liveOutput || (backgroundOf(call).output ?? "")}

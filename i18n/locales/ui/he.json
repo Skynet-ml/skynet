@@ -5345,5 +5345,9 @@
   "agent.choices.no_answer": "אין תשובה",
   "agent.tool.agent_results.title": "תוצאות הסוכנים",
   "agent.tool.task_result.title": "תוצאת המשימה",
-  "agent.tool.send_message.title": "שליחת הודעה"
+  "agent.tool.send_message.title": "שליחת הודעה",
+  "settings.agent.command_sandbox.label": "ארגז חול לפקודות",
+  "settings.agent.command_sandbox.description": "פקודות שהסוכן של Skynet מריץ ב-Mac הזה יכולות לשנות קבצים רק בתיקיית השיחה, ולהתחבר רק לאתרים שכל פקודה מציינת. הן עדיין מבקשות את האישור שלך כשההגדרות דורשות זאת. חל מההודעה הבאה שלך. Claude Code, Codex וכלי CLI אחרים משתמשים בהגדרות שלהם.",
+  "agent.tool.command.unsandboxed": "רצה מחוץ לארגז החול לפקודות",
+  "agent.tool.command.hosts": "יכולה להתחבר אל: {hosts}"
 }

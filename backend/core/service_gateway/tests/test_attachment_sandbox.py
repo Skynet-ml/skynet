@@ -775,17 +775,18 @@ def test_mac_close_during_the_file_copy_ends_the_new_command(tmp_path: Path) -> 
     started: list[Any] = []
     start = runner.start
 
-    def record(cmd: str, workdir: str | None = None) -> Any:
+    def record(cmd: str, workdir: str | None = None, wrap: Any = None) -> Any:
         """Start the command and keep its session.
 
         Args:
             cmd: The shell command.
             workdir: The directory to run in.
+            wrap: The change to the command line, if any.
 
         Returns:
             The session.
         """
-        started.append(start(cmd, workdir))
+        started.append(start(cmd, workdir, wrap))
         return started[-1]
 
     runner.start = record  # type: ignore[method-assign]

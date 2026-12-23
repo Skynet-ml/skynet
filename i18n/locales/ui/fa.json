@@ -5345,5 +5345,9 @@
   "agent.choices.no_answer": "بدون پاسخ",
   "agent.tool.agent_results.title": "نتایج عامل‌ها",
   "agent.tool.task_result.title": "نتیجهٔ وظیفه",
-  "agent.tool.send_message.title": "ارسال پیام"
+  "agent.tool.send_message.title": "ارسال پیام",
+  "settings.agent.command_sandbox.label": "محیط ایزوله فرمان‌ها",
+  "settings.agent.command_sandbox.description": "فرمان‌های عامل Skynet در این Mac فقط می‌توانند فایل‌های پوشه گفتگو را تغییر دهند و فقط به سایت‌هایی وصل شوند که هر فرمان نام می‌برد. هر وقت تنظیمات شما لازم بداند، همچنان تأیید شما را می‌خواهند. از پیام بعدی شما اعمال می‌شود. Claude Code، Codex و CLIهای دیگر از تنظیمات خودشان استفاده می‌کنند.",
+  "agent.tool.command.unsandboxed": "خارج از محیط ایزوله فرمان‌ها اجرا می‌شود",
+  "agent.tool.command.hosts": "می‌تواند وصل شود به: {hosts}"
 }

@@ -5345,5 +5345,9 @@
   "agent.choices.no_answer": "回答なし",
   "agent.tool.agent_results.title": "エージェントの結果",
   "agent.tool.task_result.title": "タスクの結果",
-  "agent.tool.send_message.title": "メッセージを送信"
+  "agent.tool.send_message.title": "メッセージを送信",
+  "settings.agent.command_sandbox.label": "コマンドのサンドボックス",
+  "settings.agent.command_sandbox.description": "この Mac で Skynet エージェントが実行するコマンドは、チャットのフォルダ内のファイルだけを変更でき、各コマンドが指定したサイトにだけ接続できます。設定で必要な場合は、これまでどおり承認を求めます。次のメッセージから適用されます。Claude Code、Codex などの CLI はそれぞれの設定を使います。",
+  "agent.tool.command.unsandboxed": "コマンドのサンドボックスの外で実行",
+  "agent.tool.command.hosts": "接続できる先: {hosts}"
 }

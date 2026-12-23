@@ -5345,5 +5345,9 @@
   "agent.choices.no_answer": "لا توجد إجابة",
   "agent.tool.agent_results.title": "نتائج الوكلاء",
   "agent.tool.task_result.title": "نتيجة المهمة",
-  "agent.tool.send_message.title": "إرسال رسالة"
+  "agent.tool.send_message.title": "إرسال رسالة",
+  "settings.agent.command_sandbox.label": "بيئة معزولة للأوامر",
+  "settings.agent.command_sandbox.description": "يمكن لأوامر وكيل Skynet على جهاز Mac هذا تغيير الملفات في مجلد المحادثة فقط، والاتصال فقط بالمواقع التي يحددها كل أمر. وتظل تطلب موافقتك عندما تتطلب إعداداتك ذلك. يسري ذلك من رسالتك التالية. يستخدم Claude Code وCodex وأدوات CLI الأخرى إعداداتها الخاصة.",
+  "agent.tool.command.unsandboxed": "يعمل خارج البيئة المعزولة للأوامر",
+  "agent.tool.command.hosts": "يمكنه الاتصال بـ: {hosts}"
 }

@@ -5345,5 +5345,9 @@
   "agent.choices.no_answer": "Нет ответа",
   "agent.tool.agent_results.title": "Результаты агентов",
   "agent.tool.task_result.title": "Результат задачи",
-  "agent.tool.send_message.title": "Отправить сообщение"
+  "agent.tool.send_message.title": "Отправить сообщение",
+  "settings.agent.command_sandbox.label": "Песочница для команд",
+  "settings.agent.command_sandbox.description": "Команды агента Skynet на этом Mac могут изменять файлы только в папке чата и подключаться только к сайтам, которые указаны в команде. Они по-прежнему запрашивают ваше одобрение, когда этого требуют настройки. Действует со следующего сообщения. Claude Code, Codex и другие CLI используют свои настройки.",
+  "agent.tool.command.unsandboxed": "Выполняется вне песочницы для команд",
+  "agent.tool.command.hosts": "Может подключаться к: {hosts}"
 }

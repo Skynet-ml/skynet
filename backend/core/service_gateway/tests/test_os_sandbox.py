@@ -115,8 +115,8 @@ def fake(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def test_the_tool_has_the_sandbox_arguments_only_with_the_sandbox_on(chat: Chat) -> None:
     """Check that a chat without the setting keeps its old tool."""
-    assert {"allowed_domains", "unsandboxed"} <= set(chat.tool().args)
-    assert not {"allowed_domains", "unsandboxed"} & set(chat.tool(sandbox=False).args)
+    assert {"allowed_domains", "unsandboxed"} <= set(chat.tool().args or {})
+    assert not {"allowed_domains", "unsandboxed"} & set(chat.tool(sandbox=False).args or {})
 
 
 @on_mac

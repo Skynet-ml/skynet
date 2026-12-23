@@ -49,11 +49,14 @@ export function CommandBox({
   output,
   exitCode,
   isError = false,
+  access,
 }: {
   command: string;
   output: string;
   exitCode: number | null;
   isError?: boolean;
+  /** What the command asked for beyond the command sandbox, above its output. */
+  access?: React.ReactNode;
 }) {
   const [expanded, setExpanded] = React.useState(false);
   return (
@@ -86,6 +89,7 @@ export function CommandBox({
           className="absolute end-1 top-0 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/command:opacity-100 motion-reduce:transition-none"
         />
       </div>
+      {access}
       {output && (
         <div className="group/output relative border-t border-border/40" dir="ltr">
           <OutputBox

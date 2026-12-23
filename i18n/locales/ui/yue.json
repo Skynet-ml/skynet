@@ -5345,5 +5345,9 @@
   "agent.choices.no_answer": "冇回答",
   "agent.tool.agent_results.title": "代理嘅結果",
   "agent.tool.task_result.title": "任務結果",
-  "agent.tool.send_message.title": "傳送訊息"
+  "agent.tool.send_message.title": "傳送訊息",
+  "settings.agent.command_sandbox.label": "指令沙盒",
+  "settings.agent.command_sandbox.description": "Skynet 代理喺呢部 Mac 執行嘅指令，只可以更改對話資料夾入面嘅檔案，亦只可以連接每個指令列明嘅網站。你嘅設定有需要時，佢哋仍然會要求你批准。由你下一個訊息開始生效。Claude Code、Codex 同其他 CLI 會用自己嘅設定。",
+  "agent.tool.command.unsandboxed": "喺指令沙盒外面執行",
+  "agent.tool.command.hosts": "可以連接：{hosts}"
 }
