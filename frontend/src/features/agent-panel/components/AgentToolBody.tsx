@@ -8,6 +8,9 @@ import { cn } from "@/shared/lib/utils";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 
 import { subagentReport, type WaitedAgent } from "../lib/agent-results";
+import { isBlank } from "../lib/entry-format";
+import { parseJsonText } from "../lib/native-tool-view";
+import { FoldedRows } from "./EntryRow";
 import { Section, ToolProse } from "./ToolProse";
 
 /** The chat's subagents, newest first; a wait or message row reads the agents it is about here. */
@@ -26,9 +29,24 @@ function AgentState({ state }: { state: BackgroundState }) {
   );
 }
 
+/** A text that an agent wrote or got: prose, or rows when it is JSON. */
+function AgentText({ text }: { text: string }) {
+  const data = parseJsonText(text);
+  if (!data) return <ToolProse text={text} />;
+  if (isBlank(data)) return <p className="text-muted-foreground/60">—</p>;
+  const entries = Array.isArray(data)
+    ? data.map((item, i) => [`${i + 1}`, item] as [string, unknown])
+    : Object.entries(data);
+  return (
+    <dl className="space-y-1.5">
+      <FoldedRows entries={entries} tidy />
+    </dl>
+  );
+}
+
 /** An agent's report, or a plain line that says why there is none. */
 function Report({ text, state }: { text: string; state: BackgroundState | null }) {
-  if (text) return <ToolProse text={text} />;
+  if (text) return <AgentText text={text} />;
   // The state already tells that a stopped agent gave no report.
   if (state === "stopped") return null;
   return (
@@ -52,20 +70,25 @@ export function SubagentBody({
   showReport: boolean;
 }) {
   const { status } = subagentEnd(call);
+  const report = subagentReport(call);
+  // Only a background agent's report can go missing; another agent that gave none has no result.
+  const hasReport = report !== "" || status === "running" || call.payload?.background === true;
   return (
     <div className="flex min-w-0 flex-col gap-2.5" data-testid="tool-native-subagent">
       <AgentState state={status} />
-      <Section label={msg("agent.tool.section.task")}>
-        <ToolProse text={task} />
-      </Section>
+      {task && (
+        <Section label={msg("agent.tool.section.task")}>
+          <AgentText text={task} />
+        </Section>
+      )}
       {nested && (
         <Section label={msg("agent.tool.section.steps")}>
           <div className="flex flex-col gap-0.5">{nested}</div>
         </Section>
       )}
-      {showReport && status !== "stopped" && (
+      {showReport && hasReport && status !== "stopped" && (
         <Section label={msg("auto.features.agent.panel.components.toolcallrow.literal.5")}>
-          <Report text={subagentReport(call)} state={status} />
+          <Report text={report} state={status} />
         </Section>
       )}
     </div>
@@ -113,7 +136,16 @@ export function SubagentActions({
 }
 
 /** The agents of a wait or result call, each with its state and its whole report. */
-export function WaitedAgentsBody({ agents, note }: { agents: readonly WaitedAgent[]; note: string }) {
+export function WaitedAgentsBody({
+  agents,
+  note,
+  ended,
+}: {
+  agents: readonly WaitedAgent[];
+  note: string;
+  /** Off while the call runs or when it failed: an unknown agent's report is then not lost. */
+  ended: boolean;
+}) {
   return (
     <div className="flex min-w-0 flex-col gap-3" data-testid="tool-native-agents">
       <ul className="flex min-w-0 flex-col gap-3">
@@ -130,7 +162,7 @@ export function WaitedAgentsBody({ agents, note }: { agents: readonly WaitedAgen
               )}
               {agent.state && <AgentState state={agent.state} />}
             </div>
-            <Report text={agent.report} state={agent.state} />
+            {(ended || agent.state || agent.report) && <Report text={agent.report} state={agent.state} />}
           </li>
         ))}
       </ul>
@@ -158,7 +190,7 @@ export function MessageBody({
           {formatMsg("agent.tool.message_to", { name: to })}
         </div>
       )}
-      <ToolProse text={text} />
+      <AgentText text={text} />
       {outcome && (
         <p dir="auto" className={cn("wrap-anywhere", failed && "text-[var(--status-failed)]")}>
           {outcome}

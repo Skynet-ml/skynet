@@ -32,7 +32,8 @@ export type NativeToolView =
   | { type: "read"; path: string; excerpt: string }
   | { type: "edit"; path: string; diff: string }
   | { type: "write"; path: string; content: string }
-  | { type: "search"; query: string; scope: string; results: string[] }
+  /** `results` is null when the host did not say what it found. */
+  | { type: "search"; query: string; scope: string; results: string[] | null }
   | { type: "web"; target: string; hits: WebHit[]; text: string }
   | { type: "todo"; items: TodoItem[] }
   | { type: "subagent"; description: string; prompt: string }
@@ -321,7 +322,7 @@ function agentsView(args: Record<string, unknown>, result: unknown): NativeToolV
   const reports = told.map((report) => ({
     ...report,
     // Older Claude Code versions give the agent's raw JSON log here, which is not its report.
-    text: /^\{"/.test(report.text) ? "" : report.text,
+    text: /^\{"/.test(report.text) && !parseJsonText(report.text) ? "" : report.text,
   }));
   for (const id of asked) {
     if (!reports.some((r) => r.id === id || r.name === id)) reports.push({ id, name: "", state: null, text: "" });
@@ -359,15 +360,17 @@ function taskListItems(body: string): TodoItem[] {
   });
 }
 
-/** The tool names a tool search found, from its references or its schema text. */
-function foundTools(result: unknown): string[] {
+/** The tool names a tool search found, from its references or its schema text; null when it names none. */
+function foundTools(result: unknown): string[] | null {
   if (Array.isArray(result)) {
     const names = result.map((part) => text((part as { tool_name?: unknown } | null)?.tool_name)).filter(Boolean);
     if (names.length) return names;
   }
   const body = resultText(result);
   const names = [...body.matchAll(/<function>.*?"name":\s*"([^"]+)"/g)].map((m) => m[1]!);
-  return names.length ? names : lines(body);
+  if (names.length) return names;
+  // Chats saved before the names were kept hold an empty result, which does not mean that nothing was found.
+  return body.trim() ? lines(body) : null;
 }
 
 /**
@@ -411,7 +414,6 @@ export function nativeToolView(
   if (SUBAGENT_TOOLS.has(name) || kind === "subagent") {
     const description = firstText(args, ["description", "agentPath", "name"]);
     const prompt = firstText(args, ["prompt", "task", "message"]);
-    if (!description && !prompt) return null;
     return { type: "subagent", description, prompt };
   }
   if (EDIT_TOOLS.has(name) && path) {
@@ -446,6 +448,8 @@ export function nativeToolView(
     const text = Array.isArray(result)
       ? ""
       : resultText(result)
+          // Claude Code ends a web search with a note to the model.
+          .replace(/^(Web search results for query: [\s\S]*?)\s*REMINDER: You MUST include the sources above[^\n]*\s*$/, "$1")
           .replace(/^Web search results for query: "[^"\n]*"\s*/, "")
           .replace(/Links:\s*\[\s*\{[\s\S]*?\}\s*\]/g, "")
           .replace(/\n{3,}/g, "\n\n")
@@ -459,10 +463,12 @@ export function nativeToolView(
 export function parseJsonText(value: string): Record<string, unknown> | unknown[] | null {
   const t = value.trim();
   if (!/^[[{]/.test(t)) return null;
-  // JSON.parse rounds integers past 2^53 (a bigint id); keep such text raw so no wrong number shows.
-  if (/(?<![\w.])-?\d{16,}(?![\w.])/.test(t)) return null;
+  // JSON.parse rounds integers past 2^53 (a bigint id), so a long one outside a string becomes text.
+  const exact = t.replace(/"[^"\\]*(?:\\.[^"\\]*)*"|(?<![\w.])-?\d{16,}(?![\w.])/g, (m) =>
+    m.startsWith('"') ? m : `"${m}"`,
+  );
   try {
-    const parsed: unknown = JSON.parse(t);
+    const parsed: unknown = JSON.parse(exact);
     return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown> | unknown[]) : null;
   } catch {
     return null;

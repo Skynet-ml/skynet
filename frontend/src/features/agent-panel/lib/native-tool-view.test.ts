@@ -77,6 +77,12 @@ void test("a web lookup opens to its target and the titles of its hits", () => {
     ],
     text: "First part\n\nSecond part",
   });
+  const reminded = `${body}\n\n\nREMINDER: You MUST include the sources above in your response.`;
+  const search = nativeToolView("WebSearch", "web_search", { query: "x" }, reminded);
+  assert.equal(search?.type === "web" && search.text, "More text", "the note to the model does not show");
+  const page = "A page.\nREMINDER: You MUST include the sources above in your essay.";
+  const essay = nativeToolView("WebFetch", "web_search", { url: "https://a.test" }, page);
+  assert.equal(essay?.type === "web" && essay.text, page, "a page's own text stays");
   const answer = "The command is `pip install foo`. See the [docs](https://a.test/docs).";
   assert.deepEqual(nativeToolView("WebFetch", "web_search", { url: "https://a.test", prompt: "how?" }, answer), {
     type: "web",
@@ -115,7 +121,11 @@ void test("a subagent opens to its description and prompt; an MCP tool to its se
     nativeToolView("Task", "subagent", { description: "Find it", prompt: "Look", subagent_type: "Explore" }, ""),
     { type: "subagent", description: "Find it", prompt: "Look" },
   );
-  assert.equal(nativeToolView("Task", "subagent", {}, ""), null);
+  assert.deepEqual(
+    nativeToolView("agent", "subagent", {}, undefined),
+    { type: "subagent", description: "", prompt: "" },
+    "a host that names no task still gets the subagent's body",
+  );
   assert.deepEqual(nativeToolView("mcp__github__create_issue", "mcp_tool", { title: "x" }, ""), {
     type: "mcp",
     server: "github",
@@ -132,7 +142,13 @@ void test("an unknown tool has no card, and JSON text and MCP content parts are 
   assert.deepEqual(parseJsonText("[1, 2]"), [1, 2]);
   assert.equal(parseJsonText("{not json"), null);
   assert.equal(parseJsonText("plain"), null);
-  assert.equal(parseJsonText('{"id": 1234567890123456789}'), null, "a bigint id stays raw text");
+  assert.deepEqual(
+    parseJsonText('{"id": 1234567890123456789, "ids": [-1234567890123456789]}'),
+    { id: "1234567890123456789", ids: ["-1234567890123456789"] },
+    "a bigint id keeps every digit",
+  );
+  const quoted = { id: "12345678901234567", text: 'say \\ "id": 12345678901234567, ok' };
+  assert.deepEqual(parseJsonText(JSON.stringify(quoted)), quoted, "digits in a string stay as they are");
   assert.deepEqual(parseJsonText('{"id": 123456789012345, "n": 1.5}'), { id: 123456789012345, n: 1.5 });
   assert.equal(resultText([{ type: "text", text: "a" }, { type: "image" }, "b"]), "a\nb");
 });
@@ -158,6 +174,25 @@ void test("a wait or result call lists its agents in each host's shape", () => {
     null,
     "a shell command's output is not an agent's",
   );
+});
+
+void test("a tool search lists the tools it found, and claims nothing when the host names none", () => {
+  const results = (result: unknown) => {
+    const view = nativeToolView("ToolSearch", "other", { query: "select:WebFetch" }, result);
+    return view?.type === "search" ? view.results : view;
+  };
+  assert.deepEqual(results("WebFetch\nWebSearch"), ["WebFetch", "WebSearch"]);
+  assert.equal(results(""), null);
+});
+
+void test("a wait keeps a JSON report and drops an agent's raw JSON log", () => {
+  const report = (output: string) => {
+    const result = `<task_id>a1</task_id><task_type>local_agent</task_type><status>completed</status><output>${output}</output>`;
+    const view = nativeToolView("TaskOutput", "other", { task_id: "a1" }, result);
+    return view?.type === "agents" ? view.reports[0]?.text : view;
+  };
+  assert.equal(report('{"score": 3}'), '{"score": 3}');
+  assert.equal(report('{"type":"user"}\n{"type":"assistant"}'), "");
 });
 
 void test("parseTagText reads whole tag blocks only", () => {

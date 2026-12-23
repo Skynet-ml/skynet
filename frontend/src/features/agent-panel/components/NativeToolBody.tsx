@@ -54,7 +54,7 @@ export function NativeToolBody({
       return (
         <div className="flex min-w-0 flex-col gap-1.5" data-testid="tool-native-search">
           <QueryLine icon={MagnifyingGlass} query={view.query} scope={view.scope} />
-          {!failed && status === "done" && (
+          {!failed && status === "done" && view.results && (
             <FoldedList
               items={view.results}
               render={(line) => (

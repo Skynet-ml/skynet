@@ -23,6 +23,8 @@ export interface WaitedAgent {
 }
 
 const LAUNCH_RE = /^Async agent launched successfully/;
+// Saved chats hold an ACP subagent's stop reason as its result; its answer is in its transcript.
+const ACP_STOP_RE = /^(?:end_turn|max_tokens|max_turn_requests|refusal|cancelled|completed)$/;
 
 /**
  * Read a subagent's final report.
@@ -38,11 +40,12 @@ export function subagentReport(call: AgentToolCall): string {
   // A stopped or failed call's result is the host's notice, not a report.
   if (status !== "done") return "";
   const result = resultText(call.payload?.result).trim();
-  if (result && call.payload?.background !== true && !LAUNCH_RE.test(result)) {
-    // Claude Code adds the agent's id and its usage for the model, after the report.
+  const notice = LAUNCH_RE.test(result) || (call.tool === "subagent" && ACP_STOP_RE.test(result));
+  if (result && call.payload?.background !== true && !notice) {
+    // Claude Code adds the agent's id, its worktree and its usage for the model, after the report.
     return result
       .replace(/\s*<usage>[\s\S]*?<\/usage>\s*$/, "")
-      .replace(/\s*agentId: [^\n]*$/, "")
+      .replace(/(?:^|\n)\s*agentId: [\w-]+(?: \([^\n]*\))?(?:\n(?:worktreePath|worktreeBranch): [^\n]*)*\s*$/, "")
       .trim();
   }
   return transcriptOf(call.payload).findLast((e) => e.kind === "text")?.text.trim() ?? "";

@@ -15,7 +15,7 @@ import {
   subagentModel,
 } from "@/shared/ui/agent/subagent-model";
 
-import { recipientName, waitedAgents } from "../lib/agent-results";
+import { recipientName, subagentReport, waitedAgents } from "../lib/agent-results";
 import { isBlank, isPlainObject } from "../lib/entry-format";
 import { nativeToolView, parseJsonText, parseTagText, resultText } from "../lib/native-tool-view";
 import { getCallLabel, getToolMeta, kindIcon } from "../lib/tool-meta";
@@ -145,8 +145,14 @@ export function ToolCallRow({
       : null;
   const subagents = React.useContext(SubagentItemsContext);
   const waited = view?.type === "agents" ? waitedAgents(view.reports, call, subagents) : [];
-  // A wait that no agent of the chat explains shows its own arguments and result.
-  const nativeView = view && view.type !== "mcp" && (view.type !== "agents" || waited.length > 0) ? view : null;
+  // A wait that no agent of the chat explains shows its own arguments and result. While it
+  // runs, or when it failed, an agent that is only an id explains nothing.
+  const explained =
+    call.status === "done" ? waited.length > 0 : waited.some((agent) => agent.name || agent.state || agent.report);
+  const nativeView = view && view.type !== "mcp" && (view.type !== "agents" || explained) ? view : null;
+  const task = nativeView?.type === "subagent" ? nativeView.prompt || nativeView.description : "";
+  // The arguments of a subagent call that names no task show as they are.
+  const namelessTask = nativeView?.type === "subagent" && !task;
   // The host gives no detail for these calls, so the line names whom or what they are about.
   const viewDetail =
     nativeView?.type === "agents"
@@ -171,7 +177,10 @@ export function ToolCallRow({
     showReasonInBody ||
     (commandBody !== undefined
       ? commandBody !== null
-      : hasArgs || hasResult || call.status === "running");
+      : hasArgs ||
+        hasResult ||
+        call.status === "running" ||
+        (nativeView?.type === "subagent" && subagentReport(call) !== ""));
 
   const row = (
     <StepRow
@@ -208,15 +217,22 @@ export function ToolCallRow({
           ) : (
             <>
               {view?.type === "mcp" && <McpHeader server={view.server} tool={view.tool} />}
+              {hasArgs && (!nativeView || namelessTask) && !changesBody && (
+                <Section label={msg("auto.features.agent.panel.components.toolcallrow.literal.3")}>
+                  <dl className="space-y-1.5">
+                    <FoldedRows entries={argEntries} tidy />
+                  </dl>
+                </Section>
+              )}
               {nativeView?.type === "subagent" ? (
                 <SubagentBody
                   call={call}
-                  task={nativeView.prompt || nativeView.description}
+                  task={task}
                   nested={nested}
                   showReport={!isError && !dataReport}
                 />
               ) : nativeView?.type === "agents" ? (
-                <WaitedAgentsBody agents={waited} note={nativeView.note} />
+                <WaitedAgentsBody agents={waited} note={nativeView.note} ended={call.status === "done"} />
               ) : nativeView?.type === "message" ? (
                 <MessageBody
                   {...nativeView}
@@ -224,13 +240,6 @@ export function ToolCallRow({
                 />
               ) : (
                 nativeView && <NativeToolBody view={nativeView} status={call.status} />
-              )}
-              {hasArgs && !nativeView && !changesBody && (
-                <Section label={msg("auto.features.agent.panel.components.toolcallrow.literal.3")}>
-                  <dl className="space-y-1.5">
-                    <FoldedRows entries={argEntries} tidy />
-                  </dl>
-                </Section>
               )}
               {showResult && (
                 <Section
@@ -243,7 +252,7 @@ export function ToolCallRow({
                   <ResultBody result={result} isError={isError} />
                 </Section>
               )}
-              {!hasArgs && !hasResult && !liveOutput && call.status === "running" && (
+              {!hasArgs && !hasResult && !liveOutput && !nativeView && call.status === "running" && (
                 <div className="italic">
                   {msg("auto.features.agent.panel.components.toolcallrow.2")}
                 </div>

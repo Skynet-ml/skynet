@@ -1410,7 +1410,7 @@ async def test_session_updates_follow_t3_runtime_model(agent: Path, tmp_path: Pa
         ContextCompacted(summary="short"),
         ToolStarted("c1", "subagent", "Explore", {"description": "look"}, kind="subagent"),
         TextDelta("child", parent_call_id="c1"),
-        ToolFinished("c1", "end_turn"),
+        ToolFinished("c1", ""),
         ToolStarted("t3", "execute", "sh", {}, kind="command"),
         ToolOutputDelta("t3", "a"),
         ToolOutputDelta("t3", "\nb"),

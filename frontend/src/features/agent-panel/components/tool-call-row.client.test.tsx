@@ -442,3 +442,98 @@ void test("a failed question or wait shows its error once and no answer or repor
   assert.equal((wait.container.textContent ?? "").split("No task found").length, 2);
   await wait.unmount();
 });
+
+void test("a tool search whose saved result lost its names does not claim no results", async () => {
+  const view = await open(call("ToolSearch", { kind: "other", arguments: { query: "select:WebFetch" }, result: "" }));
+  assert.match(view.container.textContent ?? "", /select:WebFetch/);
+  assert.doesNotMatch(view.container.textContent ?? "", /No results/);
+  await view.unmount();
+});
+
+void test("a wait on an unknown id shows its arguments while it runs, and its error when it failed", async () => {
+  const args = { task_id: "b1", block: true };
+  const running = await open(call("TaskOutput", { kind: "other", arguments: args }, "running"));
+  assert.ok(!running.container.querySelector("[data-testid=tool-native-agents]"));
+  assert.match(running.container.textContent ?? "", /b1/);
+  assert.doesNotMatch(running.container.textContent ?? "", /did not reach/);
+  await running.unmount();
+  const failed = await open(call("TaskOutput", { kind: "other", arguments: args, result: "No task found" }, "error"));
+  assert.match(failed.container.textContent ?? "", /b1.*No task found/);
+  assert.doesNotMatch(failed.container.textContent ?? "", /did not reach/);
+  await failed.unmount();
+  const mixed = await openWith(
+    call("wait_agent", { kind: "other", arguments: { ids: ["a1b2c3", "zz"] } }, "running"),
+    [backgroundAgent()],
+  );
+  assert.match(mixed.container.textContent ?? "", /Audit the parserDoneThe parser drops the last line\..*zz/);
+  assert.doesNotMatch(mixed.container.textContent ?? "", /did not reach/);
+  await mixed.unmount();
+});
+
+void test("a JSON report, task or message shows as rows", async () => {
+  const sub = await open(
+    call("Agent", { kind: "subagent", arguments: { prompt: '{"aim": "rate"}' }, result: '{"score": 3, "why": "good"}' }),
+  );
+  assert.match(sub.container.textContent ?? "", /TaskAimrateResultScore3Whygood$/i);
+  noJson(sub.container.textContent ?? "");
+  await sub.unmount();
+  const empty = await open(call("Agent", { kind: "subagent", arguments: { prompt: "Go" }, result: '{"issues": []}' }));
+  assert.match(empty.container.textContent ?? "", /Result—$/);
+  await empty.unmount();
+  const message = await open(
+    call("SendMessage", { kind: "other", arguments: { to: "a1", message: '{"a": 1, "b": [2]}' }, result: "ok" }),
+  );
+  noJson(message.container.textContent ?? "");
+  await message.unmount();
+});
+
+void test("an ACP subagent shows its own answer, never its stop reason", async () => {
+  const acp = (result: string, transcript: unknown[]) =>
+    open(call("subagent", { kind: "subagent", arguments: { description: "Research" }, result, transcript }));
+  const answer = [{ kind: "text", text: "The real answer.", tools: 0, at: 1, end: 2 }];
+  for (const result of ["end_turn", "completed", ""]) {
+    const told = await acp(result, answer);
+    assert.match(told.container.textContent ?? "", /TaskResearchResultThe real answer\.$/);
+    await told.unmount();
+    const silent = await acp(result, []);
+    assert.match(silent.container.textContent ?? "", /DoneTaskResearch$/);
+    await silent.unmount();
+  }
+  const untold = await open(
+    call("subagent", { kind: "subagent", arguments: {}, result: "", transcript: answer }),
+  );
+  assert.match(untold.container.textContent ?? "", /DoneResultThe real answer\.$/);
+  await untold.unmount();
+});
+
+void test("a subagent call with no task keeps its state, steps and result", async () => {
+  const mountAgent = async (c: AgentToolCall) => {
+    const view = await mount(<ToolCallRow call={{ ...c, reason: "Agent 1" }} nested="Read a.ts" />);
+    await click(view.container.querySelector("button"));
+    return view;
+  };
+  const running = await mountAgent(call("agent", { kind: "subagent", arguments: {} }, "running"));
+  assert.match(running.container.textContent ?? "", /WorkingStepsRead a\.tsResultNo result yet[^]?$/);
+  await running.unmount();
+  const failed = await mountAgent(call("agent", { kind: "subagent", arguments: {}, result: "timeout" }, "error"));
+  assert.match(failed.container.textContent ?? "", /FailedStepsRead a\.ts.*timeout$/);
+  await failed.unmount();
+  const other = await open(call("agent", { kind: "subagent", arguments: { ticket: "T-1" }, result: "Fixed." }));
+  assert.match(other.container.textContent ?? "", /T-1/, "arguments that name no task still show");
+  await other.unmount();
+});
+
+void test("a report loses the host's trailer and nothing else", async () => {
+  const usage = "<usage>subagent_tokens: 5\ntool_uses: 1\nduration_ms: 9</usage>";
+  const id = "agentId: a123 (use SendMessage with to: 'a123' to continue this agent)";
+  const shown = async (result: string) => {
+    const view = await open(call("Agent", { kind: "subagent", arguments: { prompt: "Go" }, result }));
+    const text = (view.container.textContent ?? "").split("Result")[1];
+    await view.unmount();
+    return text;
+  };
+  assert.equal(await shown(`All fixed.\n${id}\n${usage}`), "All fixed.");
+  assert.equal(await shown(`All fixed.\n${id}\nworktreePath: /tmp/w\nworktreeBranch: wt-1\n${usage}`), "All fixed.");
+  const own = "worktreePath: /tmp/w is stale.\nThe log says agentId: a1 was slow";
+  assert.equal(await shown(own), own);
+});
