@@ -6,6 +6,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 
 import { cn } from "@/shared/lib/utils";
 import type { ActivityKind } from "@/shared/lib/activity-summary";
+import { isTodoTool } from "@/shared/lib/todo-tools";
 
 import { RevealText } from "./reveal-text";
 import { ThinkingSection } from "./thinking-section";
@@ -63,9 +64,6 @@ interface AgentBubbleProps {
 
 type VisibleCall = { call: AgentToolCall; isRetry: boolean; index: number };
 
-/** The to-do list's own calls: the main agent's list shows above the composer. */
-const TODO_TOOLS = new Set(["todowrite", "todoread", "write_todos", "update_plan"]);
-
 /**
  * A turn's calls minus to-do list updates (unless `showTodo`), failures a later retry replaced and
  * a subagent's own calls, which show inside the subagent's row. Each is flagged if it is a retry.
@@ -79,7 +77,7 @@ function visibleCalls(
   const result: VisibleCall[] = [];
   for (let i = 0; i < calls.length; i++) {
     const call = calls[i];
-    if (!call || (!showTodo && TODO_TOOLS.has(call.tool.toLowerCase()))) continue;
+    if (!call || (!showTodo && isTodoTool(call.tool))) continue;
     const parent = call.payload?.parentId;
     if (typeof parent === "string" && parent !== call.id && ids.has(parent)) continue;
     if (call.status === "error") {
