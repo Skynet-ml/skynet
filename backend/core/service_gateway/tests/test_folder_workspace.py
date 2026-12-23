@@ -409,6 +409,85 @@ def test_a_close_waits_for_the_stop_before_it_deletes_the_copy(
     assert not session_folder("chat1").exists()
 
 
+@pytest.mark.parametrize("path", ["close", "next turn"])
+def test_a_stop_that_just_took_the_commands_is_still_waited_for(
+    state_dir: Path, source: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """A chat delete or a next turn waits also when Stop took the commands but did not start their kill yet."""
+    workspace, _ = open_workspace("chat1", source)
+    stopped = _slow_stops(workspace, monkeypatch, 0)
+    command = workspace.runner.open().id
+    taken, go = threading.Event(), threading.Event()
+    take = workspace.runner.all
+
+    def hold() -> list[Any]:
+        """Take the sessions, and hold the Stop that took them.
+
+        Returns:
+            The sessions.
+        """
+        sessions = take()
+        if sessions:
+            taken.set()
+            go.wait(30)
+        return sessions
+
+    monkeypatch.setattr(workspace.runner, "all", hold)
+    seen: list[list[int]] = []
+
+    def other() -> None:
+        """Close or reopen the copy, and note the commands that ended before that returned."""
+        if path == "close":
+            close_workspace("chat1")
+        else:
+            open_workspace("chat1", source)
+        seen.append(list(stopped))
+
+    stop = threading.Thread(target=workspace.stop_commands)
+    stop.start()
+    assert taken.wait(10)
+    waiter = threading.Thread(target=other)
+    waiter.start()
+    waiter.join(1)
+    go.set()
+    stop.join(10)
+    waiter.join(10)
+    assert seen == [[command]]
+
+
+def test_a_second_close_waits_for_the_kills_of_the_first(
+    state_dir: Path, source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two closes at the same time delete the copy only when the commands ended."""
+    workspace, _ = open_workspace("chat1", source)
+    workspace.runner.open()
+    killing, go = threading.Event(), threading.Event()
+
+    def stop(_session: Any, _reason: str) -> None:
+        """Hold the kill.
+
+        Args:
+            _session: The session.
+            _reason: Why it ends.
+        """
+        killing.set()
+        go.wait(30)
+
+    monkeypatch.setattr(workspace.runner, "stop", stop)
+    first = threading.Thread(target=workspace.close)
+    first.start()
+    assert killing.wait(10)
+    second = threading.Thread(target=workspace.close)
+    second.start()
+    second.join(1)
+    kept = workspace.folder.exists()
+    go.set()
+    first.join(10)
+    second.join(10)
+    assert kept
+    assert not session_folder("chat1").exists()
+
+
 def test_only_saved_secrets_with_hosts_reach_the_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
     views = [
         SimpleNamespace(id="1", name="API_KEY", allowed_hosts=["api.example.com"]),

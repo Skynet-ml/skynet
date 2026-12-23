@@ -295,6 +295,8 @@ class FolderWorkspace:
         self.folder = session / COPY_DIR
         self._lock = threading.Lock()
         self._stops: list[threading.Thread] = []
+        # Not ``_lock``: a patch or a file load holds that one too long for the event loop.
+        self._stops_lock = threading.Lock()
         self.closed = False
         self._attachments = attachments
         self._held: set[str] = set()
@@ -608,8 +610,6 @@ class FolderWorkspace:
 
         :meth:`wait_stops` waits for it.
         """
-        # Taken out here, not on the thread, so a command that the next turn starts is never one of them.
-        sessions = self.runner.all()
 
         def end() -> None:
             """End the commands."""
@@ -618,19 +618,26 @@ class FolderWorkspace:
 
         # Each kill lists the processes, which must not hold the event loop.
         thread = threading.Thread(target=end, name="folder-stop", daemon=True)
-        thread.start()
-        self._stops = [*(stop for stop in self._stops if stop.is_alive()), thread]
+        # One step for wait_stops: the commands are in the table, or their thread is in the list.
+        with self._stops_lock:
+            # Taken out here, not on the thread, so a command that the next turn starts is never one of them.
+            sessions = self.runner.all()
+            thread.start()
+            self._stops = [*(stop for stop in self._stops if stop.is_alive()), thread]
 
     def wait_stops(self) -> None:
         """Wait until the commands of every earlier :meth:`stop_commands` got their kill."""
-        for stop in self._stops:
+        with self._stops_lock:
+            stops = self._stops
+        for stop in stops:
             stop.join()
 
     def close(self) -> None:
         """End the commands, stop the proxy and delete the copy."""
         with self._lock:
             self.closed = True
-        self.runner.close()
+        # Not runner.close(): a second close at the same time must find these kills to wait for them.
+        self.stop_commands()
         self.wait_stops()
         self._egress.stop()
         shutil.rmtree(self.session, ignore_errors=True)
