@@ -17,7 +17,7 @@ import pytest
 
 from core.api.tests.turn_ends import quiet_background
 from core.local import cli_login_folders
-from core.local.chat_providers import acp, claude, codex, fx, kept_clis, muse, pi
+from core.local.chat_providers import acp, claude, codex, fx, kept_clis, muse, opencode, pi
 from core.local.chat_providers.base import ChatMode, McpEndpoint, SessionConfig, TurnCompleted
 
 _FAILED = "A task that nobody waits for any more failed"
@@ -107,6 +107,96 @@ async def test_a_request_that_the_cli_exit_cuts_off_leaves_no_lost_answer(
     async with quiet_background(caplog):
         with pytest.raises(BrokenPipeError):
             await chat._request(*request_args)
+
+
+@pytest.mark.parametrize(
+    ("session", "close", "lists", "singles"),
+    [
+        (claude.ClaudeCodeSession, "_stop_process", (), ("_stderr_task", "_reader")),
+        (codex.CodexChatSession, "shut", ("_tasks", "_background"), ()),
+        (opencode.OpenCodeSession, "close", ("_tasks",), ()),
+        (acp.AcpChatProvider, "close", ("_tasks",), ()),
+        (fx.FxChatSession, "close", ("_tasks", "_steers"), ()),
+        (muse.MuseChatSession, "close", ("_tasks",), ()),
+        (pi.PiChatSession, "close", ("_tasks", "_probes", "_subagent_runs"), ()),
+    ],
+)
+async def test_the_end_of_a_cli_waits_for_each_task_that_does_not_end_by_itself(
+    session: Any, close: str, lists: tuple[str, ...], singles: tuple[str, ...], caplog: pytest.LogCaptureFixture
+) -> None:
+    """A child process can hold the CLI's pipes open, so the exit of the CLI does not end the readers.
+
+    Args:
+        session: The provider's session class.
+        close: The method that ends the CLI.
+        lists: The fields that hold many tasks.
+        singles: The fields that hold one task.
+        caplog: Records the logs.
+    """
+
+    async def stuck() -> None:
+        """Wait for output that never comes, and need a moment to end."""
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0.05)
+
+    async with quiet_background(caplog):
+        chat = session()
+        tasks = {name: asyncio.create_task(stuck()) for name in (*lists, *singles)}
+        for name, task in tasks.items():
+            setattr(chat, name, type(getattr(chat, name))([task]) if name in lists else task)
+        await asyncio.sleep(0)
+        end = asyncio.create_task(getattr(chat, close)())
+        # Without its cancel, the end waits for ever. ``wait_for`` would cancel the stuck tasks itself.
+        await asyncio.wait({end}, timeout=2)
+        assert end.done()
+        await end
+        assert {name: task.cancelled() for name, task in tasks.items()} == dict.fromkeys(tasks, True)
+
+
+@pytest.mark.parametrize(
+    ("session", "setup"),
+    [
+        (
+            acp.AcpChatProvider,
+            ("_open_session", "apply_mode", "_apply_interaction_mode", "_apply_model", "_apply_effort"),
+        ),
+        (fx.FxChatSession, ("_ensure_session", "_select_model")),
+    ],
+)
+async def test_a_prompt_that_fails_after_the_end_of_its_turn_is_logged_once(
+    session: Any, setup: tuple[str, ...], tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The turn reads only the events, so nobody awaits the prompt's own task.
+
+    Args:
+        session: The provider's session class.
+        setup: The steps before the prompt.
+        tmp_path: The turn's folder.
+        caplog: Records the logs.
+    """
+    chat = session("cli")
+    for name in setup:
+        setattr(chat, name, _nothing)
+
+    async def prompt(_blocks: Any, _seq: int) -> None:
+        """End the turn, then fail.
+
+        Args:
+            _blocks: Unused.
+            _seq: Unused.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        chat._events.put_nowait(TurnCompleted("s-1", "end_turn"))
+        raise RuntimeError("the prompt failed")
+
+    chat._prompt = prompt
+    async with quiet_background(caplog) as errors:
+        assert [event async for event in chat.run_turn(_config(tmp_path), "hi")] == [TurnCompleted("s-1", "end_turn")]
+        errors.append(_FAILED)
 
 
 async def test_a_failed_codex_answer_is_logged_once(caplog: pytest.LogCaptureFixture) -> None:
