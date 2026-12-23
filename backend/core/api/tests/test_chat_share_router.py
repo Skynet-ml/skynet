@@ -901,10 +901,12 @@ async def test_a_running_turn_takes_its_mark_back_after_a_failed_later_claim(mon
     monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
     # SQLite ignores the claim's row lock, which on Postgres orders the claim
     # after any heartbeat write in flight; this lock stands in for it. It also
-    # covers every read: the threads share one SQLite connection, so a read's
-    # rollback could undo a heartbeat write that has not committed yet.
+    # covers every read and the reply save: the threads share one SQLite
+    # connection, so one thread's rollback could undo a write that another
+    # thread has not committed yet.
     row_lock = threading.Lock()
     write_activity = agent_mod._write_activity
+    persist_turn = agent_mod._persist_assistant_turn
 
     def locked_write(*args: Any) -> bool:
         """Write a heartbeat under the stand-in row lock.
@@ -917,6 +919,19 @@ async def test_a_running_turn_takes_its_mark_back_after_a_failed_later_claim(mon
         """
         with row_lock:
             return write_activity(*args)
+
+    def locked_persist(*args: Any, **kwargs: Any) -> int:
+        """Save the reply under the stand-in row lock.
+
+        Args:
+            *args: The ``_persist_assistant_turn`` arguments.
+            **kwargs: The ``_persist_assistant_turn`` keyword arguments.
+
+        Returns:
+            The new message's id.
+        """
+        with row_lock:
+            return persist_turn(*args, **kwargs)
 
     def locked_claim() -> agent_mod.TurnClaim:
         """Claim the turn under the stand-in row lock.
@@ -946,6 +961,7 @@ async def test_a_running_turn_takes_its_mark_back_after_a_failed_later_claim(mon
             agent_mod._release_turn_claim(store, chat_id, claim)
 
     monkeypatch.setattr(agent_mod, "_write_activity", locked_write)
+    monkeypatch.setattr(agent_mod, "_persist_assistant_turn", locked_persist)
     store = _MemStore()
     chat_id = _chat(store)
     first = _turn_owner(store, chat_id, "alice", False)
@@ -1019,6 +1035,25 @@ class _Overlap:
                 return write_activity(*args)
 
         monkeypatch.setattr(agent_mod, "_write_activity", locked_write)
+        persist_turn = agent_mod._persist_assistant_turn
+
+        def locked_persist(*args: Any, **kwargs: Any) -> int:
+            """Save the reply under the stand-in row lock.
+
+            Without it, another thread's rollback on the shared connection can
+            drop the reply before its commit.
+
+            Args:
+                *args: The ``_persist_assistant_turn`` arguments.
+                **kwargs: The ``_persist_assistant_turn`` keyword arguments.
+
+            Returns:
+                The new message's id.
+            """
+            with self.lock:
+                return persist_turn(*args, **kwargs)
+
+        monkeypatch.setattr(agent_mod, "_persist_assistant_turn", locked_persist)
         monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
         self.store = _MemStore()
         self.chat_id = _chat(self.store)
