@@ -360,8 +360,8 @@ function BrowserPane({
   const { state, loaded } = useBrowserState(bridge);
   const { browserHome } = useDevicePrefs();
   // Before the binding asks for a new page. The desktop app keeps it, because Cmd+T inside a
-  // page never reaches this window.
-  const homeSent = React.useRef("");
+  // page never reaches this window. It can also hold an old one, so each mount sends an empty page too.
+  const homeSent = React.useRef<string | null>(null);
   React.useEffect(() => {
     if (homeSent.current === browserHome) return;
     homeSent.current = browserHome;

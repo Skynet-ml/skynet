@@ -132,7 +132,9 @@ const STATE = {
 
 interface Fake {
   calls: Array<[string, ...unknown[]]>;
+  /** What the user's actions sent: all commands but `home`, which each mount sends. */
   commands: BrowserCommand[];
+  sent: BrowserCommand[];
   bounds: Array<BrowserBounds | null>;
   emit: (state: unknown) => void;
   listeners: number;
@@ -154,14 +156,15 @@ function installBridge(
   info: Partial<typeof IMPORT_INFO> = {},
   more: Record<string, unknown> = {},
 ): Fake {
-  const fake: Fake = { calls: [], commands: [], bounds: [], emit: () => {}, listeners: 0 };
+  const fake: Fake = { calls: [], commands: [], sent: [], bounds: [], emit: () => {}, listeners: 0 };
   const listeners = new Set<(state: unknown) => void>();
   fake.emit = (state) => listeners.forEach((l) => l(state));
   (dom.window as unknown as { skynetDesktop?: unknown }).skynetDesktop = {
     browser: {
       state: async () => state,
       command: async (command: BrowserCommand) => {
-        fake.commands.push(command);
+        fake.sent.push(command);
+        if (command.type !== "home") fake.commands.push(command);
         return { ok: true };
       },
       setBounds: async (bounds: BrowserBounds | null) => {
@@ -1095,24 +1098,29 @@ void it("the Overview tab offers no Browser while each page the desktop app keep
   assert.equal(offered(), true);
 });
 
-void it("tells the Mac app the home page that Settings names, and nothing by default", async () => {
+void it("tells the Mac app the home page that Settings names, also an empty one", async () => {
   const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
-  const homes = (fake: Fake) => fake.commands.filter((c) => c.type === "home");
+  const homes = (fake: Fake) => fake.sent.filter((c) => c.type === "home");
   try {
     const usual = installBridge();
     await render();
-    assert.deepEqual(homes(usual), []);
+    assert.deepEqual(homes(usual), [{ type: "home", url: "" }]);
     await act(async () => setDevicePrefs({ browserHome: "https://start.test/" }));
-    assert.deepEqual(homes(usual), [{ type: "home", url: "https://start.test/" }]);
+    assert.deepEqual(homes(usual).at(-1), { type: "home", url: "https://start.test/" });
 
     const empty = installBridge({ ...STATE, tabs: [] });
     markFreshBrowserTab("t");
     await render();
-    const order = empty.commands.map((c) => c.type);
+    const order = empty.sent.map((c) => c.type);
     assert.ok(order.includes("new"), order.join());
     assert.ok(order.indexOf("home") < order.indexOf("new"), "the first tab has the home page too");
     await act(async () => setDevicePrefs({ browserHome: "" }));
     assert.deepEqual(homes(empty).at(-1), { type: "home", url: "" });
+
+    // The desktop app keeps the last page. It can be old when the user cleared it with no browser open.
+    const later = installBridge();
+    await render();
+    assert.deepEqual(homes(later), [{ type: "home", url: "" }]);
   } finally {
     setDevicePrefs(DEFAULT_DEVICE_PREFS);
   }

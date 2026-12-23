@@ -1,9 +1,11 @@
 /** The device choices: how they are read and stored, and the shared code that obeys them. */
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import test, { beforeEach } from "node:test";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 
 import { createJiti } from "jiti";
 import { JSDOM } from "jsdom";
@@ -248,4 +250,105 @@ test("a chat link opens in the app only when the user chose that and a browser p
   unregister();
   assert.equal(click("https://example.com/"), false);
   assert.deepEqual(opened, ["https://example.com/"]);
+});
+
+test("reduced motion hides the light band of the effort slider", () => {
+  const css = readFileSync(path.join(src, "app/globals.css"), "utf8");
+  assert.match(css, /html\[data-reduce-motion\] \.effort-sweep \{\s*display: none;\s*\}/);
+});
+
+test("a run or inbox notice of the Mac app obeys the sound choice", async () => {
+  const { showNative } = await jiti.import<
+    typeof import("../../features/notifications/lib/native")
+  >("../../features/notifications/lib/native");
+  const silent: unknown[] = [];
+  class FakeNotification {
+    static permission = "granted";
+    constructor(_title: string, options: NotificationOptions) {
+      silent.push(options.silent);
+    }
+  }
+  page.Notification = FakeNotification;
+  Object.defineProperty(globalThis, "Notification", {
+    configurable: true,
+    value: FakeNotification,
+  });
+  const item = { id: 1, title: "Run finished", body: "", url: "/", tag: "run" };
+  const show = () => showNative(item as unknown as Parameters<typeof showNative>[0], () => {});
+  assert.equal(show(), true);
+  setDevicePrefs({ notifySound: false });
+  assert.equal(show(), true);
+  assert.deepEqual(silent, [false, true]);
+});
+
+test("web push obeys the sound choice that the page stores for the service worker", async () => {
+  const stores = new Map<string, Map<string, Response>>();
+  const fakeCaches = {
+    open: async (name: string) => {
+      const store = stores.get(name) ?? new Map<string, Response>();
+      stores.set(name, store);
+      return { put: async (key: string, value: Response) => void store.set(key, value) };
+    },
+    delete: async (name: string) => stores.delete(name),
+    match: async (key: string) => [...stores.values()].find((s) => s.has(key))?.get(key),
+  };
+  const handlers: Record<string, (event: unknown) => void> = {};
+  const shown: NotificationOptions[] = [];
+  const worker = {
+    addEventListener: (type: string, handler: (event: unknown) => void) => {
+      handlers[type] = handler;
+    },
+    registration: {
+      showNotification: async (_title: string, options: NotificationOptions) => {
+        shown.push(options);
+      },
+    },
+  };
+  const scope = { self: worker, caches: fakeCaches as { match: unknown } };
+  vm.runInNewContext(readFileSync(path.join(src, "../public/sw.js"), "utf8"), scope);
+  const push = async () => {
+    let work: unknown;
+    const data = { json: () => ({ title: "Run finished", tag: "run" }) };
+    handlers.push!({ data, waitUntil: (promise: unknown) => (work = promise) });
+    await work;
+    return shown.at(-1)!;
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+  page.caches = fakeCaches;
+  Object.defineProperty(globalThis, "caches", { configurable: true, value: fakeCaches });
+  try {
+    assert.ok(!(await push()).silent, "no stored choice: sound on");
+    setDevicePrefs({ notifySound: false });
+    await settle();
+    const quiet = await push();
+    assert.equal(quiet.silent, true);
+    assert.equal(quiet.tag, "run");
+    // Fast changes end on the last choice.
+    setDevicePrefs({ notifySound: true });
+    setDevicePrefs({ notifySound: false });
+    setDevicePrefs({ notifySound: true });
+    await settle();
+    assert.ok(!(await push()).silent);
+    setDevicePrefs({ notifySound: false });
+    await settle();
+    scope.caches = { match: async () => Promise.reject(new Error("blocked")) };
+    const count = shown.length;
+    assert.ok(!(await push()).silent, "a read error: sound on");
+    assert.equal(shown.length, count + 1, "and the notice still shows");
+  } finally {
+    delete page.caches;
+    Reflect.deleteProperty(globalThis, "caches");
+  }
+});
+
+test("a tab with no subscriber takes a change of another tab, and its next save keeps it", () => {
+  assert.equal(prefs.readDevicePrefs().notifySound, true);
+  const other = { sendKey: "mod-enter", reduceMotion: "on", notifySound: false };
+  localStorage.setItem(KEY, JSON.stringify(other));
+  page.dispatchEvent(new dom.window.StorageEvent("storage", { key: KEY }));
+  assert.deepEqual(prefs.readDevicePrefs(), { ...DEFAULT_DEVICE_PREFS, ...other });
+  assert.ok(document.documentElement.hasAttribute("data-reduce-motion"));
+  setDevicePrefs({ chatSize: 16 });
+  assert.deepEqual(JSON.parse(localStorage.getItem(KEY)!), { ...other, chatSize: 16 });
 });

@@ -179,6 +179,26 @@ export function readDevicePrefs(): DevicePrefs {
   return cache;
 }
 
+const SOUND_CACHE = "device-prefs";
+const SOUND_OFF_URL = "/prefs/notify-sound-off";
+let soundWrite: Promise<unknown> = Promise.resolve();
+
+/**
+ * Store the sound choice where the web push worker (`public/sw.js`) reads it, because a worker
+ * has no localStorage. An entry means off; no entry means on. The writes run one by one, so the
+ * last choice stays.
+ */
+function storeSoundForWorker(): void {
+  if (typeof caches === "undefined") return;
+  soundWrite = soundWrite
+    .then(async () => {
+      if (readDevicePrefs().notifySound) return caches.delete(SOUND_CACHE);
+      const cache = await caches.open(SOUND_CACHE);
+      return cache.put(SOUND_OFF_URL, new Response("off"));
+    })
+    .catch(() => undefined);
+}
+
 /** Put the choices that CSS and `matchMedia` read on the page's root element. */
 function applyToPage(prefs: DevicePrefs): void {
   const root = document.documentElement;
@@ -213,6 +233,7 @@ export function setDevicePrefs(patch: Partial<DevicePrefs>): void {
     }
   }
   applyToPage(next);
+  storeSoundForWorker();
   listeners.forEach((listener) => listener());
 }
 
@@ -223,13 +244,13 @@ function onStorage(event: StorageEvent): void {
   listeners.forEach((listener) => listener());
 }
 
+// Never removed: `cache` lives as long as the page, also while no component subscribes. With an
+// old cache, the next save would erase the choices of another tab. Some node tests have a bare `window`.
+if (typeof window !== "undefined") window.addEventListener?.("storage", onStorage);
+
 function subscribe(listener: () => void): () => void {
-  if (listeners.size === 0) window.addEventListener("storage", onStorage);
   listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-    if (listeners.size === 0) window.removeEventListener("storage", onStorage);
-  };
+  return () => void listeners.delete(listener);
 }
 
 /** The current choices; the component renders again when one changes. */

@@ -6588,9 +6588,11 @@ async def _drive_generalist_agent(
             signature = signature.with_instructions(f"{signature.instructions}\n\n{SCRATCH_PROMPT}")
             subagent_notes.append(SCRATCH_PROMPT)
         if screen is None and custom_instructions:
-            signature = signature.with_instructions(
-                f"{signature.instructions}\n\n{_CUSTOM_INSTRUCTIONS_PROMPT}\n\n{custom_instructions}"
-            )
+            standing = f"{_CUSTOM_INSTRUCTIONS_PROMPT}\n\n{custom_instructions}"
+            signature = signature.with_instructions(f"{signature.instructions}\n\n{standing}")
+            # Only the subagents that Skynet starts read these notes: ``subagent`` on every route, and
+            # Pi's ``skynet_subagent``. A subagent that a CLI starts by itself keeps the CLI's own prompt.
+            subagent_notes.append(standing)
         if images:
             signature = signature.append(
                 _IMAGES_FIELD,
