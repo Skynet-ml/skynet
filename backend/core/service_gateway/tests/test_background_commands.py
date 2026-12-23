@@ -18,6 +18,7 @@ from typing import Any, cast
 
 import pytest
 from sqlalchemy import create_engine
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from core.config import settings
@@ -476,7 +477,108 @@ async def test_another_worker_says_stopped_only_after_the_kill(tmp_path: Path, m
     await asyncio.to_thread(wait, lambda: "call-1" in ends)
     assert ends["call-1"]["backgroundEnd"] == "cancelled"
     with Session(engine) as session:
-        assert session.query(AgentApprovalModel).count() == 0
+        # The taken stop stays for a while, so every requester that waits reads the same result.
+        assert [row.approved for row in session.query(AgentApprovalModel)] == [False]
+
+
+def _stops_on(engine: Engine) -> subagents.SubagentStops:
+    """Build the stops of one more web worker.
+
+    Args:
+        engine: The shared database.
+
+    Returns:
+        The worker's stops.
+    """
+    stops = subagents.SubagentStops()
+    stops.bind_engine(engine)
+    return stops
+
+
+async def _asked(engine: Engine, delay: float) -> bool | str:
+    """Ask a new web worker for a Stop of ``call-1``, as one click does.
+
+    Args:
+        engine: The shared database.
+        delay: The seconds before the click.
+
+    Returns:
+        The answer, or ``unconfirmed`` for a 409.
+    """
+    await asyncio.sleep(delay)
+    try:
+        return await _stops_on(engine).stop_elsewhere("call-1", "u")
+    except subagents.StopUnconfirmedError:
+        return "unconfirmed"
+
+
+@pytest.fixture
+def shared_stop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Engine, SlowBox, dict[str, dict[str, Any]]]:
+    """Leave a web command running whose worker polls a shared database for stops.
+
+    Args:
+        tmp_path: Holds the shared database.
+        monkeypatch: Shortens the waits.
+
+    Returns:
+        The database, the command's box, and the ends that the worker stored.
+    """
+    engine = create_engine(f"sqlite:///{tmp_path / 'stops.db'}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(runner_module, "_STOP_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(subagents, "_DURABLE_STOP_POLL_SECONDS", 0.2)
+    monkeypatch.setattr(subagents, "_DURABLE_STOP_WAIT_SECONDS", 1.0)
+    box = SlowBox()
+    runner = web_runner(box)
+    _share_stops(runner, _stops_on(engine))
+    ends = saved_ends(runner)
+    _left_running(runner)
+    return engine, box, ends
+
+
+@pytest.mark.parametrize("requesters", [2, 3])
+async def test_every_requester_of_one_stop_hears_that_it_ended(
+    shared_stop: tuple[Engine, SlowBox, dict[str, dict[str, Any]]], requesters: int
+) -> None:
+    """Stops of one command through several workers all answer stopped after the kill."""
+    engine, box, _ends = shared_stop
+    asked = [asyncio.create_task(_asked(engine, 0.03 * number)) for number in range(requesters)]
+    await asyncio.sleep(0.8)
+    assert not any(task.done() for task in asked)
+    box.release.set()
+    assert await asyncio.gather(*asked) == [True] * requesters
+
+
+async def test_no_requester_hears_stopped_for_an_unconfirmed_stop(
+    shared_stop: tuple[Engine, SlowBox, dict[str, dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A requester that still waits when another one gives up answers unconfirmed too, never that nothing runs."""
+    engine, box, ends = shared_stop
+    monkeypatch.setattr(subagents, "_DURABLE_STOP_WAIT_SECONDS", 5.0)
+    monkeypatch.setattr(subagents, "_DURABLE_STOP_CONFIRM_SECONDS", 1.0)
+    first = asyncio.create_task(_asked(engine, 0))
+    late = _stops_on(engine)
+    read = late._stop_state
+
+    def read_after_first(key: str) -> str:
+        """Read a stop only after the first requester gave up.
+
+        Args:
+            key: The stop's key.
+
+        Returns:
+            The stop's state.
+        """
+        wait(first.done)
+        return read(key)
+
+    await asyncio.sleep(0.5)
+    monkeypatch.setattr(late, "_stop_state", read_after_first)
+    with pytest.raises(subagents.StopUnconfirmedError):
+        await late.stop_elsewhere("call-1", "u")
+    assert await first == "unconfirmed"
+    assert ends == {}
+    box.release.set()
 
 
 def test_a_folder_change_tells_the_agent_and_stores_the_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -625,7 +727,8 @@ async def test_a_stop_through_another_web_worker_ends_the_command(
     await asyncio.to_thread(wait, lambda: "call-1" in ends)
     assert (ends["call-1"]["backgroundEnd"], ends["call-1"]["backgroundReason"]) == ("cancelled", STOPPED_BY_USER)
     assert box.cancelled
-    assert await other_worker.stop_elsewhere("call-1", "u") is False
+    # The command did stop, so a second click just after it hears the same.
+    assert await other_worker.stop_elsewhere("call-1", "u") is True
 
 
 def test_an_end_waits_until_its_reply_is_stored(tmp_path: Path) -> None:

@@ -31,13 +31,13 @@ import uuid
 from collections.abc import Callable, Coroutine, Generator, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any, Literal, cast
 from urllib.parse import quote
 
 import dspy
-from sqlalchemy import delete, update
+from sqlalchemy import delete, or_, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -61,6 +61,10 @@ _DURABLE_STOP_POLL_SECONDS = 1.0
 _DURABLE_STOP_WAIT_SECONDS = 3.0
 # How long that task waits for the end of a command whose worker saw the stop: longer than a kill takes.
 _DURABLE_STOP_CONFIRM_SECONDS = 8.0
+# How long a stop row stays for the requesters that still read it: longer than both waits together.
+_DURABLE_STOP_KEEP_SECONDS = 60.0
+_STOP_KEY_PREFIX = "subagent-stop:"
+_SEEN_KEY_PREFIX = "command-stop-seen:"
 # Thinking off: ``none`` in a remote chat, ``off`` in a Mac app Pi chat. No
 # effort ladder lists it, yet a subagent on the parent's model keeps it.
 _THINKING_OFF = frozenset({"none", "off"})
@@ -164,7 +168,8 @@ class SubagentStops:
         """Store a stop for a subagent that another API task runs, and wait until that task takes it.
 
         The stored row's ``approved`` is True while the stop waits and False once the subagent took
-        it, so a requester answers "stopped" only for a stop that a subagent took.
+        it, so a requester answers "stopped" only for a stop that a subagent took. A taken row stays
+        for :data:`_DURABLE_STOP_KEEP_SECONDS`, so every requester of the same stop gets that answer.
 
         Args:
             call_id: The subagent's ``tool_start`` id.
@@ -187,6 +192,9 @@ class SubagentStops:
             while state == "waiting" and time.monotonic() < deadline:
                 await asyncio.sleep(_DURABLE_STOP_POLL_SECONDS / 2)
                 state = await asyncio.to_thread(self._stop_state, key)
+                if state == "gone":
+                    # Another requester gave up and deleted the shared row, but this one still waits.
+                    state = await asyncio.to_thread(self._store_stop, key)
                 if not seen and await asyncio.to_thread(self._stop_state, seen_key) != "gone":
                     seen = True
                     deadline = time.monotonic() + _DURABLE_STOP_CONFIRM_SECONDS
@@ -194,8 +202,6 @@ class SubagentStops:
                 # Deleting the waiting row decides the race: if it is not there, the subagent took it.
                 removed = await asyncio.to_thread(self._delete_stop, key, waiting_only=True)
                 state = "gone" if removed else await asyncio.to_thread(self._stop_state, key)
-            if state == "taken":
-                await asyncio.to_thread(self._delete_stop, key)
             if seen:
                 await asyncio.to_thread(self._delete_stop, seen_key)
         except SQLAlchemyError:
@@ -206,7 +212,7 @@ class SubagentStops:
         return state == "taken"
 
     def _store_stop(self, key: str) -> Literal["waiting", "taken"]:
-        """Write a waiting stop, unless a subagent already took one under the key.
+        """Delete the old stop rows, then write a waiting stop, unless a subagent already took one under the key.
 
         Args:
             key: The stop's ``agent_approvals`` key.
@@ -214,7 +220,18 @@ class SubagentStops:
         Returns:
             ``taken`` when a subagent already took a stop under the key, else ``waiting``.
         """
+        oldest = datetime.now(UTC) - timedelta(seconds=_DURABLE_STOP_KEEP_SECONDS)
         with Session(self._engine) as session:
+            session.execute(
+                delete(AgentApprovalModel).where(
+                    or_(
+                        AgentApprovalModel.call_id.startswith(_STOP_KEY_PREFIX),
+                        AgentApprovalModel.call_id.startswith(_SEEN_KEY_PREFIX),
+                    ),
+                    AgentApprovalModel.created_at < oldest,
+                )
+            )
+            session.commit()
             row = session.get(AgentApprovalModel, key)
             if row is not None and not row.approved:
                 return "taken"
@@ -334,7 +351,7 @@ def _durable_stop_key(call_id: str, owner: str) -> str:
         A key that fits the table's 64-character id.
     """
     digest = hashlib.sha256(f"{owner}\0{call_id}".encode()).hexdigest()[:40]
-    return f"subagent-stop:{digest}"
+    return f"{_STOP_KEY_PREFIX}{digest}"
 
 
 def _seen_stop_key(call_id: str, owner: str) -> str:
@@ -347,7 +364,7 @@ def _seen_stop_key(call_id: str, owner: str) -> str:
     Returns:
         A key that fits the table's 64-character id.
     """
-    return _durable_stop_key(call_id, owner).replace("subagent-stop:", "command-stop-seen:")
+    return _durable_stop_key(call_id, owner).replace(_STOP_KEY_PREFIX, _SEEN_KEY_PREFIX)
 
 
 _STOPS = SubagentStops()

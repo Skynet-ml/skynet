@@ -10,6 +10,7 @@ import re
 import threading
 import time
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal, cast
@@ -1193,9 +1194,65 @@ async def test_a_stop_through_another_api_task_stops_the_subagent(
     assert await other_task.stop_elsewhere(call_id, "u") is True
     assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
     assert turn.events[-1]["data"]["status"] == "stopped"
-    assert await other_task.stop_elsewhere(call_id, "u") is False
+    # The subagent did stop, so a second click just after it hears the same.
+    assert await other_task.stop_elsewhere(call_id, "u") is True
     with Session(engine) as session:
-        assert session.query(AgentApprovalModel).count() == 0
+        assert [row.approved for row in session.query(AgentApprovalModel)] == [False]
+
+
+async def test_two_stops_of_one_subagent_both_hear_that_it_stopped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Two requesters that wait for the same stop both answer stopped when the subagent takes it.
+
+    Args:
+        monkeypatch: Shortens the polls.
+        tmp_path: Holds the shared database.
+    """
+    engine = create_engine(f"sqlite:///{tmp_path / 'stops.db'}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(subagents, "_DURABLE_STOP_POLL_SECONDS", 0.4)
+    stops = SubagentStops()
+    stops.bind_engine(engine)
+
+    first = asyncio.create_task(stops.stop_elsewhere("sub", "u"))
+    await asyncio.sleep(0.1)
+    second = asyncio.create_task(stops.stop_elsewhere("sub", "u"))
+    await asyncio.sleep(0.3)
+
+    assert stops.take_stored_stop("sub", "u")
+    assert await asyncio.gather(first, second) == [True, True]
+
+
+async def test_a_new_stop_deletes_only_old_stop_rows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A stop removes the stop rows that no requester can still read, and keeps new ones and tool approvals.
+
+    Args:
+        monkeypatch: Shortens the waits.
+        tmp_path: Holds the shared database.
+    """
+    engine = create_engine(f"sqlite:///{tmp_path / 'stops.db'}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(subagents, "_DURABLE_STOP_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(subagents, "_DURABLE_STOP_WAIT_SECONDS", 0.1)
+    stops = SubagentStops()
+    stops.bind_engine(engine)
+    old, new = datetime.now(UTC) - timedelta(seconds=90), datetime.now(UTC) - timedelta(seconds=20)
+    with Session(engine) as session:
+        for call_id, created_at in (
+            (subagents._durable_stop_key("old", "u"), old),
+            (subagents._seen_stop_key("old", "u"), old),
+            (subagents._durable_stop_key("new", "u"), new),
+            ("tool-approval", old),
+        ):
+            session.add(AgentApprovalModel(call_id=call_id, approved=False, created_at=created_at))
+        session.commit()
+
+    assert await stops.stop_elsewhere("other", "u") is False
+
+    with Session(engine) as session:
+        left = {row.call_id for row in session.query(AgentApprovalModel)}
+    assert left == {subagents._durable_stop_key("new", "u"), "tool-approval"}
 
 
 async def test_two_stops_that_no_subagent_takes_both_report_no_stop(
