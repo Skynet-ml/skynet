@@ -4975,5 +4975,6 @@
   "settings.retry": "Try again",
   "settings.security.load_failed": "Could not load security settings.",
   "share.local.linked_title": "Local items cannot be shared",
-  "share.local.linked_body": "This item is stored on this computer, so other people cannot open a link to it. To share, use an item in Web mode."
+  "share.local.linked_body": "This item is stored on this computer, so other people cannot open a link to it. To share, use an item in Web mode.",
+  "share.local.linked_body_no_web": "This item is stored on this computer, so other people cannot open a link to it."
 }

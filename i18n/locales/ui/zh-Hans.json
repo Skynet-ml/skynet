@@ -4975,5 +4975,6 @@
   "settings.retry": "重试",
   "settings.security.load_failed": "无法加载安全设置。",
   "share.local.linked_title": "本地项目无法分享",
-  "share.local.linked_body": "此项目保存在这台电脑上，因此其他人无法打开它的链接。要分享，请使用网页模式中的项目。"
+  "share.local.linked_body": "此项目保存在这台电脑上，因此其他人无法打开它的链接。要分享，请使用网页模式中的项目。",
+  "share.local.linked_body_no_web": "此项目保存在这台电脑上，因此其他人无法打开它的链接。"
 }

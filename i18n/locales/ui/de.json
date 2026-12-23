@@ -4975,5 +4975,6 @@
   "settings.retry": "Erneut versuchen",
   "settings.security.load_failed": "Die Sicherheitseinstellungen konnten nicht geladen werden.",
   "share.local.linked_title": "Lokale Elemente können nicht geteilt werden",
-  "share.local.linked_body": "Dieses Element ist auf diesem Computer gespeichert, daher können andere keinen Link dazu öffnen. Verwende zum Teilen ein Element im Web-Modus."
+  "share.local.linked_body": "Dieses Element ist auf diesem Computer gespeichert, daher können andere keinen Link dazu öffnen. Verwende zum Teilen ein Element im Web-Modus.",
+  "share.local.linked_body_no_web": "Dieses Element ist auf diesem Computer gespeichert, daher können andere keinen Link dazu öffnen."
 }

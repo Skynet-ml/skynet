@@ -4975,5 +4975,6 @@
   "settings.retry": "再試一次",
   "settings.security.load_failed": "無法載入安全設定。",
   "share.local.linked_title": "本機項目唔可以分享",
-  "share.local.linked_body": "呢個項目儲存喺呢部電腦，所以其他人開唔到佢嘅連結。要分享，請用網頁模式嘅項目。"
+  "share.local.linked_body": "呢個項目儲存喺呢部電腦，所以其他人開唔到佢嘅連結。要分享，請用網頁模式嘅項目。",
+  "share.local.linked_body_no_web": "呢個項目儲存喺呢部電腦，所以其他人開唔到佢嘅連結。"
 }

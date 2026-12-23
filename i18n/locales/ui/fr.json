@@ -4975,5 +4975,6 @@
   "settings.retry": "Réessayer",
   "settings.security.load_failed": "Impossible de charger les paramètres de sécurité.",
   "share.local.linked_title": "Les éléments locaux ne peuvent pas être partagés",
-  "share.local.linked_body": "Cet élément est enregistré sur cet ordinateur : d'autres personnes ne peuvent donc pas ouvrir de lien vers lui. Pour partager, utilisez un élément en mode Web."
+  "share.local.linked_body": "Cet élément est enregistré sur cet ordinateur : d'autres personnes ne peuvent donc pas ouvrir de lien vers lui. Pour partager, utilisez un élément en mode Web.",
+  "share.local.linked_body_no_web": "Cet élément est enregistré sur cet ordinateur : d'autres personnes ne peuvent donc pas ouvrir de lien vers lui."
 }
