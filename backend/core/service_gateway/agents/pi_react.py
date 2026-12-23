@@ -65,6 +65,7 @@ from .agent_program import SUBMIT_TOOL, AgentProgram, AppendOnlyChatAdapter
 from .approval_choices import approval_comments
 from .code import ModelToolsUnsupportedError, _extract_reasoning_token
 from .code_mode import RUN_CODE_TOOL, CodeMode
+from .code_mode_text import plain
 from .deferred_tools import CORE_TOOLS, SEARCH_TOOL, DeferredTools, search_text
 from .pi_bridge import (
     ARGS_PATCH_INTERVAL,
@@ -77,6 +78,8 @@ from .pi_bridge import (
     turn_stopped,
 )
 from .read_only_tools import READ_ONLY_TOOLS
+from .repo_browser import script_reads
+from .speculative_calls import EarlyCalls
 from .steering import STEER_APPLIED_EVENT, SteerInbox, claim_delivery
 from .tool_images import model_takes_images, result_images
 
@@ -842,6 +845,7 @@ class ReactOnPi:
                 images=self.image_input,
                 ran_before=RUN_CODE_TOOL in self._used,
             )
+        self.early = EarlyCalls(self._run_tool, react.tools)
         self._steers: list[tuple[int, dict[str, Any]]] = []
         self._calls = 0
         self._forcing = False
@@ -888,7 +892,19 @@ class ReactOnPi:
         self._defer([*direct, {"type": "function", "function": spec}])
 
     async def _run_nested(self, name: str, args: dict[str, Any]) -> Any:
-        """Run a script's tool call with the program's own tool object.
+        """Run a script's tool call, or give it the result of its early call.
+
+        Args:
+            name: The tool name.
+            args: The call's arguments.
+
+        Returns:
+            The tool's value.
+        """
+        return await self.early.run(name, args, functools.partial(self._run_tool, name, args))
+
+    async def _run_tool(self, name: str, args: dict[str, Any]) -> Any:
+        """Run a call of a script, or an early call, with the program's own tool object.
 
         Args:
             name: The tool name.
@@ -911,7 +927,37 @@ class ReactOnPi:
         """
         if self.code_mode is None:
             return {"ok": False, "error": "Code mode is off."}
-        return await self.code_mode.step(body)
+        if body.get("step") == "guess":
+            return await self._guess_step(body)
+        reply = await self.code_mode.step(body)
+        if body.get("step") == "ready" and reply.get("ok"):
+            reply["early"] = sorted(self.early.names)
+        elif body.get("step") == "end":
+            self.early.clear()
+        return reply
+
+    async def _guess_step(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Start a call that the trial run of a partial script made, and wait for its value.
+
+        Args:
+            body: ``{name, args, nth}``.
+
+        Returns:
+            ``{ok, value}``, or only ``ok`` when there is no value.
+        """
+        args = body["args"] if isinstance(body.get("args"), dict) else {}
+        # The tool must answer as it answers a script, and the guess copies this context when it starts.
+        token = script_reads.set(True)
+        try:
+            guess = self.early.guess(str(body.get("name")), args, int(body.get("nth") or 0))
+        finally:
+            script_reads.reset(token)
+        if guess is None:
+            return {"ok": False}
+        try:
+            return {"ok": True, "value": plain(await self.early.value(guess))}
+        except LookupError:
+            return {"ok": False}
 
     def tool_specs(self) -> list[dict[str, Any]]:
         """Return the program's tools as the model sees them.
@@ -972,7 +1018,8 @@ class ReactOnPi:
         approval_comments.set(comments)
         try:
             # Gated tools block on the event loop for approvals, so they run off it.
-            value = await _in_thread(tool, args, own_thread=own_thread)
+            with self.early.write(name):
+                value = await _in_thread(tool, args, own_thread=own_thread)
         except Exception as error:
             text = f"Execution error in {name}: {format_error_for_lm(error, traceback_frames=5)}"
             return ToolOutcome("\n\n".join([text, *comments]), is_error=True)
@@ -1099,6 +1146,8 @@ class ReactOnPi:
             OpenAI stream chunks as JSON strings.
         """
         self._calls += 1
+        # What the script of the last reply did not take, no later script will take.
+        self.early.clear()
         if self.code_mode is not None:
             self.code_mode.new_reply()
         raw = body.get("messages") or []
@@ -1466,8 +1515,11 @@ async def _run_program(
             image_input=handlers.image_input,
         )
     finally:
-        if code_mode is not None:
-            await code_mode.close()
+        try:
+            if code_mode is not None:
+                await code_mode.close()
+        finally:
+            await handlers.early.close()
     # A single output is the final text itself; with several, plain text would
     # leave the other fields empty. A turn that ends with no text has no reply
     # at all, so it also gets the forced submit: some models end a step after
