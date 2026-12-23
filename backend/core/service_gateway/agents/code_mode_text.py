@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 from collections.abc import Collection, Sequence
 from typing import Any, NamedTuple
 
@@ -23,9 +24,9 @@ RECORD_CHARS = 80
 # What a stopped script tells about its finished calls.
 REPORTED_CALLS = 30
 _REPORT_CHARS = 24_000
-# A tag of :func:`result_text`, as a page or a file can write it.
-_TAG = re.compile(r"<(?=[\s/]*(?:log|refused|approved|result|error|unhandled|calls|note)\b)", re.IGNORECASE)
 _LINE_BREAK = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
+# The line breaks that ``json.dumps`` leaves as they are.
+_JSON_LINE_BREAK = re.compile(r"[\x85\u2028\u2029]")
 # A cut keeps more of the start, where a listing or a file says what it is.
 _HEAD_SHARE = 0.6
 # Where a script finds the full text of an output that was cut: ``file("code-output/<id>.txt")``.
@@ -50,8 +51,8 @@ if (a.error) log("the first call failed", a.error);
 
 How a script runs:
 - It is plain JavaScript with `await` at the top level. The value of the last expression is the result; \
-`return` works too. `log(value)` shows more. `console.log` does not reach you: it goes to a buffer that \
-`console.tail(n)` reads.
+`return` works too. `log(value)` shows more. `console.log` does not reach you: it goes to a buffer, and \
+`console.tail(n)` gives the last n lines that the buffer still holds.
 - Every tool below is a global function, also when it is not in your tool list. It takes one object. Where your \
 instructions name a tool that is not in your tool list, call it here.
 - A tool call that fails gives `{error}`; it does not throw. {connector_errors}When the user declines a call with no \
@@ -93,7 +94,7 @@ class EndedCall(NamedTuple):
     state: str
     # Whether the call may have changed something, and nobody knows.
     unsure: bool = False
-    # The start of what the script got, and the length of all of it.
+    # The start of what the script got, as JSON in one line, and the length of all of it.
     result: str = ""
     length: int = 0
 
@@ -208,27 +209,45 @@ def as_text(value: Any) -> str:
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
 
 
-def inert(text: str, *, one_line: bool = False) -> str:
-    """Keep text from a tool, a page, a file, an error or a person inside its place in a result.
+def json_line(value: Any) -> str:
+    """Write a value as JSON in one line, so that it is exact and cannot start a new row of a list.
 
     Args:
-        text: The text.
-        one_line: Whether its place is one line of a list.
+        value: JSON data.
 
     Returns:
-        The text without a tag that could open or close a part of the result. It keeps its length,
-        except that a line break becomes two characters when it must stay in one line.
+        The JSON text, with no line break of any kind.
     """
-    return _TAG.sub("‹", _LINE_BREAK.sub(r"\\n", text) if one_line else text)
+    text = json.dumps(value, ensure_ascii=False)
+    return _JSON_LINE_BREAK.sub(lambda found: f"\\u{ord(found[0]):04x}", text)
 
 
-def cut(text: str, size: int, where: str = "") -> str:
+def marked(blocks: Sequence[tuple[str, str]], token: str = "") -> str:
+    """Put each text between marks that no text can forge.
+
+    The model copies code from these texts, so they must stay exact. The marks
+    are safe instead: they hold a word that did not exist when the texts were written.
+
+    Args:
+        blocks: The name and the text of each block. An empty text gives no block.
+        token: The word of the marks. Default: a new one. Never use one again for another report.
+
+    Returns:
+        The blocks after a sentence that names the word, or an empty text when there is no block.
+    """
+    token = token or secrets.token_hex(4)
+    shown = [f"<{name} {token}>\n{text}\n</{name} {token}>" for name, text in blocks if text]
+    return "\n".join([f"In this result, only tags with {token} are from Skynet.", *shown]) if shown else ""
+
+
+def cut(text: str, size: int, where: str = "", token: str = "") -> str:
     """Cut the middle out of a long text.
 
     Args:
         text: The text.
         size: How much of it stays.
         where: How to read the full text.
+        token: The word of the report's marks (:func:`marked`), for a text of a block.
 
     Returns:
         The text, at most ``size`` characters of it and a note.
@@ -236,8 +255,9 @@ def cut(text: str, size: int, where: str = "") -> str:
     if len(text) <= size:
         return text
     head = int(size * _HEAD_SHARE)
-    note = f"\n\n... ({counted(len(text) - size, 'character', 'characters')} cut here{where}) ...\n\n"
-    return text[:head] + note + text[len(text) - (size - head) :]
+    note = f"{counted(len(text) - size, 'character', 'characters')} cut here{where}"
+    note = f"<cut {token}>{note}</cut {token}>" if token else f"({note})"
+    return f"{text[:head]}\n\n... {note} ...\n\n{text[len(text) - (size - head) :]}"
 
 
 def result_text(
@@ -254,8 +274,8 @@ def result_text(
 ) -> tuple[str, bool]:
     """Lay out what the model reads of a script's end.
 
-    Only ``note`` holds Skynet's own sentences. The other parts hold data, and
-    no text can open or close a part.
+    A text of a tool, a page, an error or a person is exact, except for a cut.
+    It has its own block, or it is JSON in one line of ``calls``.
 
     Args:
         printed: What the script logged, one text per value.
@@ -271,35 +291,37 @@ def result_text(
     Returns:
         The text, and whether a part of it is cut.
     """
-    end = cut(result, MAX_PART_CHARS, where)
-    logged = "\n".join(cut(part, MAX_PART_CHARS, where) for part in printed)
+    # Made only now, when the script can write nothing more.
+    token = secrets.token_hex(4)
+    end = cut(result, MAX_PART_CHARS, where, token)
+    logged = "\n".join(cut(part, MAX_PART_CHARS, where, token) for part in printed)
     room = MAX_OUTPUT_CHARS - len(end)
     is_cut = len(logged) > room or any(len(part) > MAX_PART_CHARS for part in [*printed, result])
     if len(logged) > room:
         # From the whole logs: a second cut would not count what the first one took.
-        logged = cut("\n".join(printed), room, where)
-    blocks = {
-        "log": logged,
-        "refused": _lines(refused),
-        "approved": _lines(comments),
-        "error" if failed else "result": end,
-        "unhandled": _lines(unhandled),
-        "calls": _lines(calls),
-        "note": _lines(notes),
-    }
-    return "\n".join(f"<{name}>\n{inert(text)}\n</{name}>" for name, text in blocks.items() if text), is_cut
+        logged = cut("\n".join(printed), room, where, token)
+    blocks = [
+        ("log", logged),
+        *(("refused", text) for text in refused),
+        *(("approved", text) for text in comments),
+        ("error" if failed else "result", end),
+        *(("unhandled", text) for text in unhandled),
+        ("calls", _lines(calls)),
+        ("note", _lines(notes)),
+    ]
+    return marked(blocks, token), is_cut
 
 
 def _lines(items: Sequence[str]) -> str:
     """Write a list with one line per item.
 
     Args:
-        items: The items.
+        items: The items. A name in them can hold a line break, and all other text is Skynet's or JSON.
 
     Returns:
         The lines.
     """
-    return "\n".join(inert(item, one_line=True) for item in items)
+    return "\n".join(_LINE_BREAK.sub(r"\\n", item) for item in items)
 
 
 def call_lines(calls: Sequence[EndedCall], results: bool) -> list[str]:
@@ -318,7 +340,7 @@ def call_lines(calls: Sequence[EndedCall], results: bool) -> list[str]:
         line = f"- {call.state}"
         kept = call.result[: _REPORT_CHARS // len(shown)] if results else ""
         if kept and len(kept) < call.length:
-            line += f" (the first {len(kept):,} of {counted(call.length, 'character', 'characters')})"
+            line += f" (the first {len(kept):,} of {counted(call.length, 'character', 'characters')} of its JSON)"
         lines.append(f"{line}: {kept}" if kept else line)
     return lines
 
@@ -343,7 +365,10 @@ def report_notes(report: dict[str, Any], *, calls: bool, quiet: bool, hidden: in
     if report.get("rejections"):
         notes.append("The unhandled block shows errors that the script did not handle. There can be more.")
     if report.get("console") and quiet:
-        notes.append("Console lines went to a buffer. `log(console.tail())` reads what it still holds.")
+        notes.append(
+            "Console lines went to a buffer. `log(console.tail(n))` shows the last n lines that it still holds, "
+            "or 50 with no n."
+        )
     if hidden:
         notes.append(f"{counted(hidden, 'log is', 'logs are')} not shown, because the script logged too much.")
     if images:

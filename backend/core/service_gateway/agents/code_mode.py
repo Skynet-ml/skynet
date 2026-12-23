@@ -44,8 +44,10 @@ from .code_mode_text import (
     EndedCall,
     as_text,
     call_lines,
+    counted,
     cut,
-    inert,
+    json_line,
+    marked,
     name_list,
     plain,
     report_notes,
@@ -331,12 +333,13 @@ class _Call:
         if self.open:
             self.state = "skipped" if self.state == "waiting" or self.held else "unsure"
 
-    def keep_result(self, text: str) -> None:
-        """Keep the start of what the script got.
+    def keep_result(self, value: Any) -> None:
+        """Keep the start of what the script got, for the report of a script that could not show it.
 
         Args:
-            text: All of it.
+            value: All of it, as JSON data.
         """
+        text = json_line(value)
         self.result, self.result_length = text[:2_000], len(text)
 
     def report(self) -> str:
@@ -640,7 +643,7 @@ class CodeMode:
         self._machine: SavedMachine | None = None
         self._notice = ""
         # A stop or a refusal also covers the other scripts of the same reply.
-        self._refused_reply = ""
+        self._refused_reply: list[tuple[str, str]] = []
 
     def bind(
         self,
@@ -668,7 +671,7 @@ class CodeMode:
 
     def new_reply(self) -> None:
         """Take note that the model reads the results so far and writes a new reply."""
-        self._refused_reply = ""
+        self._refused_reply = []
 
     async def step(self, body: dict[str, Any]) -> dict[str, Any]:
         """Answer one request of the extension.
@@ -887,7 +890,7 @@ class CodeMode:
             ``{"ok": True}``, or why the script may not run.
         """
         if self._refused_reply:
-            return {"ok": False, "error": self._refused_reply}
+            return {"ok": False, "error": marked(self._refused_reply)}
         title = description.strip() or next((line.strip() for line in code.splitlines() if line.strip()), "")[:80]
         script = self._scripts[run] = _Script(id=run, loop=asyncio.get_running_loop(), title=title)
         self._emit(
@@ -918,10 +921,11 @@ class CodeMode:
             self._finish(script, "stopped", "The script was stopped.", row_outcome("stopped", []))
             return {"ok": False, "error": "The script was stopped before it ran."}
         if refusal := review.result():
-            self._refused_reply = (
-                f"This script did not run, because an earlier one was refused: {inert(refusal, one_line=True)}"
-            )
-            text = f"The script did not run. {inert(refusal, one_line=True)}"
+            self._refused_reply = [
+                ("note", "This script did not run, because an earlier one was refused."),
+                ("refused", refusal),
+            ]
+            text = marked([("note", "The script did not run."), ("refused", refusal)])
             self._finish(script, "stopped", text, row_outcome("refused", []))
             return {"ok": False, "error": text}
         # The user's time to decide is not the script's time.
@@ -1074,7 +1078,7 @@ class CodeMode:
             detail = data.get("error") if isinstance(data, dict) else None
             return self._failed(call, as_text(detail or data), data)
         call.state = "ok"
-        call.keep_result(as_text(data))
+        call.keep_result(data)
         if self._images:
             found = result_images(value)
             room = MAX_IMAGES - len(script.images)
@@ -1203,6 +1207,8 @@ class CodeMode:
             # A failed script gives no image to the model.
             images=script.more_images + (len(script.images) if failed else 0),
         )
+        if more := script.refusals - len(script.refused):
+            notes.append(f"{counted(more, 'more call was', 'more calls were')} refused.")
         if report.get("reset") in _RESETS:
             notes.append(_RESETS[report["reset"]])
         if script.used:
@@ -1211,14 +1217,11 @@ class CodeMode:
         value = None if failed else report.get("value")
         main = (script.reason or error or "The script was stopped.") if failed else (value or {}).get("text", "")
         name = f"{OUTPUT_FOLDER}{script.id.removeprefix('code-')}.txt"
-        refused = list(script.refused)
-        if script.refusals > len(refused):
-            refused.append(f"and {script.refusals - len(refused)} more")
         text, was_cut = result_text(
             [part["text"] for part in printed],
             main,
             failed=failed,
-            refused=refused,
+            refused=script.refused,
             comments=script.comments,
             unhandled=[str(reason) for reason in report.get("rejections") or []],
             calls=calls,
@@ -1244,7 +1247,7 @@ class CodeMode:
             else "error"
         )
         if script.stopped_as in ("declined", "stopped"):
-            self._refused_reply = f"This script did not run. {script.reason}"
+            self._refused_reply = [("note", f"This script did not run. {script.reason}")]
         row = row_outcome(state, parts, error if state == "error" else "")
         self._finish(script, "stopped" if state in ("declined", "stopped") else "error", text, row)
         return {"ok": False, "error": text}
