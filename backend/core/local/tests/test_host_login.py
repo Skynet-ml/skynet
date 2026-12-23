@@ -5,14 +5,15 @@ from __future__ import annotations
 import asyncio
 import sys
 import textwrap
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
 from core.local import host_login
-from core.local.chat_providers import registry
+from core.local.chat_providers import kept_clis, registry
+from core.local.chat_providers.base import BackgroundEnded
 
 _FAKE_LOGIN = textwrap.dedent(
     """
@@ -137,6 +138,77 @@ async def test_cancel_stops_the_command(fake_cli: str) -> None:
     assert host_login.state(fake_cli) is None
     assert proc is not None
     assert proc.poll() is not None
+
+
+@pytest.fixture
+async def kept_ends() -> AsyncIterator[dict[str, list[BackgroundEnded]]]:
+    """Keep one CLI with open work for ``muse`` and one for another provider.
+
+    Yields:
+        The ends that each provider's chat hears.
+    """
+    ends: dict[str, list[BackgroundEnded]] = {"muse": [], "codex-cli": []}
+    for provider_id, heard in ends.items():
+        kept_clis.kept[provider_id] = kept_clis.KeptCli(
+            provider_id=provider_id,
+            proc=await asyncio.create_subprocess_exec("sleep", "60", start_new_session=True),
+            loop=asyncio.get_running_loop(),
+            open_tasks={"task"},
+            task_calls={"task": "call"},
+            on_background_end=heard.extend,
+        )
+    procs = [entry.proc for entry in kept_clis.kept.values()]
+    yield ends
+    kept_clis.kill_all()
+    kept_clis.sign_outs.clear()
+    await asyncio.gather(*(proc.wait() for proc in procs))
+
+
+async def test_a_new_login_stops_the_kept_clis_of_its_provider(
+    fake_cli: str, kept_ends: dict[str, list[BackgroundEnded]]
+) -> None:
+    """After a login that succeeds, no kept CLI holds the old login, and the chat hears why its work is lost."""
+    proc = kept_clis.kept[fake_cli].proc
+    await host_login.start(fake_cli)
+    await _wait(fake_cli, lambda s: _shown(fake_cli, "Type yes"))
+    assert set(kept_clis.kept) == {fake_cli, "codex-cli"}
+    host_login.write(fake_cli, "yes\r")
+    await _wait(fake_cli, lambda s: s["status"] == "done")
+    # The wizard closes as soon as it sees the success.
+    task = host_login._SESSIONS[fake_cli].task
+    await asyncio.to_thread(host_login.cancel, fake_cli)
+    assert task is not None
+    await asyncio.wait([task])
+    await asyncio.wait_for(proc.wait(), 5)
+    assert set(kept_clis.kept) == {"codex-cli"}
+    lost = [BackgroundEnded("call", "lost", kept_clis.LOST_SIGNED_OUT)]
+    assert kept_ends == {fake_cli: lost, "codex-cli": []}
+
+
+@pytest.mark.parametrize("how", ["failed", "cancelled", "install"])
+async def test_no_other_end_stops_a_kept_cli(
+    fake_cli: str, kept_ends: dict[str, list[BackgroundEnded]], how: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed or cancelled login leaves the old login in place, and an install changes no login."""
+    if how == "install":
+        monkeypatch.setitem(host_login.provider_choices.INSTALL_COMMANDS, fake_cli, "true")
+        monkeypatch.setitem(registry.PROVIDERS, fake_cli, _FakeCli())
+        await host_login.start(fake_cli, "install")
+    else:
+        await host_login.start(fake_cli)
+        await _wait(fake_cli, lambda s: _shown(fake_cli, "Type yes"))
+    session = host_login._SESSIONS[fake_cli]
+    if how == "failed":
+        host_login.write(fake_cli, "no\r")
+    elif how == "cancelled":
+        await asyncio.to_thread(host_login.cancel, fake_cli)
+    assert session.task is not None
+    await asyncio.wait([session.task], timeout=10)
+    assert session.task.done()
+    assert session.status == ("done" if how == "install" else "failed")
+    assert set(kept_clis.kept) == {fake_cli, "codex-cli"}
+    assert kept_ends == {fake_cli: [], "codex-cli": []}
+    assert not kept_clis.sign_outs
 
 
 async def test_overlapping_starts_leave_one_shell(fake_cli: str, monkeypatch: pytest.MonkeyPatch) -> None:

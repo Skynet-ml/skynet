@@ -291,7 +291,7 @@ atexit.register(kill_all)
 
 
 async def stop_provider(provider_id: str) -> None:
-    """Kill every kept CLI of one provider and its spare, so none keeps a login that the user signed out of.
+    """Kill every kept CLI of one provider and its spare, so none keeps a login that the user ended or replaced.
 
     A turn that runs now stops its CLI at its end, and a prewarm that runs now parks no spare.
 
