@@ -18,6 +18,7 @@ import dspy
 import httpx
 import pytest
 from fastapi import FastAPI
+from sqlalchemy import create_engine
 
 from core.api.auth import AuthenticatedUser, get_authenticated_user
 from core.api.routers import agent_history, generalist_agent
@@ -45,9 +46,10 @@ from core.local.tests import test_chat_provider_opencode_v2 as opencode_fakes
 from core.local.tests import test_chat_provider_pi as pi_fakes
 from core.local.tests import test_cli_login_folders as login_fakes
 from core.sandbox.environment import ExecResult
-from core.service_gateway.agents import cli_turn, local_command_runner
+from core.service_gateway.agents import cli_turn
 from core.service_gateway.agents.agent_program import SUBMIT_TOOL
-from core.service_gateway.agents.local_command_runner import LOST_APP_CLOSED, mark_app_closing
+from core.service_gateway.agents.chat_stop import TurnCause, TurnEnd
+from core.service_gateway.agents.local_command_runner import LOST_APP_CLOSED, STOPPED_BY_USER
 
 fake_cli = claude_fakes.fake_cli
 fake_codex = codex_fakes.fake_codex
@@ -388,7 +390,6 @@ def chat(
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
     monkeypatch.setattr(agent_history, "local_workspace", lambda _chat: tmp_path)
-    monkeypatch.setattr(local_command_runner, "_app_closing", False)
     if provider_id == "claude-code":
         request.getfixturevalue("fake_cli")
         program = tmp_path / "claude"
@@ -539,77 +540,83 @@ async def test_open_work_is_lost_with_its_cli(chat: _Chat, how: str) -> None:
 
 
 @pytest.mark.parametrize("provider_id", KEPT)
-async def test_a_cli_that_ends_while_the_app_closes_is_lost_with_the_app(chat: _Chat) -> None:
-    """A stop signal can end the kept CLI before the app, and its work has the same reason then.
+async def test_a_kept_cli_that_the_app_quit_ends_is_lost_with_the_app(chat: _Chat) -> None:
+    """The quit ends the kept CLI itself, so it knows the cause.
 
     Args:
         chat: The chat.
     """
     await chat.turn()
     [call] = chat.cli.calls
-    [entry] = kept_clis.kept.values()
-    mark_app_closing()
-    os.killpg(entry.proc.pid, signal.SIGKILL)
+    kept_clis.quit_all()
     await codex_fakes._until(lambda: bool(chat.ends))
     assert chat.states()[call] == (True, "lost", LOST_APP_CLOSED)
 
 
-@pytest.mark.parametrize("how", ["quit", "stop"])
+@pytest.mark.parametrize(
+    ("cause", "reasons"),
+    [
+        ("closed", {LOST_APP_CLOSED}),
+        ("lost", {kept_clis.LOST_TURN_ENDED, kept_clis.LOST_CLI_CLOSED}),
+        ("stopped", {STOPPED_BY_USER, kept_clis.LOST_CLI_CLOSED}),
+    ],
+)
 @pytest.mark.parametrize("provider_id", CLIS)
-async def test_work_of_a_cut_turn_says_what_cut_it(chat: _Chat, how: str) -> None:
-    """An app close loses the open work of every CLI; a user's Stop keeps its own state, also after a restart.
+async def test_work_of_a_cut_turn_says_what_cut_it(chat: _Chat, cause: TurnCause, reasons: set[str]) -> None:
+    """Only an app close names the app, for every CLI: a client that left or a user's Stop never does.
 
     Args:
         chat: The chat.
-        how: What cuts the turn.
+        cause: What cuts the turn.
+        reasons: The reasons that the row may give.
     """
     chat.holds = True
     turn = asyncio.create_task(chat.turn())
     await asyncio.wait_for(chat.has_row.wait(), 30)
-    if how == "quit":
-        mark_app_closing()
     turn.cancel()
     await asyncio.gather(turn, return_exceptions=True)
-    generalist_agent._end_cut_calls(chat.rows, {end.call_id for end in chat.ends})
-    [(call, state)] = chat.states().items()
-    if how == "quit":
-        assert state[1:] == ("lost", LOST_APP_CLOSED)
-    else:
-        assert (chat.rows[call]["status"], *state[1:]) == ("error", None, None)
+    [(call, row)] = chat.rows.items()
+    ends = generalist_agent._TurnEnds(create_engine("sqlite://"), "c-1", TurnEnd(cause=cause))
+    ends.record(chat.ends)
+    held = {end["data"]["id"]: end["data"] for end in ends.held()}
+    generalist_agent._end_cut_call(row, cause, 1, held)
+    end = held.get(call, row["payload"])
+    assert row["status"] != "running"
+    # A stopped subagent has a flag of its own and no reason.
+    assert (STOPPED_BY_USER if end.get("stopped") else end["backgroundReason"]) in reasons
 
 
 @pytest.mark.parametrize(
-    ("status", "how", "expected"),
+    ("status", "cause", "known", "expected"),
     [
-        ("done", "stop", ("done", "lost", kept_clis.LOST_CLI_CLOSED)),
-        ("done", "quit", ("done", "lost", LOST_APP_CLOSED)),
-        ("done", "end is known", ("done", None, None)),
-        ("done", "cli stays", ("done", None, None)),
-        ("running", "stop", ("error", None, None)),
-        ("running", "quit", ("done", "lost", LOST_APP_CLOSED)),
-        ("running", "stopped before the quit", ("error", None, None)),
-        ("error", "quit", ("error", None, None)),
+        ("done", "stopped", False, ("done", "lost", kept_clis.LOST_CLI_CLOSED)),
+        ("done", "lost", False, ("done", "lost", kept_clis.LOST_CLI_CLOSED)),
+        ("done", "closed", False, ("done", "lost", LOST_APP_CLOSED)),
+        # Its end waits for the reply, or its CLI stays.
+        ("done", "closed", True, ("done", None, None)),
+        ("running", "stopped", False, ("done", "cancelled", STOPPED_BY_USER)),
+        ("running", "lost", False, ("done", "lost", kept_clis.LOST_TURN_ENDED)),
+        ("running", "closed", False, ("done", "lost", LOST_APP_CLOSED)),
+        ("running", "failed", False, ("error", None, None)),
+        ("error", "closed", False, ("error", None, None)),
     ],
 )
 def test_a_cut_call_keeps_a_known_end(
-    monkeypatch: pytest.MonkeyPatch, status: str, how: str, expected: tuple[str, str | None, str | None]
+    status: str, cause: TurnCause, known: bool, expected: tuple[str, str | None, str | None]
 ) -> None:
-    """Only open work with no known end is lost: a Stop, a failure, a held end and a kept CLI stay as they are.
+    """Only open work with no known end is lost, and only an app close blames the app.
 
     Args:
-        monkeypatch: Sets what the app knows.
         status: The call's state at the cut.
-        how: What cuts the turn, or what is known about the call.
+        cause: What cuts the turn.
+        known: Whether the end is known, or still to come from a CLI that stays.
         expected: The stored status, end and reason.
     """
-    monkeypatch.setattr(local_command_runner, "_app_closing", "quit" in how)
-    monkeypatch.setattr(generalist_agent, "_STOPPED_CALLS", {"c": 0.0} if how.startswith("stopped") else {})
-    monkeypatch.setattr(generalist_agent, "open_background_calls", lambda: {"c"} if how == "cli stays" else set())
     payload = {"kind": "command", **({} if status == "running" else {"background": True})}
-    calls: dict[str, dict[str, Any]] = {"c": {"id": "c", "tool": "Bash", "status": status, "payload": payload}}
-    generalist_agent._end_cut_calls(calls, {"c"} if how == "end is known" else set())
-    stored = calls["c"]["payload"]
-    assert (calls["c"]["status"], stored.get("backgroundEnd"), stored.get("backgroundReason")) == expected
+    call: dict[str, Any] = {"id": "c", "tool": "Bash", "status": status, "payload": payload}
+    generalist_agent._end_cut_call(call, cause, 1, {"c"} if known else ())
+    stored = call["payload"]
+    assert (call["status"], stored.get("backgroundEnd"), stored.get("backgroundReason")) == expected
 
 
 @pytest.mark.parametrize(

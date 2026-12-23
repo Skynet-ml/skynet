@@ -25,6 +25,7 @@ from core.async_tasks import log_failure
 from core.local.chat_providers.base import BackgroundEnded, SubagentOutcome
 from core.service_gateway.agents.command_groups import end_session as end_session_processes
 from core.service_gateway.agents.command_groups import forget, remember, started_groups
+from core.service_gateway.agents.local_command_runner import LOST_APP_CLOSED
 
 # Why background work was lost with its CLI. The panel has the words for each code.
 LOST_CLI_CLOSED = "cli_closed"
@@ -401,7 +402,7 @@ def quit_all() -> None:
     for session_id, entry in list(kept.items()):
         del kept[session_id]
         kill(entry)
-        tell_lost(entry, LOST_CLI_CLOSED)
+        tell_lost(entry, LOST_APP_CLOSED)
 
 
 async def stop_provider(provider_id: str) -> None:

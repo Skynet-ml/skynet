@@ -44,7 +44,7 @@ _TASK_LINE_CHARS = 200
 # Text from a model could close the block it stands in, and Codex loads a skill for each ``$name`` in a message.
 _QUOTE_ESCAPES = str.maketrans({"<": "\\u003c", ">": "\\u003e", "&": "\\u0026", "$": "\\u0024"})
 AGENT_STOPPED_REPORT = "You stopped this subagent before it finished."
-LOST_REPORT = "Skynet closed before this subagent finished, so its result is lost."
+LOST_REPORT = "This subagent was cut off before it finished, so its result is lost."
 
 RunState = Literal["working", "done", "failed", "stopped"]
 

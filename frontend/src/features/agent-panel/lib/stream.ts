@@ -414,6 +414,22 @@ export async function stopCliSubagent(
   }
 }
 
+/**
+ * Tell the server that the user stopped the turn. A stream that only closes looks like a closed
+ * app or a lost network, so the turn's open work would be saved as lost and not as stopped.
+ */
+export async function stopTurn(steerKey: string, source: ApiSource = "local"): Promise<void> {
+  try {
+    await fetchWithAuthRetry(agentUrl("/optimizations/generalist-agent/stop", source), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ steer_key: steerKey }),
+    });
+  } catch {
+    // The caller closes the stream next, which ends the turn too.
+  }
+}
+
 /** The composer options a draft's CLI starts with; they must match the first turn's. */
 export type CliPrewarmRequest = Pick<
   GeneralistAgentRequest,

@@ -20,9 +20,11 @@ from core.api.routers.agent_history import conversation_detail
 from core.api.tests.test_generalist_persistence import _CONV_ID, _helper_turn
 from core.api.tests.turn_ends import TURN_KINDS
 from core.constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
+from core.local.chat_providers import kept_clis
 from core.models import ModelConfig
 from core.service_gateway.agents import cli_turn, pi_bridge
 from core.service_gateway.agents import generalist as generalist_module
+from core.service_gateway.agents.chat_stop import TurnEnd, stoppable_turn
 from core.service_gateway.agents.local_command_runner import LOST_APP_CLOSED, allow_commands
 from core.service_gateway.agents.subagent_runs import (
     SUBAGENT_BEGAN_EVENT,
@@ -506,7 +508,8 @@ def test_a_stored_running_subagent_reads_as_lost_and_can_not_be_missed() -> None
     calls = lost_calls([running, known])
     assert [call["status"] for call in calls] == ["error", "done"]
     assert calls[0]["payload"]["backgroundEnd"] == "lost"
-    assert calls[0]["payload"]["backgroundReason"] == "app_closed"
+    # Nothing recorded why the turn was cut off, so the row names no cause.
+    assert "backgroundReason" not in calls[0]["payload"]
     assert "backgroundEnd" not in calls[1]["payload"]
     assert running["status"] == "running"
     notices = stored_notices(calls)
@@ -540,17 +543,26 @@ def _shown_helper(engine: Engine) -> tuple[Any, ...]:
     return call["status"], *(payload.get(key) for key in keys)
 
 
-_LOST = ("error", None, "lost", LOST_APP_CLOSED, LOST_REPORT)
+def _lost(reason: str | None) -> tuple[Any, ...]:
+    """Give what a lost subagent shows.
+
+    Args:
+        reason: The stored reason.
+
+    Returns:
+        The values of :func:`_shown_helper`.
+    """
+    return "error", None, "lost", reason, LOST_REPORT
 
 
 @pytest.mark.parametrize("kind", TURN_KINDS)
 @pytest.mark.parametrize(
     ("how", "expected"),
     [
-        ("quit", _LOST),
-        ("quit after the reply", _LOST),
-        ("crash", _LOST),
-        ("cancelled request", ("error", None, None, None, None)),
+        ("quit", _lost(LOST_APP_CLOSED)),
+        ("quit after the reply", _lost(LOST_APP_CLOSED)),
+        ("crash", _lost(None)),
+        ("cancelled request", _lost(kept_clis.LOST_TURN_ENDED)),
         ("user stop", ("done", True, None, None, "stopped")),
         ("failure", ("error", None, None, None, "limit reached")),
         ("failure while the app quits", ("error", None, None, None, "limit reached")),
@@ -609,25 +621,27 @@ async def test_a_helper_keeps_its_true_end_however_the_turn_ends(
             app_module._graceful_shutdown_handler(None, None, signal.SIGTERM, None)
 
     until = "The reply" if how == "quit after the reply" else "Found one bug."
-    wrapped, _ = await _helper_turn(wrapper_engine, turn())
+    end = TurnEnd(owner="ada")
+    wrapped, _ = await _helper_turn(wrapper_engine, turn(), end)
     try:
-        async for event in wrapped:
-            if event["data"].get("chunk") != until:
-                continue
-            if how == "user stop":
-                assert get_subagent_stops().stop(helpers.runs.all()[0].call_id, "ada") == "stopped"
-            elif how.startswith("failure"):
-                if how != "failure":
-                    quit_app()
-                helpers.error = RuntimeError("limit reached")
-                helpers.release.set()
-            else:
-                break
-        if how == "crash":
-            shown = _shown_helper(wrapper_engine)
-        elif how.startswith("quit"):
-            quit_app()
-        await wrapped.aclose()
+        with stoppable_turn(_CONV_ID, end):
+            async for event in wrapped:
+                if event["data"].get("chunk") != until:
+                    continue
+                if how == "user stop":
+                    assert get_subagent_stops().stop(helpers.runs.all()[0].call_id, "ada") == "stopped"
+                elif how.startswith("failure"):
+                    if how != "failure":
+                        quit_app()
+                    helpers.error = RuntimeError("limit reached")
+                    helpers.release.set()
+                else:
+                    break
+            if how == "crash":
+                shown = _shown_helper(wrapper_engine)
+            elif how.startswith("quit"):
+                quit_app()
+            await wrapped.aclose()
     finally:
         allow_commands()
     if how != "crash":

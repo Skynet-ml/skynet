@@ -48,6 +48,7 @@ import {
   streamCompaction,
   streamGeneralistAgent,
   stopCliSubagent,
+  stopTurn,
   submitUserInput,
   type ReconnectProgress,
   type SavedTimes,
@@ -275,6 +276,11 @@ const SUBMIT_TOOLS: ReadonlySet<string> = new Set(["submit_unified_run_optimize_
 // fan-out would starve every other API call to the backend. Runs beyond the
 // cap wait in a FIFO queue and start automatically as slots free up.
 const MAX_PARALLEL_STREAMS = 4;
+
+// The abort reason of a turn that the user stopped or replaced. Every other abort only leaves the turn.
+const USER_STOP = new DOMException("The user stopped the turn.", "AbortError");
+// A stopped turn's connection closes after this time even when the server did not answer the stop.
+const STOP_WAIT_MS = 2_000;
 
 // The first session's key; ``keyCounterRef`` therefore starts at 1.
 const INITIAL_SESSION_KEY = "session-0";
@@ -866,6 +872,17 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const rt = getRuntime(key);
       const controller = new AbortController();
       rt.controller = controller;
+      // The chat stops at once. The connection closes after the server knows that the user stopped the turn.
+      const connection = new AbortController();
+      controller.signal.addEventListener("abort", () => {
+        // A turn that did not start has no work to end, and an open connection could still send it.
+        if (controller.signal.reason !== USER_STOP || !rt.started) return connection.abort();
+        const closing = setTimeout(() => connection.abort(), STOP_WAIT_MS);
+        void stopTurn(steerKey, source).then(() => {
+          clearTimeout(closing);
+          connection.abort();
+        });
+      });
       rt.started = false;
       rt.replyBuf = "";
       rt.turnStart = Math.max(0, (sessionsRef.current.get(key)?.messages.length ?? 1) - 1);
@@ -1038,7 +1055,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             ...(!saved && run.workspace ? { workspace: rawWorkspace(run.workspace)! } : {}),
           },
           {
-            signal: controller.signal,
+            signal: connection.signal,
             onReconnect: (progress) => {
               if (settled) return;
               patchSession(key, { reconnect: progress });
@@ -1537,7 +1554,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       if (rt) {
         if (rt.controller)
           endComputerTurn(sessionsRef.current.get(key)?.conversationId, rt.started);
-        rt.controller?.abort();
+        rt.controller?.abort(USER_STOP);
         rt.controller = null;
         rt.pendingRun = null;
         rt.afterCompact = null;

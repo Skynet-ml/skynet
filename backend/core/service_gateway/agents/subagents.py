@@ -55,7 +55,6 @@ from ...api.model_catalog import REASONING_EFFORTS, CatalogModel
 from ...storage.models import AgentApprovalModel
 from .agent_program import SUBMIT_TOOL, AgentProgram, history_from_turns
 from .host_shell import USE_FOLDER_TOOL
-from .local_command_runner import LOST_APP_CLOSED
 from .pi_bridge import joined_turn_stop, own_turn_stop, turn_stopped
 from .pi_react import run_react_program_on_pi
 from .subagent_runs import (
@@ -245,6 +244,22 @@ class SubagentStops:
         if seen and state != "taken":
             raise StopUnconfirmedError
         return state == "taken"
+
+    def store_turn_stop(self, steer_key: str, owner: str) -> None:
+        """Store the user's Stop of a whole turn that another API task streams.
+
+        That task reads it with :meth:`take_stored_stop` when the client's connection ends.
+
+        Args:
+            steer_key: The turn's key.
+            owner: The username of the caller.
+        """
+        if self._engine is None:
+            return
+        try:
+            self._store_stop(_durable_stop_key(steer_key, owner))
+        except SQLAlchemyError:
+            logger.warning("Could not store a turn's stop for another API task", exc_info=True)
 
     def _store_stop(self, key: str) -> Literal["waiting", "taken"]:
         """Delete the old stop rows, then write a waiting stop, unless a subagent already took one under the key.
@@ -578,15 +593,16 @@ def stored_notices(calls: Iterable[Any]) -> tuple[SubagentNotice, ...]:
     return tuple(notices)
 
 
-def lost_calls(calls: Iterable[Any]) -> list[dict[str, Any]]:
+def lost_calls(calls: Iterable[Any], reason: str | None = None) -> list[dict[str, Any]]:
     """Give the calls of a turn that Skynet did not finish their true end.
 
     Args:
-        calls: The turn's subagent calls, as they were when Skynet closed.
+        calls: The turn's subagent calls, as they were when the turn was cut off.
+        reason: Why the turn was cut off; ``None`` when nothing recorded it, as after a crash.
 
     Returns:
         The calls. One that still worked is an error that says its result is lost, with the background state
-        and reason that the panel shows.
+        and the known reason that the panel shows.
     """
     return [
         {
@@ -597,7 +613,7 @@ def lost_calls(calls: Iterable[Any]) -> list[dict[str, Any]]:
                 **(call.get("payload") or {}),
                 "result": LOST_REPORT,
                 "backgroundEnd": "lost",
-                "backgroundReason": LOST_APP_CLOSED,
+                **({"backgroundReason": reason} if reason else {}),
             },
         }
         if call.get("status") == "running"

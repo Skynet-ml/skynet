@@ -69,17 +69,27 @@ export function shiftPastDropped<S extends { toolsBefore: number }>(
 }
 
 /**
- * End the rows of a stopped turn: placeholders go, started calls fail now.
+ * End the rows of a stopped turn: placeholders go, and started calls end now.
+ * A subagent or a command says that the user stopped it, as the saved turn does.
  * A stopped stream sends no `tool_end`, and a row left running kept the
  * turn's "Working for" header counting while the agent waited on the user.
  * Work that its CLI runs only during the reply ends with it.
  */
 export function stopToolCalls(calls: readonly AgentToolCall[], now: number): AgentToolCall[] {
   return dropPendingToolCalls(calls).map((row) => {
-    if (row.status === "running") return { ...row, status: "error", endedAt: now };
-    if (row.payload?.background !== true || row.payload.stoppable !== false || row.payload.backgroundEnd) return row;
-    const lost = { backgroundEnd: "lost", backgroundEndedAt: now, backgroundReason: "cli_closed" };
-    return { ...row, payload: { ...row.payload, ...lost } };
+    if (row.status !== "running") {
+      if (row.payload?.background !== true || row.payload.stoppable !== false || row.payload.backgroundEnd) return row;
+      const lost = { backgroundEnd: "lost", backgroundEndedAt: now, backgroundReason: "cli_closed" };
+      return { ...row, payload: { ...row.payload, ...lost } };
+    }
+    if (row.payload?.kind === "subagent") {
+      return { ...row, status: "done", endedAt: now, payload: { ...row.payload, stopped: true } };
+    }
+    if (row.payload?.kind === "command" || row.tool === "exec_command") {
+      const stopped = { background: true, backgroundEnd: "cancelled", backgroundEndedAt: now, backgroundReason: "user" };
+      return { ...row, status: "done", endedAt: now, payload: { ...row.payload, ...stopped } };
+    }
+    return { ...row, status: "error", endedAt: now };
   });
 }
 

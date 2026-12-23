@@ -84,8 +84,6 @@ LOST_WORKSPACE_CLOSED = "workspace_closed"
 
 # Set while the app quits, so a command that starts then ends at once.
 _quitting = threading.Event()
-# Set from the stop signal on. A plain bool, because a signal handler must not take a lock.
-_app_closing = False
 # The stop of each running local command of this process, by its shell's pid.
 _running: dict[int, Callable[[str], None]] = {}
 # The chats that this process deleted. The server makes every chat id once, so none comes back.
@@ -736,24 +734,7 @@ def quit_commands() -> None:
 
 def allow_commands() -> None:
     """Let commands start again, after a new start of the app in this process."""
-    global _app_closing
-    _app_closing = False
     _quitting.clear()
-
-
-def mark_app_closing() -> None:
-    """Record the stop signal, so a turn that the server then cuts off knows why. It ends no command."""
-    global _app_closing
-    _app_closing = True
-
-
-def app_closing() -> bool:
-    """Tell whether this process got its stop signal.
-
-    Returns:
-        ``True`` from the signal until a new start of the app.
-    """
-    return _app_closing
 
 
 def _real(path: Path | str) -> str:

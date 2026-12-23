@@ -23,8 +23,8 @@ from core.api.tests.test_agent_history_router import _ALICE, _client, _MemStore,
 from core.config import settings
 from core.local.chat_providers import kept_clis
 from core.local.chat_providers.base import BackgroundEnded
-from core.service_gateway.agents import host_shell, local_command_runner
-from core.service_gateway.agents.local_command_runner import SessionTable, mark_app_closing
+from core.service_gateway.agents import host_shell
+from core.service_gateway.agents.local_command_runner import SessionTable
 from core.storage.models import AgentMessageModel
 
 _End = tuple[str | None, str | None]
@@ -180,7 +180,6 @@ async def _end_work(cause: str, entry: _Cli) -> None:
     elif cause == "sign-out":
         await kept_clis.stop_provider("fake")
     elif cause == "quit":
-        mark_app_closing()
         kept_clis.quit_all()
     elif cause == "crash":
         kept_clis.kill_all()
@@ -201,7 +200,6 @@ def chat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[TestClient, _
     """
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
-    monkeypatch.setattr(local_command_runner, "_app_closing", False)
     return _client(_ALICE)
 
 
