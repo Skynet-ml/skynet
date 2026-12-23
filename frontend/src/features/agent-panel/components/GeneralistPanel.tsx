@@ -2203,6 +2203,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       </div>
 
       <Composer
+        chatKey={chatView.key}
         value={draft}
         streamingHue={hue}
         onChange={setDraft}

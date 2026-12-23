@@ -1,0 +1,248 @@
+/*
+ * Mounts the share dialogs in jsdom as the Mac app does, with a linked hosted account.
+ * share-dialog.render.test.ts runs this file through jiti inside
+ * `npm run test:unit`. To run it by hand from frontend/:
+ * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
+ */
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { after, test } from "node:test";
+import * as React from "react";
+import { JSDOM } from "jsdom";
+import { buildActiveCatalog } from "@/shared/lib/messages.server";
+
+// CSS has no behavior in this DOM test.
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.endsWith(".css")) return { shortCircuit: true, url: "data:text/javascript," };
+    return nextResolve(specifier, context);
+  },
+});
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "http://localhost/",
+  pretendToBeVisual: true,
+});
+Object.assign(dom.window, {
+  __APP_MESSAGES__: buildActiveCatalog("en"),
+  __APP_ENV__: {
+    apiUrl: "http://localhost:8000",
+    appVersion: "1",
+    localMode: true,
+    hostedAppUrl: "https://app.test",
+  },
+});
+Object.assign(globalThis, {
+  React,
+  window: dom.window,
+  Event: dom.window.Event,
+  CustomEvent: dom.window.CustomEvent,
+  MouseEvent: dom.window.MouseEvent,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  IS_REACT_ACT_ENVIRONMENT: true,
+  // The session provider listens on a BroadcastChannel, which keeps Node alive after the tests.
+  BroadcastChannel: undefined,
+  ResizeObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+});
+// Radix reads many DOM classes as globals.
+for (const name of Object.getOwnPropertyNames(dom.window)) {
+  if (name in globalThis) continue;
+  Object.defineProperty(globalThis, name, {
+    configurable: true,
+    get: () => (dom.window as unknown as Record<string, unknown>)[name],
+  });
+}
+
+let calls: string[] = [];
+let statusFails = false;
+globalThis.fetch = ((input: string, init?: RequestInit) => {
+  const path = input.replace("http://localhost:8000", "");
+  calls.push(`${init?.method ?? "GET"} ${path}`);
+  const json = (body: unknown, status = 200) =>
+    Promise.resolve(new Response(JSON.stringify(body), { status }));
+  if (path === "/local/hosted-link/status")
+    return statusFails
+      ? json({ detail: "down" }, 500)
+      : json({ linked: true, account_email: "me@x.test" });
+  if (path === "/local/hosted-link/whoami") return json({ email: "me@x.test", name: "Me" });
+  const id = /\/(?:conversations|optimizations)\/([^/]+)\/(?:sharing|visibility)/.exec(path)?.[1];
+  if (!id) return json({});
+  return json({
+    is_private: true,
+    general_access: "anyone",
+    general_role: "viewer",
+    token: `tok-${id}`,
+    owner: "me@x.test",
+    members: [{ username: `friend-of-${id}`, role: "viewer" }],
+  });
+}) as typeof fetch;
+
+const { createRoot } = await import("react-dom/client");
+const { SessionProvider } = await import("next-auth/react");
+const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
+const { ObjectShareDialog } = await import("./share-dialog");
+const { ChatShareDialog } = await import("@/features/agent-panel/components/ChatShareDialog");
+const { ShareDialog } = await import("@/features/optimizations/components/ShareDialog");
+const api = await import("@/shared/lib/api");
+
+after(() => dom.window.close());
+
+const noop = () => {};
+const linkReads = () => calls.filter((call) => call.includes("/local/hosted-link/")).length;
+const dialogText = () => document.querySelector('[role="dialog"]')?.textContent ?? "";
+
+/** Mount nodes in one root, so a second `show` updates the same dialog. */
+function mount() {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  return {
+    show: (node: React.ReactNode) =>
+      React.act(async () => {
+        root.render(
+          <SessionProvider
+            session={{ user: { email: "local@example.test" }, expires: "2099-01-01" }}
+            refetchOnWindowFocus={false}
+          >
+            <TooltipProvider>{node}</TooltipProvider>
+          </SessionProvider>,
+        );
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }),
+    unmount: async () => {
+      await React.act(async () => root.unmount());
+      container.remove();
+    },
+  };
+}
+
+void test("closed share dialogs do not read the hosted link", async () => {
+  const { show, unmount } = mount();
+  calls = [];
+  await show(
+    ["r1", "r2", "r3"].map((id) => (
+      <ShareDialog key={id} optimizationId={id} open={false} onOpenChange={noop} hideTrigger />
+    )),
+  );
+  assert.deepEqual(calls, []);
+  await unmount();
+});
+
+void test("opening the dialog reads the link again after a failed read", async () => {
+  const { show, unmount } = mount();
+  const chat = (open: boolean) => (
+    <ChatShareDialog conversationId="hosted:c1" open={open} onOpenChange={noop} />
+  );
+  statusFails = true;
+  await show(chat(true));
+  assert.doesNotMatch(dialogText(), /\(you\)/i);
+  await show(chat(false));
+  statusFails = false;
+  calls = [];
+  await show(chat(true));
+  assert.ok(linkReads() > 0, calls.join("\n"));
+  assert.match(dialogText(), /\(you\)/i);
+  await unmount();
+});
+
+void test("the dialog shows the sharing state of the item it opens on", async () => {
+  const chat = (id: string, open: boolean) => (
+    <ChatShareDialog conversationId={id} open={open} onOpenChange={noop} />
+  );
+  const run = (id: string, open: boolean) => (
+    <ShareDialog optimizationId={id} source="hosted" open={open} onOpenChange={noop} hideTrigger />
+  );
+  for (const [item, first, second] of [
+    [chat, "hosted:a", "hosted:b"],
+    [run, "a", "b"],
+  ] as const) {
+    const { show, unmount } = mount();
+    await show(item(first, true));
+    assert.match(dialogText(), /friend-of-a/);
+    await show(item(first, false));
+    await show(item(second, false));
+    await show(item(second, true));
+    assert.match(dialogText(), /friend-of-b/);
+    assert.doesNotMatch(dialogText(), /friend-of-a|tok-a/);
+    await unmount();
+  }
+});
+
+void test("a hosted run shares through the hosted proxy with a hosted link", async () => {
+  const { show, unmount } = mount();
+  calls = [];
+  await show(
+    <ShareDialog optimizationId="r9" source="hosted" open onOpenChange={noop} hideTrigger />,
+  );
+  assert.ok(calls.includes("GET /local/hosted/optimizations/r9/sharing"), calls.join("\n"));
+  assert.match(dialogText(), /https:\/\/app\.test\/share\/tok-r9/);
+  await unmount();
+});
+
+void test("a run on this Mac keeps only its Explore row", async () => {
+  const { show, unmount } = mount();
+  calls = [];
+  await show(<ShareDialog optimizationId="r9" open onOpenChange={noop} hideTrigger />);
+  assert.ok(calls.includes("GET /optimizations/r9/sharing"), calls.join("\n"));
+  assert.doesNotMatch(dialogText(), /friend-of-r9|tok-r9/);
+  assert.ok(document.querySelector('[role="dialog"] [role="combobox"]'));
+  await unmount();
+});
+
+void test("each run sharing call goes to the source of the run", async () => {
+  const member = { username: "pal@x.test", role: "viewer" } as const;
+  for (const [source, prefix] of [
+    ["hosted", "/local/hosted"],
+    ["local", ""],
+  ] as const) {
+    calls = [];
+    await api.getSharing("r9", source);
+    await api.putSharing("r9", { general_access: "anyone" }, source);
+    await api.setOptimizationVisibility("r9", true, source);
+    await api.addShareMember("r9", member, source);
+    await api.updateShareMember("r9", member.username, { role: "editor" }, source);
+    await api.removeShareMember("r9", member.username, source);
+    await api.transferOwnership("r9", member.username, source);
+    const run = `${prefix}/optimizations/r9`;
+    assert.deepEqual(calls, [
+      `GET ${run}/sharing`,
+      `PUT ${run}/sharing`,
+      `PUT ${run}/visibility`,
+      `POST ${run}/sharing/members`,
+      `PATCH ${run}/sharing/members/pal%40x.test`,
+      `DELETE ${run}/sharing/members/pal%40x.test`,
+      `POST ${run}/sharing/transfer`,
+    ]);
+  }
+});
+
+void test("only a chat gets the Web mode advice", async () => {
+  const unused = () => Promise.reject(new Error("a local item makes no sharing call"));
+  for (const kind of ["chat", "artifact"] as const) {
+    const { show, unmount } = mount();
+    await show(
+      <ObjectShareDialog
+        target={{
+          kind,
+          load: unused,
+          put: unused,
+          addMember: unused,
+          updateMember: unused,
+          removeMember: unused,
+          transfer: unused,
+          linkPath: (token) => `/${token}`,
+        }}
+        open
+        onOpenChange={noop}
+        hideTrigger
+      />,
+    );
+    assert.match(dialogText(), /Local items cannot be shared/);
+    assert.equal(/Web mode/.test(dialogText()), kind === "chat", dialogText());
+    await unmount();
+  }
+});

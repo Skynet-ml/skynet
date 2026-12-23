@@ -7,6 +7,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 
+import { THREAD_JUMP_EVENT } from "./scroll-position";
 import { RAIL_MIN_ITEMS, currentRange, markProgress } from "./message-rail";
 
 /** One user message on the rail; `index` is its place in the chat's messages. */
@@ -47,9 +48,8 @@ function fromEditable(target: EventTarget | null): boolean {
 /**
  * Codex's user message rail: a column of short marks in the empty space at the start of
  * the chat column, one for each user message. A mark grows on hover with its neighbors and
- * shows a card with the message and the start of its reply. A click jumps to its turn (at
- * once when the turn is more than a screen away), and dragging along the rail scrubs
- * through the turns. Alt+Up and Alt+Down step through the turns from the keyboard.
+ * shows a card with the message and the start of its reply. A click scrolls smoothly to its
+ * turn, as the jump-to-latest button does, and dragging along the rail scrubs through the turns. Alt+Up and Alt+Down step through the turns from the keyboard.
  */
 export function UserMessageRail({
   items,
@@ -150,9 +150,8 @@ export function UserMessageRail({
       if (!root || !turn) return;
       // The thread scrolls by itself, so the page around it stays put; 16 px matches its padding.
       const offset = turn.getBoundingClientRect().top - root.getBoundingClientRect().top;
-      // Codex jumps at once to a turn more than a screen away: a long smooth scroll only blurs.
-      const far = Math.abs(offset) > root.clientHeight;
-      const smooth = mode === "click" && !far && !reduceMotion;
+      const smooth = mode === "click" && !reduceMotion;
+      root.dispatchEvent(new Event(THREAD_JUMP_EVENT));
       root.scrollTo({ top: root.scrollTop + offset - 16, behavior: smooth ? "smooth" : "instant" });
       if (mode === "scrub") return;
       // The bubble lights up and fades back to its own colour, so the eye finds the turn.

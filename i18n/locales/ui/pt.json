@@ -4977,5 +4977,6 @@
   "settings.security.load_failed": "Não foi possível carregar as configurações de segurança.",
   "share.local.linked_title": "Os itens locais não podem ser partilhados",
   "share.local.linked_body": "Este item está guardado neste computador, por isso outras pessoas não podem abrir uma ligação para ele. Para partilhar, use um item no modo Web.",
+  "share.local.linked_body_no_web": "Este item está guardado neste computador, por isso outras pessoas não podem abrir uma ligação para ele.",
   "agent.terminal.name": "Terminal {n}"
 }

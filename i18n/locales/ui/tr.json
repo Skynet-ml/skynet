@@ -4977,5 +4977,6 @@
   "settings.security.load_failed": "Güvenlik ayarları yüklenemedi.",
   "share.local.linked_title": "Yerel öğeler paylaşılamaz",
   "share.local.linked_body": "Bu öğe bu bilgisayarda saklanıyor, bu yüzden başkaları ona giden bir bağlantıyı açamaz. Paylaşmak için Web modundaki bir öğeyi kullanın.",
+  "share.local.linked_body_no_web": "Bu öğe bu bilgisayarda saklanıyor, bu yüzden başkaları ona giden bir bağlantıyı açamaz.",
   "agent.terminal.name": "Terminal {n}"
 }

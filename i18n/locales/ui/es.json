@@ -4977,5 +4977,6 @@
   "settings.security.load_failed": "No se pudo cargar la configuración de seguridad.",
   "share.local.linked_title": "Los elementos locales no se pueden compartir",
   "share.local.linked_body": "Este elemento está guardado en este ordenador, así que otras personas no pueden abrir un enlace a él. Para compartir, usa un elemento en modo Web.",
+  "share.local.linked_body_no_web": "Este elemento está guardado en este ordenador, así que otras personas no pueden abrir un enlace a él.",
   "agent.terminal.name": "Terminal {n}"
 }
