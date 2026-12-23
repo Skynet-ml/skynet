@@ -1262,3 +1262,48 @@ def test_the_stop_route_ends_a_command_of_the_callers_chat_only(
     assert not killed
     assert stop("call-1", "mine") == (200, {"outcome": "cancelled"})
     assert killed == [True]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "open_calls", "status"),
+    [("cancelled", set(), 200), (None, {"call-1"}, 409), (None, set(), 404)],
+)
+def test_the_stop_route_reaches_work_that_a_kept_cli_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, outcome: str | None, open_calls: set[str], status: int
+) -> None:
+    """A row's Stop asks the chat's CLI, and says so when the CLI does not confirm the end (B-3).
+
+    Args:
+        monkeypatch: Sets the mode and replaces the CLI.
+        tmp_path: Holds the database and the app's state.
+        outcome: What the CLI answers.
+        open_calls: The calls that the CLI still runs.
+        status: The expected answer.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    asked: list[tuple[str, str]] = []
+
+    async def stop(conversation_id: str, call_id: str) -> str | None:
+        """Record the stop and answer as the CLI does.
+
+        Args:
+            conversation_id: The chat.
+            call_id: The call.
+
+        Returns:
+            The outcome.
+        """
+        asked.append((conversation_id, call_id))
+        return outcome
+
+    monkeypatch.setattr(agent_mod, "stop_cli_background_call", stop)
+    monkeypatch.setattr(agent_mod, "open_background_calls", lambda: open_calls)
+    app = FastAPI()
+    app.include_router(agent_mod.create_generalist_agent_router(job_store=_ChatStore(tmp_path)))
+    bypass_auth(app)
+    response = TestClient(app).post(
+        "/optimizations/generalist-agent/subagent-stop", json={"call_id": "call-1", "conversation_id": "mine"}
+    )
+    assert response.status_code == status
+    assert asked == [("mine", "call-1")]

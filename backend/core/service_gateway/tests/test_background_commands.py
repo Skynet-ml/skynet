@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from core.config import settings
 from core.sandbox.environment import ExecResult
-from core.service_gateway.agents import attachment_sandbox, background_calls, command_groups, host_shell
+from core.service_gateway.agents import attachment_sandbox, background_calls, cli_turn, command_groups, host_shell
 from core.service_gateway.agents import local_command_runner as runner_module
 from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner, _LocalFilesRunner, command_tools
 from core.service_gateway.agents.host_shell import HostCommandRunner, host_shell_tools
@@ -687,3 +687,20 @@ def test_the_chat_list_counts_running_commands_in_the_mac_app(
     assert background_calls.running_background_count("c-1") == (1 if local else 0)
     runner.stop_and_wait(runner.held()[-1], STOPPED_BY_USER)
     assert background_calls.running_background_count("c-1") == 0
+
+
+def test_the_chat_list_counts_the_tasks_of_its_kept_cli(
+    chat: tuple[Any, HostCommandRunner], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Claude's running tasks count for the chat that owns the CLI (B-11).
+
+    Args:
+        chat: The chat's database and runner.
+        monkeypatch: Replaces the kept CLI.
+    """
+    monkeypatch.setattr(cli_turn, "_own_session_id", lambda state_file: f"session-of-{state_file.parent.name}")
+    monkeypatch.setattr(
+        cli_turn, "running_background_calls", lambda session: {"a", "b"} if session == "session-of-c-1" else set()
+    )
+    assert background_calls.running_background_count("c-1") == 2
+    assert background_calls.running_background_count("c-2") == 0
