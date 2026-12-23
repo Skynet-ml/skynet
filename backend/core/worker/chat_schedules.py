@@ -22,7 +22,7 @@ from typing import Any, Literal, cast
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import ColumnElement, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..service_gateway.agents.background_calls import as_utc
@@ -640,10 +640,34 @@ def list_schedules(session: Session, username: str, conversation_id: str | None 
     return list(session.scalars(query.order_by(ChatScheduleModel.created_at.desc()).limit(200)))
 
 
+def lock_chats(session: Session, *where: ColumnElement[bool]) -> dict[str, str]:
+    """Lock chats that a transaction deletes, before it touches their schedules.
+
+    Args:
+        session: The open session.
+        *where: Which chats.
+
+    Returns:
+        The owner of each locked chat by its id, read after the wait: another transaction may have
+        deleted a chat or given it to another owner.
+    """
+    # One lock order everywhere, or two transactions wait on each other: first the chat rows, in id order,
+    # then their schedule rows. A transaction that locks only one schedule needs no chat lock, and must not
+    # take one after it.
+    rows = session.execute(
+        select(AgentConversationModel.id, AgentConversationModel.username)
+        .where(*where)
+        .order_by(AgentConversationModel.id)
+        .with_for_update()
+    )
+    return {row.id: row.username for row in rows}
+
+
 def delete_chat_schedules(session: Session, conversation_ids: list[str]) -> None:
     """Delete the schedules of chats the user deletes; a running turn then loses its lease and stops.
 
     The foreign key does the same on PostgreSQL; the SQLite of the tests does not enforce it.
+    The caller holds :func:`lock_chats`.
 
     Args:
         session: The open session.

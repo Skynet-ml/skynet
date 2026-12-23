@@ -129,6 +129,7 @@ from ..storage.models import (
     WebAuthnChallengeModel,
     WebAuthnCredentialModel,
 )
+from ..worker.chat_schedules import lock_chats
 from .routers.constants import TERMINAL_STATUSES
 
 EXPORT_FORMAT = "skynet-account-export/v2"
@@ -871,9 +872,12 @@ def delete_account(
     _run_delete(delete(ArtifactJobModel).where(ArtifactJobModel.username == username))
     _run_delete(delete(ArtifactConnectorGrantModel).where(ArtifactConnectorGrantModel.username == username))
 
-    conversation_ids = list(
-        session.scalars(select(AgentConversationModel.id).where(AgentConversationModel.username == username))
+    # A schedule of this account can live in a chat that now belongs to another owner.
+    schedule_chats = select(ChatScheduleModel.conversation_id).where(ChatScheduleModel.username == username)
+    chat_owners = lock_chats(
+        session, or_(AgentConversationModel.username == username, AgentConversationModel.id.in_(schedule_chats))
     )
+    conversation_ids = [chat_id for chat_id, owner in chat_owners.items() if owner == username]
     if conversation_ids:
         _run_delete(
             delete(AgentFeedbackReportModel).where(AgentFeedbackReportModel.conversation_id.in_(conversation_ids))
@@ -882,7 +886,12 @@ def delete_account(
         _run_delete(delete(AgentScratchFileModel).where(AgentScratchFileModel.conversation_id.in_(conversation_ids)))
         _run_delete(delete(ChatShareLinkModel).where(ChatShareLinkModel.conversation_id.in_(conversation_ids)))
         _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.conversation_id.in_(conversation_ids)))
-    _run_delete(delete(ChatScheduleModel).where(ChatScheduleModel.username == username))
+    # Only in the locked chats; a schedule in a chat that is newer than the lock goes with its chat below.
+    _run_delete(
+        delete(ChatScheduleModel).where(
+            ChatScheduleModel.username == username, ChatScheduleModel.conversation_id.in_(list(chat_owners))
+        )
+    )
     _run_delete(delete(ChatShareLinkModel).where(ChatShareLinkModel.created_by == username))
     _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.grantee_username == username))
     _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.created_by == username))
