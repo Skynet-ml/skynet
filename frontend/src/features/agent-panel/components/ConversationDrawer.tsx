@@ -425,6 +425,16 @@ function ConversationRow({
   const dragged = React.useRef(false);
   const showUnread = unread && !active;
   const status = chatRowStatus({ question: waiting, busy, unread, active });
+  // A quiet dot, and only when nothing else about the chat needs the row's end.
+  const mark = status ? (
+    <SidebarRowStatusMark status={status} label={STATUS_LABEL[status]()} />
+  ) : row.backgroundRunning ? (
+    <SidebarRowStatusMark
+      status={null}
+      label={msg("sidebar.chats.background_indicator")}
+      color="var(--muted-foreground)"
+    />
+  ) : null;
   const target = openTarget(row.workspace);
   const title =
     row.title || msg("auto.features.agent.panel.components.conversationdrawer.untitled");
@@ -479,10 +489,10 @@ function ConversationRow({
         aria-current={active ? "page" : undefined}
         className={cn(SIDEBAR_ROW_HIT_CLASS, "cursor-pointer pe-9 focus-visible:outline-none")}
       >
-        {status && (
+        {mark && (
           // Touch keeps the menu button at the row's end, so the status mark leads the title there.
           <span className="hidden shrink-0 any-pointer-coarse:inline-flex">
-            <SidebarRowStatusMark status={status} label={STATUS_LABEL[status]()} />
+            {mark}
           </span>
         )}
         {/* The sidebar row title has the normal weight and a 20px line, as the Claude app's. */}
@@ -502,7 +512,7 @@ function ConversationRow({
           <PushPin className="size-2.5 shrink-0 text-muted-foreground/60" aria-hidden="true" />
         )}
       </button>
-      {status && (
+      {mark && (
         // As in the Claude app, the live mark holds the row's end and gives way to the menu button.
         <span
           className={cn(
@@ -511,7 +521,7 @@ function ConversationRow({
             (active || menuOpen) && SIDEBAR_ROW_TRAILING_HIDDEN_CLASS,
           )}
         >
-          <SidebarRowStatusMark status={status} label={STATUS_LABEL[status]()} />
+          {mark}
         </span>
       )}
       <PopoverPrimitive.Root open={menuOpen} onOpenChange={openMenu}>
