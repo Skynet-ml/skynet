@@ -114,9 +114,15 @@ const openScript = (n: number, tool: string) =>
       payload: { parentId: "s", result: `r${i}` },
     })),
   ] as Calls;
-const sentCalls = (toolCalls: Calls) => chatWindow([agent("", { toolCalls })]).turns[0]?.tool_calls ?? [];
+const sentCalls = (toolCalls: Calls) =>
+  chatWindow([agent("", { toolCalls })]).turns[0]?.tool_calls ?? [];
 
-for (const [n, tool] of [[100, "send_mail"], [3, "send_mail"], [3, "read_file"], [0, ""]] as const) {
+for (const [n, tool] of [
+  [100, "send_mail"],
+  [3, "send_mail"],
+  [3, "read_file"],
+  [0, ""],
+] as const) {
   test(`the model learns that a stopped script can have more calls than its ${n} ${tool} rows`, () => {
     const live = sentCalls(stopToolCalls(openScript(n, tool), 5));
     assert.equal(live.length, n + 1);
