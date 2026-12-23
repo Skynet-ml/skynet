@@ -10,7 +10,7 @@ import {
   localModelRefusalMessage,
   useLocalStatus,
 } from "@/features/local-runtime";
-import { composerSeed, rememberComposerPick } from "@/features/settings";
+import { composerSeed, readPref, rememberComposerPick } from "@/features/settings";
 import { listBackgroundShells, worksInBackground } from "@/features/artifacts/tabs/subagents-tab";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { I18N_KEY } from "@/shared/lib/i18n";
@@ -1053,6 +1053,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               undefined,
             fast_mode: turnFastMode(fastRef.current, sentModel) || undefined,
             ultrafast_mode: sentFastMode(ultrafastRef.current, sentModel) || undefined,
+            code_mode: readPref("agentCodeMode") || undefined,
             steer_key: steerKey,
             compaction_summary: run.compactionSummary,
             chat_allowed_tools: [...rt.chatAllowedTools],
@@ -1264,7 +1265,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                   arguments: ev.arguments,
                   ...(ev.kind ? { kind: ev.kind } : {}),
                   ...(ev.parentId ? { parentId: ev.parentId } : {}),
-                  ...(ev.stoppable ? { stoppable: true } : {}),
+                  ...(ev.stoppable !== undefined ? { stoppable: ev.stoppable } : {}),
                 },
               });
               callbacksRef.current.onToolStart?.(ev, eventContext(key));
@@ -1278,6 +1279,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 ...(ev.changes ? { changes: ev.changes } : {}),
                 ...(ev.exitCode !== undefined ? { exitCode: ev.exitCode } : {}),
                 ...(ev.background ? { background: true } : {}),
+                ...(ev.stoppable === false ? { stoppable: false } : {}),
+                ...(ev.outcome ? { outcome: ev.outcome } : {}),
                 ...(stopped ? { stopped: true } : {}),
               });
               // A call that ends can no longer be approved: a stopped subagent ends its waiting call with no
@@ -1864,7 +1867,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     patchThinking(key, (segments) => closeThinking(segments, Date.now()));
     patchMessages(key, (prev) => {
       const last = prev[prev.length - 1];
-      if (!last || last.role !== "assistant" || !last.toolCalls?.some((t) => t.status === "running")) {
+      if (!last || last.role !== "assistant" || !last.toolCalls?.length) {
         return prev;
       }
       const next = prev.slice();
@@ -2360,13 +2363,29 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   );
 
   const stopAllSubagents = React.useCallback(async () => {
-    const messages = sessionsRef.current.get(activeKeyRef.current)?.messages ?? [];
-    const running = listSubagents(messages.slice(-1)).filter(
-      (s) => s.call.status === "running" && s.call.payload?.stoppable === true,
-    );
+    const key = activeKeyRef.current;
+    const session = sessionsRef.current.get(key);
+    const messages = session?.messages ?? [];
+    const calls = new Map(messages.flatMap((m) => m.toolCalls ?? []).map((c) => [c.id, c]));
+    // A command says only when it cannot stop alone. A subagent says it either way; an older stored one
+    // says nothing, so a stop is tried when it works on after its reply.
+    const alone = (id: string) => {
+      const call = calls.get(id);
+      const stoppable = call?.payload?.stoppable;
+      return call?.payload?.kind === "subagent" ? (stoppable ?? worksInBackground(call)) === true : stoppable !== false;
+    };
+    const running = listSubagents(messages.slice(-1))
+      .filter((s) => s.call.status === "running")
+      .map((s) => s.call.id);
+    const left = leftRunning(messages);
+    // Only the end of the reply stops work in it that has no stop of its own.
+    const endsReply =
+      session !== undefined && isBusy(session) && ![...running, ...leftRunning(messages.slice(-1))].every(alone);
+    if (endsReply) stopSession(key);
     // In parallel: a CLI can take seconds to confirm each stop.
-    await Promise.all([...running.map(({ call }) => call.id), ...leftRunning(messages)].map((id) => stopSubagent(id)));
-  }, [stopSubagent]);
+    const ids = endsReply ? left : [...running, ...left];
+    await Promise.all(ids.filter(alone).map((id) => stopSubagent(id)));
+  }, [stopSession, stopSubagent]);
 
   const answerInput = React.useCallback(
     async (requestId: string, answers: Record<string, string[]>) => {
@@ -2431,6 +2450,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         trust_mode: trustMode,
         reasoning_effort: localAgentEffort(model, reasoningEffort, sent) ?? undefined,
         fast_mode: turnFastMode(fastMode, sent) || undefined,
+        code_mode: readPref("agentCodeMode") || undefined,
       });
     });
     return () => {

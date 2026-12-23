@@ -69,6 +69,7 @@ from core.local.chat_providers.base import (
     UserInputRequested,
     mcp_name,
 )
+from core.local.chat_providers.kept_clis import record_cli
 from core.local.claude_code import find_cli, search_path
 from core.local.cli_probe import cli_env
 from core.service_gateway.agents.subagents import (
@@ -88,6 +89,7 @@ URL_ENV = "SKYNET_MCP_URL"
 TOKEN_ENV = "SKYNET_MCP_BEARER_TOKEN"
 NAME_ENV = "SKYNET_MCP_NAME"
 MODE_ENV = "SKYNET_PI_RUNTIME_MODE"
+CODE_MODE_ENV = "SKYNET_PI_CODE_MODE"
 EXTENSION_PATH_ENV = "SKYNET_PI_MCP_EXTENSION_PATH"
 _EXTENSION_FILE = "skynet-pi-mcp-extension.ts"
 _SYSTEM_PROMPT_FILE = "skynet-system-prompt.md"
@@ -149,6 +151,7 @@ const URL_ENV = "SKYNET_MCP_URL";
 const TOKEN_ENV = "SKYNET_MCP_BEARER_TOKEN";
 const NAME_ENV = "SKYNET_MCP_NAME";
 const RUNTIME_MODE_ENV = "SKYNET_PI_RUNTIME_MODE";
+const CODE_MODE_ENV = "SKYNET_PI_CODE_MODE";
 const EXTENSION_PATH_ENV = "SKYNET_PI_MCP_EXTENSION_PATH";
 const PROTOCOL = "2025-06-18";
 const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
@@ -157,6 +160,8 @@ const SERVICE_TIER_COMMAND = "skynet-service-tier";
 const SUBAGENT_TOOL = "skynet_subagent";
 const SUBAGENT_COMMAND = "skynet-subagents";
 const SUBAGENT_DIALOG = "skynet-subagent:";
+const CODE_MODE_TOOL = "codemode";
+const CODE_MODE_ENTRY = "skynet-code-mode";
 const ANTHROPIC_FAST_MODE_MODELS = new Set(["claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-5"]);
 
 type RuntimeMode = "approval-required" | "auto-accept-edits" | "full-access";
@@ -401,6 +406,9 @@ export default async function skynetMcpExtension(pi: ExtensionAPI) {
     if (isBridgeTool(toolName)) return;
     // The subagent's own Pi asks for each of its tool calls with this same mode.
     if (toolName === SUBAGENT_TOOL && isOwnTool(toolName)) return;
+    // Each tool call of a script comes through this handler itself. With Skynet's switch off, a script that the
+    // user turned on in Pi asks as any other tool does, because its model calls do not come through here.
+    if (env(CODE_MODE_ENV) !== undefined && toolName === CODE_MODE_TOOL && isBuiltinTool(toolName)) return;
     if (
       mode === "auto-accept-edits" && FILE_CHANGE_TOOLS.has(toolName) &&
       isBuiltinTool(toolName) && await isWorkspaceEdit(toolName, input, ctx.cwd)
@@ -465,6 +473,30 @@ export default async function skynetMcpExtension(pi: ExtensionAPI) {
       replacement.service_tier = serviceTier;
       return replacement;
     }
+  });
+
+  // Pi 0.99.0 and later have a built-in `codemode` tool that is off by default; without it nothing changes
+  // here. Pi restores a session's active tools, so the entry marks a tool that Skynet turned on, and a later
+  // turn with Skynet's switch off takes back only that.
+  pi.on("session_start", (_event, ctx) => {
+    if (typeof pi.setActiveTools !== "function" || !isBuiltinTool(CODE_MODE_TOOL)) return;
+    const wanted = env(CODE_MODE_ENV) !== undefined;
+    const active = pi.getActiveTools();
+    if (wanted) {
+      if (active.includes(CODE_MODE_TOOL)) return;
+      pi.setActiveTools([...active, CODE_MODE_TOOL]);
+      pi.appendEntry(CODE_MODE_ENTRY, { on: true });
+      return;
+    }
+    const mark = ctx.sessionManager.getBranch().findLast(
+      (entry) => entry.type === "custom" && entry.customType === CODE_MODE_ENTRY,
+    ) as { readonly data?: { readonly on?: boolean } } | undefined;
+    if (mark?.data?.on !== true) return;
+    pi.appendEntry(CODE_MODE_ENTRY, { on: false });
+    const defaults: unknown = (pi as { getSettings?: () => { defaultTools?: unknown } }).getSettings?.().defaultTools;
+    // The user turned it on in Pi's own settings since then.
+    if (Array.isArray(defaults) && defaults.some((name) => name === CODE_MODE_TOOL || name === "+" + CODE_MODE_TOOL)) return;
+    pi.setActiveTools(active.filter((name) => name !== CODE_MODE_TOOL));
   });
 
   const endpoint = env(URL_ENV);
@@ -692,6 +724,7 @@ def launch_env(config: SessionConfig, folder: Path) -> dict[str, str]:
         URL_ENV: config.mcp.url,
         TOKEN_ENV: config.mcp.token,
         NAME_ENV: config.mcp.name,
+        **({CODE_MODE_ENV: "1"} if config.code_mode else {}),
         **config.env,
     }
 
@@ -1311,6 +1344,7 @@ class PiChatSession:
             start_new_session=True,
             limit=_STDOUT_LIMIT,
         )
+        record_cli(self._proc)
         self._tasks = [asyncio.create_task(self._read_stdout()), asyncio.create_task(self._read_stderr())]
 
     async def _send(self, message: dict[str, Any]) -> None:

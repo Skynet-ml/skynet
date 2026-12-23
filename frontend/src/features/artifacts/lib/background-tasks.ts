@@ -20,6 +20,8 @@ export interface BackgroundShell extends BackgroundWork {
   /** The full command. */
   command: string;
   startedAt: number;
+  /** Whether a stop can reach this one command. False for a CLI that ends its work only with its reply. */
+  canStop: boolean;
 }
 
 function str(value: unknown): string | null {
@@ -94,8 +96,9 @@ export function worksInBackground(call: AgentToolCall): boolean {
 /**
  * List the chat's shell commands that run in the background, newest first.
  *
- * A command counts when Claude Code started it with `run_in_background`, or
- * when Skynet's `exec_command` returned while it still ran. The backend saves
+ * A command counts when Claude Code started it with `run_in_background`, when
+ * another CLI left it open (`background`), or when Skynet's `exec_command`
+ * returned while it still ran. The backend saves
  * the end of each on its call, and that end wins. A later read or stop call of
  * the agent gives the end only when no end is saved, or when the saved one is
  * `lost`: a chat from before the saved ends has no other sign. The output is
@@ -122,6 +125,7 @@ export function listBackgroundShells(messages: readonly AgentMessage[]): Backgro
       command: shellCommand(call),
       state: "running",
       startedAt: call.startedAt,
+      canStop: call.payload?.stoppable !== false,
       endedAt: null,
       output: saved.output ?? EXEC_OUTPUT.exec(result(call))?.[1] ?? null,
     };
@@ -141,7 +145,7 @@ export function listBackgroundShells(messages: readonly AgentMessage[]): Backgro
       const a = args(call);
       const text = result(call);
       // A launch that still runs can wait for an approval, so no command runs yet.
-      if (a.run_in_background === true && call.status === "done") {
+      if ((a.run_in_background === true || call.payload?.background === true) && call.status === "done") {
         // A background subagent has its own row.
         if (call.payload?.kind === "subagent") continue;
         const shell = start(call);

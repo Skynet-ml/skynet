@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from core.api import app as app_module
 from core.api.routers.agent_history import conversation_detail
 from core.api.tests.test_generalist_persistence import _CONV_ID, _helper_turn
-from core.api.tests.turn_ends import TURN_KINDS
+from core.api.tests.turn_ends import TURN_KINDS, fork_chat
 from core.constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from core.models import ModelConfig
 from core.service_gateway.agents import cli_turn, pi_bridge
@@ -453,6 +453,51 @@ async def test_a_helper_of_a_chat_in_plan_mode_only_plans(
         assert modes == []
 
 
+@pytest.mark.parametrize("code_mode", [False, True], ids=["off", "on"])
+@pytest.mark.parametrize("plan", [False, True], ids=["default", "plan"])
+async def test_a_helper_gets_the_plan_mode_and_the_code_mode_of_its_chat(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, plan: bool, code_mode: bool
+) -> None:
+    """Neither rule removes the other one.
+
+    Args:
+        monkeypatch: Replaces the CLI turns.
+        tmp_path: The turns' folder.
+        plan: Whether the chat is in plan mode.
+        code_mode: The Code mode switch.
+    """
+    got: list[tuple[str, bool, bool]] = []
+
+    async def child(_react: Any, **kwargs: Any) -> str:
+        """Record the settings of the helper's turn.
+
+        Args:
+            _react: Unused.
+            **kwargs: The turn's options.
+
+        Returns:
+            The report.
+        """
+        turn = kwargs["turn_settings"]
+        got.append((turn.interaction_mode, turn.plan_required, turn.code_mode))
+        return "done"
+
+    async def parent(react: Any) -> str:
+        """Give the helper a task.
+
+        Args:
+            react: The main turn's program.
+
+        Returns:
+            The tool's text.
+        """
+        return await asyncio.to_thread(react.tools[SUBAGENT_TOOL], task="look", model="codex-cli/gpt")
+
+    monkeypatch.setattr("core.service_gateway.agents.generalist.can_plan", lambda _model: True)
+    await _tagged_turn(monkeypatch, tmp_path, "ask GPT", parent, child, plan=plan, code_mode=code_mode)
+    assert got == [("plan" if plan else "default", plan, code_mode)]
+
+
 @pytest.mark.parametrize(
     ("model", "plans"),
     [
@@ -522,17 +567,18 @@ def test_the_tasks_tool_runs_beside_waiting_calls() -> None:
     assert SUBAGENT_TASKS_TOOL in cli_turn.CONCURRENT_TOOLS
 
 
-def _shown_helper(engine: Engine) -> tuple[Any, ...]:
+def _shown_helper(engine: Engine, chat: str = _CONV_ID) -> tuple[Any, ...]:
     """Read the chat's one subagent as a reload shows it.
 
     Args:
         engine: The database.
+        chat: The chat, or a fork of it.
 
     Returns:
         Its status, whether the user stopped it, its background end and reason, and its result.
     """
     with Session(engine) as session:
-        conversation = session.get_one(AgentConversationModel, _CONV_ID)
+        conversation = session.get_one(AgentConversationModel, chat)
         # As after a restart: no server says that the turn still runs.
         conversation.activity = conversation.activity_at = None
         (call,) = conversation_detail(session, conversation).messages[-1].tool_calls or []
@@ -638,3 +684,6 @@ async def test_a_helper_keeps_its_true_end_however_the_turn_ends(
         shown = _shown_helper(wrapper_engine)
     assert shown[:4] == expected[:4]
     assert (expected[4] or "") in (shown[4] or "")
+    if how != "crash":
+        # A crash stores no reply that a fork could copy.
+        assert _shown_helper(wrapper_engine, fork_chat(wrapper_engine, _CONV_ID)) == shown

@@ -121,6 +121,14 @@ test("tool events carry their fields and default the missing ones", () => {
   ]);
 });
 
+test("a script's end carries its outcome for the row", () => {
+  const outcome = { state: "declined" };
+  assert.deepEqual(
+    dispatch([["tool_end", { id: "s", tool: "run_code", status: "error", result: "x", outcome }]]),
+    [["toolEnd", { id: "s", tool: "run_code", status: "error", result: "x", outcome }]],
+  );
+});
+
 test("server-worded status lines never reach the panel", () => {
   assert.deepEqual(dispatch([["status_patch", { chunk: "הסוכן מפעיל כלי…" }]]), []);
 });
@@ -165,6 +173,20 @@ test("a CLI approval passes its kind, title and detail; an unknown kind drops", 
     [
       ["pendingApproval", native],
       ["pendingApproval", { id: "c4", tool: "x", arguments: {} }],
+    ],
+  );
+});
+
+test("an approval says whether a note with a yes reaches the agent", () => {
+  const call = { id: "c5", tool: "run_code", arguments: {} };
+  assert.deepEqual(
+    dispatch([
+      ["pending_approval", { ...call, comment: true }],
+      ["pending_approval", { ...call, comment: "yes" }],
+    ]),
+    [
+      ["pendingApproval", { ...call, comment: true }],
+      ["pendingApproval", call],
     ],
   );
 });
@@ -366,6 +388,31 @@ test("a patch that replaces earlier text passes how much it replaces", () => {
     ["reasoning", "Plan B", 4],
     ["reasoning", "y"],
   ]);
+});
+
+test("tool_end says when work that goes on has no stop of its own", () => {
+  const end = { tool: "bash", status: "ok", background: true };
+  const calls = dispatch([
+    ["tool_end", { ...end, id: "c1", stoppable: false }],
+    ["tool_end", { ...end, id: "c2" }],
+  ]);
+  assert.deepEqual(
+    calls.map(([, data]) => (data as { stoppable?: boolean }).stoppable),
+    [false, undefined],
+  );
+});
+
+test("tool_start says whether a stop reaches the subagent", () => {
+  const start = { tool: "Agent", kind: "subagent" };
+  const calls = dispatch([
+    ["tool_start", { ...start, id: "a1", stoppable: true }],
+    ["tool_start", { ...start, id: "a2", stoppable: false }],
+    ["tool_start", { tool: "bash", kind: "command", id: "c1" }],
+  ]);
+  assert.deepEqual(
+    calls.map(([, data]) => (data as { stoppable?: boolean }).stoppable),
+    [true, false, undefined],
+  );
 });
 
 test("tool_start and tool_end carry kind, parent, changes and exit code", () => {

@@ -587,6 +587,7 @@ const SHELL: BackgroundShell = {
   command: "",
   state: "running",
   startedAt: T0,
+  canStop: true,
   endedAt: null,
   reason: null,
   exitCode: null,
@@ -614,6 +615,16 @@ void it("stops a shell command, says why one was lost, and opens its command and
   assert.deepEqual(seen.stops, ["run"]);
   await click(host.querySelector("[data-stop-all]"));
   assert.equal(seen.stopAlls, 1, "Stop all reaches commands too");
+});
+
+void it("gives a command that no stop reaches no Stop of its own, only Stop all", async () => {
+  const seen = publish([], undefined, [{ ...SHELL, id: "run", name: "dev", canStop: false }]);
+  const host = await mount(<Pane initial={null} />);
+  const row = host.querySelector('[data-task="run"]')!;
+  const label = formatMsg("agent.background.stop_named", { title: "dev" });
+  assert.equal(row.querySelector(`button[aria-label="${label}"]`), null);
+  await click(host.querySelector("[data-stop-all]"));
+  assert.equal(seen.stopAlls, 1);
 });
 
 void it("lists shell commands and optimizations with subagents, running first, and stops only what it can", async () => {

@@ -44,8 +44,7 @@ import httpx
 
 from ..async_tasks import log_failure
 from . import cli_busy
-from .chat_providers import acp_registry, registry
-from .chat_providers.claude import kept_cli_works, retire_kept_clis
+from .chat_providers import acp_registry, kept_clis, registry
 from .claude_code import find_cli, search_path
 from .cli_probe import cli_env
 
@@ -834,9 +833,9 @@ async def _update_cli(provider_id: str, job: dict[str, Any]) -> dict[str, Any]:
     code, output = await _run_command(provider_id, plan, plan.argv, job)
     path = await asyncio.to_thread(find_cli, binary)
     after = await asyncio.to_thread(_installed_version, provider_id, path) if path else None
-    if provider_id == "claude-code" and after != before:
+    if after != before:
         # A kept or spare process still runs the old binary.
-        await retire_kept_clis()
+        await kept_clis.retire_provider(provider_id)
     if code is None:
         return {"status": "timeout", "version": after}
     if code != 0 or after is None:
@@ -919,7 +918,7 @@ async def start_update(provider_id: str) -> dict[str, Any]:
     if job is not None and job["status"] == "running":
         return dict(job)
     idle = {"bytes": None, "total": None, "version": None, "reason": None}
-    if provider_id == "claude-code" and kept_cli_works():
+    if kept_clis.works(provider_id):
         return {"status": "busy", **idle}
     if not cli_busy.begin_update(provider_id):
         return {"status": "busy", **idle}

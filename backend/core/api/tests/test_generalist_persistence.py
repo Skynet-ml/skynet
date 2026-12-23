@@ -26,7 +26,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -44,10 +44,15 @@ from ...config import settings
 from ...constants import TOKEN_SOURCE_MANAGED
 from ...models import ModelConfig
 from ...service_gateway.agents.chat_stop import TurnCause, TurnEnd, stoppable_turn
+from ...service_gateway.agents.code_mode_text import OLD_VARIABLES
 from ...service_gateway.agents.feedback import FEEDBACK_NOT_SENT, send_feedback_tool
 from ...service_gateway.agents.generalist import ApprovalRegistry, TurnContext, approval_key
 from ...service_gateway.agents.subagents import HelperTask, SubagentCatalog
+from ...service_gateway.tests.test_code_mode import _Driver, _Log, _script, _tools
+from ...storage.code_state import CodeState
 from ...storage.models import (
+    AgentCodeCallModel,
+    AgentCodeStateModel,
     AgentConversationModel,
     AgentFeedbackReportModel,
     AgentMessageModel,
@@ -62,6 +67,7 @@ from .. import model_catalog
 from ..routers import _helpers as helpers_mod
 from ..routers import agent_history as history_mod
 from ..routers import generalist_agent as agent_mod
+from ..routers._helpers import sse_from_events
 from ..routers.account_data import create_account_data_router
 from ..routers.agent_history import conversation_detail, create_agent_history_router
 from ..routers.generalist_agent import (
@@ -331,6 +337,44 @@ def test_turn_forwards_chosen_model(
     assert seen["model_config"] is not None
     assert seen["model_config"].name == "openai/gpt-test"
     assert seen["model_config"].extra == {"reasoning_effort": "high"}
+
+
+def test_the_first_message_fixes_the_code_mode_of_a_chat(
+    persistence_client: tuple[TestClient, Engine],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A later change of the setting reaches new chats only, so the tools of a chat never change."""
+    client, engine = persistence_client
+    _fund(engine)
+    seen: list[bool] = []
+
+    async def capture_stream(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record the forwarded mode and finish in one turn."""
+        seen.append(kwargs["code_mode"])
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", capture_stream)
+
+    def send(code_mode: bool, conversation_id: str | None) -> str:
+        """Send one message and return the chat's id."""
+        response = client.post(
+            "/optimizations/generalist-agent",
+            json={"user_message": "hi", "code_mode": code_mode, "conversation_id": conversation_id},
+            headers={"Authorization": f"Bearer {_session_token()}"},
+        )
+        assert response.status_code == 200
+        with Session(engine) as session:
+            newest = session.scalars(
+                select(AgentConversationModel).order_by(AgentConversationModel.created_at.desc())
+            ).first()
+            assert newest is not None
+            return conversation_id or newest.id
+
+    for first in (True, False):
+        chat = send(first, None)
+        send(not first, chat)
+
+    assert seen == [True, True, False, False]
 
 
 def test_model_tags_are_stored_and_reach_the_agent_with_the_chats_finished_helpers(
@@ -820,6 +864,60 @@ def test_edit_and_resend_replaces_the_edited_turn_and_later_rows(
     assert _stored_contents(engine) == ["first", "שלום", "second, edited", "שלום"]
 
 
+@pytest.mark.parametrize("silent", [False, True], ids=["script", "no script first"])
+@pytest.mark.parametrize(
+    ("message", "fields", "noted"),
+    [
+        pytest.param("second", {"regenerate": True}, True, id="regenerate"),
+        pytest.param("new", {"edit_user_text": "first"}, True, id="edit"),
+        pytest.param("second", {"edit_user_text": "gone", "regenerate": True}, True, id="retry of a saved edit"),
+        pytest.param("new", {"edit_user_text": "never stored"}, True, id="edit of a turn that was never stored"),
+        pytest.param("third", {}, False, id="next message"),
+    ],
+)
+async def test_a_turn_that_cuts_the_history_leaves_one_note_about_old_variables(
+    persistence_client: tuple[TestClient, Engine], message: str, fields: dict[str, Any], noted: bool, silent: bool
+) -> None:
+    """The deleted reply can be the one that read the last note, so the next script gives it again, once.
+
+    Args:
+        persistence_client: The client and its database.
+        message: The text of the turn that follows.
+        fields: What makes the turn take back stored turns.
+        noted: Whether the next script says that variables can be old.
+        silent: Whether the turn that cuts ends without a script.
+    """
+    client, engine = persistence_client
+    _fund(engine)
+    token = _session_token()
+    chat = _start_conversation(client, engine, token, ["first", "second"])
+    found = []
+    for turn in ("before", *(["silent"] if silent else []), "after", "last"):
+        if (turn == "after" and not silent) or turn == "silent":
+            assert _post_turn(client, message, token, conversation_id=chat, **fields).status_code == 200
+        driver = _Driver(_tools(_Log()), store=CodeState(engine, chat, "alice@example.com"), ran_before=True)
+        await driver.ready(restored=turn != "before")
+        if turn != "silent":
+            found.append(OLD_VARIABLES in await _script(driver, turn.encode()))
+        await driver.code_mode.close()
+    assert found == [False, noted, False]
+
+
+def test_a_cut_marks_no_chat_without_scripts(persistence_client: tuple[TestClient, Engine]) -> None:
+    """A chat that never had code mode gets no row for its scripts.
+
+    Args:
+        persistence_client: The client and its database.
+    """
+    client, engine = persistence_client
+    _fund(engine)
+    token = _session_token()
+    chat = _start_conversation(client, engine, token, ["first"])
+    assert _post_turn(client, "first", token, conversation_id=chat, regenerate=True).status_code == 200
+    with Session(engine) as session:
+        assert session.scalars(select(AgentCodeStateModel)).all() == []
+
+
 def _store_compaction(engine: Engine, content: str, entry: dict[str, Any]) -> None:
     """Store ``entry`` as the compaction of the user row with ``content``, as a /compact save does."""
     with Session(engine) as session:
@@ -1266,6 +1364,57 @@ async def _drain(source: AsyncIterator[dict[str, Any]], engine: Engine) -> list[
         wizard_state_before={},
     )
     return [event async for event in wrapped]
+
+
+async def _turn_with(text: str, parent: dict[str, str]) -> AsyncIterator[dict[str, Any]]:
+    """Stream a turn whose call, result and reply hold one text.
+
+    Args:
+        text: The text.
+        parent: The script that made the call, or nothing.
+
+    Yields:
+        The turn's events.
+    """
+    yield {"event": "tool_start", "data": {"id": "c", "tool": "w", "reason": "", "arguments": {"p": text}, **parent}}
+    yield {"event": "tool_end", "data": {"id": "c", "tool": "w", "status": "ok", "result": text, **parent}}
+    yield {"event": "done", "data": {"assistant_message": text, "model": "m"}}
+
+
+@pytest.mark.parametrize("parent", [{}, {"parent_id": "r"}])
+@pytest.mark.parametrize(
+    ("text", "clean"), [("a\ud83d", "a?"), ("a\x00b", "ab"), ("שלום 😀 é\n", "שלום 😀 é\n"), ("日本\t", "日本\t")]
+)
+async def test_a_turn_reaches_the_browser_and_the_store_with_any_text(
+    wrapper_engine: Engine, text: str, clean: str, parent: dict[str, str]
+) -> None:
+    """Text that UTF-8 or PostgreSQL refuses is cleaned once, and normal text stays the same (SKY-1390).
+
+    Args:
+        wrapper_engine: The database, with one chat.
+        text: What the tool and the model gave.
+        clean: What the browser and the store get.
+        parent: The script that made the call, or nothing.
+    """
+    events = await _drain(_turn_with(text, parent), wrapper_engine)
+
+    async def again() -> AsyncIterator[dict[str, Any]]:
+        """Replay the events.
+
+        Yields:
+            Each event.
+        """
+        for event in events:
+            yield event
+
+    stream = b"".join([chunk.encode() async for chunk in sse_from_events(again())])
+    sent = [json.loads(line[6:]) for line in stream.decode().split("\n") if line.startswith("data: ")]
+    assert [data["arguments"]["p"] for data in sent if "arguments" in data] == [clean]
+    assert [data["result"] for data in sent if "result" in data] == [clean]
+    [row] = _assistant_rows(wrapper_engine)
+    assert row.content == clean
+    [call] = row.tool_calls or []
+    assert (call["payload"]["arguments"], call["payload"]["result"]) == ({"p": clean}, clean)
 
 
 async def _drive_then_close(source: AsyncIterator[dict[str, Any]], engine: Engine, *, until: str) -> None:
@@ -1744,7 +1893,8 @@ async def test_a_cli_call_keeps_its_card_fields_and_a_plan_turn_its_proposal(wra
         Yields:
             The turn's stream events.
         """
-        yield {"event": "tool_start", "data": {"id": "s1", "tool": "Task", "arguments": {}, "kind": "subagent"}}
+        start = {"id": "s1", "tool": "Task", "arguments": {}, "kind": "subagent", "stoppable": True}
+        yield {"event": "tool_start", "data": start}
         yield {"event": "tool_start", "data": {"id": "c1", "tool": "Bash", "kind": "command", "parent_id": "s1"}}
         change = {"path": "b.py", "change": "move", "diff": "@@", "old_path": "a.py"}
         yield {"event": "tool_end", "data": {"id": "c1", "status": "ok", "result": "", "changes": [change]}}
@@ -1764,7 +1914,7 @@ async def test_a_cli_call_keeps_its_card_fields_and_a_plan_turn_its_proposal(wra
 
     row = _assistant_rows(wrapper_engine)[0]
     payloads = {c["id"]: c["payload"] for c in row.tool_calls or []}
-    assert payloads["s1"] == {"arguments": {}, "kind": "subagent", "result": "", "exitCode": 2}
+    assert payloads["s1"] == {"arguments": {}, "kind": "subagent", "stoppable": True, "result": "", "exitCode": 2}
     assert payloads["c1"] == {
         "arguments": {},
         "kind": "command",
@@ -1776,6 +1926,148 @@ async def test_a_cli_call_keeps_its_card_fields_and_a_plan_turn_its_proposal(wra
         conversation = session.get(AgentConversationModel, _CONV_ID)
         assert conversation is not None
         assert conversation_detail(session, conversation).messages[-1].proposed_plan is True
+
+
+async def test_a_script_of_code_mode_keeps_its_card_for_a_reload(wrapper_engine: Engine) -> None:
+    """A reload shows the script, its code, its own calls and that the user stopped it.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded conversation.
+    """
+    arguments = {"title": "Read two files", "code": "return 1"}
+
+    async def _turn() -> AsyncIterator[dict[str, Any]]:
+        """Run a script with one call, which ends as stopped.
+
+        Yields:
+            The turn's stream events.
+        """
+        start = {"id": "r1", "tool": "run_code", "reason": "Read two files", "arguments": arguments, "kind": "code"}
+        yield {"event": "tool_start", "data": start}
+        yield {"event": "tool_start", "data": {"id": "c1", "tool": "read_repo_file", "parent_id": "r1"}}
+        yield {"event": "tool_end", "data": {"id": "c1", "status": "ok", "result": "text"}}
+        yield {"event": "tool_end", "data": {"id": "r1", "status": "stopped", "result": "Stopped."}}
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "test-model"}}
+
+    wrapped = agent_mod._wrap_with_persistence(
+        _turn(),
+        job_store=_StubStore(wrapper_engine),
+        conversation_id=_CONV_ID,
+        title="hi",
+        wizard_state_before={},
+    )
+    _ = [event async for event in wrapped]
+
+    calls = {c["id"]: c for c in _assistant_rows(wrapper_engine)[0].tool_calls or []}
+    assert calls["r1"]["payload"] == {"arguments": arguments, "kind": "code", "result": "Stopped.", "stopped": True}
+    assert (calls["r1"]["status"], calls["r1"]["reason"]) == ("done", "Read two files")
+    assert calls["c1"]["payload"]["parentId"] == "r1"
+
+
+async def test_the_stored_turn_takes_the_record_of_its_own_script(wrapper_engine: Engine) -> None:
+    """A cut-off script keeps its changes in the turn, and another turn's script keeps its journal.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded conversation.
+    """
+    with Session(wrapper_engine) as session:
+        session.add_all(
+            AgentCodeCallModel(
+                conversation_id=_CONV_ID,
+                run_id=run,
+                seq=0,
+                title="Write",
+                tool="write_workspace_file",
+                arguments={"path": "a.txt"},
+                status="started",
+                created_at=datetime.now(UTC),
+            )
+            for run in ("r1", "other")
+        )
+        session.commit()
+
+    async def _turn() -> AsyncIterator[dict[str, Any]]:
+        """Start a script that never ends.
+
+        Yields:
+            The turn's stream events.
+        """
+        yield {"event": "tool_start", "data": {"id": "r1", "tool": "run_code", "reason": "Write", "kind": "code"}}
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "test-model"}}
+
+    wrapped = agent_mod._wrap_with_persistence(
+        _turn(),
+        job_store=_StubStore(wrapper_engine),
+        conversation_id=_CONV_ID,
+        title="hi",
+        wizard_state_before={},
+    )
+    _ = [event async for event in wrapped]
+
+    [script] = _assistant_rows(wrapper_engine)[0].tool_calls or []
+    assert script["payload"]["outcome"]["record"] == [["write_workspace_file", {"path": "a.txt"}, "unsure"]]
+    with Session(wrapper_engine) as session:
+        assert session.scalars(select(AgentCodeCallModel.run_id)).all() == ["other"]
+
+
+@pytest.mark.parametrize("cause", ["stopped", "failed", "app_closed", "connection_lost"])
+async def test_a_stop_during_a_script_reloads_as_stopped(wrapper_engine: Engine, cause: TurnCause) -> None:
+    """The script and its open call are stopped, another open call failed, and the outcome is stored.
+
+    A subagent and a command that the script started tell their own true end, under the script.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded conversation.
+        cause: Why the turn ended.
+    """
+
+    async def _turn() -> AsyncIterator[dict[str, Any]]:
+        """End one script, then hang inside a second one.
+
+        Yields:
+            The turn's stream events.
+        """
+        yield {"event": "tool_start", "data": {"id": "r0", "tool": "run_code", "kind": "code"}}
+        yield {"event": "tool_end", "data": {"id": "r0", "status": "ok", "result": "x", "outcome": {"state": "ok"}}}
+        yield {"event": "tool_start", "data": {"id": "c0", "tool": "list_jobs"}}
+        yield {"event": "tool_start", "data": {"id": "r1", "tool": "run_code", "kind": "code"}}
+        yield {"event": "tool_start", "data": {"id": "c1", "tool": "read_repo_file", "parent_id": "r1"}}
+        yield {"event": "tool_start", "data": {"id": "s1", "tool": "subagent", "kind": "subagent", "parent_id": "r1"}}
+        yield {"event": "tool_start", "data": {"id": "x1", "tool": "exec_command", "parent_id": "r1"}}
+        yield {"event": "tool_start", "data": {"id": "last", "tool": "list_jobs"}}
+
+    wrapped = agent_mod._wrap_with_persistence(
+        _turn(),
+        job_store=_StubStore(wrapper_engine),
+        conversation_id=_CONV_ID,
+        title="hi",
+        wizard_state_before={},
+        turn_end=TurnEnd(cause=cause),
+    )
+    async for event in wrapped:
+        if event["data"].get("id") == "last":
+            break
+    await cast(Any, wrapped).aclose()
+
+    calls = {c["id"]: c for c in _assistant_rows(wrapper_engine)[0].tool_calls or []}
+    # The same table as for work outside a script, and as the web app's live rows.
+    saved = json.loads(Path(__file__).with_name("turn_end_rows.json").read_text())[cause]
+    assert calls["r0"]["payload"]["outcome"] == {"state": "ok"}
+    states = {key: (call["status"], call["payload"].get("stopped")) for key, call in calls.items()}
+    assert states == {
+        "r0": ("done", None),
+        "c0": ("error", None),
+        "r1": ("done", True),
+        "c1": ("done", True),
+        "s1": (saved["subagent"][0], saved["subagent"][1]),
+        "x1": (saved["shell"][0], saved["shell"][1]),
+        "last": ("error", None),
+    }
+    ends = {
+        key: [calls[key]["payload"].get(name) for name in ("backgroundEnd", "backgroundReason")] for key in ("s1", "x1")
+    }
+    assert ends == {"s1": saved["subagent"][2:], "x1": saved["shell"][2:]}
+    assert {calls[key]["payload"]["parentId"] for key in ("c1", "s1", "x1")} == {"r1"}
 
 
 async def test_a_cli_turn_keeps_its_commentary_todo_list_and_compaction_for_a_reload(wrapper_engine: Engine) -> None:
@@ -3556,6 +3848,40 @@ async def test_every_delete_path_stops_the_running_turn_and_charges_it(running_c
     assert "re: slow" not in response.text
     assert chat.charged == ["alice@example.com"]
     assert chat.stored() == (0, [])
+
+
+@pytest.mark.parametrize("route", ["turn", "compact"])
+async def test_a_stream_that_breaks_on_the_server_ends_with_an_error(
+    running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    """The page shows a failed turn and not a lost connection, also when the agent never started.
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Breaks the step before the model runs.
+        route: The route whose stream breaks.
+    """
+    chat = running_chat
+
+    def broken(*_args: Any, **_kwargs: Any) -> None:
+        """Fail as a bug in the history code does.
+
+        Args:
+            *_args: Unused.
+            **_kwargs: Unused.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("an internal detail")
+
+    monkeypatch.setattr(agent_mod, "history_for_agent", broken)
+    text = (await (chat.send("slow") if route == "turn" else chat.compact())).text
+    assert text.endswith("event: error\ndata: {}\n\n")
+    assert text.count("event: error") == 1
+    assert "event: done" not in text
+    assert "an internal detail" not in text
+    assert chat.ran == []
 
 
 @pytest.mark.usefixtures("fake_summary")

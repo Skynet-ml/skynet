@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 from ...service_gateway.agents.subagents import SUBAGENT_TOOL
 from ...storage.models import AgentConversationModel
 from ..routers.agent_history import conversation_detail
+from .turn_ends import fork_chat
 
 _BACKEND = Path(__file__).parents[3]
 # The Mac app waits 15 s. A shell needs at most 2 s of grace, so a much lower limit must hold.
@@ -72,6 +73,7 @@ from core.api.routers._helpers import sse_from_events
 from core.api.tests.test_app_integration import _make_mock_job_store, _make_mock_worker
 from core.api.tests.test_generalist_persistence import _StubStore, _helper_start
 from core.config import settings
+from core.local.chat_providers import kept_clis
 from core.registry import ServiceRegistry
 from core.service_gateway.agents.chat_stop import TurnEnd
 from core.storage.models import AgentConversationModel, AgentMessageModel, Base
@@ -138,6 +140,20 @@ async def stream(chat: str = "c"):
         sse_from_events(events), chat, (events,), closed, turn_end=end, media_type="text/event-stream"
     )
 
+async def keep():
+    call = {"id": "w", "tool": "Bash", "status": "done", "payload": {"background": True}}
+    with Session(engine) as session:
+        session.add(AgentMessageModel(conversation_id="c", role="assistant", content="ok", tool_calls=[call]))
+        session.commit()
+    ends = agent._TurnEnds(engine, "c")
+    ends.release()
+    proc = await asyncio.create_subprocess_exec("sleep", "300", start_new_session=True)
+    kept_clis.kept["s"] = kept_clis.KeptCli(
+        provider_id="fake", proc=proc, loop=asyncio.get_running_loop(), open_tasks={"t"}, task_calls={"t": "w"},
+        on_background_end=ends.record,
+    )
+    return {"pid": proc.pid}
+
 # The store steps of a send and of an edit, in the order and under the lock of the chat route.
 def send(edit: bool = False):
     with Session(engine) as session:
@@ -158,6 +174,7 @@ with (
     app = create_app(registry=ServiceRegistry())
     app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username="u", role="user", groups=())
     app.add_api_route("/test-turn", stream)
+    app.add_api_route("/test-keep", keep)
     app.add_api_route("/test-send", send)
     uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]), log_level="warning", timeout_graceful_shutdown=5)
 """
@@ -360,8 +377,8 @@ def test_agent_wait_does_not_keep_a_job_alive(server: _Server, tmp_path: Path, s
 
 @pytest.mark.parametrize("mode", ["local", "hosted"])
 @pytest.mark.parametrize("written", ["nothing", "reply"])
-def test_a_quit_stores_a_running_helper_as_lost(tmp_path: Path, mode: str, written: str) -> None:
-    """The stop signal cuts the open turn off: its helper is lost, as after a crash, and its other call failed."""
+def test_a_quit_stores_running_work_as_lost(tmp_path: Path, mode: str, written: str) -> None:
+    """The stop signal cuts the open turn off: its helper and command are lost, and its other call failed."""
     database = tmp_path / "chat.db"
     with (
         _running(tmp_path, _TURN_SERVER, mode, str(database), written, "works", "none") as server,
@@ -373,15 +390,34 @@ def test_a_quit_stores_a_running_helper_as_lost(tmp_path: Path, mode: str, writt
         ((content, stored),) = rows.execute(
             "SELECT content, tool_calls FROM agent_messages WHERE role = 'assistant'"
         ).fetchall()
-    helper, _command, lookup = json.loads(stored)
+    helper, command, lookup = json.loads(stored)
     assert content == ("The reply" if written == "reply" else "")
     assert (helper["status"], helper["payload"]["backgroundEnd"], helper["payload"]["backgroundReason"]) == (
         "error",
         "lost",
         "app_closed",
     )
+    assert (command["status"], command["payload"]["backgroundEnd"], command["payload"]["backgroundReason"]) == (
+        "done",
+        "lost",
+        "app_closed",
+    )
     assert lookup["status"] == "error"
     assert "backgroundEnd" not in (lookup["payload"] or {})
+
+
+def test_a_quit_between_turns_stores_that_the_app_closed(tmp_path: Path) -> None:
+    """The stop signal kills a kept CLI, and its chat stores the cause before the backend exits."""
+    database = tmp_path / "chat.db"
+    with _running(tmp_path, _TURN_SERVER, "local", str(database), "", "works", "none") as server:
+        cli = server.call("/test-keep")["pid"]
+        assert server.stop(signal.SIGTERM) < _LIMIT_SECONDS
+        with pytest.raises(ProcessLookupError):
+            os.kill(cli, 0)
+    with contextlib.closing(sqlite3.connect(database)) as rows:
+        ((stored,),) = rows.execute("SELECT tool_calls FROM agent_messages WHERE role = 'assistant'").fetchall()
+    [call] = json.loads(stored)
+    assert (call["payload"].get("backgroundEnd"), call["payload"].get("backgroundReason")) == ("lost", "app_closed")
 
 
 def _shown_calls(database: Path, chat: str) -> dict[str, tuple[Any, ...]]:
@@ -419,6 +455,7 @@ _SHOWN = {
     ("mode", "acts", "cause"),
     [
         ("local", ["quit"], "app_closed"),
+        ("hosted", ["quit"], "app_closed"),
         ("local", ["leave", 0, "quit"], "app_closed"),
         ("local", ["leave", 0.005, "quit"], "app_closed"),
         ("hosted", ["leave", 0.005, "quit"], "app_closed"),
@@ -478,6 +515,11 @@ def test_the_first_cause_of_a_turns_end_decides_every_open_row(
     # A reply that was not saved leaves only the helpers, on the user's row.
     expected = {tool: end for tool, end in _SHOWN[cause].items() if write != "fails" or tool == SUBAGENT_TOOL}
     assert [_shown_calls(database, chat) for chat in "cw"] == [expected, expected]
+    if write != "fails":
+        engine = create_engine(f"sqlite:///{database}")
+        forks = [fork_chat(engine, chat) for chat in "cw"]
+        engine.dispose()
+        assert [_shown_calls(database, fork) for fork in forks] == [expected, expected]
 
 
 @pytest.mark.parametrize("edit", [False, True], ids=["send", "edit"])

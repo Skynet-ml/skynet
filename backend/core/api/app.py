@@ -65,6 +65,7 @@ from ..connectors.registry import oauth_config_problems
 from ..error_reporting import capture_exception
 from ..exceptions import AppError
 from ..local import app_terminal, cli_update
+from ..local.chat_providers import kept_clis
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
 from ..notifications import configure_notification_preferences, start_notification_hold_sweeper
 from ..registry import ServiceRegistry
@@ -138,7 +139,7 @@ from .routers.docs_agent import create_docs_agent_router
 from .routers.execution_budgets import create_execution_budgets_router
 from .routers.execution_runtimes import create_execution_runtimes_router
 from .routers.experience import create_experience_router
-from .routers.generalist_agent import create_generalist_agent_router
+from .routers.generalist_agent import create_generalist_agent_router, finish_end_saves
 from .routers.hardening import create_hardening_router
 from .routers.local_cli_usage import create_local_cli_usage_router
 from .routers.local_hosted_link import create_local_hosted_link_router
@@ -532,7 +533,7 @@ html[data-app-sidebar="hidden"] .app-sidebar-header {
 """
 
 # The Mac app kills a backend that still runs 15 s after the stop signal. Uvicorn may wait 5 s
-# (``main.run_server``), so the judge scores and the worker get this long each, in local mode only.
+# (``main.run_server``), so each step that can wait gets this long in local mode.
 _LOCAL_STOP_STEP_SECONDS = 3.0
 
 _OPENAPI_TAGS = [
@@ -973,6 +974,8 @@ def create_app(
             # First, because the Mac app kills a backend that takes too long to stop.
             await asyncio.to_thread(app_terminal.close_all)
             await asyncio.to_thread(quit_commands)
+            kept_clis.quit_all()
+            await finish_end_saves(_LOCAL_STOP_STEP_SECONDS)
             await asyncio.to_thread(cli_update.stop_updates)
             # A background judge score needs the app's database to store its outcome, so it ends first.
             with contextlib.suppress(TimeoutError):

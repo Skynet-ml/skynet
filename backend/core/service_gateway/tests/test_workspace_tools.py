@@ -1253,6 +1253,28 @@ async def test_edit_replaces_one_exact_part_of_the_current_file() -> None:
     assert turn.wizard_patch == {"metric_code": edited}
 
 
+@pytest.mark.asyncio
+async def test_edits_of_one_file_at_the_same_time_lose_no_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A code-mode script can start several edits together; each one starts from the text of the last.
+
+    Args:
+        monkeypatch: Replaces GitHub.
+    """
+    _fake_github(monkeypatch, [])
+    turn = _TurnAuthoringFlag()
+    edit = _tools(_REPO_METRIC, turn, lambda: "gh-token")[EDIT_FILE_TOOL]
+
+    results = await asyncio.gather(
+        *(
+            edit.acall(path="README.md", old_text=old, new_text=new)
+            for old, new in (("contents", "text"), ("of", "in"), ("README", "GUIDE"))
+        )
+    )
+
+    assert [result.get("error") for result in results] == [None, None, None]
+    assert "text in GUIDE.md" in json.dumps(turn.wizard_patch)
+
+
 _NO_RULES_TOML = ASCENT_TOML_EXAMPLE.replace('instructions = "docs/intent.md"\n', "").replace(
     'illegal = "docs/rules.md"\n', ""
 )

@@ -54,6 +54,7 @@ InteractionMode = Literal["default", "plan"]
 PROVIDER_CAPABILITIES = frozenset(
     {
         "attachments",
+        "background_work",
         "effort",
         "fast_mode",
         "fork",
@@ -152,6 +153,8 @@ class SessionConfig:
         env: Extra environment variables (allow-listed by the caller).
         options: The composer's effort and fast mode.
         interaction_mode: ``plan`` asks for a plan only.
+        code_mode: Turn on the CLI's own code mode. ``False`` leaves the CLI as the user set it up.
+        leave_session: Do not go on in ``resume_id``: end its kept CLI, start none and report ``resume_failed``.
         plan_required: Fail a ``plan`` turn when the agent offers no plan mode, instead of only asking for a plan.
         attachments: The turn's files; providers without ``attachments`` get them as paths in the prompt.
         fork: Open a new session that copies ``resume_id``'s history, so the old session stays as it is.
@@ -177,6 +180,8 @@ class SessionConfig:
     env: dict[str, str] = field(default_factory=dict)
     options: TurnOptions = field(default_factory=TurnOptions)
     interaction_mode: InteractionMode = "default"
+    code_mode: bool = False
+    leave_session: bool = False
     plan_required: bool = False
     attachments: tuple[Attachment, ...] = ()
     fork: bool = False
@@ -282,6 +287,8 @@ class ToolFinished:
     exit_code: int | None = None
     # The tool started work that goes on after this result, such as a background subagent.
     background: bool = False
+    # For ``background`` work: whether the provider can stop it alone.
+    stoppable: bool = True
     type: Literal["tool_finished"] = "tool_finished"
 
 
@@ -446,7 +453,9 @@ class BackgroundEnded:
 
     ``reason`` is a code that says why lost work ended. ``output`` is the end of
     a command's output, or a subagent's summary. ``report`` is what a subagent
-    reported at its end; a host that gives no report leaves it empty.
+    reported at its end; a host that gives no report leaves it empty. ``title``
+    names the work for the agent's next turn; a CLI that tells its own model
+    about the end leaves it empty.
     """
 
     call_id: str
@@ -455,6 +464,7 @@ class BackgroundEnded:
     exit_code: int | None = None
     output: str = ""
     report: str = ""
+    title: str = ""
     type: Literal["background_ended"] = "background_ended"
 
 

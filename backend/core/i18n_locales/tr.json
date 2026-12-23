@@ -203,6 +203,7 @@
     "admin.user_not_found": "'{email}' için hesap bulunamadı.",
     "agent.approval.unknown_call_id": "Verilen call_id için bekleyen bir onay yok.",
     "agent.cli.rollback_unavailable": "Bu sağlayıcı konuşma geçmişini geri almayı desteklemiyor. Bunun yerine yeni bir sohbet başlatın.",
+    "agent.cli.command_needs_code_mode": "Bu sohbet kod modunda başladı, bu yüzden komut çalışmadı. Kod modunu açıp “Otomatik” modundan çıkın veya önce normal bir mesaj gönderin.",
     "agent.cli.updating": "{cli} şu anda güncelleniyor. Güncelleme bitince mesajı yeniden gönderin.",
     "agent.media.changed": "Sohbet kaydedilirken bir dosya değişti. Yeniden deneyin.",
     "agent.steer_pending_full": "Bekleyen mesaj sınırına ulaşıldı. Bu mesajı kuyruğa ekleyin.",

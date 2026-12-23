@@ -203,6 +203,7 @@
     "admin.user_not_found": "Nessun account trovato per '{email}'.",
     "agent.approval.unknown_call_id": "Nessuna approvazione in sospeso per il call_id indicato.",
     "agent.cli.rollback_unavailable": "Questo provider non supporta il ripristino della cronologia della conversazione. Avvia invece una nuova chat.",
+    "agent.cli.command_needs_code_mode": "Questa chat è iniziata in modalità codice, quindi il comando non è stato eseguito. Attiva la Modalità codice ed esci dalla modalità “Automatico”, oppure invia prima un messaggio normale.",
     "agent.cli.updating": "{cli} si sta aggiornando. Invia di nuovo il messaggio quando l'aggiornamento finisce.",
     "agent.media.changed": "Un file è cambiato durante il salvataggio della chat. Riprova.",
     "agent.steer_pending_full": "È stato raggiunto il limite dei messaggi in attesa. Aggiungi questo messaggio alla coda.",

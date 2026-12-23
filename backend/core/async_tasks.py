@@ -23,7 +23,7 @@ def log_failure(task: asyncio.Future[Any] | concurrent.futures.Future[Any], leve
     task that another thread started is never logged.
 
     Args:
-        task: The ended task.
+        task: The ended task, or the future of a coroutine that another thread started.
         level: The log level.
     """
     if task.cancelled():

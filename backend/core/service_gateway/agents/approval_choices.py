@@ -1,7 +1,7 @@
 """Carry the user's extra approval choices from the confirm call to the waiting tool.
 
 The approval table keeps one boolean for each call. The user can also pick a
-scope ("allow for this chat") and write a note when they decline (SKY-706).
+scope ("allow for this chat") and write a note with their decision (SKY-706).
 A host CLI's own approval also takes T3's ``cancel``: decline and stop the turn.
 The confirm call posts these extras to the steer store under
 :func:`approval_choice_key` before it resolves the boolean, so the tool reads
@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Literal
 
@@ -26,10 +27,14 @@ ApprovalScope = Literal["once", "conversation", "cancel"]
 DECLINE_NOTE_MAX_CHARS = 500
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
+# Collects what the user wrote with an approval. The caller of the tool sets the list and gives it
+# to the model. Without a list nobody passes the text on, so the card does not offer the option.
+approval_comments: ContextVar[list[str] | None] = ContextVar("approval_comments", default=None)
+
 
 @dataclass(frozen=True)
 class ApprovalChoice:
-    """The scope and the decline note the user sent with one decision."""
+    """The scope and the note the user sent with one decision."""
 
     scope: ApprovalScope = "once"
     note: str = ""
@@ -119,6 +124,23 @@ def take_approval_choice(owner: str | None, call_id: str) -> ApprovalChoice:
     scope: ApprovalScope = "conversation" if raw == "conversation" else "cancel" if raw == "cancel" else "once"
     note = value.get("note")
     return ApprovalChoice(scope=scope, note=clean_note(note if isinstance(note, str) else None))
+
+
+def approved_comment(tool: str, note: str) -> str:
+    """Build the text the agent reads when the user approves with a comment.
+
+    Args:
+        tool: The approved tool.
+        note: The cleaned comment.
+
+    Returns:
+        One sentence with the comment as quoted user text.
+    """
+    return f"The user allowed {tool} and wrote: {json.dumps(note, ensure_ascii=False)}"
+
+
+# The result of an approval whose time ended: the user was away and declined nothing.
+NOBODY_ANSWERED = "Nobody answered the approval in time, so this was not done."
 
 
 def declined_result(note: str) -> str:

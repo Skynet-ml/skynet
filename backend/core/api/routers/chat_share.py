@@ -34,6 +34,7 @@ from sqlalchemy.orm import Session, defer
 
 from ...service_gateway.agents.attachment_sandbox import rewrite_paths, stop_chat_runner
 from ...storage.models import (
+    AgentCodeStateModel,
     AgentConversationModel,
     AgentMessageModel,
     AgentScratchFileModel,
@@ -67,6 +68,7 @@ from .agent_history import (
     ConversationSummary,
     _fetch_previews,
     _fork_metadata,
+    _forked_tool_calls,
     _media_ids,
     _row_to_summary,
     conversation_detail,
@@ -458,7 +460,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                 raise DomainError("chat.share.transfer_busy", status=409)
             previous_owner = row.username
             row.username = new_owner
-            # The binding, the tabs and the scratch files are the old owner's
+            # The binding, the tabs, the scratch files and the script state are the old owner's
             # environment; the new owner's next turn must not load them.
             row.repo_provider = None
             row.repository = None
@@ -468,6 +470,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             session.execute(
                 delete(AgentScratchFileModel).where(AgentScratchFileModel.conversation_id == conversation_id)
             )
+            session.execute(delete(AgentCodeStateModel).where(AgentCodeStateModel.conversation_id == conversation_id))
             # The history search filters on this copy of the owner.
             session.execute(
                 update(ConversationEmbeddingModel)
@@ -644,12 +647,12 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                     conversation_id=row.id,
                     role=m.role,
                     content=rewrite_paths(m.content, held),
-                    tool_calls=m.tool_calls,
+                    tool_calls=calls,
                     model=m.model,
                     router_metadata=_fork_metadata(m.router_metadata, held),
                     created_at=m.created_at,
                 )
-                for m in msgs
+                for m, calls in zip(msgs, _forked_tool_calls(source.id, msgs), strict=True)
             )
             session.commit()
             session.refresh(row)

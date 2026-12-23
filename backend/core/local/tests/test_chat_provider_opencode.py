@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import stat
 import sys
 import textwrap
@@ -64,7 +65,7 @@ _FAKE = textwrap.dedent(
                 f.write(json.dumps(entry) + "\\n")
 
     log({"argv": sys.argv[1:], "config": os.environ.get("OPENCODE_CONFIG_CONTENT"),
-         "secret": os.environ.get("OPENAI_API_KEY")})
+         "secret": os.environ.get("OPENAI_API_KEY"), "flags": os.environ.get("OPENCODE_FLAGS")})
 
     def emit(kind, **props):
         events.put({"id": "evt", "type": kind, "properties": props})
@@ -97,6 +98,17 @@ _FAKE = textwrap.dedent(
                  metadata={}, always=["rm *"], tool={"messageID": "msg_a", "callID": "call_1"})
             emit("permission.asked", id="per_other", sessionID="ses_someone_else", permission="bash",
                  patterns=["x"], metadata={}, always=[])
+        elif scenario == "script":
+            def execute(status, calls, **state):
+                part(id="prt_x", messageID="msg_a", type="tool", callID="call_x", tool="execute",
+                     state={"status": status, "input": {"code": "await tools.bash()"},
+                            "metadata": {"toolCalls": calls}, **state})
+            bash = {"tool": "bash", "input": {"command": "ls", "description": "List files"}}
+            write = {"tool": "write", "input": {"filePath": "/w/a.py"}}
+            execute("running", [])
+            execute("running", [{**bash, "status": "running"}])
+            emit("permission.asked", id="per_1", sessionID=S, permission="edit", patterns=["/w/a.py"],
+                 metadata={}, always=[], tool={"messageID": "msg_a", "callID": "call_x"})
         elif scenario == "features":
             emit("todo.updated", sessionID=S, todos=[
                 {"content": "plan", "status": "completed", "priority": "high"},
@@ -164,6 +176,12 @@ _FAKE = textwrap.dedent(
             log({"method": method, "path": url.path, "query": parse_qs(url.query), "body": body})
             if self.headers.get("Authorization") != auth:
                 return self.answer({"error": "unauthorized"}, 401)
+            if url.path == "/api/info" or (scenario == "page" and url.path == "/event"):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html;charset=UTF-8")
+                self.end_headers()
+                self.wfile.write(b"<!doctype html><html></html>")
+                return
             if url.path == "/event":
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -673,6 +691,25 @@ async def test_session_error_ends_the_turn_with_the_message(fake_opencode: Path,
     assert events[-1] == TurnCompleted("ses_new", "error", "quota gone")
 
 
+async def test_a_web_page_in_place_of_events_ends_the_turn_with_a_clear_error(
+    fake_opencode: Path, tmp_path: Path
+) -> None:
+    """A server that knows neither event route answers with its web page, which must not hang the turn.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    try:
+        events = await asyncio.wait_for(_collect(session, _config(tmp_path, "page")), 10)
+    finally:
+        await session.close()
+    assert [type(event) for event in events] == [TurnCompleted]
+    assert events[0].stop_reason == "error"
+    assert "OpenCode answered /event with a web page" in events[0].error
+
+
 async def test_server_crash_ends_the_turn_with_an_error(fake_opencode: Path, tmp_path: Path) -> None:
     """End the turn with an error when the server dies mid-turn.
 
@@ -946,12 +983,13 @@ async def test_a_steer_after_the_turn_ended_is_refused(tmp_path: Path) -> None:
     session = opencode.OpenCodeSession("opencode")
     posts = []
 
-    async def start(cwd: Path, extra_env: dict[str, str]) -> None:
+    async def start(cwd: Path, extra_env: dict[str, str], *, code_mode: bool = False) -> None:
         """Skip the server start.
 
         Args:
             cwd: Unused.
             extra_env: Unused.
+            code_mode: Unused.
         """
 
     async def open_session(config: SessionConfig) -> None:
@@ -982,7 +1020,9 @@ async def test_a_steer_after_the_turn_ended_is_refused(tmp_path: Path) -> None:
         """
         connected.set_result(None)
 
-    async def call(method: str, path: str, body: Any = None, *, wait: bool = False) -> Any:
+    async def call(
+        method: str, path: str, body: Any = None, *, wait: bool = False, query: dict[str, Any] | None = None
+    ) -> Any:
         """Record each request path.
 
         Args:
@@ -990,6 +1030,7 @@ async def test_a_steer_after_the_turn_ended_is_refused(tmp_path: Path) -> None:
             path: The request path.
             body: Unused.
             wait: Unused.
+            query: Unused.
 
         Returns:
             Nothing.
@@ -1009,3 +1050,182 @@ async def test_a_steer_after_the_turn_ended_is_refused(tmp_path: Path) -> None:
     assert events[-1] == TurnCompleted("ses1")
     assert await session.steer("late") is False
     assert posts == ["/session/ses1/prompt_async"]
+
+
+@pytest.mark.parametrize(
+    ("code_mode", "present", "flags"),
+    [
+        (False, None, None),
+        (False, "other", "other"),
+        (True, None, "full_codemode"),
+        (True, "other,more", "other,more,full_codemode"),
+        (True, "full_codemode,other", "full_codemode,other"),
+    ],
+)
+async def test_the_code_mode_switch_reaches_only_the_flags_of_the_server(
+    fake_opencode: Path, tmp_path: Path, code_mode: bool, present: str | None, flags: str | None
+) -> None:
+    """The switch adds one flag, keeps the present flags, and changes nothing when it is off.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+        code_mode: The switch.
+        present: The flags that the environment already has.
+        flags: The expected flags of the server.
+    """
+    config = _config(tmp_path, "text", code_mode=code_mode)
+    if present:
+        config.env["OPENCODE_FLAGS"] = present
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    try:
+        await _collect(session, config)
+    finally:
+        await session.close()
+    start = _log(tmp_path)[0]
+    assert start["flags"] == flags
+    assert start["argv"][0] == "serve"
+    assert not any("code" in arg for arg in start["argv"])
+    assert "code" not in str(json.loads(start["config"]))
+
+
+@pytest.mark.parametrize("own", [None, "full_codemode"])
+async def test_with_the_switch_off_an_opencode_chat_is_the_same_as_before_the_switch(
+    fake_opencode: Path, tmp_path: Path, own: str | None
+) -> None:
+    """OpenCode runs scripts by itself too; the expected values are those of the adapter before the switch.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+        own: The flags of the user's own environment.
+    """
+    config = _config(tmp_path, "script")
+    if own:
+        config.env["OPENCODE_FLAGS"] = own
+    base = {**opencode.cli_env(), "PATH": opencode.search_path(), **config.env}
+    assert opencode.opencode_env("pw", config.env) == {
+        **base,
+        "OPENCODE_SERVER_PASSWORD": "pw",
+        "OPENCODE_CONFIG_CONTENT": "{}",
+    }
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    events: list[Any] = []
+    try:
+        async for event in session.run_turn(config, "hi"):
+            events.append(event)
+            if isinstance(event, ApprovalRequested):
+                await session.respond(event.request_id, ApprovalDecision.ACCEPT)
+    finally:
+        await session.close()
+    start = _log(tmp_path)[0]
+    assert [re.sub(r"--port=\d+", "--port=N", arg) for arg in start["argv"]] == [
+        "serve",
+        "--hostname=127.0.0.1",
+        "--port=N",
+    ]
+    assert (start["config"], start["flags"]) == ("{}", own)
+    assert _request(tmp_path, "POST", "/permission/per_1/reply")["body"] == {"reply": "once"}
+    assert [event for event in events if isinstance(event, (ToolStarted, ToolFinished, ApprovalRequested))] == [
+        ToolStarted("call_x", "execute", "execute", {"code": "await tools.bash()"}),
+        ApprovalRequested(
+            "per_1", "file_change", "edit", "/w/a.py", {"permission": "edit", "patterns": ["/w/a.py"], "metadata": {}}
+        ),
+        ToolStarted("call_1", "bash", "rm", {"command": "ls"}, "command"),
+        ToolFinished("call_1", "done"),
+    ]
+
+
+async def test_a_nested_write_of_a_script_is_asked_and_its_refusal_reaches_opencode(
+    fake_opencode: Path, tmp_path: Path
+) -> None:
+    """A script's write asks with the write's own permission, and a refusal goes back as a reject.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    events: list[Any] = []
+    try:
+        async for event in session.run_turn(_config(tmp_path, "script", code_mode=True, interaction_mode="plan"), "hi"):
+            events.append(event)
+            if isinstance(event, ApprovalRequested):
+                await session.respond(event.request_id, ApprovalDecision.DECLINE)
+    finally:
+        await session.close()
+    [asked] = [event for event in events if isinstance(event, ApprovalRequested)]
+    assert (asked.kind, asked.title, asked.detail) == ("file_change", "edit", "/w/a.py")
+    assert _request(tmp_path, "POST", "/permission/per_1/reply")["body"] == {"reply": "reject"}
+    assert (
+        ToolStarted(
+            "call_x/0", "bash", "List files", {"command": "ls", "description": "List files"}, "command", "call_x"
+        )
+        in events
+    )
+
+
+def _script(status: str, *calls: dict[str, Any]) -> dict[str, Any]:
+    """Build one update of an ``execute`` tool part.
+
+    Args:
+        status: The script's status.
+        *calls: The calls that the script made so far.
+
+    Returns:
+        The tool part.
+    """
+    state = {"status": status, "input": {"code": "x"}, "metadata": {"toolCalls": list(calls)}, "output": "ok"}
+    return {"callID": "x", "tool": "execute", "state": state}
+
+
+def test_the_calls_of_a_script_show_as_rows_with_one_start_and_one_end() -> None:
+    """Each nested call gets its own row under the script, also when the script ends first."""
+    session = opencode.OpenCodeSession("opencode")
+    session._code_mode = True
+    bash = {"tool": "bash", "input": {"command": "ls"}}
+    write = {"tool": "write", "input": {"filePath": "/w/a.py"}}
+    events = [
+        *session._on_tool(_script("running", {**bash, "status": "running"}), None),
+        *session._on_tool(_script("running", {**bash, "status": "completed"}, {**write, "status": "running"}), None),
+        *session._on_tool(
+            _script(
+                "running",
+                {**bash, "status": "completed"},
+                {**write, "status": "error"},
+                {"tool": "read", "status": "running"},
+            ),
+            None,
+        ),
+        *session._on_tool(
+            _script(
+                "completed",
+                {**bash, "status": "completed"},
+                {**write, "status": "error"},
+                {"tool": "read", "status": "running"},
+                {"tool": "grep", "status": "interrupted"},
+            ),
+            None,
+        ),
+    ]
+    started = {event.call_id: event for event in events if isinstance(event, ToolStarted)}
+    assert [event.call_id for event in events if isinstance(event, ToolStarted)] == ["x", "x/0", "x/1", "x/2", "x/3"]
+    assert [started[f"x/{index}"].name for index in range(4)] == ["bash", "write", "read", "grep"]
+    assert {started[f"x/{index}"].parent_call_id for index in range(4)} == {"x"}
+    ended = [(event.call_id, event.is_error) for event in events if isinstance(event, ToolFinished)]
+    assert ended == [("x/0", False), ("x/1", True), ("x/3", True), ("x/2", False), ("x", False)]
+
+
+@pytest.mark.parametrize("calls", [None, "text", [None, 3]])
+def test_a_script_with_unknown_call_data_keeps_its_plain_row(calls: Any) -> None:
+    """Call data that Skynet cannot read adds no rows and breaks nothing.
+
+    Args:
+        calls: The unreadable ``toolCalls`` value.
+    """
+    session = opencode.OpenCodeSession("opencode")
+    session._code_mode = True
+    part = _script("completed")
+    part["state"]["metadata"]["toolCalls"] = calls
+    events = session._on_tool(part, None)
+    assert [event.call_id for event in events if isinstance(event, (ToolStarted, ToolFinished))] == ["x", "x"]

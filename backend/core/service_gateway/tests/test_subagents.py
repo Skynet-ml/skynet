@@ -758,6 +758,62 @@ async def test_subagent_runs_nested_with_metering_and_nested_rows(monkeypatch: p
     assert end["data"] == {"id": start["data"]["id"], "tool": SUBAGENT_TOOL, "status": "ok", "result": _report(report)}
 
 
+async def test_a_subagents_scripts_nest_under_its_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With code mode on, a subagent has its own scripts, and their calls stay under the script.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    turn = _Turn()
+    built: list[Any] = []
+
+    def build(emit: Any) -> Any:
+        """Build a script tool that only keeps its emitter.
+
+        Args:
+            emit: The emitter of its rows.
+
+        Returns:
+            The tool.
+        """
+        built.append(emit)
+        return cast(Any, object())
+
+    async def fake_program(program: AgentProgram, inputs: dict[str, Any], lm: Any, **options: Any) -> dict[str, Any]:
+        """Send the rows of one script.
+
+        Args:
+            program: The nested agent program.
+            inputs: The nested program's inputs.
+            lm: The subagent's LM.
+            **options: The run options.
+
+        Returns:
+            The subagent's report.
+        """
+        assert options["code_mode"] is not None
+        built[-1]({"event": "tool_start", "data": {"id": "code-1"}})
+        tag_parent(turn.events.append)({"event": "tool_start", "data": {"id": "call", "parent_id": "code-1"}})
+        return {"report": "done"}
+
+    monkeypatch.setattr(subagents, "run_react_program_on_pi", fake_program)
+    tool = subagent_tool(
+        routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=turn.route),
+        tools=[],
+        build_lm=turn.build_lm,
+        emit=turn.events.append,
+        outer_loop=asyncio.get_running_loop(),
+        binary="pi",
+        code_mode=build,
+    )
+    for _ in range(2):
+        await asyncio.to_thread(tool, task="x")
+    assert len(built) == 2
+    start, script, call = turn.events[:3]
+    assert script["data"] == {"id": "code-1", "parent_id": start["data"]["id"]}
+    assert call["data"]["parent_id"] == "code-1"
+
+
 async def test_subagent_defaults_to_the_parent_model_and_effort(monkeypatch: pytest.MonkeyPatch) -> None:
     """With no pick, the subagent runs on the parent's model and effort.
 

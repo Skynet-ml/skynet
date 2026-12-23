@@ -22,6 +22,8 @@ from core.api import interview_model
 from core.billing import mcp_oauth_client, openrouter_prices
 from core.config import app_env
 from core.local import cli_token_pricing
+from core.service_gateway.agents.generalist import get_approval_registry
+from core.service_gateway.agents.steering import get_steer_store
 from core.service_gateway.agents.subagents import get_subagent_stops
 
 _DURATION_FILE = Path(__file__).with_name("test_durations.json")
@@ -204,16 +206,19 @@ def _unbind_mcp_connections() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _unbind_subagent_stops() -> Iterator[None]:
-    """Unbind the subagent stop engine after each test.
+def _unbind_turn_registries() -> Iterator[None]:
+    """Unbind the process-wide approval, steer and stop registries after each test.
 
-    ``create_app()`` binds the process's stop registry too, often to a mock
-    store's engine. A later test's subagent would poll that mock and fail.
+    The generalist router binds them to its store's engine, often a mock. A later
+    test in the same process would then read mock rows: an approval loses its
+    comment, and a subagent fails before a stop reaches it (SKY-1390).
 
     Yields:
         Control to the test.
     """
     yield
+    get_approval_registry().bind_engine(None)
+    get_steer_store().bind_engine(None)
     get_subagent_stops().bind_engine(None)
 
 

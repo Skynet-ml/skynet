@@ -59,6 +59,7 @@ from core.local.chat_providers.base import (
     UserInputRequested,
     mcp_name,
 )
+from core.local.chat_providers.kept_clis import record_cli
 from core.local.claude_code import find_cli, search_path
 from core.local.cli_probe import cli_env
 
@@ -552,6 +553,7 @@ class MuseChatSession:
             start_new_session=True,
             limit=_STDOUT_LIMIT,
         )
+        record_cli(self._proc)
         self._tasks = [asyncio.create_task(self._read_stdout()), asyncio.create_task(self._read_stderr())]
         result = await self._request(
             "initialize",
@@ -878,6 +880,10 @@ class MuseChatSession:
                 continue
             # A subagent or workflow outlives a turn that ends well; T3 leaves it running.
             if seen.kind in ("subagent", "workflow") and status == "completed":
+                continue
+            # Unlike T3: without an exit code nothing proves that the command finished, so the turn shows it as lost.
+            unproven = tool_presentation(seen.item)[0] == "command" and not isinstance(seen.item.get("exitCode"), int)
+            if unproven and status == "completed":
                 continue
             self._on_tool(item_id, seen.item, seen, status)
         self._turn_id = None

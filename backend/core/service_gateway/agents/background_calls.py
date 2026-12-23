@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -22,9 +23,10 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from ...config import settings
+from ...local.chat_providers.base import BackgroundEnded
 from ...storage.models import AgentConversationModel, AgentMessageModel
 from .attachment_sandbox import EXEC_COMMAND_TOOL, held_chat_runner
-from .cli_turn import running_cli_calls, runs_in_background
+from .cli_turn import _CODEX_MENTION, running_cli_calls, runs_in_background
 from .host_shell import held_host_runner
 from .local_command_runner import STOPPED_BY_AGENT, SessionTable
 
@@ -35,6 +37,10 @@ RUNNING_COMMAND = re.compile(r"Process running with session ID (\d+)")
 _NOTICE_ESCAPES = str.maketrans({"<": "\\u003c", ">": "\\u003e", "&": "\\u0026"})
 _NOTICE_COMMAND_CHARS = 300
 _NOTICE_OUTPUT_CHARS = 500
+
+# The ended work of kept CLIs that the agent did not hear about yet, by chat.
+_UNREAD_CLI_ENDS: dict[str, list[dict[str, Any]]] = {}
+_UNREAD_LOCK = threading.Lock()
 
 
 def command_session_id(call: dict[str, Any]) -> int | None:
@@ -244,6 +250,29 @@ def save_command_ends(conversation_id: str) -> None:
         table.save_ends()
 
 
+def note_cli_ends(conversation_id: str, ends: list[BackgroundEnded]) -> None:
+    """Hold the ends that a CLI does not tell its own model, for the chat's next turn.
+
+    Args:
+        conversation_id: The chat.
+        ends: The ended work.
+    """
+    notices = [
+        {
+            "command": end.title[:_NOTICE_COMMAND_CHARS],
+            "status": end.outcome,
+            "exit_code": end.exit_code,
+            "reason": end.reason,
+            "last_output": (end.report or end.output)[-_NOTICE_OUTPUT_CHARS:],
+        }
+        for end in ends
+        if end.title
+    ]
+    if notices:
+        with _UNREAD_LOCK:
+            _UNREAD_CLI_ENDS.setdefault(conversation_id, []).extend(notices)
+
+
 def command_notices_block(conversation_id: str | None) -> str:
     """Take the commands that ended since the agent last looked and write them as one notice block.
 
@@ -258,21 +287,26 @@ def command_notices_block(conversation_id: str | None) -> str:
     """
     if conversation_id is None:
         return ""
-    lines = []
+    with _UNREAD_LOCK:
+        notices = _UNREAD_CLI_ENDS.pop(conversation_id, [])
     for table in command_tables(conversation_id):
         for session in table.take_ended():
             if session.reason == STOPPED_BY_AGENT:
                 continue
             end = session.end()
-            notice = {
-                "session_id": session.id,
-                "command": session.cmd[:_NOTICE_COMMAND_CHARS],
-                "status": end["backgroundEnd"],
-                "exit_code": end.get("backgroundExitCode"),
-                "reason": end.get("backgroundReason"),
-                "last_output": session.last_output()[-_NOTICE_OUTPUT_CHARS:],
-            }
-            lines.append(json.dumps(notice, ensure_ascii=False).translate(_NOTICE_ESCAPES))
-    if not lines:
+            notices.append(
+                {
+                    "session_id": session.id,
+                    "command": session.cmd[:_NOTICE_COMMAND_CHARS],
+                    "status": end["backgroundEnd"],
+                    "exit_code": end.get("backgroundExitCode"),
+                    "reason": end.get("backgroundReason"),
+                    "last_output": session.last_output()[-_NOTICE_OUTPUT_CHARS:],
+                }
+            )
+    if not notices:
         return ""
+    lines = [json.dumps(notice, ensure_ascii=False).translate(_NOTICE_ESCAPES) for notice in notices]
+    # A model wrote the commands, so a name in them must load no Codex skill or plugin. JSON reads the escapes back.
+    lines = [_CODEX_MENTION.sub(lambda mark: f"\\u{ord(mark[0]):04x}", line) for line in lines]
     return "<command_notices>\n" + "\n".join(lines) + "\n</command_notices>\n\n"

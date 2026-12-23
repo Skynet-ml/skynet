@@ -71,6 +71,57 @@ test("a stopped turn leaves no row running", () => {
   );
 });
 
+test("a cut turn ends the background work that its CLI runs only during the reply", () => {
+  const left = (id: string, extra: Record<string, unknown>): AgentToolCall => ({
+    ...started(id, "bash", 1),
+    status: "done",
+    endedAt: 2,
+    payload: { background: true, ...extra },
+  });
+  const over = { stoppable: false, backgroundEnd: "completed" };
+  const calls = [left("kept", {}), left("bound", { stoppable: false }), left("over", over)];
+  for (const [cause, reason] of [
+    ["stopped", "cli_closed"],
+    ["failed", "cli_closed"],
+    ["connection_lost", "connection_lost"],
+  ] as const) {
+    assert.deepEqual(
+      endToolCalls(calls, cause, 9).map((row) => [row.payload?.backgroundEnd, row.payload?.backgroundReason]),
+      [
+        [undefined, undefined],
+        ["lost", reason],
+        ["completed", undefined],
+      ],
+    );
+  }
+});
+
+test("a stop ends a script and its calls as stopped, and the other rows as before", () => {
+  const nested = (id: string, parentId: string): AgentToolCall => ({
+    ...started(id, "read_file", 3),
+    payload: { parentId },
+  });
+  const calls: AgentToolCall[] = [
+    { ...started("s", "run_code", 1), payload: { kind: "code" } },
+    { ...nested("n1", "s"), status: "done", endedAt: 4 },
+    nested("n2", "s"),
+    nested("n3", "n2"),
+    nested("other", "sub"),
+    started("c1", "search", 5),
+  ];
+  assert.deepEqual(
+    endToolCalls(calls, "stopped", 9).map((row) => [row.id, row.status, row.endedAt, row.payload?.stopped]),
+    [
+      ["s", "done", 9, true],
+      ["n1", "done", 4, undefined],
+      ["n2", "done", 9, true],
+      ["n3", "done", 9, true],
+      ["other", "error", 9, undefined],
+      ["c1", "error", 9, undefined],
+    ],
+  );
+});
+
 test("a stopped turn says that the user stopped its subagents and commands", () => {
   const agent = { ...started("a", "spawn_agent", 1), payload: { kind: "subagent", model: "m" } };
   const command = { ...started("b", "Bash", 1), payload: { kind: "command" } };
@@ -103,6 +154,24 @@ for (const cause of ["stopped", "failed", "connection_lost"] as const) {
       return [row.tool, [row.status, stopped ?? null, backgroundEnd ?? null, backgroundReason ?? null]];
     });
     assert.deepEqual(Object.fromEntries(shown), saved[cause]);
+  });
+}
+
+for (const cause of ["stopped", "failed", "connection_lost"] as const) {
+  test(`a turn that ended as ${cause} gives a script's calls the end that a reload shows`, () => {
+    const calls = [
+      { ...started("s", "run_code", 1), payload: { kind: "code" } },
+      { ...started("a", "subagent", 2), payload: { parentId: "s", kind: "subagent" } },
+      { ...started("b", "shell", 3), payload: { parentId: "s", kind: "command" } },
+      { ...started("c", "lookup", 4), payload: { parentId: "s" } },
+    ];
+    const shown = endToolCalls(calls, cause, 9).map((row) => {
+      const { stopped, backgroundEnd, backgroundReason } = row.payload ?? {};
+      return [row.tool, [row.status, stopped ?? null, backgroundEnd ?? null, backgroundReason ?? null]];
+    });
+    // The script and its plain call did not fail; its work ends as work outside a script does.
+    const cut = ["done", true, null, null];
+    assert.deepEqual(Object.fromEntries(shown), { ...saved[cause], run_code: cut, lookup: cut });
   });
 }
 

@@ -16,6 +16,7 @@ sign-out answer ``error``.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from ..config import Settings
@@ -24,7 +25,11 @@ from .cli_catalog import CliProvider
 
 
 def start_cli_login(
-    cli: CliProvider, settings: Settings, *, url_wait: float = cli_login_folders.URL_WAIT_SECONDS
+    cli: CliProvider,
+    settings: Settings,
+    *,
+    url_wait: float = cli_login_folders.URL_WAIT_SECONDS,
+    on_signed_in: Callable[[], object] | None = None,
 ) -> dict[str, Any]:
     """Start the CLI's sign-in in a helper VM, or return the one that already runs.
 
@@ -32,6 +37,7 @@ def start_cli_login(
         cli: The CLI to sign in.
         settings: Settings with the sandbox provider and the state folder.
         url_wait: How long to wait for the CLI to print its URL.
+        on_signed_in: Called when the sign-in worked; see ``cli_login_folders.start_login``.
 
     Returns:
         The answer of ``cli_login_folders.start_login``: ``{status, url,
@@ -40,7 +46,7 @@ def start_cli_login(
     """
     if not cli_login_folders.uses_login_folder(cli, settings):
         return {"status": "error", "url": None, "seconds_left": None}
-    return cli_login_folders.start_login(cli, settings, url_wait=url_wait)
+    return cli_login_folders.start_login(cli, settings, url_wait=url_wait, on_signed_in=on_signed_in)
 
 
 def sign_out_cli(cli: CliProvider, settings: Settings) -> dict[str, str]:

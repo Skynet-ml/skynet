@@ -19,6 +19,7 @@ const stubs: Record<string, string> = {
     "export const hostCliTurnModel = (pick) => pick ?? globalThis.cliTurnModel ?? null;",
   "@/features/settings":
     "export const composerSeed = () => ({ model: null, effort: null });" +
+    "export const readPref = (key) => key === 'agentCodeMode' && globalThis.codeMode === true;" +
     "export const rememberComposerPick = () => {};",
   "@/shared/lib/messages": "export const msg = (k) => k; export const formatMsg = (k) => k;",
   "@/shared/lib/i18n": "export const I18N_KEY = { BILLING_INSUFFICIENT_FUNDS: 'funds' };",
@@ -45,7 +46,7 @@ const stubs: Record<string, string> = {
     " return globalThis.subagentStopOutcome ?? 'cancelled'; };" +
     "export const stopTurn = async (...args) => {" +
     " (globalThis.turnStops ??= []).push(args); await globalThis.turnStopGate; };" +
-    "export const prewarmHostCli = async () => {};",
+    "export const prewarmHostCli = async (body) => { (globalThis.prewarmed ??= []).push(body); };",
   "../lib/conversation-api":
     "export const loadConversation = async () => ({ detail: globalThis.savedDetail ?? null });",
   "../lib/chat-media": "export const deleteChatMedia = async () => {};",
@@ -161,6 +162,39 @@ test("an error after done leaves the next turn untouched", async () => {
     assert.equal(calls[1]!.handlers.signal.aborted, true);
   } finally {
     await unmount();
+  }
+});
+
+test("a turn asks for code mode only while the setting is on", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("one"));
+    assert.equal(calls[0]!.req.code_mode, undefined);
+    await act(() => calls[0]!.handlers.onDone!(done));
+    Object.assign(globalThis, { codeMode: true });
+    await act(() => agent().send("two"));
+    assert.equal(calls[1]!.req.code_mode, true);
+  } finally {
+    Object.assign(globalThis, { codeMode: false });
+    await unmount();
+  }
+});
+
+test("a prewarmed CLI gets code mode only while the setting is on, as its first turn does", async () => {
+  const g = globalThis as { prewarmed?: Record<string, unknown>[] };
+  Object.assign(globalThis, { cliCaps: new Set(["fork"]), cliModel: "cli" });
+  try {
+    for (const codeMode of [false, true]) {
+      g.prewarmed = [];
+      Object.assign(globalThis, { codeMode });
+      const { act, unmount } = await mount();
+      await act(() => {});
+      await unmount();
+      assert.deepEqual(g.prewarmed.map((body) => body.code_mode), [codeMode || undefined]);
+    }
+  } finally {
+    Object.assign(globalThis, { codeMode: false, cliCaps: null, cliModel: null });
+    delete g.prewarmed;
   }
 });
 
@@ -1485,6 +1519,9 @@ test("Stop ends work that an earlier turn left running, and never the turn that 
           toolCalls: [
             left("sh", shell, "exec_command"),
             left("ag", agentWork),
+            // A chat from before the field was stored.
+            left("old", { kind: "subagent", background: true }),
+            left("bound", { ...agentWork, stoppable: false }),
             left("over", { ...agentWork, backgroundEnd: "completed" }),
           ],
         },
@@ -1501,8 +1538,8 @@ test("Stop ends work that an earlier turn left running, and never the turn that 
     g.subagentStopOutcome = "cancelled";
     g.backgroundStops = [];
     await act(() => agent().stopAllSubagents());
-    assert.deepEqual(g.backgroundStops, [["ag", "c1"], ["sh", "c1"]], "the ended agent gets no stop");
-    for (const id of ["sh", "ag"]) {
+    assert.deepEqual(g.backgroundStops, [["old", "c1"], ["ag", "c1"], ["sh", "c1"]], "only work that a stop can reach");
+    for (const id of ["sh", "ag", "old"]) {
       assert.equal(payloadOf(id)?.backgroundEnd, "cancelled");
       assert.equal(payloadOf(id)?.backgroundReason, "user");
     }
@@ -1512,6 +1549,30 @@ test("Stop ends work that an earlier turn left running, and never the turn that 
     delete g.subagentStops;
     delete g.subagentStopOutcome;
     delete g.toastErrors;
+    await unmount();
+  }
+});
+
+test("Stop all ends the reply when work in it has no stop of its own", async () => {
+  const g = globalThis as { backgroundStops?: string[][]; subagentStops?: string[] };
+  g.backgroundStops = [];
+  g.subagentStops = [];
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("one"));
+    const { handlers } = calls[0]!;
+    await act(() => {
+      handlers.onToolStart!({ id: "sh", tool: "bash", reason: "", arguments: { command: "npm start" }, kind: "command" });
+      handlers.onToolEnd!({ id: "sh", tool: "bash", status: "ok", result: "", background: true, stoppable: false });
+    });
+    await act(() => agent().stopAllSubagents());
+    assert.equal(handlers.signal.aborted, true);
+    assert.deepEqual([g.backgroundStops, g.subagentStops], [[], []], "no stop call that cannot work");
+    const payload = agent().messages.at(-1)!.toolCalls![0]!.payload!;
+    assert.equal(payload.backgroundEnd, "lost");
+  } finally {
+    delete g.backgroundStops;
+    delete g.subagentStops;
     await unmount();
   }
 });
@@ -1739,6 +1800,45 @@ test("a reload leaves a failed turn on view with its error", async () => {
   }
 });
 
+test("the outcome of a script reaches its row before a reload", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("go"));
+    const h = calls[0]!.handlers;
+    const outcome = { state: "time", calls: 3, output: ["one"] };
+    await act(() => h.onToolStart!({ id: "r1", tool: "run_code", arguments: { code: "1" } } as never));
+    await act(() => h.onToolEnd!({ id: "r1", tool: "run_code", status: "error", result: "x", outcome } as never));
+    const row = agent().messages.at(-1)!.toolCalls!.find((call) => call.id === "r1")!;
+    assert.deepEqual(row.payload!.outcome, outcome);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a lost connection ends a script and its calls as stopped, and another call as failed", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("go"));
+    const h = calls[0]!.handlers;
+    await act(() => h.onToolStart!({ id: "direct", tool: "read_file", arguments: {} } as never));
+    await act(() => h.onToolStart!({ id: "code", tool: "run_code", arguments: {}, kind: "code" } as never));
+    await act(() =>
+      h.onToolStart!({ id: "nested", tool: "send_mail", arguments: {}, parentId: "code" } as never),
+    );
+    await act(() => h.onError!("socket closed"));
+    assert.deepEqual(
+      agent().messages.at(-1)!.toolCalls!.map((c) => [c.id, c.status, c.payload?.stopped === true]),
+      [
+        ["direct", "error", false],
+        ["code", "done", true],
+        ["nested", "done", true],
+      ],
+    );
+  } finally {
+    await unmount();
+  }
+});
+
 /**
  * One tab on one saved chat: the real hooks and the panel's own reload, with a server that keeps
  * the messages and their saved time. ``poll`` is the tab's next list read.
@@ -1939,6 +2039,44 @@ test("a turn on a copy whose saved time is not known is followed by one read", a
     assert.equal(chat.server.reads, 1);
   } finally {
     await chat.unmount();
+  }
+});
+
+test("Stop all after a reload shows the saved end of each subagent that is over", async () => {
+  const g = globalThis as Record<string, unknown>;
+  const { agent, act, unmount } = await mount();
+  const chat = (end: Record<string, unknown>) =>
+    [
+      { role: "user", content: "one" },
+      {
+        role: "assistant",
+        content: "",
+        // The second row is from before the server stored `stoppable`.
+        toolCalls: [{ stoppable: true }, {}].map((payload, i) => ({
+          id: `a${i}`,
+          tool: "Agent",
+          reason: "",
+          status: "done",
+          startedAt: 1,
+          endedAt: 2,
+          payload: { kind: "subagent", background: true, ...payload, ...end },
+        })),
+      },
+    ] as Agent["messages"];
+  try {
+    g.toastErrors = [];
+    g.subagentStopOutcome = "ended";
+    g.savedDetail = { messages: chat({ backgroundEnd: "lost", backgroundReason: "cli_closed" }) };
+    await act(() => agent().openConversation("c1", chat({})));
+    await act(() => agent().stopAllSubagents());
+    const rows = agent().messages.at(-1)!.toolCalls!;
+    assert.deepEqual(rows.map((c) => c.payload?.backgroundEnd), ["lost", "lost"]);
+    assert.deepEqual(g.toastErrors, []);
+  } finally {
+    delete g.toastErrors;
+    delete g.subagentStopOutcome;
+    delete g.savedDetail;
+    await unmount();
   }
 });
 

@@ -1546,7 +1546,7 @@ test("a closed Setup tab's screen scopes the agent but gets no kickoff or move t
 
 test("a done start with a queued Setup tab is a card; a running or refused start stays a step (SKY-1164)", async () => {
   const { isSetupCardCall } = await import("./tool-results.ts");
-  const isStepCall = expression(panel, "isStepCall", {
+  const isPlainStep = expression(panel, "isPlainStep", {
     RICH_CARD_TOOLS: new Set(),
     ASK_USER_TOOL: "ask_user",
     isArtifactTool: () => false,
@@ -1558,9 +1558,23 @@ test("a done start with a queued Setup tab is a card; a running or refused start
   });
   const queued = { result: { status: "queued", tab: { kind: "setup", ref: null, preview: true } } };
   const refused = { result: { status: "error", code: "setup_in_progress" } };
-  assert.equal(isStepCall({ id: "a", tool: "start_optimization", status: "running" }), true);
-  assert.equal(isStepCall({ id: "b", tool: "start_optimization", status: "done", payload: queued }), false);
-  assert.equal(isStepCall({ id: "c", tool: "start_optimization", status: "done", payload: refused }), true);
+  assert.equal(isPlainStep({ id: "a", tool: "start_optimization", status: "running" }), true);
+  assert.equal(isPlainStep({ id: "b", tool: "start_optimization", status: "done", payload: queued }), false);
+  assert.equal(isPlainStep({ id: "c", tool: "start_optimization", status: "done", payload: refused }), true);
+});
+
+test("a script stands apart from the activity group only when a card is in it (SKY-1390)", () => {
+  const isWizardWrite = (tool: string) => tool === "set_field";
+  const isPlainStep = (call: { tool: string }) => call.tool === "read_repo_file" || call.tool === "run_code";
+  const isScriptCard = expression(panel, "isScriptCard", { isWizardWrite, isPlainStep });
+  const stepWith = (...tools: string[]) =>
+    expression(panel, "isStepCall", {
+      isPlainStep, isScriptCard, isCodeRun: (call: { tool: string }) => call.tool === "run_code",
+      subagentCalls: new Map([["r", tools.map((tool) => ({ id: tool, tool }))]]),
+    })({ id: "r", tool: "run_code", status: "done" });
+  assert.equal(stepWith(), true);
+  assert.equal(stepWith("read_repo_file", "set_field"), true);
+  assert.equal(stepWith("read_repo_file", "create_artifact"), false);
 });
 
 test("a live queued start tells the wizard to read the chat's draft (SKY-1164)", () => {
@@ -1616,8 +1630,8 @@ test("a start's kickoff waits for its turn to end and stays with its own chat", 
 });
 
 test("a tool call row gets the background shell that its call started", () => {
-  const row = source(panel).match(/<ToolCallRow\s+key=[\s\S]*?\/>/)?.[0] ?? "";
-  assert.match(row, /shell=\{shellsByCall\.get\(c\.id\)\}/);
+  const row = source(panel).match(/<CallRow\s+key=[\s\S]*?\/>/)?.[0] ?? "";
+  assert.match(row, /shellOf=\{\(c\) => shellsByCall\.get\(c\.id\)\}/);
 });
 
 // A ui block's button in an answer (SKY-1315).

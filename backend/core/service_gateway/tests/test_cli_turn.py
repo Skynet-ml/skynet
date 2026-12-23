@@ -1027,6 +1027,9 @@ def test_the_turn_prompt_carries_the_history_and_fields() -> None:
         "<conversation>\nuser: a\n\nassistant: b\n</conversation>\n\n"
         "<reply_language>\nEnglish\n</reply_language>\n\n<user_message>\nc\n</user_message>"
     )
+    # A stopped reply that holds only tool calls adds nothing to a CLI's prompt.
+    stopped = [{"role": "user", "content": "a"}, {"role": "assistant", "content": ""}]
+    assert "assistant:" not in cli_turn.turn_prompt(stopped, {"user_message": "c"})
     assert cli_turn.turn_prompt([], {"user_message": "c"}) == "<user_message>\nc\n</user_message>"
 
 

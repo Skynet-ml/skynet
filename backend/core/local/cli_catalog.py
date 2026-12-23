@@ -14,6 +14,13 @@ from typing import Literal
 
 CliProvider = Literal["codex", "claude", "antigravity"]
 
+# The chat provider that runs each CLI, so a sign-out of the CLI also ends the processes that its chats keep.
+CLI_PROVIDER_IDS: dict[CliProvider, str] = {
+    "codex": "codex-cli",
+    "claude": "claude-code",
+    "antigravity": "antigravity",
+}
+
 # Model ids come from Codex's own model list (``codex debug models``) and the
 # Claude API model ids that ``claude --model`` accepts. The Antigravity ids are
 # the families in ``agy models`` (agy 1.5.25) without the effort suffix: agy

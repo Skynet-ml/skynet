@@ -967,13 +967,17 @@ async def _login_session(cli: CliProvider, settings: Settings, state: dict[str, 
             try:
                 await environment.start()
                 state["environment"] = environment
-                await environment.exec(
+                result = await environment.exec(
                     _login_command(cli),
                     cwd=GUEST_HOME,
                     timeout_sec=LOGIN_SECONDS,
                     on_output=_login_sink(state),
                     sudo=True,
                 )
+                # The exit code says that this sign-in worked. A login check would not: an older
+                # login that is still valid also passes it after a failed sign-in.
+                if result.ok and state["on_signed_in"] is not None:
+                    state["on_signed_in"]()
             except SandboxError:
                 logger.warning("The %s sign-in helper VM failed.", cli)
             finally:
@@ -1044,13 +1048,16 @@ def _started(state: dict[str, Any]) -> dict[str, Any]:
 _ERROR: dict[str, Any] = {"status": "error", "url": None, "user_code": None, "seconds_left": None}
 
 
-async def _start_login(cli: CliProvider, settings: Settings, url_wait: float) -> dict[str, Any]:
+async def _start_login(
+    cli: CliProvider, settings: Settings, url_wait: float, on_signed_in: Callable[[], object] | None
+) -> dict[str, Any]:
     """Start the sign-in session task, or return the one that runs; see ``start_login``.
 
     Args:
         cli: The vendor CLI.
         settings: Settings with the image and state folder.
         url_wait: How long to wait for the URL.
+        on_signed_in: Called when the sign-in worked; see ``start_login``.
 
     Returns:
         The ``start_login`` answer.
@@ -1066,6 +1073,7 @@ async def _start_login(cli: CliProvider, settings: Settings, url_wait: float) ->
         "environment": None,
         "ends": time.monotonic() + LOGIN_SECONDS,
         "found": asyncio.Event(),
+        "on_signed_in": on_signed_in,
     }
     state["task"] = asyncio.get_running_loop().create_task(_login_session(cli, settings, state))
     _logins[cli] = state
@@ -1077,13 +1085,22 @@ async def _start_login(cli: CliProvider, settings: Settings, url_wait: float) ->
     return _started(state)
 
 
-def start_login(cli: CliProvider, settings: Settings, *, url_wait: float = URL_WAIT_SECONDS) -> dict[str, Any]:
+def start_login(
+    cli: CliProvider,
+    settings: Settings,
+    *,
+    url_wait: float = URL_WAIT_SECONDS,
+    on_signed_in: Callable[[], object] | None = None,
+) -> dict[str, Any]:
     """Start the CLI's sign-in in a helper VM on its master folder, or return the one that runs.
 
     Args:
         cli: The vendor CLI.
         settings: Settings with the image and state folder.
         url_wait: How long to wait for the CLI to print its sign-in URL.
+        on_signed_in: Called once, on the sandbox loop, when the CLI reports a new login. A
+            sign-in that fails, stops or runs out of time does not call it. A call that gets
+            the sign-in that already runs keeps the first one.
 
     Returns:
         ``{status, url, user_code, seconds_left}``. ``status`` is ``started``
@@ -1095,7 +1112,7 @@ def start_login(cli: CliProvider, settings: Settings, *, url_wait: float = URL_W
     if cli not in VENDORS:
         return dict(_ERROR)
     ensure_refresher(settings)
-    return sync_bridge.run(_start_login, cli, settings, url_wait)
+    return sync_bridge.run(_start_login, cli, settings, url_wait, on_signed_in)
 
 
 async def _submit_code(cli: CliProvider, code: str) -> dict[str, str]:

@@ -66,7 +66,7 @@ type VisibleCall = { call: AgentToolCall; isRetry: boolean; index: number };
 
 /**
  * A turn's calls minus to-do list updates (unless `showTodo`), failures a later retry replaced and
- * a subagent's own calls, which show inside the subagent's row. Each is flagged if it is a retry.
+ * the own calls of a subagent or a script, which show inside its row. Each is flagged if it is a retry.
  */
 function visibleCalls(
   calls: readonly AgentToolCall[] | undefined,
@@ -80,7 +80,8 @@ function visibleCalls(
     if (!call || (!showTodo && isTodoTool(call.tool))) continue;
     const parent = call.payload?.parentId;
     if (typeof parent === "string" && parent !== call.id && ids.has(parent)) continue;
-    if (call.status === "error") {
+    // A failed script stays: the calls inside it may have changed something.
+    if (call.status === "error" && call.payload?.kind !== "code") {
       const superseded = calls
         .slice(i + 1)
         .some(

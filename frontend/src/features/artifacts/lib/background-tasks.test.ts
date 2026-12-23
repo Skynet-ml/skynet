@@ -101,6 +101,27 @@ void describe("listBackgroundShells", () => {
     assert.equal(launch("done").length, 1);
   });
 
+  void it("lists a command that another CLI left open, and says when no stop reaches it alone", () => {
+    const left = (id: string, extra: Record<string, unknown>) => {
+      const row = call(id, "bash", { command: id }, "", T0);
+      return { ...row, payload: { ...row.payload, kind: "command", background: true, ...extra } };
+    };
+    const lost = { backgroundEnd: "lost", backgroundReason: "ends_with_reply" };
+    assert.deepEqual(
+      listBackgroundShells(turn(left("codex", {}), left("opencode", { stoppable: false }), left("over", lost))).map((s) => [
+        s.id,
+        s.state,
+        s.canStop,
+        s.reason,
+      ]),
+      [
+        ["over", "lost", true, "ends_with_reply"],
+        ["opencode", "running", false, null],
+        ["codex", "running", true, null],
+      ],
+    );
+  });
+
   void it("does not list a background subagent, which has its own row", () => {
     const agent = call("a", "Agent", { prompt: "Look", run_in_background: true }, "Async agent launched successfully.", T0);
     agent.payload = { ...agent.payload, kind: "subagent", background: true };
@@ -179,6 +200,8 @@ void describe("listBackgroundShells", () => {
       reason: "time_limit",
     });
     assert.equal(backgroundReasonLabel("time_limit"), "agent.background.reason.time_limit");
+    assert.equal(backgroundReasonLabel("ends_with_reply"), "agent.background.reason.ends_with_reply");
+    assert.equal(backgroundReasonLabel("next_message"), "agent.background.reason.next_message");
     assert.equal(backgroundReasonLabel("user"), null, "the state says it");
   });
 

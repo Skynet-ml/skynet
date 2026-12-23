@@ -35,7 +35,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from .command_groups import end_session, forget, remember, session_lives
+from .command_groups import end_session, forget, remember, remember_calls, session_lives
 from .tool_output import tool_stream
 
 if TYPE_CHECKING:
@@ -989,6 +989,8 @@ class LocalCommandRunner(SessionTable):
             pass_fds=pass_fds,
         )
         remember(process.pid)
+        if session.call_id is not None:
+            remember_calls(process.pid, [session.call_id])
         _running[process.pid] = partial(self.stop, session)
         # A stop that came before the process had a pid could not end it.
         if session.reason is not None:

@@ -9,17 +9,19 @@ import stat
 import sys
 import textwrap
 import time
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from core.local.chat_providers import codex
+from core.local.chat_providers import codex, kept_clis
 from core.local.chat_providers.base import (
     PROVIDER_CAPABILITIES,
     ApprovalDecision,
     ApprovalRequested,
     Attachment,
+    BackgroundEnded,
     ChatMode,
     ContextCompacted,
     FileChange,
@@ -48,12 +50,12 @@ from core.local.chat_providers.base import (
 # codex-cli 0.177.4 session show them: no "jsonrpc" field, integer ids.
 _FAKE = textwrap.dedent(
     """
-    import json, os, subprocess, sys, time
+    import contextlib, io, json, os, subprocess, sys, threading, time
 
     log = open(os.environ["FAKE_CODEX_LOG"], "a")
     scenario = os.environ.get("FAKE_CODEX_SCENARIO", "text")
     log.write(json.dumps({"argv": sys.argv[1:], "token": os.environ.get("SKYNET_MCP_TOKEN"),
-                          "secret": os.environ.get("OPENAI_API_KEY")}) + "\\n")
+                          "secret": os.environ.get("OPENAI_API_KEY"), "names": sorted(os.environ)}) + "\\n")
     log.flush()
     T, U = "thr_1", "turn_1"
     # The thread goal outlives each process, as Codex keeps it with the thread.
@@ -216,6 +218,114 @@ _FAKE = textwrap.dedent(
             log.write(json.dumps({"child": child.pid}) + "\\n")
             log.flush()
             note("item/agentMessage/delta", itemId="m1", delta="started")
+        elif scenario.startswith("background"):
+            if scenario.startswith("background_agent"):
+                spawn = {"id": "s1", "type": "collabAgentToolCall", "tool": "spawnAgent", "prompt": "check tests",
+                         "model": "gpt-a", "status": "inProgress", "receiverThreadIds": []}
+                note("item/started", item=spawn)
+                child_turn("ct")
+                if scenario == "background_agent_early":
+                    child_command()
+                note("item/completed", item={**spawn, "status": "completed", "receiverThreadIds": ["thr_child"]})
+                if scenario == "background_agent_no_process":
+                    child_command(processId=None)
+                elif scenario.startswith("background_agent_resumed"):
+                    child_answer("first answer")
+                    # Codex reads the state just after the input, so it can still be the one of the first task.
+                    child_input({"background_agent_resumed_old_state": "completed",
+                                 "background_agent_resumed_closed": "shutdown"}.get(scenario, "running"))
+            elif scenario == "background_known_agent":
+                child_input()
+            elif scenario != "background_late":
+                # Codex runs a command with a terminal in a process session of its own.
+                sleeper = subprocess.Popen(["sleep", "60"], start_new_session=scenario == "background_session")
+                log.write(json.dumps({"child": sleeper.pid}) + "\\n")
+                log.flush()
+                note("item/started", item=TERMINAL)
+                note("item/commandExecution/outputDelta", itemId="c1", delta="one\\n")
+            if scenario == "background_in_turn":
+                end_terminal(0)
+            elif scenario == "background_goal":
+                note("thread/goal/updated", goal={"objective": "Ship", "status": "active"})
+            threading.Thread(target=after_turn, daemon=True).start()
+            if scenario.startswith(("background_agent_late", "background_late")):
+                # One write, so the client reads the reply's end and what follows it together.
+                with one_write():
+                    done()
+                    if scenario == "background_late":
+                        note("item/started", item=TERMINAL)
+                    else:
+                        child_command()
+                    if scenario == "background_agent_late_end":
+                        end_child_command(0)
+            elif scenario != "background_open":
+                done()
+
+    @contextlib.contextmanager
+    def one_write():
+        out, sys.stdout = sys.stdout, io.StringIO()
+        try:
+            yield
+        finally:
+            text, sys.stdout = sys.stdout.getvalue(), out
+            out.write(text)
+            out.flush()
+
+    CHILD_COMMAND = {"id": "cc", "type": "commandExecution", "command": "pytest", "cwd": "/w", "processId": "9"}
+
+    def child_command(**extra):
+        note("item/started", threadId="thr_child", turnId="ct", item={**CHILD_COMMAND, **extra})
+
+    def end_child_command(code):
+        note("item/completed", threadId="thr_child", turnId="ct",
+             item={**CHILD_COMMAND, "status": "completed", "aggregatedOutput": "ok", "exitCode": code})
+
+    def child_turn(turn):
+        send({"method": "turn/started", "params": {"threadId": "thr_child", "turn": {"id": turn}}})
+
+    def child_answer(text, turn="ct"):
+        note("item/completed", threadId="thr_child", turnId=turn,
+             item={"id": "cm", "type": "agentMessage", "text": text})
+        done(thread="thr_child", turn=turn)
+
+    def child_input(state="running"):
+        item = {"id": "i1", "type": "collabAgentToolCall", "tool": "sendInput", "prompt": "now fix it",
+                "status": "inProgress", "receiverThreadIds": ["thr_child"]}
+        note("item/started", item=item)
+        child_turn("ct2")
+        note("item/completed", item={**item, "status": "completed", "agentsStates": {"thr_child": {"status": state}}})
+
+    TERMINAL = {"id": "c1", "type": "commandExecution", "command": "npm run dev", "cwd": "/w", "commandActions": [],
+                "status": "inProgress", "processId": "7"}
+
+    def end_terminal(code):
+        note("item/completed", item={**TERMINAL, "status": "completed" if code == 0 else "failed",
+                                     "aggregatedOutput": "one\\ntwo\\n", "exitCode": code})
+
+    def after_turn():
+        # The test writes this file when the reply is over; the word in it says what Codex does next.
+        trigger = os.environ["FAKE_CODEX_LOG"] + ".next"
+        while not os.path.exists(trigger):
+            time.sleep(0.02)
+        word = open(trigger).read()
+        if word == "die":
+            os._exit(1)
+        elif word == "turn":
+            send({"method": "turn/started", "params": {"threadId": T, "turn": {"id": "turn_2"}}})
+        elif word == "ask":
+            send({"id": 400, "method": "item/commandExecution/requestApproval",
+                  "params": {"threadId": T, "turnId": U, "itemId": "c1", "command": "rm x", "cwd": "/w"}})
+        elif word == "command":
+            child_command()
+            child_answer("server is up")
+        elif word == "short command":
+            child_command()
+            end_child_command(0)
+            child_answer("all green")
+        elif "agent" in scenario:
+            child_answer("all green")
+        else:
+            end_terminal(int(word))
 
     def handle(message):
         global T, GOAL
@@ -279,7 +389,21 @@ _FAKE = textwrap.dedent(
             run_scenario()
         elif method == "turn/interrupt":
             send({"id": rpc_id, "result": {}})
-            done("interrupted")
+            if message["params"]["threadId"] == "thr_child":
+                done("interrupted", thread="thr_child", turn="ct")
+            else:
+                done("interrupted")
+        elif method == "thread/backgroundTerminals/terminate":
+            # The end comes before the answer, the order that is harder for the client.
+            known = scenario != "background_refuses" and message["params"]["processId"] == "7"
+            if known:
+                end_terminal(-1)
+            elif message["params"]["processId"] == "9":
+                known = True
+                end_child_command(-1)
+            send({"id": rpc_id, "result": {"terminated": known}})
+        elif method == "thread/backgroundTerminals/clean":
+            send({"id": rpc_id, "result": {}})
 
     while True:
         handle(read())
@@ -786,7 +910,9 @@ def test_capabilities() -> None:
         "interrupt",
         "plan_mode",
         "rollback",
+        "background_work",
         "steer",
+        "stop_subagent",
         "tool_search",
         "user_input",
     }
@@ -1200,3 +1326,792 @@ async def test_an_effort_codex_does_not_take_is_left_out(tmp_path: Path, fake_co
         await session.close()
     turn = _sent(tmp_path, "turn/start")
     assert "effort" not in turn
+
+
+@pytest.mark.parametrize("resume_id", [None, "thr_old"])
+async def test_the_code_mode_switch_sets_one_key_of_the_thread(
+    tmp_path: Path, fake_codex: Path, resume_id: str | None
+) -> None:
+    """The switch adds one key to a new and a resumed thread, and off sends the config of today.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        resume_id: The thread to resume, if any.
+    """
+    threads = []
+    for code_mode in (False, True, False):
+        session = codex.CodexChatSession(str(fake_codex))
+        try:
+            await _run(session, _config(tmp_path, "text", resume_id=resume_id, code_mode=code_mode))
+        finally:
+            await session.close()
+        assert _log(tmp_path)[-1] is not None
+        method = "thread/resume" if resume_id else "thread/start"
+        threads.append([row for row in _log(tmp_path) if row.get("method") == method][-1]["params"])
+    off, on, off_again = threads
+    assert not [key for key in off["config"] if "code_mode" in key]
+    assert on == {**off, "config": {**off["config"], "features.code_mode": True}}
+    assert off_again == off
+    starts = [row["argv"] for row in _log(tmp_path) if "argv" in row]
+    assert starts == [starts[0]] * 3
+
+
+@pytest.mark.parametrize("own", [False, True])
+@pytest.mark.parametrize(
+    ("scenario", "rows"),
+    [
+        (
+            "text",
+            [
+                ToolStarted("c1", "commandExecution", "ls", {"command": "ls", "cwd": "/w"}, "command"),
+                ToolFinished("c1", "a.txt", exit_code=0),
+                ToolStarted(
+                    "t1",
+                    "list_runs",
+                    "skynet: list_runs",
+                    {"limit": 1},
+                    "mcp_tool",
+                    mcp_server="skynet",
+                    mcp_tool="list_runs",
+                ),
+                ToolFinished("t1", "no runs"),
+            ],
+        ),
+        (
+            "approval",
+            [
+                ApprovalRequested(
+                    "100",
+                    "command",
+                    "",
+                    "rm x\ncwd /w",
+                    {
+                        "threadId": "thr_1",
+                        "turnId": "turn_1",
+                        "startedAtMs": 0,
+                        "itemId": "c1",
+                        "command": "rm x",
+                        "cwd": "/w",
+                        "reason": "clean up",
+                    },
+                    reason="clean up",
+                ),
+                ApprovalRequested(
+                    "101",
+                    "command",
+                    "",
+                    "rm x\ncwd /w",
+                    {
+                        "threadId": "thr_1",
+                        "turnId": "turn_1",
+                        "startedAtMs": 0,
+                        "itemId": "c1",
+                        "command": "rm x",
+                        "cwd": "/w",
+                        "reason": "clean up",
+                    },
+                    reason="clean up",
+                ),
+            ],
+        ),
+    ],
+)
+async def test_with_the_switch_off_a_codex_chat_is_the_same_as_before_the_switch(
+    tmp_path: Path, fake_codex: Path, own: bool, scenario: str, rows: list[Any]
+) -> None:
+    """The expected values are those of the adapter before Skynet had the switch.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        own: Whether the user turned code mode on in Codex's own config.
+        scenario: The fake's scenario.
+        rows: The expected rows and approvals.
+    """
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    settings = "[features]\ncode_mode = true\n" if own else ""
+    (home / "config.toml").write_text(settings)
+    config = _config(tmp_path, scenario)
+    config.env["CODEX_HOME"] = str(home)
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, config, ApprovalDecision.ACCEPT)
+    finally:
+        await session.close()
+    [start] = [row for row in _log(tmp_path) if "argv" in row]
+    assert start["argv"] == ["app-server", "-c", "thread_unload_delay_secs=0"]
+    assert not [name for name in start["names"] if "CODE_MODE" in name]
+    assert _sent(tmp_path, "thread/start") == {
+        "cwd": str(tmp_path),
+        "model": "gpt-a",
+        "config": {
+            "tools.update_plan.enabled": True,
+            "mcp_optional_startup_grace_ms": 10000,
+            "features.concurrent_reasoning_summaries": True,
+            "mcp_servers.skynet": {
+                "url": "http://127.0.0.1:9/mcp",
+                "bearer_token_env_var": "SKYNET_MCP_TOKEN",
+                "tool_timeout_sec": 3900,
+            },
+        },
+        "threadSource": "user",
+    }
+    assert (home / "config.toml").read_text() == settings
+    assert [event for event in events if isinstance(event, (ToolStarted, ToolFinished, ApprovalRequested))] == rows
+
+
+def test_only_the_clis_with_a_known_code_mode_read_the_switch() -> None:
+    """Every other CLI's module never reads the switch, so its start cannot depend on it."""
+    folder = Path(codex.__file__).parent
+    readers = {path.stem for path in folder.glob("*.py") if "config.code_mode" in path.read_text(encoding="utf-8")}
+    assert readers == {"claude", "codex", "opencode", "pi"}
+
+
+@pytest.fixture
+async def ends() -> AsyncIterator[list[BackgroundEnded]]:
+    """Collect the ends that a kept Codex reports, and leave no kept CLI behind.
+
+    Yields:
+        The ends, in order.
+    """
+    yield []
+    kept_clis.kill_all()
+    kept_clis.sign_outs.clear()
+    await asyncio.gather(*kept_clis.closing, return_exceptions=True)
+
+
+async def _keep(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded], scenario: str = "background", **extra: Any
+) -> list[Any]:
+    """Run one turn of a chat that may keep its CLI, and close it as the turn runner does.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: Gets the ends that come after the turn.
+        scenario: The fake's scenario.
+        **extra: Other ``SessionConfig`` fields.
+
+    Returns:
+        The turn's events.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    config = _config(tmp_path, scenario, keep_alive=True, on_background_end=ends.extend, **extra)
+    try:
+        return await _run(session, config)
+    finally:
+        await session.close()
+        await session.close()
+
+
+async def _until(check: Callable[[], bool]) -> None:
+    """Wait until a check passes.
+
+    Args:
+        check: The check.
+    """
+    deadline = time.monotonic() + 10
+    while not check():
+        assert time.monotonic() < deadline, "the wait took too long"
+        await asyncio.sleep(0.02)
+
+
+def _next(tmp_path: Path, word: str) -> None:
+    """Tell the fake what happens after the reply.
+
+    Args:
+        tmp_path: The test's folder.
+        word: The exit code of the command, or ``die``, ``turn`` or ``ask``.
+    """
+    ready = tmp_path / "next"
+    ready.write_text(word)
+    ready.rename(tmp_path / "log.jsonl.next")
+
+
+def _alive(pid: int) -> bool:
+    """Tell whether a process runs.
+
+    Args:
+        pid: The process.
+
+    Returns:
+        Whether it runs.
+    """
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize(("code", "outcome"), [(0, "completed"), (3, "failed")])
+async def test_open_command_goes_on_after_the_reply(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded], code: int, outcome: Any
+) -> None:
+    """A command that is open at the end of the reply runs on, and its real end reaches the chat.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+        code: The command's exit code.
+        outcome: The expected outcome.
+    """
+    events = await _keep(tmp_path, fake_codex, ends)
+    assert events[-2:] == [ToolFinished("c1", "one\n", False, background=True), TurnCompleted("thr_1")]
+    assert kept_clis.running_background_calls("thr_1") == {"c1"}
+    entry = kept_clis.kept["thr_1"]
+    assert entry.proc.returncode is None
+    assert not ends
+
+    _next(tmp_path, str(code))
+    await _until(lambda: bool(ends))
+    assert ends == [BackgroundEnded("c1", outcome, exit_code=code, output="one\ntwo\n", title="npm run dev")]
+    # Nothing is left to wait for, so the process ends too.
+    await _until(lambda: entry.proc.returncode is not None)
+    assert not kept_clis.kept
+    child = next(m["child"] for m in _log(tmp_path) if "child" in m)
+    await _until(lambda: not _alive(child))
+
+
+@pytest.mark.parametrize("dies", [False, True])
+async def test_a_command_that_ends_right_behind_the_reply_is_not_lost(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded], dies: bool
+) -> None:
+    """The last open command ends before the turn reads the reply's end, so the turn itself streams the real end.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+        dies: Whether Codex stops right after that.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    config = _config(tmp_path, "background", keep_alive=True, on_background_end=ends.extend)
+    events = []
+    try:
+        async for event in session.run_turn(config, "hi"):
+            events.append(event)
+            if isinstance(event, ToolStarted):
+                _next(tmp_path, "0")
+                await _until(lambda: not session._commands)
+                if dies:
+                    session._events.put_nowait(codex._EOF)
+    finally:
+        await session.close()
+    assert events[-2:] == [ToolFinished("c1", "one\ntwo\n", False, exit_code=0), TurnCompleted("thr_1")]
+    assert not ends
+    assert not kept_clis.kept
+
+
+async def test_a_command_that_ends_before_the_watcher_starts_is_reported(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded]
+) -> None:
+    """The command ends between the reply and the close that keeps Codex; the watcher still reads that end.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    config = _config(tmp_path, "background", keep_alive=True, on_background_end=ends.extend)
+    events = await _run(session, config)
+    assert ToolFinished("c1", "one\n", False, background=True) in events
+    _next(tmp_path, "0")
+    await _until(lambda: not session._commands)
+    await session.close()
+    await _until(lambda: bool(ends))
+    assert ends == [BackgroundEnded("c1", "completed", exit_code=0, output="one\ntwo\n", title="npm run dev")]
+    await _until(lambda: not kept_clis.kept)
+
+
+async def test_open_subagent_goes_on_after_the_reply(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded]
+) -> None:
+    """A subagent that is open at the end of the reply runs on, and its report reaches the chat.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+    """
+    events = await _keep(tmp_path, fake_codex, ends, "background_agent")
+    assert events[-2] == ToolFinished("s1", "", False, background=True)
+    _next(tmp_path, "0")
+    await _until(lambda: bool(ends))
+    assert ends == [BackgroundEnded("s1", "completed", report="all green", title="check tests")]
+    await _until(lambda: not kept_clis.kept)
+
+
+_CHILD_ROW = ToolStarted("cc", "commandExecution", "pytest", {"command": "pytest", "cwd": "/w"}, "command", "s1")
+
+
+@pytest.mark.parametrize("scenario", ["background_agent_late", "background_agent_early"])
+async def test_a_subagents_command_at_the_edge_of_what_codex_tells_has_a_row_and_a_stop(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded], scenario: str
+) -> None:
+    """A subagent's command gets a row right behind the reply, and before Codex names the subagent's thread.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+        scenario: When the command starts.
+    """
+    events = await _keep(tmp_path, fake_codex, ends, scenario)
+    assert events.count(_CHILD_ROW) == 1
+    handed = ToolFinished("cc", "", False, background=True)
+    assert events.index(_CHILD_ROW) < events.index(handed)
+    assert kept_clis.running_background_calls("thr_1") == {"s1", "cc"}
+    _next(tmp_path, "0")
+    await _until(lambda: bool(ends))
+    # The subagent is over, and its command goes on until its own end.
+    assert kept_clis.running_background_calls("thr_1") == {"cc"}
+    assert await kept_clis.stop_background_call("thr_1", "cc") == "cancelled"
+    await _until(lambda: not kept_clis.kept)
+    assert [(end.call_id, end.outcome) for end in ends] == [("s1", "completed"), ("cc", "cancelled")]
+
+
+async def test_a_subagents_command_that_starts_and_ends_right_behind_the_reply(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded]
+) -> None:
+    """The turn streams both the row and its real end.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+    """
+    events = await _keep(tmp_path, fake_codex, ends, "background_agent_late_end")
+    assert events[-4:] == [
+        _CHILD_ROW,
+        ToolFinished("cc", "ok", False, exit_code=0),
+        ToolFinished("s1", "", False, background=True),
+        TurnCompleted("thr_1"),
+    ]
+    assert kept_clis.running_background_calls("thr_1") == {"s1"}
+
+
+async def test_a_main_command_that_starts_right_behind_the_reply_has_a_row(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded]
+) -> None:
+    """The main thread's late command goes on as one with a row, also with no other open work.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+    """
+    events = await _keep(tmp_path, fake_codex, ends, "background_late")
+    assert [event.call_id for event in events if isinstance(event, ToolStarted)] == ["c1"]
+    assert events[-2:] == [ToolFinished("c1", "", False, background=True), TurnCompleted("thr_1")]
+    assert await kept_clis.stop_background_call("thr_1", "c1") == "cancelled"
+
+
+async def test_a_command_that_a_kept_subagent_leaves_is_told_as_lost(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded]
+) -> None:
+    """A command from after the reply has no row, so Codex does not stay up for it, and the chat hears that.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+    """
+    await _keep(tmp_path, fake_codex, ends, "background_agent")
+    _next(tmp_path, "command")
+    await _until(lambda: len(ends) == 2)
+    assert ends == [
+        BackgroundEnded("s1", "completed", report="server is up", title="check tests"),
+        BackgroundEnded("cc", "lost", "cli_closed", title="pytest"),
+    ]
+    assert not kept_clis.kept
+
+
+async def test_a_command_that_a_kept_subagent_waits_for_is_not_told(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded]
+) -> None:
+    """The working subagent hears the end itself, so only its report reaches the chat.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+    """
+    await _keep(tmp_path, fake_codex, ends, "background_agent")
+    _next(tmp_path, "short command")
+    await _until(lambda: not kept_clis.kept)
+    assert ends == [BackgroundEnded("s1", "completed", report="all green", title="check tests")]
+
+
+@pytest.mark.parametrize(
+    ("scenario", "rows"),
+    [
+        ("background_agent_resumed", [("s1", "check tests"), ("ct2", "now fix it")]),
+        ("background_agent_resumed_old_state", [("s1", "check tests"), ("ct2", "now fix it")]),
+        ("background_known_agent", [("ct2", "now fix it")]),
+    ],
+)
+@pytest.mark.parametrize("stops", [False, True])
+async def test_a_subagent_that_got_more_input_goes_on_after_the_reply(
+    tmp_path: Path,
+    fake_codex: Path,
+    ends: list[BackgroundEnded],
+    scenario: str,
+    rows: list[tuple[str, str]],
+    stops: bool,
+) -> None:
+    """New input to an ended subagent, also one of an earlier process, opens a row that has its own end and Stop.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+        scenario: Whether this turn spawned the subagent.
+        rows: The call and the task of each subagent row, in order.
+        stops: Whether the user stops it.
+    """
+    events = await _keep(tmp_path, fake_codex, ends, scenario)
+    started = [event for event in events if isinstance(event, ToolStarted)]
+    assert [(event.call_id, event.title) for event in started] == rows
+    assert [event.input["prompt"] for event in started] == [task for _, task in rows]
+    assert events[-2] == ToolFinished("ct2", "", False, background=True)
+    assert kept_clis.running_background_calls("thr_1") == {"ct2"}
+    if stops:
+        assert await kept_clis.stop_background_call("thr_1", "ct2") == "cancelled"
+        assert _sent(tmp_path, "turn/interrupt") == {"threadId": "thr_child", "turnId": "ct2"}
+    else:
+        _next(tmp_path, "0")
+    await _until(lambda: bool(ends))
+    outcome, report = ("cancelled", "") if stops else ("completed", "all green")
+    assert ends == [BackgroundEnded("ct2", outcome, report=report, title="now fix it")]
+
+
+async def test_a_closed_subagent_ends_its_newest_task(tmp_path: Path, fake_codex: Path) -> None:
+    """A closed thread runs no turn, so that state ends the row although no turn end came.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    events = await _run(codex.CodexChatSession(str(fake_codex)), _config(tmp_path, "background_agent_resumed_closed"))
+    ended = [event for event in events if isinstance(event, ToolFinished) and event.call_id == "ct2"]
+    assert ended == [ToolFinished("ct2", "", False)]
+
+
+async def test_a_command_with_no_process_id_shows_no_stop(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded]
+) -> None:
+    """Codex cannot stop such a command alone, so its row says so, and it is lost with the last work that has a Stop.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+    """
+    events = await _keep(tmp_path, fake_codex, ends, "background_agent_no_process")
+    handed = {event.call_id: event.stoppable for event in events if isinstance(event, ToolFinished)}
+    assert handed == {"cc": False, "s1": True}
+    _next(tmp_path, "0")
+    await _until(lambda: len(ends) == 2)
+    assert [(end.call_id, end.outcome) for end in ends] == [("s1", "completed"), ("cc", "lost")]
+
+
+@pytest.mark.parametrize(("scenario", "call"), [("background", "c1"), ("background_agent", "s1")])
+async def test_stop_after_the_reply(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded], scenario: str, call: str
+) -> None:
+    """Stop ends one open command or subagent of a kept Codex, and only a real end counts as stopped.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+        scenario: The fake's scenario.
+        call: The open call.
+    """
+    await _keep(tmp_path, fake_codex, ends, scenario)
+    assert await kept_clis.stop_background_call("thr_1", "other") is None
+    assert await kept_clis.stop_background_call("thr_1", call) == "cancelled"
+    await _until(lambda: bool(ends))
+    assert [(end.call_id, end.outcome) for end in ends] == [(call, "cancelled")]
+
+
+async def test_refused_stop_leaves_the_command_running(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded]
+) -> None:
+    """A Stop that Codex refuses is not a stop, and a later failure is not called one.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+    """
+    await _keep(tmp_path, fake_codex, ends, "background_refuses")
+    assert await kept_clis.stop_background_call("thr_1", "c1") is None
+    assert kept_clis.running_background_calls("thr_1") == {"c1"}
+    _next(tmp_path, "3")
+    await _until(lambda: bool(ends))
+    assert ends[0].outcome == "failed"
+
+
+async def test_stop_subagent_in_the_turn(tmp_path: Path, fake_codex: Path) -> None:
+    """A subagent stops alone while the main turn goes on.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    outcomes = []
+    try:
+        async for event in session.run_turn(_config(tmp_path, "background_agent"), "hi"):
+            if isinstance(event, ToolStarted):
+                await _until(lambda: "thr_child" in session._children)
+                outcomes = [await session.stop_subagent("x"), await session.stop_subagent("s1")]
+    finally:
+        await session.close()
+    assert outcomes == [None, "cancelled"]
+    assert _sent(tmp_path, "turn/interrupt") == {"threadId": "thr_child", "turnId": "ct"}
+
+
+@pytest.mark.parametrize("word", ["die", "turn"])
+async def test_kept_codex_that_ends_loses_its_work(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded], word: str
+) -> None:
+    """A dead Codex, or one that starts a turn by itself, leaves its open work as lost.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+        word: What the fake does after the reply.
+    """
+    await _keep(tmp_path, fake_codex, ends)
+    entry = kept_clis.kept["thr_1"]
+    _next(tmp_path, word)
+    await _until(lambda: bool(ends))
+    assert ends == [BackgroundEnded("c1", "lost", "cli_closed", title="npm run dev")]
+    assert not kept_clis.kept
+    await _until(lambda: entry.proc.returncode is not None)
+    child = next(m["child"] for m in _log(tmp_path) if "child" in m)
+    await _until(lambda: not _alive(child))
+
+
+async def test_kept_codex_gets_no_approval(tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded]) -> None:
+    """Nobody can answer a kept Codex, so an approval that it asks for is declined.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+    """
+    await _keep(tmp_path, fake_codex, ends)
+    _next(tmp_path, "ask")
+    await _until(lambda: 400 in _answers(tmp_path))
+    assert _answers(tmp_path)[400] == {"decision": "decline"}
+    assert kept_clis.running_background_calls("thr_1") == {"c1"}
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [({}, "next_message"), ({"mode": ChatMode.FULL_ACCESS}, "next_message"), ({"rollback_turns": 1}, "chat_rewound")],
+)
+async def test_next_turn_ends_the_kept_codex_first(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded], changes: dict[str, Any], reason: str
+) -> None:
+    """A thread has one writer, so the kept process is gone before the next turn opens the thread.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+        changes: What the next turn changes.
+        reason: Why the work is lost.
+    """
+    await _keep(tmp_path, fake_codex, ends)
+    entry = kept_clis.kept["thr_1"]
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, _config(tmp_path, "text", resume_id="thr_1", **changes))
+    finally:
+        await session.close()
+    assert events[-1] == TurnCompleted("thr_1")
+    assert ends == [BackgroundEnded("c1", "lost", reason, title="npm run dev")]
+    assert entry.proc.returncode is not None
+    methods = [m.get("method") for m in _log(tmp_path)]
+    assert methods.index("thread/backgroundTerminals/clean") < methods.index("thread/resume")
+
+
+async def test_fork_leaves_the_kept_codex_of_the_source_chat(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded]
+) -> None:
+    """A fork copies the thread, so the source chat's work goes on.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+    """
+    await _keep(tmp_path, fake_codex, ends)
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        await _run(session, _config(tmp_path, "text", resume_id="thr_1", fork=True))
+    finally:
+        await session.close()
+    assert kept_clis.running_background_calls("thr_1") == {"c1"}
+    assert not ends
+
+
+async def test_the_time_limit_of_a_kept_codex_is_the_one_of_open_work(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A kept Codex always has open work, so it gets the long limit and not the one of an idle CLI.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+        monkeypatch: Sets the limits.
+    """
+    monkeypatch.setattr(kept_clis, "IDLE_SECONDS", 0.0)
+    await _keep(tmp_path, fake_codex, ends)
+    entry = kept_clis.kept["thr_1"]
+    assert entry.limit == kept_clis.TASK_SECONDS
+    await asyncio.sleep(0.05)
+    assert kept_clis.kept["thr_1"] is entry
+    monkeypatch.setattr(kept_clis, "TASK_SECONDS", 0.1)
+    kept_clis.set_limit("thr_1", entry)
+    await _until(lambda: bool(ends))
+    assert ends == [BackgroundEnded("c1", "lost", "time_limit", title="npm run dev")]
+    await _until(lambda: entry.proc.returncode is not None)
+
+
+async def test_the_cap_ends_a_working_codex_last(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An idle CLI goes first though a Codex with open work is older; with no idle CLI the oldest goes.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+        monkeypatch: Sets the cap.
+    """
+    monkeypatch.setattr(kept_clis, "LIMIT", 2)
+    await _keep(tmp_path, fake_codex, ends)
+    await _keep(tmp_path, fake_codex, ends, resume_id="thr_2")
+    # Codex ends an idle process by itself, so this one stands for an idle CLI of another provider.
+    idle = kept_clis.kept["thr_2"]
+    assert idle.watcher is not None
+    idle.watcher.cancel()
+    idle.open_tasks.clear()
+    await _keep(tmp_path, fake_codex, ends, resume_id="thr_3")
+    assert list(kept_clis.kept) == ["thr_1", "thr_3"]
+    assert not ends
+    await _keep(tmp_path, fake_codex, ends, resume_id="thr_4")
+    assert list(kept_clis.kept) == ["thr_3", "thr_4"]
+    await _until(lambda: bool(ends))
+    assert ends == [BackgroundEnded("c1", "lost", "too_many", title="npm run dev")]
+
+
+async def test_an_update_leaves_a_working_codex_until_its_work_ends(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded]
+) -> None:
+    """The chat gets the real end of the work, and then the old binary is gone.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+    """
+    await _keep(tmp_path, fake_codex, ends)
+    entry = kept_clis.kept["thr_1"]
+    await kept_clis.retire_provider("codex-cli")
+    assert kept_clis.kept["thr_1"] is entry
+    _next(tmp_path, "0")
+    await _until(lambda: bool(ends))
+    assert [(end.call_id, end.outcome) for end in ends] == [("c1", "completed")]
+    await _until(lambda: not kept_clis.kept and entry.proc.returncode is not None)
+
+
+async def test_a_deleted_chat_stops_its_kept_codex(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded]
+) -> None:
+    """Nobody hears of the end, because the chat is gone.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+    """
+    await _keep(tmp_path, fake_codex, ends)
+    entry = kept_clis.kept["thr_1"]
+    kept_clis.end_session("thr_1")
+    assert not kept_clis.kept
+    await _until(lambda: entry.proc.returncode is not None)
+    child = next(m["child"] for m in _log(tmp_path) if "child" in m)
+    await _until(lambda: not _alive(child))
+    assert not ends
+
+
+@pytest.mark.parametrize("scenario", ["text", "background_in_turn", "background_goal"])
+async def test_codex_with_nothing_to_wait_for_is_not_kept(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded], scenario: str
+) -> None:
+    """Codex closes with its turn when no work is open, or when an active goal could start a paid turn.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+        scenario: The fake's scenario.
+    """
+    events = await _keep(tmp_path, fake_codex, ends, scenario)
+    assert not kept_clis.kept
+    assert not any(isinstance(event, ToolFinished) and event.background for event in events)
+
+
+async def test_interrupted_codex_is_not_kept(tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded]) -> None:
+    """Stop all ends the turn's CLI with its open work.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    config = _config(tmp_path, "background_open", keep_alive=True, on_background_end=ends.extend)
+    events = []
+    try:
+        async for event in session.run_turn(config, "hi"):
+            events.append(event)
+            if isinstance(event, ToolOutputDelta):
+                await session.interrupt()
+    finally:
+        await session.close()
+    assert events[-1] == TurnCompleted("thr_1", "interrupted")
+    assert not kept_clis.kept
+
+
+async def test_sign_out_during_the_turn_keeps_no_codex(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded]
+) -> None:
+    """A Codex that started before a sign-out may hold the old login, so it closes with its turn.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    config = _config(tmp_path, "background", keep_alive=True, on_background_end=ends.extend)
+    async for _ in session.run_turn(config, "hi"):
+        pass
+    await kept_clis.stop_provider("codex-cli")
+    await session.close()
+    assert not kept_clis.kept
+    assert ends == [BackgroundEnded("c1", "lost", "signed_out", title="npm run dev")]
