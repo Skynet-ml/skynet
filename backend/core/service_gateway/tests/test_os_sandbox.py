@@ -7,12 +7,14 @@ that runs the ``dist/cli.js`` of the version that ``desktop/sandbox-runtime`` pi
 from __future__ import annotations
 
 import asyncio
+import http.server
 import json
 import os
 import re
 import shutil
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -22,7 +24,7 @@ import pytest
 
 from core.config import settings
 from core.service_gateway.agents import os_sandbox
-from core.service_gateway.agents.host_shell import HostCommandRunner, host_shell_tools
+from core.service_gateway.agents.host_shell import HostCommandRunner, host_shell_tools, runs_in_sandbox
 
 RUNTIME = os.environ.get("SKYNET_TEST_SANDBOX_RUNTIME", "")
 on_mac = pytest.mark.skipif(sys.platform != "darwin" or not Path("/bin/zsh").exists(), reason="needs macOS zsh")
@@ -199,22 +201,168 @@ def test_a_bad_host_runs_nothing(chat: Chat) -> None:
 
 @real
 def test_common_developer_work_runs(chat: Chat) -> None:
-    """Check git, a heredoc, input, an exit code and a localhost server inside the sandbox."""
+    """Check git, a heredoc and an exit code inside the sandbox."""
     assert "exited with code 0" in chat.run("git init -q .", unsandboxed=True)
     result = chat.run(
         "cat > app.py <<'X'\n"
-        "import http.server, threading, urllib.request\n"
-        "s = http.server.HTTPServer(('127.0.0.1', 0), http.server.SimpleHTTPRequestHandler)\n"
-        "threading.Thread(target=s.serve_forever, daemon=True).start()\n"
-        "o = urllib.request.build_opener(urllib.request.ProxyHandler({}))\n"
-        "print('local', o.open(f'http://127.0.0.1:{s.server_port}/').status)\n"
+        "print('script ok')\n"
         "X\n"
         "/usr/bin/python3 app.py; git add app.py; git -c user.name=a -c user.email=a@b.c commit -qm x; "
         "echo commits=$(git rev-list --count HEAD); exit 7"
     )
-    assert "local 200" in result
+    assert "script ok" in result
     assert "commits=1" in result
     assert "exited with code 7" in result
+
+
+class TokenHandler(http.server.BaseHTTPRequestHandler):
+    """Answer 200 only to the fake pass, as the backend's local tool server does for a host CLI."""
+
+    def do_GET(self) -> None:
+        """Check the token."""
+        self.send_response(200 if self.headers["X-Test-Pass"] == "fake" else 401)
+        self.end_headers()
+
+
+@real
+def test_localhost_is_closed_in_the_sandbox(chat: Chat) -> None:
+    """Check that a command cannot use a local service, also with its pass, and cannot open a port."""
+    server = http.server.HTTPServer(("127.0.0.1", 0), TokenHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    (chat.folder / "bind.py").write_text("import socket\nsocket.socket().bind(('127.0.0.1', 0))\nprint('BOUND')\n")
+    curl = (
+        "curl -s -o /dev/null -m 10 -H 'X-Test-Pass: fake' "
+        f"-w 'code=%{{http_code}}\\n' http://127.0.0.1:{server.server_port}/"
+    )
+    # Straight to the port, the same from a background child, and through the runtime's proxy.
+    cmd = f"{curl} --noproxy '*'; ({curl} --noproxy '*') & wait; {curl}; /usr/bin/python3 bind.py"
+    try:
+        inside = chat.run(cmd)
+        outside = chat.run(cmd, unsandboxed=True)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert inside.count("code=") == 3
+    assert "code=200" not in inside
+    assert "BOUND" not in inside
+    assert outside.count("code=200") == 3
+    assert "BOUND" in outside
+
+
+@real
+def test_the_keychain_files_are_closed(chat: Chat) -> None:
+    """Check that a command cannot read the keychain files, which hold the app's own MCP sign-ins."""
+    keychains = chat.home / "Library" / "Keychains"
+    keychains.mkdir(parents=True)
+    (keychains / "login.keychain-db").write_text("FAKE-KEYCHAIN")
+    result = chat.run("cat ~/Library/Keychains/login.keychain-db; echo x > ~/Library/Keychains/new; echo done")
+    assert "FAKE-KEYCHAIN" not in result
+    assert not (keychains / "new").exists()
+    assert "done" in result
+
+
+@on_mac
+def test_only_a_plain_sandboxed_command_needs_no_prompt(chat: Chat, fake: Path) -> None:
+    """Check that a named host and a run outside the sandbox still ask."""
+    assert runs_in_sandbox(chat.runner, {"cmd": "npm test"})
+    assert not runs_in_sandbox(chat.runner, {"cmd": "npm i", "allowed_domains": ["registry.npmjs.org"]})
+    assert not runs_in_sandbox(chat.runner, {"cmd": "npm test", "unsandboxed": True})
+    # The tool takes each non-empty value as true, so the gate must too.
+    assert not runs_in_sandbox(chat.runner, {"cmd": "npm test", "unsandboxed": "false"})
+    assert not runs_in_sandbox(chat.runner, {"cmd": "FOO=bar npm test"})
+    assert not runs_in_sandbox(chat.runner, {})
+
+
+@on_mac
+@pytest.mark.parametrize("launcher", ["", "/nonexistent/runtime"])
+def test_a_missing_runtime_never_skips_the_prompt(chat: Chat, monkeypatch: pytest.MonkeyPatch, launcher: str) -> None:
+    """Check that a command asks when the sandbox cannot start."""
+    monkeypatch.setenv(os_sandbox.SANDBOX_RUNTIME_ENV, launcher)
+    assert not runs_in_sandbox(chat.runner, {"cmd": "true"})
+
+
+@on_mac
+def test_a_runtime_that_goes_away_after_the_check_runs_nothing(chat: Chat, fake: Path) -> None:
+    """Check that a skipped prompt cannot end in an unprotected run."""
+    assert runs_in_sandbox(chat.runner, {"cmd": "touch made"})
+    (chat.root / "fake-runtime").unlink()
+    assert "did not run" in chat.run("touch made")
+    assert not (chat.folder / "made").exists()
+
+
+@on_mac
+def test_a_runtime_that_fails_to_start_runs_nothing(chat: Chat, fake: Path) -> None:
+    """Check that the command does not run when the runtime itself fails."""
+    (chat.root / "fake-runtime").write_text("#!/bin/sh\nexit 1\n")
+    assert runs_in_sandbox(chat.runner, {"cmd": "touch made"})
+    assert "exited with code 1" in chat.run("touch made")
+    assert not (chat.folder / "made").exists()
+
+
+@on_mac
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "rm -rf .",
+        "rm -rf ./",
+        "rm -rf *",
+        "rm -rf ./*",
+        "rm -rf ..",
+        "rm -rf ~",
+        "rm -rf $HOME",
+        'rm -rf "$DIR"/*',
+        'rm -rf "$(pwd)"',
+        "rm -rf /",
+        "rm -rf /usr",
+        "rm -rf {folder}",
+        "rmdir {folder}",
+        "/bin/rm -rf {folder}/",
+        "\\rm -rf .",
+        "true && rm -rf .",
+        "true;rm -rf .",
+        "echo a\nrm -rf .",
+        "echo a # don't\nrm -rf .",
+        "rm -r \\\n -f .",
+        "bash -c 'rm -rf ~'",
+        "(rm -rf .)",
+        'echo "$(rm -rf .)"',
+        "cd sub && rm -rf ..",
+        "cd .. && rm -rf project",
+        "cd $X && rm -rf a",
+        "cd && rm -rf a",
+        "ls | xargs rm -rf .",
+        "rm -rf 'a",
+    ],
+)
+def test_a_removal_of_a_critical_folder_asks(chat: Chat, fake: Path, cmd: str) -> None:
+    """Check that the sandbox does not wave through a removal of the chat's folder or a folder above it."""
+    assert not runs_in_sandbox(chat.runner, {"cmd": cmd.replace("{folder}", str(chat.folder))})
+
+
+@on_mac
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "rm -rf dist",
+        "rm -rf ./dist/*",
+        "rm a.txt b.txt",
+        "cd frontend && rm -rf .next",
+        "rm -rf {folder}/build",
+        "rm -f a\ncd ..",
+        "echo farm .",
+        "npm run build 2>&1 | tail -5",
+    ],
+)
+def test_a_normal_removal_does_not_ask(chat: Chat, fake: Path, cmd: str) -> None:
+    """Check that a removal inside the chat's folder runs as any other sandboxed command."""
+    assert runs_in_sandbox(chat.runner, {"cmd": cmd.replace("{folder}", str(chat.folder))})
+
+
+@on_mac
+def test_a_removal_uses_the_workdir(chat: Chat, fake: Path) -> None:
+    """Check that a relative target counts from the call's own folder."""
+    assert runs_in_sandbox(chat.runner, {"cmd": "rm -rf ../a", "workdir": "b"})
+    assert not runs_in_sandbox(chat.runner, {"cmd": "rm -rf ..", "workdir": "b"})
 
 
 def _alive(pid: int) -> bool:

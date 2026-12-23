@@ -13,7 +13,8 @@ app), and Yolo runs it.
 When the user turns on the command sandbox in Settings, each command also runs
 in the OS sandbox of :mod:`.os_sandbox`. The model can then name the hosts that
 a command needs, or ask to run it outside the sandbox. Both choices are
-arguments of the call, so the approval prompt shows them. When the sandbox
+arguments of the call, so the approval prompt shows them. A command with
+neither runs with no prompt (:func:`runs_in_sandbox`). When the sandbox
 cannot start, the command does not run.
 
 A Mac plain chat with no folder gets no shell while ``SCRATCH_SHELL_ENABLED``
@@ -124,8 +125,13 @@ COMMAND_SANDBOX_PROMPT = """\
 Command sandbox: the user turned on the sandbox for exec_command. A command can \
 write only in the chat's folder and in $TMPDIR. It cannot read the user's \
 credential files, or change .git/config, .git/hooks and shell startup files. It \
-can connect only to localhost and to the hosts in allowed_domains, so name each \
-host that a command needs (registry.npmjs.org for npm install). When the \
+can connect only to the hosts in allowed_domains, so name each host that a \
+command needs (registry.npmjs.org for npm install). Localhost is closed: a \
+command that opens or uses a local port (a dev server, a local database, some \
+tests) needs unsandboxed set to true. A sandboxed command with no \
+allowed_domains runs without a question to the user. A command with \
+allowed_domains or unsandboxed can wait for the user's approval, so set them \
+only when the command needs them. When the \
 sandbox blocks a command that the request needs, first look for a way that \
 works inside it. If there is none, run it again with unsandboxed set to true \
 and tell the user why. Do not use unsandboxed for any other reason, and never \
@@ -154,6 +160,11 @@ _BARE_CD = re.compile(r"(?:^|[;&|(]|\s)(?:cd|pushd)\s*(?=$|[;&|)])")
 _UNCHECKED_WORD = re.compile(r"~[^/]|.~/|[*?\[]|\$")
 # Command substitution builds a path that only the shell sees, so the whole command is unchecked.
 _COMMAND_SUBSTITUTION = re.compile(r"`|\$\(")
+_ASSIGNMENT_FIRST = re.compile(r"\s*[A-Za-z_]\w*\+?=")
+_REMOVAL = re.compile(r"\brm(?:dir)?\b")
+_CHANGE_DIRECTORY = ("cd", "pushd")
+# A variable, a substitution, ~name or a backslash: only the shell knows the path.
+_UNKNOWN_PATH = re.compile(r"[$`\\]|^~[^/]")
 # The same files as /, under the name that APFS gives the data volume.
 _DATA_VOLUME = "/system/volumes/data"
 
@@ -242,6 +253,93 @@ def user_path_outside(cmd: str, cwd: Path, root: Path) -> str | None:
         elif path.startswith("/volumes/"):
             return word
     return None
+
+
+def runs_in_sandbox(runner: HostCommandRunner, arguments: dict[str, Any]) -> bool:
+    """Tell whether an ``exec_command`` call runs in the command sandbox and so needs no approval.
+
+    A named host, a run outside the sandbox, a command that starts with a variable assignment and a
+    removal of a critical folder still ask, as in Claude Code. The tool checks the sandbox again when it
+    starts the command, so a True here never leads to an unprotected run.
+
+    Args:
+        runner: The chat's host runner.
+        arguments: The call's arguments.
+
+    Returns:
+        True only for a command that the sandbox alone may guard.
+    """
+    cmd = arguments.get("cmd")
+    if not isinstance(cmd, str) or arguments.get("unsandboxed") or arguments.get("allowed_domains"):
+        return False
+    if _ASSIGNMENT_FIRST.match(cmd) or sandbox_problem() is not None:
+        return False
+    return not _removes_critical_folder(cmd, runner.workspace / str(arguments.get("workdir") or ""), runner.workspace)
+
+
+def _removes_critical_folder(cmd: str, cwd: Path, workspace: Path) -> bool:
+    """Tell whether a command may remove the chat's folder, the home folder, a top folder or one above them.
+
+    The sandbox lets a command empty the chat's folder, so this check is for mistakes. It reads the
+    text only, so a script or another tool that removes files gets past it.
+
+    Args:
+        cmd: The shell command.
+        cwd: The folder the command runs in.
+        workspace: The chat's folder.
+
+    Returns:
+        True also when an ``rm`` has a target that only the shell can work out.
+    """
+    if not _REMOVAL.search(cmd):
+        return False
+    lexer = shlex.shlex(cmd.replace("\\\n", " ").replace("\n", " ; "), posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.escape = ""
+    # With the lines joined, a comment would hide every later line.
+    lexer.commenters = ""
+    try:
+        words = list(lexer)
+    except ValueError:
+        return True
+    here: Path | None = cwd
+    command = ""
+    for index, word in enumerate(words):
+        if word and set(word) <= set("();<>|&"):
+            if command == "cd" and words[index - 1] in _CHANGE_DIRECTORY:
+                here = None
+            command = ""
+        elif any(char.isspace() for char in word) and _removes_critical_folder(word, here or cwd, workspace):
+            # A quoted script, such as the one of bash -c.
+            return True
+        elif (name := word.replace("\\", "").rsplit("/", 1)[-1]) in _CHANGE_DIRECTORY and not command:
+            command = "cd"
+        elif name in ("rm", "rmdir") and command != "rm":
+            command = "rm"
+        elif command == "cd":
+            here = None if here is None or _UNKNOWN_PATH.search(word) or word == "-" else here / _expand_home(word)
+        elif command == "rm" and not word.startswith("-"):
+            if here is None or _UNKNOWN_PATH.search(word):
+                return True
+            # A pattern can match all that is in its folder, so that folder counts as the target.
+            plain = re.split(r"[^/]*[*?\[{]", _expand_home(word), maxsplit=1)[0]
+            target = _canonical(str(here / plain))
+            kept = [_canonical(str(path)) for path in (Path.home(), workspace, cwd)]
+            if target.count("/") <= 1 or any(path == target or path.startswith(target + "/") for path in kept):
+                return True
+    return False
+
+
+def _expand_home(word: str) -> str:
+    """Replace a leading ``~`` or ``$HOME`` with the home folder.
+
+    Args:
+        word: A word of a command.
+
+    Returns:
+        The word with the path that the shell gives it.
+    """
+    return _HOME_PREFIX.sub(lambda _: str(Path.home()), word)
 
 
 # The login shell reads these to set PATH, so a scratch command may read them but never write them.
@@ -786,7 +884,10 @@ def host_shell_tools(
             | (
                 {
                     "allowed_domains": "The hosts that the command connects to, such as github.com or *.example.com.",
-                    "unsandboxed": "True runs the command outside the command sandbox; the user sees this.",
+                    "unsandboxed": (
+                        "True runs the command outside the command sandbox, for example because it needs a local "
+                        "port; the user sees this."
+                    ),
                 }
                 if sandboxed
                 else {}
@@ -904,6 +1005,7 @@ __all__ = [
     "host_runner",
     "host_shell_tools",
     "request_folder_tool",
+    "runs_in_sandbox",
     "scratch_host_runner",
     "scratch_profile",
     "stop_host_runner",

@@ -6,10 +6,17 @@ applies the rules to the command and to every process that it starts:
 
 - Write only in the chat's folder and in one private temporary folder.
 - Read all but the user's credential files and the app's own data (its database, secrets and CLI logins).
-- Connect only to localhost and to the hosts that the call names, through the runtime's own proxy.
+- Connect only to the hosts that the call names, through the runtime's own proxy. Localhost is closed.
 
 The runtime starts nothing when its settings or its setup fail, so a command never runs without the
-rules. The approval gate is not part of this module: it stays in front of every command.
+rules. The approval gate relies on that: a plain sandboxed command runs with no prompt
+(``runs_in_sandbox`` in :mod:`.host_shell`), so these rules are then its only guard.
+
+The rules do not cover the arguments and environment of the user's other processes: macOS lets a
+sandboxed process read them (``KERN_PROCARGS2``), and the runtime has no setting for it. The backend
+and the web app hold none of the app's secrets there (SKY-1182), but the backend can hold provider
+keys from the user's shell. A running host CLI can hold its login, and its turn's token for the
+backend's tools, which is of no use in the sandbox because localhost is closed.
 """
 
 from __future__ import annotations
@@ -38,6 +45,8 @@ _CREDENTIAL_PATHS = (
     ".terraform.d/credentials.tfrc.json",
     ".terraformrc",
     ".gnupg",
+    # The runtime leaves the keychain service open, and the app keeps its MCP sign-ins in the login keychain.
+    "Library/Keychains",
     ".claude/.credentials.json",
     ".codex/auth.json",
     ".gemini/antigravity-cli/antigravity-oauth-token",
@@ -136,8 +145,8 @@ def _policy(folder: Path, attachments: Path, tmp: Path, allowed_domains: Sequenc
     # A user can link a credential folder to another place, so the rules name the target too.
     denied = sorted({str(path) for entry in private for path in (entry.absolute(), entry.resolve())})
     return {
-        # Tests and dev servers use localhost ports, so those stay open.
-        "network": {"allowedDomains": list(allowed_domains), "deniedDomains": [], "allowLocalBinding": True},
+        # An open localhost would let a command use every service of the user, the backend included.
+        "network": {"allowedDomains": list(allowed_domains), "deniedDomains": [], "allowLocalBinding": False},
         "filesystem": {
             "denyRead": denied,
             "allowRead": [*(str(home / path) for path in _PUBLIC_SSH_FILES), str(attachments)],

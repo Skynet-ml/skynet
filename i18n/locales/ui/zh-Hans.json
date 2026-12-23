@@ -5347,7 +5347,7 @@
   "agent.tool.task_result.title": "任务结果",
   "agent.tool.send_message.title": "发送消息",
   "settings.agent.command_sandbox.label": "命令沙盒",
-  "settings.agent.command_sandbox.description": "Skynet 智能体在这台 Mac 上运行的命令只能更改聊天文件夹中的文件，并且只能连接每条命令指明的网站。当你的设置要求时，它们仍会请求你的批准。从你的下一条消息开始生效。Claude Code、Codex 和其他 CLI 使用各自的设置。",
+  "settings.agent.command_sandbox.description": "Skynet 智能体在这台 Mac 上运行的命令只能更改聊天文件夹中的文件，并且只能连接每条命令指明的网站。它们通常无需你批准即可运行。需要访问网站、使用本地端口或在沙盒外运行的命令，在你的设置要求时仍会请求批准。从你的下一条消息开始生效。Claude Code、Codex 和其他 CLI 使用各自的设置。",
   "agent.tool.command.unsandboxed": "在命令沙盒之外运行",
   "agent.tool.command.hosts": "可以连接：{hosts}"
 }

@@ -5347,7 +5347,7 @@
   "agent.tool.task_result.title": "작업 결과",
   "agent.tool.send_message.title": "메시지 보내기",
   "settings.agent.command_sandbox.label": "명령 샌드박스",
-  "settings.agent.command_sandbox.description": "이 Mac에서 Skynet 에이전트가 실행하는 명령은 채팅 폴더의 파일만 변경할 수 있고, 각 명령이 지정한 사이트에만 연결할 수 있습니다. 설정에서 필요한 경우 계속 승인을 요청합니다. 다음 메시지부터 적용됩니다. Claude Code, Codex 및 다른 CLI는 자체 설정을 사용합니다.",
+  "settings.agent.command_sandbox.description": "이 Mac에서 Skynet 에이전트가 실행하는 명령은 채팅 폴더의 파일만 변경할 수 있고, 각 명령이 지정한 사이트에만 연결할 수 있습니다. 보통은 승인을 요청하지 않고 실행됩니다. 사이트나 로컬 포트, 샌드박스 밖에서의 실행이 필요한 명령은 설정에서 필요한 경우 계속 승인을 요청합니다. 다음 메시지부터 적용됩니다. Claude Code, Codex 및 다른 CLI는 자체 설정을 사용합니다.",
   "agent.tool.command.unsandboxed": "명령 샌드박스 밖에서 실행",
   "agent.tool.command.hosts": "연결할 수 있는 곳: {hosts}"
 }

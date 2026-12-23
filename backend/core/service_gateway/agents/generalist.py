@@ -153,6 +153,7 @@ from .host_shell import (
     host_runner,
     host_shell_tools,
     request_folder_tool,
+    runs_in_sandbox,
     scratch_host_runner,
     use_folder_tool,
 )
@@ -890,6 +891,9 @@ class _TurnAuthoringFlag:
         self.secret_current_hosts: Callable[[dict[str, Any]], tuple[str, ...]] | None = None
         # Names the hosts a ``save_secret_from_command`` call sends its value to; any host asks in every chat mode.
         self.secret_save_hosts: Callable[[dict[str, Any]], tuple[str, ...]] | None = None
+        # Tells that the command sandbox alone may guard an ``exec_command`` call, which then asks nothing;
+        # ``None`` when the setting is off, and in plan mode.
+        self.runs_in_sandbox: Callable[[dict[str, Any]], bool] | None = None
 
 
 _SAMPLE_STAGE_TOOL = "stage_sample_dataset_datasets_samples"
@@ -1600,6 +1604,8 @@ class _ApprovalGatedTool:
                     and not poll
                 )
             )
+            if gated and self._tool_name == EXEC_COMMAND_TOOL and self._authoring_flag.runs_in_sandbox is not None:
+                gated = not self._authoring_flag.runs_in_sandbox(kwargs)
             denied = False
             # A chat rule is the user's own choice, so it also skips the auto-review.
             ruled = self._tool_name in self._authoring_flag.chat_allowed and self._rule_allowed()
@@ -6432,6 +6438,12 @@ async def _drive_generalist_agent(
             authoring_flag.no_chat_rule |= {EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL}
             authoring_flag.chat_allowed -= authoring_flag.no_chat_rule
             authoring_flag.ask_without_review |= {EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL}
+            if (
+                command_sandbox
+                and not scratch
+                and not (cli_settings is not None and cli_settings.interaction_mode == "plan")
+            ):
+                authoring_flag.runs_in_sandbox = partial(runs_in_sandbox, host)
             store = SavedSecretStore(target.engine)
             host_tools = [
                 *host_shell_tools(
