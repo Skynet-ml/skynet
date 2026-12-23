@@ -36,10 +36,14 @@ from sqlalchemy.pool import StaticPool
 
 from ...constants import TOKEN_SOURCE_MANAGED
 from ...models import ModelConfig
+from ...service_gateway.agents.code_mode_text import OLD_VARIABLES
 from ...service_gateway.agents.feedback import FEEDBACK_NOT_SENT, send_feedback_tool
 from ...service_gateway.agents.generalist import ApprovalRegistry, TurnContext, approval_key
+from ...service_gateway.tests.test_code_mode import _Driver, _Log, _script, _tools
+from ...storage.code_state import CodeState
 from ...storage.models import (
     AgentCodeCallModel,
+    AgentCodeStateModel,
     AgentConversationModel,
     AgentFeedbackReportModel,
     AgentMessageModel,
@@ -473,6 +477,60 @@ def test_edit_and_resend_replaces_the_edited_turn_and_later_rows(
 
     assert edited.status_code == 200
     assert _stored_contents(engine) == ["first", "שלום", "second, edited", "שלום"]
+
+
+@pytest.mark.parametrize("silent", [False, True], ids=["script", "no script first"])
+@pytest.mark.parametrize(
+    ("message", "fields", "noted"),
+    [
+        pytest.param("second", {"regenerate": True}, True, id="regenerate"),
+        pytest.param("new", {"edit_user_text": "first"}, True, id="edit"),
+        pytest.param("second", {"edit_user_text": "gone", "regenerate": True}, True, id="retry of a saved edit"),
+        pytest.param("new", {"edit_user_text": "never stored"}, True, id="edit of a turn that was never stored"),
+        pytest.param("third", {}, False, id="next message"),
+    ],
+)
+async def test_a_turn_that_cuts_the_history_leaves_one_note_about_old_variables(
+    persistence_client: tuple[TestClient, Engine], message: str, fields: dict[str, Any], noted: bool, silent: bool
+) -> None:
+    """The deleted reply can be the one that read the last note, so the next script gives it again, once.
+
+    Args:
+        persistence_client: The client and its database.
+        message: The text of the turn that follows.
+        fields: What makes the turn take back stored turns.
+        noted: Whether the next script says that variables can be old.
+        silent: Whether the turn that cuts ends without a script.
+    """
+    client, engine = persistence_client
+    _fund(engine)
+    token = _session_token()
+    chat = _start_conversation(client, engine, token, ["first", "second"])
+    found = []
+    for turn in ("before", *(["silent"] if silent else []), "after", "last"):
+        if (turn == "after" and not silent) or turn == "silent":
+            assert _post_turn(client, message, token, conversation_id=chat, **fields).status_code == 200
+        driver = _Driver(_tools(_Log()), store=CodeState(engine, chat, "alice@example.com"), ran_before=True)
+        await driver.ready(restored=turn != "before")
+        if turn != "silent":
+            found.append(OLD_VARIABLES in await _script(driver, turn.encode()))
+        await driver.code_mode.close()
+    assert found == [False, noted, False]
+
+
+def test_a_cut_marks_no_chat_without_scripts(persistence_client: tuple[TestClient, Engine]) -> None:
+    """A chat that never had code mode gets no row for its scripts.
+
+    Args:
+        persistence_client: The client and its database.
+    """
+    client, engine = persistence_client
+    _fund(engine)
+    token = _session_token()
+    chat = _start_conversation(client, engine, token, ["first"])
+    assert _post_turn(client, "first", token, conversation_id=chat, regenerate=True).status_code == 200
+    with Session(engine) as session:
+        assert session.scalars(select(AgentCodeStateModel)).all() == []
 
 
 def _store_compaction(engine: Engine, content: str, entry: dict[str, Any]) -> None:

@@ -2073,7 +2073,8 @@ class AgentCodeStateModel(Base):
     name: Mapped[str] = mapped_column(String(200), primary_key=True)
     key: Mapped[str | None] = mapped_column(String(200), nullable=True)
     data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
-    # In the machine's row, the newest turn, the only one that may write it, until it ends. In a mark, its turn.
+    # In the machine's row, the newest turn, the only one that may write it, until it ends. In a mark, its turn,
+    # or none when the chat's history was cut.
     turn: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # Whether the row is a mark.
     unsaved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

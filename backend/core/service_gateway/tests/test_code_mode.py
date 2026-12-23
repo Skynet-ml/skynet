@@ -1498,6 +1498,7 @@ def _sent_state(offered: dict[str, Any]) -> bytes | None:
 # none: the store refused the only script                   | nothing
 # kept                                                      | nothing
 # a save was lost                                           | variables can be missing or old
+# kept, then a regenerate or an edit cut the history        | variables can be missing or old
 # too large                                                 | gone: too old or too large
 # too old                                                   | gone: too old or too large
 # script stopped before the mark, or after it but unstarted | what it would say without this turn

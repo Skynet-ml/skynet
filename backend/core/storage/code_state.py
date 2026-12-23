@@ -119,17 +119,7 @@ class CodeState:
                 return True
             now = datetime.now(UTC)
             can_save = self._write_machine(session, turn, updated_at=now)
-            # Empty data, so that the clean-up of old rows leaves the mark.
-            session.add(
-                AgentCodeStateModel(
-                    conversation_id=self.conversation_id,
-                    name=f"unsaved/{uuid4().hex}",
-                    data=b"",
-                    turn=turn,
-                    unsaved=True,
-                    updated_at=now,
-                )
-            )
+            session.add(_new_mark(self.conversation_id, turn))
             session.commit()
             return can_save
 
@@ -370,6 +360,36 @@ class CodeState:
         )
 
 
+def _new_mark(conversation_id: str, turn: str | None) -> AgentCodeStateModel:
+    """Make the row that says that the variables can be missing or old.
+
+    Args:
+        conversation_id: The chat's id.
+        turn: The turn whose script changes them, or ``None`` when no save can make them right.
+
+    Returns:
+        The row.
+    """
+    # Empty data, so that the clean-up of old rows leaves the mark.
+    return AgentCodeStateModel(
+        conversation_id=conversation_id, name=f"unsaved/{uuid4().hex}", data=b"", turn=turn, unsaved=True
+    )
+
+
+def mark_rewound(session: Session, conversation_id: str) -> None:
+    """Mark that the chat's history was cut, while the variables stay as the deleted turns left them.
+
+    A deleted turn can also be the one that read an earlier note. The mark is stored with the cut, so it
+    stays until a script's result tells the model, also when the turn that cuts stops first.
+
+    Args:
+        session: The open session, which holds the chat's row. The caller commits.
+        conversation_id: The chat's id.
+    """
+    if session.get(AgentCodeStateModel, (conversation_id, _MACHINE)) is not None:
+        session.add(_new_mark(conversation_id, None))
+
+
 def _take_calls(
     session: Session, conversation_id: str, runs_wanted: list[str] | None = None
 ) -> dict[str, list[AgentCodeCallModel]]:
@@ -570,4 +590,4 @@ def restore_lost_calls(session: Session, conversation_id: str) -> bool:
     return bool(rows)
 
 
-__all__ = ["OUTPUTS_MAX", "CodeState", "fold_calls", "restore_lost_calls"]
+__all__ = ["OUTPUTS_MAX", "CodeState", "fold_calls", "mark_rewound", "restore_lost_calls"]
