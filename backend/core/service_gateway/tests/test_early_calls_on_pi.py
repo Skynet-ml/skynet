@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import Mock
 
 import dspy
 import pytest
@@ -313,6 +314,43 @@ async def test_without_code_mode_nothing_starts_early(monkeypatch: pytest.Monkey
     assert turn.runs == [("read", "a", False), ("read", "b", False)]
     assert turn.in_script == [False, False]
     assert turn.rows() == ["a", "b"]
+    assert turn.early is not None
+    assert turn.early.started == 0
+
+
+async def test_a_reply_that_falls_back_to_the_normal_tools_starts_nothing_early(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The store cannot be read: a script that the model still writes starts no read and no machine.
+
+    Args:
+        monkeypatch: Breaks the store, and notes the steps of the extension.
+    """
+    store = _Store(SavedMachine("k", b"x"))
+    monkeypatch.setattr(store, "begin", Mock(side_effect=RuntimeError("no connection")))
+    steps: list[str] = []
+    real = pi_react.ReactOnPi.code_step
+
+    async def code_step(self: Any, body: dict[str, Any]) -> dict[str, Any]:
+        """Note a step of the extension.
+
+        Args:
+            self: The turn's handlers.
+            body: The request.
+
+        Returns:
+            The reply.
+        """
+        steps.append(body["step"])
+        return await real(self, body)
+
+    monkeypatch.setattr(pi_react.ReactOnPi, "code_step", code_step)
+    code = f'const text = await {_READ}({{ path: "b" }});{_REST}text'
+    turn = await _turn(monkeypatch, _script(code), (_READ, {"path": "a"}), store=store)
+    # Both machines need a good first step: the one of the scripts opens before "ready", the trial one after it.
+    assert steps == ["tools", "failed"]
+    assert turn.runs == [("read", "a", False)]
+    assert turn.rows() == ["a"]
     assert turn.early is not None
     assert turn.early.started == 0
 

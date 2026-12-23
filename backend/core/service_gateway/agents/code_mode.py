@@ -705,7 +705,7 @@ class CodeMode:
         self._offer: Callable[[dict[str, Any], frozenset[str]], None] | None = None
         self._images = False
         self._ran_before = False
-        # The id that the store knows this turn by; empty when the store could not be read.
+        # The id that the store knows this turn by; empty before the start and after the end.
         self._turn = ""
         self._loaded = LoadedMachine()
         self._machine: SavedMachine | None = None
@@ -762,7 +762,7 @@ class CodeMode:
         if name == "failed":
             logger.warning("Code mode is not available: %s", body.get("error"))
             # The panel words this notice from its kind, in the viewer's language.
-            message = "Code mode is not available for this reply, because the script machine did not start."
+            message = "Code mode is not available for this reply, because it could not start."
             notice = {"level": "warning", "kind": CODE_ROW_KIND, "message": message}
             self._emit({"event": "provider_notice", "data": notice})
             return {"ok": True}
@@ -819,16 +819,25 @@ class CodeMode:
     async def _offer_tools(self) -> dict[str, Any]:
         """Give the extension the tools and the machine of the last turn.
 
+        Without a store, no later turn could learn that a script changed a variable. So the model then
+        keeps its normal tools.
+
         Returns:
-            ``{ok, tools, machine}``.
+            ``{ok, tools, machine}``, or why the turn has no scripts.
         """
         self._turn, self._loaded, self._mark_sent, self._can_save = "", LoadedMachine(), False, None
         turn = uuid4().hex
+        begin = partial(self._store.begin, turn, ran_before=self._ran_before)
         try:
-            self._loaded = await asyncio.to_thread(partial(self._store.begin, turn, ran_before=self._ran_before))
-            self._turn = turn
+            try:
+                self._loaded = await asyncio.to_thread(begin)
+            except Exception:
+                logger.warning("Could not load the state of the scripts, so try once more", exc_info=True)
+                self._loaded = await asyncio.to_thread(begin)
         except Exception:
             logger.exception("Could not load the state of the scripts")
+            return {"ok": False, "error": "Skynet could not load the variables of the scripts."}
+        self._turn = turn
         state = None
         saved = self._loaded.machine
         if saved is not None and saved.data:
@@ -857,9 +866,7 @@ class CodeMode:
             self._notice = OLD_VARIABLES
         elif lost:
             why = "the machine is new"
-            if not self._turn:
-                why = "Skynet could not load them"
-            elif saved is not None and saved.data is None:
+            if saved is not None and saved.data is None:
                 why = "they were too old or too large to keep"
             self._notice = _LOST.replace("{why}", why)
         shown = [tool["text"] for tool in known if tool["name"] not in self._connectors]
@@ -1046,16 +1053,14 @@ class CodeMode:
             ``{"ok": True}``, or why the script may not run.
         """
         if self._can_save is None:
-            can_save = False
-            if self._turn:
-                # Before the wait: a stop ends the wait, and the write still happens.
-                self._mark_sent = True
-                try:
-                    can_save = await asyncio.to_thread(self._store.mark_unsaved, self._turn)
-                except Exception:
-                    logger.exception("Could not mark the state of the scripts")
-                    self._finish(script, "error", NOT_STARTED, row_outcome("error", [], NOT_STARTED))
-                    return {"ok": False, "error": marked([("note", NOT_STARTED)])}
+            # Before the wait: a stop ends the wait, and the write still happens.
+            self._mark_sent = True
+            try:
+                can_save = await asyncio.to_thread(self._store.mark_unsaved, self._turn)
+            except Exception:
+                logger.exception("Could not mark the state of the scripts")
+                self._finish(script, "error", NOT_STARTED, row_outcome("error", [], NOT_STARTED))
+                return {"ok": False, "error": marked([("note", NOT_STARTED)])}
             if not can_save and self._can_save is None:
                 self._notice = f"{self._notice} {REPLY_NOT_KEPT}".strip()
             self._can_save = can_save
