@@ -217,7 +217,7 @@ void test("the browser rows show only in the Mac app, and a bad home page is not
   await type(home, "file:///etc/hosts");
   await enter();
   assert.equal(home.getAttribute("aria-invalid"), "true");
-  assert.equal(readDevicePrefs().browserHome, "");
+  assert.equal(readDevicePrefs().browserHome, "https://www.google.com/");
   await type(home, "example.com");
   await enter();
   assert.equal(home.getAttribute("aria-invalid"), null);

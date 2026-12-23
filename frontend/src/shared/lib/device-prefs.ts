@@ -44,7 +44,7 @@ export interface DevicePrefs {
   /** When a finished reply sends a system notification. */
   notifyChat: "never" | "away" | "always";
   notifySound: boolean;
-  /** The page that a new tab of the built-in browser opens. Empty is a blank page. */
+  /** The page that a new tab of the built-in browser opens. The user can empty it for a blank page. */
   browserHome: string;
   /** Where a link in a chat opens. */
   linkTarget: "system" | "app";
@@ -65,7 +65,7 @@ export const DEFAULT_DEVICE_PREFS: DevicePrefs = {
   copyOnSelect: false,
   notifyChat: "away",
   notifySound: true,
-  browserHome: "",
+  browserHome: "https://www.google.com/",
   linkTarget: "system",
 };
 

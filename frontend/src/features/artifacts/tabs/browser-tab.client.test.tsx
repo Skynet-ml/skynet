@@ -804,7 +804,7 @@ void it("a click on the first tab after Cmd+T makes its page the active one", as
   await w.command({ type: "navigate", url: "https://typed.test/" });
   assert.deepEqual(
     w.pages().map((p: BrowserPage) => p.url),
-    ["https://typed.test/", "about:blank"],
+    ["https://typed.test/", "https://www.google.com/"],
   );
 });
 
@@ -1104,7 +1104,7 @@ void it("tells the Mac app the home page that Settings names, also an empty one"
   try {
     const usual = installBridge();
     await render();
-    assert.deepEqual(homes(usual), [{ type: "home", url: "" }]);
+    assert.deepEqual(homes(usual), [{ type: "home", url: "https://www.google.com/" }]);
     await act(async () => setDevicePrefs({ browserHome: "https://start.test/" }));
     assert.deepEqual(homes(usual).at(-1), { type: "home", url: "https://start.test/" });
 
