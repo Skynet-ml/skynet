@@ -1514,3 +1514,17 @@ async def test_a_host_cli_turn_cannot_make_a_schedule(
     response = await world.say("Hello", **({"model": model} if model else {}))
     assert response.status_code == 200, response.text
     assert [target is None for target in targets] == [model is not None]
+
+
+async def test_a_scheduled_turn_lets_a_waiting_wake_turn_go_first(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A wake turn can wait for a CLI update. The slot then passes with a true reason and no counted run."""
+    chat = await _loop_chat(world)
+    _helper_world(world, monkeypatch, tmp_path)
+    monkeypatch.setattr(agent_mod, "_cli_began_a_turn", lambda conversation_id: conversation_id == chat)
+    world.now = _next(world)
+    assert await world.sweep() == 1
+    row = world.rows()[0]
+    assert (row.status, row.reason, row.failure_streak, row.run_count) == ("active", "busy", 0, 0)
+    assert row.next_at is not None

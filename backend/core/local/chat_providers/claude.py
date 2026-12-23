@@ -1666,7 +1666,9 @@ class _Live:
     stops: dict[str, asyncio.Future[SubagentOutcome]] = field(default_factory=dict)
     # Reads stdout while the CLI is kept with open tasks, to see the turn that the CLI starts.
     watcher: asyncio.Task[None] | None = None
-    on_wake: Callable[[], None] | None = None
+    on_wake: Callable[[], asyncio.Task[None] | None] | None = None
+    # The turn that ``on_wake`` started. When it is done and the CLI is still here, nobody is about to read it.
+    wake: asyncio.Task[None] | None = None
     # Called when a task ends between turns, and when the CLI ends with work in ``task_calls``, except for a
     # deleted chat or a turn that takes it.
     on_background_end: Callable[[list[BackgroundEnded]], None] | None = None
@@ -1712,6 +1714,16 @@ async def stop_background_call(session_id: str, call_id: str) -> SubagentOutcome
         return await asyncio.wait_for(asyncio.shield(end), _SUBAGENT_STOP_SECONDS)
     except (OSError, TimeoutError):
         return None
+
+
+def _start_wake(entry: _Live) -> None:
+    """Call a kept CLI's ``on_wake`` and keep the turn that it starts.
+
+    Args:
+        entry: The kept CLI that began a turn by itself.
+    """
+    if entry.on_wake is not None:
+        entry.wake = entry.on_wake()
 
 
 async def _watch_live(session_id: str, entry: _Live) -> None:
@@ -1764,8 +1776,7 @@ async def _watch_live(session_id: str, entry: _Live) -> None:
         entry.buffer.append(line)
         entry.woke = True
         entry.watcher = None
-        if entry.on_wake is not None:
-            entry.on_wake()
+        _start_wake(entry)
         return
 
 
@@ -1946,6 +1957,21 @@ def open_background_calls() -> set[str]:
     return {call for entry in list(_live.values()) for call in list(entry.task_calls.values())}
 
 
+def kept_cli_works() -> bool:
+    """Tell whether a kept CLI runs background work or a turn of its own that a chat still waits for.
+
+    It leaves out a CLI whose wake turn ended and did not take it. Nobody reads that CLI, so its state
+    cannot change before the chat's next message, and it would count as work until its time limit.
+
+    Returns:
+        Whether one does.
+    """
+    return any(
+        (entry.open_tasks or entry.woke) and not (entry.wake is not None and entry.wake.done())
+        for entry in list(_live.values())
+    )
+
+
 def running_background_calls(session_id: str) -> set[str]:
     """Return the tool calls whose background work still runs in one kept CLI.
 
@@ -1988,21 +2014,39 @@ def login_generation() -> int:
     return _generation
 
 
-async def stop_kept_clis() -> None:
-    """Stop the spare and every kept ``claude``, so none keeps a login that the user signed out of.
-
-    A turn that runs now stops its CLI at its end, and a prewarm that runs now parks no spare.
-    """
+async def _retire_generation() -> None:
+    """Stop the spare. A turn that runs now stops its CLI at its end, and a prewarm that runs now parks no spare."""
     global _spare, _generation
     _generation += 1
     async with _spare_lock:
         spare, _spare = _spare, None
     if spare is not None:
         await _drop_spare(spare)
+
+
+async def stop_kept_clis() -> None:
+    """Stop the spare and every kept ``claude``, so none keeps a login that the user signed out of."""
+    await _retire_generation()
     while _live:
         entry = _live.popitem()[1]
         _kill_live(entry)
         _tell_lost(entry, LOST_SIGNED_OUT)
+
+
+async def retire_kept_clis() -> None:
+    """Let no later message run on a ``claude`` that started before an update.
+
+    An idle CLI stops now. One that had background work can begin a turn by itself at any moment, also while
+    the update runs, so it stays until a turn streamed that reply.
+    """
+    await _retire_generation()
+    for session_id, entry in list(_live.items()):
+        if entry.on_wake is not None:
+            # No message's key equals this one, so the chat's next message starts a new CLI.
+            entry.key = (*entry.key, "retired")
+        else:
+            del _live[session_id]
+            _kill_live(entry)
 
 
 class ClaudeCodeSession:
@@ -2072,7 +2116,7 @@ class ClaudeCodeSession:
         # The newest text of each subagent, by the call that started it.
         self._texts: dict[str, str] = {}
         # Starts a turn when the kept CLI begins one by itself, as after background tasks end.
-        self._on_wake: Callable[[], None] | None = None
+        self._on_wake: Callable[[], asyncio.Task[None] | None] | None = None
         self._on_background_end: Callable[[list[BackgroundEnded]], None] | None = None
         self._away = False
         # The first line of a turn that the CLI began by itself while this turn read after its result.
@@ -2509,8 +2553,10 @@ class ClaudeCodeSession:
             entry.tail_root = self._tail_root
             if self._after:
                 entry.buffer.extend(self._after)
+                # Lines that a late wake turn read ahead of its answer can hold the rest of this turn and a task's end.
+                entry.buffer.extend(self._early)
                 entry.woke = True
-                loop.call_soon(entry.on_wake)
+                loop.call_soon(_start_wake, entry)
             else:
                 entry.watcher = loop.create_task(_watch_live(session_id, entry))
                 entry.watcher.add_done_callback(log_failure)
@@ -2772,7 +2818,8 @@ class ClaudeCodeSession:
                     with contextlib.suppress(OSError, RuntimeError):
                         proc.stdin.close()
                     deadline = time.monotonic() + _SUGGESTION_WAIT_SECONDS
-            if deadline and keep and suggested:
+            # A line in ``_early`` can be a task's end, which the kept CLI does not send again.
+            if deadline and keep and suggested and not self._early:
                 break
             waits = [
                 end

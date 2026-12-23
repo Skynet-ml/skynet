@@ -51,6 +51,8 @@ from ...connectors import github, repo_hosts
 from ...connectors.vault import ConnectorVault
 from ...constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ...constants import WAKE_MARK as _WAKE_MARK
+from ...local import cli_busy
+from ...local.chat_providers import registry
 from ...local.chat_providers.base import LEGACY_TRUST_MODES, BackgroundEnded
 from ...local.chat_providers.claude import open_background_calls, woken
 from ...local.chat_providers.registry import is_host_cli_model
@@ -3817,7 +3819,7 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
             The response. The turn runs while its body is read.
         """
 
-        def _wake_starter(conversation_id: str) -> Callable[[], None]:
+        def _wake_starter(conversation_id: str) -> Callable[[], asyncio.Task[None]]:
             """Bind the start of the turn that streams what the chat's kept CLI began by itself.
 
             Claude Code ends a turn while its background subagents run, and begins a new turn by
@@ -3827,7 +3829,7 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
                 conversation_id: The stored chat.
 
             Returns:
-                The callback the kept CLI calls when it begins a turn by itself.
+                The callback the kept CLI calls when it begins a turn by itself. It returns the turn's task.
             """
             wake_req = req.model_copy(
                 update={
@@ -3846,6 +3848,11 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
                 It stores nothing when another turn already took what the CLI began.
                 """
                 try:
+                    resolved = registry.resolve(req.model)
+                    if resolved is not None:
+                        # An update refuses turns, and nothing would start this one again. It waits before the
+                        # lock, so a message sent meanwhile still gets its refusal at once.
+                        await cli_busy.wait_for_update(resolved[0].provider_id)
                     async with _turn_order_lock(conversation_id):
                         if not _cli_began_a_turn(conversation_id):
                             return
@@ -3866,11 +3873,16 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
                 except Exception:
                     logger.exception("The background work's reply failed")
 
-            def start() -> None:
-                """Start the wake turn on the event loop."""
+            def start() -> asyncio.Task[None]:
+                """Start the wake turn on the event loop.
+
+                Returns:
+                    Its task.
+                """
                 task = asyncio.get_running_loop().create_task(run())
                 _WAKE_TASKS.add(task)
                 task.add_done_callback(_WAKE_TASKS.discard)
+                return task
 
             return start
 
