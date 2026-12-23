@@ -3426,15 +3426,19 @@ async def test_a_cli_subagents_question_reaches_the_user(monkeypatch: pytest.Mon
             The events.
         """
 
-        async def respond_input(request_id: str, given: dict[str, list[str]]) -> None:
+        async def respond_input(request_id: str, given: dict[str, list[str]]) -> bool:
             """Record the answers.
 
             Args:
                 request_id: The request.
                 given: The answers.
+
+            Returns:
+                ``True``.
             """
             answers.append((request_id, given))
             answered.set()
+            return True
 
         provider.respond_input = respond_input
         yield UserInputRequested(request_id="q", questions=(InputQuestion(id="q1", question="Which?"),))

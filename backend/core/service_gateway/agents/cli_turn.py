@@ -1091,20 +1091,28 @@ def _questions(event: UserInputRequested) -> list[dict[str, Any]]:
     ]
 
 
-async def _answer_input(provider: ChatProvider, event: UserInputRequested, ask_input: AskInput | None) -> None:
+async def _answer_input(
+    provider: ChatProvider, event: UserInputRequested, ask_input: AskInput | None, emit: Callable[[dict], None]
+) -> None:
     """Ask the user the CLI's questions and send the answers to the CLI.
+
+    Answers that the CLI does not take go back to the chat, which sends them as the next message.
 
     Args:
         provider: The turn's provider session.
         event: The CLI's request.
         ask_input: Asks the user; ``None`` answers with no answers, so the CLI does not wait.
+        emit: The SSE emitter.
     """
     # A request with no question shows no card, so it gets no answers at once instead of waiting.
     answers = await ask_input(_questions(event)) if ask_input is not None and event.questions else {}
     try:
-        await provider.respond_input(event.request_id, answers)
+        taken = await provider.respond_input(event.request_id, answers)
     except Exception:
         logger.warning("The CLI did not take the user's answers", exc_info=True)
+        taken = False
+    if not taken and answers:
+        emit({"event": "user_input_undelivered", "data": {"questions": _questions(event), "answers": answers}})
 
 
 class _TextCoalescer:
@@ -1690,7 +1698,7 @@ async def _stream_turn(
             elif isinstance(event, ApprovalRequested):
                 ask(event.request_id, _answer(provider, event, tools, approve, waiting, session_allowed, cards))
             elif isinstance(event, UserInputRequested):
-                ask(event.request_id, _answer_input(provider, event, ask_input))
+                ask(event.request_id, _answer_input(provider, event, ask_input, emit))
             elif isinstance(event, RequestWithdrawn):
                 # The turn goes on, so the card closes now, as the turn's end closes it: a cancelled
                 # question closes its own card, and an approval gets approval_expired.

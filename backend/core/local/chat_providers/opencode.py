@@ -852,16 +852,19 @@ class OpenCodeSession:
             )
         return [UserInputRequested(str(request["id"]), tuple(asked))]
 
-    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> bool:
         """Answer a question request with ``POST /question/{id}/reply`` (T3 ``toOpenCodeQuestionAnswers``).
 
         Args:
             request_id: The event's request id.
             answers: Question id to the picked labels or the typed text.
+
+        Returns:
+            Whether the CLI got the answers.
         """
         questions = self._questions.pop(request_id, None)
         if questions is None:
-            return
+            return False
         replies = [
             [
                 str(value)
@@ -872,8 +875,11 @@ class OpenCodeSession:
             ]
             for index, question in enumerate(questions)
         ]
-        with contextlib.suppress(OpenCodeError):
+        try:
             await self._call("POST", f"/question/{request_id}/reply", {"answers": replies})
+        except OpenCodeError:
+            return False
+        return True
 
     def _completed(self) -> TurnCompleted:
         """End the turn when the session goes idle.

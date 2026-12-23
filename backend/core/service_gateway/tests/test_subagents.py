@@ -2821,6 +2821,7 @@ async def test_a_cli_pick_runs_the_child_cli_turn_and_shows_its_rows_in_the_suba
         monkeypatch: Pytest's monkeypatch fixture.
     """
     turn = _Turn()
+    undelivered = {"event": "user_input_undelivered", "data": {"questions": [], "answers": {"q1": ["a"]}}}
     seen: dict[str, Any] = {}
 
     def hold(config: Any) -> Any:
@@ -2854,6 +2855,7 @@ async def test_a_cli_pick_runs_the_child_cli_turn_and_shows_its_rows_in_the_suba
         child_emit({"event": "session", "data": {"id": "s"}})
         child_emit({"event": "tool_start", "data": {"id": "own", "tool": "Bash", "arguments": {}}})
         child_emit({"event": "message_patch", "data": {"chunk": "done"}})
+        child_emit(undelivered)
         return "cli report"
 
     entries = [*_ENTRIES, _entry("codex-cli/gpt-5", ["low", "high"])]
@@ -2882,6 +2884,8 @@ async def test_a_cli_pick_runs_the_child_cli_turn_and_shows_its_rows_in_the_suba
     assert own["data"]["parent_id"] == row
     assert {"event": "message_patch", "data": {"parent_id": row, "chunk": "done"}} in turn.events
     assert all(e["event"] != "session" for e in turn.events)
+    # The user's answer that the child CLI did not take goes to the chat, so it is not lost.
+    assert undelivered in turn.events
 
 
 def _waiting_cli_tool(turn: _Turn) -> tuple[dspy.Tool, asyncio.Event, asyncio.Event]:

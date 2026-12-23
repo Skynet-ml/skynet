@@ -672,9 +672,9 @@ async def test_dialogs_become_questions_and_notices(tmp_path: Path, fake_pi: Pat
         async for event in session.run_turn(_config(tmp_path, "dialog"), "hi"):
             events.append(event)
             if isinstance(event, UserInputRequested) and event.request_id == "s1":
-                await session.respond_input("s1", {"s1": ["Empty value"]})
+                assert await session.respond_input("s1", {"s1": ["Empty value"]})
             elif isinstance(event, UserInputRequested):
-                await session.respond_input("unknown", {})
+                assert not await session.respond_input("unknown", {})
                 await session.respond_input(event.request_id, {})
     finally:
         await session.close()
@@ -1992,14 +1992,18 @@ class _FakeChild:
         """
         self.approvals.append((request_id, decision))
 
-    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> bool:
         """Record an input answer.
 
         Args:
             request_id: The request id.
             answers: The answers.
+
+        Returns:
+            ``True``.
         """
         self.inputs.append((request_id, answers))
+        return True
 
     async def close(self) -> None:
         """Record the close."""

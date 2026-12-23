@@ -2290,19 +2290,25 @@ class AcpChatProvider:
         if decision is ApprovalDecision.CANCEL:
             await self.interrupt()
 
-    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> bool:
         """Answer a ``UserInputRequested`` event. An unknown id is ignored.
 
         Args:
             request_id: The event's request id.
             answers: Question id to the picked labels or the typed text.
+
+        Returns:
+            Whether the CLI got the answers.
         """
         pending = self._inputs.pop(request_id, None)
         if pending is None:
-            return
+            return False
         rpc_id, respond, _cancel = pending
-        with contextlib.suppress(AcpError):
+        try:
             await self._send({"id": rpc_id, "result": respond(answers)})
+        except AcpError:
+            return False
+        return True
 
     async def steer(self, text: str) -> bool:
         """Add a message to the running turn. ACP has no steer method, so the base flavor cannot.

@@ -13,6 +13,7 @@ import contextlib
 import dataclasses
 import json
 import threading
+import time
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -113,15 +114,19 @@ class _Provider:
         """
         raise AssertionError("no approval expected")
 
-    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> bool:
         """Record the user's answers.
 
         Args:
             request_id: The CLI's request.
             answers: The answers by question id.
+
+        Returns:
+            ``True``.
         """
         self.inputs[request_id] = answers
         self.answered.set()
+        return True
 
     async def steer(self, text: str) -> bool:
         """Record a mid-turn message.
@@ -608,6 +613,119 @@ async def test_ask_user_input_emits_the_request_and_waits_for_the_owner() -> Non
     assert await asyncio.wait_for(ask, 5) == {"q1": ["mine"]}
     assert events[1] == {"event": "user_input_resolved", "data": {"request_id": request_id}}
     assert inputs.resolve(request_id, "alice", {}) == "unknown"
+    # A retry whose first response got lost must not read as an answer that came too late.
+    assert inputs.resolve(request_id, "alice", {"q1": ["mine"]}) == "resolved"
+    assert inputs.resolve(request_id, "bob", {"q1": ["mine"]}) == "unknown"
+
+
+async def test_an_answer_taken_as_the_limit_ends_still_reaches_the_cli(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The user saw the answer accepted, so the time limit must not replace it with no answer.
+
+    Args:
+        monkeypatch: Shortens the time limit.
+    """
+    monkeypatch.setattr(generalist, "APPROVAL_TIMEOUT_SECONDS", 0.05)
+    inputs = generalist.UserInputRegistry()
+    events: list[dict[str, Any]] = []
+    questions = [{"id": "q1", "question": "Which?", "header": "", "options": [], "multi_select": False}]
+    ask = asyncio.create_task(generalist._ask_user_input(inputs, events.append, "alice", questions))
+    await asyncio.sleep(0)
+    request_id = events[0]["data"]["request_id"]
+    outcomes: list[str] = []
+    asyncio.get_running_loop().call_later(
+        0.06, lambda: outcomes.append(inputs.resolve(request_id, "alice", {"q1": ["mine"]}))
+    )
+    # The blocked loop then runs the limit and the answer in one step, before the question's task wakes.
+    asyncio.get_running_loop().call_soon(time.sleep, 0.1)
+    assert await asyncio.wait_for(ask, 5) == {"q1": ["mine"]}
+    assert outcomes == ["resolved"]
+    assert events[1:] == [{"event": "user_input_resolved", "data": {"request_id": request_id}}]
+
+
+async def test_an_answer_taken_as_the_question_is_withdrawn_comes_back_to_the_chat() -> None:
+    """An accepted answer whose question ends first goes back to the chat, which sends it as a message."""
+    inputs = generalist.UserInputRegistry()
+    events: list[dict[str, Any]] = []
+    questions = [{"id": "q1", "question": "Which?", "header": "", "options": [], "multi_select": False}]
+    ask = asyncio.create_task(generalist._ask_user_input(inputs, events.append, "alice", questions))
+    await asyncio.sleep(0)
+    request_id = events[0]["data"]["request_id"]
+    assert inputs.resolve(request_id, "alice", {"q1": ["mine"]}) == "resolved"
+    ask.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await ask
+    assert events[1:] == [
+        {"event": "user_input_resolved", "data": {"request_id": request_id}},
+        {"event": "user_input_undelivered", "data": {"questions": questions, "answers": {"q1": ["mine"]}}},
+    ]
+
+
+@pytest.mark.parametrize("failure", ["refused", "raises"])
+@pytest.mark.parametrize("given", [{"q1": ["Postgres"]}, {}])
+async def test_an_answer_the_cli_does_not_take_comes_back_to_the_chat(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str, given: dict[str, list[str]]
+) -> None:
+    """The chat gets an answer the CLI refused, so it can send it as a message; no answer sends nothing.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        failure: How the CLI fails to take the answer.
+        given: The user's answers.
+    """
+    tried = asyncio.Event()
+
+    async def respond_input(request_id: str, answers: dict[str, list[str]]) -> bool:
+        """Fail to take the answers.
+
+        Args:
+            request_id: Unused.
+            answers: Unused.
+
+        Returns:
+            ``False``, unless the test wants an error.
+
+        Raises:
+            RuntimeError: When the test wants an error.
+        """
+        tried.set()
+        if failure == "raises":
+            raise RuntimeError("gone")
+        return False
+
+    async def script(_config: SessionConfig, provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Ask one question and end after the answer failed.
+
+        Args:
+            _config: Unused.
+            provider: The fake session.
+
+        Yields:
+            The question and the end of the turn.
+        """
+        monkeypatch.setattr(provider, "respond_input", respond_input)
+        yield UserInputRequested("r1", (InputQuestion("q1", "Which DB?"),))
+        await tried.wait()
+        await asyncio.sleep(0)
+        yield TurnCompleted(resume_id=None)
+
+    async def ask_input(_questions: list[dict[str, Any]]) -> dict[str, list[str]]:
+        """Answer as the user.
+
+        Args:
+            _questions: Unused.
+
+        Returns:
+            The answers.
+        """
+        return given
+
+    _install(monkeypatch, script, frozenset({"user_input"}))
+    events: list[dict[str, Any]] = []
+    await asyncio.wait_for(_turn(tmp_path, events, ask_input=ask_input), 5)
+    lost = [event["data"] for event in events if event["event"] == "user_input_undelivered"]
+    question = {"id": "q1", "question": "Which DB?", "header": "", "options": [], "multi_select": False}
+    assert lost == ([{"questions": [question], "answers": given}] if given else [])
 
 
 async def test_a_stopped_turn_closes_its_question_card() -> None:

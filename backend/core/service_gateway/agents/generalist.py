@@ -43,6 +43,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
@@ -482,6 +483,7 @@ CHAT_RULES_MAX_TOOLS = 64
 # stream hangs forever with a spinning tool pill. Long enough for a human who
 # stepped away; on expiry the tool is treated as declined.
 APPROVAL_TIMEOUT_SECONDS = 900.0
+_ANSWERED_INPUTS_KEPT = 100
 # The MCP client waits forever for a tool reply by default, so one call that
 # never answers holds the whole turn open and it is never saved. A failed call
 # reaches the agent as a tool error it can work around.
@@ -958,6 +960,8 @@ class UserInputRegistry:
         self._pending: dict[
             str, tuple[str | None, asyncio.AbstractEventLoop, asyncio.Future[dict[str, list[str]]]]
         ] = {}
+        # A retry whose first response got lost must not read as an answer that came too late.
+        self._answered: OrderedDict[str, tuple[str, dict[str, list[str]]]] = OrderedDict()
 
     def register(self, call_id: str, owner: str | None) -> asyncio.Future[dict[str, list[str]]]:
         """Register a question that waits on the running event loop.
@@ -986,28 +990,37 @@ class UserInputRegistry:
             answers: Question id to the picked labels or the typed text.
 
         Returns:
-            ``resolved``, ``unknown`` when no question waits under the id, or
-            ``forbidden`` when another user's turn asked it.
+            ``resolved``, also for a repeat of the same answers, ``unknown`` when
+            no question waits under the id, or ``forbidden`` when another user's
+            turn asked it.
         """
         with self._lock:
             entry = self._pending.get(call_id)
             if entry is None:
-                return "unknown"
+                return "resolved" if self._answered.get(call_id) == (owner, answers) else "unknown"
             if entry[0] != owner:
                 return "forbidden"
             del self._pending[call_id]
+            self._answered[call_id] = (owner, answers)
+            if len(self._answered) > _ANSWERED_INPUTS_KEPT:
+                self._answered.popitem(last=False)
         _owner, loop, fut = entry
         loop.call_soon_threadsafe(_settle, fut, answers)
         return "resolved"
 
-    def cancel(self, call_id: str) -> None:
+    def cancel(self, call_id: str) -> dict[str, list[str]] | None:
         """Forget a question the turn no longer waits for.
 
         Args:
             call_id: The question's id.
+
+        Returns:
+            The answers that :meth:`resolve` already took, or ``None`` when nobody answered.
         """
         with self._lock:
             self._pending.pop(call_id, None)
+            taken = self._answered.get(call_id)
+        return taken[1] if taken else None
 
 
 _input_registry = UserInputRegistry()
@@ -1037,21 +1050,27 @@ async def _ask_user_input(
 
     Returns:
         Question id to the picked labels or the typed text; none when no answer
-        comes within ``APPROVAL_TIMEOUT_SECONDS``, as an approval then expires.
+        comes within ``APPROVAL_TIMEOUT_SECONDS``. The card then learns that it
+        expired, so a late answer goes to the agent as the next message.
     """
     call_id = uuid.uuid4().hex[:12]
     fut = registry.register(call_id, owner)
     emit({"event": "user_input_request", "data": {"request_id": call_id, "questions": questions}})
     try:
-        answers = await asyncio.wait_for(fut, APPROVAL_TIMEOUT_SECONDS)
-    except TimeoutError:
-        # A lost answer must not hold the CLI turn and its chat for good.
-        answers = {}
-    finally:
-        registry.cancel(call_id)
+        # A missing answer must not hold the CLI turn and its chat for good.
+        await asyncio.wait({fut}, timeout=APPROVAL_TIMEOUT_SECONDS)
+    except asyncio.CancelledError:
+        answers = registry.cancel(call_id)
         # A stopped turn closes its question card too, as an approval gets approval_expired.
         emit({"event": "user_input_resolved", "data": {"request_id": call_id}})
-    return answers
+        if answers:
+            emit({"event": "user_input_undelivered", "data": {"questions": questions, "answers": answers}})
+        raise
+    # The user saw an accepted answer go, so it counts even when the limit ended in the same moment.
+    answers = registry.cancel(call_id)
+    expired = {"expired": True} if answers is None else {}
+    emit({"event": "user_input_resolved", "data": {"request_id": call_id, **expired}})
+    return answers or {}
 
 
 def cli_scratch_folder(conversation_id: str) -> Path:

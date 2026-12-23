@@ -116,7 +116,7 @@ _NO_REPORT = "The turn ended before this subagent finished."
 _TRANSCRIPT_EVENTS = frozenset({"message_patch", "reasoning_patch"})
 # The events of a child CLI turn that show inside the subagent's row; the tagged ones name the row.
 _TAGGED_ROW_EVENTS = frozenset({"tool_start", "tool_end"})
-_CLI_ROW_EVENTS = _TAGGED_ROW_EVENTS | {"tool_output", "approval_expired", "provider_notice"}
+_CLI_ROW_EVENTS = _TAGGED_ROW_EVENTS | {"tool_output", "approval_expired", "provider_notice", "user_input_undelivered"}
 
 
 class SubagentStops:

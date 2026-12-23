@@ -643,8 +643,8 @@ async def test_question_round_trip(
         async for event in session.run_turn(_config(tmp_path, "question"), "hi"):
             events.append(event)
             if isinstance(event, UserInputRequested):
-                await session.respond_input("unknown", {})
-                await session.respond_input(event.request_id, answers)
+                assert not await session.respond_input("unknown", {})
+                assert await session.respond_input(event.request_id, answers) == (sent is not None)
     finally:
         await session.close()
     assert events[0] == UserInputRequested(

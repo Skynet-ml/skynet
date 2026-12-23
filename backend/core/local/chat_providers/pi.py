@@ -2026,15 +2026,21 @@ class PiChatSession:
             return False
         return True
 
-    async def _reply(self, dialog_id: str, answer: dict[str, Any]) -> None:
+    async def _reply(self, dialog_id: str, answer: dict[str, Any]) -> bool:
         """Answer an extension dialog.
 
         Args:
             dialog_id: The dialog id.
             answer: ``confirmed``, ``cancelled`` or ``value``.
+
+        Returns:
+            Whether Pi still ran to read it.
         """
-        with contextlib.suppress(PiRpcError):
+        try:
             await self._send({"type": "extension_ui_response", "id": dialog_id, **answer})
+        except PiRpcError:
+            return False
+        return True
 
     async def _ensure_process(self, config: SessionConfig) -> None:
         """Start Pi on the chat's session file; the runtime mode lives in Pi's environment.
@@ -2273,32 +2279,34 @@ class PiChatSession:
         accepted = decision in (ApprovalDecision.ACCEPT, ApprovalDecision.ACCEPT_FOR_SESSION)
         await self._reply(pending.dialog_id, {"confirmed": accepted})
 
-    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> bool:
         """Answer a ``UserInputRequested`` event (T3 ``piUiResponse``); no answer cancels the dialog.
 
         Args:
             request_id: The event's request id, also its question id.
             answers: The answers per question id; an option label maps back to its value.
+
+        Returns:
+            Whether the CLI got the answers.
         """
         routed = self._child_requests.pop(request_id, None)
         if routed is not None:
             child, child_request = routed
-            await child.respond_input(child_request, {child_request: answers.get(request_id) or []})
-            return
+            return await child.respond_input(child_request, {child_request: answers.get(request_id) or []})
         if request_id not in self._questions or not await self._answerable(request_id):
-            return
+            return False
         values = self._questions.pop(request_id)
         route = self._routes.pop(request_id, None)
         answer = next(iter(answers.get(request_id) or []), None)
         if answer is None:
             await self._reply(request_id, {"cancelled": True})
-            return
+            return False
         value = values.get(answer, answer)
         # A typed rpiv answer picks the "Type something." line, then fills the extension's follow-up input.
         if route is not None and value.strip() and value not in route.option_lines:
             self._follow_ups.setdefault(route.follow_up_prefix, []).append(value)
             value = route.sentinel
-        await self._reply(request_id, {"value": value})
+        return await self._reply(request_id, {"value": value})
 
     async def steer(self, text: str) -> bool:
         """Send a message into the running turn (T3 ``streamingBehavior: "steer"``).

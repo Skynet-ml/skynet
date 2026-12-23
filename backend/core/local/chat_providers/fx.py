@@ -911,15 +911,21 @@ class FxChatSession:
         if method == "session/update" and self._in_turn and params.get("sessionId") == self._session_id:
             self._on_update(params.get("update") or {})
 
-    async def _reply(self, rpc_id: Any, result: dict[str, Any]) -> None:
+    async def _reply(self, rpc_id: Any, result: dict[str, Any]) -> bool:
         """Answer one fx request.
 
         Args:
             rpc_id: The request id.
             result: The result.
+
+        Returns:
+            Whether fx still ran to read it.
         """
-        with contextlib.suppress(FxRpcError):
+        try:
             await self._send({"id": rpc_id, "result": result})
+        except FxRpcError:
+            return False
+        return True
 
     async def _on_permission(self, rpc_id: Any, params: dict[str, Any]) -> None:
         """Allow a permission request by policy, or ask the user.
@@ -1434,19 +1440,25 @@ class FxChatSession:
         if decision is ApprovalDecision.CANCEL:
             await self.interrupt()
 
-    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> bool:
         """Answer a ``UserInputRequested`` event; answers that miss a required field cancel the form.
 
         Args:
             request_id: The event's request id; an unknown id is ignored.
             answers: The answers by question id: selected labels, or one typed text.
+
+        Returns:
+            Whether the CLI got the answers.
         """
         pending = self._forms.pop(request_id, None)
         if pending is None:
-            return
+            return False
         rpc_id, form = pending
         content = form.content(answers)
-        await self._reply(rpc_id, {"action": "cancel"} if content is None else {"action": "accept", "content": content})
+        if content is None:
+            await self._reply(rpc_id, {"action": "cancel"})
+            return False
+        return await self._reply(rpc_id, {"action": "accept", "content": content})
 
     async def steer(self, text: str) -> bool:
         """Add a message to the running turn with fx's steering prompt (T3 ``steerPromptMeta``).

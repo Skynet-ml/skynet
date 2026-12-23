@@ -1133,7 +1133,7 @@ def test_one_chat_mode_gates_skynet_tools(
 
 
 async def test_a_cli_question_with_no_answer_expires_like_an_approval(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A lost answer must not hold the turn forever: the question ends with no answers, and its card goes.
+    """A missing answer must not hold the turn forever: the question ends, and its card learns that it expired.
 
     Args:
         monkeypatch: Shortens the approval timeout.
@@ -1145,7 +1145,8 @@ async def test_a_cli_question_with_no_answer_expires_like_an_approval(monkeypatc
     answers = await asyncio.wait_for(generalist._ask_user_input(inputs, events.append, "alice", questions), 5)
     assert answers == {}
     request_id = events[0]["data"]["request_id"]
-    assert events[1] == {"event": "user_input_resolved", "data": {"request_id": request_id}}
+    # The card stays for a late answer, which then goes as the next message.
+    assert events[1] == {"event": "user_input_resolved", "data": {"request_id": request_id, "expired": True}}
     assert inputs.resolve(request_id, "alice", {"q1": ["late"]}) == "unknown"
 
 

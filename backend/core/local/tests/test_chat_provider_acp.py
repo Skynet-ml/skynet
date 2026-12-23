@@ -1461,8 +1461,8 @@ async def test_elicitation_form_round_trip(agent: Path, tmp_path: Path) -> None:
         async for event in provider.run_turn(_config(tmp_path, env=_fake_env()), "ask"):
             events.append(event)
             if isinstance(event, UserInputRequested):
-                await provider.respond_input("unknown", {})
-                await provider.respond_input(event.request_id, {"color": ["blue"], "count": ["3"]})
+                assert not await provider.respond_input("unknown", {})
+                assert await provider.respond_input(event.request_id, {"color": ["blue"], "count": ["3"]})
     finally:
         await provider.close()
     assert events[0] == UserInputRequested(

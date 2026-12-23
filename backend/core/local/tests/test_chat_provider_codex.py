@@ -939,8 +939,9 @@ async def test_user_input_round_trip(tmp_path: Path, fake_codex: Path) -> None:
         async for event in session.run_turn(_config(tmp_path, "user_input"), "hi"):
             events.append(event)
             if isinstance(event, UserInputRequested):
-                await session.respond_input("nope", {"q1": ["A"]})
-                await session.respond_input(event.request_id, {"q1": ["A"], "question-2": ["Bo"], "zz": ["x"]})
+                assert not await session.respond_input("nope", {"q1": ["A"]})
+                answers = {"q1": ["A"], "question-2": ["Bo"], "zz": ["x"]}
+                assert await session.respond_input(event.request_id, answers)
     finally:
         await session.close()
     assert events[0] == UserInputRequested(
