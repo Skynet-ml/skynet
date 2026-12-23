@@ -157,6 +157,12 @@ const openedBehind = new Set<string>();
 /** Pages that the user closed here and the desktop app still lists. The pane treats them as gone. */
 export const closing = new Set<string>();
 
+/** Browser tabs that the user just opened, by tab id. Such a tab asks for a new page and takes no open one. */
+const fresh = new Set<string>();
+
+/** Note that the user opened this Browser tab from the New tab page. */
+export const markFreshBrowserTab = (id: string) => void fresh.add(id);
+
 /**
  * Keep this Browser tab bound to one page of the built-in browser, and give every
  * other page its own tab: popups, new-tab keys and the agent's pages open as tabs of the pane.
@@ -180,6 +186,8 @@ function usePageBinding(
   const seen = React.useRef(new Set<string>());
   const handed = React.useRef(new Set<string>());
   const asked = React.useRef(false);
+  // The pages that were open when a fresh tab asked for its own; null before it asks.
+  const before = React.useRef<ReadonlySet<string> | null>(null);
   // The last active page that this tab knew since it showed; undefined until it has its own page.
   const active = React.useRef<string | null | undefined>(undefined);
   React.useEffect(
@@ -206,6 +214,21 @@ function usePageBinding(
     );
     for (const id of handed.current) if (claimed.has(id) || !ids.has(id)) handed.current.delete(id);
     let mine = ref && ids.has(ref) ? ref : null;
+    if (!mine && fresh.has(tab.id)) {
+      if (before.current === null) {
+        before.current = ids;
+        // With no new page (the browser is full), the tab takes an open one as before.
+        const failed = () => {
+          fresh.delete(tab.id);
+          for (const read of readers) read();
+        };
+        void bridge.command({ type: "new" }).then((r) => r.error && failed(), failed);
+      }
+      const old = before.current;
+      // The other pages wait too, or one of them would take this tab.
+      if (!pages.some((p) => !old.has(p.tabId) && !claimed.has(p.tabId))) return;
+      for (const id of old) handed.current.add(id);
+    }
     if (!mine) {
       const free = pages.filter((p) => !claimed.has(p.tabId) && !handed.current.has(p.tabId));
       const pick = free.find((p) => p.active) ?? free[0];
@@ -223,7 +246,10 @@ function usePageBinding(
     // The page that the desktop app made active since the last state. A state from before
     // this tab's own select still names the old page, so it is no change.
     let front: string | null = null;
-    if (mine) seen.current.add(mine);
+    if (mine) {
+      seen.current.add(mine);
+      if (fresh.delete(tab.id)) for (const id of before.current ?? []) handed.current.delete(id);
+    }
     // While the active page waits for its close, the desktop app has not chosen the next one yet.
     if (mine && !(now && closing.has(now))) {
       if (active.current !== undefined) front = now === active.current || now === mine ? null : now;
@@ -573,6 +599,7 @@ function BrowserLabel({ tab }: TabProps) {
 
 /** Closing a Browser tab closes its page. */
 function closePage(tab: OpenTab) {
+  fresh.delete(tab.id);
   const bridge = browserBridge();
   const id = tab.ref;
   if (!id || !bridge) return;

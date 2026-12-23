@@ -53,6 +53,7 @@ from core.service_gateway.agents.code import (
     ModelToolsUnsupportedError,
     _agent_error_payload,
 )
+from core.service_gateway.agents.deferred_tools import SEARCH_TOOL
 from core.service_gateway.agents.docs_retrieval import DocsCorpus
 from core.service_gateway.agents.feedback import FeedbackTarget
 from core.service_gateway.agents.generalist import (
@@ -402,6 +403,21 @@ def _wizard_write(
         authoring_flag=flag,
     )
     return tool, calls, events
+
+
+def test_the_tool_search_shows_no_pending_row() -> None:
+    """The search sends no ``tool_start``, so a pending row for it would never become a call."""
+    events: list[dict] = []
+    translator = PiEventTranslator(
+        events.append,
+        reply_tool="submit",
+        reply_arg="assistant_message",
+        pending_skip=generalist_module._PENDING_SKIP,
+    )
+    for index, name in enumerate((SEARCH_TOOL, "list_jobs")):
+        update = {"type": "toolcall_start", "contentIndex": index, "id": name, "toolName": name}
+        translator.feed({"type": "message_update", "assistantMessageEvent": update})
+    assert [event["data"]["tool"] for event in events if event["event"] == "tool_pending"] == ["list_jobs"]
 
 
 async def _wizard_reply(steps: list[Any]) -> tuple[list[dict], list[str]]:

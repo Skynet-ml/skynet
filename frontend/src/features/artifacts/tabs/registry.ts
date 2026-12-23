@@ -162,15 +162,9 @@ export function tabId(kind: TabKind, ref: string | null): string {
   return kind;
 }
 
-/**
- * The kinds that the Overview page opens again as an extra tab, each with its own
- * view state. Setup shows one shared thing (the chat's draft), so a second open
- * focuses its tab.
- */
-export const MULTI_KINDS: readonly TabKind[] = ["changes", "tasks", "library", "data", "terminal", "browser"];
-
 // An extra tab's id is its kind's first id with a number: `tasks#2`.
-const INSTANCE = /^(changes|tasks|library|data|terminal|browser)#[1-9]\d*$/;
+const INSTANCE =
+  /^(changes|tasks|library|data|setup|subagents|optimizations|terminal|browser)#[1-9]\d*$/;
 
 /**
  * Check that an id names an extra tab of a kind, opened beside its first tab.
@@ -190,7 +184,7 @@ export function isInstance(id: string): boolean {
  *
  * Args:
  *   state: The opened tabs and the selection.
- *   kind: One of `MULTI_KINDS`.
+ *   kind: Any kind but an artifact or a file.
  *   id: The extra tab's id, from a save; absent gives the lowest free number.
  *
  * Returns:
@@ -251,7 +245,7 @@ export function openTab(state: PaneTabs, request: TabRequest): PaneTabs {
  *
  * Args:
  *   state: The opened tabs and the selection.
- *   kind: The tab's kind, one of `MULTI_KINDS`.
+ *   kind: The tab's kind; not an artifact or a file.
  *   ref: The page's id.
  *   live: The ids of the open pages; a tab whose page is not among them has no page.
  *
@@ -470,8 +464,10 @@ export function parsePaneTabs(raw: unknown): PaneTabs {
     if (!request) continue;
     const pinned = isRecord(item) && item.pinned === true;
     const id = isRecord(item) && typeof item.id === "string" ? item.id : "";
-    if (isInstance(id) && request.ref === null && id.startsWith(`${request.kind}#`)) {
-      state = addInstance(state, request.kind, id);
+    // An extra Subagents tab keeps the subagent that it shows; other extra tabs save no ref.
+    const plain = request.ref === null || request.kind === "subagents";
+    if (isInstance(id) && plain && id.startsWith(`${request.kind}#`)) {
+      state = setTabRef(addInstance(state, request.kind, id), id, request.ref);
       if (pinned) state = pinTab(state, id);
       continue;
     }

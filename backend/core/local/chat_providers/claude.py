@@ -1794,6 +1794,8 @@ class ClaudeCodeSession:
         self._steers: set[str] = set()
         self._prompt_uuid: str | None = None
         self._prompt_queued = False
+        # The session also got a turn that the CLI began by itself, so it holds more prompts than this turn sent.
+        self._joined = False
         self._held: TurnCompleted | None = None
         self._announced_limits: set[str] = set()
         self._usage_request: str | None = None
@@ -1883,12 +1885,15 @@ class ClaudeCodeSession:
             # A fork or rollback rewrites the session, so it needs a new CLI.
             fits = None if config.fork or config.rollback_turns else key
             kept = _live.get(resume_id)
+            # The CLI's own turn is in the session even when this turn cannot take that CLI.
+            self._joined = kept is not None and kept.woke
             lost = _open_calls(kept.task_calls, kept.open_tasks) if kept is not None else []
             # A CLI that already works on a turn of its own ends that turn first, whatever this turn's settings are.
             owned = kept.key if fits is not None and kept is not None and kept.woke else fits
             live = await _take_live(resume_id, owned)
             reused = live is not None and await self._reuse(live, config)
             if reused and any(map(_begins_turn, self._early)):
+                self._joined = True
                 said = False
                 async for event in self._stream_turn():
                     if not isinstance(event, TurnCompleted):
@@ -3184,6 +3189,7 @@ class ClaudeCodeSession:
                 cost_usd = self._spent - (self._spent_before if self._spent >= self._spent_before else 0.0)
         if self._prompt_queued and not self._interrupted:
             self._spent_before = self._spent
+            self._joined = True
             return []
         events: list[ProviderEvent] = []
         model_usage = record.get("modelUsage")
@@ -3212,7 +3218,7 @@ class ClaudeCodeSession:
         if isinstance(record.get("user_message_uuid"), str):
             echoed.append(record["user_message_uuid"])
         self._steers.difference_update(echoed)
-        done = TurnCompleted(resume_id=self._session_id)
+        done = TurnCompleted(resume_id=self._session_id, joined=self._joined)
         if self._steers and echoed:
             # The CLI answers the queued steer in a second result; hold this one until then.
             self._held = done

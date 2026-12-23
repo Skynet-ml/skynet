@@ -98,6 +98,7 @@ type Job = {
 type Actions = {
   canCancel: boolean;
   canPause: boolean;
+  canManageShare: boolean;
   headerActionCounts: { wide: number | null; phone: number | null };
 };
 const { CancelRunButton, detailTabHref, levelShowsDetailTab, runHeaderActions } =
@@ -113,7 +114,7 @@ const { CancelRunButton, detailTabHref, levelShowsDetailTab, runHeaderActions } 
     CancelRunButton: React.ComponentType<{ id: string; source: "local"; onCancelled: () => void }>;
     runHeaderActions: (args: {
       job: Job;
-      source: "local";
+      source: "local" | "hosted";
       isShare: boolean;
       shareCanInteract: boolean;
     }) => Actions;
@@ -184,6 +185,36 @@ void describe("run page header actions (SKY-827)", () => {
       assert.deepEqual(got.headerActionCounts, { wide: want.wide, phone: want.phone });
     });
   }
+});
+
+void describe("sharing a hosted run in the Mac app (SKY-1381)", () => {
+  const canShare = (source: "local" | "hosted", effective_role: string | null, isShare = false) =>
+    runHeaderActions({
+      job: { status: "succeeded", effective_role },
+      source,
+      isShare,
+      shareCanInteract: isShare,
+    }).canManageShare;
+
+  void it("the owner can share a run from either source", () => {
+    assert.equal(canShare("hosted", null), true);
+    assert.equal(canShare("local", null), true);
+  });
+
+  void it("a member or a share view cannot", () => {
+    assert.equal(canShare("hosted", "editor"), false);
+    assert.equal(canShare("hosted", "viewer"), false);
+    assert.equal(canShare("hosted", null, true), false);
+  });
+
+  void it("the header gives the dialog the source of the run", () => {
+    // The full view needs the job fetch, session and router, so check the call site.
+    const view = readFileSync(new URL("./OptimizationDetailView.tsx", import.meta.url), "utf8");
+    assert.match(
+      view.replace(/\s+/g, " "),
+      /\{canManageShare && \( <ShareDialog optimizationId=\{job\.optimization_id\} source=\{source\} \/> \)\}/,
+    );
+  });
 });
 
 void it("the Cancel button cancels the run and tells the sidebar (SKY-827)", async () => {

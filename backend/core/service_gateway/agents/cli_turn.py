@@ -1988,7 +1988,10 @@ async def _run_host_cli_turn(
         raise TurnInterruptedError(reply)
     if turn.wake and completed is not None and completed.resume_failed:
         # The kept CLI ended before this turn could take it. The user typed nothing, so there is nothing to
-        # fail: the turn ends with no reply, and the session stays for the next message.
+        # fail: the turn ends with no reply, and the session stays for the next message. The CLI may have written
+        # its own turn to the session, so the old count is not trusted.
+        if resume is not None:
+            await asyncio.to_thread(_write_stopped_turn, state_file, factory, cwd, start, resume, rollback)
         logger.info("%s: the kept CLI ended before its wake turn", factory.label)
         raise TurnInterruptedError(reply)
     if completed is None or completed.stop_reason != "end_turn":
@@ -2000,10 +2003,11 @@ async def _run_host_cli_turn(
         logger.warning("%s turn failed: %s", factory.label, detail)
         raise ServiceError(f"{factory.label} could not answer: {detail}")
     session, turns = _session_count(start, resumed, own_rollback)
-    if lost_steer or typed:
+    if lost_steer or typed or turn.wake or completed.joined:
         # A steer the CLI holds with no stored row would make a later rewind or fork cut one message too
-        # few, and a slash command may start no CLI turn; with no count, a rewind over the session replays
-        # the kept history instead.
+        # few, and a slash command may start no CLI turn. A turn that the CLI began by itself holds one prompt
+        # for each background task that ended, and the stream does not say how many. With no count, a rewind
+        # over the session replays the kept history instead.
         session, turns = None, None
     steered = await asyncio.to_thread(_last_steered_turn, state_file, session, turns, took_steer)
     await asyncio.to_thread(

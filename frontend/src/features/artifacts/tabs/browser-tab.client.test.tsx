@@ -99,7 +99,7 @@ dom.window.HTMLElement.prototype.getBoundingClientRect = function () {
 };
 
 const { createRoot } = await import("react-dom/client");
-const { browserTab } = await import("./browser-tab");
+const { browserTab, markFreshBrowserTab } = await import("./browser-tab");
 const { PaneHost } = await import("../components/PaneHost");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { msg } = await import("@/shared/lib/messages");
@@ -1056,4 +1056,18 @@ void it("a chat change shows the new chat's page, also when both tabs have the s
   const url = (id: string) => w.pages().find((p: BrowserPage) => p.tabId === id)?.url;
   assert.equal(url(second!), "https://typed.test/");
   assert.equal(url(first!), "https://mine.test/");
+});
+
+void it("a tab that the user just opened asks for a new page and leaves the open one", async () => {
+  const fake = installBridge(STATE);
+  markFreshBrowserTab("browser");
+  const refs: string[] = [];
+  await render(true, { setTabRef: (_id: string, ref: string | null) => void refs.push(ref ?? "") });
+  assert.deepEqual(fake.commands[0], { type: "new" });
+  assert.deepEqual(refs, []);
+  const own = page("tab_new", "New", { active: true });
+  await act(async () =>
+    fake.emit({ ...STATE, tabs: [...STATE.tabs.map((t) => ({ ...t, active: false })), own] }),
+  );
+  assert.deepEqual(refs, ["tab_new"]);
 });
