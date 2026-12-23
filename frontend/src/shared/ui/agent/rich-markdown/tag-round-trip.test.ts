@@ -223,7 +223,6 @@ test("the text that the user did not write keeps its places, and they never chan
     const { text, tags, parts } = serializeTagged(doc);
     const at = `document ${i} of seed ${seed}\n${doc}\n${JSON.stringify({ text, parts })}`;
     assert.deepEqual({ text, tags }, (({ text, tags }) => ({ text, tags }))(serializeTagged(plain)), at);
-    if (INDENTED.test(text)) continue;
     const before = namesOf(doc);
     const after = namesOf(parseMarkdown(text, tags, parts));
     if (!before.some((name) => name.includes("⟦"))) continue;

@@ -82,9 +82,28 @@ const parserOf = (from: ReturnType<typeof tokenizer>) =>
   });
 
 const parser = parserOf(tokenizer());
-// A text with tags comes from this editor, which writes code only in fences. So four spaces before a
-// tag are only spaces there.
-const taggedParser = parserOf(tokenizer().disable("code"));
+/**
+ * Reads what this editor wrote. It writes code only in fences and each space as typed, so an indent is
+ * only spaces here, and the spaces at the edges of a line stay.
+ */
+const draftTokenizer = () => {
+  const md = tokenizer().disable("code");
+  // The paragraph rule is the last one, and it trims its text.
+  const paragraph = md.block.ruler.getRules("").at(-1)!;
+  md.block.ruler.at("paragraph", (state, start, end, silent) => {
+    const found = paragraph(state, start, end, silent);
+    state.tokens.at(-2)!.content = state.getLines(start, state.line, state.blkIndent, false);
+    return found;
+  });
+  md.inline.ruler.at("newline", (state, silent) => {
+    if (state.src[state.pos] !== "\n") return false;
+    if (!silent) state.push("softbreak", "br", 0);
+    state.pos++;
+    return true;
+  });
+  return md;
+};
+const draftParser = parserOf(draftTokenizer());
 
 // A `@path` mention keeps its "_", so the agent and the mention menu see the path.
 const MENTION = /((?<=^|\s)@[^\s@]+)/;
@@ -237,7 +256,7 @@ function writeInline(state: State, block: PMNode) {
   const count = state.options.places.length;
   const reads = () => {
     const written = state.out.slice(start).replaceAll(`\n${state.delim}`, "\n");
-    return words(parsePlain(written, taggedParser).textContent) === words(block.textContent);
+    return words(parsePlain(written, draftParser).textContent) === words(block.textContent);
   };
   const plain = () =>
     pieces.map((piece) => ({ ...piece, marks: piece.marks.filter((mark) => !isFormat(mark)) }));
@@ -584,10 +603,10 @@ function allParts(doc: PMNode): PMNode {
 }
 
 /**
- * Parse a Markdown draft into an editor document. Only `tags` makes a tagged model, and `parts` are the
- * places that the user did not write; a tag never stands in one.
+ * Parse a draft that this editor wrote into its document. Only `tags` makes a tagged model, and `parts`
+ * are the places that the user did not write; a tag never stands in one.
  */
-export function parseMarkdown(
+export function parseDraft(
   text: string,
   tags: readonly ModelTag[] = [],
   parts: ModelParts = NO_PARTS,
@@ -599,8 +618,7 @@ export function parseMarkdown(
       }))
     : tags;
   const { source, places } = markTags(text, own);
-  const from = places.length ? taggedParser : parser;
-  const plain = parsePlain(text, from);
+  const plain = parsePlain(text, draftParser);
   const same = (doc: PMNode) => withoutRecords(doc, "model_tag", "model_part").eq(plain);
   if (parts.length) {
     const runs = partRuns(text, parts);
@@ -608,7 +626,7 @@ export function parseMarkdown(
     const names = [...text.matchAll(/\S+/g)].filter((m) => /[/$@]/.test(m[0]));
     const inName = (run: PartRun) => names.some((m) => run.start < m.index + m[0].length && run.end > m.index);
     for (const some of text.search(PART_MARKS) >= 0 ? [] : [runs, runs.filter(inName)]) {
-      const marked = recordParts(parsePlain(markRuns(text, source, some), from), text, some);
+      const marked = recordParts(parsePlain(markRuns(text, source, some), draftParser), text, some);
       const doc = marked && recordTags(marked, places);
       if (doc && same(doc)) return doc;
     }
@@ -616,9 +634,20 @@ export function parseMarkdown(
     return allParts(plain);
   }
   if (!places.length) return plain;
-  const tagged = recordTags(parsePlain(source, from), places);
+  const tagged = recordTags(parsePlain(source, draftParser), places);
   // The marks must never change the text itself.
   return same(tagged) ? tagged : plain;
+}
+
+/** Parse Markdown from anywhere, such as pasted text. A text with records is a draft of this editor. */
+export function parseMarkdown(
+  text: string,
+  tags: readonly ModelTag[] = [],
+  parts: ModelParts = NO_PARTS,
+): PMNode {
+  return parts.length || markTags(text, tags).places.length
+    ? parseDraft(text, tags, parts)
+    : parsePlain(text);
 }
 
 /** The document with no mark character of `markTags`: a draft with one could not get its tags back. */

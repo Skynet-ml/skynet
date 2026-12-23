@@ -9,6 +9,7 @@ import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { undo } from "prosemirror-history";
+import { TextSelection } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import type { ModelTag } from "@/shared/ui/agent/types";
@@ -436,6 +437,73 @@ for (const [kind, ...content] of [
     assert.deepEqual(after, before);
   });
 }
+
+const { paragraph, code_block, hard_break } = schema.nodes;
+const line = (...content: Array<ReturnType<typeof words>>) => paragraph.create(null, content);
+for (const [kind, ...blocks] of [
+  ["four spaces at the start", line(words("    hi there"))],
+  ["a tab at the start", line(words("\thi there"))],
+  ["an indented line after a blank line", line(words("look:")), line(words("    hi *there*"))],
+  ["an indented line after a line break", line(words("a  "), hard_break.create(), words("    b"))],
+  ["a space at the end", line(words("hi "))],
+  ["four spaces before a tag", line(words("    "), chip(), words(" hi"))],
+  ["a tag and an indented line", line(chip()), line(words("    hi there"))],
+  ["a code block", line(words("look:")), code_block.create(null, words("    a*b\n\n  c"))],
+] as const) {
+  void test(`a draft with ${kind} is the same after a chat change and a reload`, async () => {
+    const fill = async () => {
+      const p = await mountPanel(chat("a"), { models });
+      await React.act(async () => {
+        const { tr, doc } = p.view().state;
+        tr.replaceWith(0, doc.content.size, [...blocks]);
+        p.view().dispatch(tr.setSelection(TextSelection.atEnd(tr.doc)));
+      });
+      return p;
+    };
+    const now = (panel: Awaited<ReturnType<typeof fill>>) => ({
+      doc: panel.view().state.doc.toJSON() as unknown,
+      draft: panel.drafts().draft,
+      tags: panel.drafts().modelTags,
+    });
+    const typed = async (panel: Awaited<ReturnType<typeof fill>>) => {
+      await React.act(async () => {
+        const { tr } = panel.view().state;
+        panel.view().dispatch(tr.setSelection(TextSelection.atEnd(tr.doc)));
+      });
+      await panel.type("!");
+      const { draft, tags } = now(panel);
+      await panel.unmount();
+      return { draft, tags };
+    };
+    // This panel never leaves the chat, so its text is the one to match.
+    const stayed = await typed(await fill());
+
+    const p = await fill();
+    const before = now(p);
+    await p.show(chat("b"));
+    await p.show(chat("a"));
+    assert.deepEqual(now(p), before);
+    await p.unmount();
+    const reloaded = await mountPanel(chat("a"), { models }, true);
+    assert.deepEqual(now(reloaded), before);
+    assert.deepEqual(await typed(reloaded), stayed);
+  });
+}
+
+void test("late text keeps an indented draft plain, and pasted indented code is still code", async () => {
+  const p = await mountPanel(chat("a"));
+  await p.type("    hi there");
+  await React.act(async () => p.drafts().setDraft((text) => `${text} spoken`));
+  await p.type("!");
+  assert.equal(p.drafts().draft, "    hi there spoken!");
+  await p.show(chat("b"));
+  const paste = new Event("paste", { bubbles: true, cancelable: true });
+  const getData = (type: string) => (type === "text/plain" ? "look:\n\n    a = 1" : "");
+  Object.defineProperty(paste, "clipboardData", { value: { getData, files: [], items: [], types: [] } });
+  await React.act(async () => void p.view().dom.dispatchEvent(paste));
+  assert.equal(p.view().state.doc.lastChild!.type.name, "code_block");
+  await p.unmount();
+});
 
 void test("Undo brings a deleted tag back with its record, in its own chat only", async () => {
   const p = await mountPanel(chat("b"), { models });

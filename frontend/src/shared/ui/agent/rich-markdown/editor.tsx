@@ -46,7 +46,7 @@ import { ModelTagLogo } from "../model-tag-token";
 import { modelTagKey, sameTags, type TaggableModel } from "../model-tags";
 import { NO_PARTS, sameParts, type ModelParts } from "../model-parts";
 import type { ModelTag } from "../types";
-import { normalizeLink, parseMarkdown, schema, serializeMarkdown, serializeTagged } from "./markdown";
+import { normalizeLink, parseDraft, parseMarkdown, schema, serializeMarkdown, serializeTagged } from "./markdown";
 import { markdownInputRules, markdownKeymaps } from "./rules";
 import { EXTERNAL, docModelTokens, modelsLoaded, tagRecordPlugin } from "./tag-records";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
@@ -519,7 +519,7 @@ export function RichMarkdownEditor({
     const records = tagRecordPlugin(() => paintRef.current?.models ?? []);
     const view = new EditorView(host, {
       state: EditorState.create({
-        doc: parseMarkdown(value, tags, parts),
+        doc: parseDraft(value, tags, parts),
         plugins: [
           records.plugin,
           new Plugin({
@@ -611,7 +611,7 @@ export function RichMarkdownEditor({
     )
       return;
     emitted.current = { text: value, tags: tags ?? [], parts: parts ?? NO_PARTS };
-    const doc = parseMarkdown(value, tags, parts);
+    const doc = parseDraft(value, tags, parts);
     const tr = view.state.tr.replaceWith(0, view.state.doc.content.size, doc.content);
     tr.setSelection(Selection.atEnd(tr.doc)).setMeta(EXTERNAL, true);
     view.dispatch(tr);
