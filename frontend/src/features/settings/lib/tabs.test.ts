@@ -94,7 +94,11 @@ const COMPUTED_TITLES: Record<string, string[][]> = {
   "billing/components/WalletTab.tsx": [[], []],
   "connectors/components/LocalMcpServers.tsx": [[]],
   "connectors/components/McpConnectionsList.tsx": [[], [], []],
-  "local-usage/components/LocalCliUsagePanel.tsx": [["localUsage.cost", "localUsage.tokens"]],
+  "local-usage/components/LocalCliUsagePanel.tsx": [
+    [],
+    ["localUsage.cost", "localUsage.tokens"],
+    [],
+  ],
   "local-usage/components/TokenUsage.tsx": [
     ["localUsage.share.costByType", "localUsage.share.tokensByType"],
     ["cached", "uncached", "output", "savings"].map((name) => `localUsage.totals.${name}`),
