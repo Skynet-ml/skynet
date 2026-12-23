@@ -352,6 +352,63 @@ def test_stop_ends_a_running_command(state_dir: Path, source: Path) -> None:
     assert subprocess.run(["pgrep", "-f", marker], capture_output=True, check=False).returncode != 0
 
 
+def _slow_stops(workspace: FolderWorkspace, monkeypatch: pytest.MonkeyPatch, seconds: float) -> list[int]:
+    """Make each kill of a chat's commands slow, as a slow ``ps`` does.
+
+    Args:
+        workspace: The chat's folder copy.
+        monkeypatch: Replaces the runner's stop.
+        seconds: How long one kill takes.
+
+    Returns:
+        The ids of the stopped sessions, which fills later.
+    """
+    stopped: list[int] = []
+
+    def stop(session: Any, _reason: str) -> None:
+        """Stop a session slowly.
+
+        Args:
+            session: The session.
+            _reason: Why it ends.
+        """
+        time.sleep(seconds)
+        stopped.append(session.id)
+
+    monkeypatch.setattr(workspace.runner, "stop", stop)
+    return stopped
+
+
+def test_the_next_turn_waits_for_the_stop_and_keeps_its_own_command(
+    state_dir: Path, source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next turn gets the copy after the old commands ended, and the stop never ends a later command."""
+    workspace, _ = open_workspace("chat1", source)
+    stopped = _slow_stops(workspace, monkeypatch, 0.3)
+    old = [workspace.runner.open().id, workspace.runner.open().id]
+    workspace.stop_commands()
+    later = workspace.runner.open()
+    # The turn's own cleanup stops the commands a second time; it must not hide the first stop.
+    monkeypatch.setattr(workspace.runner, "all", list)
+    workspace.stop_commands()
+    assert open_workspace("chat1", source) == (workspace, False)
+    assert stopped == old
+    assert workspace.runner.get(later.id) is later
+
+
+def test_a_close_waits_for_the_stop_before_it_deletes_the_copy(
+    state_dir: Path, source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chat delete right after Stop deletes the copy only when the stopped commands ended."""
+    workspace, _ = open_workspace("chat1", source)
+    stopped = _slow_stops(workspace, monkeypatch, 0.3)
+    command = workspace.runner.open().id
+    workspace.stop_commands()
+    close_workspace("chat1")
+    assert stopped == [command]
+    assert not session_folder("chat1").exists()
+
+
 def test_only_saved_secrets_with_hosts_reach_the_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
     views = [
         SimpleNamespace(id="1", name="API_KEY", allowed_hosts=["api.example.com"]),
