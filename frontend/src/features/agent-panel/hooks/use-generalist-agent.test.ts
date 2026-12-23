@@ -1405,6 +1405,9 @@ test("Stop ends work that an earlier turn left running, and never the turn that 
           toolCalls: [
             left("sh", shell, "exec_command"),
             left("ag", agentWork),
+            // A chat from before the field was stored.
+            left("old", { kind: "subagent", background: true }),
+            left("bound", { ...agentWork, stoppable: false }),
             left("over", { ...agentWork, backgroundEnd: "completed" }),
           ],
         },
@@ -1421,8 +1424,8 @@ test("Stop ends work that an earlier turn left running, and never the turn that 
     g.subagentStopOutcome = "cancelled";
     g.backgroundStops = [];
     await act(() => agent().stopAllSubagents());
-    assert.deepEqual(g.backgroundStops, [["ag", "c1"], ["sh", "c1"]], "the ended agent gets no stop");
-    for (const id of ["sh", "ag"]) {
+    assert.deepEqual(g.backgroundStops, [["old", "c1"], ["ag", "c1"], ["sh", "c1"]], "only work that a stop can reach");
+    for (const id of ["sh", "ag", "old"]) {
       assert.equal(payloadOf(id)?.backgroundEnd, "cancelled");
       assert.equal(payloadOf(id)?.backgroundReason, "user");
     }

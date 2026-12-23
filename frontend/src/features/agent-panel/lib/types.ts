@@ -127,7 +127,7 @@ export interface ToolStartPayload {
   kind?: string;
   /** The subagent call that ran this item. */
   parentId?: string;
-  /** A subagent that a stop can reach; the server sets it only when it registered the stop. */
+  /** Whether a stop can reach this subagent; the server sends it for subagents only. */
   stoppable?: boolean;
 }
 

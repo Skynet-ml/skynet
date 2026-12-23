@@ -1558,10 +1558,10 @@ async def test_a_command_that_a_kept_subagent_waits_for_is_not_told(
 
 
 @pytest.mark.parametrize(
-    ("scenario", "rows", "title"),
+    ("scenario", "rows"),
     [
-        ("background_agent_resumed", ["s1", "ct2"], "check tests"),
-        ("background_known_agent", ["ct2"], "now fix it"),
+        ("background_agent_resumed", [("s1", "check tests"), ("ct2", "now fix it")]),
+        ("background_known_agent", [("ct2", "now fix it")]),
     ],
 )
 @pytest.mark.parametrize("stops", [False, True])
@@ -1570,8 +1570,7 @@ async def test_a_subagent_that_got_more_input_goes_on_after_the_reply(
     fake_codex: Path,
     ends: list[BackgroundEnded],
     scenario: str,
-    rows: list[str],
-    title: str,
+    rows: list[tuple[str, str]],
     stops: bool,
 ) -> None:
     """New input to an ended subagent, also one of an earlier process, opens a row that has its own end and Stop.
@@ -1581,12 +1580,13 @@ async def test_a_subagent_that_got_more_input_goes_on_after_the_reply(
         fake_codex: The fake ``codex`` executable.
         ends: The ends after the turn.
         scenario: Whether this turn spawned the subagent.
-        rows: The subagent rows, in order.
-        title: The title of the new row.
+        rows: The call and the task of each subagent row, in order.
         stops: Whether the user stops it.
     """
     events = await _keep(tmp_path, fake_codex, ends, scenario)
-    assert [event.call_id for event in events if isinstance(event, ToolStarted)] == rows
+    started = [event for event in events if isinstance(event, ToolStarted)]
+    assert [(event.call_id, event.title) for event in started] == rows
+    assert [event.input["prompt"] for event in started] == [task for _, task in rows]
     assert events[-2] == ToolFinished("ct2", "", False, background=True)
     assert kept_clis.running_background_calls("thr_1") == {"ct2"}
     if stops:
@@ -1596,7 +1596,7 @@ async def test_a_subagent_that_got_more_input_goes_on_after_the_reply(
         _next(tmp_path, "0")
     await _until(lambda: bool(ends))
     outcome, report = ("cancelled", "") if stops else ("completed", "all green")
-    assert ends == [BackgroundEnded("ct2", outcome, report=report, title=title)]
+    assert ends == [BackgroundEnded("ct2", outcome, report=report, title="now fix it")]
 
 
 async def test_a_command_with_no_process_id_shows_no_stop(

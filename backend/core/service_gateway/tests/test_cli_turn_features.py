@@ -373,6 +373,7 @@ async def test_every_provider_event_maps_to_its_chat_event(monkeypatch: pytest.M
                 "reason": "sub",
                 "native": True,
                 "kind": "subagent",
+                "stoppable": False,
             },
         },
         {"event": "message_patch", "data": {"chunk": "inner", "parent_id": "c2"}},
@@ -2107,7 +2108,7 @@ async def test_only_a_stoppable_subagent_offers_stop_and_its_thinking_nests(tmp_
     await cli_turn._stream_turn(provider, _config(tmp_path), "hi", set(), events.append, _never, stop_owner="alice")
 
     starts = {e["data"]["id"]: e["data"].get("stoppable") for e in events if e["event"] == "tool_start"}
-    assert starts == {"a1": True, "a1:0": None}
+    assert starts == {"a1": True, "a1:0": False}
     assert {"event": "reasoning_patch", "data": {"chunk": "hm", "parent_id": "a1"}} in events
 
 

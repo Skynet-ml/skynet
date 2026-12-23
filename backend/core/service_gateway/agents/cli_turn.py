@@ -1558,11 +1558,12 @@ async def _stream_turn(
                 }
                 if event.parent_call_id is not None:
                     data["parent_id"] = event.parent_call_id
-                if stop_owner is not None and event.kind == "subagent" and event.stoppable:
-                    get_subagent_stops().add(event.call_id, stop_owner, cast(SubagentStopper, provider))
-                    subagents.add(event.call_id)
+                if event.kind == "subagent":
                     # The panel offers Stop only for a subagent that a stop can reach.
-                    data["stoppable"] = True
+                    data["stoppable"] = stop_owner is not None and event.stoppable
+                    if stop_owner is not None and event.stoppable:
+                        get_subagent_stops().add(event.call_id, stop_owner, cast(SubagentStopper, provider))
+                        subagents.add(event.call_id)
                 emit({"event": "tool_start", "data": data})
             elif isinstance(event, ToolOutputDelta):
                 if event.call_id not in skynet_calls:

@@ -369,6 +369,19 @@ test("tool_end says when work that goes on has no stop of its own", () => {
   );
 });
 
+test("tool_start says whether a stop reaches the subagent", () => {
+  const start = { tool: "Agent", kind: "subagent" };
+  const calls = dispatch([
+    ["tool_start", { ...start, id: "a1", stoppable: true }],
+    ["tool_start", { ...start, id: "a2", stoppable: false }],
+    ["tool_start", { tool: "bash", kind: "command", id: "c1" }],
+  ]);
+  assert.deepEqual(
+    calls.map(([, data]) => (data as { stoppable?: boolean }).stoppable),
+    [true, false, undefined],
+  );
+});
+
 test("tool_start and tool_end carry kind, parent, changes and exit code", () => {
   const calls = dispatch([
     [

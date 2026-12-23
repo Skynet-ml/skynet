@@ -252,7 +252,7 @@ export function dispatchGeneralistEvent(
         arguments: (data.arguments as Record<string, unknown>) ?? {},
         ...(kind ? { kind } : {}),
         ...(parentId ? { parentId } : {}),
-        ...(data.stoppable === true ? { stoppable: true } : {}),
+        ...(typeof data.stoppable === "boolean" ? { stoppable: data.stoppable } : {}),
       });
       break;
     }

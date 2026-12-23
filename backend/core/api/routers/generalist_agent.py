@@ -2663,10 +2663,14 @@ def _card_start(data: dict[str, Any]) -> dict[str, Any]:
         data: The ``tool_start`` data.
 
     Returns:
-        ``kind`` and ``parentId`` when the event has them.
+        ``kind``, ``parentId`` and ``stoppable`` when the event has them.
     """
-    fields = {"kind": data.get("kind"), "parentId": data.get("parent_id")}
-    return {key: value for key, value in fields.items() if isinstance(value, str) and value}
+    texts = {"kind": data.get("kind"), "parentId": data.get("parent_id")}
+    fields: dict[str, Any] = {key: value for key, value in texts.items() if isinstance(value, str) and value}
+    # Stored, so a reloaded row offers the same Stop as the live one.
+    if isinstance(data.get("stoppable"), bool):
+        fields["stoppable"] = data["stoppable"]
+    return fields
 
 
 def _card_end(data: dict[str, Any]) -> dict[str, Any]:

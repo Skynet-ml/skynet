@@ -309,7 +309,11 @@ class _Chat:
             """
             data = event["data"]
             if event["event"] == "tool_start":
-                self.rows[data["id"]] = {"id": data["id"], "status": "running", "payload": {}}
+                self.rows[data["id"]] = {
+                    "id": data["id"],
+                    "status": "running",
+                    "payload": generalist_agent._card_start(data),
+                }
                 self.has_row.set()
             elif event["event"] == "tool_end":
                 self.rows[data["id"]]["status"] = "done" if data["status"] == "ok" else "error"
@@ -330,6 +334,7 @@ class _Chat:
             fields={"user_message": "hi"},
             state_file=self.state_file,
             conversation_id="c-1",
+            owner="ada",
             emit=emit,
             approve=approve,
             turn_settings=cli_turn.CliTurnSettings(on_wake=lambda: None, on_background_end=self.ends.extend),
@@ -442,6 +447,28 @@ async def test_open_work_goes_on_or_says_that_it_ended_with_the_reply(chat: _Cha
         assert [chat.rows[call]["payload"]["stoppable"] for call in left] == [False]
     # No Stop acts on such a row.
     assert await cli_turn.stop_cli_background_call("c-1", chat.cli.calls[0]) is None
+
+
+@pytest.mark.parametrize("provider_id", CLIS)
+async def test_a_stored_row_says_whether_it_offers_a_stop(chat: _Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """After a reload, work of a kept CLI has the Stop that it had live, and other open work has none.
+
+    Args:
+        chat: The chat.
+        monkeypatch: Lets the fake Codex leave a subagent instead of a command.
+    """
+    if chat.provider_id == "codex-cli":
+        monkeypatch.setitem(chat.cli.left, "FAKE_CODEX_SCENARIO", "background_agent")
+    await chat.turn()
+    left = [row["payload"] for row in chat.rows.values() if row["payload"].get("background")]
+    assert left
+    for payload in left:
+        if not chat.cli.keeps:
+            assert payload["backgroundEnd"]
+        elif payload["kind"] == "subagent":
+            assert payload["stoppable"] is True
+        else:
+            assert payload.get("stoppable") is not False
 
 
 @pytest.mark.parametrize("provider_id", KEPT)

@@ -1365,7 +1365,8 @@ async def test_a_cli_call_keeps_its_card_fields_and_a_plan_turn_its_proposal(wra
         Yields:
             The turn's stream events.
         """
-        yield {"event": "tool_start", "data": {"id": "s1", "tool": "Task", "arguments": {}, "kind": "subagent"}}
+        start = {"id": "s1", "tool": "Task", "arguments": {}, "kind": "subagent", "stoppable": True}
+        yield {"event": "tool_start", "data": start}
         yield {"event": "tool_start", "data": {"id": "c1", "tool": "Bash", "kind": "command", "parent_id": "s1"}}
         change = {"path": "b.py", "change": "move", "diff": "@@", "old_path": "a.py"}
         yield {"event": "tool_end", "data": {"id": "c1", "status": "ok", "result": "", "changes": [change]}}
@@ -1385,7 +1386,7 @@ async def test_a_cli_call_keeps_its_card_fields_and_a_plan_turn_its_proposal(wra
 
     row = _assistant_rows(wrapper_engine)[0]
     payloads = {c["id"]: c["payload"] for c in row.tool_calls or []}
-    assert payloads["s1"] == {"arguments": {}, "kind": "subagent", "result": "", "exitCode": 2}
+    assert payloads["s1"] == {"arguments": {}, "kind": "subagent", "stoppable": True, "result": "", "exitCode": 2}
     assert payloads["c1"] == {
         "arguments": {},
         "kind": "command",

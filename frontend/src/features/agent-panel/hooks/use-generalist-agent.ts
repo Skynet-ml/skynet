@@ -1203,7 +1203,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                   arguments: ev.arguments,
                   ...(ev.kind ? { kind: ev.kind } : {}),
                   ...(ev.parentId ? { parentId: ev.parentId } : {}),
-                  ...(ev.stoppable ? { stoppable: true } : {}),
+                  ...(ev.stoppable !== undefined ? { stoppable: ev.stoppable } : {}),
                 },
               });
               callbacksRef.current.onToolStart?.(ev, eventContext(key));
@@ -2268,10 +2268,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     const session = sessionsRef.current.get(key);
     const messages = session?.messages ?? [];
     const calls = new Map(messages.flatMap((m) => m.toolCalls ?? []).map((c) => [c.id, c]));
-    // A command says only when it cannot stop alone; a subagent says when it can.
+    // A command says only when it cannot stop alone. A subagent says it either way; an older stored one
+    // says nothing, so a stop is tried when it works on after its reply.
     const alone = (id: string) => {
-      const payload = calls.get(id)?.payload;
-      return payload?.kind === "subagent" ? payload.stoppable === true : payload?.stoppable !== false;
+      const call = calls.get(id);
+      const stoppable = call?.payload?.stoppable;
+      return call?.payload?.kind === "subagent" ? (stoppable ?? worksInBackground(call)) === true : stoppable !== false;
     };
     const running = listSubagents(messages.slice(-1))
       .filter((s) => s.call.status === "running")

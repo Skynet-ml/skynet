@@ -834,6 +834,8 @@ class CodexChatSession:
         self._open_subagents: set[str] = set()
         # Each working child thread's turn, which ``turn/interrupt`` must name; empty until a new child begins it.
         self._child_turns: dict[str, str] = {}
+        # The row of the newest task that ``sendInput`` gave each known child; its next turn opens it.
+        self._next_tasks: dict[str, ToolStarted] = {}
         # Each subagent call's last message.
         self._reports: dict[str, str] = {}
         # Each open command's thread and Codex process id, and the tail of its output.
@@ -1082,7 +1084,7 @@ class CodexChatSession:
         if call_id not in self._open_subagents:
             self._children[thread] = turn_id
             self._open_subagents.add(turn_id)
-            self._emit(replace(self._rows[call_id], call_id=turn_id))
+            self._emit(replace(self._next_tasks.get(thread, self._rows[call_id]), call_id=turn_id))
 
     def _on_root_notification(self, method: str, params: dict[str, Any]) -> None:
         """Handle a root-thread notification that is not about one item.
@@ -1219,7 +1221,10 @@ class CodexChatSession:
                 self._emit(row)
                 return
             for thread in item.get("receiverThreadIds") or []:
-                if thread not in self._children:
+                if thread in self._children:
+                    known = self._rows[self._children[thread]]
+                    self._next_tasks[thread] = replace(known, title=title, input={**known.input, "prompt": prompt})
+                else:
                     # A subagent of an earlier process; the turn that this input starts opens its row.
                     self._rows[item_id] = row
                     self._add_child(str(thread), item_id, starts=False)
