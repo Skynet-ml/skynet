@@ -81,7 +81,7 @@ interface CodeRunRowProps {
   call: AgentToolCall;
   /** The calls that the script made, in the order they started. */
   calls: readonly AgentToolCall[];
-  /** Draws one of those calls as its normal row. */
+  /** Draws one of those calls as its normal row, or returns null when the chat shows nothing for it. */
   renderCall: (call: AgentToolCall) => React.ReactNode;
   stands?: (call: AgentToolCall) => boolean;
   isCard?: (call: AgentToolCall) => boolean;
@@ -96,13 +96,19 @@ interface CodeRunRowProps {
 export function CodeRunRow({ call, calls, renderCall, stands, isCard }: CodeRunRowProps) {
   const running = call.status === "running";
   const elapsed = useElapsedMs(call);
-  const open = openCalls(calls, running, stands, isCard);
-  const folded = calls.filter((c) => !open.includes(c));
+  // The chat draws nothing for some calls, such as a write that a later one replaced.
+  const rows = new Map(calls.map((c) => [c.id, renderCall(c)]));
+  const drawn = calls.filter((c) => rows.get(c.id) !== null);
+  const open = openCalls(drawn, running, stands, isCard);
+  const folded = drawn.filter((c) => !open.includes(c));
   const code = codeOf(call.payload?.arguments);
   const outcome = running ? null : codeRunOutcome(call);
-  // Only an exact count shows. A script can make calls that have no row, so once it ended only its
-  // own report knows the count, and while it runs the rows are all its calls only up to the limit.
-  const total = outcome ? (outcome.calls ?? 0) : calls.length < SHOWN_CALLS ? calls.length : 0;
+  // The count is the rows here plus the hidden calls that `more` names, so the reader can add it up.
+  // It shows only when no other call is hidden: after the end the script's own report says so, and
+  // while it runs the backend hides none below the limit.
+  const exact = outcome ? outcome.calls !== null : calls.length < SHOWN_CALLS;
+  const hidden = outcome ? outcome.more.changes + outcome.more.reads : 0;
+  const total = exact ? drawn.length + hidden : 0;
   const more = [
     outcome?.more.changes && formatMsg("agent.code_run.more_changes", { count: outcome.more.changes }),
     outcome?.more.reads && formatMsg("agent.code_run.more_reads", { count: outcome.more.reads }),
@@ -117,7 +123,7 @@ export function CodeRunRow({ call, calls, renderCall, stands, isCard }: CodeRunR
       className="flex min-w-0 flex-col gap-0.5"
     >
       {shown.map((c) => (
-        <React.Fragment key={c.id}>{renderCall(c)}</React.Fragment>
+        <React.Fragment key={c.id}>{rows.get(c.id)}</React.Fragment>
       ))}
     </div>
   );

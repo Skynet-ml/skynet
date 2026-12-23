@@ -8,7 +8,7 @@ const RECENT_CALLS = 6;
 /** How many changes of a script stay below its line, also after it ends. */
 const STANDING_CALLS = 20;
 
-/** The backend gives a row to at least this many calls of a script (SHOWN_CALLS in code_mode.py). */
+/** The backend keeps back no row of a script before it sent this many (SHOWN_CALLS in code_mode.py). */
 export const SHOWN_CALLS = 100;
 
 /** Whether a call is a script of code mode; its own calls name it as their parent. */
@@ -38,7 +38,7 @@ export interface CodeRunOutcome {
   error: string;
   /** Whether a part of the output is missing here. */
   cut: boolean;
-  /** How many tool calls the script made; null when the saved row does not say. */
+  /** The calls with a row plus those in `more`, as the backend counted them; null when the script gave no report. */
   calls: number | null;
   /** The calls that have no row, because the script made very many. */
   more: { changes: number; reads: number };

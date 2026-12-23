@@ -315,7 +315,13 @@ class _Script:
     refusals: int = 0
     images: list[tuple[str, str]] = field(default_factory=list)
     more_images: int = 0
-    shown: Counter[bool] = field(default_factory=Counter)
+    # The searches that a row or ``held_back`` names; ``searches`` also has the reads of old output.
+    finds: int = 0
+    # The calls whose tool opened a row, also a kept back one, by whether they only read. A call that
+    # was refused before that is not in the count that the chat shows, as nothing there names it.
+    rows: Counter[bool] = field(default_factory=Counter)
+    # Tools open their rows in their own threads.
+    rows_lock: threading.Lock = field(default_factory=threading.Lock)
     # The last calls that the chat does not show yet: whether each only reads, and its row's events.
     last: deque[tuple[bool, list[dict[str, Any]]]] = field(default_factory=lambda: deque(maxlen=LAST_CALLS))
     # All calls that got no row when they ran, by whether they only read.
@@ -436,6 +442,11 @@ def observe_calls(emit: Callable[[dict[str, Any]], None]) -> Callable[[dict[str,
         row = kind in ("tool_start", "tool_end")
         if row and not call.row and not data.get("parent_id"):
             call.row = row_id
+            with call.script.rows_lock:
+                call.script.rows[call.reads] += 1
+                # The changes have their own share, so many reads never hide one.
+                if call.script.rows[call.reads] > SHOWN_CALLS and call.name != _SUBAGENT:
+                    call.hidden = []
         if data.get("parent_id") or (row_id and row_id != call.row):
             # A subagent of this call sent it, so its row and its decision are the subagent's.
             emit(event)
@@ -619,6 +630,7 @@ class CodeMode:
         if name == "watch":
             return await self._watch(script)
         if name in ("search", "describe", "output"):
+            # An old output opens no row, but it uses up the limit like the others.
             script.searches += 1
             if script.searches > self._max_calls:
                 return _throw(_limit_text(self._max_calls))
@@ -718,7 +730,10 @@ class CodeMode:
         """
         query = str(body.get("query" if step == "search" else "name") or "").strip()
         row = f"{script.id}-find-{script.searches}"
-        shown = script.searches <= SHOWN_CALLS
+        script.finds += 1
+        shown = script.finds <= SHOWN_CALLS
+        if not shown:
+            script.held_back[True] += 1
         head = {"id": row, "tool": _SEARCH_ROW, "parent_id": script.id}
         if shown:
             self._emit({"event": "tool_start", "data": {**head, "reason": "", "arguments": {"query": query}}})
@@ -973,10 +988,6 @@ class CodeMode:
             return _throw("The script stopped before this call.")
         call.state = "running"
         script.used[call.name] += 1
-        # The changes have their own share, so many reads never hide one.
-        if script.shown[call.reads] >= SHOWN_CALLS and call.name != _SUBAGENT:
-            call.hidden = []
-        script.shown[call.reads] += 1
         assert self._run_tool is not None
         _CURRENT.set(call)
         approval_comments.set(script.comments)
@@ -1255,7 +1266,8 @@ class CodeMode:
             for name, reads in (("changes", False), ("reads", True))
             if script.held_back[reads]
         }
-        total = script.next_seq + script.searches
+        # The rows that the chat has plus the calls in ``more``, and nothing else.
+        total = sum(script.rows.values()) + script.finds
         self._emit(
             {
                 "event": "tool_end",

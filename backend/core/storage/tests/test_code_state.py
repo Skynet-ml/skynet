@@ -181,11 +181,17 @@ def test_the_journal_holds_no_text_that_postgresql_refuses(engine: Engine) -> No
 
 
 @pytest.mark.parametrize(
-    ("shown", "reads", "more"),
-    [(100, 0, {"changes": 50}), (100, 3, {"changes": 50}), (150, 2, None), (150, 100, None)],
+    ("shown", "reads", "more", "parent"),
+    [
+        (100, 0, {"changes": 50}, None),
+        (100, 0, {"changes": 50}, "sub"),
+        (100, 3, {"changes": 50}, None),
+        (150, 2, None, None),
+        (150, 100, None, None),
+    ],
 )
 def test_a_cut_script_stores_its_hidden_changes_and_no_count(
-    engine: Engine, shown: int, reads: int, more: dict[str, int] | None
+    engine: Engine, shown: int, reads: int, more: dict[str, int] | None, parent: str | None
 ) -> None:
     """A stop leaves no outcome. The journal knows each change, but nothing knows the reads that have no row.
 
@@ -194,9 +200,11 @@ def test_a_cut_script_stores_its_hidden_changes_and_no_count(
         shown: How many of the 150 changes have a row.
         reads: How many reads have a row.
         more: The count of the hidden calls.
+        parent: The subagent that ran the script, if any.
     """
+    script = {"kind": "code", "stopped": True} | ({"parentId": parent} if parent else {})
     rows: list[dict[str, Any]] = [
-        {"id": "r", "tool": "run_code", "status": "done", "payload": {"kind": "code", "stopped": True}},
+        {"id": "r", "tool": "run_code", "status": "done", "payload": script},
         *({"id": f"w{i}", "tool": "write_workspace_file", "payload": {"parentId": "r"}} for i in range(shown)),
         *({"id": f"q{i}", "tool": "read_repo_file", "payload": {"parentId": "r"}} for i in range(reads)),
     ]
@@ -221,3 +229,4 @@ def test_a_cut_script_stores_its_hidden_changes_and_no_count(
     assert outcome.get("more") == more
     assert "calls" not in outcome
     assert ("150 calls" in payload.get("result", "")) is (more is not None)
+    assert ("of a subagent" in payload.get("result", "")) is (parent is not None)

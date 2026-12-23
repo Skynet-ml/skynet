@@ -419,7 +419,8 @@ async def test_a_call_that_changes_everything_runs_alone() -> None:
 
 async def test_the_model_gets_only_the_output() -> None:
     """The nested results stay out of the reply; the chat row gets the same text."""
-    driver = _Driver(_tools(_Log()))
+    events: list[dict[str, Any]] = []
+    driver = _Driver(_gated(_Log(), ApprovalRegistry(), observe_calls(events.append)), events)
     await driver.start()
     await driver.call(0, _READ, "a")
     reply = await driver.end("seen", value={"n": 1})
@@ -522,6 +523,87 @@ async def test_the_chat_shows_the_first_and_the_last_rows_of_many_calls(monkeypa
     assert events[-1]["data"]["outcome"]["more"] == {"reads": 15}
 
 
+def _server_find(query: str) -> str:
+    """Find a thing on a server.
+
+    Args:
+        query: What to find.
+
+    Returns:
+        The thing.
+    """
+    return query
+
+
+class _LostJournal:
+    """A journal whose database is away."""
+
+    def record(self, *_: Any) -> None:
+        """Fail.
+
+        Raises:
+            OSError: Always.
+        """
+        raise OSError("away")
+
+
+@pytest.mark.parametrize(
+    ("kind", "total"),
+    [
+        ("read", 6),
+        ("write", 6),
+        ("search", 6),
+        ("describe", 6),
+        ("output", 0),
+        ("a tool that no script can use", 0),
+        ("an unknown argument", 0),
+        ("a change with no record", 0),
+        ("a tool that opens no row", 0),
+        ("a call that the stop reached before its tool", 0),
+    ],
+)
+async def test_the_count_is_the_rows_and_the_named_hidden_calls(
+    monkeypatch: pytest.MonkeyPatch, kind: str, total: int
+) -> None:
+    """The reader can add the count up, whatever the script called and also past every limit.
+
+    Args:
+        monkeypatch: Lowers the limits.
+        kind: What the script calls eight times.
+        total: The count that the chat shows.
+    """
+    monkeypatch.setattr(code_mode_module, "SHOWN_CALLS", 2)
+    monkeypatch.setattr(code_mode_module, "LAST_CALLS", 1)
+    monkeypatch.setattr(code_mode_module, "_HOSTED_CALLS", 6)
+    events: list[dict[str, Any]] = []
+    log = _Log(seconds=0)
+    tools = _gated(log, ApprovalRegistry(), observe_calls(events.append), asks=False)
+    if kind == "a tool that opens no row":
+        tools = _tools(log)
+    journal = cast(Any, _LostJournal()) if kind == "a change with no record" else None
+    server = dspy.Tool(_server_find, name="server_find")
+    driver = _Driver([*tools, server], events, connectors={"server_find"}, journal=journal)
+    await driver.start()
+    if kind == "a call that the stop reached before its tool":
+        driver.code_mode._scripts["code-1"].stop.set()
+    names = {
+        "write": _WRITE,
+        "a change with no record": _WRITE,
+        "a tool that no script can use": "nothing",
+        "an unknown argument": "server_find",
+    }
+    for seq in range(8):
+        if kind in ("search", "describe", "output"):
+            body = {"step": kind, "run": "code-1", "query": _READ, "name": _READ, "path": "code-output/x.txt"}
+            await driver.handlers.code_step(body)
+        else:
+            await driver.call(seq, names.get(kind, _READ), "a")
+    await driver.end(value=1)
+    outcome = events[-1]["data"]["outcome"]
+    rows = [e for e in events if e["event"] == "tool_start" and e["data"].get("parent_id") == "code-1"]
+    assert outcome["calls"] == len(rows) + sum(outcome.get("more", {}).values()) == total
+
+
 def _chat_db() -> Engine:
     """Build an in-memory database with one chat.
 
@@ -609,20 +691,8 @@ async def test_a_change_is_stored_before_it_runs_and_survives_a_killed_app() -> 
 
 async def test_a_change_that_cannot_be_recorded_does_not_run() -> None:
     """The script gets an error, and the tool never starts."""
-
-    class _Broken:
-        """A journal whose database is away."""
-
-        def record(self, *_: Any) -> None:
-            """Fail.
-
-            Raises:
-                OSError: Always.
-            """
-            raise OSError("away")
-
     log = _Log(seconds=0)
-    driver = _Driver(_tools(log), journal=cast(Any, _Broken()))
+    driver = _Driver(_tools(log), journal=cast(Any, _LostJournal()))
     await driver.start()
     assert "could not record it" in (await driver.call(0, _WRITE, "a.txt"))["error"]
     assert (await driver.call(1, _READ, "b.txt"))["ok"]
@@ -998,6 +1068,20 @@ async def test_searches_have_the_same_limit(monkeypatch: pytest.MonkeyPatch) -> 
     await driver.start()
     body = {"step": "search", "run": "code-1", "query": _READ}
     assert [(await driver.handlers.code_step(body))["ok"] for _ in range(3)] == [True, True, False]
+
+
+async def test_a_read_of_an_old_output_uses_up_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The chat does not count these reads, but a loop of them still stops.
+
+    Args:
+        monkeypatch: Lowers the limit.
+    """
+    monkeypatch.setattr(code_mode_module, "_HOSTED_CALLS", 2)
+    driver = _Driver(_tools(_Log()))
+    await driver.start()
+    body = {"step": "output", "run": "code-1", "path": "code-output/x.txt"}
+    errors = [str((await driver.handlers.code_step(body)).get("error")) for _ in range(3)]
+    assert ["limit of 2 calls" in error for error in errors] == [False, False, True]
 
 
 async def test_the_row_gets_a_state_and_the_parts_of_the_output() -> None:

@@ -306,11 +306,11 @@ void test("the panel draws a script's call as it draws the same call outside a s
 });
 
 void test("a script with very many calls shows the exact total and one line for the rest", async () => {
-  const outcome = { state: "ok", calls: 1_250, more: { changes: 1_000, reads: 1 } };
+  const outcome = { state: "ok", calls: 1_002, more: { changes: 1_000, reads: 1 } };
   const { container, unmount } = await mount(
     row(script({}, { outcome }), [nested("f1", "done")]),
   );
-  assert.match(container.textContent!, /1250 tool calls/);
+  assert.match(container.textContent!, /1002 tool calls/);
   assert.doesNotMatch(container.textContent!, /more/);
   await click(buttons(container)[0]!);
   assert.match(container.textContent!, /and 1000 more changes · and 1 more call that only read(?!s)/);
@@ -328,7 +328,7 @@ void test("a script with no report shows no call count, because it can have made
     await unmount();
   }
   // `close()` knows the exact count of a stopped subagent's script.
-  const closed = script({}, { stopped: true, result: "", outcome: { state: "stopped", calls: 150 } });
+  const closed = script({}, { stopped: true, result: "", outcome: { state: "stopped", calls: 150, more: { reads: 149 } } });
   const { container, unmount } = await mount(panelRow([closed, calls[1]!]));
   assert.match(container.textContent!, /150 tool calls/);
   await unmount();

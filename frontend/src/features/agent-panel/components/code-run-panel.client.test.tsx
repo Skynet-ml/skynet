@@ -68,6 +68,7 @@ const { isArtifactTool } = await import("../lib/tool-meta");
 const { isSetupCardCall } = await import("../lib/tool-results");
 const { replacedArtifactCalls } = await import("./ArtifactCard");
 const { getToolKind, getToolRenderer } = await import("./tool-renderers");
+const { noteText } = await import("./WizardNoteCard");
 
 after(() => dom.window.close());
 
@@ -130,7 +131,9 @@ function panel(calls: AgentToolCall[]) {
     isSetupCardCall,
     isCodeRun,
     isWizardWrite: (tool: string) => tool === "update_wizard_state",
-    isWizardWriteStep: () => true,
+    // As in the panel: a finished write that changed nothing is no step.
+    isWizardWriteStep: (call: AgentToolCall) =>
+      call.status !== "done" || "job_name" in (call.payload?.arguments as object),
     writeBefore: undefined,
     subagentCalls,
     replacedArtifacts: replacedArtifactCalls(messages, isArtifactTool),
@@ -139,6 +142,8 @@ function panel(calls: AgentToolCall[]) {
     subagentStoppable: () => false,
     getToolKind,
     getToolRenderer,
+    NOTE_TOOL: "remember_for_later",
+    noteText,
     CallRow,
     ToolCallRow,
   };
@@ -241,6 +246,35 @@ void test("each change stays below an ended script, and a read does not", async 
   }
   for (const tool of ["read_repo_file", "web_search", "check_setup", "terminal_read"]) {
     assert.ok(!(await stands(tool)), `${tool} stands`);
+  }
+});
+
+void test("a script counts only the calls that the chat shows, while it runs and after it ends", async () => {
+  const hidden = {
+    "a replaced artifact": [artifact("a1", "create_artifact"), artifact("a2", "update_artifact")],
+    "a write that changed nothing": [
+      inside("w1", "update_wizard_state", {}, { wizard_state: {} }),
+      inside("w2", "update_wizard_state", { job_name: "x" }, { wizard_state: { job_name: "x" } }),
+    ],
+    "a note that failed with no text": [
+      inside("n1", "remember_for_later", { note: "x" }, { error: "x" }),
+      inside("n2", "remember_for_later", {}, { wizard_state: { screen_notes: [{ note: "y" }] } }),
+    ],
+  };
+  for (const [name, pair] of Object.entries(hidden)) {
+    const reads = [inside("q1", "read_repo_file"), inside("q2", "read_repo_file")];
+    const ended = run();
+    // The backend opened a row for all four calls, and it kept three searches back.
+    ended.payload!.outcome = { state: "ok", calls: 7, more: { reads: 3 } };
+    for (const [script, count] of [
+      [run("running"), 3],
+      [ended, 6],
+    ] as const) {
+      const { container, unmount } = await mount(panel([script, ...pair, ...reads]).draw(script));
+      const shown = new RegExp(`(?<!\\d)${count} tool calls`);
+      assert.match(container.textContent!, shown, `${name}, ${script.status}`);
+      await unmount();
+    }
   }
 });
 
