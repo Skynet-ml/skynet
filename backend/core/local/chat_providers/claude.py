@@ -92,7 +92,12 @@ _SKIPPED_COMPACTIONS = frozenset({"aborted", "too_few_groups"})
 # T3 ClaudeAdapter.stopSubagent waits this long for the task's native outcome.
 _SUBAGENT_STOP_SECONDS = 2.0
 # T3 claudeTaskOutcome: a ``task_notification`` status as the subagent's outcome.
-_TASK_OUTCOMES: dict[str, SubagentOutcome] = {"completed": "completed", "stopped": "cancelled", "killed": "cancelled", "failed": "failed"}
+_TASK_OUTCOMES: dict[str, SubagentOutcome] = {
+    "completed": "completed",
+    "stopped": "cancelled",
+    "killed": "cancelled",
+    "failed": "failed",
+}
 # How the CLI's summary of a background shell command starts, and the exit code that it names.
 _SHELL_SUMMARY = "Background command "
 _SUMMARY_EXIT_CODE = re.compile(r"exit code (-?\d+)")
