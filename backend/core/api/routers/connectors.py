@@ -61,8 +61,8 @@ from ...connectors.pruning import browse_importable
 from ...connectors.transport import label
 from ...connectors.vault import ConnectorSecret, ConnectorVault
 from ...local import git_access, hosted_link
-from ...local.folder_tree import FolderTreeError, folder_entries
-from ...local.picked_folders import is_picked
+from ...local.folder_tree import FolderTreeError, folder_entries, is_env_name
+from ...local.picked_folders import is_picked, picked_root
 from ...service_gateway.agents.repo_browser import folder_root, read_folder_bytes
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -387,6 +387,29 @@ def local_folder(path: str) -> Path:
     if not is_picked(root, settings.local_state_dir):
         raise DomainError("local.folder_not_picked", status=400)
     return root
+
+
+def _readable_folder(path: str) -> Path:
+    """Resolve a local folder whose files a page may read, as :func:`local_folder`.
+
+    The caller names the folder, so ``<picked>/.git`` as the folder would hide
+    that part from the file checks. The parts below the picked folder count too.
+
+    Args:
+        path: The folder's absolute path.
+
+    Returns:
+        The resolved folder.
+
+    Raises:
+        DomainError: As :func:`local_folder`; 400 ``connectors.invalid_ref`` for a
+            folder inside a ``.git`` or ``.env*`` folder of the picked one.
+    """
+    base = local_folder(path)
+    root = picked_root(base, settings.local_state_dir)
+    if root is None or any(part.lower() == ".git" or is_env_name(part) for part in base.relative_to(root).parts):
+        raise DomainError("connectors.invalid_ref", status=400)
+    return base
 
 
 def _serving_connection(engine: Any, username: str, provider: str) -> dict[str, Any]:
@@ -1491,7 +1514,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         Raises:
             DomainError: See :func:`local_folder`.
         """
-        base = local_folder(path)
+        base = _readable_folder(path)
         try:
             entries, truncated = folder_entries(base)
         except (FolderTreeError, OSError):
@@ -1524,7 +1547,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
                 absolute, walks out with ``..``, names a ``.env*`` file or goes
                 through a link; see also :func:`local_folder`.
         """
-        base = local_folder(path)
+        base = _readable_folder(path)
         try:
             # The reader checks this one path against the run's copy filter, so a click never walks the whole folder.
             content, cut = read_folder_bytes(base, file, GITHUB_FILE_MAX_BYTES)
@@ -1568,7 +1591,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         Raises:
             DomainError: As :func:`local_folder_file` for a refused path; see also :func:`_raw_file`.
         """
-        base = local_folder(path)
+        base = _readable_folder(path)
         try:
             content, cut = read_folder_bytes(base, file, RAW_FILE_MAX_BYTES)
         except DomainError as error:

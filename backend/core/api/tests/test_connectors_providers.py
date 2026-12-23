@@ -1243,6 +1243,22 @@ def test_local_folder_routes_refuse_a_folder_the_user_did_not_pick(local_folder:
         assert "outside readme" not in response.text
 
 
+def test_local_folder_routes_check_private_parts_from_the_picked_folder(local_folder: Path) -> None:
+    """A folder named inside ``.git`` or ``.env*`` cannot hide that part from the checks."""
+    client, _ = _make_client()
+    for parts in ((".git", "config"), (".git", "hooks", "run"), ("sub", ".Env.d", "keys.txt")):
+        private = local_folder.joinpath(*parts)
+        private.parent.mkdir(parents=True, exist_ok=True)
+        private.write_text("private text\n")
+        for route in ("raw", "file", "tree"):
+            response = client.get(
+                f"/connectors/local/{route}", params={"path": str(private.parent), "file": private.name}
+            )
+            assert response.status_code == 400, (route, parts, response.text)
+            assert response.json()["code"] == "connectors.invalid_ref"
+            assert "private text" not in response.text
+
+
 def test_local_folder_routes_read_a_folder_below_a_picked_one(local_folder: Path) -> None:
     """A folder below the picked one keeps today's behavior (SKY-1007)."""
     client, _ = _make_client()

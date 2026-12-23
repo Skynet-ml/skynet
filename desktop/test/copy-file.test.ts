@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -17,6 +18,9 @@ let state: string;
 let folder: string;
 let dir: string;
 // A fake clipboard: these tests never touch the real one.
+const attributes = (file: string) => execFileSync("/usr/bin/xattr", ["-l", file], { encoding: "utf8" });
+// Stands in for the macOS mark, so the other rules also run on Linux.
+const marked = async () => {};
 let copy: ReturnType<typeof vi.fn<(file: string) => Promise<void>>>;
 
 beforeEach(() => {
@@ -64,6 +68,37 @@ describe("copyPickedFile", () => {
     expect(copy).not.toHaveBeenCalled();
   });
 
+  it("checks the private parts from the picked folder, not from the folder the page names", async () => {
+    const put = (...parts: string[]) => {
+      const file = path.join(folder, ...parts);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "secret");
+    };
+    put(".git", "config");
+    put(".git", "hooks", "run");
+    put("sub", ".env.d", "keys.txt");
+    fs.symlinkSync(path.join(folder, ".git"), path.join(folder, "plain"));
+    for (const [root, file] of [
+      [".git", "config"],
+      [".git/hooks", "run"],
+      ["src/../.git", "config"],
+      ["sub/.env.d", "keys.txt"],
+      ["plain", "config"],
+    ] as const) {
+      expect(await copyPickedFile(state, `${folder}/${root}`, file, copy), root).toBe(false);
+    }
+    expect(copy).not.toHaveBeenCalled();
+    expect(await copyPickedFile(state, path.join(folder, "src"), "my file.ts", copy)).toBe(true);
+  });
+
+  it.runIf(process.platform === "darwin")("leaves the attributes of the user's own file as they are", async () => {
+    const file = path.join(folder, "src", "my file.ts");
+    const before = attributes(file);
+    expect(await copyPickedFile(state, folder, file, copy)).toBe(true);
+    expect(attributes(file)).toBe(before);
+    expect(before).not.toContain("com.apple.quarantine");
+  });
+
   it("reports a clipboard failure", async () => {
     copy.mockRejectedValue(new Error("busy"));
     expect(await copyPickedFile(state, folder, "src/my file.ts", copy)).toBe(false);
@@ -90,7 +125,7 @@ describe("safeCopyName", () => {
 
 describe("copyReceivedFile", () => {
   it("writes the bytes to the app's own private folder and copies that file", async () => {
-    expect(await copyReceivedFile(dir, "../logo.png", new Uint8Array([1, 2]), copy)).toBe(true);
+    expect(await copyReceivedFile(dir, "../logo.png", new Uint8Array([1, 2]), copy, marked)).toBe(true);
     const target = copy.mock.calls[0]![0];
     expect(path.basename(target)).toBe("logo.png");
     expect(path.dirname(path.dirname(target))).toBe(dir);
@@ -99,9 +134,37 @@ describe("copyReceivedFile", () => {
     expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
   });
 
+  it.runIf(process.platform === "darwin")("marks the file as quarantined before the copy, so Gatekeeper checks it", async () => {
+    let atCopy = "";
+    copy.mockImplementation(async (file) => {
+      atCopy = attributes(file);
+    });
+    expect(await copyReceivedFile(dir, "run me;$(x).command", new Uint8Array([1]), copy)).toBe(true);
+    expect(atCopy).toMatch(/^com\.apple\.quarantine: 0081;[0-9a-f]{8};Skynet;[0-9A-F-]{36}$/m);
+  });
+
+  it("copies nothing and keeps no file when the mark fails", async () => {
+    const fail = async () => {
+      throw new Error("no xattr");
+    };
+    expect(await copyReceivedFile(dir, "a.txt", new Uint8Array(1), copy, fail)).toBe(false);
+    expect(copy).not.toHaveBeenCalled();
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it("keeps every remote name inside the app's folder", async () => {
+    for (const name of ["../../a.txt", "/etc/a.txt", "..\\..\\a.txt", "a/../../a.txt", ".../a.txt"]) {
+      expect(await copyReceivedFile(dir, name, new Uint8Array(1), copy, marked)).toBe(true);
+      const target = copy.mock.calls.at(-1)![0];
+      expect(path.dirname(path.dirname(fs.realpathSync(target)))).toBe(dir);
+    }
+    expect(fs.readdirSync(tmp).sort()).toEqual(["copied-files", "repo", "state"]);
+    expect(fs.readdirSync(dir)).toHaveLength(1);
+  });
+
   it("keeps only the newest file, and clears all of them", async () => {
-    await copyReceivedFile(dir, "a.txt", new Uint8Array([1]), copy);
-    await copyReceivedFile(dir, "a.txt", new Uint8Array([2]), copy);
+    await copyReceivedFile(dir, "a.txt", new Uint8Array([1]), copy, marked);
+    await copyReceivedFile(dir, "a.txt", new Uint8Array([2]), copy, marked);
     expect(fs.existsSync(copy.mock.calls[0]![0])).toBe(false);
     expect([...fs.readFileSync(copy.mock.calls[1]![0])]).toEqual([2]);
     clearCopiedFiles(dir);
@@ -110,16 +173,16 @@ describe("copyReceivedFile", () => {
   });
 
   it("refuses a file over the limit, other data and a bad name", async () => {
-    expect(await copyReceivedFile(dir, "a", new Uint8Array(COPY_FILE_MAX_BYTES + 1), copy)).toBe(false);
-    expect(await copyReceivedFile(dir, "a", "file:///etc/passwd", copy)).toBe(false);
-    expect(await copyReceivedFile(dir, "..", new Uint8Array(1), copy)).toBe(false);
+    expect(await copyReceivedFile(dir, "a", new Uint8Array(COPY_FILE_MAX_BYTES + 1), copy, marked)).toBe(false);
+    expect(await copyReceivedFile(dir, "a", "file:///etc/passwd", copy, marked)).toBe(false);
+    expect(await copyReceivedFile(dir, "..", new Uint8Array(1), copy, marked)).toBe(false);
     expect(copy).not.toHaveBeenCalled();
     expect(fs.existsSync(dir)).toBe(false);
   });
 
   it("leaves no file behind when the clipboard fails", async () => {
     copy.mockRejectedValue(new Error("busy"));
-    expect(await copyReceivedFile(dir, "a.txt", new Uint8Array(1), copy)).toBe(false);
+    expect(await copyReceivedFile(dir, "a.txt", new Uint8Array(1), copy, marked)).toBe(false);
     expect(fs.readdirSync(dir)).toEqual([]);
   });
 });

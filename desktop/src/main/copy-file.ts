@@ -1,7 +1,10 @@
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { resolvePickedFile } from "./folders";
+import { promisify } from "node:util";
+import { resolveWithPickedRoot } from "./folders";
 
 /** RAW_FILE_MAX_BYTES in connectors.py is the same limit for the download. */
 export const COPY_FILE_MAX_BYTES = 25 * 1024 * 1024;
@@ -25,13 +28,14 @@ export async function copyPickedFile(
   file: unknown,
   copy: FileClipboard,
 ): Promise<boolean> {
-  const target = resolvePickedFile(stateDir, folder, file);
-  if (!target) return false;
+  const found = resolveWithPickedRoot(stateDir, folder, file);
+  if (!found) return false;
   try {
-    // The real path below the real folder: a link with a plain name cannot hide a private file.
-    const inside = path.relative(fs.realpathSync(folder as string), target);
+    // Real paths, from the folder the user picked: neither a link with a plain name nor a page that
+    // names `<picked>/.git` as the chat's folder can hide a private part.
+    const inside = path.relative(fs.realpathSync(found.pickedRoot), found.target);
     if (inside.split(path.sep).some(isPrivatePart)) return false;
-    await copy(target);
+    await copy(found.target);
     return true;
   } catch {
     return false;
@@ -53,16 +57,27 @@ export function safeCopyName(raw: unknown): string | null {
 }
 
 /**
+ * Mark a file as downloaded, as a browser does, so Gatekeeper checks it
+ * before it can run. 0081 is the flag value of a normal download.
+ */
+export async function quarantineFile(file: string): Promise<void> {
+  const when = Math.floor(Date.now() / 1000).toString(16).padStart(8, "0");
+  const value = `0081;${when};Skynet;${randomUUID().toUpperCase()}`;
+  await promisify(execFile)("/usr/bin/xattr", ["-w", "com.apple.quarantine", value, file], { timeout: 5_000 });
+}
+
+/**
  * Copy a file that the page downloaded from a remote host. It goes to an
  * app-owned folder first, because the clipboard holds a path and not bytes.
  * Only the newest copy stays, and `clearCopiedFiles` removes it at quit and at
- * the next start.
+ * the next start. A file that cannot get the quarantine mark is not copied.
  */
 export async function copyReceivedFile(
   dir: string,
   name: unknown,
   bytes: unknown,
   copy: FileClipboard,
+  mark: (file: string) => Promise<void> = quarantineFile,
 ): Promise<boolean> {
   const safe = safeCopyName(name);
   if (!safe || !(bytes instanceof Uint8Array) || bytes.byteLength > COPY_FILE_MAX_BYTES) return false;
@@ -72,6 +87,7 @@ export async function copyReceivedFile(
     own = fs.mkdtempSync(path.join(dir, "copy-"));
     const target = path.join(own, safe);
     fs.writeFileSync(target, bytes, { mode: 0o600, flag: "wx" });
+    await mark(target);
     await copy(target);
     for (const entry of fs.readdirSync(dir)) {
       if (entry !== path.basename(own)) fs.rmSync(path.join(dir, entry), { recursive: true, force: true });
