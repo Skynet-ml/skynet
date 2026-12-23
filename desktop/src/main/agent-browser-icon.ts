@@ -15,6 +15,8 @@ import { checkUrl } from "./agent-browser";
 export const ICON_MAX_BYTES = 128 * 1024;
 /** A small file can hold a huge picture, so the size in pixels has a limit too. */
 export const ICON_MAX_PIXELS = 1024;
+/** An ICO file can name one picture many thousand times. Real files have a few sizes, each in a few color depths. */
+export const ICON_MAX_PICTURES = 32;
 const MAX_REDIRECTS = 3;
 const MAX_OFFERED = 4;
 const TIMEOUT_MS = 5_000;
@@ -32,6 +34,8 @@ export interface IconNetwork {
    * With an `address` it connects to that IP address and to no other, else it uses the tab's own session.
    */
   get(url: string, limit: number, signal: AbortSignal, address: string | null): Promise<IconAnswer>;
+  /** Say if a proxy sends the request to this address. The proxy then finds the host by itself. */
+  proxied(url: string): Promise<boolean>;
   /** The IP addresses of a host name. */
   resolve(host: string): Promise<string[]>;
   /** The app's own origins, which the browser does not open. */
@@ -39,14 +43,20 @@ export interface IconNetwork {
 }
 
 const LOCAL = new BlockList();
-for (const [net, prefix] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.168.0.0", 16], ["224.0.0.0", 3]] as const) LOCAL.addSubnet(net, prefix, "ipv4");
-for (const [net, prefix] of [["::", 128], ["::1", 128], ["64:ff9b::", 96], ["fc00::", 7], ["fe80::", 10], ["ff00::", 8]] as const) LOCAL.addSubnet(net, prefix, "ipv6");
+for (const [net, prefix] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["224.0.0.0", 3]] as const) LOCAL.addSubnet(net, prefix, "ipv4");
+for (const [net, prefix] of [["::", 96], ["64:ff9b::", 96], ["64:ff9b:1::", 48], ["2002::", 16], ["fc00::", 7], ["fe80::", 10], ["fec0::", 10], ["ff00::", 8]] as const) LOCAL.addSubnet(net, prefix, "ipv6");
 
 /** Say if an IP address is on the public internet, not this machine or its network. */
 export function isPublicAddress(address: string): boolean {
   const kind = isIP(address);
   return kind !== 0 && !LOCAL.check(address, kind === 6 ? "ipv6" : "ipv4");
 }
+
+/** The ports that the Fetch standard blocks (https://fetch.spec.whatwg.org/#port-blocking). Node's own requests do not check them. */
+const BAD_PORTS = new Set([
+  0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587,
+  601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+]);
 
 function originOf(raw: string): string | null {
   const url = URL.parse(raw);
@@ -56,19 +66,23 @@ function originOf(raw: string): string | null {
 const isSide = (side: number) => side >= 1 && side <= ICON_MAX_PIXELS;
 const PNG = Buffer.from("\x89PNG\r\n\x1a\n\0\0\0\rIHDR", "latin1");
 
-/** A still PNG of a small size. An animation can keep the window busy with many frames. */
-const isSmallPng = (data: Buffer) => data.subarray(0, PNG.length).equals(PNG) && isSide(data.readUInt32BE(16)) && isSide(data.readUInt32BE(20)) && !data.includes("acTL");
+/** A PNG of a small size. */
+const isSmallPng = (data: Buffer) => data.subarray(0, PNG.length).equals(PNG) && isSide(data.readUInt32BE(16)) && isSide(data.readUInt32BE(20));
 
 /** A plain bitmap of an ICO file. Its height counts the picture and its mask. */
 const isSmallBitmap = (data: Buffer) => data.readUInt32LE(0) === 40 && isSide(data.readInt32LE(4)) && isSide(data.readInt32LE(8) / 2) && data.readUInt32LE(16) === 0;
 
-/** An ICO file. Its directory can lie about a size, so each picture's own header must be right. */
-function isSmallIco(data: Buffer): boolean {
+/**
+ * An ICO file. Its directory can lie about a size, so each picture's own header must be right.
+ * `animation` is the last place in the file that names an animation, or -1.
+ */
+function isSmallIco(data: Buffer, animation: number): boolean {
   const count = data.readUInt16LE(4);
-  if (data.readUInt32LE(0) !== 0x10000 || count === 0) return false;
+  if (data.readUInt32LE(0) !== 0x10000 || count === 0 || count > ICON_MAX_PICTURES) return false;
   for (let index = 0; index < count; index += 1) {
-    const picture = data.subarray(data.readUInt32LE(6 + index * 16 + 12));
-    if (!isSmallPng(picture) && !isSmallBitmap(picture)) return false;
+    const start = data.readUInt32LE(6 + index * 16 + 12);
+    const picture = data.subarray(start);
+    if (isSmallPng(picture) ? animation >= start : !isSmallBitmap(picture)) return false;
   }
   return true;
 }
@@ -84,7 +98,9 @@ function isSmallIco(data: Buffer): boolean {
 export function iconData(data: Buffer): string | null {
   if (data.length === 0 || data.length > ICON_MAX_BYTES) return null;
   try {
-    const type = isSmallPng(data) ? "png" : isSmallIco(data) ? "x-icon" : null;
+    // An animated PNG can keep the window busy with many frames. All pictures can share the same bytes, so one search serves them all.
+    const animation = data.lastIndexOf("acTL");
+    const type = isSmallPng(data) ? (animation < 0 ? "png" : null) : isSmallIco(data, animation) ? "x-icon" : null;
     return type && `data:image/${type};base64,${data.toString("base64")}`;
   } catch {
     // A header that ends too early: the file is not a usable image.
@@ -106,14 +122,15 @@ function inlineIcon(raw: string): string | null {
 /**
  * Send one GET to an IP address that is already checked. The host's name server
  * could give another address the second time, so nothing asks it again.
+ * Some servers refuse a request with no `User-Agent`, so it sends the browser's own.
  */
-export async function getPinned(raw: string, address: string, limit: number, signal: AbortSignal): Promise<IconAnswer> {
+export async function getPinned(raw: string, address: string, userAgent: string, limit: number, signal: AbortSignal): Promise<IconAnswer> {
   const url = new URL(raw);
   const found = { address, family: isIP(address) };
   const response = await new Promise<IncomingMessage>((resolve, reject) => {
     const send = url.protocol === "https:" ? httpsRequest : httpRequest;
     // A shared agent could reuse a connection to an older address of the same host.
-    send(url, { agent: false, signal, lookup: (_host, options, done) => (options.all ? done(null, [found]) : done(null, found.address, found.family)) }, resolve)
+    send(url, { agent: false, headers: { "user-agent": userAgent }, signal, lookup: (_host, options, done) => (options.all ? done(null, [found]) : done(null, found.address, found.family)) }, resolve)
       .on("error", reject)
       .end();
   });
@@ -135,9 +152,11 @@ export async function getPinned(raw: string, address: string, limit: number, sig
 /** Say how the page may get its icon at this address, or null when it may not. Each redirect gets the same check. */
 async function wayTo(raw: string, page: string, network: IconNetwork): Promise<{ address: string | null } | null> {
   const origin = originOf(raw);
-  if (!origin || "error" in checkUrl(raw, network.blockedOrigins())) return null;
+  if (!origin || "error" in checkUrl(raw, network.blockedOrigins()) || BAD_PORTS.has(Number(new URL(raw).port || NaN))) return null;
   // The page can read its own server by itself. Another server must be on the public internet.
   if (origin === originOf(page)) return { address: null };
+  // With a proxy the address has no check, and only the proxy may learn the host's name. So this comes before the name server.
+  if (await network.proxied(raw)) return null;
   const host = new URL(raw).hostname.replace(/^\[|\]$/g, "");
   const addresses = isIP(host) ? [host] : await network.resolve(host);
   return addresses[0] && addresses.every(isPublicAddress) ? { address: addresses[0] } : null;

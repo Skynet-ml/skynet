@@ -115,6 +115,8 @@ export interface BrowserState {
   canGoForward: boolean;
   /** The tab that the agent uses now, or null. */
   driving: string | null;
+  /** The tab in front that waits for the user to type an address, after a tab key in a page. Each key has its own `turn`. */
+  typeIn: { tabId: string; turn: number } | null;
 }
 
 /**
@@ -483,6 +485,8 @@ export class AgentBrowser {
   private readonly popupRoot = new Map<string, string>();
   private readonly calls = new Set<Call>();
   private driving: string | null = null;
+  private typeIn: BrowserState["typeIn"] = null;
+  private turn = 0;
   /** The chat that drove a tab last: the one that Stop means between two tool calls. */
   private driver: string | null = null;
   private busy = 0;
@@ -528,7 +532,23 @@ export class AgentBrowser {
       canGoBack: current?.canGoBack() ?? false,
       canGoForward: current?.canGoForward() ?? false,
       driving: this.driving && this.tabs.has(this.driving) ? this.driving : null,
+      typeIn: this.typeIn?.tabId === this.active ? this.typeIn : null,
     };
+  }
+
+  /**
+   * The user pressed a tab key in a page, and the tab in front has no page: its address bar must take the cursor.
+   * Only the user's own key may ask, because the cursor can be in the chat box.
+   */
+  askAddress(): void {
+    if (!this.active) return;
+    this.typeIn = { tabId: this.active, turn: ++this.turn };
+    this.changed();
+  }
+
+  /** The web app's page is gone. Its next page must not take the cursor for an old key. */
+  dropAddressAsk(): void {
+    this.typeIn = null;
   }
 
   /** True while a running call uses the tab, and for a short time after the last call. */
@@ -643,6 +663,7 @@ export class AgentBrowser {
   select(id: string): void {
     const tab = this.get(id);
     this.active = id;
+    this.typeIn = null;
     this.host.show(tab);
     this.changed();
   }

@@ -42,6 +42,11 @@ export interface BrowserState {
   canGoForward: boolean;
   /** The page that the agent uses now, or null. */
   driving: string | null;
+  /**
+   * The page whose address bar must take the cursor, because the user pressed a tab key in a page.
+   * Each key has its own `turn`. Always null from an older desktop app.
+   */
+  typeIn: { tabId: string; turn: number } | null;
 }
 
 /** The kind of a sensitive site. Sensitive sites go first in the list and get a badge. */
@@ -153,6 +158,7 @@ export const EMPTY_BROWSER: BrowserState = {
   canGoBack: false,
   canGoForward: false,
   driving: null,
+  typeIn: null,
 };
 
 /**
@@ -196,11 +202,17 @@ export function parseBrowserState(raw: unknown): BrowserState {
     });
   }
   const driving = tabs.some((t) => t.tabId === value.driving) ? (value.driving as string) : null;
+  const ask = (value.typeIn ?? {}) as Record<string, unknown>;
+  const typeIn =
+    typeof ask.turn === "number" && tabs.some((t) => t.tabId === ask.tabId)
+      ? { tabId: ask.tabId as string, turn: ask.turn }
+      : null;
   return {
     tabs,
     canGoBack: value.canGoBack === true,
     canGoForward: value.canGoForward === true,
     driving,
+    typeIn,
   };
 }
 

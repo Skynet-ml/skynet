@@ -1145,6 +1145,73 @@ void it("a new tab takes the cursor once, and never from the chat box or for the
   }
 });
 
+// These compare with `===`: a failed `assert.equal` prints both elements, which takes minutes.
+void it("a tab key in a page moves the cursor from the chat box to the address bar, once for each key", async () => {
+  const chat = document.createElement("textarea");
+  document.body.append(chat);
+  try {
+    // The tab shows before the desktop asks, as with Cmd+T in a page.
+    const tabs = [blankPage("blank_4")];
+    chat.focus();
+    const fake = installBridge({ ...STATE, tabs });
+    const { host } = await render();
+    assert.ok(document.activeElement === chat);
+    const ask = (turn: number) =>
+      act(async () => fake.emit({ ...STATE, tabs, typeIn: { tabId: "blank_4", turn } }));
+    await ask(1);
+    assert.ok(document.activeElement === host.querySelector("input"));
+    // The user goes back to the chat box: later states of the same key leave the cursor there.
+    chat.focus();
+    await ask(1);
+    assert.ok(document.activeElement === chat);
+    await ask(2);
+    assert.ok(document.activeElement === host.querySelector("input"));
+  } finally {
+    chat.remove();
+  }
+});
+
+void it("Cmd+T in a page moves the cursor to the new tab's address bar, and the web app's own new tab does not", async () => {
+  const chat = document.createElement("textarea");
+  document.body.append(chat);
+  try {
+    const w = await renderSynced();
+    chat.focus();
+    await w.command({ type: "new" });
+    assert.ok(document.activeElement === chat);
+    await w.click(0);
+    chat.focus();
+    // The desktop app does this for a key in a page.
+    await w.browser.command({ type: "new" });
+    w.browser.askAddress();
+    await w.calm();
+    assert.deepEqual(w.at(), [2, 2]);
+    assert.equal(document.activeElement?.tagName, "INPUT");
+    chat.focus();
+    await w.click(0);
+    chat.focus();
+    await w.click(2);
+    assert.ok(document.activeElement === chat);
+  } finally {
+    chat.remove();
+  }
+});
+
+void it("a tab key for another page leaves the cursor in the chat box", async () => {
+  const chat = document.createElement("textarea");
+  document.body.append(chat);
+  try {
+    const tabs = [blankPage("blank_5"), page("other_5", "Other")];
+    chat.focus();
+    const fake = installBridge({ ...STATE, tabs });
+    await render();
+    await act(async () => fake.emit({ ...STATE, tabs, typeIn: { tabId: "other_5", turn: 1 } }));
+    assert.ok(document.activeElement === chat);
+  } finally {
+    chat.remove();
+  }
+});
+
 void it("a tab shows its site's icon, and the globe when there is none or it is broken", async () => {
   const icon = "data:image/png;base64,iVBORw0KGgo=";
   const other = "data:image/png;base64,iVBORw0KGgp=";
