@@ -4963,6 +4963,7 @@
   "settings.mods.toggle_aria": "{name} चालू या बंद करें",
   "settings.mods.delete_aria": "{name} हटाएँ",
   "agent.subagent.background": "बैकग्राउंड में",
+  "agent.subagent.follow_up": "आगे का काम",
   "settings.secrets.empty": "कोई सहेजा गया सीक्रेट नहीं",
   "settings.secrets.empty_description": "API कुंजियाँ और टोकन यहाँ सहेजें। रन हर एक को केवल उन्हीं होस्ट को भेजते हैं जिन्हें आप अनुमति देते हैं।",
   "agent.slash.share": "यह चैट साझा करें",

@@ -4963,6 +4963,7 @@
   "settings.mods.toggle_aria": "Увімкнути або вимкнути {name}",
   "settings.mods.delete_aria": "Видалити {name}",
   "agent.subagent.background": "У фоні",
+  "agent.subagent.follow_up": "Продовження",
   "settings.secrets.empty": "Немає збережених секретів",
   "settings.secrets.empty_description": "Зберігайте тут ключі API і токени. Запуски надсилають кожен лише на дозволені вами хости.",
   "agent.slash.share": "Поділитися цим чатом",

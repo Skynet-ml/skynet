@@ -4963,6 +4963,7 @@
   "settings.mods.toggle_aria": "Attiva o disattiva {name}",
   "settings.mods.delete_aria": "Elimina {name}",
   "agent.subagent.background": "In background",
+  "agent.subagent.follow_up": "Seguito",
   "settings.secrets.empty": "Nessun segreto salvato",
   "settings.secrets.empty_description": "Salva qui chiavi API e token. Le esecuzioni inviano ciascuno solo agli host che consenti.",
   "agent.slash.share": "Condividi questa chat",

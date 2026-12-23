@@ -4963,6 +4963,7 @@
   "settings.mods.toggle_aria": "{name} のオン・オフを切り替え",
   "settings.mods.delete_aria": "{name} を削除",
   "agent.subagent.background": "バックグラウンドで実行中",
+  "agent.subagent.follow_up": "続きの作業",
   "settings.secrets.empty": "保存されたシークレットはありません",
   "settings.secrets.empty_description": "API キーやトークンをここに保存します。実行時は、許可したホストにのみ送信されます。",
   "agent.slash.share": "このチャットを共有",

@@ -308,6 +308,16 @@ void test("a background subagent shows its state, task, steps and own report, wi
   await view.unmount();
 });
 
+void test("a subagent's row marks a follow-up, and a first task has no mark", async () => {
+  const row = (args: Record<string, unknown>) =>
+    mount(<ToolCallRow call={call("subagent", { kind: "subagent", arguments: { task: "Go", ...args } })} />);
+  const [first, next] = [await row({ helper: null }), await row({ helper: "0123456789ab" })];
+  assert.doesNotMatch(first.container.textContent ?? "", /Follow-up/);
+  assert.match(next.container.textContent ?? "", /Follow-up/);
+  await first.unmount();
+  await next.unmount();
+});
+
 void test("a subagent without a report says so", async () => {
   const running = await open(backgroundAgent({ backgroundEnd: undefined, transcript: [] }));
   assert.match(running.container.textContent ?? "", /WorkingTask.*ResultNo result yet/);

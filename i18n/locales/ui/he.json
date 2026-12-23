@@ -4958,6 +4958,7 @@
   "agent.context.cached": "קלט שמור במטמון",
   "agent.context.cost": "עלות התשובה האחרונה",
   "agent.subagent.background": "פועל ברקע",
+  "agent.subagent.follow_up": "המשך",
   "settings.secrets.empty": "אין סודות שמורים",
   "settings.secrets.empty_description": "שמרו כאן מפתחות API ואסימונים. ריצות שולחות כל אחד מהם רק למארחים שאישרתם.",
   "optimizations.logs.empty_body": "הלוגים יופיעו כאן כשהאופטימיזציה תתחיל לרוץ.",

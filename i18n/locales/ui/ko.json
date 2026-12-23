@@ -4963,6 +4963,7 @@
   "settings.mods.toggle_aria": "{name} 켜기 또는 끄기",
   "settings.mods.delete_aria": "{name} 삭제",
   "agent.subagent.background": "백그라운드에서 실행 중",
+  "agent.subagent.follow_up": "후속 작업",
   "settings.secrets.empty": "저장된 시크릿이 없습니다",
   "settings.secrets.empty_description": "API 키와 토큰을 여기에 저장하세요. 실행은 각 항목을 허용한 호스트에만 보냅니다.",
   "agent.slash.share": "이 채팅 공유",

@@ -4963,6 +4963,7 @@
   "settings.mods.toggle_aria": "Activer ou désactiver {name}",
   "settings.mods.delete_aria": "Supprimer {name}",
   "agent.subagent.background": "En arrière-plan",
+  "agent.subagent.follow_up": "Suite",
   "settings.secrets.empty": "Aucun secret enregistré",
   "settings.secrets.empty_description": "Enregistrez ici vos clés d'API et jetons. Les exécutions envoient chacun uniquement aux hôtes que vous autorisez.",
   "agent.slash.share": "Partager ce chat",

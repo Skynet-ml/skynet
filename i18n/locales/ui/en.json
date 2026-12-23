@@ -4958,6 +4958,7 @@
   "agent.context.cached": "Cached input",
   "agent.context.cost": "Last reply cost",
   "agent.subagent.background": "In background",
+  "agent.subagent.follow_up": "Follow-up",
   "settings.secrets.empty": "No saved secrets",
   "settings.secrets.empty_description": "Save API keys and tokens here. Runs send each one only to the hosts you allow.",
   "optimizations.logs.empty_body": "Logs show here when the optimization starts to run.",

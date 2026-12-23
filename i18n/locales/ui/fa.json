@@ -4963,6 +4963,7 @@
   "settings.mods.toggle_aria": "روشن یا خاموش کردن {name}",
   "settings.mods.delete_aria": "حذف {name}",
   "agent.subagent.background": "در پس‌زمینه",
+  "agent.subagent.follow_up": "پیگیری",
   "settings.secrets.empty": "هیچ رازی ذخیره نشده است",
   "settings.secrets.empty_description": "کلیدهای API و توکن‌ها را اینجا ذخیره کنید. اجراها هر کدام را فقط به میزبان‌هایی که مجاز می‌کنید می‌فرستند.",
   "agent.slash.share": "اشتراک‌گذاری این گفتگو",

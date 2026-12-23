@@ -4963,6 +4963,7 @@
   "settings.mods.toggle_aria": "تشغيل {name} أو إيقافه",
   "settings.mods.delete_aria": "حذف {name}",
   "agent.subagent.background": "يعمل في الخلفية",
+  "agent.subagent.follow_up": "متابعة",
   "settings.secrets.empty": "لا توجد أسرار محفوظة",
   "settings.secrets.empty_description": "احفظ مفاتيح API والرموز هنا. ترسل عمليات التشغيل كل واحد منها فقط إلى المضيفين الذين تسمح بهم.",
   "agent.slash.share": "مشاركة هذه المحادثة",
