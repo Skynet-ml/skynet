@@ -132,6 +132,11 @@ export async function getPinned(raw: string, address: string, userAgent: string,
     // A shared agent could reuse a connection to an older address of the same host.
     send(url, { agent: false, headers: { "user-agent": userAgent }, signal, lookup: (_host, options, done) => (options.all ? done(null, [found]) : done(null, found.address, found.family)) }, resolve)
       .on("error", reject)
+      // Without this, Node drops the connection of a 101 answer and says nothing.
+      .on("upgrade", (_response, socket) => {
+        socket.destroy();
+        reject(new Error("The server gave no icon."));
+      })
       .end();
   });
   const status = response.statusCode ?? 0;
@@ -176,6 +181,13 @@ async function wayTo(raw: string, page: string, network: IconNetwork): Promise<{
  */
 export async function fetchIcon(raw: string, page: string, network: IconNetwork, signal: AbortSignal): Promise<string | null> {
   if (/^data:/i.test(raw)) return inlineIcon(raw);
+  // The proxy check, the name server and the request can each stay silent, so the signal ends the wait for all of them.
+  const stopped = new Promise<null>((resolve) => signal.addEventListener("abort", () => resolve(null), { once: true }));
+  return Promise.race([follow(raw, page, network, signal), stopped]);
+}
+
+/** Get the icon at this address, also through redirects. */
+async function follow(raw: string, page: string, network: IconNetwork, signal: AbortSignal): Promise<string | null> {
   let url = raw;
   try {
     for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {

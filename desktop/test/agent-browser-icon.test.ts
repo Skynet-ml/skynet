@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import net, { type AddressInfo } from "node:net";
 
 import { describe, expect, it, vi } from "vitest";
 
@@ -203,7 +203,33 @@ describe("fetchIcon", () => {
       server.closeAllConnections();
       server.close();
     }
-  });
+  }, 2_000);
+
+  it("ends a pinned request at an answer that is no icon answer, and closes the connection", async () => {
+    let answer = "";
+    const closed = vi.fn();
+    const server = net.createServer((socket) => {
+      socket.on("error", () => undefined).on("close", closed);
+      socket.once("data", () => (answer ? socket.write(answer) : socket.end()));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const ask = (signal: AbortSignal) => getPinned(`http://icon.invalid:${port}/`, "127.0.0.1", "Browser/1", 100, signal);
+    const open = new AbortController().signal;
+    try {
+      await expect(ask(open)).rejects.toThrow();
+      answer = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n";
+      await expect(ask(open)).rejects.toThrow("no icon");
+      answer = "HTTP/1.1 101 Switching Protocols\r\n\r\n";
+      expect(await ask(open)).toMatchObject({ status: 101 });
+      // This body never ends, so only the time limit ends it.
+      answer = "HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nab";
+      await expect(ask(AbortSignal.timeout(50))).rejects.toThrow();
+      await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(4));
+    } finally {
+      server.close();
+    }
+  }, 2_000);
 
   it("opens a new connection for each pinned request, never one to an older address", async () => {
     const opened = vi.fn();
@@ -288,7 +314,24 @@ describe("TabIcon", () => {
     } finally {
       timeout.mockRestore();
     }
-  });
+  }, 2_000);
+
+  it.each(["proxied", "resolve", "get"] as const)("asks for the next icon after the time limit when `%s` never answers", async (part) => {
+    const time = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(time.signal);
+    try {
+      const { network } = fakeNetwork({ [`${DOCS}favicon.ico`]: ok(png()) });
+      const silent = vi.fn(() => new Promise<never>(() => undefined));
+      const icon = new TabIcon({ ...network, [part]: (...args: [string]) => (args[0].includes("docs.test") ? network.get(args[0], 0, time.signal, null) : silent()) }, () => undefined);
+      icon.navigated(DOCS);
+      icon.offered(["https://cdn.test/a.png"]);
+      await vi.waitFor(() => expect(silent).toHaveBeenCalledTimes(1));
+      time.abort();
+      await vi.waitFor(() => expect(icon.of(DOCS)).toBe(asUrl(png())));
+    } finally {
+      timeout.mockRestore();
+    }
+  }, 2_000);
 
   it("uses the usual address when the page gives none, once for each page", async () => {
     const { network, asked } = fakeNetwork({ [`${DOCS}favicon.ico`]: ok(png()) });

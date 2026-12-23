@@ -106,6 +106,8 @@ export interface TabSummary {
   loading: boolean;
   /** The tab is in the agent's "Skynet" tab group: the agent opened or used it. */
   agent: boolean;
+  /** The tab opened for one address, such as a link or a popup, so the user has no address to type. */
+  addressed: boolean;
 }
 
 /** What the Browser tab of the web app shows. */
@@ -477,6 +479,8 @@ export class AgentBrowser {
   /** The closed tabs that Reopen closed tab brings back, newest last. */
   private readonly closed: ClosedTab[] = [];
   private readonly held = new Set<string>();
+  /** The tabs that opened for one address. */
+  private readonly addressed = new Set<string>();
   /** The chat that opened each agent tab. A tab that is not here is the user's. */
   private readonly owner = new Map<string, string>();
   /** The tab that each chat used last. */
@@ -524,6 +528,7 @@ export class AgentBrowser {
           active: tab.id === this.active,
           loading: tab.loading(),
           agent: this.isAgentTab(tab.id),
+          addressed: this.addressed.has(tab.id),
         },
       ];
     });
@@ -640,17 +645,18 @@ export class AgentBrowser {
    *
    * Args:
    *   agent: True when the agent opens it, so it joins the agent's tab group.
-   *   at: Where the tab goes: its strip index (the end by default), the chat that owns it, and
-   *     `behind` to leave the tab in front there.
+   *   at: Where the tab goes: its strip index (the end by default), the chat that owns it,
+   *     `behind` to leave the tab in front there, and `addressed` when it opens for one address.
    *
    * Returns:
    *   The new tab.
    */
-  newTab(agent = false, at: { index?: number; owner?: string; behind?: boolean } = {}): PageTab {
+  newTab(agent = false, at: { index?: number; owner?: string; behind?: boolean; addressed?: boolean } = {}): PageTab {
     if (this.tabs.size >= MAX_TABS) throw new ToolError(`The browser has ${MAX_TABS} tabs, the most it keeps. Close one first.`);
     const tab = this.host.create();
     this.tabs.set(tab.id, tab);
     if (at.owner !== undefined) this.owner.set(tab.id, at.owner);
+    if (at.addressed) this.addressed.add(tab.id);
     this.order.splice(at.index ?? this.order.length, 0, tab.id);
     if (agent) this.agentTabs.add(tab.id);
     this.normalize();
@@ -696,6 +702,7 @@ export class AgentBrowser {
     this.order.splice(index, 1);
     this.agentTabs.delete(id);
     this.held.delete(id);
+    this.addressed.delete(id);
     this.owner.delete(id);
     this.popupRoot.delete(id);
     if (this.active === id) {
@@ -715,7 +722,7 @@ export class AgentBrowser {
   async reopenClosed(): Promise<PageTab | null> {
     const last = this.closed.at(-1);
     if (!last) return null;
-    const tab = this.newTab(last.agent && this.agentTabs.size > 0, { index: Math.min(last.index, this.order.length) });
+    const tab = this.newTab(last.agent && this.agentTabs.size > 0, { index: Math.min(last.index, this.order.length), addressed: true });
     this.closed.pop();
     await this.open(tab, last.url);
     return tab;
@@ -733,7 +740,7 @@ export class AgentBrowser {
     const url = this.allowedUrl(raw);
     const root = this.popupRoot.get(opener) ?? opener;
     if ([...this.popupRoot.values()].filter((other) => other === root).length >= MAX_POPUPS) throw new ToolError("too many popups");
-    const tab = this.newTab(this.isAgentTab(opener), { owner: this.owner.get(opener), behind: this.active !== opener });
+    const tab = this.newTab(this.isAgentTab(opener), { owner: this.owner.get(opener), behind: this.active !== opener, addressed: true });
     this.popupRoot.set(tab.id, root);
     try {
       await tab.load(url);
@@ -766,7 +773,8 @@ export class AgentBrowser {
           : home && "url" in home
             ? home.url
             : null;
-        const fresh = this.newTab();
+        // After the user's own new tab, also one with a home page, the user can type an address at once.
+        const fresh = this.newTab(false, { addressed: Boolean(command.url) });
         // The tab shows at once; a slow or broken page must not hold back the pane.
         if (allowed) void fresh.load(allowed).then(() => this.changed(), () => this.changed());
         return;

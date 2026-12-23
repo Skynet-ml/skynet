@@ -276,7 +276,10 @@ function usePageBinding(
   }, [bridge, state, loaded, shown, tab.id, tab.ref]);
 }
 
-/** The Chrome-style address bar: the host strong and the rest muted until the user edits it. */
+/**
+ * The Chrome-style address bar: the host strong and the rest muted until the cursor is in it.
+ * It always shows the page's address, except while it holds text that the user typed.
+ */
 function Omnibox({
   url,
   onNavigate,
@@ -284,19 +287,33 @@ function Omnibox({
 }: {
   url: string;
   onNavigate: (url: string) => void;
-  inputRef: React.Ref<HTMLInputElement>;
+  inputRef: React.RefObject<HTMLInputElement | null>;
 }) {
-  const [address, setAddress] = React.useState("");
-  const [editing, setEditing] = React.useState(false);
-  React.useEffect(() => {
-    if (!editing) setAddress(addressText(url));
-  }, [url, editing]);
-  const parts = editing ? null : splitAddress(url);
+  const [focused, setFocused] = React.useState(false);
+  // The user's own text; null while there is none.
+  const [typed, setTyped] = React.useState<string | null>(null);
+  const address = typed ?? addressText(url);
+  // A page can arrive while the cursor waits here, as a home page does. The next key must
+  // replace its address, as after a click in the bar. An emptied bar holds no text to keep.
+  React.useLayoutEffect(() => setTyped((text) => text || null), [url]);
+  React.useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (typed === null && input && document.activeElement === input) input.select();
+  }, [url, typed, inputRef]);
+  // Another tab comes in front: a hidden bar has no cursor, and the browser may send no blur for it.
+  React.useLayoutEffect(
+    () => () => {
+      setFocused(false);
+      setTyped(null);
+    },
+    [],
+  );
+  const parts = focused || typed !== null ? null : splitAddress(url);
   const go = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const next = address.trim();
     if (!next) return;
-    setEditing(false);
+    setTyped(null);
     (document.activeElement as HTMLElement | null)?.blur();
     onNavigate(next);
   };
@@ -310,7 +327,7 @@ function Omnibox({
       )}
     >
       <span className="grid size-7 shrink-0 place-items-center text-muted-foreground">
-        {parts && url.startsWith("https:") ? (
+        {typed === null && url.startsWith("https:") ? (
           <Lock aria-hidden className="size-3.5" />
         ) : (
           <Info aria-hidden className="size-3.5" />
@@ -320,15 +337,15 @@ function Omnibox({
         <input
           ref={inputRef}
           value={address}
-          onChange={(event) => {
-            setEditing(true);
-            setAddress(event.target.value);
-          }}
+          onChange={(event) => setTyped(event.target.value)}
           onFocus={(event) => {
-            setEditing(true);
+            setFocused(true);
             event.currentTarget.select();
           }}
-          onBlur={() => setEditing(false)}
+          onBlur={() => {
+            setFocused(false);
+            setTyped(null);
+          }}
           placeholder={msg("agent.browser.address")}
           aria-label={msg("agent.browser.address")}
           spellCheck={false}
@@ -403,29 +420,36 @@ function BrowserPane({
     !cardHidden;
   // The page is a native view over the window, so it hides while a menu, card or dialog must show.
   const floating = useFloatingOpen();
-  const overlay = menuOpen || importOpen || clearOpen || cardShown || floating;
+  const covered = menuOpen || importOpen || clearOpen || floating;
+  const overlay = covered || cardShown;
   const page = tab.ref ? (state.tabs.find((t) => t.tabId === tab.ref) ?? null) : null;
   // A tab with no page yet shows the New tab page here, not the browser's empty white page.
   const blank = !page || !pageLabel(page);
   // Until the desktop app selects this tab's page, it would draw another tab's page in the box.
   usePageBounds(bridge, box, shown && !overlay && !blank && page?.active === true);
   const addressBar = React.useRef<HTMLInputElement>(null);
-  const greet = shown && !overlay && blank && page?.active === true ? page.tabId : null;
-  const byAgent = page?.agent === true;
+  // The user's new tab takes the cursor when it shows. A menu that opened the tab gives the cursor
+  // back as it closes, so the tab waits for that. The import card has no use for the cursor, so
+  // nothing waits for the card: the cursor would jump when the card closes.
+  const greet = shown && !covered && blank && page?.active === true ? page.tabId : null;
+  const uninvited = page?.agent === true || page?.addressed === true;
   React.useEffect(() => {
     if (!greet || greeted.has(greet)) return;
     greeted.add(greet);
-    if (!byAgent && !typing()) addressBar.current?.focus();
-  }, [greet, byAgent]);
+    if (!uninvited && !typing()) addressBar.current?.focus();
+  }, [greet, uninvited]);
   // The user pressed the key in a page, so the cursor in the chat box is an old one. The desktop
-  // app sends the next keys to this window, and they must not go to the chat.
-  const ask = shown && !overlay && page?.active === true ? state.typeIn : null;
-  const askKey = ask && ask.tabId === page?.tabId ? `${ask.tabId} ${ask.turn}` : null;
+  // app sends the next keys to this window, and they must not go to the chat. So this waits for
+  // nothing; an open dialog keeps the cursor by itself.
+  const ask = shown && page?.active === true ? state.typeIn : null;
+  const askTab = ask && ask.tabId === page?.tabId ? ask.tabId : null;
+  const askKey = askTab && `${askTab} ${ask?.turn}`;
   React.useEffect(() => {
-    if (!askKey || greeted.has(askKey)) return;
-    greeted.add(askKey);
+    if (!askTab || !askKey || greeted.has(askKey)) return;
+    // The key is also the one chance of its new tab.
+    greeted.add(askKey).add(askTab);
     addressBar.current?.focus();
-  }, [askKey]);
+  }, [askTab, askKey]);
 
   const run = React.useCallback<Run>(
     (command) => void bridge.command(command).catch(() => undefined),
