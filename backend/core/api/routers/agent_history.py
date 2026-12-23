@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal, cast
 from uuid import uuid4
@@ -61,6 +62,7 @@ from ...service_gateway.agents.cli_turn import (
 )
 from ...service_gateway.agents.generalist import ASK_USER_TOOL, cli_scratch_folder
 from ...service_gateway.agents.local_command_runner import LOST_APP_CLOSED, LOST_TIME_LIMIT
+from ...service_gateway.agents.subagents import lost_calls
 from ...service_gateway.embedding_pipeline.embeddings import get_embedder
 from ...storage.artifacts import release_conversation_artifacts
 from ...storage.models import (
@@ -216,6 +218,8 @@ class ConversationMessage(BaseModel):
     side_cents: float | None = None
     # The files attached to a user turn (id, name, kind), from router_metadata.
     media: list[dict[str, Any]] | None = None
+    # The models tagged in a user turn (value, label), from router_metadata.
+    model_tags: list[dict[str, Any]] | None = None
     # The row id; a compaction names the user message it starts at by this id.
     id: int | None = None
     created_at: datetime
@@ -926,6 +930,19 @@ def _end_lost_shells(detail: ConversationDetail) -> None:
             message.tool_calls = calls
 
 
+def _lost_reply(calls: list[dict[str, Any]], last: AgentMessageModel) -> ConversationMessage:
+    """Show the subagents of a turn that Skynet did not finish as a reply with no text.
+
+    Args:
+        calls: The turn's subagent calls.
+        last: The turn's last stored row.
+
+    Returns:
+        The reply. It has no id, because no row stores it.
+    """
+    return ConversationMessage(role="assistant", content="", tool_calls=calls, created_at=last.created_at)
+
+
 def conversation_detail(
     session: Session,
     row: AgentConversationModel,
@@ -953,8 +970,13 @@ def conversation_detail(
     )
     if run_started_at is not None:
         msgs = msgs[: _setup_end(msgs, _aware(run_started_at))]
+    lost = unanswered_helpers(msgs)
+    if turn_may_run(row):
+        lost.pop(len(msgs), None)
     messages = []
-    for m in msgs:
+    for index, m in enumerate(msgs):
+        if index in lost:
+            messages.append(_lost_reply(lost[index], msgs[index - 1]))
         meta = m.router_metadata if isinstance(m.router_metadata, dict) else {}
         messages.append(
             ConversationMessage(
@@ -974,10 +996,13 @@ def conversation_detail(
                 compaction=meta.get("compaction"),
                 side_cents=meta.get("side_cents"),
                 media=meta.get("media"),
+                model_tags=meta.get("model_tags"),
                 id=cast(int, m.id),
                 created_at=cast(datetime, m.created_at),
             )
         )
+    if len(msgs) in lost:
+        messages.append(_lost_reply(lost[len(msgs)], msgs[-1]))
     if run_started_at is not None:
         # The owner's later pins, archives, bindings and turns are not part of this run's setup.
         return ConversationDetail(
@@ -1070,6 +1095,32 @@ def kept_session_index(kept: list[AgentMessageModel], dropped_steer: bool) -> tu
     return None
 
 
+def unanswered_helpers(rows: Sequence[Any]) -> dict[int, list[dict[str, Any]]]:
+    """Find the subagents of turns that ended without a stored reply, because Skynet closed.
+
+    While a turn runs, its subagent calls are on its user row; the reply's row replaces them.
+
+    Args:
+        rows: The chat's rows in order, each with ``role`` and ``router_metadata``.
+
+    Returns:
+        For each such turn, the index after its last row, and its calls with their true end.
+    """
+    found: dict[int, list[dict[str, Any]]] = {}
+    calls: list[dict[str, Any]] = []
+    for index, row in enumerate(rows):
+        meta = row.router_metadata if isinstance(row.router_metadata, dict) else {}
+        if row.role == "user" and meta.get("steer"):
+            continue
+        if calls and row.role == "user":
+            found[index] = calls
+        helpers = meta.get("helpers")
+        calls = lost_calls(helpers) if row.role == "user" and isinstance(helpers, list) else []
+    if calls:
+        found[len(rows)] = calls
+    return found
+
+
 def is_steer(message: AgentMessageModel) -> bool:
     """Tell whether a stored row is a steer: a user message sent into a running turn.
 
@@ -1155,7 +1206,7 @@ def _fork_metadata(meta: Any, held: dict[str, str]) -> dict[str, Any] | None:
     """Copy one row's ``router_metadata`` for a fork, without the turn's cost.
 
     The compaction summary stays, because the fork's next turn needs it; only
-    its cost goes.
+    its cost goes. The subagents of a turn that still runs belong to the source chat.
 
     Args:
         meta: The source row's ``router_metadata``.
@@ -1166,7 +1217,7 @@ def _fork_metadata(meta: Any, held: dict[str, str]) -> dict[str, Any] | None:
     """
     if not isinstance(meta, dict):
         return None
-    copy = {key: value for key, value in meta.items() if key not in ("stats", "side_cents")}
+    copy = {key: value for key, value in meta.items() if key not in ("stats", "side_cents", "helpers")}
     if isinstance(copy.get("compaction"), dict):
         copy["compaction"] = {**copy["compaction"], "cents": None}
     if isinstance(copy.get("media"), list):

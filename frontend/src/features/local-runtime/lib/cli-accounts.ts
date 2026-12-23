@@ -118,9 +118,18 @@ export function chatAccount(data: CliAccounts | null, provider: string | null, p
   };
 }
 
-/** The Codex account whose model list the chat shows; empty for the default account's list. */
-export function codexAccountOf(data: CliAccounts | null, picks: Readonly<Record<string, string>>): string {
-  return picks["codex-cli"] || data?.chat["codex-cli"] || "";
+/**
+ * The accounts whose models and sign-in the model list shows, as the list's query. A CLI that
+ * is not named uses its default account. Claude Code has the same models for each account, so
+ * it is named only when there is a choice, and most chats then share one list.
+ */
+export function listAccountsOf(data: CliAccounts | null, picks: Readonly<Record<string, string>>): string {
+  const query = new URLSearchParams();
+  const codex = picks["codex-cli"] || data?.chat["codex-cli"];
+  if (codex) query.set("codex_account", codex);
+  const claude = picks["claude-code"] || data?.chat["claude-code"];
+  if (claude && (data?.accounts["claude-code"]?.length ?? 0) > 1) query.set("claude_account", claude);
+  return query.toString();
 }
 
 /**

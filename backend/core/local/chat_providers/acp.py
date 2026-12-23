@@ -39,6 +39,7 @@ import httpx
 
 from core.async_tasks import log_failure
 from core.local.chat_providers.base import (
+    COMMAND_NOTE_REFUSED,
     ApprovalDecision,
     ApprovalKind,
     ApprovalRequested,
@@ -58,6 +59,7 @@ from core.local.chat_providers.base import (
     ProviderModel,
     ReasoningDelta,
     SessionConfig,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolKind,
@@ -82,6 +84,8 @@ _INITIALIZE_TIMEOUT_SECONDS = 60.0
 _CANCEL_GRACE_SECONDS = 10.0
 _LATE_MODEL_OPTION_SECONDS = 5.0
 _STOP_GRACE_SECONDS = 3.0
+# The error code of the ACP specification for "sign in first".
+_AUTH_REQUIRED = -32000
 _STDOUT_LIMIT = 16 * 1024 * 1024
 _STDERR_TAIL = 4000
 _METHOD_NOT_FOUND = -32601
@@ -2038,11 +2042,15 @@ class AcpChatProvider:
                 await self._set_option_value(str(option.get("id")), effort)
                 return
 
-    async def _apply_interaction_mode(self, interaction_mode: InteractionMode) -> None:
+    async def _apply_interaction_mode(self, interaction_mode: InteractionMode, required: bool = False) -> None:
         """Switch to the CLI's plan mode, or out of a plan mode that the loaded session still has (T3 ``configureSession``).
 
         Args:
             interaction_mode: The turn's interaction mode.
+            required: Whether a plan turn needs a plan mode that the agent enforces.
+
+        Raises:
+            AcpError: When a required plan mode is not there.
         """
         available = [str(_record(mode).get("id")) for mode in self._modes.get("availableModes") or []]
         current = self._modes.get("currentModeId")
@@ -2055,11 +2063,14 @@ class AcpChatProvider:
             plan_mode = next((mode for mode in available if is_plan_mode_id(mode)), None)
             if plan_mode is not None and current != plan_mode:
                 await self._set_mode(plan_mode)
+            enforced = plan_mode is not None
             for option in plan_options:
                 values = [str(value.get("value")) for value in _select_values(option)]
                 choice = next((value for value in values if is_plan_mode_id(value)), None)
-                if choice is not None:
-                    await self._set_option_value(str(option.get("id")), choice)
+                if choice is not None and await self._set_option_value(str(option.get("id")), choice):
+                    enforced = True
+            if required and not enforced:
+                raise AcpError("this agent has no plan mode, so it could change files")
             return
         # T3 restores the mode that plan mode replaced; each turn here starts a new process, so a loaded session
         # that is still in plan mode goes to its first mode that is not a plan mode.
@@ -2109,12 +2120,14 @@ class AcpChatProvider:
             await self._open_session(config)
             self._mode, self._cwd = config.mode, config.cwd
             await self.apply_mode(config.mode)
-            await self._apply_interaction_mode(config.interaction_mode)
+            await self._apply_interaction_mode(config.interaction_mode, config.plan_required)
             await self._apply_model(config.model)
             await self._apply_effort(config.options.effort)
-            blocks = self.attachment_prompt(
-                self._wrap_prompt(prompt, config.interaction_mode, config.resume_id is not None), config.attachments
-            )
+            text = self._wrap_prompt(prompt, config.interaction_mode, config.resume_id is not None)
+            # A replay puts the earlier messages in front of the command, so there the note is plain text.
+            if config.command_note and not text.startswith("/"):
+                text = f"{text}\n\n{config.command_note}"
+            blocks = self.attachment_prompt(text, config.attachments)
         except (AcpError, OSError, KeyError, TypeError) as exc:
             # Like codex: a failed resume lets the caller run the turn again in a new session.
             failed = isinstance(exc, AcpResumeError)
@@ -2125,6 +2138,9 @@ class AcpChatProvider:
             # A Stop during the setup sends no prompt, so no tool runs after it.
             yield TurnCompleted(self._session_id or config.resume_id, "interrupted")
             return
+        # Only a new session takes the instructions, and only from an agent that has a field for them.
+        if config.command_note and text.startswith("/") and (config.resume_id or not self.session_meta(config)):
+            yield COMMAND_NOTE_REFUSED
         self._plan_turn, self._proposed, self._turn_text = config.interaction_mode == "plan", False, []
         self._prompting = True
         self._turn_ended = False
@@ -2387,7 +2403,9 @@ class AcpChatProvider:
                     with contextlib.suppress(TimeoutError):
                         await asyncio.wait_for(self._options_changed.wait(), _LATE_MODEL_OPTION_SECONDS)
                 return session_models(self._config_options, self._models)
-        except (AcpError, OSError, KeyError, TypeError):
+        except AcpError as exc:
+            return SignedOutModels() if exc.code == _AUTH_REQUIRED else []
+        except (OSError, KeyError, TypeError):
             return []
         finally:
             await self.close()

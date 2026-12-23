@@ -18,6 +18,7 @@ import type { ContextReport } from "@/shared/ui/agent/context-usage";
 import type { RawWorkspace } from "./chat-workspace";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { readServerSentEvents } from "@/shared/lib/sse";
+import { CONNECTION_LOST } from "./pending-tool-calls";
 import { dispatchGeneralistEvent, type SubagentPatch } from "./stream-events";
 import { announceWalletChange, apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
@@ -66,6 +67,8 @@ export interface GeneralistAgentRequest {
   media_ids?: string[];
   /** For each sent document original, the id of its file card (SKY-782). */
   media_cards?: Record<string, string>;
+  /** The models this message tags; the chat's agent gives each one its part as a subagent. */
+  model_tags?: Array<{ value: string; label: string }>;
   /** The repository or folder a new chat works in; the server saves it when the turn creates the chat. */
   workspace?: RawWorkspace;
   /** A local CLI model with `plan_mode`: "plan" makes the CLI write a plan and change nothing. */
@@ -342,7 +345,13 @@ async function streamAgentRoute(
     );
     return;
   }
+  // `done` or `error` ends the turn once. Whatever ends the stream after that changes nothing.
+  let finished = false;
   const processEvent = ({ event, data }: { event: string; data: Record<string, unknown> }) => {
+    if (event === "done" || event === "error") {
+      if (finished) return;
+      finished = true;
+    }
     dispatchGeneralistEvent(handlers, event, data, () =>
       msg("auto.features.agent.panel.lib.stream.literal.2"),
     );
@@ -352,10 +361,15 @@ async function streamAgentRoute(
   };
   try {
     await readServerSentEvents(res.body, processEvent);
+    // A clean close without either event says nothing about the turn, so its end is unknown.
+    if (!finished && !handlers.signal?.aborted) {
+      handlers.onError(msg("auto.features.agent.panel.lib.stream.literal.3"), CONNECTION_LOST);
+    }
   } catch (err) {
-    if ((err as Error)?.name !== "AbortError") {
+    if (!finished && (err as Error)?.name !== "AbortError") {
       handlers.onError(
         err instanceof Error ? err.message : msg("auto.features.agent.panel.lib.stream.literal.3"),
+        CONNECTION_LOST,
       );
     }
   } finally {
@@ -417,6 +431,22 @@ export async function stopCliSubagent(
     return body?.outcome === "cancelled" ? "cancelled" : "ended";
   } catch {
     return "failed";
+  }
+}
+
+/**
+ * Tell the server that the user stopped the turn. A stream that only closes looks like a closed
+ * app or a lost network, so the turn's open work would be saved as lost and not as stopped.
+ */
+export async function stopTurn(steerKey: string, source: ApiSource = "local"): Promise<void> {
+  try {
+    await fetchWithAuthRetry(agentUrl("/optimizations/generalist-agent/stop", source), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ steer_key: steerKey }),
+    });
+  } catch {
+    // The caller closes the stream next, which ends the turn too.
   }
 }
 

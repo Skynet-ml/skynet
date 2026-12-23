@@ -15,7 +15,7 @@ registerHooks({
 });
 
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-const { accountErrorKey, carriedAccounts, chatAccount, codexAccountOf, noteSignIn, pickedCliAccount } = await import("./cli-accounts.ts");
+const { accountErrorKey, carriedAccounts, chatAccount, listAccountsOf, noteSignIn, pickedCliAccount } = await import("./cli-accounts.ts");
 
 const account = (id: string, extra = {}) => ({ id, name: id, default: false, paused: false, ...extra });
 const data = (chat: Record<string, string> = {}): CliAccounts => ({
@@ -85,10 +85,16 @@ test("an account that is not known is asked for, also with one account, until a 
   assert.equal(chatAccount(data({ "claude-code": "gone" }), "claude-code")?.unreadable, false);
 });
 
-test("the Codex model list follows the pick, then the chat, then the default", () => {
-  assert.equal(codexAccountOf(null, {}), "");
-  assert.equal(codexAccountOf(data({ "codex-cli": "work" }), {}), "work");
-  assert.equal(codexAccountOf(data({ "codex-cli": "work" }), { "codex-cli": "first" }), "first");
+test("the model list follows the pick, then the chat, then the default", () => {
+  assert.equal(listAccountsOf(null, {}), "");
+  assert.equal(listAccountsOf(data({ "codex-cli": "work" }), {}), "codex_account=work");
+  assert.equal(listAccountsOf(data({ "codex-cli": "work" }), { "codex-cli": "first" }), "codex_account=first");
+  const both = data({ "claude-code": "work", "codex-cli": "work" });
+  assert.equal(listAccountsOf(both, {}), "codex_account=work&claude_account=work");
+  assert.equal(listAccountsOf(both, { "claude-code": "first" }), "codex_account=work&claude_account=first");
+  // With one account there is nothing to tell apart, so the chats share one list.
+  both.accounts["claude-code"] = both.accounts["claude-code"]!.slice(0, 1);
+  assert.equal(listAccountsOf(both, {}), "codex_account=work");
 });
 
 test("a chat that moves keeps its accounts and marks the ones that are not known", () => {

@@ -1,4 +1,6 @@
-/** The "@" menu's matching and insertion, as in Codex: skills, then files. */
+/** The "@" menu's matching and insertion: models, then skills and files as in Codex. */
+
+import type { ReactNode } from "react";
 
 /** The "@query" the caret sits at the end of, or null when there is none. */
 export function mentionAt(text: string, caret: number): { start: number; query: string } | null {
@@ -72,4 +74,69 @@ export function matchSkills(
     .sort((a, b) => a.r - b.r)
     .slice(0, limit)
     .map((x) => x.skill);
+}
+
+/** A model that the "@" menu lists. */
+export interface ModelMention {
+  /** The model id a request sends. */
+  value: string;
+  name: string;
+  /** Where it runs: its CLI, its saved key or Skynet credits. Empty when the list has one source. */
+  source: string;
+  /** The name its chip shows. */
+  label: string;
+  /** Its row's logo. */
+  icon?: ReactNode;
+  /** A CLI, not a model: it is signed out, so its row only says so and cannot be picked. */
+  signedOut?: boolean;
+}
+
+/** Lower case without accents, so "é" and "e" match. */
+const plain = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
+/** Whether a word of the text starts with the part; the middle of a word is no match. */
+const startsWord = (text: string, part: string) =>
+  new RegExp(`(^|[^\\p{L}\\p{N}])${part.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}`, "u").test(text);
+
+/**
+ * Models that match the query, name matches first, at most `limit`. An empty
+ * query lists the first `perSource` of each source, so every CLI shows.
+ */
+export function matchModels(
+  models: readonly ModelMention[],
+  query: string,
+  limit = 8,
+  perSource = 2,
+): ModelMention[] {
+  const q = plain(query);
+  if (!q) {
+    const seen = new Map<string, number>();
+    return models
+      .filter((model) => {
+        const count = seen.get(model.source) ?? 0;
+        seen.set(model.source, count + 1);
+        return count < perSource;
+      })
+      .slice(0, limit);
+  }
+  // Every word of the query must start a word: "@opus:codex" means Opus of Codex. A hyphen splits
+  // only as a second try, so "@gpt-6" finds the name that has it before every "gpt" with a "6".
+  const matches = (separator: RegExp) => {
+    const parts = q.split(separator).filter(Boolean);
+    const rank = (model: ModelMention) => {
+      const name = plain(model.name);
+      const all = plain(`${model.name} ${model.source} ${model.value}`);
+      if (!parts.length || !parts.every((part) => startsWord(all, part))) return -1;
+      if (name.startsWith(parts[0]!)) return 0;
+      return startsWord(name, parts[0]!) ? 1 : 2;
+    };
+    return models
+      .map((model) => ({ model, r: rank(model) }))
+      .filter((x) => x.r >= 0)
+      .sort((a, b) => a.r - b.r)
+      .slice(0, limit)
+      .map((x) => x.model);
+  };
+  const found = matches(/[:/]/);
+  return found.length ? found : matches(/[:/-]/);
 }

@@ -44,6 +44,8 @@ const stubs: Record<string, string> = {
     " if (chat) (globalThis.backgroundStops ??= []).push([id, chat]);" +
     " (globalThis.subagentStops ??= []).push(id); await globalThis.subagentGate;" +
     " return globalThis.subagentStopOutcome ?? 'cancelled'; };" +
+    "export const stopTurn = async (...args) => {" +
+    " (globalThis.turnStops ??= []).push(args); await globalThis.turnStopGate; };" +
     "export const prewarmHostCli = async () => {};",
   "../lib/conversation-api":
     "export const loadConversation = async () => ({ detail: globalThis.savedDetail ?? null });",
@@ -226,6 +228,27 @@ test("a dropped stream fails the running call but keeps its live output (SKY-100
   }
 });
 
+for (const code of ["connection_lost", undefined]) {
+  test(`open work ends as ${code ?? "failed"} on screen, as a reload shows it`, async () => {
+    const { agent, calls, act, unmount } = await mount();
+    try {
+      await act(() => agent().send("one"));
+      const h = calls[0]!.handlers;
+      await act(() => h.onToolStart!({ id: "a", tool: "subagent", kind: "subagent", arguments: {} }));
+      await act(() => h.onToolStart!({ id: "b", tool: "exec_command", kind: "command", arguments: {} }));
+      await act(() => h.onError!("the stream ended", code));
+      const rows = agent().messages.at(-1)!.toolCalls!;
+      const end = code ? ["lost", code] : [undefined, undefined];
+      assert.deepEqual(
+        rows.map((row) => [row.status, row.payload?.backgroundEnd, row.payload?.backgroundReason]),
+        [["error", ...end], [code ? "done" : "error", ...end]],
+      );
+    } finally {
+      await unmount();
+    }
+  });
+}
+
 test("the live output keeps only its newest LIVE_OUTPUT_MAX_CHARS (SKY-1006)", () => {
   const live = tailOutput("a".repeat(LIVE_OUTPUT_MAX_CHARS), "bcd", false);
   assert.equal(live.length, LIVE_OUTPUT_MAX_CHARS);
@@ -383,6 +406,57 @@ test("a stream that ends in an error but stays open counts against the cap", asy
     assert.equal(calls.length, 5);
     assert.equal(calls[0]!.handlers.signal.aborted, true);
   } finally {
+    await unmount();
+  }
+});
+
+test("a user's stop reaches the server before the stream closes, and an unmount sends none", async () => {
+  const g = globalThis as { turnStops?: unknown[][]; turnStopGate?: Promise<void> };
+  g.turnStops = [];
+  let answer = () => {};
+  g.turnStopGate = new Promise((resolve) => (answer = resolve));
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("one"));
+    await act(() => calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "one" }));
+    await act(() => calls[0]!.handlers.onToolStart!({ id: "t1", tool: "exec_command", arguments: {} }));
+    await act(() => agent().stop());
+    assert.equal(agent().status, "idle", "the chat does not wait for the server");
+    assert.deepEqual(g.turnStops, [[calls[0]!.req.steer_key, "local"]]);
+    assert.equal(calls[0]!.handlers.signal.aborted, false, "a close before the stop would read as a lost connection");
+    await act(() => answer());
+    assert.equal(calls[0]!.handlers.signal.aborted, true);
+
+    // A turn that the server did not start has nothing to stop, and must not start later.
+    await act(() => agent().send("two"));
+    await act(() => agent().stop());
+    assert.equal(calls[1]!.handlers.signal.aborted, true);
+
+    await act(() => agent().send("three"));
+    await act(() => calls[2]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "one" }));
+  } finally {
+    await unmount();
+    delete g.turnStopGate;
+  }
+  assert.equal(calls[2]!.handlers.signal.aborted, true);
+  assert.equal(g.turnStops.length, 1);
+});
+
+test("a stop that gets no answer still closes the stream", async (t) => {
+  const g = globalThis as { turnStopGate?: Promise<void> };
+  g.turnStopGate = new Promise(() => {});
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("one"));
+    await act(() => calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "one" }));
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    agent().stop();
+    assert.equal(calls[0]!.handlers.signal.aborted, false);
+    t.mock.timers.tick(2_000);
+    assert.equal(calls[0]!.handlers.signal.aborted, true);
+  } finally {
+    t.mock.timers.reset();
+    delete g.turnStopGate;
     await unmount();
   }
 });
@@ -1925,3 +1999,32 @@ for (const outcome of ["ended", "unknown"]) {
     }
   });
 }
+test("a turn sends its tagged models, and an edit and a retry send them again", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const modelTags = [{ value: "codex-cli/gpt", label: "GPT-6 · Codex" }];
+  try {
+    await act(() => agent().send("ask GPT-6", undefined, { modelTags }));
+    assert.deepEqual(calls[0]!.req.model_tags, modelTags);
+    assert.deepEqual(agent().messages[0]?.modelTags, modelTags);
+    await act(() => {
+      calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "ask" });
+      calls[0]!.handlers.onDone!(done);
+    });
+    await act(() => agent().editAndResend(0, "ask GPT-6 again"));
+    assert.deepEqual(calls[1]!.req.model_tags, modelTags);
+    await act(() => agent().retry());
+    assert.deepEqual(calls[2]!.req.model_tags, modelTags);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a turn with no tagged models sends none, whatever its text says", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("ask @GPT-6"));
+    assert.equal("model_tags" in calls[0]!.req, false);
+  } finally {
+    await unmount();
+  }
+});

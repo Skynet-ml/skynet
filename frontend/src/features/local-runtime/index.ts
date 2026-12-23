@@ -13,6 +13,7 @@ export {
   HOST_CLI_PROVIDERS,
   isHostCliModelId,
   menuModelGroup,
+  modelMentions,
   menuPickState,
   type MenuSide,
   ownKeyName,

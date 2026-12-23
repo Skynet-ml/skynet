@@ -10,6 +10,7 @@ import asyncio
 import json
 import time
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -390,3 +391,104 @@ async def test_replies_that_the_client_already_shows_are_not_given_twice(
     known = [agent_mod.ChatTurn.model_validate(turn) for turn in [*_KNOWN, {"role": "assistant", "content": "own"}]]
     turns = agent_mod._with_wake_replies(_Store(switching.engine), switching.conversation_id, known)
     assert [turn.content for turn in turns] == ["one", "first", *wake]
+
+
+async def test_a_wake_reply_that_is_stored_late_keeps_its_place(switching: _SwitchingChat) -> None:
+    """A late reply has the highest id and a time before the newer message; the new session still gets it.
+
+    Args:
+        switching: The chat.
+    """
+    await switching.owe()
+    now = datetime.now(UTC) + timedelta(minutes=1)
+    rows = [
+        ("user", agent_mod._WAKE_MARK, now),
+        ("user", "two", now + timedelta(seconds=2)),
+        ("assistant", "own", now + timedelta(seconds=1)),
+    ]
+    with Session(switching.engine) as session:
+        for role, content, at in rows:
+            session.add(
+                AgentMessageModel(conversation_id=switching.conversation_id, role=role, content=content, created_at=at)
+            )
+            session.flush()
+        session.commit()
+    known = [agent_mod.ChatTurn.model_validate(turn) for turn in [*_KNOWN, {"role": "user", "content": "two"}]]
+    turns = agent_mod._with_wake_replies(_Store(switching.engine), switching.conversation_id, known)
+    assert [turn.content for turn in turns] == ["one", "first", "own", "two"]
+
+
+def _background_start(call_id: str, tool: str) -> list[dict[str, Any]]:
+    """Build the lines of a call that starts background work and returns at once.
+
+    Args:
+        call_id: The call.
+        tool: ``Agent`` or ``Bash``.
+
+    Returns:
+        The call, the start of its task and its result.
+    """
+    inputs = {"command": "sleep 9"} if tool == "Bash" else {"description": "Look", "prompt": "Look."}
+    call = {"type": "tool_use", "id": call_id, "name": tool, "input": {**inputs, "run_in_background": True}}
+    result = {"type": "tool_result", "tool_use_id": call_id, "content": "started", "is_error": False}
+    common = {"session_id": "sess-1", "parent_tool_use_id": None}
+    return [
+        {**common, "type": "assistant", "message": {"role": "assistant", "content": [call]}},
+        _task_line("task_started"),
+        {**common, "type": "user", "message": {"role": "user", "content": [result]}},
+    ]
+
+
+def _background(event: dict[str, Any]) -> tuple[str, str] | None:
+    """Read the stored end of a call that runs in the background.
+
+    Args:
+        event: The stored call.
+
+    Returns:
+        The end and its reason, or ``None`` while no end is stored.
+    """
+    payload = event["payload"]
+    return (payload["backgroundEnd"], payload.get("backgroundReason")) if "backgroundEnd" in payload else None
+
+
+@pytest.mark.parametrize("tool", ["Agent", "Bash"])
+@pytest.mark.parametrize("action", ["switch", "sign_out", "remove"])
+async def test_open_background_work_of_the_left_account_stores_a_true_end(
+    switching: _SwitchingChat, action: str, tool: str
+) -> None:
+    """The work stops with its account's CLI, so its call never stays open and never shows as completed.
+
+    Args:
+        switching: The chat.
+        action: How the chat leaves the account.
+        tool: The kind of the open work.
+    """
+    first = asyncio.create_task(switching.send("one", conversation_id=None, cli_account=switching.work))
+    await _until(lambda: switching.fed.prompts() == 1)
+    switching.fed.feed(_INIT, *_background_start("tu_a", tool), _said("first"), _RESULT, _SUGGESTION)
+    stream = await asyncio.wait_for(first, 10)
+    switching.conversation_id = json.loads(stream.split("data: ", 1)[1].split("\n", 1)[0])["conversation_id"]
+    old = claude._live["sess-1"]
+
+    def ends() -> list[tuple[str, str] | None]:
+        """Read the stored ends of the chat's calls.
+
+        Returns:
+            One entry for each call.
+        """
+        with Session(switching.engine) as session:
+            rows = session.query(AgentMessageModel).order_by(AgentMessageModel.id).all()
+            return [_background(call) for row in rows for call in row.tool_calls or []]
+
+    assert ends() == [None]
+    if action == "switch":
+        again = switching.send("two", cli_account=cli_accounts.FIRST, chat_history=_KNOWN)
+        await switching.answer(asyncio.create_task(again))
+    elif action == "sign_out":
+        await cli_accounts.sign_out(_CLAUDE, switching.work)
+    else:
+        await cli_accounts.remove(_CLAUDE, switching.work)
+    await _until(lambda: ends() != [None])
+    assert ends() == [("lost", "settings_changed" if action == "switch" else "signed_out")]
+    assert await _gone(old.proc.pid)

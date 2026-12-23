@@ -6,6 +6,7 @@ A fake provider stands in for Claude Code or Codex and records each session conf
 from __future__ import annotations
 
 import asyncio
+import json
 import shutil
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -367,6 +368,62 @@ async def test_a_subagent_uses_the_account_of_its_chat(monkeypatch: pytest.Monke
     with pytest.raises(ServiceError) as error:
         await _send("codex-cli", None, tmp_path, account_chat=chat, subagent=True)
     assert error.value.code == "agent.cli.account_paused"
+
+
+@_BOTH
+async def test_a_helper_with_its_own_session_follows_the_chats_account(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str
+) -> None:
+    """A helper resumes its session on the chat's account; after a switch it starts a new one with its history."""
+    factory = _install(monkeypatch, provider)
+    work = cli_accounts.add(provider, "Work").id
+    chat = tmp_path / "chat"
+    helper = cli_turn.helper_session_file(chat / "cli-session.json", "h1", 0)
+    restarts: list[int] = []
+    stored: list[str] = []
+    cli_accounts.remember(provider, FIRST, chat)
+    for task, account in enumerate((FIRST, FIRST, work, work)):
+        cli_accounts.remember(provider, account, chat)
+        await cli_turn.run_host_cli_turn(
+            _program(),
+            model=f"{provider}/m1",
+            cwd=tmp_path,
+            mode=ChatMode.SUPERVISED,
+            system_prompt="Be brief.",
+            history=_HISTORY,
+            fields={"wizard_state": "{}", "user_message": "hi"},
+            state_file=helper,
+            emit=lambda _event: None,
+            approve=_never,
+            turn_settings=CliTurnSettings(account_chat=chat, subagent=True),
+            keep_alive=False,
+            keep_session=True,
+            on_restart=lambda task=task: restarts.append(task),
+        )
+        stored.append(json.loads(helper.read_text(encoding="utf-8"))["account"])
+    configs = _configs(factory)
+    folder = cli_accounts.folder_env(provider, work)
+    assert [folder.items() <= config.env.items() for config in configs] == [False, False, True, True]
+    assert [config.resume_id for config in configs] == [None, "s-1", None, "s-1"]
+    assert restarts == [0, 2]
+    assert stored == ["default", "default", work, work]
+    # Only the user sets an account, and only in the chat's own folder.
+    assert not (helper.parent / "cli-accounts.json").exists()
+
+
+async def test_a_helper_with_its_own_session_refuses_a_damaged_choice_of_the_chat(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The helper's own folder has no choice, so the chat's unreadable one must stop it, not the default."""
+    factory = _install(monkeypatch, "claude-code")
+    cli_accounts.add("claude-code", "Work")
+    chat = tmp_path / "chat"
+    content = _damage(chat / "cli-accounts.json")
+    with pytest.raises(ServiceError) as error:
+        await _send("claude-code", chat / "helpers" / "h1", tmp_path, account_chat=chat, subagent=True)
+    assert error.value.code == "agent.cli.account_choice_unreadable"
+    assert factory.sessions == []
+    assert (chat / "cli-accounts.json").read_bytes() == content
 
 
 def _damage(path: Path) -> bytes:

@@ -114,19 +114,24 @@ def create_local_runtime_router() -> APIRouter:
         return {"skills": [{"name": skill.name, "description": skill.description} for skill in skills]}
 
     @router.get("/local/host-cli/models", include_in_schema=False, dependencies=[Depends(require_local_mode)])
-    async def host_cli_models(user: AuthenticatedUserDep, codex_account: str | None = None) -> dict[str, Any]:
+    async def host_cli_models(
+        user: AuthenticatedUserDep, codex_account: str | None = None, claude_account: str | None = None
+    ) -> dict[str, Any]:
         """List the models of every host CLI chat provider installed on this Mac.
 
         Args:
             user: The signed-in local user.
             codex_account: The Codex account of the open chat, or ``None`` for the default.
+            claude_account: The Claude Code account of the open chat, or ``None`` for the default.
 
         Returns:
             ``{models: [{value, label, provider, provider_label, reasoning_efforts, capabilities}, ...]}``,
             grouped by provider; a CLI that is not installed or fails adds no rows. ``capabilities``
             is the sorted list of the provider's optional features (``steer``, ``user_input`` and so on).
+            ``signed_out`` is ``[{provider, provider_label}, ...]``, the CLIs that nobody is signed in to.
         """
-        return {"models": await registry.host_cli_models(codex_account)}
+        models, signed_out = await registry.host_cli_listing(codex_account, claude_account)
+        return {"models": models, "signed_out": signed_out}
 
     @router.get("/local/host-cli/providers", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     async def host_cli_providers(user: AuthenticatedUserDep) -> dict[str, Any]:

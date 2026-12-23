@@ -929,6 +929,82 @@ void test("each attached file's original gets the id of its own draft card (SKY-
   }
 });
 
+const TAG_MODELS = [
+  { value: "claude-code/opus", name: "Opus 5.5", source: "Claude Code", label: "Opus 5.5 · Claude Code" },
+  { value: "codex-cli/gpt", name: "GPT-6", source: "Codex", label: "GPT-6 · Codex" },
+];
+
+void test("a model picked in the @ menu goes to onPickModel and leaves its plain name", async () => {
+  const picked: string[] = [];
+  const composer = await mount("", false, undefined, ["src/opus.py"], {
+    models: TAG_MODELS,
+    onPickModel: (model) => picked.push(model.value),
+  });
+  await React.act(async () => composer.editor.focus());
+  await composer.type("ask @op");
+  const list = document.querySelector('[aria-label="Models, skills and files"]');
+  const rows = [...(list?.querySelectorAll('[role="option"]') ?? [])].map((r) => r.textContent);
+  assert.equal(rows.length, 2, "the model and the file both match");
+  assert.match(rows[0]!, /Opus 5\.5.*Claude Code/);
+  await composer.press("Enter");
+  assert.equal(composer.value(), "ask Opus 5.5 ");
+  assert.deepEqual(picked, ["claude-code/opus"]);
+  await composer.unmount();
+});
+
+void test("a signed-out CLI has one row in the @ menu that no click and no key picks", async () => {
+  const picked: string[] = [];
+  const cli = { value: "kiro/", name: "Kiro", source: "Kiro", label: "Kiro", signedOut: true };
+  const composer = await mount("", false, undefined, ["src/kirov.py"], {
+    models: [...TAG_MODELS, cli],
+    onPickModel: (model) => picked.push(model.value),
+  });
+  await React.act(async () => composer.editor.focus());
+  const options = () => [...(listbox()?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])];
+  await composer.type("ask @kiro");
+  assert.equal(options().length, 2, "the CLI and the file both match");
+  const row = options()[0]!;
+  assert.match(row.textContent ?? "", /^Kiro.+/, "the row says why it is closed");
+  assert.equal(row.getAttribute("aria-disabled"), "true");
+  await React.act(async () => {
+    row.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    row.click();
+  });
+  assert.equal(composer.value(), "ask @kiro");
+  await composer.press("Enter");
+  assert.match(composer.value(), /src\/kirov\.py/, "Enter picks the file, the first row that can be picked");
+  assert.deepEqual(picked, []);
+  await composer.unmount();
+});
+
+void test("Escape keeps the @ menu closed while the same @query grows", async () => {
+  const composer = await mount("", false, undefined, undefined, { models: TAG_MODELS });
+  await React.act(async () => composer.editor.focus());
+  await composer.type("ask @o");
+  assert.ok(listbox());
+  await composer.press("Escape");
+  assert.equal(listbox(), null);
+  await composer.type("ask @op");
+  assert.equal(listbox(), null, "the same @query stays closed");
+  await composer.type("ask @op and @gp");
+  assert.ok(listbox(), "a new @ opens the menu again");
+  await composer.unmount();
+});
+
+void test("typed text that looks like a tag tags nothing", async () => {
+  const picked: string[] = [];
+  const composer = await mount("", false, undefined, undefined, {
+    models: TAG_MODELS,
+    onPickModel: (model) => picked.push(model.value),
+  });
+  await React.act(async () => composer.editor.focus());
+  await composer.type("ask @GPT-6 now");
+  await composer.press("Enter");
+  assert.deepEqual(composer.sent, ["submit"]);
+  assert.deepEqual(picked, []);
+  await composer.unmount();
+});
+
 void test("Enter sends by default; with Cmd+Enter chosen, Enter adds a line and Cmd+Enter sends", async () => {
   const usual = await mount("hi", false);
   await usual.press("Enter");

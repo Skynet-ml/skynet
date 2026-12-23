@@ -11,17 +11,24 @@ import json
 import os
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from ...service_gateway.agents.subagents import SUBAGENT_TOOL
+from ...storage.models import AgentConversationModel
+from ..routers.agent_history import conversation_detail
 
 _BACKEND = Path(__file__).parents[3]
 # The Mac app waits 15 s. A shell needs at most 2 s of grace, so a much lower limit must hold.
@@ -48,6 +55,111 @@ with (
     app = create_app(registry=ServiceRegistry())
     app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username="u", role="user", groups=())
     uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]), log_level="warning")
+"""
+
+# The real app, response, stop route, save and signals. Only the turn's events are fake: a helper and a command
+# that work on. Chat c has a user's turn, and chat w has a turn that a background end started.
+_TURN_SERVER = """
+import asyncio, sys, time
+from unittest.mock import patch
+import uvicorn
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from core.api.app import create_app
+from core.api.auth import AuthenticatedUser, get_authenticated_user
+from core.api.routers import generalist_agent as agent
+from core.api.routers._helpers import sse_from_events
+from core.api.tests.test_app_integration import _make_mock_job_store, _make_mock_worker
+from core.api.tests.test_generalist_persistence import _StubStore, _helper_start
+from core.config import settings
+from core.registry import ServiceRegistry
+from core.service_gateway.agents.chat_stop import TurnEnd
+from core.storage.models import AgentConversationModel, AgentMessageModel, Base
+
+settings.local_mode = sys.argv[2] == "local"
+engine = create_engine("sqlite:///" + sys.argv[3])
+Base.metadata.create_all(engine)
+agent.queue_conversation_embed = lambda *args, **kwargs: None
+with Session(engine) as session:
+    # A second process on the same database is another API task.
+    for row, chat in enumerate("" if session.get(AgentConversationModel, "c") else "cw", 1):
+        session.add(AgentConversationModel(id=chat, username="u", title="hi"))
+        session.add(AgentMessageModel(id=row, conversation_id=chat, role="user", content="ask"))
+    session.commit()
+
+_, _, mode, _, written, write, failure = sys.argv
+store_reply = agent._persist_assistant_turn
+
+def persist(*args, **kwargs):
+    if write == "fails":
+        raise RuntimeError("no database")
+    if write == "slow":
+        time.sleep(0.5)
+    try:
+        return store_reply(*args, **kwargs)
+    finally:
+        with open(sys.argv[3] + ".ended", "a") as ended:
+            ended.write("x")
+
+agent._persist_assistant_turn = persist
+
+async def turn():
+    try:
+        yield _helper_start("a" * 12)
+        if written == "reply":
+            yield {"event": "message_patch", "data": {"chunk": "The reply"}}
+        command = {"id": "s", "tool": "shell", "kind": "command", "arguments": {"command": "sleep 9"}}
+        yield {"event": "tool_start", "data": command}
+        yield {"event": "tool_start", "data": {"id": "t", "tool": "lookup", "arguments": {}}}
+        if failure == "fails":
+            await asyncio.sleep(0.2)
+            yield {"event": "error", "data": {"error": "limit reached"}}
+        else:
+            await asyncio.sleep(3600)
+    finally:
+        # Blocking, because a cancelled scope ends each wait at once. Signal handlers still run.
+        time.sleep(0.6)
+
+async def closed():
+    pass
+
+async def stream(chat: str = "c"):
+    end = TurnEnd(owner="u", steer_key="key-" + chat)
+    events = agent._wrap_with_persistence(
+        turn(),
+        job_store=_StubStore(engine),
+        conversation_id=chat,
+        title="hi",
+        user_message_id=1 + "cw".index(chat),
+        wake=chat == "w",
+        turn_end=end,
+    )
+    return agent._TurnStreamingResponse(
+        sse_from_events(events), chat, (events,), closed, turn_end=end, media_type="text/event-stream"
+    )
+
+# The store steps of a send and of an edit, in the order and under the lock of the chat route.
+def send(edit: bool = False):
+    with Session(engine) as session:
+        session.get(AgentConversationModel, "c", with_for_update={"key_share": True})
+        if edit:
+            agent._discard_from_user_turn(None, "c", "ask", 0, session=session)
+        agent._persist_user_turn(None, "c", "new", session=session)
+        session.commit()
+    return {}
+
+job_store = _make_mock_job_store()
+# The hosted app reads a stop of another API task from its database.
+job_store.engine = engine
+with (
+    patch("core.api.app.get_job_store", return_value=job_store),
+    patch("core.api.app.get_worker", return_value=_make_mock_worker()),
+):
+    app = create_app(registry=ServiceRegistry())
+    app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username="u", role="user", groups=())
+    app.add_api_route("/test-turn", stream)
+    app.add_api_route("/test-send", send)
+    uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]), log_level="warning", timeout_graceful_shutdown=5)
 """
 
 
@@ -97,12 +209,14 @@ class _Server:
         return time.monotonic() - start
 
 
-@pytest.fixture
-def server(tmp_path: Path) -> Iterator[_Server]:
-    """Start the local-mode backend on a free port with an empty home folder.
+@contextlib.contextmanager
+def _running(tmp_path: Path, script: str, *args: str) -> Generator[_Server]:
+    """Start a backend on a free port with an empty home folder.
 
     Args:
         tmp_path: The test's folder.
+        script: The backend's code.
+        *args: The code's arguments after the port.
 
     Yields:
         The running server.
@@ -118,7 +232,7 @@ def server(tmp_path: Path) -> Iterator[_Server]:
         "SHELL": "/bin/bash",
         "PYTHONPATH": str(_BACKEND),
     }
-    process = subprocess.Popen([sys.executable, "-c", _SERVER, str(port)], cwd=_BACKEND, env=env)
+    process = subprocess.Popen([sys.executable, "-c", script, str(port), *args], cwd=_BACKEND, env=env)
     found = _Server(process, port)
     try:
         deadline = time.monotonic() + 90
@@ -137,6 +251,20 @@ def server(tmp_path: Path) -> Iterator[_Server]:
         if process.poll() is None:
             process.kill()
             process.wait()
+
+
+@pytest.fixture
+def server(tmp_path: Path) -> Iterator[_Server]:
+    """Start the local-mode backend.
+
+    Args:
+        tmp_path: The test's folder.
+
+    Yields:
+        The running server.
+    """
+    with _running(tmp_path, _SERVER) as found:
+        yield found
 
 
 def _prompt_offset(server: _Server) -> int:
@@ -228,3 +356,179 @@ def test_agent_wait_does_not_keep_a_job_alive(server: _Server, tmp_path: Path, s
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.kill(job, signal.SIGKILL)
+
+
+@pytest.mark.parametrize("mode", ["local", "hosted"])
+@pytest.mark.parametrize("written", ["nothing", "reply"])
+def test_a_quit_stores_a_running_helper_as_lost(tmp_path: Path, mode: str, written: str) -> None:
+    """The stop signal cuts the open turn off: its helper is lost, as after a crash, and its other call failed."""
+    database = tmp_path / "chat.db"
+    with (
+        _running(tmp_path, _TURN_SERVER, mode, str(database), written, "works", "none") as server,
+        urllib.request.urlopen(server.base + "/test-turn", timeout=90) as reply,
+    ):
+        assert any(b"lookup" in line for line in reply)
+        server.stop(signal.SIGTERM)
+    with contextlib.closing(sqlite3.connect(database)) as rows:
+        ((content, stored),) = rows.execute(
+            "SELECT content, tool_calls FROM agent_messages WHERE role = 'assistant'"
+        ).fetchall()
+    helper, _command, lookup = json.loads(stored)
+    assert content == ("The reply" if written == "reply" else "")
+    assert (helper["status"], helper["payload"]["backgroundEnd"], helper["payload"]["backgroundReason"]) == (
+        "error",
+        "lost",
+        "app_closed",
+    )
+    assert lookup["status"] == "error"
+    assert "backgroundEnd" not in (lookup["payload"] or {})
+
+
+def _shown_calls(database: Path, chat: str) -> dict[str, tuple[Any, ...]]:
+    """Read a chat's calls as a reload shows them after the restart.
+
+    Args:
+        database: The database file.
+        chat: The chat.
+
+    Returns:
+        By tool: the status, whether the user stopped it, and its background end and reason.
+    """
+    engine = create_engine(f"sqlite:///{database}")
+    with Session(engine) as session:
+        conversation = session.get_one(AgentConversationModel, chat)
+        conversation.activity = conversation.activity_at = None
+        messages = conversation_detail(session, conversation).messages
+        calls = [message for message in messages if message.role == "assistant"][-1].tool_calls or []
+        session.rollback()
+    engine.dispose()
+    keys = ("stopped", "backgroundEnd", "backgroundReason")
+    return {call["tool"]: (call["status"], *((call["payload"] or {}).get(key) for key in keys)) for call in calls}
+
+
+# By cause and tool: the status, whether the user stopped it, and its background end and reason. The web app's
+# test of the live rows reads the same file, so the live view and a reload cannot differ.
+_SHOWN = {
+    cause: {tool: tuple(end) for tool, end in rows.items()}
+    for cause, rows in json.loads(Path(__file__).with_name("turn_end_rows.json").read_text()).items()
+}
+
+
+@pytest.mark.parametrize("write", ["works", "slow", "fails"])
+@pytest.mark.parametrize(
+    ("mode", "acts", "cause"),
+    [
+        ("local", ["quit"], "app_closed"),
+        ("local", ["leave", 0, "quit"], "app_closed"),
+        ("local", ["leave", 0.005, "quit"], "app_closed"),
+        ("hosted", ["leave", 0.005, "quit"], "app_closed"),
+        ("local", ["leave", 0.2, "quit"], "app_closed"),
+        ("local", ["leave", 3, "quit"], "connection_lost"),
+        ("local", ["stop", 0.1, "quit"], "stopped"),
+        ("hosted", ["stop", 0.1, "quit"], "stopped"),
+        ("local", ["stop", 0, "leave", 3, "quit"], "stopped"),
+        ("local", ["error", 0.1, "quit"], "failed"),
+        ("local", ["error", 0, "leave", 0.1, "quit"], "failed"),
+    ],
+    ids=lambda value: "-".join(map(str, value)) if isinstance(value, list) else None,
+)
+def test_the_first_cause_of_a_turns_end_decides_every_open_row(
+    tmp_path: Path, mode: str, acts: list[str | float], cause: str, write: str
+) -> None:
+    """A second cause during the clean-up changes nothing, also when the save is slow or fails.
+
+    Only a stop signal makes a lost connection exact, and only while the turn still ends.
+
+    Args:
+        tmp_path: The test's folder.
+        mode: The backend's mode.
+        acts: What happens to both turns, with the seconds between.
+        cause: The cause that the rows must show.
+        write: How the database takes the reply.
+    """
+    database = tmp_path / "chat.db"
+    failure = "fails" if "error" in acts else "none"
+    with _running(tmp_path, _TURN_SERVER, mode, str(database), "reply", write, failure) as server:
+        port = int(server.base.rsplit(":", 1)[1])
+        clients = [socket.create_connection(("127.0.0.1", port), timeout=30) for _ in "cw"]
+        for chat, client in zip("cw", clients, strict=True):
+            client.sendall(f"GET /test-turn?chat={chat} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".encode())
+        for client in clients:
+            shown = b""
+            while (b"limit reached" if "error" in acts else b"lookup") not in shown:
+                part = client.recv(65536)
+                assert part, shown
+                shown += part
+        for act in acts:
+            if isinstance(act, int | float):
+                time.sleep(act)
+            elif act == "leave":
+                for client in clients:
+                    client.close()
+            elif act == "stop":
+                for chat in "cw":
+                    body = json.dumps({"steer_key": f"key-{chat}"}).encode()
+                    url = f"{server.base}/optimizations/generalist-agent/stop"
+                    request = urllib.request.Request(url, body, {"content-type": "application/json"})
+                    with urllib.request.urlopen(request, timeout=30) as reply:
+                        assert reply.status == 204
+        server.stop(signal.SIGTERM)
+        for client in clients:
+            client.close()
+    # A reply that was not saved leaves only the helpers, on the user's row.
+    expected = {tool: end for tool, end in _SHOWN[cause].items() if write != "fails" or tool == SUBAGENT_TOOL}
+    assert [_shown_calls(database, chat) for chat in "cw"] == [expected, expected]
+
+
+@pytest.mark.parametrize("edit", [False, True], ids=["send", "edit"])
+@pytest.mark.parametrize("task", ["same", "other"])
+@pytest.mark.parametrize("cause", ["stopped", "failed", "app_closed", "connection_lost"])
+def test_a_message_after_a_turns_end_keeps_the_order_and_the_rows(
+    tmp_path: Path, cause: str, task: str, edit: bool
+) -> None:
+    """The old reply stands before a new message with its true rows, and an edit keeps it out.
+
+    The turn needs 0.6 s to end, so a new message that goes to another API task is stored first.
+
+    Args:
+        tmp_path: The test's folder.
+        cause: Why the turn ends.
+        task: Whether the API task that streams the turn gets the stop and the message, or another one.
+        edit: Whether the message replaces the turn's own message.
+    """
+    if cause == "app_closed" and task == "same":
+        pytest.skip("A task that quits takes no message.")
+    database = tmp_path / "chat.db"
+    ended = Path(f"{database}.ended")
+    args = ("hosted", str(database), "reply", "works", "fails" if cause == "failed" else "none")
+    with _running(tmp_path, _TURN_SERVER, *args) as first, contextlib.ExitStack() as stack:
+        server = first if task == "same" else stack.enter_context(_running(tmp_path, _TURN_SERVER, *args))
+        client = urllib.request.urlopen(first.base + "/test-turn", timeout=90)
+        assert any((b"limit reached" if cause == "failed" else b"lookup") in line for line in client)
+        if cause == "stopped":
+            url = f"{server.base}/optimizations/generalist-agent/stop"
+            body = json.dumps({"steer_key": "key-c"}).encode()
+            request = urllib.request.Request(url, body, {"content-type": "application/json"})
+            with urllib.request.urlopen(request, timeout=90) as reply:
+                assert reply.status == 204
+        elif cause == "app_closed":
+            first.process.send_signal(signal.SIGTERM)
+        if cause != "app_closed":
+            client.close()
+        server.call(f"/test-send?edit={edit}")
+        deadline = time.monotonic() + 60
+        while not ended.exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        client.close()
+    engine = create_engine(f"sqlite:///{database}")
+    with Session(engine) as session:
+        messages = conversation_detail(session, session.get_one(AgentConversationModel, "c")).messages
+        shown = [(message.role, message.content) for message in messages]
+        session.rollback()
+    engine.dispose()
+    if edit:
+        assert shown == [("user", "new")]
+        return
+    assert shown == [("user", "ask"), ("assistant", "The reply"), ("user", "new")]
+    assert _shown_calls(database, "c") == _SHOWN[cause]

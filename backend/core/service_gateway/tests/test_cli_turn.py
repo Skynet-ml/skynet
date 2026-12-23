@@ -365,6 +365,7 @@ async def test_a_turn_maps_the_provider_events_to_chat_events(monkeypatch: pytes
     stored = json.loads((tmp_path / "cli-session.json").read_text())
     assert stored == {
         "provider": "fake",
+        "account": "default",
         "cwd": str(tmp_path),
         "resume_id": "s-1",
         "session": stored["session"],

@@ -13,7 +13,7 @@ import {
   type ChatAccount,
   type CliAccount,
   type CliAccounts,
-  codexAccountOf,
+  listAccountsOf,
   noteSignIn,
   tellAccountsChanged,
 } from "../lib/cli-accounts";
@@ -168,8 +168,8 @@ export interface ChatCliAccounts {
   data: CliAccounts | null;
   error: boolean;
   reload: () => void;
-  /** The account of the Codex model list; empty for the default account. */
-  codexAccount: string;
+  /** The accounts of the model list (`listAccountsOf`); empty for the default accounts. */
+  listAccounts: string;
   /** What a new chat with this chat's messages must keep. */
   carried: Record<string, string>;
 }
@@ -199,7 +199,7 @@ export function useChatCliAccounts({
       if (picks[cli] === ASK_ACCOUNT && rows?.length === 1) onPick(cli, rows[0]!.id);
     }
   }, [data, picks, onPick]);
-  return { data, error, reload, codexAccount: codexAccountOf(data, picks), carried };
+  return { data, error, reload, listAccounts: listAccountsOf(data, picks), carried };
 }
 
 /** The CLI that runs `model`, and the account a chat's next message uses; no account when there is no choice. */

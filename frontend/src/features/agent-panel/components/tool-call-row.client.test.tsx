@@ -322,6 +322,16 @@ void test("a background subagent shows its state, task, steps and own report, wi
   await view.unmount();
 });
 
+void test("a subagent's row marks a follow-up, and a first task has no mark", async () => {
+  const row = (args: Record<string, unknown>) =>
+    mount(<ToolCallRow call={call("subagent", { kind: "subagent", arguments: { task: "Go", ...args } })} />);
+  const [first, next] = [await row({ helper: null }), await row({ helper: "0123456789ab" })];
+  assert.doesNotMatch(first.container.textContent ?? "", /Follow-up/);
+  assert.match(next.container.textContent ?? "", /Follow-up/);
+  await first.unmount();
+  await next.unmount();
+});
+
 void test("a subagent without a report says so", async () => {
   const running = await open(backgroundAgent({ backgroundEnd: undefined, transcript: [] }));
   assert.match(running.container.textContent ?? "", /WorkingTask.*ResultNo result yet/);
@@ -450,6 +460,17 @@ void test("a closed background row shows the same state and reason as the Backgr
   const cut = await mount(<ToolCallRow call={foreground} />);
   assert.deepEqual(mark(cut.container), [msg("agent.subagents.status.stopped"), null]);
   await cut.unmount();
+  // The app closed while a subagent worked: its call is an error, but the subagent did not fail.
+  const closed = { ...foreground, status: "error" as const, endedAt: foreground.startedAt };
+  closed.payload = { kind: "subagent", backgroundEnd: "lost", backgroundReason: "app_closed", result: "Closed." };
+  const gone = await mount(<ToolCallRow call={closed} />);
+  assert.deepEqual(mark(gone.container), [
+    msg("agent.subagents.status.lost"),
+    msg("agent.background.reason.app_closed"),
+  ]);
+  const failedLabel = msg("auto.features.agent.panel.components.toolcallrow.literal.7");
+  assert.ok(!gone.container.textContent!.includes(failedLabel), gone.container.textContent!);
+  await gone.unmount();
 
   const running = shell({});
   const [listed] = listBackgroundShells([{ role: "assistant", content: "", toolCalls: [running] }]);

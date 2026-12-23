@@ -185,7 +185,7 @@ void test("the model list follows the Codex account and drops a late answer for 
   }
   const root = createRoot(document.createElement("div"));
   await act(async () => root.render(<Probe />));
-  await act(async () => setAccount("work"));
+  await act(async () => setAccount("codex_account=work"));
   await flush();
   assert.deepEqual(modelCalls, ["", "work"]);
   assert.match(shown, /work-model/);

@@ -72,6 +72,7 @@ const REASON_LABEL: Record<string, MessageKey> = {
   chat_closed: "agent.background.reason.chat_closed",
   chat_rewound: "agent.background.reason.chat_rewound",
   cli_closed: "agent.background.reason.cli_closed",
+  connection_lost: "agent.background.reason.connection_lost",
   folder_changed: "agent.background.reason.folder_changed",
   settings_changed: "agent.background.reason.settings_changed",
   signed_out: "agent.background.reason.signed_out",
@@ -128,9 +129,11 @@ export function backgroundOf(call: AgentToolCall): BackgroundWork {
 export function subagentEnd(call: AgentToolCall): { status: BackgroundState; endedAt: number | null } {
   if (call.payload?.stopped === true) return { status: "stopped", endedAt: call.endedAt };
   if (call.status === "running") return { status: "running", endedAt: null };
+  const { state, endedAt } = backgroundOf(call);
+  // Skynet stopped watching while the subagent worked: nobody knows its real end, so it did not fail.
+  if (call.status === "error" && state === "lost") return { status: "lost", endedAt };
   if (call.status === "error") return { status: "failed", endedAt: call.endedAt };
   if (call.payload?.background !== true) return { status: "done", endedAt: call.endedAt };
-  const { state, endedAt } = backgroundOf(call);
   return { status: state, endedAt };
 }
 

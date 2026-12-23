@@ -935,6 +935,30 @@ def account_env(provider_id: str, requested: str | None = None, chat_folder: Pat
     return folder_env(provider_id, choose(provider_id, requested, chat_folder).id)
 
 
+def listing_env(provider_id: str, account: str | None) -> dict[str, str]:
+    """Return the folder variable of the account that the model menu lists for.
+
+    Args:
+        provider_id: The provider.
+        account: The chat's account, or ``None`` for the default.
+
+    Returns:
+        One variable, or nothing for the first account.
+
+    Raises:
+        AccountError: When the default cannot be used either.
+    """
+    if account:
+        try:
+            # No pause check: a chat keeps an account that the user paused later.
+            return folder_env(provider_id, find(provider_id, account).id)
+        except AccountError:
+            # With no rows the menu would move the chat's pick to another CLI. The list sends no
+            # chat text, and the turn itself still refuses the account.
+            pass
+    return account_env(provider_id)
+
+
 def chat_env(chat_folder: Path | None, requested: Mapping[str, str | None] | None = None) -> dict[str, str]:
     """Return the folder variables of a chat's accounts, for its terminal tabs.
 

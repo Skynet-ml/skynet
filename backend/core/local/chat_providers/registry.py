@@ -17,7 +17,8 @@ from typing import Any
 
 from core.config import settings
 from core.local.chat_providers import acp_registry, provider_choices
-from core.local.chat_providers.base import ProviderFactory
+from core.local.chat_providers.base import ProviderFactory, SignedOutModels
+from core.local.cli_accounts import AccountError, listing_env
 
 logger = logging.getLogger(__name__)
 
@@ -115,32 +116,51 @@ def _shows(provider: ProviderFactory, choice: provider_choices.ProviderChoice | 
     return provider_choices.shows(choice, registry_agent=False, installed=True)
 
 
+def _claude_folder(account: str | None) -> dict[str, str]:
+    """Return the folder variable of the Claude Code account whose sign-in the listing reports.
+
+    Args:
+        account: The chat's account, or ``None`` for the default.
+
+    Returns:
+        One variable, or nothing for the first account and when no account can be used: the models
+        are the same for each account, so the menu keeps them.
+    """
+    try:
+        return listing_env("claude-code", account)
+    except AccountError:
+        return {}
+
+
 async def _rows(
-    provider: ProviderFactory, label: str | None = None, codex_account: str | None = None
-) -> list[dict[str, Any]]:
+    provider: ProviderFactory, label: str | None = None, account: str | None = None
+) -> tuple[list[dict[str, Any]], bool]:
     """List one provider's models as menu rows, or none when its CLI is missing or fails.
 
     Args:
         provider: The provider.
         label: The user's name for the provider, or ``None`` for its own name.
-        codex_account: The Codex account to list for, or ``None`` for the default.
+        account: The provider's account to list for, or ``None`` for the default.
 
     Returns:
         ``{value, label, provider, provider_label, reasoning_efforts, capabilities}`` rows;
-        ``capabilities`` is the provider's sorted feature list, so the UI hides the rest.
+        ``capabilities`` is the provider's sorted feature list, so the UI hides the rest. Then
+        whether the CLI said that nobody is signed in to it.
     """
     try:
         if not await asyncio.to_thread(provider.available):
-            return []
-        # Only Codex has it: its list depends on the plan, and the Claude list is the same for each account.
+            return [], False
+        # The Codex list depends on the account's plan. The Claude list is the same for each account, but not
+        # whether someone is signed in to it.
         by_account = getattr(provider, "list_account_models", None)
-        listing = by_account(codex_account) if codex_account and by_account else provider.list_models()
+        asked = await asyncio.to_thread(_claude_folder, account) if provider.provider_id == "claude-code" else account
+        listing = by_account(asked) if asked and by_account else provider.list_models()
         models = await asyncio.wait_for(listing, _LIST_TIMEOUT_SECONDS)
     except Exception:
         logger.warning("The %s model list failed", provider.provider_id, exc_info=True)
-        return []
+        return [], False
     capabilities = sorted(provider.capabilities)
-    return [
+    rows = [
         {
             "value": f"{provider.provider_id}/{model.id}",
             "label": model.label,
@@ -151,6 +171,7 @@ async def _rows(
         }
         for model in models
     ]
+    return rows, isinstance(models, SignedOutModels)
 
 
 async def _refresh() -> None:
@@ -159,15 +180,19 @@ async def _refresh() -> None:
         PROVIDERS.setdefault(provider.provider_id, provider)
 
 
-async def host_cli_models(codex_account: str | None = None) -> list[dict[str, Any]]:
+async def host_cli_listing(
+    codex_account: str | None = None, claude_account: str | None = None
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     """List the models of every provider the composer shows, grouped by provider in registry order.
 
     Args:
         codex_account: The Codex account of the chat whose menu asks, or ``None`` for the default.
+        claude_account: The chat's Claude Code account, or ``None`` for the default.
 
     Returns:
         The rows of each provider in turn: installed built-in CLIs the user did not turn off, and
-        the registry agents the user added (or Skynet already installed).
+        the registry agents the user added (or Skynet already installed). Then the
+        ``{provider, provider_label}`` of each of them that is signed out.
     """
     await _refresh()
     choices = await asyncio.to_thread(provider_choices.load, _choices_path())
@@ -175,9 +200,30 @@ async def host_cli_models(codex_account: str | None = None) -> list[dict[str, An
     for provider in PROVIDERS.values():
         choice = choices.get(provider.provider_id)
         if await asyncio.to_thread(_shows, provider, choice):
-            shown.append(_rows(provider, choice.label if choice else None, codex_account))
-    groups = await asyncio.gather(*shown)
-    return [row for group in groups for row in group]
+            shown.append((provider, choice.label if choice else None))
+    accounts = {"codex-cli": codex_account, "claude-code": claude_account}
+    groups = await asyncio.gather(
+        *(_rows(provider, label, accounts.get(provider.provider_id)) for provider, label in shown)
+    )
+    signed_out = [
+        {"provider": provider.provider_id, "provider_label": label or provider.label}
+        for (provider, label), (_, out) in zip(shown, groups, strict=True)
+        if out
+    ]
+    return [row for rows, _ in groups for row in rows], signed_out
+
+
+async def host_cli_models(codex_account: str | None = None) -> list[dict[str, Any]]:
+    """List the model rows of :func:`host_cli_listing`.
+
+    Args:
+        codex_account: The chat's Codex account, or ``None`` for the default.
+
+    Returns:
+        The rows.
+    """
+    rows, _ = await host_cli_listing(codex_account)
+    return rows
 
 
 def _entry(provider: ProviderFactory, choice: provider_choices.ProviderChoice | None) -> dict[str, Any]:

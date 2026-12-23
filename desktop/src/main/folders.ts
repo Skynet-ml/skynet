@@ -119,6 +119,19 @@ const DOCUMENT_EXTS = new Set([
  * the folder (through ".." or a link).
  */
 export function resolvePickedFile(stateDir: string, folder: unknown, file: unknown): string | null {
+  return resolveWithPickedRoot(stateDir, folder, file)?.target ?? null;
+}
+
+/**
+ * As `resolvePickedFile`, and also return the picked folder that allows the
+ * read. Check a file's parts from that folder: the page names `folder`, so
+ * `<picked>/.git` as the folder would hide the private part.
+ */
+export function resolveWithPickedRoot(
+  stateDir: string,
+  folder: unknown,
+  file: unknown,
+): { target: string; pickedRoot: string } | null {
   if (typeof folder !== "string" || typeof file !== "string" || !path.isAbsolute(folder) || !file) return null;
   if (file.includes("\0") || folder.includes("\0")) return null;
   let picked: string[] = [];
@@ -131,9 +144,11 @@ export function resolvePickedFile(stateDir: string, folder: unknown, file: unkno
   const inside = (child: string, parent: string) => child === parent || child.startsWith(parent + path.sep);
   try {
     const root = fs.realpathSync(folder);
-    if (!picked.some((entry) => inside(root, entry))) return null;
+    // The outermost entry, so a second pick below it cannot hide a part either.
+    const pickedRoot = picked.filter((entry) => inside(root, entry)).sort((a, b) => a.length - b.length)[0];
+    if (pickedRoot === undefined) return null;
     const target = fs.realpathSync(file.startsWith("~/") ? path.join(os.homedir(), file.slice(2)) : path.resolve(root, file));
-    return inside(target, root) && fs.statSync(target).isFile() ? target : null;
+    return inside(target, root) && fs.statSync(target).isFile() ? { target, pickedRoot } : null;
   } catch {
     return null;
   }

@@ -81,12 +81,15 @@ import { cachedCatalog, getModelCatalog } from "@/shared/lib/model-catalog";
 import { effortLabel, effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
 import {
   modelDisplayName,
+  modelLogoSlug,
   modelProviderSlug,
 } from "@/shared/lib/model-provider";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import type { CatalogModel } from "@/shared/types/api";
 import { AskQuestions } from "@/shared/ui/agent/question-choices";
-import type { AgentMessage, AgentToolCall, AskAnswer } from "@/shared/ui/agent/types";
+import type { AgentMessage, AgentToolCall, AskAnswer, ModelTag } from "@/shared/ui/agent/types";
+import type { ModelMention } from "@/shared/ui/agent/file-mentions";
+import { ModelTagChips } from "@/shared/ui/agent/model-tag-chips";
 import { SubmitSplashOverlay, SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
 import { cn } from "@/shared/lib/utils";
 import { SETUP_SUBMITTED_EVENT } from "@/shared/lib/setup-draft";
@@ -98,7 +101,9 @@ import {
   cliAccountName,
   HOST_CLI_PROVIDERS,
   isHostCliModelId,
+  MENU_GROUP_LABELS,
   menuPickState,
+  modelMentions,
   RETIRED_AUTO_MODEL,
   useChatCliAccount,
   useChatCliAccounts,
@@ -141,6 +146,7 @@ import { railItemsOf } from "../lib/rail-items";
 import { sessionStats } from "../lib/session-stats";
 import { stableSubagentLister, subagentChildren } from "../lib/subagent-calls";
 import { noticeRecovered, noticesBeforeCalls } from "../lib/notice-order";
+import { CHAT_DELETED } from "../lib/pending-tool-calls";
 import { advanceInput, shownInput, userInputAnswers, withCustomAnswer } from "../lib/user-input";
 import { toolStepLabel } from "../lib/tool-meta";
 import type { CompactBlock, ContextCompactControls } from "./ChatContextPopover";
@@ -267,6 +273,8 @@ const ProposedPlanCard = React.lazy(() =>
   import("./ProposedPlanCard").then((m) => ({ default: m.ProposedPlanCard })),
 );
 
+// The server refuses a message with more tags.
+const MAX_MODEL_TAGS = 8;
 // T3 Code's prefix for the turn that runs a proposed plan.
 const PLAN_IMPLEMENTATION_PROMPT_PREFIX = "PLEASE IMPLEMENT THIS PLAN:\n";
 
@@ -1027,7 +1035,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   React.useLayoutEffect(() => {
     setTerminalAccounts(agentConversationId, cliPicks);
   }, [agentConversationId, cliPicks]);
-  const localMenu = useLocalAgentMenuModels(agent.model, webChat, false, chatAccounts.codexAccount);
+  const localMenu = useLocalAgentMenuModels(agent.model, webChat, false, chatAccounts.listAccounts);
   // Not in activeBusy: that also locks the composer, which stays open during /compact.
   // It counts as busy for the live chat, so a fork that returns during it does not
   // switch away, and a 404 on a setup chat's load waits for the next turn to restart it.
@@ -1143,13 +1151,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // What the wizard tells the agent by itself (a failed setup check) goes out
   // as a turn once the chat is on view and the agent is free, so the user
   // sees the whole exchange. A cloned run's agent stays silent until the
-  // user writes to it, so it gets none of them.
+  // user writes to it, so it gets none of them. A chat deleted in another page
+  // gets none either: only the user's own message may start a new setup chat.
+  const chatDeleted = agentErrorCode === CHAT_DELETED;
   React.useEffect(() => {
     if (!inSetup || !autoFeedback || autoFeedback.id === sentFeedbackRef.current) return;
     const action = autoFeedbackAction({
       docked: panelDock !== null,
       busy: activeBusy || backgroundBusy || compacting,
-      silent: cloned && !userSpoke,
+      silent: (cloned && !userSpoke) || chatDeleted,
     });
     if (action === "wait") return;
     sentFeedbackRef.current = autoFeedback.id;
@@ -1165,6 +1175,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     compacting,
     cloned,
     userSpoke,
+    chatDeleted,
     sendToAgent,
   ]);
   // The wizard checks the code again only once the agent finished the turn
@@ -1255,6 +1266,19 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   }, [agent, store]);
 
   const [draft, setDraft] = React.useState("");
+  // The models the draft tags. They stay with the draft, as its files do.
+  const [modelTags, setModelTags] = React.useState<readonly ModelTag[]>([]);
+  const tagModel = React.useCallback(
+    ({ value, label }: ModelMention) => {
+      if (modelTags.some((tag) => tag.value === value)) return;
+      if (modelTags.length >= MAX_MODEL_TAGS) {
+        toast.info(formatMsg("agent.model_tags.limit", { count: MAX_MODEL_TAGS }));
+        return;
+      }
+      setModelTags([...modelTags, { value, label }]);
+    },
+    [modelTags],
+  );
   const {
     open: sessionCardOpen,
     show: showSessionCard,
@@ -1273,6 +1297,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     draft,
     setDraft,
     restoreMedia: chatMedia.restore,
+    restoreModelTags: setModelTags,
   });
   // A fork during a manual /compact would copy the rows without the summary.
   const canFork = !setupChat && !activeBusy && !compacting && !forking && !!agent.conversationId;
@@ -1383,11 +1408,21 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     const typed = joinLineComments(withFilePaths(trimmed, paths), lineComments);
     // Text typed while questions show carries the answers picked so far.
     const message = asked && !streaming ? withAnswersSoFar(asked.questions, askAnswers, typed) : typed;
-    const options = media.length ? { media } : undefined;
+    const options =
+      media.length || modelTags.length
+        ? {
+            ...(media.length ? { media } : {}),
+            ...(modelTags.length ? { modelTags } : {}),
+          }
+        : undefined;
     // A manual /compact holds text only, so a turn with files waits in the
     // composer; check it here, as the dataset's send goes after a render.
     if (compacting && media.some((m) => m.kind !== "document")) {
       toast.info(msg("agent.media.wait_compact"));
+      return;
+    }
+    if (compacting && modelTags.length) {
+      toast.info(msg("agent.model_tags.wait_compact"));
       return;
     }
     const dataset = datasetDraft.take(draft);
@@ -1401,8 +1436,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         toast.info(msg("agent.media.wait_compact"));
         return;
       }
+      if (!sent && modelTags.length) {
+        toast.info(msg("agent.model_tags.wait_compact"));
+        return;
+      }
     }
     setDraft("");
+    setModelTags([]);
     chatMedia.clear(files);
     clearLineComments?.();
   }, [
@@ -1417,6 +1457,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     asked,
     askAnswers,
     streaming,
+    modelTags,
   ]);
   // A local CLI's questions wait mid-turn; the first one shows its card,
   // except while the user edits an earlier message.
@@ -1841,6 +1882,23 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         : undefined;
     return extra ? [extra, ...rows] : rows;
   }, [localModels, catalogModels, slashPick]);
+  // "@" lists the model menu's own rows. The setup chat's agent has no subagents.
+  const mentionModels = React.useMemo(
+    () =>
+      setupChat
+        ? undefined
+        : modelMentions(
+            localMenu.allModels ?? localMenu.models ?? catalogModels,
+            slashPick,
+            localMenu.side !== "local",
+            msg(MENU_GROUP_LABELS.credits),
+            localMenu.signedOut,
+          ).map((m) => ({
+            ...m,
+            icon: <ProviderLogo slug={modelLogoSlug(m.value)} size={16} />,
+          })),
+    [setupChat, localMenu.allModels, localMenu.models, localMenu.side, localMenu.signedOut, catalogModels, slashPick],
+  );
   // Named from the list the composer's model chip names it from.
   const turnModels = React.useMemo(() => subagentTurnModels(agent.messages), [agent.messages]);
   const subagentDefaults = React.useMemo(
@@ -2000,6 +2058,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   ]);
 
   const pendingApprovalKey = [...pendingApprovalIds].join(" ");
+  const waitingSubagents = [...agent.pendingApprovals, ...agent.pendingInputs]
+    .flatMap((request) => request.parentId ?? [])
+    .join(" ");
   React.useEffect(() => {
     const source: SubagentsSource = {
       items: subagentItems,
@@ -2009,6 +2070,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       stepLabel: (call) => subagentRenderers.current.stepLabel(call),
       formatElapsed,
       canStop: (call) => stoppableSubagents.split(" ").includes(call.id),
+      isWaiting: (call) => waitingSubagents.split(" ").includes(call.id),
       stop: (id) => void agentStopSubagent(id),
       stopAll: () => void agentStopAllSubagents(),
       defaults: subagentDefaults,
@@ -2027,6 +2089,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   }, [
     subagentItems,
     stoppableSubagents,
+    waitingSubagents,
     pendingApprovalKey,
     stepKind,
     agentStopSubagent,
@@ -2509,17 +2572,31 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         sendsEmpty={lineComments.length > 0 || chatMedia.tiles.length > 0}
         media={{ items: chatMedia.tiles, onRemove: chatMedia.remove }}
         chips={
-          lineComments.length > 0 && (
-            <QueuedComments
-              comments={lineComments}
-              onOpen={(c) => wizardCtx?.viewChanges?.(c.path, undefined, lineCommentId(c))}
-              onRemove={wizardCtx?.removeLineComment}
-              onEdit={wizardCtx?.updateLineComment}
-            />
+          (lineComments.length > 0 || modelTags.length > 0) && (
+            <>
+              {lineComments.length > 0 && (
+                <QueuedComments
+                  comments={lineComments}
+                  onOpen={(c) => wizardCtx?.viewChanges?.(c.path, undefined, lineCommentId(c))}
+                  onRemove={wizardCtx?.removeLineComment}
+                  onEdit={wizardCtx?.updateLineComment}
+                />
+              )}
+              {modelTags.length > 0 && (
+                <ModelTagChips
+                  tags={modelTags}
+                  onRemove={(value) =>
+                    setModelTags((tags) => tags.filter((tag) => tag.value !== value))
+                  }
+                />
+              )}
+            </>
           )
         }
         mentions={wizardCtx?.repoPaths ?? undefined}
         skills={localSkills}
+        models={mentionModels}
+        onPickModel={tagModel}
         streaming={activeBusy}
         midTurn={midTurn}
         acceptsMidTurn={acceptsMidTurn}
@@ -2559,7 +2636,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         onOriginalFiles={webChat ? undefined : chatMedia.addOriginals}
         originals={webChat ? undefined : draftOriginals}
         // A file card gets its path only on Send, so it waits for the reply too.
-        mediaWaiting={chatMedia.tiles.length > 0 || draftFiles.length > 0}
+        // A steered message is text only, so tagged models wait as well. An answer to a question takes no tag,
+        // so it goes and the tag stays for the next message.
+        mediaWaiting={chatMedia.tiles.length > 0 || draftFiles.length > 0 || (modelTags.length > 0 && !pendingInput)}
         sendBlocked={chatMedia.blocked(draftFiles)}
         // The file card in the draft shows the dataset, so nothing else opens (SKY-783).
         onAttachFile={attachComposerDataset}

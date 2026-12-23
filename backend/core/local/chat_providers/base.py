@@ -144,11 +144,15 @@ class SessionConfig:
         mode: The T3 runtime mode.
         mcp: Skynet's MCP server, added to the CLI's own MCP servers.
         system_prompt: Skynet's instructions, appended to the CLI's own prompt where the CLI allows it.
+        command_note: What the main model must know beside a slash command, also part of ``system_prompt``. It
+            never joins a text that starts with ``/``: a CLI can put that text in a command template and run it in a
+            shell. A CLI with no other channel for it yields ``COMMAND_NOTE_REFUSED``.
         subagent_prompt: The instructions of a subagent the CLI starts, in place of ``system_prompt``.
         resume_id: The provider session id from an earlier turn of this chat, if any.
         env: Extra environment variables (allow-listed by the caller).
         options: The composer's effort and fast mode.
         interaction_mode: ``plan`` asks for a plan only.
+        plan_required: Fail a ``plan`` turn when the agent offers no plan mode, instead of only asking for a plan.
         attachments: The turn's files; providers without ``attachments`` get them as paths in the prompt.
         fork: Open a new session that copies ``resume_id``'s history, so the old session stays as it is.
         rollback_turns: Drop this many of the last turns from ``resume_id`` before the prompt.
@@ -168,11 +172,13 @@ class SessionConfig:
     mode: ChatMode
     mcp: McpEndpoint
     system_prompt: str = ""
+    command_note: str = ""
     subagent_prompt: str = ""
     resume_id: str | None = None
     env: dict[str, str] = field(default_factory=dict)
     options: TurnOptions = field(default_factory=TurnOptions)
     interaction_mode: InteractionMode = "default"
+    plan_required: bool = False
     attachments: tuple[Attachment, ...] = ()
     fork: bool = False
     rollback_turns: int = 0
@@ -419,6 +425,14 @@ class Notice:
     type: Literal["notice"] = "notice"
 
 
+# For a CLI that would read ``SessionConfig.command_note`` as part of the user's command.
+COMMAND_NOTE_REFUSED = Notice(
+    "warning",
+    "This agent reads all text beside a command as part of the command, so it did not get the tagged models. "
+    "To use them, send the request without the command.",
+)
+
+
 @dataclass(frozen=True)
 class UsageLimitReached:
     """The account's plan limit blocks the turn. ``resets_at`` is in epoch seconds, when the CLI gives it."""
@@ -521,6 +535,14 @@ class ProviderModel:
     label: str
     # The effort levels the CLI takes for this model, lowest first; empty hides the effort control.
     efforts: tuple[str, ...] = ()
+
+
+class SignedOutModels(list[ProviderModel]):
+    """The models of a CLI that itself said that nobody is signed in to it.
+
+    ``list_models`` returns this type only on that clear answer. A CLI that failed, gave no answer
+    or has no such answer returns a plain list.
+    """
 
 
 class ChatProvider(Protocol):

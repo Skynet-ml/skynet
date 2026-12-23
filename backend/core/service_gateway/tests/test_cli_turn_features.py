@@ -1608,7 +1608,12 @@ async def test_a_turn_the_cli_began_leaves_no_count_so_an_edit_and_a_fork_replay
     await _turn(chat, events, history=_HISTORY, settings=cli_turn.CliTurnSettings(wake=wake))
     assert factory.sessions[0].configs[0].resume_id == "s-1"
     assert "cli_session" not in [event["event"] for event in events]
-    assert json.loads(state_file.read_text()) == {"provider": "fake", "cwd": str(chat), "resume_id": "s-1"}
+    assert json.loads(state_file.read_text()) == {
+        "provider": "fake",
+        "account": "default",
+        "cwd": str(chat),
+        "resume_id": "s-1",
+    }
 
     fork = tmp_path / "fork"
     fork.mkdir()
@@ -1669,7 +1674,7 @@ async def test_a_rewind_drops_the_session_turns_after_the_kept_index_not_one_per
 @pytest.mark.parametrize(
     ("settings", "kept"),
     [
-        (cli_turn.CliTurnSettings(), {"provider": "fake", "resume_id": "s-1"}),
+        (cli_turn.CliTurnSettings(), {"provider": "fake", "account": "default", "resume_id": "s-1"}),
         (cli_turn.CliTurnSettings(rewind=True, keep=("k", 1)), None),
     ],
     ids=["plain-resume", "rollback"],
@@ -1736,7 +1741,7 @@ async def test_a_session_with_no_count_reports_no_index(monkeypatch: pytest.Monk
     await _turn(tmp_path, events)
     assert factory.sessions[0].configs[0].resume_id == "s-1"
     assert [e for e in events if e["event"] == "cli_session"] == []
-    assert json.loads((tmp_path / "cli-session.json").read_text()) == state
+    assert json.loads((tmp_path / "cli-session.json").read_text()) == {**state, "account": "default"}
 
 
 async def test_a_failed_resume_runs_the_turn_again_in_a_new_session_with_the_history(
@@ -1796,7 +1801,7 @@ async def test_a_wake_turn_whose_cli_is_gone_starts_no_new_session(
     assert len(factory.sessions) == 1
     stored = json.loads((tmp_path / "cli-session.json").read_text())
     # The CLI may have written its own turn before it ended, so the old count is gone.
-    assert stored == {"provider": "fake", "cwd": str(tmp_path), "resume_id": "s-1"}
+    assert stored == {"provider": "fake", "account": "default", "cwd": str(tmp_path), "resume_id": "s-1"}
 
 
 async def test_a_failed_resume_sends_no_context_usage_and_the_retry_sends_one(

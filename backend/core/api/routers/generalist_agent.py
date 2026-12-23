@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import copy
 import dataclasses
 import hashlib
 import logging
@@ -39,8 +40,7 @@ from uuid import uuid4
 import anyio
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, ValidationError, model_validator
-from sqlalchemy import delete, select, update
-from sqlalchemy.engine import Engine
+from sqlalchemy import ColumnElement, Engine, and_, delete, or_, select, update
 from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
@@ -63,6 +63,7 @@ from ...models import ModelConfig
 from ...service_gateway.agents import compaction
 from ...service_gateway.agents.approval_choices import DECLINE_NOTE_MAX_CHARS, ApprovalScope, post_approval_choice
 from ...service_gateway.agents.attachment_sandbox import (
+    EXEC_COMMAND_TOOL,
     attachment_path,
     charge_chat_sandbox,
     chat_command_tools,
@@ -80,7 +81,14 @@ from ...service_gateway.agents.background_calls import (
     left_work_running,
     save_command_ends,
 )
-from ...service_gateway.agents.chat_stop import stop_deleted_chat, stopped_on_delete
+from ...service_gateway.agents.chat_stop import (
+    TurnCause,
+    TurnEnd,
+    background_end,
+    stop_deleted_chat,
+    stop_turn,
+    stoppable_turn,
+)
 from ...service_gateway.agents.chat_title import with_title_event, write_chat_title
 from ...service_gateway.agents.cli_turn import (
     CLI_SESSION_FILE,
@@ -113,7 +121,7 @@ from ...service_gateway.agents.generalist import (
     get_user_input_registry,
     run_generalist_agent,
 )
-from ...service_gateway.agents.local_command_runner import STOPPED_BY_USER
+from ...service_gateway.agents.local_command_runner import STOPPED_BY_USER, chat_deleted
 from ...service_gateway.agents.next_prompt import suggest_next_prompt
 from ...service_gateway.agents.steering import (
     STEER_APPLIED_EVENT,
@@ -123,14 +131,27 @@ from ...service_gateway.agents.steering import (
     SteerLimitError,
     get_steer_store,
 )
+from ...service_gateway.agents.subagent_runs import (
+    SUBAGENT_BEGAN_EVENT,
+    SUBAGENT_COLLECTED_EVENT,
+    SUBAGENT_NOTICES_EVENT,
+    SubagentNotice,
+    cut_utf16,
+)
 from ...service_gateway.agents.subagents import (
+    STOPPED_REPORT,
+    SUBAGENT_TOOL,
+    HelperTask,
     StopUnconfirmedError,
     SubagentCatalog,
     SubagentHeadroom,
     SubagentPickError,
     SubagentRouting,
     build_catalog,
+    lost_calls,
     resolve_pick,
+    stored_helpers,
+    stored_notices,
 )
 from ...service_gateway.agents.subagents import get_subagent_stops as get_pi_subagent_stops
 from ...service_gateway.agents.workspace_tools import DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, DRAFT_FILES_FIELD
@@ -162,6 +183,7 @@ from .agent_history import (
     kept_session_index,
     row_activity,
     turn_may_run,
+    unanswered_helpers,
 )
 from .agent_instructions import load_agent_instructions
 from .billing import byok_catalog_for_user
@@ -227,6 +249,8 @@ _WAKE_FAILED = "Claude Code did not finish its reply to a background task that e
 # A wake turn runs with no client, so its task needs a reference until it ends.
 _WAKE_TASKS: set[asyncio.Task[Any]] = set()
 
+_MAX_MODEL_TAGS = 8
+
 NEXT_PROMPT_MAX_TURNS = 100
 NEXT_PROMPT_MAX_ACTIONS = 20
 
@@ -238,6 +262,12 @@ class ChatToolCall(BaseModel):
     result: str | None = Field(
         default=None, description="Tool result text, in full. Compaction clears old results near the context window."
     )
+
+
+# One model or CLI that the user tagged in a message, as the model picker lists it.
+class ModelTag(BaseModel):
+    value: str = Field(..., min_length=1, max_length=200, description="The model id, as the model picker sends it.")
+    label: str = Field(..., min_length=1, max_length=200, description="The model's name, as the message shows it.")
 
 
 class ChatTurn(BaseModel):
@@ -472,6 +502,15 @@ class GeneralistAgentRequest(BaseModel):
         ),
     )
 
+    model_tags: list[ModelTag] = Field(
+        default_factory=list,
+        max_length=_MAX_MODEL_TAGS,
+        description=(
+            "The models the user tagged in this message. The chat's model gives each one its part as a "
+            "subagent. The stored turn keeps them."
+        ),
+    )
+
     @model_validator(mode="after")
     def _cards_name_sent_media(self) -> GeneralistAgentRequest:
         """Refuse a card link for a file that the message does not send.
@@ -553,6 +592,11 @@ class SubagentStopRequest(BaseModel):
         max_length=64,
         description="The chat; it lets the stop reach a command or work of an earlier turn.",
     )
+
+
+# The key is the ``steer_key`` of the turn's own request, because a new chat has no id yet.
+class TurnStopRequest(BaseModel):
+    steer_key: str = Field(..., min_length=1, max_length=STEER_KEY_MAX_CHARS, description="The running turn's key.")
 
 
 # T3's confirmed subagent outcome (``ProviderAdapterSubagentOutcome.status``).
@@ -1102,7 +1146,8 @@ def _with_wake_replies(job_store, conversation_id: str, turns: list[ChatTurn]) -
         rows = session.execute(
             select(AgentMessageModel.role, AgentMessageModel.content)
             .where(AgentMessageModel.conversation_id == conversation_id)
-            .order_by(AgentMessageModel.id.desc())
+            # A reply stored late has a higher id than the newer message, but an earlier time.
+            .order_by(AgentMessageModel.created_at.desc(), AgentMessageModel.id.desc())
         )
         messages, reply = 0, ""
         for role, content in rows:
@@ -1125,14 +1170,22 @@ def _with_wake_replies(job_store, conversation_id: str, turns: list[ChatTurn]) -
     return merged
 
 
+# The end of a stream whose chat was deleted while it ran. It is not ``agent.conversation.not_found``: that code
+# says that no work began, so a setup chat sends the refused turn again by itself.
+_CHAT_DELETED_EVENT = (
+    'event: error\ndata: {"error": "This chat was deleted.", "code": "agent.conversation.deleted"}\n\n'
+)
+
+
 class _ChatStreamingResponse(StreamingResponse):
-    """An SSE response of a chat's paid work, which a delete of the chat stops."""
+    """An SSE response of a chat's paid work, which the user's Stop or a delete of the chat ends."""
 
     def __init__(
         self,
         content: AsyncIterator[str],
         conversation_id: str | None,
         stages: Sequence[AsyncIterator[dict[str, Any]]],
+        turn_end: TurnEnd | None = None,
         **kwargs: Any,
     ) -> None:
         """Build the response.
@@ -1141,14 +1194,16 @@ class _ChatStreamingResponse(StreamingResponse):
             content: The SSE body.
             conversation_id: The chat, or ``None`` when it is not stored.
             stages: The generators under the body that save, stop or charge the work, in the order to close them.
+            turn_end: Gets the cause when the client leaves or the user stops the turn.
             **kwargs: The :class:`StreamingResponse` options.
         """
         super().__init__(content, **kwargs)
         self._conversation_id = conversation_id
+        self.turn_end = turn_end or TurnEnd()
         self._stages: list[AsyncIterator[Any]] = [content, *stages]
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Send the response until it ends, the client leaves or the chat is deleted, then close it.
+        """Send the response until it ends, the client leaves or the turn is stopped, then close it.
 
         Args:
             scope: The ASGI scope.
@@ -1168,9 +1223,20 @@ class _ChatStreamingResponse(StreamingResponse):
             ended = message["type"] == "http.response.body" and not message.get("more_body", False)
             await send(message)
 
+        async def watched() -> Message:
+            """Receive one message, and note when the client leaves.
+
+            Returns:
+                The ASGI message.
+            """
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                self.turn_end.record("connection_lost")
+            return message
+
         try:
-            with stopped_on_delete(self._conversation_id) as stop:
-                await super().__call__(scope, receive, tracked)
+            with stoppable_turn(self._conversation_id, self.turn_end) as stop:
+                await super().__call__(scope, watched, tracked)
             if stop.cancelled_caught and not ended:
                 # The client did not leave, so its stream gets a normal end and not a broken connection.
                 with contextlib.suppress(OSError):
@@ -1178,7 +1244,10 @@ class _ChatStreamingResponse(StreamingResponse):
                         await send(
                             {"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers}
                         )
-                    await send({"type": "http.response.body", "body": b"", "more_body": False})
+                    # The page that shows the chat can be another one than the page that deleted it.
+                    deleted = self._conversation_id is not None and chat_deleted(self._conversation_id)
+                    body = _CHAT_DELETED_EVENT.encode() if deleted else b""
+                    await send({"type": "http.response.body", "body": body, "more_body": False})
         finally:
             await self.close()
 
@@ -1522,6 +1591,7 @@ def _persist_user_turn(
     cards: dict[str, str] | None = None,
     replaced: bool = False,
     copy_bytes: int | None = None,
+    model_tags: list[dict[str, str]] | None = None,
     session: Session | None = None,
 ) -> int:
     """Insert the user's message into ``agent_messages``.
@@ -1543,6 +1613,7 @@ def _persist_user_turn(
             regenerate). The files that only those turns named are deleted.
         copy_bytes: The file copy bytes that the caller already checked
             against the storage quota; None checks the quota here.
+        model_tags: The models the user tagged in the message.
         session: The caller's open session; None opens one and commits it.
 
     Returns:
@@ -1557,6 +1628,8 @@ def _persist_user_turn(
     metadata: dict[str, Any] = {"steer": True} if steer else {}
     if compaction:
         metadata["compaction"] = compaction
+    if model_tags:
+        metadata["model_tags"] = model_tags
     with _write_session(job_store, session) as session:
         if media:
             held = attach_media_to_chat(
@@ -1588,6 +1661,44 @@ def _persist_user_turn(
         return message.id
 
 
+def _chat_helpers(
+    engine: Engine | None, conversation_id: str
+) -> tuple[tuple[HelperTask, ...], tuple[SubagentNotice, ...]]:
+    """Read the finished subagent tasks of a stored chat, and the ends that its main agent did not get.
+
+    Args:
+        engine: The database engine, or ``None`` when the store has none.
+        conversation_id: The chat's id.
+
+    Returns:
+        The tasks and the ends, oldest first; none when the chat cannot be read, so the turn still runs.
+    """
+    if engine is None:
+        return (), ()
+    try:
+        with Session(engine) as session:
+            rows = (
+                session.query(AgentMessageModel.role, AgentMessageModel.tool_calls, AgentMessageModel.router_metadata)
+                .filter(AgentMessageModel.conversation_id == conversation_id)
+                .order_by(AgentMessageModel.created_at, AgentMessageModel.id)
+                .all()
+            )
+    except Exception:
+        logger.exception("Failed to read the chat's finished subagents")
+        return (), ()
+    lost = unanswered_helpers(rows)
+    calls: list[Any] = []
+    told: set[str] = set()
+    for index, row in enumerate(rows):
+        calls += lost.get(index, [])
+        if row.role == "assistant" and isinstance(row.tool_calls, list):
+            calls += row.tool_calls
+        elif row.role == "user" and isinstance(row.router_metadata, dict):
+            told.update(row.router_metadata.get("helper_notices") or ())
+    calls += lost.get(len(rows), [])
+    return stored_helpers(calls), tuple(notice for notice in stored_notices(calls) if notice.call_id not in told)
+
+
 def _free_unnamed_media(session: Session, conversation_id: str, keep: set[str]) -> None:
     """Delete the chat's files that no stored user turn names any more.
 
@@ -1615,6 +1726,23 @@ def _free_unnamed_media(session: Session, conversation_id: str, keep: set[str]) 
     unnamed = held - named
     if unnamed:
         session.execute(delete(ChatMediaModel).where(ChatMediaModel.id.in_(unnamed)))
+
+
+def _from_message_on(message: Any) -> ColumnElement[bool]:
+    """Match a message and every message after it in the chat's order.
+
+    A reply that is stored late has a newer id than the message it stands before, so the id alone is not the order.
+
+    Args:
+        message: The first message, with its ``id`` and ``created_at``.
+
+    Returns:
+        The condition; the caller adds the chat.
+    """
+    return or_(
+        AgentMessageModel.created_at > message.created_at,
+        and_(AgentMessageModel.created_at == message.created_at, AgentMessageModel.id >= message.id),
+    )
 
 
 def _discard_latest_turn(
@@ -1655,7 +1783,7 @@ def _discard_latest_turn(
                 # A wake turn holds no user words, so it is never the turn that the user sends again.
                 AgentMessageModel.content != _WAKE_MARK,
             )
-            .order_by(AgentMessageModel.id.desc())
+            .order_by(AgentMessageModel.created_at.desc(), AgentMessageModel.id.desc())
             .first()
         )
         if latest_user is None or (only_if_text is not None and latest_user.content != only_if_text):
@@ -1666,7 +1794,7 @@ def _discard_latest_turn(
         entry = metadata.get("compaction")
         session.query(AgentMessageModel).filter(
             AgentMessageModel.conversation_id == conversation_id,
-            AgentMessageModel.id >= latest_user.id,
+            _from_message_on(latest_user),
         ).delete(synchronize_session=False)
         return entry
 
@@ -1698,13 +1826,13 @@ def _discard_from_user_turn(
     """
     with _write_session(job_store, session) as session:
         edited = (
-            session.query(AgentMessageModel.id, AgentMessageModel.router_metadata)
+            session.query(AgentMessageModel.id, AgentMessageModel.created_at, AgentMessageModel.router_metadata)
             .filter(
                 AgentMessageModel.conversation_id == conversation_id,
                 AgentMessageModel.role == "user",
                 AgentMessageModel.content == user_text,
             )
-            .order_by(AgentMessageModel.id)
+            .order_by(AgentMessageModel.created_at, AgentMessageModel.id)
             .offset(occurrence)
             .first()
         )
@@ -1712,7 +1840,7 @@ def _discard_from_user_turn(
             return False, None
         session.query(AgentMessageModel).filter(
             AgentMessageModel.conversation_id == conversation_id,
-            AgentMessageModel.id >= edited.id,
+            _from_message_on(edited),
         ).delete(synchronize_session=False)
         return True, (edited.router_metadata or {}).get("compaction")
 
@@ -1730,6 +1858,7 @@ def _persist_assistant_turn(
     tool_schema_hashes: dict[str, str] | None = None,
     router_metadata: dict[str, Any] | None = None,
     saved_times: dict[str, str | None] | None = None,
+    user_message_id: int | None = None,
 ) -> int | None:
     """Insert the assistant's completed turn (with tool-call payloads).
 
@@ -1737,6 +1866,10 @@ def _persist_assistant_turn(
     ``tool_calls`` carries the fully-resolved tool history accumulated from
     the ``tool_start`` / ``tool_end`` SSE events so the frontend can rehydrate
     the panel from this row alone.
+
+    The user can send again before this write, for example when another API
+    task holds the turn that a stop ends. The reply then takes its place before
+    the new message, and a reply whose own message is gone is not stored.
 
     Args:
         job_store: Job-store instance whose engine backs the DB session.
@@ -1751,9 +1884,10 @@ def _persist_assistant_turn(
         router_metadata: OpenRouter upstream id + served-by host + latency.
             ``None`` until the runtime captures it (see spec §4).
         saved_times: Receives the write's ``_saved_times`` once the reply is stored.
+        user_message_id: The user message that the turn answers, when it is stored.
 
     Returns:
-        The new message's id, or ``None`` when the chat was deleted and nothing is stored.
+        The new message's id, or ``None`` when the chat or the answered message was deleted and nothing is stored.
     """
     with Session(job_store.engine) as session:
         # Locked, so a delete that runs now either finds this message or is seen here.
@@ -1762,7 +1896,23 @@ def _persist_assistant_turn(
             return None
         before = row.updated_at
         # Read under the lock, so a later write always has a later time.
-        now = datetime.now(UTC)
+        now = created_at = datetime.now(UTC)
+        if user_message_id is not None:
+            # A new message takes the same lock, so its row is here or comes later than this reply.
+            asked = session.scalars(
+                select(AgentMessageModel)
+                .where(
+                    AgentMessageModel.conversation_id == conversation_id,
+                    AgentMessageModel.role == "user",
+                    AgentMessageModel.id >= user_message_id,
+                )
+                .order_by(AgentMessageModel.id)
+            ).all()
+            if not asked or asked[0].id != user_message_id:
+                return None
+            newer = next((row for row in asked[1:] if not is_steer(row)), None)
+            if newer is not None:
+                created_at = newer.created_at - timedelta(microseconds=1)
         message = AgentMessageModel(
             conversation_id=conversation_id,
             role="assistant",
@@ -1774,7 +1924,7 @@ def _persist_assistant_turn(
             allowed_tools=allowed_tools,
             tool_schema_hashes=tool_schema_hashes,
             router_metadata=router_metadata,
-            created_at=now,
+            created_at=created_at,
         )
         session.add(message)
         row.updated_at = cast(Any, now)
@@ -2168,6 +2318,7 @@ async def _wrap_with_persistence(
     wake: bool = False,
     background_ends: _TurnEnds | None = None,
     saved_times: dict[str, str | None] | None = None,
+    turn_end: TurnEnd | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Mirror upstream SSE events, accumulate state, persist on ``done``.
 
@@ -2212,6 +2363,7 @@ async def _wrap_with_persistence(
             turn with no output stores no reply, because the user asked nothing.
         background_ends: The ends that wait for this turn's reply, or ``None``.
         saved_times: The ``_saved_times`` of the user turn's write, or ``None``.
+        turn_end: Why the turn ended. A cut-off turn stores its open calls by it.
 
     Yields:
         The same ``{event, data}`` mappings the SSE serializer expects, with
@@ -2221,6 +2373,7 @@ async def _wrap_with_persistence(
     # stream starts always settles its activity there.
     if on_start is not None:
         on_start()
+    turn_end = turn_end or TurnEnd()
     assistant_buf: list[str] = []
     tool_calls: dict[str, dict[str, Any]] = {}
     tool_order: list[str] = []
@@ -2373,7 +2526,44 @@ async def _wrap_with_persistence(
         # at every await, so a second await here would never run.
         await _finish_in_thread(_settle_sync, release, end_activity)
 
-    async def _do_persist(content: str) -> None:
+    async def _save_on_user_row(updates: dict[str, Any]) -> None:
+        """Store metadata on the turn's user row while the turn runs; never raise for a failed write.
+
+        Args:
+            updates: The keys to replace.
+        """
+        if user_message_id is None or job_store is None:
+            return
+        try:
+            await _finish_in_thread(_save_late_metadata, job_store, user_message_id, updates)
+        except Exception:
+            logger.exception("Failed to save the turn's subagents on its message")
+
+    async def _save_helpers() -> None:
+        """Keep the turn's subagents on its user row, so they survive a crash before the reply is stored."""
+        if not persisted:
+            helpers = [tool_calls[tid] for tid in tool_order if tool_calls[tid]["tool"] == SUBAGENT_TOOL]
+            await _save_on_user_row({"helpers": copy.deepcopy(helpers)})
+
+    def _end_cause() -> TurnCause:
+        """Return why the cut-off turn ended; it can read the database.
+
+        Returns:
+            The recorded cause. A turn with no cause was only cut off: nothing proves that the app closed.
+        """
+        if (
+            turn_end.cause not in ("stopped", "failed")
+            and turn_end.steer_key
+            and not settings.local_mode
+            # The user's Stop came to another API task. The client closes its connection only after that
+            # task answers, so the stop came before the disconnect that this task saw.
+            and get_pi_subagent_stops().take_stored_stop(turn_end.steer_key, turn_end.owner)
+        ):
+            return "stopped"
+        turn_end.record("connection_lost")
+        return turn_end.cause or "connection_lost"
+
+    async def _do_persist(content: str, cut_off: bool = False) -> None:
         """Write the accumulated turn exactly once; never raise.
 
         The synchronous psycopg2 write is offloaded to a worker thread so it
@@ -2381,6 +2571,7 @@ async def _wrap_with_persistence(
 
         Args:
             content: Final assistant message text for the row.
+            cut_off: Whether the turn ended without ``done``, so its open calls get their end here.
         """
         nonlocal persisted
         if persisted or not (conversation_id and job_store is not None):
@@ -2396,7 +2587,29 @@ async def _wrap_with_persistence(
         def _persist() -> None:
             """Store the row, and keep its id also when a cancel ends the wait for the thread."""
             nonlocal saved_message_id
-            saved_message_id = _persist_assistant_turn(
+            if cut_off:
+                # In this thread, because a cancelled turn cannot wait for a second one.
+                cause, ended_at = _end_cause(), int(datetime.now(UTC).timestamp() * 1000)
+                for call in ordered_tools:
+                    _end_cut_call(call, cause, ended_at)
+            try:
+                saved_message_id = _store_reply()
+            except Exception:
+                helpers = [call for call in ordered_tools if call["tool"] == SUBAGENT_TOOL]
+                if helpers and user_message_id is not None:
+                    # The chat shows them from the user row when the reply is missing.
+                    _save_late_metadata(job_store, user_message_id, {"helpers": helpers})
+                raise
+            # A command can end before the row that holds its call exists.
+            save_command_ends(conversation_id)
+
+        def _store_reply() -> int | None:
+            """Store the turn's reply.
+
+            Returns:
+                The id of its row.
+            """
+            return _persist_assistant_turn(
                 job_store,
                 conversation_id,
                 content,
@@ -2424,14 +2637,16 @@ async def _wrap_with_persistence(
                 }
                 or None,
                 saved_times=reply_times,
+                user_message_id=user_message_id,
             )
-            # A command can end before the row that holds its call exists.
-            save_command_ends(conversation_id)
 
         try:
             await _finish_in_thread(_persist)
         except Exception:
             logger.exception("Failed to persist assistant turn")
+            return
+        if any(call["tool"] == SUBAGENT_TOOL for call in ordered_tools):
+            await _save_on_user_row({"helpers": None})
 
     try:
         if conversation_id and job_store is not None:
@@ -2478,11 +2693,11 @@ async def _wrap_with_persistence(
                 # A subagent's text is in its card, and commentary is not the reply.
                 if isinstance(chunk, str) and not parent:
                     if data.get("phase") == "commentary":
-                        commentary = _cut_utf16(commentary, cut) + chunk
+                        commentary = cut_utf16(commentary, cut) + chunk
                         _add_narration(narration, chunk, cut, len(tool_order))
                     else:
                         if cut:
-                            assistant_buf[:] = [_cut_utf16("".join(assistant_buf), cut)]
+                            assistant_buf[:] = [cut_utf16("".join(assistant_buf), cut)]
                         assistant_buf.append(chunk)
             elif name == "message_reset":
                 # The text so far prefaced a tool call; salvaging it on a
@@ -2522,6 +2737,21 @@ async def _wrap_with_persistence(
                     except Exception:
                         logger.exception("Failed to save the turn's CLI session index")
                 continue
+            elif name == SUBAGENT_COLLECTED_EVENT:
+                collected = tool_calls.get(str(data.get("id", "")))
+                if collected is not None:
+                    collected["payload"].pop("uncollected", None)
+                    await _save_helpers()
+                continue
+            elif name == SUBAGENT_BEGAN_EVENT:
+                begun = tool_calls.get(str(data.get("id", "")))
+                if begun is not None:
+                    begun["payload"].pop("not_started", None)
+                    await _save_helpers()
+                continue
+            elif name == SUBAGENT_NOTICES_EVENT:
+                await _save_on_user_row({"helper_notices": list(data.get("ids") or ())})
+                continue
             elif name == STEER_APPLIED_EVENT:
                 # The router stored the steer before the agent read it. The
                 # client sends the id back with the turn, so a later compaction
@@ -2549,6 +2779,11 @@ async def _wrap_with_persistence(
                     tool_order.append(tid)
                     if isinstance(parent, str) and parent:
                         child_tools[parent] = child_tools.get(parent, 0) + 1
+                    elif data.get("uncollected"):
+                        tool_calls[tid]["payload"]["uncollected"] = True
+                        if data.get("not_started"):
+                            tool_calls[tid]["payload"]["not_started"] = True
+                        await _save_helpers()
             elif name == "tool_end":
                 tid = str(data.get("id", ""))
                 existing = tool_calls.get(tid)
@@ -2565,6 +2800,8 @@ async def _wrap_with_persistence(
                     payload |= _card_end(data)
                     existing["payload"] = payload
                     _merge_wizard_patch(wizard_state_after, result)
+                    if "uncollected" in payload:
+                        await _save_helpers()
             elif name == "background_end":
                 call_id = str(data.get("id", ""))
                 end = {
@@ -2609,6 +2846,7 @@ async def _wrap_with_persistence(
                         yield end_event
                 event = {**event, "data": {**data, **reply_times}}
             elif name == "error":
+                turn_end.record("failed")
                 if wake and not any(notice.get("kind") == "account_limit" for notice in notices):
                     # No client reads this stream, so only a notice can tell the user.
                     notices.append(
@@ -2619,8 +2857,9 @@ async def _wrap_with_persistence(
                             "at": int(datetime.now(UTC).timestamp() * 1000),
                         }
                     )
-                for end_event in background_ends.held() if background_ends is not None else ():
-                    yield end_event
+                if background_ends is not None:
+                    for end_event in background_ends.held():
+                        yield end_event
             elif name == "thinking_summary" and persisted:
                 late_labels = True
             elif name == "turn_stats" and persisted and isinstance(data.get("stats"), dict):
@@ -2633,6 +2872,12 @@ async def _wrap_with_persistence(
                 notices.append({**notice, "at": int(datetime.now(UTC).timestamp() * 1000)})
                 late_notices = late_notices or persisted
             yield event
+        if not persisted:
+            # Without ``done``, the work itself broke off.
+            turn_end.record("failed")
+    except Exception:
+        turn_end.record("failed")
+        raise
     finally:
         try:
             late: dict[str, Any] = {}
@@ -2651,16 +2896,13 @@ async def _wrap_with_persistence(
             # succeeds, so ``done`` often never arrives and the wrapped generator is
             # closed (GeneratorExit / CancelledError). Salvage the turn here when it
             # carries real content; an empty greeting turn writes nothing.
-            if not persisted and (assistant_buf or any(c["status"] in ("done", "error") for c in tool_calls.values())):
-                # A call the close cut off never ends. Stored as running, a
-                # wizard write locked the reloaded wizard's fields for good.
-                ended_at = int(datetime.now(UTC).timestamp() * 1000)
-                for call in tool_calls.values():
-                    if call["status"] == "running":
-                        call["status"] = "error"
-                        call["endedAt"] = ended_at
+            # A subagent counts while it still runs: its work is in the user's folder.
+            if not persisted and (
+                assistant_buf
+                or any(c["status"] in ("done", "error") or c["tool"] == SUBAGENT_TOOL for c in tool_calls.values())
+            ):
                 try:
-                    await _do_persist("".join(assistant_buf))
+                    await _do_persist("".join(assistant_buf), cut_off=True)
                 finally:
                     if context_state is None and stopped_context is not None and saved_message_id is not None:
                         # The reply is saved first: the user can send again at once after a stop, and a reply
@@ -2689,18 +2931,44 @@ async def _wrap_with_persistence(
             await _settle()
 
 
-def _cut_utf16(text: str, count: int) -> str:
-    """Drop the last ``count`` UTF-16 units of ``text``, as a replacing ``message_patch`` counts them.
+def _end_cut_call(call: dict[str, Any], cause: TurnCause, ended_at: int) -> None:
+    """Give a call that still ran at the end of its turn the state and reason that the turn's cause means.
+
+    A call the close cut off never ends. Stored as running, a wizard write
+    locked the reloaded wizard's fields for good. A subagent and a command
+    also say whether the user stopped them or Skynet stopped watching them.
 
     Args:
-        text: The reply text so far.
-        count: The UTF-16 units that the patch replaces.
-
-    Returns:
-        The text without its replaced tail.
+        call: The stored call; changed in place. One that has its own end keeps it.
+        cause: Why the turn ended.
+        ended_at: The end time in epoch ms.
     """
-    units = text.encode("utf-16-le")
-    return units[: max(0, len(units) - 2 * count)].decode("utf-16-le", errors="ignore")
+    if call["status"] != "running":
+        return
+    payload = call.get("payload") or {}
+    subagent = call["tool"] == SUBAGENT_TOOL or payload.get("kind") == "subagent"
+    command = call["tool"] == EXEC_COMMAND_TOOL or payload.get("kind") == "command"
+    state, reason = background_end(cause)
+    if subagent and state == "lost" and reason:
+        # The same end as after a crash, when no reply is stored.
+        call.update(lost_calls([call], reason)[0])
+        return
+    call["endedAt"] = ended_at
+    if state == "failed" or not (subagent or command):
+        call["status"] = "error"
+        return
+    call["status"] = "done"
+    if subagent:
+        call["payload"] = {**payload, "result": STOPPED_REPORT, "stopped": True}
+        return
+    # The panel shows a command's end by these keys only on background work.
+    call["payload"] = {
+        **payload,
+        "background": True,
+        "backgroundEnd": state,
+        "backgroundReason": reason,
+        "backgroundEndedAt": ended_at,
+    }
 
 
 def _add_narration(narration: list[dict[str, Any]], chunk: str, cut: int, tools_before: int) -> None:
@@ -2714,7 +2982,7 @@ def _add_narration(narration: list[dict[str, Any]], chunk: str, cut: int, tools_
     """
     last = narration[-1] if narration else None
     if last is not None and (cut or last["toolsBefore"] == tools_before):
-        last["text"] = _cut_utf16(last["text"], cut) + chunk
+        last["text"] = cut_utf16(last["text"], cut) + chunk
     else:
         narration.append({"text": chunk, "toolsBefore": tools_before})
 
@@ -2815,7 +3083,7 @@ def _add_transcript(call: dict[str, Any] | None, name: str, data: dict[str, Any]
     now = int(datetime.now(UTC).timestamp() * 1000)
     last = entries[-1] if entries else None
     if last is not None and last["kind"] == kind and last["tools"] == tools:
-        last["text"] = _cut_utf16(last["text"], cut) + chunk
+        last["text"] = cut_utf16(last["text"], cut) + chunk
         last["end"] = now
     elif chunk:
         entries.append({"kind": kind, "text": chunk, "at": now, "end": now, "tools": tools})
@@ -4061,6 +4329,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     "conversation_id": conversation_id,
                     "chat_history": [],
                     "media_ids": [],
+                    "model_tags": [],
                     "regenerate": False,
                     "edit_user_text": None,
                     # The chat can have switched since; its own record decides.
@@ -4091,7 +4360,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                             await _finish_in_thread(_delete_unanswered_wake, job_store, conversation_id)
                             raise
                         try:
-                            with stopped_on_delete(conversation_id):
+                            with stoppable_turn(conversation_id, response.turn_end):
                                 async for _ in response.body_iterator:
                                     pass
                         finally:
@@ -4208,7 +4477,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         kept = (
                             session.query(AgentMessageModel)
                             .filter(AgentMessageModel.conversation_id == cid)
-                            .order_by(AgentMessageModel.id)
+                            .order_by(AgentMessageModel.created_at, AgentMessageModel.id)
                             .all()
                         )
                         keep = kept_session_index(kept, not steers <= {m.id for m in kept})
@@ -4228,6 +4497,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         cards=req.media_cards,
                         replaced=req.edit_user_text is not None or req.regenerate,
                         copy_bytes=copied,
+                        model_tags=model_tags,
                         session=session,
                     )
                     # The turn names the chat's own copy of each file, in the
@@ -4353,6 +4623,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     ) from error
                 return subagent_routing(catalog)
 
+            model_tags = [tag.model_dump() for tag in req.model_tags]
             subagents = None
             if subagent_catalog is not None:
                 subagents = subagent_routing(subagent_catalog)
@@ -4384,6 +4655,10 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             )
             async with store_lock:
                 conversation_id, title, user_message_id, held_media, keep = await asyncio.to_thread(_setup_turn)
+            if subagents is not None and conversation_id and req.conversation_id:
+                # Read after the turn is stored: an edit deletes the subagents of the turns it replaces.
+                earlier, ended = await asyncio.to_thread(_chat_helpers, engine, conversation_id)
+                subagents = dataclasses.replace(subagents, earlier=earlier, notices=ended)
             if cli_turn and conversation_id and not req.conversation_id and settings.local_mode:
                 # The kept CLI can begin a turn of its own while this first turn still ends, so the wake turn waits here.
                 order = _turn_order_lock(conversation_id)
@@ -4639,6 +4914,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 context_state=context_state,
                 turn_context=turn_context,
                 subagents=subagents,
+                model_tags=model_tags,
                 custom_instructions=custom_instructions,
             ):
                 if event.get("event") == "context_usage":
@@ -4739,6 +5015,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             cli_turn=cli_turn,
         )
         charged = _with_sandbox_charge(metered)
+        turn_end = TurnEnd(owner=current_user.username, steer_key=req.steer_key)
         wrapped = persisted = _wrap_with_persistence(
             _with_compaction_cents(charged),
             job_store=job_store,
@@ -4757,6 +5034,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             wake=cli_settings is not None and cli_settings.wake,
             background_ends=turn_ends,
             saved_times=saved_times,
+            turn_end=turn_end,
         )
         if title_task is not None and conversation_id:
             if cli_title:
@@ -4774,6 +5052,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             # The reply is saved first, and the agent stops before the metering reads its usage.
             (persisted, source, metered, charged),
             _release_unstarted,
+            turn_end=turn_end,
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",
@@ -4973,6 +5252,25 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         if outcome == "forbidden":
             raise HTTPException(status_code=403, detail="This question belongs to another user.")
         return ConfirmApprovalResponse(resolved=True)
+
+    @router.post(
+        "/optimizations/generalist-agent/stop",
+        status_code=204,
+        summary="Stop a running agent turn",
+    )
+    async def stop_running_turn(req: TurnStopRequest, current_user: AuthenticatedUserDep) -> None:
+        """Stop the caller's turn, so its open work is stored as stopped by the user.
+
+        A client that only closes its connection leaves the turn too, but then
+        the server cannot tell a Stop from a closed app or a lost network. A
+        turn that ended already needs no stop, so an unknown key is no error.
+
+        Args:
+            req: The turn's key.
+            current_user: The authenticated caller; only their own turns stop.
+        """
+        if not stop_turn(current_user.username, req.steer_key) and not settings.local_mode:
+            await asyncio.to_thread(get_pi_subagent_stops().store_turn_stop, req.steer_key, current_user.username)
 
     @router.post(
         "/optimizations/generalist-agent/subagent-stop",

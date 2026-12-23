@@ -16,6 +16,7 @@ import pytest
 
 from core.local.chat_providers import fx
 from core.local.chat_providers.base import (
+    COMMAND_NOTE_REFUSED,
     PROVIDER_CAPABILITIES,
     ApprovalDecision,
     ApprovalRequested,
@@ -32,6 +33,7 @@ from core.local.chat_providers.base import (
     ProposedPlan,
     ReasoningDelta,
     SessionConfig,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolOutputDelta,
@@ -60,7 +62,7 @@ _FAKE = textwrap.dedent(
         child.wait()
     if sys.argv[1:] == ["status", "--json"]:
         backend = os.environ.get("FX_PROVIDER")
-        auth = "missing" if backend in ("google", "codex", "grok") else "oauth"
+        auth = "missing" if backend in ("google", "codex", "grok") else os.environ.get("FAKE_FX_AUTH", "oauth")
         print(json.dumps({"kind": "status", "model": "anthropic/claude-sonnet-5.5", "auth": auth}))
         sys.exit(0)
     if sys.argv[1:] == ["models", "--json"]:
@@ -360,19 +362,22 @@ def _answers(tmp_path: Path) -> dict[str, Any]:
     return {m["id"]: m["result"]["outcome"] for m in _log(tmp_path) if "method" not in m and "result" in m}
 
 
-async def _run(session: fx.FxChatSession, config: SessionConfig, decision: ApprovalDecision | None = None) -> list[Any]:
+async def _run(
+    session: fx.FxChatSession, config: SessionConfig, decision: ApprovalDecision | None = None, prompt: str = "hi"
+) -> list[Any]:
     """Run one turn and answer each approval with one decision.
 
     Args:
         session: The provider session.
         config: The session config.
         decision: The answer to every approval.
+        prompt: The user's message.
 
     Returns:
         The turn's events.
     """
     events = []
-    async for event in session.run_turn(config, "hi"):
+    async for event in session.run_turn(config, prompt):
         events.append(event)
         if isinstance(event, ApprovalRequested) and decision is not None:
             await session.respond(event.request_id, decision)
@@ -845,6 +850,24 @@ async def test_list_models(fake_fx: Path, tmp_path: Path, monkeypatch: pytest.Mo
     assert fx.PROVIDER.provider_id == "fx"
 
 
+@pytest.mark.parametrize(("auth", "signed_out"), [("missing", True), ("", False), ("oauth", False)])
+async def test_list_models_says_when_nobody_is_signed_in(
+    auth: str, signed_out: bool, fake_fx: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """fx is signed out only when each backend says that its sign-in is missing.
+
+    Args:
+        auth: The sign-in that the fake's other backends report.
+        signed_out: Whether the models say that nobody is signed in.
+        fake_fx: The fake ``fx`` executable.
+        tmp_path: The test's temporary folder.
+        monkeypatch: Replaces ``fx._env``.
+    """
+    env = {"FAKE_FX_LOG": str(tmp_path / "log.jsonl"), "PATH": os.environ["PATH"], "FAKE_FX_AUTH": auth}
+    monkeypatch.setattr(fx, "_env", lambda: env)
+    assert isinstance(await fx.FxChatSession(str(fake_fx)).list_models(), SignedOutModels) is signed_out
+
+
 async def test_plan_usage_tools_compaction_and_notices(tmp_path: Path, fake_fx: Path) -> None:
     """Plans, usage, streamed output, diffs, subagents, cancelled calls, compaction and notices map as in T3.
 
@@ -1144,3 +1167,30 @@ def test_capabilities() -> None:
     """The factory declares exactly what fx implements."""
     assert fx.PROVIDER.capabilities == {"attachments", "effort", "interrupt", "replay_rollback", "steer", "user_input"}
     assert fx.PROVIDER.capabilities <= PROVIDER_CAPABILITIES
+
+
+@pytest.mark.parametrize(
+    ("prompt", "sent"),
+    [
+        ("/review", "/review"),
+        ("hi", "<instructions>\nrules\n</instructions>\n\n<user_request>\nhi\n</user_request>"),
+    ],
+)
+async def test_a_command_note_never_joins_the_command(tmp_path: Path, fake_fx: Path, prompt: str, sent: str) -> None:
+    """The user sees that a command went without the note; other text has the note in its instructions block.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+        prompt: The user's message.
+        sent: The text that the CLI must get.
+    """
+    session = fx.FxChatSession(binary=str(fake_fx))
+    try:
+        config = _config(tmp_path, "text", system_prompt="rules", command_note="ask GPT" if prompt == "/review" else "")
+        events = await _run(session, config, prompt=prompt)
+    finally:
+        await session.close()
+    [call] = _calls(tmp_path, "session/prompt")
+    assert call["prompt"][0]["text"] == sent
+    assert (COMMAND_NOTE_REFUSED in events) == (prompt == "/review")

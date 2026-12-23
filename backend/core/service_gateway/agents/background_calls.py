@@ -183,7 +183,7 @@ def add_reply_notice(engine: Engine, conversation_id: str, notice: dict[str, Any
         reply = session.scalars(
             select(AgentMessageModel)
             .where(AgentMessageModel.conversation_id == conversation_id, AgentMessageModel.role == "assistant")
-            .order_by(AgentMessageModel.id.desc())
+            .order_by(AgentMessageModel.created_at.desc(), AgentMessageModel.id.desc())
             .limit(1)
             .with_for_update()
         ).first()

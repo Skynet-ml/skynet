@@ -23,6 +23,7 @@ import { forwardRef, createElement } from "react";
 import type { Icon, IconProps, IconWeight } from "@phosphor-icons/react";
 import SSRBase from "@phosphor-icons/react/dist/lib/SSRBase";
 
+import { AppWindow as AppWindowBase } from "@phosphor-icons/react/dist/ssr/AppWindow";
 import { AppleLogo as AppleLogoBase } from "@phosphor-icons/react/dist/ssr/AppleLogo";
 import { Archive as ArchiveBase } from "@phosphor-icons/react/dist/ssr/Archive";
 import { ArrowBendDownRight as ArrowBendDownRightBase } from "@phosphor-icons/react/dist/ssr/ArrowBendDownRight";
@@ -281,6 +282,7 @@ function bold(Base: Icon): Icon {
   return Bold;
 }
 
+export const AppWindow = /* @__PURE__ */ bold(AppWindowBase);
 export const AppleLogo = /* @__PURE__ */ bold(AppleLogoBase);
 export const Archive = /* @__PURE__ */ bold(ArchiveBase);
 export const ArrowBendDownRight = /* @__PURE__ */ bold(ArrowBendDownRightBase);

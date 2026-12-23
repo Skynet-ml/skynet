@@ -22,6 +22,8 @@ import { PastedTextCard } from "./pasted-text-card";
 import { TileRow, type MediaAttachment } from "./media-attachments";
 import { FileTile } from "./file-tiles";
 import { SentAttachments } from "./sent-attachments";
+import { ModelTagChips } from "./model-tag-chips";
+import type { ModelTag } from "./types";
 import { joinPastes, shouldAttachPaste, splitPastes, type SplitMessage } from "./pasted-text";
 import { joinLineComments, splitLineComments, type LineComment } from "./line-comments";
 
@@ -88,6 +90,8 @@ interface UserBubbleProps {
   onFork?: () => void;
   /** Images, video and audio sent with the message. */
   media?: readonly MediaAttachment[];
+  /** The models the message tags. */
+  modelTags?: readonly ModelTag[];
 }
 
 // The user's turns sit at the end side as bubbles; the agent's answers sit
@@ -99,6 +103,7 @@ export function UserBubble({
   createdAt,
   onFork,
   media,
+  modelTags,
 }: UserBubbleProps) {
   const automatic = automaticTurnBody(content);
   // Memoized so the sent file tiles do not parse their text again on every render.
@@ -113,6 +118,7 @@ export function UserBubble({
     <div className="flex justify-end group/user">
       <div className="flex max-w-[80%] flex-col items-end gap-1.5">
         <SentAttachments media={media} files={files} />
+        {Boolean(modelTags?.length) && <ModelTagChips tags={modelTags!} />}
         {pastes.length > 0 && (
           <div className="flex flex-wrap gap-2">
             {pastes.map((paste, i) => (

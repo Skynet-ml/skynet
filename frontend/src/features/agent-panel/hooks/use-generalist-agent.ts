@@ -33,7 +33,7 @@ import {
 import { appendNarration } from "@/shared/lib/narration";
 import { isTodoTool } from "@/shared/lib/todo-tools";
 
-import type { AgentMessage, AgentStatus, AgentToolCall } from "@/shared/ui/agent/types";
+import type { AgentMessage, AgentStatus, AgentToolCall, ModelTag } from "@/shared/ui/agent/types";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
 import { keptOriginals } from "@/shared/ui/agent/file-originals";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
@@ -49,6 +49,7 @@ import {
   streamCompaction,
   streamGeneralistAgent,
   stopCliSubagent,
+  stopTurn,
   submitUserInput,
   type ReconnectProgress,
   type SavedTimes,
@@ -68,12 +69,14 @@ import { liveContextReport } from "../lib/live-context";
 import { loadConversation } from "../lib/conversation-api";
 import { rawWorkspace, type ChatWorkspace } from "../lib/chat-workspace";
 import {
+  CHAT_DELETED,
   dropPendingToolCalls,
+  endToolCalls,
+  errorCause,
   pendingToolCall,
   placeToolCall,
-  shiftPastDropped,
   settleToolCalls,
-  stopToolCalls,
+  shiftPastDropped,
 } from "../lib/pending-tool-calls";
 import { editMode, retryMode, rollbackRefused } from "../lib/edit-turn";
 import { askedQuestions } from "../lib/ask-user";
@@ -161,7 +164,7 @@ export interface GeneralistAgentState {
   send: (
     message: string,
     wizardStateOverride?: WizardState,
-    options?: { hidden?: boolean; media?: AgentMessage["media"] },
+    options?: { hidden?: boolean } & Pick<AgentMessage, "media" | "modelTags">,
   ) => boolean;
   /** The displayed chat's messages sent mid-turn: steered into the running
    *  turn or queued to run after it. */
@@ -277,6 +280,11 @@ const SUBMIT_TOOLS: ReadonlySet<string> = new Set(["submit_unified_run_optimize_
 // cap wait in a FIFO queue and start automatically as slots free up.
 const MAX_PARALLEL_STREAMS = 4;
 
+// The abort reason of a turn that the user stopped or replaced. Every other abort only leaves the turn.
+const USER_STOP = new DOMException("The user stopped the turn.", "AbortError");
+// A stopped turn's connection closes after this time even when the server did not answer the stop.
+const STOP_WAIT_MS = 2_000;
+
 // The first session's key; ``keyCounterRef`` therefore starts at 1.
 const INITIAL_SESSION_KEY = "session-0";
 
@@ -331,6 +339,8 @@ interface PendingRun {
   editUserTurn: { text: string; occurrence: number } | null;
   /** Ids of the stored images, video and audio sent with the message. */
   mediaIds: string[];
+  /** The models the message tags. */
+  modelTags: readonly ModelTag[];
   /** For each sent original, the id of the file card it belongs to (SKY-782). */
   mediaCards: Record<string, string>;
   /** The binding the turn gives the chat when it creates it. */
@@ -484,6 +494,11 @@ function isBusy(session: SessionView): boolean {
     session.status === "queued" ||
     session.compacting?.reason === "manual"
   );
+}
+
+/** Whether the server ended or refused the work because the chat no longer exists. */
+function isChatGone(code: string | undefined): boolean {
+  return code === CHAT_DELETED || code === "agent.conversation.not_found";
 }
 
 /** The ids of the calls whose work still runs after the call itself ended. */
@@ -883,6 +898,17 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const rt = getRuntime(key);
       const controller = new AbortController();
       rt.controller = controller;
+      // The chat stops at once. The connection closes after the server knows that the user stopped the turn.
+      const connection = new AbortController();
+      controller.signal.addEventListener("abort", () => {
+        // A turn that did not start has no work to end, and an open connection could still send it.
+        if (controller.signal.reason !== USER_STOP || !rt.started) return connection.abort();
+        const closing = setTimeout(() => connection.abort(), STOP_WAIT_MS);
+        void stopTurn(steerKey, source).then(() => {
+          clearTimeout(closing);
+          connection.abort();
+        });
+      });
       rt.started = false;
       rt.replyBuf = "";
       rt.turnStart = Math.max(0, (sessionsRef.current.get(key)?.messages.length ?? 1) - 1);
@@ -1051,11 +1077,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             compaction_summary: run.compactionSummary,
             chat_allowed_tools: [...rt.chatAllowedTools],
             ...(run.mediaIds.length ? { media_ids: run.mediaIds } : {}),
+            ...(run.modelTags.length ? { model_tags: [...run.modelTags] } : {}),
             ...(Object.keys(run.mediaCards).length ? { media_cards: run.mediaCards } : {}),
             ...(!saved && run.workspace ? { workspace: rawWorkspace(run.workspace)! } : {}),
           },
           {
-            signal: controller.signal,
+            signal: connection.signal,
             onReconnect: (progress) => {
               if (settled) return;
               patchSession(key, { reconnect: progress });
@@ -1460,6 +1487,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                         ? msg("agent.error.provider_quota")
                         : code === CAPACITY_ERROR_CODE
                         ? msg("agent.error.capacity")
+                        : isChatGone(code)
+                          ? msg("agent.tool.chat_tab.error.chat_not_found")
                         : code === "model_tools_unsupported"
                           ? // The host's own words name the real cause.
                             `${msg("agent.error.model_tools_unsupported")} ${message}`
@@ -1483,7 +1512,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                   // Nothing rendered yet — drop the empty assistant placeholder.
                   return prev.slice(0, -1);
                 }
-                // Mark any in-flight tool pills as errored so they stop
+                // End any in-flight tool pills so they stop
                 // spinning forever when the SSE socket dies mid-tool (e.g.
                 // backend restart, network drop). Without this the chip
                 // sits at "פועל כעת" indefinitely with no recovery path.
@@ -1492,8 +1521,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 const next = prev.slice();
                 next[next.length - 1] = {
                   ...last,
-                  toolCalls: last.toolCalls?.map((t) =>
-                    t.status === "running" ? { ...t, status: "error", endedAt: Date.now() } : t,
+                  toolCalls: endToolCalls(
+                    last.toolCalls ?? [],
+                    errorCause(code),
+                    Date.now(),
                   ),
                 };
                 return next;
@@ -1553,7 +1584,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       if (rt) {
         if (rt.controller)
           endComputerTurn(sessionsRef.current.get(key)?.conversationId, rt.started);
-        rt.controller?.abort();
+        rt.controller?.abort(USER_STOP);
         rt.controller = null;
         rt.pendingRun = null;
         rt.afterCompact = null;
@@ -1609,6 +1640,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       editUserTurn: { text: string; occurrence: number } | null = null,
       compaction: AgentMessage["compaction"] = undefined,
       sentMedia: AgentMessage["media"] = undefined,
+      modelTags: AgentMessage["modelTags"] = undefined,
     ) => {
       // An edit may take a file out of the message; its original stays out too.
       const media = messageMedia(sentMedia, userMessage);
@@ -1628,6 +1660,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         // server does: its summary covers only the turns before this one.
         ...(compaction ? { compaction } : {}),
         ...(media?.length ? { media } : {}),
+        ...(modelTags?.length ? { modelTags } : {}),
       };
       // The window is read with the new message, so a compaction on it sends
       // its summary and none of the turns it summarized; then the message goes.
@@ -1655,6 +1688,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         regenerate,
         editUserTurn,
         mediaIds: media?.map((m) => m.id) ?? [],
+        modelTags: modelTags ?? [],
         mediaCards: Object.fromEntries(
           (media ?? []).flatMap((m) => (m.kind === "document" && m.card ? [[m.id, m.card]] : [])),
         ),
@@ -1703,11 +1737,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     (
       message: string,
       wizardStateOverride?: WizardState,
-      options?: { hidden?: boolean; media?: AgentMessage["media"] },
+      options?: { hidden?: boolean } & Pick<AgentMessage, "media" | "modelTags">,
     ): boolean => {
       const trimmed = message.trim();
       if (!trimmed && !options?.media?.length) return false;
       const key = activeKeyRef.current;
+      // A hidden send is the wizard's own turn. In a deleted setup chat it would start a new chat by itself.
+      if (options?.hidden && sessionsRef.current.get(key)?.errorCode === CHAT_DELETED) return false;
       if (wizardStateOverride) {
         const rt = getRuntime(key);
         const extras: Partial<WizardState> = { ...rt.persistentExtras, ...wizardStateOverride };
@@ -1725,7 +1761,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         // composer until the compaction ends, so no file is lost. An original
         // (SKY-735) can stay behind: its file goes as text in the queued turn,
         // and its stored copy goes now, as no message names it.
-        if (options?.media?.some((m) => m.kind !== "document")) return false;
+        // The same holds for a turn that tags models.
+        if (options?.modelTags?.length || options?.media?.some((m) => m.kind !== "document")) return false;
         for (const m of options?.media ?? []) void deleteChatMedia(m.id);
         // A hidden send (a wizard Back, a screen kickoff) is not the user's
         // to edit, so it waits on the runtime instead of in the queue.
@@ -1749,6 +1786,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         null,
         undefined,
         options?.media,
+        options?.modelTags,
       );
       return true;
     },
@@ -1792,6 +1830,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         editUserTurn,
         current[messageIndex]?.compaction,
         current[messageIndex]?.media,
+        current[messageIndex]?.modelTags,
       );
       if (rt && held) rt.afterCompact = held;
     },
@@ -1832,6 +1871,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       editUserTurn,
       lastUser.compaction,
       lastUser.media,
+      lastUser.modelTags,
     );
   }, [requestRun, steerQueueFor]);
 
@@ -1850,7 +1890,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const next = prev.slice();
       next[next.length - 1] = {
         ...last,
-        toolCalls: stopToolCalls(last.toolCalls, Date.now()),
+        toolCalls: endToolCalls(last.toolCalls, "stopped", Date.now()),
         ...(last.thinkingSegments
           ? { thinkingSegments: shiftPastDropped(last.toolCalls, last.thinkingSegments) }
           : {}),
@@ -1908,6 +1948,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const startedAt = Date.now();
       patchSession(key, { compacting: { reason: "manual", startedAt }, error: null, errorCode: null });
       const fail = (text: string) => toast.error(text);
+      let chatGone = false;
       void localAgentModel(modelRef.current, hosted)
         .then((sentModel) =>
           streamCompaction(
@@ -1946,6 +1987,17 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               onDone: () => {},
               onError: (message, code) => {
                 if (controller.signal.aborted) return;
+                if (isChatGone(code)) {
+                  // As after a failed turn, the error holds the sends that wait. `CHAT_DELETED` also for a
+                  // refusal: `not_found` makes a setup chat start again under a new id.
+                  chatGone = true;
+                  patchSession(key, {
+                    status: "error",
+                    error: msg("agent.tool.chat_tab.error.chat_not_found"),
+                    errorCode: CHAT_DELETED,
+                  });
+                  return;
+                }
                 fail(
                   code === "nothing_to_compact"
                     ? msg("agent.compact.nothing")
@@ -1976,7 +2028,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           // purpose: it starts in the same commit that ends the compaction, so
           // the queue sees a busy chat. A wizard Back or a screen kickoff must
           // reach the agent before the replies that the user typed after it.
-          if (held && now) requestRun(key, held.message, now.messages, held.override, false, true);
+          if (held && now && !chatGone) requestRun(key, held.message, now.messages, held.override, false, true);
         });
     },
     [getRuntime, patchMessages, patchSession, requestRun],

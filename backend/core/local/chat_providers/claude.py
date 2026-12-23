@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from core.async_tasks import log_failure
+from core.config import settings
 from core.local.chat_providers.base import (
     USER_AWAY,
     ApprovalDecision,
@@ -59,6 +60,7 @@ from core.local.chat_providers.base import (
     ReasoningDelta,
     SessionConfig,
     SessionTitled,
+    SignedOutModels,
     SubagentOutcome,
     TextDelta,
     ToolFinished,
@@ -73,6 +75,7 @@ from core.local.chat_providers.base import (
 )
 from core.local.claude_code import claude_env, find_claude
 from core.local.cli_catalog import CLI_LABELS, CLI_MODELS
+from core.local.cli_login_folders import claude_login_token
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +95,7 @@ _MCP_TOOL_TIMEOUT_MS = 65 * 60 * 1000
 _LINE_LIMIT = 64 * 1024 * 1024
 _STDERR_TAIL_LINES = 20
 _TERM_GRACE_SECONDS = 2.0
+_AUTH_STATUS_SECONDS = 5.0
 # Reasons why Claude skipped a compaction. The turn goes on, so they are not errors.
 _SKIPPED_COMPACTIONS = frozenset({"aborted", "too_few_groups"})
 # T3 ClaudeAdapter.stopSubagent waits this long for the task's native outcome.
@@ -3792,6 +3796,47 @@ class ClaudeCodeSession:
         return [*events, done]
 
 
+async def _signed_out(folder: Mapping[str, str]) -> bool:
+    """Ask ``claude auth status`` whether nobody is signed in to the account that a chat uses.
+
+    Args:
+        folder: The folder variable of an added account; empty for the first account.
+
+    Returns:
+        Whether the CLI said so; a failure or no answer in time is not such an answer.
+    """
+    # The first account runs on the account signed in to Skynet, which the CLI's own status does not show.
+    if not folder and await asyncio.to_thread(claude_login_token, settings):
+        return False
+    binary = await asyncio.to_thread(find_claude)
+    if binary is None:
+        return False
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            binary,
+            "auth",
+            "status",
+            "--json",
+            env={**claude_env(), **folder},
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        return False
+    try:
+        stdout, _ = await asyncio.wait_for(proc.communicate(), _AUTH_STATUS_SECONDS)
+        status = json.loads(stdout)
+    except (TimeoutError, ValueError):
+        return False
+    finally:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        await proc.wait()
+    return isinstance(status, dict) and status.get("loggedIn") is False
+
+
 class ClaudeCodeProviderFactory:
     """The module's ``PROVIDER``: finds ``claude``, lists its models and creates sessions."""
 
@@ -3824,15 +3869,27 @@ class ClaudeCodeProviderFactory:
         return find_claude() is not None
 
     async def list_models(self) -> list[ProviderModel]:
-        """List the bundled model catalog, as T3's ``BUNDLED_CLAUDE_MODEL_CATALOG`` does.
+        """List the models for the first account.
 
         Returns:
             One row per ``claude-code/<id>`` model, in the CLI's picker order.
         """
-        return [
+        return await self.list_account_models({})
+
+    async def list_account_models(self, folder: Mapping[str, str]) -> list[ProviderModel]:
+        """List the bundled model catalog, as T3's ``BUNDLED_CLAUDE_MODEL_CATALOG`` does.
+
+        Args:
+            folder: The folder variable of the added account whose sign-in counts; empty for the first account.
+
+        Returns:
+            One row per ``claude-code/<id>`` model, in the CLI's picker order.
+        """
+        models = [
             ProviderModel(id=CLI_MODELS["claude"][slug], label=label, efforts=_EFFORTS)
             for slug, label in CLI_LABELS["claude"].items()
         ]
+        return SignedOutModels(models) if await _signed_out(folder) else models
 
     def create(self) -> ClaudeCodeSession:
         """Return a new session.

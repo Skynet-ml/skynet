@@ -52,6 +52,7 @@ from core.local.chat_providers.base import (
     ProviderModel,
     ReasoningDelta,
     SessionConfig,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolKind,
@@ -62,7 +63,7 @@ from core.local.chat_providers.base import (
     UsageUpdated,
     UserInputRequested,
 )
-from core.local.cli_accounts import AccountError, account_env, find, folder_env
+from core.local.cli_accounts import AccountError, listing_env
 from core.local.codex_cli import TOKEN_ENV, codex_env, find_codex
 
 PROVIDER_ID = "codex-cli"
@@ -71,6 +72,7 @@ _REQUEST_TIMEOUT_SECONDS = 60.0
 # T3: "Initialize normally answers in under a second; leave room for a slow first launch."
 _INITIALIZE_TIMEOUT_SECONDS = 30.0
 _STOP_GRACE_SECONDS = 3.0
+_ACCOUNT_READ_SECONDS = 5.0
 _STDOUT_LIMIT = 16 * 1024 * 1024
 _STDERR_TAIL = 4000
 # T3's CODEX_T3_MCP_TOOL_TIMEOUT_SEC.
@@ -776,29 +778,6 @@ class _PendingInput:
 
     rpc_id: Any
     native_ids: dict[str, str]
-
-
-def _listing_env(account: str | None) -> dict[str, str]:
-    """Return the folder variable of the account whose models the menu lists.
-
-    Args:
-        account: The chat's account, or ``None`` for the default.
-
-    Returns:
-        One variable, or nothing for the first account.
-
-    Raises:
-        AccountError: When the default cannot be used either.
-    """
-    if account:
-        try:
-            # No pause check: a chat keeps an account that the user paused later.
-            return folder_env(PROVIDER_ID, find(PROVIDER_ID, account).id)
-        except AccountError:
-            # With no Codex rows the menu would move the chat's pick to another CLI. The list sends no
-            # chat text, and the turn itself still refuses the account.
-            pass
-    return account_env(PROVIDER_ID)
 
 
 class CodexChatSession:
@@ -1646,6 +1625,8 @@ class CodexChatSession:
             self._mode = config.mode
             self._final_items.clear()
             self._final_texts.clear()
+            # A resumed thread can keep its older instructions, so the note also goes with the turn.
+            note = turn_input(config.command_note)
             goal = goal_command(prompt, config.attachments)
             if goal is not None:
                 goal_events, reply, items = await self._goal_turn(*goal)
@@ -1656,7 +1637,7 @@ class CodexChatSession:
                         yield TextDelta(reply, "final")
                     yield TurnCompleted(self._thread_id)
                     return
-                await self._start_turn(config, items)
+                await self._start_turn(config, items + note)
                 result = await self._request("thread/goal/set", {"threadId": self._thread_id, "status": "active"})
                 for event in goal_events + self._goal_change(_goal_of((result or {}).get("goal"))):
                     yield event
@@ -1664,7 +1645,7 @@ class CodexChatSession:
                 self._compacting = True
                 await self._request("thread/compact/start", {"threadId": self._thread_id})
             else:
-                await self._start_turn(config, turn_input(prompt, config.attachments))
+                await self._start_turn(config, turn_input(prompt, config.attachments) + note)
         except (CodexRpcError, OSError, KeyError, TypeError) as exc:
             failed = isinstance(exc, CodexResumeError)
             resume_id = None if failed else self._thread_id or config.resume_id
@@ -1801,8 +1782,9 @@ class CodexChatSession:
             The models, or ``[]`` when the CLI is missing or fails, or its account cannot be used.
         """
         models: list[ProviderModel] = []
+        signed_out = False
         try:
-            env = {**codex_env(), **_listing_env(account)}
+            env = {**codex_env(), **listing_env(PROVIDER_ID, account)}
             with tempfile.TemporaryDirectory(prefix="skynet-codex-") as folder:
                 await self._start(Path(folder), env)
                 cursor: str | None = None
@@ -1819,11 +1801,15 @@ class CodexChatSession:
                     cursor = result.get("nextCursor")
                     if not cursor:
                         break
+                # An older codex answers with an error, which must not lose the models.
+                with contextlib.suppress(CodexRpcError):
+                    read = await self._request("account/read", {}, _ACCOUNT_READ_SECONDS)
+                    signed_out = read.get("account") is None and read.get("requiresOpenaiAuth") is True
         except (AccountError, CodexRpcError, OSError, KeyError, TypeError, AttributeError):
             return []
         finally:
             await self.close()
-        return models
+        return SignedOutModels(models) if signed_out else models
 
 
 class _CodexFactory:

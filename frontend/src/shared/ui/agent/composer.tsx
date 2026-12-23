@@ -54,7 +54,14 @@ import {
 import type { AgentMessage } from "./types";
 import { DictationDraft } from "./dictation-draft";
 import { DictationWave } from "./dictation-wave";
-import { matchMentions, matchSkills, mentionAt, type SkillMention } from "./file-mentions";
+import {
+  matchMentions,
+  matchModels,
+  matchSkills,
+  mentionAt,
+  type ModelMention,
+  type SkillMention,
+} from "./file-mentions";
 import { RichMarkdownEditor, type RichEditorHandle } from "./rich-markdown/editor";
 import { useSkillHover } from "./skill-hover-card";
 import { enterIsEditing } from "./rich-markdown/rules";
@@ -155,10 +162,22 @@ interface ComposerProps {
   mentions?: readonly string[];
   /** Installed skills that "@" lists above the files, as in Codex; a pick puts "$name " in the draft. */
   skills?: readonly SkillMention[];
+  /** Models that "@" lists first; a pick puts the plain name in the draft and calls `onPickModel`. */
+  models?: readonly ModelMention[];
+  onPickModel?: (model: ModelMention) => void;
 }
 
-/** One "@" menu row: a skill or a repository file. */
-type MentionItem = { kind: "skill"; skill: SkillMention } | { kind: "file"; path: string };
+/** One "@" menu row: a model, a skill or a repository file. */
+type MentionItem =
+  | { kind: "model"; model: ModelMention }
+  | { kind: "skill"; skill: SkillMention }
+  | { kind: "file"; path: string };
+
+const MENTION_HEADINGS = {
+  model: "agent.mention.models",
+  skill: "agent.mention.skills",
+  file: "agent.mention.menu",
+} as const;
 
 /** One slash menu row, with the composer model menu's row metrics and highlight. */
 function SlashRow({
@@ -206,6 +225,14 @@ function SlashRow({
       )}
       {children}
     </div>
+  );
+}
+
+function MentionHeading({ kind }: { kind: keyof typeof MENTION_HEADINGS }) {
+  return (
+    <p aria-hidden className="px-2.5 pb-0.5 pt-1.5 text-xs font-medium text-muted-foreground">
+      {msg(MENTION_HEADINGS[kind])}
+    </p>
   );
 }
 
@@ -291,6 +318,8 @@ export function Composer({
   sendsEmpty = false,
   mentions,
   skills,
+  models,
+  onPickModel,
 }: ComposerProps) {
   const inline = layout === "inline";
   const hasBar = Boolean(barStart || barEnd);
@@ -419,22 +448,27 @@ export function Composer({
   // The cursor decides which "@query" the file menu filters by.
   const [cursor, setCursor] = React.useState<CursorBlock>({ text: "", offset: 0, base: 1 });
   const [mentionIndex, setMentionIndex] = React.useState(0);
-  // Escape hides the file menu for this draft and cursor; typing shows it again.
-  const [mentionDismissed, setMentionDismissed] = React.useState<string | null>(null);
+  // Escape hides the file menu for the "@" at this position until the cursor leaves that "@query".
+  const [mentionDismissed, setMentionDismissed] = React.useState<number | null>(null);
   const mentionListId = React.useId();
-  const mentionKey = `${cursor.base + cursor.offset}:${draft.text}`;
+  const mentionTyped = mentionAt(cursor.text, cursor.offset);
   const mention =
-    (mentions?.length || skills?.length) &&
+    (mentions?.length || skills?.length || models?.length) &&
     !menu &&
     focused &&
     !disabled &&
     !locked &&
     !dictating &&
-    mentionDismissed !== mentionKey
-      ? mentionAt(cursor.text, cursor.offset)
+    mentionTyped &&
+    mentionDismissed !== cursor.base + mentionTyped.start
+      ? mentionTyped
       : null;
+  const ready = models?.filter((model) => !model.signedOut);
   const mentionItems: MentionItem[] = mention
     ? [
+        ...(ready ? matchModels(ready, mention.query) : []).map(
+          (model): MentionItem => ({ kind: "model", model }),
+        ),
         ...(skills ? matchSkills(skills, mention.query) : []).map(
           (skill): MentionItem => ({ kind: "skill", skill }),
         ),
@@ -443,6 +477,45 @@ export function Composer({
         ),
       ]
     : [];
+  // These rows are no items: the keys and the pointer pick only what can run.
+  const signedOut =
+    mention && models
+      ? matchModels(
+          models.filter((model) => model.signedOut),
+          mention.query,
+        )
+      : [];
+  const mentionModels = mentionItems.filter((item) => item.kind === "model").length;
+  const mentionLabel = models?.length
+    ? "agent.mention.menu_models"
+    : skills?.length
+      ? "agent.mention.menu_all"
+      : "agent.mention.menu";
+  const mentionNoMatch = models?.length
+    ? "agent.mention.no_match_models"
+    : skills?.length
+      ? "agent.mention.no_match_all"
+      : "agent.mention.no_match";
+  const signedOutRows = signedOut.length > 0 && (
+    <>
+      {mentionModels === 0 && <MentionHeading kind="model" />}
+      {signedOut.map((cli) => (
+        <div
+          key={`signed-out:${cli.value}`}
+          role="option"
+          aria-selected={false}
+          aria-disabled
+          className="flex min-h-8 w-full min-w-0 select-none items-center gap-2.5 px-2.5 py-1 text-[0.8125rem] text-muted-foreground any-pointer-coarse:min-h-11"
+        >
+          <span className="flex size-4 shrink-0 items-center justify-center" aria-hidden>
+            {cli.icon}
+          </span>
+          <bdi className="min-w-0 truncate">{cli.name}</bdi>
+          <span className="shrink-0 text-xs">{msg("localUsage.setup.status.signed_out")}</span>
+        </div>
+      ))}
+    </>
+  );
   const mentionRow = Math.min(mentionIndex, Math.max(0, mentionItems.length - 1));
   const listId = mention ? mentionListId : slashListId;
   const slashRow = menu ? Math.min(slashIndex, menu.items.length - 1) : 0;
@@ -574,10 +647,17 @@ export function Composer({
     if (!mention || !item || !view) return;
     // As insertMention: the token replaces "@query", and one space after the cursor merges in.
     // A skill goes in as "$name", the token the server and Codex read as a picked skill.
-    const token = item.kind === "skill" ? `$${item.skill.name} ` : `@${item.path} `;
+    // A model goes in as its plain name: the tag is the chip, never the text.
+    const token =
+      item.kind === "model"
+        ? `${item.model.name} `
+        : item.kind === "skill"
+          ? `$${item.skill.name} `
+          : `@${item.path} `;
     const from = cursor.base + mention.start;
     const to = cursor.base + cursor.offset + (cursor.text[cursor.offset] === " " ? 1 : 0);
     view.dispatch(view.state.tr.insertText(token, from, to).scrollIntoView());
+    if (item.kind === "model") onPickModel?.(item.model);
     setMentionIndex(0);
     view.focus();
   };
@@ -697,7 +777,7 @@ export function Composer({
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        setMentionDismissed(mentionKey);
+        setMentionDismissed(cursor.base + mention.start);
         return;
       }
       if ((e.key === "Tab" || e.key === "Enter") && !e.shiftKey && mentionItems.length) {
@@ -1007,19 +1087,42 @@ export function Composer({
               <div
                 id={mentionListId}
                 role="listbox"
-                aria-label={msg(skills?.length ? "agent.mention.menu_all" : "agent.mention.menu")}
+                aria-label={msg(mentionLabel)}
                 className="flex flex-col"
               >
                 {mentionItems.map((item, i) => {
                   const heading =
                     i === 0 || item.kind !== mentionItems[i - 1]!.kind ? (
-                      <p
-                        aria-hidden
-                        className="px-2.5 pb-0.5 pt-1.5 text-xs font-medium text-muted-foreground"
-                      >
-                        {msg(item.kind === "skill" ? "agent.mention.skills" : "agent.mention.menu")}
-                      </p>
+                      <>
+                        {i === mentionModels && signedOutRows}
+                        <MentionHeading kind={item.kind} />
+                      </>
                     ) : null;
+                  if (item.kind === "model") {
+                    return (
+                      <React.Fragment key={`model:${item.model.value}`}>
+                        {heading}
+                        <SlashRow
+                          id={`${mentionListId}-${i}`}
+                          active={i === mentionRow}
+                          onPick={() => pickMention(i)}
+                          onHover={() => setMentionIndex(i)}
+                          icon={item.model.icon}
+                        >
+                          <span className="flex min-w-0 flex-1 items-baseline gap-2">
+                            <bdi dir="ltr" className="min-w-0 truncate text-foreground">
+                              {item.model.name}
+                            </bdi>
+                            {item.model.source && (
+                              <bdi className="shrink-0 text-xs text-muted-foreground">
+                                {item.model.source}
+                              </bdi>
+                            )}
+                          </span>
+                        </SlashRow>
+                      </React.Fragment>
+                    );
+                  }
                   if (item.kind === "skill") {
                     return (
                       <React.Fragment key={`skill:${item.skill.name}`}>
@@ -1075,9 +1178,10 @@ export function Composer({
                     </React.Fragment>
                   );
                 })}
-                {!mentionItems.length && (
+                {mentionModels === mentionItems.length && signedOutRows}
+                {!mentionItems.length && !signedOut.length && (
                   <p aria-hidden className="px-2.5 py-1.5 text-xs text-muted-foreground">
-                    {msg(skills?.length ? "agent.mention.no_match_all" : "agent.mention.no_match")}
+                    {msg(mentionNoMatch)}
                   </p>
                 )}
               </div>
@@ -1089,7 +1193,9 @@ export function Composer({
             {menu && !menu.items.length
               ? msg("agent.slash.no_option_match")
               : mention && !mentionItems.length
-                ? msg(skills?.length ? "agent.mention.no_match_all" : "agent.mention.no_match")
+                ? signedOut
+                    .map((cli) => `${cli.name}: ${msg("localUsage.setup.status.signed_out")}`)
+                    .join(", ") || msg(mentionNoMatch)
                 : ""}
           </p>
           {/* The voice strip mounts with its text, so its state is read from here. */}
@@ -1151,10 +1257,14 @@ export function Composer({
                   setSlashIndex(0);
                   setSlashDismissed(null);
                   setMentionIndex(0);
-                  setMentionDismissed(null);
                   onChange(joinPastes({ ...draft, text }));
                 }}
-                onSelectionChange={(view) => setCursor(cursorBlock(view))}
+                onSelectionChange={(view) => {
+                  const next = cursorBlock(view);
+                  const typed = mentionAt(next.text, next.offset);
+                  setCursor(next);
+                  setMentionDismissed((at) => (typed && at === next.base + typed.start ? at : null));
+                }}
                 onPaste={inline || !attachments ? undefined : handlePaste}
                 onKeyDown={handleKeyDown}
                 onFocus={() => setFocused(true)}
