@@ -103,7 +103,8 @@ export async function cliAccountSignedIn(provider: string, id: string): Promise<
     noteSignIn(login, signed_in !== false);
     return signed_in;
   } catch (error) {
-    // The limit card does not offer this account now, so the next good answer must reach it.
+    // A failed read leaves the sign-in unknown, but the limit card then does not offer the account,
+    // so it counts as not usable and the next good answer reaches the card.
     noteSignIn(login, false);
     throw error;
   }

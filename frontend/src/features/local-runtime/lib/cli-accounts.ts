@@ -57,8 +57,9 @@ export function tellAccountsChanged(login?: string, usable?: boolean): void {
 }
 
 /**
- * Take the answer of a sign-in check. Every check comes here, so a change that no open screen
- * saw, such as a sign-in that ended during a page reload, still reaches every open list, once.
+ * Take the answer of a sign-in check. The two functions that read a sign-in, `getLoginFolder` and
+ * `cliAccountSignedIn`, call it themselves, so a change that no open screen saw, such as a sign-in
+ * that ended during a page reload, still reaches every open list, once.
  * The first answer about a sign-in only learns its state.
  */
 export function noteSignIn(login: string, usable: boolean): void {

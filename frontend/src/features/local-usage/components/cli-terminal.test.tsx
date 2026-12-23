@@ -282,7 +282,7 @@ async function withSetup(
 const { ACCOUNTS_CHANGED_EVENT } = await import("@/features/local-runtime");
 const { CliTerminal, resetOpenedPagesForTests, setupStatusKey } = await import("./CliTerminal");
 const { LocalCliUsagePanel } = await import("./LocalCliUsagePanel");
-const { loadLoginFolders, readSetups, setUpClis } = await import("../hooks/use-local-cli-usage");
+const { getLoginFolder, loadLoginFolders, readSetups, setUpClis } = await import("../hooks/use-local-cli-usage");
 
 void describe("CliTerminal menu", () => {
   void it("lists every CLI with its state, and starts no install or sign-in before a pick", async () => {
@@ -794,6 +794,21 @@ void describe("The account event of the CLI's own account", () => {
       for (let turn = 0; turn < 2; turn += 1) await poll();
       assert.deepEqual(backend.calls, ["login claude", "logout claude"]);
       assert.equal(backend.accountEvents, 0);
+    });
+  });
+
+  void it("goes out when the user leaves a sign-in that another screen already read as signed in", async () => {
+    await withSetup(<CliTerminal autoConnect />, {}, async ({ backend, poll }) => {
+      await poll();
+      const { act } = await import("react");
+      backend.folders.claude = "signed_in";
+      await act(async () => void (await getLoginFolder("claude")));
+      assert.equal(backend.accountEvents, 1);
+      await act(async () => {
+        window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      });
+      assert.deepEqual(backend.calls, ["login claude", "logout claude"]);
+      assert.equal(backend.accountEvents, 2);
     });
   });
 

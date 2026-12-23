@@ -203,10 +203,16 @@ async function requestStatus(path: string, init: RequestInit = { method: "POST" 
   return typeof body.status === "string" ? body.status : "error";
 }
 
-/** Read whether the CLI is installed in its login folder, and signed in. */
+/**
+ * Read whether the CLI is installed in its login folder, and signed in. Every screen reads the
+ * folder here, so a changed sign-in reaches every open list.
+ */
 export async function getLoginFolder(cli: CliProvider): Promise<LoginFolderStatus> {
   const status = await requestStatus(`${cli}/login-folder`, { method: "GET" });
-  return FOLDER_STATUSES.find((item) => item === status) ?? "error";
+  const folder = FOLDER_STATUSES.find((item) => item === status) ?? "error";
+  // A failed read does not say that the CLI is signed out.
+  if (folder !== "error") noteSignIn(cli, folder === "signed_in");
+  return folder;
 }
 
 /** Install the CLI into its login folder. True when the install worked. */
@@ -280,9 +286,6 @@ function setSetup(cli: CliProvider, change: Partial<CliSetup>) {
   }
   setups = { ...setups, [cli]: { ...setups[cli], ...change } };
   setupListeners.forEach((listener) => listener());
-  // Every folder read and every way to sign in here ends in this change. A failed read says nothing.
-  const { folder } = change;
-  if (folder && folder !== "error") noteSignIn(cli, folder === "signed_in");
 }
 
 /** CLIs that already had their one automatic sign-in, or that the user signed out of. */
@@ -386,7 +389,9 @@ export async function cancelSetup(cli: CliProvider): Promise<void> {
   // The user chose to pick by hand, so no other CLI may start on its own now.
   SETUP_CLIS.forEach(holdAutoConnect);
   setSetup(cli, { step: "idle", folder: "signed_out", url: null, userCode: null });
-  await postCliLogout(cli).catch(() => null);
+  const status = await postCliLogout(cli).catch(() => null);
+  // A folder read during the cancel can have seen the sign-in that this logout ended.
+  if (status === "signed_out") noteSignIn(cli, false);
 }
 
 async function setUpOne(cli: CliProvider): Promise<void> {

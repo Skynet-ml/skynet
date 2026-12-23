@@ -3,6 +3,7 @@ export { CliTerminal } from "./components/CliTerminal";
 export {
   RUNNING_STEPS,
   SETUP_CLIS,
+  getLoginFolder,
   loadLoginFolders,
   readSetups,
   subscribeSetups,
