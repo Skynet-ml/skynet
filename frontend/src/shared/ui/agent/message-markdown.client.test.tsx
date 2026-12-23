@@ -712,6 +712,53 @@ void test("a sent message shows its tag inside the text; text with no record is 
   }
 });
 
+void test("a sent message shows a tag in each place where the composer shows one", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const messages = [
+    "    @GPT-6 after four spaces",
+    "a\n\n\t@GPT-6 after a tab",
+    "- a\n\n      @GPT-6 in a list",
+    "[ask @GPT-6 now](https://a.com)",
+    "<b>\n@GPT-6 after HTML",
+    "\\[^1]: @GPT-6 is no footnote",
+  ];
+  await React.act(async () =>
+    root.render(
+      <>
+        {messages.map((content) => {
+          const at = content.indexOf("@GPT-6");
+          const tag = { value: "codex-cli/gpt", label: "GPT-6 · Codex" };
+          return (
+            <UserBubble
+              key={content}
+              content={content}
+              modelTags={[{ ...tag, at: [[at, at + 6]] }]}
+            />
+          );
+        })}
+        <UserBubble content="    no tag" />
+      </>,
+    ),
+  );
+  const bubbles = () => [...container.querySelectorAll("[data-user-message-bubble]")];
+  for (let i = 0; i < 100 && !container.querySelector("[data-model-tag]"); i++)
+    await React.act(() => new Promise<void>((resolve) => setTimeout(resolve, 100)));
+  try {
+    assert.deepEqual(
+      bubbles().map((el) => el.querySelectorAll("[data-model-tag]").length),
+      [...messages.map(() => 1), 0],
+    );
+    assert.equal(bubbles()[0]!.querySelector("pre"), null);
+    assert.ok(bubbles()[3]!.querySelector("a [data-model-tag]"), "the link stays");
+    assert.ok(bubbles().at(-1)!.querySelector("pre"), "with no tag, the message is as before");
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 void test("a sent message shows no tag in the answers that a model's question holds", async () => {
   const container = document.createElement("div");
   document.body.append(container);
