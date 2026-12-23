@@ -148,6 +148,17 @@ async def test_a_switch_starts_a_new_session_with_the_chats_text(
     assert [folder.items() <= config.env.items() for config in configs] == [False, False, True, True]
 
 
+async def test_a_switch_ends_the_old_cli_with_a_reason(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The chat stays, so it must learn how the background work of its old account's CLI ended."""
+    ended: list[tuple[str, str | None]] = []
+    monkeypatch.setattr(cli_turn, "end_session", lambda session, reason=None: ended.append((session, reason)))
+    _install(monkeypatch, "claude-code")
+    work = cli_accounts.add("claude-code", "Work").id
+    for account in (None, None, work):
+        await _send("claude-code", tmp_path / "chat", tmp_path, account=account)
+    assert ended == [("s-1", "settings_changed")]
+
+
 async def test_a_new_default_does_not_move_a_chat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """The first turn fixes the account of the chat."""
     factory = _install(monkeypatch, "codex-cli")

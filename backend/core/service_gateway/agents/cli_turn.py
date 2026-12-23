@@ -108,6 +108,7 @@ from ...local.chat_providers.base import (
 )
 from ...local.chat_providers.claude import (
     LOST_CLI_CLOSED,
+    LOST_SETTINGS_CHANGED,
     account_folder,
     end_session,
     login_generation,
@@ -876,15 +877,16 @@ async def forget_cli_session(state_file: Path) -> None:
         await asyncio.to_thread(_remove_cli_session, state_file)
 
 
-def _remove_cli_session(state_file: Path) -> None:
+def _remove_cli_session(state_file: Path, reason: str | None = None) -> None:
     """End a chat's kept CLI, then delete its session file and its pending fork file.
 
     Args:
         state_file: The chat's session file.
+        reason: Why the CLI's background work ends, for the chat's record, or ``None`` to tell nobody.
     """
     session_id = _own_session_id(state_file)
     if session_id is not None:
-        end_session(session_id)
+        end_session(session_id, reason)
     state_file.unlink(missing_ok=True)
     state_file.with_name(CLI_FORK_FILE).unlink(missing_ok=True)
 
@@ -1788,7 +1790,7 @@ def _keep_account(
     if switched and _signed_out(factory, account):
         raise AccountError("signed_out", account.name)
     if switched and (read_cli_file(state_file) or {}).get("provider") == provider_id:
-        _remove_cli_session(state_file)
+        _remove_cli_session(state_file, LOST_SETTINGS_CHANGED)
     if conversation_id is None or not chat_deleted(conversation_id):
         # A write for a deleted chat would create its folder again.
         cli_accounts.remember(provider_id, account.id, chat)

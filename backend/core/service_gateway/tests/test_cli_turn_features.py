@@ -1503,12 +1503,14 @@ async def test_a_forget_and_a_delete_end_only_the_chats_own_kept_cli(
         (chat / cli_turn.CLI_FORK_FILE).write_text(marker, encoding="utf-8")
     calls: list[str] = []
 
-    def end_session(session_id: str) -> None:
+    def end_session(session_id: str, reason: str | None = None) -> None:
         """Record the end, which must come before the file goes.
 
         Args:
             session_id: The CLI's session.
+            reason: The reason for the chat's record, which only an account switch gives.
         """
+        assert reason is None
         assert state_file.exists()
         calls.append(session_id)
 

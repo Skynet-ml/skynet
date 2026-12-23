@@ -2090,18 +2090,22 @@ def running_background_calls(session_id: str) -> set[str]:
     return {call for task, call in list(entry.task_calls.items()) if task in entry.open_tasks} if entry else set()
 
 
-def end_session(session_id: str) -> None:
-    """Stop the kept CLI of a deleted chat and its background work.
+def end_session(session_id: str, reason: str | None = None) -> None:
+    """Stop the kept CLI of a chat that leaves its session, and its background work.
 
     Safe to call from any thread.
 
     Args:
         session_id: The CLI's session id.
+        reason: Why the work ends, for a chat that stays; ``None`` tells nobody, as for a deleted chat.
     """
     entry = _live.pop(session_id, None)
     if entry is not None:
         try:
-            entry.loop.call_soon_threadsafe(_end_live_soon, entry)
+            if reason is None:
+                entry.loop.call_soon_threadsafe(_end_live_soon, entry)
+            else:
+                entry.loop.call_soon_threadsafe(_lose_live, entry, reason)
         except RuntimeError:
             # The loop is closed, so nothing else reads this CLI.
             _kill_live(entry)

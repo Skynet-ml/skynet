@@ -355,6 +355,26 @@ async def test_remove_signs_out_and_moves_only_its_own_folder(calls: Path, tmp_p
     assert (tmp_path / "home" / "first" / "signed-in").read_text() == "the first account"
 
 
+@pytest.mark.parametrize("by_hand", [False, True])
+async def test_remove_stops_the_kept_clis_of_the_account(
+    calls: Path, monkeypatch: pytest.MonkeyPatch, by_hand: bool
+) -> None:
+    """A kept CLI and its background work do not outlive the account, also when its folder is gone already."""
+    stopped: list[str] = []
+
+    async def stop(account: str) -> None:
+        """Record the account."""
+        stopped.append(account)
+
+    monkeypatch.setattr(cli_accounts, "stop_kept_clis", stop)
+    work = cli_accounts.add("claude-code", "Work").id
+    folder = cli_accounts.folder("claude-code", work)
+    if by_hand:
+        folder.rmdir()
+    assert [row.id for row in await cli_accounts.remove("claude-code", work)] == [FIRST]
+    assert stopped == [str(folder)]
+
+
 async def test_remove_keeps_the_folder_when_the_sign_out_fails(calls: Path, tmp_path: Path) -> None:
     """The login would outlive its folder, so the account stays until the CLI says it is signed out."""
     work = cli_accounts.add("claude-code", "Work").id

@@ -851,9 +851,13 @@ async def remove(provider_id: str, account_id: str) -> list[CliAccount]:
         _removing.add(key)
     try:
         # A symlink, broken or not, goes on to ``folder``, which refuses it.
-        if await asyncio.to_thread(os.path.lexists, _folder_path(provider_id, account_id)):
+        path = _folder_path(provider_id, account_id)
+        if await asyncio.to_thread(os.path.lexists, path):
             await sign_out(provider_id, account_id)
             await asyncio.to_thread(_to_trash, folder(provider_id, account_id))
+        else:
+            # The user can delete the folder by hand, and a CLI that started before still runs.
+            await _stop_kept(provider_id, {VENDORS[provider_id].folder_variable: str(path)})
 
         def edit(rows: list[CliAccount]) -> list[CliAccount]:
             """Take the account off the list.

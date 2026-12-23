@@ -3884,6 +3884,50 @@ async def test_a_sign_out_during_a_turn_ends_its_open_tasks(
     assert _lost(fed.ends) == (told if late else [])
 
 
+@pytest.mark.parametrize("signed_out", ["added", "first"])
+async def test_a_sign_out_ends_the_open_tasks_of_its_own_account_only(
+    fed: _Fed, tmp_path: Path, signed_out: str
+) -> None:
+    """The chat of the account gets the end of its task, and the task of the other account's chat stays open.
+
+    Args:
+        fed: The chat.
+        tmp_path: The test's temporary folder.
+        signed_out: The account that signs out.
+    """
+    folders = {"added": str(tmp_path / "added"), "first": ""}
+    ends: dict[str, list[Any]] = {name: [] for name in folders}
+    entries = {}
+    for name, folder in folders.items():
+        env = {"CLAUDE_CONFIG_DIR": folder} if folder else {}
+        records = (_INIT, _task_line("task_started", name), _said("first"), _RESULT, _SUGGESTION)
+        await fed.turn(*records, env=env, on_background_end=ends[name].extend)
+        # The fake gives every chat the same session id.
+        entries[name] = claude._live[name] = claude._live.pop("sess-1")
+    [other] = set(folders) - {signed_out}
+    await claude.stop_kept_clis(folders[signed_out])
+    await _until(lambda: bool(ends[signed_out]))
+    assert _lost(ends[signed_out]) == [(f"tu_{signed_out}", "signed_out")]
+    assert await _gone(entries[signed_out].proc.pid)
+    assert ends[other] == []
+    assert claude.open_background_calls() == {f"tu_{other}"}
+
+
+@pytest.mark.parametrize("reason", [claude.LOST_SETTINGS_CHANGED, None])
+async def test_only_an_ended_session_with_a_reason_tells_its_chat(fed: _Fed, reason: str | None) -> None:
+    """A chat that changes its account gets the end of its task; a deleted chat has nobody to tell.
+
+    Args:
+        fed: The chat.
+        reason: Why the session ends, or ``None`` for a deleted chat.
+    """
+    entry = await fed.reach("open")
+    await asyncio.to_thread(claude.end_session, "sess-1", reason)
+    assert await _gone(entry.proc.pid)
+    assert _lost(fed.ends) == ([("tu_a", reason)] if reason else [])
+    assert not claude.open_background_calls()
+
+
 async def test_a_cli_that_another_one_replaces_ends_its_open_tasks(fed: _Fed) -> None:
     """A second CLI of the same session takes the place of the first one, whose task is lost.
 
