@@ -11,6 +11,8 @@ import type { ModelTag } from "@/shared/ui/agent/types";
 import { DRAFT_KEY_PREFIX, clearStoredDrafts } from "../../../shared/lib/composer-draft-storage.ts";
 import type { DraftStorage } from "@/shared/lib/composer-draft-storage";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { moveTags, restoreTags } from "../../../shared/ui/agent/model-tags.ts";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { joinPastes, splitPastes } from "../../../shared/ui/agent/pasted-text.ts";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { parseStoredModelTags } from "./stored-model-tags.ts";
@@ -108,6 +110,15 @@ function readDraft(
   }
 }
 
+/**
+ * The text that the storage keeps. A file card holds the file's whole text, and its
+ * dataset or original does not survive a reload, so the card stays out.
+ */
+function withoutFiles(text: string): string {
+  const parts = splitPastes(text);
+  return parts.files.length ? joinPastes({ ...parts, files: [] }) : text;
+}
+
 function writeDraft(
   storage: DraftStorage | null,
   owner: string,
@@ -115,14 +126,11 @@ function writeDraft(
   draft: ComposerDraft,
 ): void {
   if (!storage || !isStoredSlot(slot)) return;
-  // A file card holds the file's whole text, and its dataset or original does
-  // not survive a reload, so the stored text leaves it out.
-  const parts = splitPastes(draft.text);
-  const text = parts.files.length ? joinPastes({ ...parts, files: [] }) : draft.text;
+  const text = withoutFiles(draft.text);
   try {
     // First, so a write that fails leaves no older draft to come back.
     storage.removeItem(recordKey(owner, slot));
-    const kept = { text, modelTags: draft.modelTags };
+    const kept = { text, modelTags: moveTags(draft.text, draft.modelTags, withoutFiles) };
     if (isEmptyDraft(kept) || text.length > MAX_STORED_CHARS) return;
     storage.setItem(recordKey(owner, slot), JSON.stringify(kept));
   } catch {
@@ -241,13 +249,19 @@ export function patchDraft(
   return { ...state, drafts: { ...state.drafts, [id]: { ...draft, ...patch(draft) } } };
 }
 
+// A card that joins or leaves the draft trims the space around the typed text.
+const typedIn = (text: string) => splitPastes(text).text.trim();
+
 /**
- * A draft with a text that a program wrote. Words or a file card after the
- * typed text leave the tags where they are; any other change makes it plain text.
+ * A draft with a text that a program wrote. Words or a card after the typed
+ * text keep the tags, which move with it; any other change makes it plain text.
  */
 export function withText({ text, modelTags }: ComposerDraft, next: string): ComposerDraft {
-  const added = splitPastes(next).text.startsWith(splitPastes(text).text.trimEnd());
-  return { text: next, modelTags: added ? modelTags : [] };
+  const keeps = typedIn(next).startsWith(typedIn(text));
+  return {
+    text: next,
+    modelTags: keeps ? restoreTags(next, moveTags(text, modelTags, typedIn), typedIn) : [],
+  };
 }
 
 /** Drop the draft of a chat that is gone. The chat on screen gets an empty one. */

@@ -62,6 +62,8 @@ const { UserPrefsProvider } = await import("@/features/settings/hooks/use-user-p
 const { clearAllDrafts } = await import("@/shared/lib/composer-draft-storage");
 const { forgetChatDraft } = await import("../lib/composer-drafts");
 const { useComposerDrafts } = await import("./use-composer-drafts");
+const { putDatasetChip } = await import("../lib/dataset-chip");
+const { attachedFile, joinPastes } = await import("@/shared/ui/agent/pasted-text");
 
 after(() => dom.window.close());
 
@@ -421,5 +423,39 @@ void test("late text added to a tagged draft keeps the tag, on and off screen", 
   assert.equal(p.drafts().draft, `${TAGGED} spoken late`);
   assert.deepEqual(p.drafts().modelTags, [TAG]);
   assert.match(chips(p.container), /GPT-6.*High/s);
+  await p.unmount();
+});
+
+void test("a queued message taken back off screen joins the typed text before a card, and the tag stays", async () => {
+  let give: (text: string) => void = () => {};
+  const p = await mountPanel(chat("a"), {
+    models,
+    streaming: true,
+    midTurn: {
+      steering: [],
+      queued: [{ id: "q1", text: "queued words" }],
+      queue: () => {},
+      steer: () => {},
+      remove: () => {},
+      edit: () => new Promise<string>((resolve) => (give = resolve)),
+    } as unknown as Extra["midTurn"],
+  });
+  const at = TAG.at!.map(([start, end]) => [start + 2, end + 2] as const);
+  await React.act(async () => p.drafts().changeDraft(`  ${TAGGED}`, [{ ...TAG, at }]));
+  const card = attachedFile("rows.csv", "a,b");
+  await React.act(async () => p.drafts().setDraft((text) => putDatasetChip(text, card, null)));
+  assert.match(chips(p.container), /GPT-6.*High/s, "the card does not remove the tag");
+  const edit = [...p.container.querySelectorAll("button")].find((b) =>
+    /edit/i.test(b.getAttribute("aria-label") ?? b.textContent ?? ""),
+  );
+  await React.act(async () => edit!.click());
+  await p.show(chat("b"));
+  await React.act(async () => give("queued words"));
+  assert.equal(p.drafts().draft, "");
+  await p.show(chat("a"));
+  assert.deepEqual(
+    [p.drafts().draft, p.drafts().modelTags],
+    [joinPastes({ text: `${TAGGED}\nqueued words`, files: [card], pastes: [] }), [TAG]],
+  );
   await p.unmount();
 });

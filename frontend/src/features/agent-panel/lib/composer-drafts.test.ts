@@ -1,9 +1,25 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { test } from "node:test";
 
-import {
-  type DraftView,
-  type DraftsState,
+import type { DraftStorage } from "../../../shared/lib/composer-draft-storage.ts";
+import type { ModelTag } from "@/shared/ui/agent/types";
+import type { DraftView, DraftsState } from "./composer-drafts.ts";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const url = specifier.startsWith("@/")
+      ? new URL(`../../../${specifier.slice(2)}`, import.meta.url)
+      : specifier.startsWith("./") && context.parentURL?.includes("/shared/")
+        ? new URL(specifier, context.parentURL)
+        : null;
+    if (url && !/\.[a-z]+$/.test(url.pathname))
+      return { shortCircuit: true, url: `${url.href}.ts` };
+    return nextResolve(specifier, context);
+  },
+});
+
+const {
   adoptChat,
   clearOtherOwners,
   dropSlot,
@@ -12,13 +28,11 @@ import {
   saveDrafts,
   startDrafts,
   withText,
-} from "./composer-drafts.ts";
-import {
-  clearStoredDrafts,
-  type DraftStorage,
-} from "../../../shared/lib/composer-draft-storage.ts";
-import type { ModelTag } from "@/shared/ui/agent/types";
-import { attachedFile, joinPastes, splitPastes } from "../../../shared/ui/agent/pasted-text.ts";
+} = await import("./composer-drafts.ts");
+const { clearStoredDrafts } = await import("../../../shared/lib/composer-draft-storage.ts");
+const { attachedFile, joinPastes, splitPastes } =
+  await import("../../../shared/ui/agent/pasted-text.ts");
+const { putDatasetChip } = await import("./dataset-chip.ts");
 
 function memoryStorage(): DraftStorage & { map: Map<string, string> } {
   const map = new Map<string, string>();
@@ -199,6 +213,68 @@ test("text added after the typed text keeps the tags, and any other new text dro
     assert.deepEqual(withText(draft, next), { text: next, modelTags: [] });
 });
 
+const TAG: ModelTag = { value: "openai/one", label: "Model One", at: [[0, 10]] };
+const NAME = "@Model One";
+const FILE = attachedFile("notes.txt", `about ${NAME}`);
+const DATASET = attachedFile("rows.csv", "a,b\n1,2");
+const OTHER = attachedFile("more.csv", "c\n3");
+const inTyped = (text: string, change: (typed: string) => string) => {
+  const parts = splitPastes(text);
+  return joinPastes({ ...parts, text: change(parts.text) });
+};
+// How each change writes the new text of a draft that has tags.
+const CHANGES: Record<string, (text: string) => string> = {
+  "a dataset card joins": (text) => putDatasetChip(text, DATASET, null),
+  "another dataset takes its place": (text) => putDatasetChip(text, OTHER, DATASET),
+  "late words join": (text) => inTyped(text, (typed) => `${typed.trimEnd()} spoken`),
+  "a queued message joins": (text) => inTyped(text, (typed) => `${typed.trimEnd()}\nsee ${NAME}`),
+  "the cards leave": (text) => splitPastes(text).text,
+};
+const CARDS = {
+  "no card": { files: [], pastes: [] },
+  "a file card": { files: [FILE], pastes: [] },
+  "a dataset card": { files: [DATASET], pastes: [] },
+  "a pasted text": { files: [], pastes: [`pasted ${NAME}`] },
+  "a file and a pasted text": { files: [FILE], pastes: ["pasted"] },
+};
+const SPACES = { "no space": "", "a space": " ", "empty lines": "\n\n  " };
+// The typed text, and which "@Model One" in it is the tag; any other one is plain text.
+const PLACES: Record<string, [text: string, nth: number]> = {
+  "at the start": [`${NAME} go`, 0],
+  "in the middle": [`ask ${NAME} now`, 0],
+  "at the end": [`ask ${NAME} `, 0],
+  "after the same plain name": [`${NAME} or ${NAME} go`, 1],
+};
+const placeOf = (text: string, nth: number) => {
+  let at = text.indexOf(NAME);
+  for (let i = 0; i < nth; i++) at = text.indexOf(NAME, at + 1);
+  return [[at, at + NAME.length]] as const;
+};
+
+for (const [space, before] of Object.entries(SPACES))
+  for (const [card, cards] of Object.entries(CARDS))
+    for (const [place, [typed, nth]] of Object.entries(PLACES)) {
+      const text = joinPastes({ text: `${before}${typed}`, ...cards });
+      const draft = { text, modelTags: [{ ...TAG, at: placeOf(text, nth) }] };
+      const row = `${space} | ${card} | tag ${place}`;
+      for (const [name, change] of Object.entries(CHANGES))
+        test(`the tag stays: ${name} | ${row}`, () => {
+          const next = change(text);
+          assert.deepEqual(withText(draft, next), {
+            text: next,
+            modelTags: [{ ...TAG, at: placeOf(next, nth) }],
+          });
+        });
+      test(`the tag stays: a reload | ${row}`, () => {
+        const storage = memoryStorage();
+        page(saved("a"), storage).patch(draft);
+        const after = page(saved("a"), storage).draft();
+        assert.deepEqual(splitPastes(after.text).files, []);
+        assert.deepEqual(splitPastes(after.text).pastes, cards.pastes);
+        assert.deepEqual(after.modelTags, [{ ...TAG, at: placeOf(after.text, nth) }]);
+      });
+    }
+
 test("a deleted chat leaves no draft in the storage", () => {
   const storage = memoryStorage();
   const p = page(saved("a"), storage);
@@ -242,7 +318,6 @@ test("text typed before the session loads stays, and an untouched draft loads th
   assert.equal(typed.text(), "typed early");
 });
 
-const TAG: ModelTag = { value: "openai/one", label: "Model One", at: [[0, 10]] };
 for (const [name, own, empty] of [
   ["nothing", {}, true],
   ["only spaces", { text: "  " }, true],
