@@ -89,6 +89,7 @@ async function mountPanel(first: DraftView, extra: Extra = {}) {
         value={drafts.draft}
         onChange={drafts.setDraft}
         onUpdate={drafts.setDraft}
+        onHold={() => drafts.holdDraft(drafts.draftId)}
         onSubmit={() => {}}
         sendAriaLabel="send"
         {...extra}
@@ -239,6 +240,10 @@ void test("a queued message taken back after a chat change goes to its own chat"
   assert.ok(edit, "the queued message has an Edit button");
   await React.act(async () => edit.click());
   await p.show(chat("b"));
+  await React.act(async () => {
+    const fork = p.drafts().fillChat("a", { text: "forked", modelTags: [] });
+    assert.equal(fork, null, "the text on its way counts as the draft's");
+  });
   await React.act(async () => give("queued words"));
   assert.equal(p.drafts().draft, "");
   await p.show(chat("a"));

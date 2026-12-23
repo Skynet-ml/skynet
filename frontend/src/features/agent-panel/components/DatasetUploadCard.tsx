@@ -445,6 +445,7 @@ let composerToastCount = 0;
  * Args:
  *   chat: The draft id of the open chat.
  *   onRead: Gets the read dataset, its file, and the chat it started in.
+ *   hold: Called when a chat's read starts; the call it returns ends with the read.
  *
  * Returns:
  *   The attach handler.
@@ -452,6 +453,7 @@ let composerToastCount = 0;
 export function useComposerDatasetAttach(
   chat: string,
   onRead: (confirmed: ConfirmedDataset, file: File, chat: string) => void,
+  hold?: (chat: string) => () => void,
 ): (file: File) => void {
   // The toast of each chat's newest read. An older read of that chat has
   // another number, so it drops its result.
@@ -486,7 +488,8 @@ export function useComposerDatasetAttach(
         toast.dismiss(toastId);
         return true;
       };
-      readDatasetFile(file).then(
+      const release = hold?.(chat);
+      void readDatasetFile(file).then(
         (confirmed) => {
           if (end()) onReadRef.current(confirmed, file, chat);
         },
@@ -494,9 +497,9 @@ export function useComposerDatasetAttach(
           if (end())
             toast.error(msg("auto.features.agent.panel.components.datasetuploadcard.parse_error"));
         },
-      );
+      ).finally(release);
     },
-    [chat],
+    [chat, hold],
   );
 }
 

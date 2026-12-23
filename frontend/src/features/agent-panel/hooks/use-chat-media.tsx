@@ -81,6 +81,8 @@ export interface ChatMediaDraft {
   clear: (files: DraftFiles) => void;
   /** Upload a sent message's files again into an empty draft, as a fork puts back its text. */
   restore: (media: readonly MediaAttachment[], chat?: string) => void;
+  /** The draft has tiles, or restored files that still load. A stored original belongs to a card in the text. */
+  holds: (chat: string) => boolean;
   /** Delete every file of a deleted chat's draft. */
   discard: (chat: string) => void;
 }
@@ -159,7 +161,12 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
     unshownRef.current = freeUnshown(unshownRef.current, draftOriginals);
   }, [draftOriginals]);
   // The drafts whose restored files still load; Send waits for them.
-  const [restoringIn, setRestoring] = React.useState<readonly string[]>([]);
+  const [restoringIn, setRestoringIn] = React.useState<readonly string[]>([]);
+  const restoringRef = React.useRef<readonly string[]>([]);
+  const setRestoring = React.useCallback((next: readonly string[]) => {
+    restoringRef.current = next;
+    setRestoringIn(next);
+  }, []);
   // A newer restore or a closed panel makes an older restore drop its files.
   const restoreRef = React.useRef(new Map<string, number>());
   // The composer reads a file before it adds the original, and a toast outlives the
@@ -419,6 +426,12 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
     [draftId, update, syncOriginals],
   );
 
+  const holds = React.useCallback(
+    (chat: string) =>
+      inChat(itemsRef.current, chat).length > 0 || restoringRef.current.includes(chat),
+    [],
+  );
+
   // An upload that ends later finds no file and deletes its stored copy.
   const discard = React.useCallback(
     (chat: string) => {
@@ -448,11 +461,12 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
       // comes back as text only.
       const wanted = media.filter((m) => m.kind !== "document" || m.card);
       if (!wanted.length) return;
-      setRestoring((chats) => [...chats, chat]);
+      setRestoring([...restoringRef.current, chat]);
       // Each file uploads again as a new draft file. A sent id is the source
       // chat's: the server stores a copy under a new id that the client never learns.
       void Promise.allSettled(wanted.map((m) => fetchChatMedia(m.id))).then((blobs) => {
-        setRestoring((chats) => chats.toSpliced(chats.indexOf(chat), 1));
+        const chats = restoringRef.current;
+        setRestoring(chats.toSpliced(chats.indexOf(chat), 1));
         // The user added files while these loaded, or the panel closed: the draft is theirs now.
         if (run !== restoreRef.current.get(chat) || inChat(itemsRef.current, chat).length) return;
         // A document is a file's stored original (SKY-735), not a tile. It keeps
@@ -502,7 +516,7 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
         if (originals.length) addOriginals(originals, chat);
       });
     },
-    [draftId, update, upload, addOriginals],
+    [draftId, update, upload, addOriginals, setRestoring],
   );
 
   // A closed panel frees the local URLs of files still in the draft. An upload
@@ -568,6 +582,7 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
     blocked,
     clear,
     restore,
+    holds,
     discard,
   };
 }

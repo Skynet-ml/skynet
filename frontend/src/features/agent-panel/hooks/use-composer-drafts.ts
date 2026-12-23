@@ -14,6 +14,7 @@ import {
   clearOtherOwners,
   dropSlot,
   followView,
+  isEmptyDraft,
   openSlot,
   patchDraft,
   restartSetup as restartSetupDraft,
@@ -41,9 +42,11 @@ export interface ComposerDrafts {
   setDraftOf: (draftId: string, next: React.SetStateAction<string>) => void;
   /** False once the draft's chat is deleted. */
   hasDraft: (draftId: string) => boolean;
+  /** Work that will add to a draft began, so the draft is not empty. Returns the call that ends it. */
+  holdDraft: (draftId: string) => () => void;
   /**
    * Fill the draft of a chat that is not on screen yet; null is the new chat.
-   * Returns the draft's id, or null when the user's own text stays.
+   * Returns the draft's id, or null when the draft holds anything of the user's, which stays.
    */
   fillChat: (
     conversationId: string | null,
@@ -60,10 +63,14 @@ export interface ComposerDrafts {
 const resolve = <T>(next: React.SetStateAction<T>, prev: T): T =>
   typeof next === "function" ? (next as (prev: T) => T)(prev) : next;
 
-/** The composer's text and model tags, one draft for each chat, kept over a reload. */
+/**
+ * The composer's text and model tags, one draft for each chat, kept over a reload.
+ * `holdsMore` tells if a draft has files or comments, which other hooks keep.
+ */
 export function useComposerDrafts(
   view: DraftView,
   onDrop?: (draftId: string) => void,
+  holdsMore?: (draftId: string) => boolean,
 ): ComposerDrafts {
   const [stored, setStored] = React.useState(() => startDrafts(view, draftStorage()));
   // During render, so the other chat's draft never shows for a frame.
@@ -127,6 +134,24 @@ export function useComposerDrafts(
     [commit],
   );
   const hasDraft = React.useCallback((id: string) => id in latestRef.current.drafts, []);
+  const holdsMoreRef = React.useRef(holdsMore);
+  React.useLayoutEffect(() => {
+    holdsMoreRef.current = holdsMore;
+  });
+  // One entry for each piece of work under way.
+  const workRef = React.useRef(new Set<{ draftId: string }>());
+  const holdDraft = React.useCallback((id: string) => {
+    const work = { draftId: id };
+    workRef.current.add(work);
+    return () => void workRef.current.delete(work);
+  }, []);
+  const isEmpty = React.useCallback(
+    (id: string) =>
+      isEmptyDraft(latestRef.current.drafts[id]!) &&
+      ![...workRef.current].some((work) => work.draftId === id) &&
+      !holdsMoreRef.current?.(id),
+    [],
+  );
   const { since } = state;
   const fillChat = React.useCallback<ComposerDrafts["fillChat"]>(
     (conversationId, draft) => {
@@ -135,11 +160,11 @@ export function useComposerDrafts(
       const slot = conversationId ? chatSlot(conversationId) : NEW_CHAT_SLOT;
       commit((s) => openSlot(s, slot, draftStorage()));
       const id = latestRef.current.slots[slot]!;
-      if (latestRef.current.drafts[id]!.text.trim()) return null;
+      if (!isEmpty(id)) return null;
       commit((s) => patchDraft(s, id, () => draft));
       return id;
     },
-    [commit, since],
+    [commit, isEmpty, since],
   );
   const adoptChat = React.useCallback(
     (sessionKey: string, id: string) => commit((s) => adoptDraft(s, sessionKey, id)),
@@ -167,6 +192,7 @@ export function useComposerDrafts(
     setModelTags,
     setDraftOf,
     hasDraft,
+    holdDraft,
     fillChat,
     adoptChat,
     dropSetup,

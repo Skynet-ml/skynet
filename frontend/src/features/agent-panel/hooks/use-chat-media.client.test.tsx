@@ -327,7 +327,9 @@ void test("a restore drops its files when a newer restore starts or the user add
 
   // The user adds a file while the restore loads: only the user's file stays.
   heldReads = new Promise<void>((resolve) => (release = resolve));
+  assert.equal(latest!.holds(""), false);
   await React.act(async () => latest!.restore(sent("old")));
+  assert.equal(latest!.holds(""), true, "files on their way count");
   await React.act(async () => latest!.addFiles([image(1)]));
   await flush();
   const before = uploads;

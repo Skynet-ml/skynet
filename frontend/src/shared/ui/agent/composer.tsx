@@ -92,6 +92,8 @@ interface ComposerProps {
    * chat gets the words in that chat after a chat change.
    */
   onUpdate?: (update: (text: string) => string) => void;
+  /** A take or a queued message's edit will add to this draft. Returns the call that ends the work. */
+  onHold?: () => () => void;
   onSubmit: () => void;
   onStop?: () => void;
   placeholder?: string;
@@ -298,6 +300,7 @@ function tabIsEditing(view: EditorView): boolean {
 export function Composer({
   chatKey,
   onUpdate,
+  onHold,
   value,
   onChange,
   onSubmit,
@@ -354,6 +357,12 @@ export function Composer({
     onUpdate ?? ((update: (text: string) => string) => onChange(update(valueRef.current)));
   // The draft the running take started in.
   const takeUpdate = React.useRef(updateDraft);
+  const takeHold = React.useRef(onHold);
+  const releaseTake = React.useRef<(() => void) | undefined>(undefined);
+  const endHold = () => {
+    releaseTake.current?.();
+    releaseTake.current = undefined;
+  };
   const dictation = useDictation({
     language: locale,
     onText: (text, incomplete) => {
@@ -368,6 +377,9 @@ export function Composer({
       requestAnimationFrame(() => editorRef.current?.focus());
     },
     onNotice: (message) => toast.info(message),
+    onEnd: endHold,
+    // The chat page mounts a new composer on a chat change.
+    outlives: Boolean(onUpdate),
   });
   const dictating = dictation.state.kind !== "idle";
   const recording = dictation.state.kind === "rec";
@@ -569,7 +581,10 @@ export function Composer({
     dropTakeSend();
     if (recording) dictation.finish();
     // The microphone is not on yet, so all the words come in this chat.
-    else if (dictation.starting) takeUpdate.current = updateDraft;
+    else if (dictation.starting) {
+      takeUpdate.current = updateDraft;
+      takeHold.current = onHold;
+    }
     // In a picker the draft is only the options' filter, not a message to keep.
     if (picker && onUpdate) updateLeft(() => "");
     setPicker(null);
@@ -589,6 +604,13 @@ export function Composer({
     shownChat.current = { key: chatKey, update: updateDraft };
     if (left.key !== chatKey) leaveChat(left.update);
   });
+  // After `leaveChat`, which can move the take to the new chat.
+  const taking = dictation.starting || recording || dictation.state.kind === "busy";
+  React.useLayoutEffect(() => {
+    if (!taking) return;
+    endHold();
+    releaseTake.current = takeHold.current?.();
+  }, [taking, chatKey]);
 
   // A paste that clears the draft passes "": `valueRef` updates only after the next render.
   const attachFiles = (picked: File[], base = valueRef.current) => {
@@ -777,9 +799,14 @@ export function Composer({
 
   const editPending = async (id: string) => {
     const update = updateDraft;
-    const text = await midTurn?.edit(id);
-    if (text == null) return;
-    update((prev) => appendToDraft(prev, text));
+    const release = onHold?.();
+    try {
+      const text = await midTurn?.edit(id);
+      if (text == null) return;
+      update((prev) => appendToDraft(prev, text));
+    } finally {
+      release?.();
+    }
     refocus();
   };
 
@@ -1453,6 +1480,7 @@ export function Composer({
                       // A send that never found its words must not fire after a later take.
                       dropTakeSend();
                       takeUpdate.current = updateDraft;
+                      takeHold.current = onHold;
                       void dictation.start();
                     }}
                     disabled={

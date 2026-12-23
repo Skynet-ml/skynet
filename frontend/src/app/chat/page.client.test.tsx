@@ -679,6 +679,189 @@ void test("a send that fails after a chat change stays whole in the chat that se
   }
 });
 
+/** Pick a file with the composer's file button. */
+const pick = (container: HTMLElement, file: File) => {
+  const input = container.querySelector<HTMLInputElement>('input[type="file"][multiple]')!;
+  Object.defineProperty(input, "files", { configurable: true, value: [file] });
+  return React.act(async () => {
+    input.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+  });
+};
+
+/** A small CSV; with `until`, its read ends only after that. */
+function csv(until: Promise<void> = Promise.resolve()) {
+  const file = new File(["question,answer\nq,a\n"], "rows.csv", { type: "text/csv" });
+  for (const read of ["text", "arrayBuffer"] as const) {
+    const real = file[read].bind(file) as () => Promise<never>;
+    Object.defineProperty(file, read, { value: () => until.then(real) });
+  }
+  return file;
+}
+
+class TestRecorder {
+  static isTypeSupported = () => true;
+  state = "inactive";
+  mimeType = "audio/webm";
+  ondataavailable: ((e: { data: Blob }) => void) | null = null;
+  onstop: (() => void) | null = null;
+  start() {
+    this.state = "recording";
+  }
+  stop() {
+    this.state = "inactive";
+    this.ondataavailable?.({ data: new Blob(["voice"]) });
+    this.onstop?.();
+  }
+}
+
+interface DraftContent {
+  /** Put this content alone in the draft on screen. */
+  put: (container: HTMLElement) => Promise<unknown>;
+  /** What the composer or the comments show while the content is there. */
+  shows: RegExp;
+}
+// Work under way ends when a test calls this.
+let finishWork: () => void = () => {};
+const work = () => new Promise<void>((resolve) => (finishWork = resolve));
+const DRAFT_CONTENT: Record<string, DraftContent> = {
+  text: { put: (c) => type(c, "own words"), shows: /own words/ },
+  "model tags": { put: async () => {}, shows: /Model One/ },
+  "an uploading file": {
+    put: (c) => pick(c, new File([new Uint8Array(3)], "note.png", { type: "image/png" })),
+    shows: /note\.png/,
+  },
+  "a dataset card": { put: (c) => pick(c, csv()), shows: /rows\.csv/ },
+  "a dataset read under way": { put: (c) => pick(c, csv(work())), shows: /rows\.csv/ },
+  "a line comment": {
+    put: () =>
+      React.act(async () => wizard.addLineComment({ path: "x.py", line: 2, text: "Rename it" })),
+    shows: /Rename it/,
+  },
+  "voice text under way": {
+    put: async (c) => {
+      await press("Dictate", c);
+      await wait(20);
+    },
+    shows: /spoken words/,
+  },
+};
+
+/** Render the page with the new chat's draft holding `kind` alone; undefined is an empty draft. */
+async function renderDraft(kind: string | undefined, search = "") {
+  localStorage.clear();
+  finishWork = () => {};
+  if (kind === "model tags") {
+    const view = {
+      owner: "t@example.test",
+      conversationId: search ? "a" : null,
+      sessionKey: "k",
+      blank: !search,
+      setup: false,
+    };
+    const state = startDrafts(view, null);
+    const tagged = patchDraft(state, state.shown, () => ({ modelTags: tags }));
+    saveDrafts(null, tagged, localStorage);
+  }
+  const turns: string[] = [];
+  const spoken = Promise.withResolvers<void>();
+  answer = (url, init) => {
+    if (url.endsWith("/optimizations/generalist-agent")) turns.push(String(init?.body));
+    if (url.endsWith("/agent/media") && init?.method === "POST")
+      return { id: "file-1", name: "note.png", kind: "image" };
+    return savedChat(url, init);
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (!/\/transcribe$/.test(new URL(String(input), "https://example.test").pathname))
+      return realFetch(input, init);
+    await spoken.promise;
+    return new Response(JSON.stringify({ text: "spoken words" }), { status: 200 });
+  }) as typeof fetch;
+  URL.createObjectURL = () => "blob:test";
+  URL.revokeObjectURL = () => {};
+  Object.defineProperty(dom.window.navigator, "mediaDevices", {
+    configurable: true,
+    value: {
+      enumerateDevices: async () => [],
+      getUserMedia: async () => ({ getTracks: () => [], getAudioTracks: () => [] }),
+    },
+  });
+  Object.assign(globalThis, { MediaRecorder: TestRecorder });
+  const page = await renderChat(search, <Probe />);
+  await wait(300);
+  if (kind) await DRAFT_CONTENT[kind]!.put(page.container);
+  return {
+    ...page,
+    turns,
+    /** The composer's text, tags and files, and the comments of its draft. */
+    held: () => {
+      const form = editor(page.container).closest("form")!;
+      return form.innerHTML + JSON.stringify(wizard.lineComments);
+    },
+    endWork: async () => {
+      finishWork();
+      spoken.resolve();
+      await wait(100);
+    },
+    close: async () => {
+      await React.act(async () => page.root.unmount());
+      globalThis.fetch = realFetch;
+      delete (globalThis as { MediaRecorder?: unknown }).MediaRecorder;
+      pageErrors.length = 0;
+      localStorage.clear();
+      answer = () => undefined;
+    },
+  };
+}
+
+for (const kind of [undefined, ...Object.keys(DRAFT_CONTENT)]) {
+  void test(`a fork from the first message, into a new chat's draft with ${kind ?? "nothing"}`, async () => {
+    const p = await renderDraft(kind);
+    try {
+      await p.show("chat=a");
+      await wait(100);
+      const fork = p.container.querySelector<HTMLElement>('button[aria-label="Fork from here"]');
+      assert.ok(fork, "the first message has a fork button");
+      await React.act(async () => fork.click());
+      await wait(50);
+      assert.doesNotMatch(p.container.textContent ?? "", /ready a/, "the new chat is open");
+      await p.endWork();
+      if (!kind) assert.match(p.held(), /hello a/, "an empty draft takes the forked message");
+      else {
+        assert.doesNotMatch(p.held(), /hello a/, "the forked text stays out");
+        assert.match(p.held(), DRAFT_CONTENT[kind]!.shows, "the draft keeps what it had");
+      }
+    } finally {
+      await p.close();
+    }
+  });
+}
+
+for (const kind of Object.keys(DRAFT_CONTENT)) {
+  // Send waits for a take's words, and the composer's own tests cover that.
+  if (kind === "voice text under way") continue;
+  void test(`Send clears a draft with ${kind}`, async () => {
+    const p = await renderDraft(kind, "chat=a");
+    const { shows } = DRAFT_CONTENT[kind]!;
+    try {
+      await wait(100);
+      const reading = kind === "a dataset read under way";
+      if (!reading) assert.match(p.held(), shows);
+      await type(p.container, " and go");
+      await send(p.container);
+      await wait(100);
+      assert.equal(p.turns.length, 1);
+      assert.doesNotMatch(p.held(), shows);
+      assert.equal(editor(p.container).textContent, "");
+      assert.deepEqual(storedDrafts(), []);
+      await p.endWork();
+      if (reading) assert.match(p.held(), shows, "a file that was not read yet is not lost");
+    } finally {
+      await p.close();
+    }
+  });
+}
+
 const deleteOwnAccount = async () => {
   await press("Delete account");
   await wait(50);

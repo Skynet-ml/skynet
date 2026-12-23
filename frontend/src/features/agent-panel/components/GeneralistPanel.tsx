@@ -1241,6 +1241,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
 
   // Each chat has its own text, model tags and files. The Mac app has one user.
   const discardFilesRef = React.useRef<(draftId: string) => void>(() => {});
+  const holdsFilesRef = React.useRef<(draftId: string) => boolean>(() => false);
   const clearLineComments = wizardCtx?.clearLineComments;
   const drafts = useComposerDrafts(
     {
@@ -1254,9 +1255,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       discardFilesRef.current(id);
       clearLineComments?.(id);
     },
+    (id) => holdsFilesRef.current(id) || Boolean(wizardCtx?.hasLineComments(id)),
   );
   const { draftId, draft, setDraft, modelTags, setModelTags, setDraftOf, hasDraft, fillChat } =
     drafts;
+  const { holdDraft } = drafts;
+  const holdShownDraft = React.useCallback(() => holdDraft(draftId), [holdDraft, draftId]);
   React.useLayoutEffect(() => {
     draftOpsRef.current = drafts;
   });
@@ -1337,6 +1341,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     wizard: wizardCtx,
     onRelease: reopenDatasetCard,
   });
+  const holdsMedia = chatMedia.holds;
   const discardMedia = chatMedia.discard;
   const discardDataset = datasetDraft.discard;
   React.useEffect(() => {
@@ -1344,7 +1349,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       discardMedia(id);
       discardDataset(id);
     };
-  }, [discardMedia, discardDataset]);
+    holdsFilesRef.current = holdsMedia;
+  }, [discardMedia, discardDataset, holdsMedia]);
   const addOriginals = chatMedia.addOriginals;
   const handleDatasetConfirm = React.useCallback(
     (callId: string | undefined, confirmed: ConfirmedDataset, file: File, chat = draftId) => {
@@ -1373,6 +1379,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       },
       [hasDraft, handleDatasetConfirm],
     ),
+    holdDraft,
   );
 
   const handleLibraryPick = React.useCallback(
@@ -2520,6 +2527,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         streamingHue={hue}
         onChange={setDraft}
         onUpdate={setDraft}
+        onHold={holdShownDraft}
         onSubmit={handleSubmit}
         onStop={agent.stop}
         placeholder={

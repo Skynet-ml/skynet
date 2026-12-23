@@ -210,6 +210,32 @@ test("text typed before the session loads stays, and an untouched draft loads th
   assert.equal(typed.text(), "typed early");
 });
 
+const TAG = { value: "openai/one", label: "Model One" };
+for (const [name, own, empty] of [
+  ["nothing", {}, true],
+  ["only spaces", { text: "  " }, true],
+  ["text", { text: "own" }, false],
+  ["model tags", { modelTags: [TAG] }, false],
+] as const) {
+  test(`a draft with ${name} is ${empty ? "empty" : "not empty"} for the save and for a late session`, () => {
+    const storage = memoryStorage();
+    const p = page(NEW, storage);
+    p.type("x");
+    p.patch({ text: "", modelTags: [], ...own });
+    assert.equal(storage.map.size, empty ? 0 : 1, "the save");
+
+    const stored = memoryStorage();
+    page(NEW, stored).type("from last time");
+    const late = page({ ...NEW, owner: null }, stored);
+    // The user typed and deleted a letter before the session loaded.
+    late.type("x");
+    late.patch({ text: "", modelTags: [], ...own });
+    late.show(NEW);
+    assert.equal(late.text(), empty ? "from last time" : ("text" in own ? own.text : ""));
+    assert.equal(stored.map.size, 1);
+  });
+}
+
 test("full or blocked storage keeps the drafts in memory and leaves no older text", () => {
   const storage = memoryStorage();
   page(saved("a"), storage).type("old");

@@ -152,6 +152,8 @@ interface WizardStateContextValue {
   readCommentFiles: () => void;
   /** Drop the comments of one composer draft; of the draft on screen when no id is given. */
   clearLineComments: (draftId?: string) => void;
+  /** One composer draft has comments, on screen or not. */
+  hasLineComments: (draftId: string) => boolean;
   /** The chat panel names the composer draft on screen, whose comments show. */
   setLineCommentsDraft: (draftId: string) => void;
 }
@@ -381,6 +383,10 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
     (draftId = commentsDraft) => setCommentsByDraft(({ [draftId]: _gone, ...rest }) => rest),
     [commentsDraft],
   );
+  const hasLineComments = React.useCallback(
+    (draftId: string) => Boolean(commentsByDraft[draftId]?.length),
+    [commentsByDraft],
+  );
   // A ref, not state: the frame re-registers on every render that changes its
   // handlers, and the agent reads it only when a move arrives.
   const navigatorRef = React.useRef<ScreenNavigator | null>(null);
@@ -601,6 +607,7 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       setCommentLine,
       readCommentFiles,
       clearLineComments,
+      hasLineComments,
       setLineCommentsDraft,
     }),
     [
@@ -655,6 +662,7 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       setCommentLine,
       readCommentFiles,
       clearLineComments,
+      hasLineComments,
     ],
   );
 

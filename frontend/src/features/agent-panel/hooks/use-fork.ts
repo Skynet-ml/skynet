@@ -25,7 +25,7 @@ interface UseForkArgs {
   liveChatRef: React.RefObject<{ id: string | null; messages: unknown[]; busy: boolean }>;
   /**
    * Puts the forked message into the draft of the chat it opens, null for a
-   * new chat. Returns the draft's id, or null when text the user typed stays.
+   * new chat. Returns the draft's id, or null when that draft is not empty.
    */
   fillChat: (
     conversationId: string | null,
@@ -38,7 +38,7 @@ interface UseForkArgs {
 /** Fork the chat on view at a message index; `forking` is true while the calls run. */
 export function useFork({ agent, store, liveChatRef, fillChat, restoreMedia }: UseForkArgs) {
   const forkingRef = React.useRef(false);
-  // Typed text stays, and then the message's media stays out with its text.
+  // A draft that is not empty stays, and then the message's media stays out with its text.
   const fillComposer = React.useCallback(
     (conversationId: string | null, slice: Omit<ForkSlice, "history">) => {
       const draftId = fillChat(conversationId, { text: slice.draft, modelTags: slice.modelTags });

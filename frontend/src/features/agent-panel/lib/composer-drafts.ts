@@ -52,6 +52,13 @@ export const DRAFT_DELETED_EVENT = "composer-draft:deleted";
 const MAX_STORED_CHARS = 100_000;
 const EMPTY: ComposerDraft = { text: "", modelTags: [] };
 
+/**
+ * No text and no model tags. A file card and a dataset card are part of the
+ * text. `fillChat` also asks for what a draft holds outside this state.
+ */
+export const isEmptyDraft = ({ text, modelTags }: ComposerDraft): boolean =>
+  !text.trim() && !modelTags.length;
+
 export const NEW_CHAT_SLOT = "new";
 export const SETUP_SLOT = "setup";
 export const chatSlot = (conversationId: string) => `c:${conversationId}`;
@@ -118,8 +125,9 @@ function writeDraft(
   try {
     // First, so a write that fails leaves no older draft to come back.
     storage.removeItem(recordKey(owner, slot));
-    if ((!text.trim() && !draft.modelTags.length) || text.length > MAX_STORED_CHARS) return;
-    storage.setItem(recordKey(owner, slot), JSON.stringify({ text, modelTags: draft.modelTags }));
+    const kept = { text, modelTags: draft.modelTags };
+    if (isEmptyDraft(kept) || text.length > MAX_STORED_CHARS) return;
+    storage.setItem(recordKey(owner, slot), JSON.stringify(kept));
   } catch {
     // Full or blocked storage: the draft stays in memory for this page.
   }
@@ -191,10 +199,10 @@ export function followView(
     return startDrafts(view, storage, state.next);
   let next = state;
   if (view.owner && !state.owner) {
-    // The session loaded after the panel. Text typed meanwhile stays.
+    // The session loaded after the panel. Text and tags from meanwhile stay.
     const drafts = { ...state.drafts };
     for (const [slot, id] of Object.entries(state.slots))
-      if (drafts[id] === EMPTY) drafts[id] = readDraft(storage, view.owner, slot);
+      if (isEmptyDraft(drafts[id]!)) drafts[id] = readDraft(storage, view.owner, slot);
     next = { ...state, owner: view.owner, drafts };
   }
   const slot = viewSlot(view);
