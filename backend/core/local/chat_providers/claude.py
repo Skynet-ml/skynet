@@ -114,6 +114,12 @@ LOST_SIGNED_OUT = "signed_out"
 LOST_SETTINGS_CHANGED = "settings_changed"
 LOST_CHAT_REWOUND = "chat_rewound"
 LOST_TURN_ENDED = "turn_ended"
+# The same reasons in the notice about a lost reply, for each reason that a message can cause.
+_LOST_REPLY = {
+    LOST_CLI_CLOSED: "Claude Code closed.",
+    LOST_SETTINGS_CHANGED: "The settings changed.",
+    LOST_CHAT_REWOUND: "The chat went back.",
+}
 # The CLI sends prompt_suggestion after the result; a CLI that never sends one must not hold the turn.
 _SUGGESTION_WAIT_SECONDS = 10.0
 # Claude Desktop names a new session with the CLI's ``generate_session_title``: it sends the first
@@ -139,6 +145,8 @@ _LIVE_TASK_SECONDS = 2 * 60 * 60.0
 # How long a kept CLI counts as working after a task ended, while it did not begin its turn about that end.
 # It need not begin one, as after a stop, so this wait has an end.
 _LIVE_REPLY_SECONDS = 30.0
+# A message with other settings waits this long, and not the full time above, for that turn to begin.
+_LIVE_BEGIN_SECONDS = 5.0
 # Stands in for the private MCP file in a kept CLI's start key: each turn writes a new one.
 _LIVE_MCP_PATH = Path("mcp.json")
 # T3 ClaudeTaskOutputTail: poll interval, find attempts and the first-read cap.
@@ -1629,6 +1637,26 @@ def _task_end(record: dict[str, Any], call_id: str, root: Path | None, text: str
     )
 
 
+def _lost_work(calls: Mapping[str, str], tasks: set[str], owes: bool, reason: str) -> list[ProviderEvent]:
+    """Tell a turn what stops with the CLI that it does not take.
+
+    Args:
+        calls: The call that started each task, by task id.
+        tasks: The open task ids.
+        owes: Whether the CLI still owed a reply about a task that ended.
+        reason: Why the CLI ends.
+
+    Returns:
+        The ends of the open calls, and a notice about the reply.
+    """
+    lost: list[ProviderEvent] = [*_open_calls(calls, tasks, reason)]
+    if owes:
+        # The CLI does not show whether it already used the task's result, so the text does not say that it did not.
+        message = f"{_LOST_REPLY[reason]} Claude Code may not have replied to a background task that ended."
+        lost.append(Notice(level="warning", message=message))
+    return lost
+
+
 def _open_calls(calls: Mapping[str, str], tasks: set[str], reason: str) -> list[BackgroundEnded]:
     """End the calls whose background tasks stop with their CLI.
 
@@ -1645,14 +1673,34 @@ def _open_calls(calls: Mapping[str, str], tasks: set[str], reason: str) -> list[
     ]
 
 
+# What happens to a CLI that a turn left up. This table is the one place that decides it.
+#
+# open:  a background task runs (``open_tasks``).
+# owed:  a task ended, and the CLI began no turn since, for at most ``_LIVE_REPLY_SECONDS`` (``reply_until``).
+#        The CLI's records do not show whether a running turn used the end. So an end inside a turn, used or
+#        not, and an end after the turn are the same state, and the short limit covers an end that was used.
+# begun: the CLI began a turn by itself (``woke``), and no turn streams it yet.
+# idle:  all else: no task, the reply is done, or the limit passed. A late reply still wakes a turn.
+# While a turn streams, the CLI is the turn's and is not in ``_live``.
+#
+# event                   open              owed                          begun                       idle
+# message, same settings  reuse             reuse                         stream it, then reuse       reuse
+# message, other settings stop, calls lost  wait _LIVE_BEGIN_SECONDS for  stream it, then stop        stop
+#                                           begun, else stop and notice
+# message after a rewind  stop, calls lost  stop and notice               stop and notice             stop
+# fork of the chat        keep              keep                          keep                        keep
+# delete, app close       stop              stop                          stop                        stop
+# update                  refuse            refuse                        refuse; keep if wake failed stop
+# too many CLIs           stop last         stop last                     stop last                   stop first
+# time limit              2 h, calls lost   15 min                        2 h                         15 min
+#
+# Stop acts only on a turn that streams: it stops the CLI, and the open calls are lost.
 @dataclass
 class _Live:
     """A chat's ``claude`` that stays up after its turn, waiting on stdin for the next message.
 
-    The rule for each CLI that a turn leaves up: while something in it is unanswered, a watcher reads it or
-    its wake turn starts, and :attr:`works` is true. Unanswered is an open task, a line that the turn did not
-    handle, a task's end with no later turn of the CLI, or a turn that the CLI began by itself.
-    ``ClaudeCodeSession._park`` applies the rule, and :func:`_watch_live` keeps it up.
+    The table above gives the states. ``ClaudeCodeSession._park`` sets the first one, and :func:`_watch_live`
+    moves the CLI on.
     """
 
     key: tuple[Any, ...]
@@ -1663,6 +1711,8 @@ class _Live:
     stderr_tail: deque[str]
     loop: asyncio.AbstractEventLoop
     timer: asyncio.TimerHandle | None = None
+    # The seconds that ``timer`` started with.
+    limit: float = 0.0
     # Background tasks that run on after the turn; when they end, the CLI starts a turn by itself.
     open_tasks: set[str] = field(default_factory=set)
     # The subagents that wait for their own agents.
@@ -1697,9 +1747,14 @@ class _Live:
     spent: float | None = None
 
     @property
+    def owes(self) -> bool:
+        """Whether a reply of the CLI's own is due: the states owed and begun."""
+        return self.woke or time.monotonic() < self.reply_until
+
+    @property
     def works(self) -> bool:
-        """Whether the CLI has something unanswered, as the class describes."""
-        return bool(self.open_tasks) or self.woke or time.monotonic() < self.reply_until
+        """Whether the CLI is in any state but idle."""
+        return bool(self.open_tasks) or self.owes
 
 
 async def stop_background_call(session_id: str, call_id: str) -> SubagentOutcome | None:
@@ -1732,6 +1787,22 @@ async def stop_background_call(session_id: str, call_id: str) -> SubagentOutcome
         return await asyncio.wait_for(asyncio.shield(end), _SUBAGENT_STOP_SECONDS)
     except (OSError, TimeoutError):
         return None
+
+
+def _limit_live(session_id: str, entry: _Live) -> None:
+    """Start the time limit of a kept CLI's state again when it changed.
+
+    Args:
+        session_id: The CLI's session id.
+        entry: The kept CLI.
+    """
+    limit = _LIVE_TASK_SECONDS if entry.open_tasks or entry.woke else _LIVE_IDLE_SECONDS
+    if entry.timer is not None:
+        if entry.limit == limit:
+            return
+        entry.timer.cancel()
+    entry.limit = limit
+    entry.timer = entry.loop.call_later(limit, _expire_live, session_id, entry)
 
 
 async def _watch_live(session_id: str, entry: _Live) -> None:
@@ -1776,6 +1847,7 @@ async def _watch_live(session_id: str, entry: _Live) -> None:
                         stop.set_result(_TASK_OUTCOMES.get(str(ended.get("status")), "failed"))
                     if entry.on_background_end is not None:
                         entry.on_background_end([end])
+            _limit_live(session_id, entry)
             continue
         answer = _between_turns_answer(line, entry.full_access)
         if answer is not None and entry.proc.stdin is not None:
@@ -1788,6 +1860,7 @@ async def _watch_live(session_id: str, entry: _Live) -> None:
         entry.buffer.append(line)
         entry.woke = True
         entry.watcher = None
+        _limit_live(session_id, entry)
         if entry.on_wake is not None:
             entry.wake = entry.on_wake()
         return
@@ -2046,12 +2119,12 @@ async def stop_kept_clis() -> None:
 async def retire_kept_clis() -> None:
     """Let no later message run on a ``claude`` that started before an update.
 
-    An idle CLI stops now. One that had background work can begin a turn by itself at any moment, also while
-    the update runs, so it stays until a turn streamed that reply.
+    An idle CLI stops now. One that works stays until a turn streamed its reply: a task can end while the
+    update runs, and an update does not wait for a CLI whose wake turn failed.
     """
     await _retire_generation()
     for session_id, entry in list(_live.items()):
-        if entry.on_wake is not None:
+        if entry.works:
             # No message's key equals this one, so the chat's next message starts a new CLI.
             entry.key = (*entry.key, "retired")
         else:
@@ -2178,19 +2251,24 @@ class ClaudeCodeSession:
                 return
             reused = True
         elif resume_id:
-            # A fork or rollback rewrites the session, so it needs a new CLI.
-            fits = None if config.fork or config.rollback_turns else key
+            # The table above ``_Live`` gives the decisions. A rollback rewrites the session, so it needs a new CLI.
+            fits = None if config.rollback_turns else key
             kept = _live.get(resume_id)
             # The CLI's own turn is in the session even when this turn cannot take that CLI.
             self._joined = kept is not None and kept.woke
-            # A CLI that already works on a turn of its own ends that turn first, whatever this turn's settings are.
-            owned = kept.key if fits is not None and kept is not None and kept.woke else fits
-            lost: list[BackgroundEnded] = []
+            if config.fork:
+                # A fork writes a new session. The kept CLI is the source chat's, with its work and its reply.
+                kept = None
+            # A CLI that owes a reply of its own gives it first, whatever this turn's settings are.
+            owned = kept.key if fits is not None and kept is not None and kept.owes else fits
+            lost: list[ProviderEvent] = []
             if kept is not None:
                 reason = LOST_CLI_CLOSED if fits == kept.key else LOST_SETTINGS_CHANGED if fits else LOST_CHAT_REWOUND
-                lost = _open_calls(kept.task_calls, kept.open_tasks, reason)
-            live = await _take_live(resume_id, owned)
+                lost = _lost_work(kept.task_calls, kept.open_tasks, kept.owes, reason)
+            live = await _take_live(resume_id, owned) if kept is not None else None
             reused = live is not None and await self._reuse(live, config)
+            if live is not None and reused and owned != key:
+                await self._await_own_turn(min(live.reply_until, time.monotonic() + _LIVE_BEGIN_SECONDS))
             if reused and any(map(_begins_turn, self._early)):
                 self._joined = True
                 said = False
@@ -2205,8 +2283,14 @@ class ClaudeCodeSession:
                     yield TextDelta(text="\n\n")
                 self._turn_done, self._last_usage = False, {}
             if reused and (owned != key or self._proc is None or self._proc.returncode is not None):
+                for line in list(self._early):
+                    # A task can end during the wait, so its real end counts.
+                    if (ended := _note_task(line, self._open_tasks, self._paused_tasks, self._texts)) is not None:
+                        self._reply_due = True
+                        for event in self._settle_task(ended):
+                            yield event
                 reason = LOST_SETTINGS_CHANGED if owned != key else LOST_CLI_CLOSED
-                lost = _open_calls(self._task_calls, self._open_tasks, reason)
+                lost = _lost_work(self._task_calls, self._open_tasks, self._reply_due, reason)
                 await self._stop_process()
                 reused = False
             if not reused:
@@ -2511,6 +2595,22 @@ class ClaudeCodeSession:
         await self._stop_process()
         return False
 
+    async def _await_own_turn(self, deadline: float) -> None:
+        """Wait until the reused CLI begins a turn by itself; the lines stay in ``_early``.
+
+        Args:
+            deadline: The end of the wait, on the monotonic clock.
+        """
+        lines: list[bytes] = []
+        while not self._interrupted and not any(map(_begins_turn, lines[-1:])):
+            left = deadline - time.monotonic()
+            # A line that is already read costs no wait, also after the deadline.
+            line = await self._read_line(left) if self._early or left > 0 else None
+            if not line:
+                break
+            lines.append(line)
+        self._early.extendleft(reversed(lines))
+
     def _adopt(self, entry: _Live) -> None:
         """Make a kept CLI this session's process.
 
@@ -2550,8 +2650,6 @@ class ClaudeCodeSession:
         loop = asyncio.get_running_loop()
         entry = _Live(key, proc, self._tmpdir, self._stderr_task, self._reader, self._stderr_tail, loop)
         entry.spent, entry.unread = self._spent, deque(self._early)
-        wait = _LIVE_TASK_SECONDS if watched else _LIVE_IDLE_SECONDS
-        entry.timer = loop.call_later(wait, _expire_live, session_id, entry)
         self._proc = self._tmpdir = self._stderr_task = self._reader = None
         self._stderr_tail = deque(maxlen=_STDERR_TAIL_LINES)
         old = _live.pop(session_id, None)
@@ -2569,6 +2667,7 @@ class ClaudeCodeSession:
                 entry.reply_until = time.monotonic() + _LIVE_REPLY_SECONDS
             entry.watcher = loop.create_task(_watch_live(session_id, entry))
             entry.watcher.add_done_callback(log_failure)
+        _limit_live(session_id, entry)
         while len(_live) > _LIVE_LIMIT:
             # A CLI that still works goes last, so its tasks and its reply are not cut off.
             idle = [sid for sid, kept in _live.items() if not kept.works]
