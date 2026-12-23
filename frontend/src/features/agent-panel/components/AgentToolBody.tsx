@@ -140,11 +140,14 @@ export function WaitedAgentsBody({
   agents,
   note,
   lost,
+  nameShown,
 }: {
   agents: readonly WaitedAgent[];
   note: string;
   /** The wait finished and its result told nothing, so a report that is missing did not arrive. */
   lost: boolean;
+  /** The line above names the one agent of this wait. */
+  nameShown: boolean;
 }) {
   return (
     <div className="flex min-w-0 flex-col gap-3" data-testid="tool-native-agents">
@@ -153,9 +156,11 @@ export function WaitedAgentsBody({
         {agents.map((agent, i) => (
           <li key={i} className="flex min-w-0 flex-col gap-1">
             <div className="flex min-w-0 items-baseline gap-2">
-              <span dir="auto" className="min-w-0 truncate text-[0.8125rem] font-medium text-foreground">
-                {agent.name || msg("agent.subagents.unnamed")}
-              </span>
+              {!nameShown && (
+                <span dir="auto" className="min-w-0 truncate text-[0.8125rem] font-medium text-foreground">
+                  {agent.name || msg("agent.subagents.unnamed")}
+                </span>
+              )}
               {!agent.name && agent.id && (
                 <bdi dir="ltr" className="min-w-0 truncate font-mono text-[0.6875rem]">
                   {agent.id}
@@ -174,7 +179,13 @@ export function WaitedAgentsBody({
   );
 }
 
-/** A message to an agent: who gets it, its text, and what came of it. */
+// A host's bare word for "it went out", which a sent message already says.
+const SENT_RE = /^(ok|okay|done|sent|success)[.!]?$/i;
+
+/**
+ * A message to an agent: its text in a quiet block, and what came of it as a
+ * status line. `to` or `text` is empty when the line above shows it.
+ */
 export function MessageBody({
   to,
   text,
@@ -186,6 +197,7 @@ export function MessageBody({
   outcome: string;
   failed: boolean;
 }) {
+  const status = !failed && (SENT_RE.test(outcome.trim()) || outcome.trim() === text.trim()) ? "" : outcome;
   return (
     <div className="flex min-w-0 flex-col gap-1.5" data-testid="tool-native-message">
       {to && (
@@ -193,9 +205,19 @@ export function MessageBody({
           {formatMsg("agent.tool.message_to", { name: to })}
         </div>
       )}
-      <AgentText text={text} />
-      {outcome && (
-        <div dir="auto" className={cn("wrap-anywhere", failed && "text-[var(--status-failed)]")}>
+      {text.trim() && (
+        <div className="rounded-md border border-border/50 bg-muted/30 px-2.5 py-1.5">
+          <AgentText text={text} />
+        </div>
+      )}
+      {status && (
+        <div
+          dir="auto"
+          className={cn(
+            "text-[0.6875rem] wrap-anywhere",
+            failed ? "text-[var(--status-failed)]" : "text-muted-foreground/70",
+          )}
+        >
           {parseJsonText(outcome) ? <AgentText text={outcome} /> : outcome}
         </div>
       )}

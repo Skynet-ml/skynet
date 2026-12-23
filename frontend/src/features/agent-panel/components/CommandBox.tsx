@@ -42,50 +42,64 @@ export function commandSummary(cmd: string): string | null {
 /**
  * A shell command as Codex shows it: a "Shell" header, the command after a
  * muted "$" (two lines until clicked), its output in the output box, and a
- * footer with the exit status once the result states one.
+ * footer with the exit status once the result states one. With `commandShown`
+ * the line above holds the whole command, so the header only offers its copy.
  */
 export function CommandBox({
   command,
   output,
   exitCode,
   isError = false,
+  commandShown = false,
 }: {
   command: string;
   output: string;
   exitCode: number | null;
   isError?: boolean;
+  commandShown?: boolean;
 }) {
   const [expanded, setExpanded] = React.useState(false);
+  const copyCommand = (
+    <CopyButton
+      text={command}
+      ariaLabel={msg("agent.tool.command.copy")}
+      copiedAriaLabel={msg("auto.features.agent.panel.components.toolcallrow.literal.9")}
+      stopPropagation
+      className="absolute end-1 top-0 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/command:opacity-100 motion-reduce:transition-none"
+    />
+  );
   return (
     <div
       data-testid="tool-command"
       className="min-w-0 overflow-hidden rounded-lg border border-border/40 bg-background/70 text-[0.6875rem]/[1.55]"
     >
-      <div className="px-2 pt-1.5 font-medium text-muted-foreground/70">
+      <div
+        className={cn(
+          "px-2 pt-1.5 font-medium text-muted-foreground/70",
+          commandShown && "group/command relative pb-1.5",
+        )}
+      >
         {msg("agent.tool.command.shell")}
+        {commandShown && copyCommand}
       </div>
-      <div className="group/command relative px-2 pb-1.5 pt-0.5" dir="ltr">
-        <button
-          type="button"
-          aria-expanded={expanded}
-          aria-label={`$ ${command}`}
-          onClick={() => setExpanded((v) => !v)}
-          className={cn(
-            "block w-full whitespace-pre-wrap break-words pe-7 text-start font-mono text-foreground/90",
-            !expanded && "line-clamp-2",
-          )}
-        >
-          <span className="text-muted-foreground/60">$ </span>
-          {command}
-        </button>
-        <CopyButton
-          text={command}
-          ariaLabel={msg("agent.tool.command.copy")}
-          copiedAriaLabel={msg("auto.features.agent.panel.components.toolcallrow.literal.9")}
-          stopPropagation
-          className="absolute end-1 top-0 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/command:opacity-100 motion-reduce:transition-none"
-        />
-      </div>
+      {!commandShown && (
+        <div className="group/command relative px-2 pb-1.5 pt-0.5" dir="ltr">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-label={`$ ${command}`}
+            onClick={() => setExpanded((v) => !v)}
+            className={cn(
+              "block w-full whitespace-pre-wrap break-words pe-7 text-start font-mono text-foreground/90",
+              !expanded && "line-clamp-2",
+            )}
+          >
+            <span className="text-muted-foreground/60">$ </span>
+            {command}
+          </button>
+          {copyCommand}
+        </div>
+      )}
       {output && (
         <div className="group/output relative border-t border-border/40" dir="ltr">
           <OutputBox
