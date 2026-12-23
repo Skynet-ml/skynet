@@ -664,11 +664,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     () => (askState.key === askedKey ? askState.answers : emptyAnswers(askCount)),
     [askState, askedKey, askCount],
   );
+  const computer = useChatComputer(agent.conversationId);
   // A minimized floating chat hides its thread, so a turn that ends in an
   // error, a question or an approval request opens it again.
   const needsUser = chatNeedsUser({
     error: agent.error,
-    approvals: agent.pendingApprovals.length,
+    approvals: agent.pendingApprovals.length + computer.pending.length,
     inputs: agent.pendingInputs.length,
     asked: !!asked,
     streaming,
@@ -678,7 +679,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     expandOnAttention(neededUser.current, needsUser, chatFloat);
     neededUser.current = needsUser;
   }, [needsUser, chatFloat]);
-  const computer = useChatComputer(agent.conversationId);
   // Each conversation on view gets fresh turn components, so one chat's
   // timers and "already shown" text never carry into another. A new chat
   // getting its id from its first turn is still the same chat.
