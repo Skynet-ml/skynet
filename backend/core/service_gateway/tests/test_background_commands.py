@@ -581,6 +581,63 @@ async def test_no_requester_hears_stopped_for_an_unconfirmed_stop(
     box.release.set()
 
 
+@pytest.mark.parametrize("mark", ["before the row goes", "after the requester left"])
+async def test_a_late_seen_mark_does_not_reach_the_next_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mark: str
+) -> None:
+    """A worker that sees a stop while its requester gives up leaves no mark for a later Stop of an ended command."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'stops.db'}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(subagents, "_DURABLE_STOP_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(subagents, "_DURABLE_STOP_WAIT_SECONDS", 0.5)
+    monkeypatch.setattr(subagents, "_DURABLE_STOP_CONFIRM_SECONDS", 0.3)
+    worker, requester = _stops_on(engine), _stops_on(engine)
+    if mark == "before the row goes":
+        delete_stop = requester._delete_stop
+
+        def see_then_delete(key: str, *, waiting_only: bool = False) -> int:
+            """Let the worker see the stop just before the requester deletes its row.
+
+            Args:
+                key: The row's key.
+                waiting_only: Delete only a stop that nobody took.
+
+            Returns:
+                The number of rows deleted.
+            """
+            if waiting_only:
+                assert worker.see_stored_stop("call-1", "u") is True
+            return delete_stop(key, waiting_only=waiting_only)
+
+        monkeypatch.setattr(requester, "_delete_stop", see_then_delete)
+        with pytest.raises(subagents.StopUnconfirmedError):
+            await requester.stop_elsewhere("call-1", "u")
+    else:
+        asked = asyncio.create_task(requester.stop_elsewhere("call-1", "u"))
+        await asyncio.sleep(0.2)
+        read, reads = worker._stop_state, []
+
+        def read_then_wait(key: str) -> str:
+            """Read the waiting stop, then hold the worker until the requester gave up.
+
+            Args:
+                key: The row's key.
+
+            Returns:
+                The row's state.
+            """
+            state = read(key)
+            reads.append(state)
+            wait(asked.done)
+            return state
+
+        monkeypatch.setattr(worker, "_stop_state", read_then_wait)
+        await asyncio.to_thread(worker.see_stored_stop, "call-1", "u")
+        assert reads[0] == "waiting"
+        assert await asked is False
+    assert await _asked(engine, 0) is False
+
+
 def test_a_folder_change_tells_the_agent_and_stores_the_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The new folder's runner reports the old folder's ends once, also when the reply is stored later."""
     monkeypatch.setattr(background_calls, "held_chat_runner", lambda _chat: None)

@@ -202,8 +202,9 @@ class SubagentStops:
                 # Deleting the waiting row decides the race: if it is not there, the subagent took it.
                 removed = await asyncio.to_thread(self._delete_stop, key, waiting_only=True)
                 state = "gone" if removed else await asyncio.to_thread(self._stop_state, key)
-            if seen:
-                await asyncio.to_thread(self._delete_stop, seen_key)
+            # Also without a seen mark: the worker can write it after the last look, and it would reach a later stop.
+            marked = await asyncio.to_thread(self._delete_stop, seen_key)
+            seen = seen or marked > 0
         except SQLAlchemyError:
             logger.warning("Could not store a subagent stop for another API task", exc_info=True)
             return False
@@ -293,15 +294,18 @@ class SubagentStops:
         """
         if self._engine is None:
             return False
+        key, seen_key = _durable_stop_key(call_id, owner), _seen_stop_key(call_id, owner)
         try:
-            if self._stop_state(_durable_stop_key(call_id, owner)) != "waiting":
+            if self._stop_state(key) != "waiting":
                 return False
             with Session(self._engine) as session:
-                seen_key = _seen_stop_key(call_id, owner)
                 if session.get(AgentApprovalModel, seen_key) is not None:
                     return False
                 session.add(AgentApprovalModel(call_id=seen_key, approved=True, created_at=datetime.now(UTC)))
                 session.commit()
+            if self._stop_state(key) == "gone":
+                # The requester gave up before the mark came, so nobody else deletes it.
+                self._delete_stop(seen_key)
         except SQLAlchemyError:
             logger.warning("Could not read a stored command stop", exc_info=True)
             return False
