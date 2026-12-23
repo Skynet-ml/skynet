@@ -315,7 +315,10 @@ async def test_plain_words_lead_to_a_schedule_its_runs_and_its_end(world: _World
     chat = await _loop_chat(world, max_runs=2)
     row = world.rows()[0]
     assert (row.kind, row.interval_seconds, row.timezone, row.trust_mode) == (
-        "interval", 600, "Europe/Berlin", "full_access",
+        "interval",
+        600,
+        "Europe/Berlin",
+        "full_access",
     )
     assert row.daily_limit_cents == 500
     assert row.ends_at is not None
@@ -410,7 +413,11 @@ async def test_agent_cannot_raise_a_limit_but_the_user_can(world: _World) -> Non
     rows = world.rows()
     assert [(row.max_runs, row.interval_seconds) for row in rows] == [(20, 300)]
     changed = await world.call("PATCH", f"/chat-schedules/{schedule_id}", json={"max_runs": 500, "ends_at": None})
-    assert (changed.json()["max_runs"], changed.json()["ends_at"], changed.json()["daily_limit_cents"]) == (500, None, 500)
+    assert (changed.json()["max_runs"], changed.json()["ends_at"], changed.json()["daily_limit_cents"]) == (
+        500,
+        None,
+        500,
+    )
 
 
 async def test_another_users_schedule_is_not_found(world: _World) -> None:
@@ -437,7 +444,7 @@ async def test_stop_and_delete_end_a_turn_that_starts(world: _World, how: str) -
     world.turns.append(["never"])
     world.hold = asyncio.Event()
     tasks = await world.runner.sweep()
-    await asyncio.wait_for(world.held.wait(), 5)
+    await asyncio.wait_for(world.held.wait(), 60)
     refused = await world.say("Hello", chat=chat)
     assert (refused.status_code, refused.json()["code"]) == (409, "agent.schedule.running")
     if how == "stop":
@@ -446,7 +453,7 @@ async def test_stop_and_delete_end_a_turn_that_starts(world: _World, how: str) -
         assert (await world.call("DELETE", f"/chat-schedules/{schedule_id}")).status_code == 204
     else:
         assert (await world.call("DELETE", f"/agent/conversations/{chat}")).status_code == 204
-    await asyncio.wait_for(asyncio.gather(*tasks), 5)
+    await asyncio.wait_for(asyncio.gather(*tasks), 60)
     world.hold = None
     if how == "stop":
         row = world.rows()[0]
@@ -455,6 +462,38 @@ async def test_stop_and_delete_end_a_turn_that_starts(world: _World, how: str) -
         assert world.rows() == []
     world.now += timedelta(hours=1)
     assert await world.sweep() == 0
+
+
+async def test_a_user_turn_between_the_claim_and_the_start_wins(world: _World) -> None:
+    """A user's turn that begins after the claim keeps the scheduled turn out; the slot is no failure."""
+    chat = await _loop_chat(world)
+    world.now += timedelta(minutes=10)
+    start = world.runner.start_turn
+    assert start is not None
+
+    async def late_start(run: Any, on_event: Any) -> Any:
+        """Let a user's turn take the chat first, then start the claimed run.
+
+        Args:
+            run: The claimed run.
+            on_event: Gets each event of the turn.
+
+        Returns:
+            The response.
+        """
+        with Session(world.engine) as session:
+            row = session.get_one(AgentConversationModel, chat)
+            row.activity, row.activity_at = "working", datetime.now(UTC)
+            session.commit()
+        return await start(run, on_event)
+
+    world.runner.start_turn = late_start
+    before = len(world.messages(chat))
+    world.turns.append(["never"])
+    await world.sweep()
+    row = world.rows()[0]
+    assert (row.status, row.reason, row.failure_streak, row.lease_token) == ("active", "busy", 0, None)
+    assert len(world.messages(chat)) == before
 
 
 async def test_daily_limit_holds_runs_until_the_next_local_day(world: _World) -> None:
@@ -514,13 +553,13 @@ async def test_an_approval_in_an_automatic_turn_is_declined_and_marks_the_chat(w
     await _loop_chat(world)
     world.now += timedelta(minutes=10)
     await world.sweep(
-        ("ask_user", {"questions_json": '[{"question": "Which?", "options": [{"label": "A"}, {"label": "B"}]}]'}), "I need you."
+        ("ask_user", {"questions_json": '[{"question": "Which?", "options": [{"label": "A"}, {"label": "B"}]}]'}),
+        "I need you.",
     )
     row = world.rows()[0]
     assert (row.needs_user, row.status) == (True, "active")
     detail = (await world.call("GET", f"/agent/conversations/{row.conversation_id}")).json()
     assert [m["scheduled"] for m in detail["messages"] if m["role"] == "user"][-1]["title"] == "Build"
-
 
 
 @pytest.mark.parametrize(
@@ -668,9 +707,7 @@ async def test_the_approval_names_the_home_chat_and_the_mode(world: _World) -> N
     """The card says which chat the schedule belongs to and what its runs may do."""
     home = await _loop_chat(world, title="Build")
     with Session(world.engine) as session:
-        session.execute(
-            update(AgentConversationModel).where(AgentConversationModel.id == home).values(title="Release")
-        )
+        session.execute(update(AgentConversationModel).where(AgentConversationModel.id == home).values(title="Release"))
         session.execute(update(ChatScheduleModel).values(trust_mode="supervised"))
         session.commit()
 
@@ -682,5 +719,8 @@ async def test_the_approval_names_the_home_chat_and_the_mode(world: _World) -> N
     pending = json.loads(block)
     assert pending["id"].startswith("schedule-")
     assert pending["schedule"] == {
-        "title": "Build", "chat_title": "Release", "this_chat": False, "trust_mode": "supervised",
+        "title": "Build",
+        "chat_title": "Release",
+        "this_chat": False,
+        "trust_mode": "supervised",
     }

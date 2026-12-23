@@ -895,6 +895,7 @@ def _turn_owner(
     attaches_media: bool,
     replaces_turns: bool = False,
     trust_mode: str | None = None,
+    scheduled: bool = False,
 ) -> TurnClaim:
     """Return the owner of the chat a turn goes to, and refuse what an editor may not do.
 
@@ -914,7 +915,9 @@ def _turn_owner(
         replaces_turns: True when the turn edits a user message or
             regenerates a reply, which deletes stored turns.
         trust_mode: The permission mode of a user's own turn, which the
-            chat's schedules may not exceed; ``None`` for a scheduled turn.
+            chat's schedules may not exceed; ``None`` leaves them as they are.
+        scheduled: True for a turn that a schedule starts, which never runs
+            beside another turn of the chat.
 
     Returns:
         The chat owner's username, with the mark's heartbeat and the activity
@@ -947,7 +950,7 @@ def _turn_owner(
         if row.username != username and (attaches_media or replaces_turns or row.repo_provider == LOCAL_PROVIDER):
             raise DomainError("agent.conversation.forbidden", status=403)
         if turn_may_run(row):
-            if trust_mode is None:
+            if scheduled:
                 raise DomainError(BUSY_CODE, status=409)
             if chat_has_run(session, conversation_id, datetime.now(UTC)):
                 raise DomainError("agent.schedule.running", status=409)
@@ -3881,6 +3884,7 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
             bool(req.media_ids),
             req.edit_user_text is not None or req.regenerate,
             None if schedule else req.trust_mode,
+            schedule is not None,
         )
         owner = claim.owner
         # The claim's ``working`` mark keeps an ownership transfer out until the
