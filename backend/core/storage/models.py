@@ -2011,7 +2011,9 @@ class ChatWorkspaceModel(Base):
     so they go away with the chat. ``left_out`` names the ignored folders that
     were too large to save. ``box_id`` is the sandbox that may save now, so a
     second sandbox of the same chat never overwrites newer files. ``commands``
-    lists the commands that started and did not finish.
+    lists the commands that started and did not finish. ``snapshot`` names the
+    provider's image of the last sandbox that closed, for a fast return; the
+    saved tree stays the truth, because an image can expire.
     """
 
     __tablename__ = "chat_workspaces"
@@ -2028,6 +2030,7 @@ class ChatWorkspaceModel(Base):
     left_out: Mapped[list[str]] = mapped_column(JSON_STORE, nullable=False, default=list)
     box_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     commands: Mapped[list[dict[str, Any]]] = mapped_column(JSON_STORE, nullable=False, default=list)
+    snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )

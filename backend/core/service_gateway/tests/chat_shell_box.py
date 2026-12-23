@@ -1,0 +1,210 @@
+"""A chat sandbox for tests: real bash commands in a temporary folder, and no provider (SKY-1403)."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import shutil
+import subprocess
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import create_engine
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
+
+from core.sandbox.environment import ExecResult
+from core.storage.models import (
+    AgentConversationModel,
+    Base,
+    ConversationEmbeddingModel,
+    JobEmbeddingModel,
+)
+
+# The sandbox has GNU stat. This gives its output on a Mac too.
+_STAT = """#!/bin/bash
+/usr/bin/stat --version > /dev/null 2>&1 && exec /usr/bin/stat "$@"
+shift 2
+/usr/bin/stat -f '%Xp|%z|%Fc|%i|%N' "$@" | tr '\\n' '\\0'
+"""
+
+
+class ShellBox:
+    """Run a box's commands in a temporary folder, with no network provider."""
+
+    def __init__(self, root: Path, image: Path | None = None) -> None:
+        """Use a folder as the box's home.
+
+        Args:
+            root: The folder.
+            image: The folder of a snapshot to start from.
+        """
+        self.root = root
+        self.image = image
+        self.seen: list[str] = []
+        self.stopped = False
+        # A lost sandbox answers no call.
+        self.lost = False
+        # Loses the sandbox after a command with this text did its work.
+        self.dies_after = ""
+        # Replaces the bytes of a read file, as a hostile box can.
+        self.forge: Callable[[str, bytes], bytes] | None = None
+        self.proc = root.parent / f"{root.name}-proc"
+
+    def _check(self) -> None:
+        """Fail like a provider when the box is gone.
+
+        Raises:
+            ConnectionError: When it is.
+        """
+        if self.lost or self.stopped:
+            raise ConnectionError("no such sandbox")
+
+    def keep_alive(self, command_id: str) -> None:
+        """Pretend that a command left a background process.
+
+        Args:
+            command_id: The command's id.
+        """
+        folder = self.proc / str(len(list(self.proc.iterdir())) + 1)
+        folder.mkdir()
+        (folder / "environ").write_bytes(b"A=1\0SKYNET_COMMAND_ID=" + command_id.encode() + b"\0")
+
+    async def start(self) -> None:
+        """Make the folder."""
+        if self.image is not None:
+            shutil.copytree(self.image, self.root, symlinks=True)
+        else:
+            self.root.mkdir(parents=True)
+        self.proc.mkdir()
+        tools = self.root.parent / f"{self.root.name}-bin"
+        tools.mkdir()
+        (tools / "stat").write_text(_STAT)
+        (tools / "stat").chmod(0o755)
+        self.path = f"{tools}:/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin"
+
+    async def stop(self) -> None:
+        """Stop answering."""
+        self.stopped = True
+
+    async def upload_files(self, files: Mapping[str, str]) -> None:
+        """Write text files.
+
+        Args:
+            files: Maps paths to their text.
+        """
+        self._check()
+        for path, text in files.items():
+            self.seen += [path, text]
+            target = self.root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+
+    async def download_file(self, path: str) -> str | None:
+        """Read a text file.
+
+        Args:
+            path: The path.
+
+        Returns:
+            Its text, or None.
+        """
+        self._check()
+        target = self.root / path
+        if not target.is_file():
+            return None
+        text = target.read_text(encoding="utf-8")
+        if self.forge is not None:
+            text = base64.b64encode(self.forge(path, base64.b64decode(text))).decode()
+        return text
+
+    async def exec(self, command: str, *, on_output: Any = None, **_: Any) -> ExecResult:
+        """Run a command in the folder with bash.
+
+        Args:
+            command: The command.
+            on_output: Takes the output.
+
+        Returns:
+            The result.
+        """
+        self._check()
+        self.seen.append(command)
+        done = await asyncio.to_thread(
+            subprocess.run,
+            ["bash", "-c", command.replace("/proc/", f"{self.proc}/")],
+            cwd=self.root,
+            capture_output=True,
+            check=False,
+            env={"PATH": self.path, "COPYFILE_DISABLE": "1", "LC_ALL": "C", "HOME": str(self.root.parent)},
+        )
+        stdout, stderr = done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace")
+        self.seen.append(stdout + stderr)
+        if self.dies_after and self.dies_after in command:
+            self.lost = True
+        self._check()
+        if on_output is not None and stdout + stderr:
+            on_output("stdout", stdout + stderr)
+        return ExecResult(exit_code=done.returncode, stdout=stdout, stderr=stderr)
+
+
+class FolderSnapshots:
+    """Keep snapshots as copies of a box's folder."""
+
+    def __init__(self, root: Path) -> None:
+        """Use a folder for the copies.
+
+        Args:
+            root: The folder.
+        """
+        self.root = root
+        self.events: list[str] = []
+        self.fails = False
+
+    def take(self, env: Any) -> dict[str, Any]:
+        """Stop a box and copy its files.
+
+        Args:
+            env: The box.
+
+        Returns:
+            The snapshot.
+
+        Raises:
+            ConnectionError: When the test wants a failure.
+        """
+        self.events.append("take")
+        if self.fails:
+            raise ConnectionError("no snapshot")
+        name = f"snap-{len(self.events)}"
+        shutil.copytree(env.root, self.root / name, symlinks=True)
+        env.stopped = True
+        return {"id": name, "builder": "box"}
+
+    def drop(self, snapshot: Mapping[str, Any]) -> None:
+        """Delete a copy.
+
+        Args:
+            snapshot: The snapshot.
+        """
+        self.events.append(f"drop {snapshot['id']}")
+        shutil.rmtree(self.root / snapshot["id"], ignore_errors=True)
+
+
+def chat_database(tmp_path: Path) -> Engine:
+    """Make a database with the chat ``chat-1`` of ``alice``.
+
+    Args:
+        tmp_path: The test's folder.
+
+    Returns:
+        The engine.
+    """
+    engine = create_engine(f"sqlite:///{tmp_path / 'chat.sqlite'}")
+    embedding = {JobEmbeddingModel.__table__, ConversationEmbeddingModel.__table__}
+    Base.metadata.create_all(engine, tables=[table for table in Base.metadata.sorted_tables if table not in embedding])
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="chat-1", username="alice", title="one"))
+        session.commit()
+    return engine

@@ -45,6 +45,7 @@ def upgrade() -> None:
         sa.Column("left_out", json_store, nullable=False),
         sa.Column("box_id", sa.String(36), nullable=True),
         sa.Column("commands", json_store, nullable=False),
+        sa.Column("snapshot", json_store, nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
         sa.UniqueConstraint("conversation_id", "repository", "ref", name="uq_chat_workspaces_source"),

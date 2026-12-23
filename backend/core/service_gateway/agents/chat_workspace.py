@@ -1,0 +1,1452 @@
+"""Keep the files of a web chat's repository copy, so a new sandbox starts with them (SKY-1403).
+
+A sandbox can end at any time. After each command the backend reads what
+changed against the chosen commit and saves it as a content-addressed tree,
+with the same store and size limits as an optimization run. A new sandbox
+gets the commit's files, then the saved difference. The user sees no
+difference. When an idle sandbox closes, the provider also keeps an image of
+it for a fast return. The saved tree stays the truth, because an image can
+expire or be lost.
+
+Everything that comes back from the sandbox is untrusted: the agent's code
+runs there. So a path must stay inside the workspace, and sizes have limits.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import io
+import json
+import logging
+import re
+import tarfile
+import threading
+import time
+import zlib
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import suppress
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from functools import partial
+from typing import Any, Literal, Protocol, TypeVar
+from uuid import uuid4
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from ...sandbox import sync_bridge
+from ...sandbox.environment import SandboxEnvironment
+from ...sandbox.providers.vercel import VercelEnvironment
+from ...sandbox.snapshots import BuiltSnapshot
+from ...sandbox.trees import MAX_ARCHIVE_BYTES, MAX_TREE_DEPTH, MAX_TREE_MEMBERS
+from ...storage.models import AgentConversationModel, ChatWorkspaceModel, TreeObjectModel, chat_owner
+from ...storage.object_store import pack_store
+from ...storage.shard_map import ShardMap
+from ...storage.step_log_store import StepLogStore
+from ...storage.tree_purge import drop_unused_objects
+from ...storage.tree_store import (
+    TreeEntry,
+    TreeStore,
+    decode_tree,
+    encode_blob,
+    encode_tree,
+    is_git_part,
+    object_id_of,
+)
+
+logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
+
+# Gilad, 2026-12-24: close an idle sandbox after 5 minutes, but come back to it fast.
+IDLE_CLOSE_SECONDS = 300
+# The most that one chat saves: the limits of an optimization run's checkout.
+MAX_SAVED_BYTES = MAX_ARCHIVE_BYTES
+MAX_SAVED_FILES = MAX_TREE_MEMBERS
+# One file is read into memory whole.
+MAX_SAVED_FILE_BYTES = 128 * 1024 * 1024
+# The provider counts this from the image's last use. The chat's delete removes the image earlier.
+SNAPSHOT_DAYS = 7
+REPO_FOLDER = "repo"
+
+_STATE = ".skynet-state"
+_UPLOAD_PART_BYTES = 3_000_000
+# The sandbox's file reads are capped at 16 MiB, and base64 adds a third.
+_PART_BYTES = 6 * 1024 * 1024
+_READ_SECONDS = 600
+_TOO_LARGE_EXIT = 73
+_BATCH_BYTES = 64 * 1024 * 1024
+_BATCH_FILES = 20_000
+_LIST_BYTES = 64 * 1024 * 1024
+# A file can grow between the listing and the read.
+_GROWTH_BYTES = 8 * 1024 * 1024
+_PACK_READ_BYTES = 16 * 1024 * 1024
+_PACK_GAP_BYTES = 64 * 1024
+_SAVE_TRIES = 3
+_CALL_TRIES = 3
+_CALL_WAIT_SECONDS = 1.0
+_COMMAND_CHARS = 200
+_COMMAND_ID = re.compile(r"[0-9a-f]{32}")
+# Each save holds a batch of files in memory, and one backend serves many chats.
+_SAVE_SLOTS = threading.BoundedSemaphore(2)
+
+_PRUNE = r"\( -path ./attachments -o -path './.skynet-*' -o \( ! -path . -iname .git \) \) -prune"
+# ``ctime`` and the inode show every change, also one that keeps the size and the modification time.
+_LIST_SCRIPT = rf"""export LC_ALL=C; S={_STATE}; mkdir -p $S && : > $S/errors || exit 1
+find . {_PRUNE} -o -type d -print0 > $S/dirs 2>> $S/errors
+find . {_PRUNE} -o \( -type f -o -type l \) -exec stat --printf '%f|%s|%z|%i|%n\0' {{}} + > $S/files 2>> $S/errors
+if grep -v 'No such file or directory' $S/errors > $S/refused; then head -c 500 $S/refused; exit 1; fi
+echo "list $(cat $S/dirs $S/files | sha256sum | cut -d ' ' -f 1)"
+cat /proc/[0-9]*/environ 2>/dev/null | tr '\0' '\n' | sed -n 's/^SKYNET_COMMAND_ID=/run /p' | sort -u"""
+
+
+class WorkspaceError(RuntimeError):
+    """The chat's repository workspace cannot be used now; the text says why, for the agent."""
+
+
+class BoxLostError(WorkspaceError):
+    """The sandbox does not answer any more."""
+
+
+class SaveError(WorkspaceError):
+    """The sandbox is open, but its files could not be saved."""
+
+
+class SupersededError(WorkspaceError):
+    """A newer sandbox of the same chat took over, or the chat was deleted."""
+
+
+class _MovedError(RuntimeError):
+    """The files changed while they were read."""
+
+
+@dataclass(frozen=True)
+class RepoChoice:
+    """The repository and branch that a chat has selected, and the user's access to it now."""
+
+    repository: str
+    # The branch the user selected; empty for the default branch.
+    ref: str
+    # ``gone`` is a deleted branch of a repository that the user can still read.
+    state: Literal["ok", "refused", "outage", "gone"]
+    # The branch's newest commit; empty unless the state is ``ok``.
+    commit: str = ""
+    # Downloads the files at a commit, in the backend: a gzip tar of folders and regular files.
+    fetch: Callable[[str], bytes] | None = None
+    # Why no copy can open now, for the agent.
+    problem: str = ""
+
+
+@dataclass(frozen=True)
+class SavedWorkspace:
+    """One row of ``chat_workspaces``, as the save that wrote it left it."""
+
+    id: str
+    repository: str
+    ref: str
+    commit: str
+    tree_id: str | None = None
+    # Paths of the commit that the difference removes or replaces; a restore removes them first.
+    deleted: tuple[str, ...] = ()
+    left_out: tuple[str, ...] = ()
+    snapshot: Mapping[str, Any] | None = None
+    # The commands of an earlier sandbox that did not finish.
+    stopped: tuple[str, ...] = ()
+
+    def state(self) -> str:
+        """Name the saved files, so an image of an older or newer state is never used.
+
+        Returns:
+            A digest of what a restore would build.
+        """
+        parts = [self.commit, self.tree_id, sorted(self.deleted), sorted(self.left_out)]
+        return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class SavedFile:
+    """One file or link of a saved tree."""
+
+    mode: str
+    object_id: str
+
+
+@dataclass(frozen=True)
+class _Listed:
+    """One file or link of the sandbox."""
+
+    # Changes with every write, rename and mode change.
+    meta: str
+    mode: str
+    size: int
+
+
+@dataclass(frozen=True)
+class _Listing:
+    """The sandbox's files at one moment."""
+
+    digest: str
+    files: dict[str, _Listed]
+    dirs: set[str]
+
+    def shape(self) -> str:
+        """Name the paths, modes and sizes; unlike the digest it survives a copy of the disk.
+
+        Returns:
+            The digest.
+        """
+        rows = [[path, item.mode, item.size] for path, item in sorted(self.files.items())]
+        return hashlib.sha256(json.dumps([rows, sorted(self.dirs)]).encode()).hexdigest()
+
+
+def _parents(path: str) -> Iterator[str]:
+    """Yield a path's folders, the nearest one first.
+
+    Args:
+        path: A workspace path.
+
+    Yields:
+        Each parent folder's path.
+    """
+    while "/" in path:
+        path = path.rpartition("/")[0]
+        yield path
+
+
+def _ancestors(paths: Iterable[str]) -> set[str]:
+    """Collect every folder above some paths.
+
+    Args:
+        paths: Workspace paths.
+
+    Returns:
+        The folders.
+    """
+    found: set[str] = set()
+    for path in paths:
+        for parent in _parents(path):
+            if parent in found:
+                break
+            found.add(parent)
+    return found
+
+
+def _under(path: str, roots: set[str]) -> bool:
+    """Tell whether a path is one of some paths, or inside one of them.
+
+    Args:
+        path: A workspace path.
+        roots: The paths.
+
+    Returns:
+        True when it is.
+    """
+    return bool(roots) and (path in roots or any(parent in roots for parent in _parents(path)))
+
+
+def _workspace_path(raw: bytes) -> str:
+    """Check a path that the sandbox gave.
+
+    Args:
+        raw: The path as ``find .`` printed it.
+
+    Returns:
+        The path, relative to the workspace.
+
+    Raises:
+        SaveError: When the path cannot be saved.
+    """
+    try:
+        path = raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise SaveError(f"a file name is not UTF-8 text: {raw[:200]!r}. Rename the file.") from error
+    parts = path.split("/")
+    if parts[0] != "." or len(parts) - 1 > MAX_TREE_DEPTH or any(part in ("", ".", "..") for part in parts[1:]):
+        raise SaveError(f"a path cannot be saved: {path[:200]!r}.")
+    if any(is_git_part(part) for part in parts[1:]):
+        raise SaveError(f"git keeps this name for itself: {path[:200]!r}. Rename the file.")
+    return path[2:]
+
+
+def _call(func: Callable[..., Any], *args: Any) -> Any:
+    """Run a sandbox call that is safe to repeat, and repeat it after a short failure.
+
+    Args:
+        func: The coroutine function.
+        *args: Its arguments.
+
+    Returns:
+        Its result.
+
+    Raises:
+        BoxLostError: When every try failed.
+    """
+    for tries_left in reversed(range(_CALL_TRIES)):
+        try:
+            return sync_bridge.run(func, *args)
+        except Exception as error:
+            if not tries_left:
+                raise BoxLostError(f"The sandbox stopped ({type(error).__name__}).") from error
+            time.sleep(_CALL_WAIT_SECONDS)
+    raise AssertionError("unreachable")
+
+
+def upload_bytes(env: SandboxEnvironment, path: str, data: bytes) -> None:
+    """Write bytes to a sandbox file through base64 parts, because an upload takes only text.
+
+    Args:
+        env: The sandbox.
+        path: The file, which needs no quotes in a shell.
+        data: The bytes.
+
+    Raises:
+        BoxLostError: When the sandbox does not answer.
+        WorkspaceError: When the sandbox cannot write the file.
+    """
+    # A part of whole 3-byte groups encodes with no padding, so the joined parts decode as one text.
+    view = memoryview(data)
+    for index, start in enumerate(range(0, max(len(view), 1), _UPLOAD_PART_BYTES)):
+        part = base64.b64encode(view[start : start + _UPLOAD_PART_BYTES]).decode("ascii")
+        _call(env.upload_files, {f"{path}.b64.{index:06d}": part})
+    result = _call(partial(env.exec, f"cat {path}.b64.* | base64 -d > {path}", timeout_sec=_READ_SECONDS))
+    _call(partial(env.exec, f"rm -f {path}.b64.*", timeout_sec=_READ_SECONDS))
+    if not result.ok:
+        raise WorkspaceError(f"The sandbox could not write a file: {result.stderr[-300:]}")
+
+
+def _read_out(env: SandboxEnvironment, producer: str, limit: int) -> bytes:
+    """Run a command in the sandbox and read its standard output as bytes.
+
+    Args:
+        env: The sandbox.
+        producer: The shell command that writes the bytes.
+        limit: The most bytes to accept, before and after the transfer's compression.
+
+    Returns:
+        The bytes.
+
+    Raises:
+        _MovedError: When the output is larger, or is not what the command writes.
+    """
+    out = f"{_STATE}/out"
+    command = (
+        f"rm -rf {out} && mkdir -p {out} && ( {producer}\n) | gzip -1 > {out}/raw || exit 1;"
+        f' [ "$(wc -c < {out}/raw)" -le {limit} ] || {{ rm -rf {out}; exit {_TOO_LARGE_EXIT}; }};'
+        f" split -b {_PART_BYTES} -a 4 {out}/raw {out}/part. || exit 1;"
+        f' n=0; for p in {out}/part.*; do [ -f "$p" ] || continue;'
+        f' base64 < "$p" > {out}/$n.b64 || exit 1; n=$((n+1)); done; rm -f {out}/raw {out}/part.*; echo "$n"'
+    )
+    result = _call(partial(env.exec, command, timeout_sec=_READ_SECONDS))
+    count = result.stdout.strip()
+    if not result.ok or not re.fullmatch(r"[0-9]{1,3}", count) or int(count) > limit // _PART_BYTES + 1:
+        raise _MovedError
+    unpack = zlib.decompressobj(wbits=31)
+    data = bytearray()
+    try:
+        for index in range(int(count)):
+            text = _call(partial(env.download_file, f"{out}/{index}.b64"))
+            if text is None:
+                raise _MovedError
+            data += unpack.decompress(base64.b64decode(text), limit + 1 - len(data))
+            if len(data) > limit:
+                raise _MovedError
+    except (binascii.Error, ValueError, zlib.error) as error:
+        raise _MovedError from error
+    if not unpack.eof:
+        raise _MovedError
+    return bytes(data)
+
+
+def _list_box(env: SandboxEnvironment, known: _Listing | None) -> tuple[_Listing, set[str]]:
+    """List the workspace's files, and the commands that still run in the background.
+
+    Args:
+        env: The sandbox.
+        known: The last listing; it comes back when nothing changed, so an unchanged workspace costs one call.
+
+    Returns:
+        The listing, and the ids of the commands with a live process.
+
+    Raises:
+        SaveError: When a folder or a name cannot be read.
+        _MovedError: When the sandbox gave no valid list.
+    """
+    result = _call(partial(env.exec, _LIST_SCRIPT, timeout_sec=_READ_SECONDS))
+    lines = result.stdout.splitlines()
+    if not result.ok or not lines or (found := re.fullmatch(r"list ([0-9a-f]{64})", lines[0])) is None:
+        reason = result.stdout.strip()[:300] or "the sandbox could not list them"
+        raise SaveError(f"some files cannot be read: {reason}")
+    alive = {line[4:] for line in lines[1:] if line.startswith("run ") and _COMMAND_ID.fullmatch(line[4:])}
+    if known is not None and known.digest == found[1]:
+        return known, alive
+    data = _read_out(env, f"cat {_STATE}/dirs; printf '\\0'; cat {_STATE}/files", _LIST_BYTES)
+    folders, _, rows = data.partition(b"\0\0")
+    if folders.startswith(b"\0"):
+        raise _MovedError
+    files: dict[str, _Listed] = {}
+    for row in rows.split(b"\0"):
+        if not row:
+            continue
+        fields = row.split(b"|", 4)
+        if len(fields) != 5:
+            raise _MovedError
+        meta = row[: len(row) - len(fields[4])].decode("ascii", "replace")
+        try:
+            mode, size = int(fields[0], 16), int(fields[1])
+        except ValueError as error:
+            raise _MovedError from error
+        kind = "symlink" if mode & 0o170000 == 0o120000 else "exec" if mode & 0o100 else "file"
+        files[_workspace_path(fields[4])] = _Listed(meta, kind, max(size, 0))
+    dirs = {_workspace_path(raw) for raw in folders.split(b"\0") if raw and raw != b"."}
+    return _Listing(found[1], files, dirs), alive
+
+
+def _batches(files: Mapping[str, int]) -> Iterator[list[str]]:
+    """Split files into groups that fit in memory.
+
+    Args:
+        files: Each file's size.
+
+    Yields:
+        The paths of one group.
+    """
+    batch: list[str] = []
+    total = 0
+    for path, size in sorted(files.items()):
+        if batch and (total + size > _BATCH_BYTES or len(batch) >= _BATCH_FILES):
+            yield batch
+            batch, total = [], 0
+        batch.append(path)
+        total += size
+    if batch:
+        yield batch
+
+
+def _read_files(env: SandboxEnvironment, files: Mapping[str, _Listed]) -> Iterator[tuple[str, str, bytes]]:
+    """Read files and links out of the sandbox.
+
+    Args:
+        env: The sandbox.
+        files: What to read, by path.
+
+    Yields:
+        Each path, its mode, and its bytes; a link's bytes are its target.
+
+    Raises:
+        _MovedError: When a file is gone, or the sandbox sent something else.
+    """
+    for batch in _batches({path: item.size for path, item in files.items()}):
+        upload_bytes(env, f"{_STATE}/want", b"".join(b"./" + path.encode() + b"\0" for path in batch))
+        # An archive header, a long-name record and padding for each file.
+        limit = sum(files[path].size + 2 * len(path.encode()) + 8192 for path in batch) + _GROWTH_BYTES
+        data = _read_out(env, f"tar --no-recursion --null -T {_STATE}/want -cf - 2>/dev/null", limit)
+        wanted = set(batch)
+        try:
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
+                for member in tar:
+                    path = member.name.removeprefix("./")
+                    if path not in wanted:
+                        raise _MovedError
+                    wanted.remove(path)
+                    if member.issym():
+                        yield path, "symlink", member.linkname.encode("utf-8")
+                        continue
+                    # A hard link names an earlier file of this archive, and extractfile follows it.
+                    source = tar.extractfile(member) if member.isreg() or member.islnk() else None
+                    if source is None or member.size > MAX_SAVED_FILE_BYTES:
+                        raise _MovedError
+                    yield path, "exec" if member.mode & 0o100 else "file", source.read(MAX_SAVED_FILE_BYTES)
+        except (tarfile.TarError, OSError, ValueError, KeyError, EOFError) as error:
+            raise _MovedError from error
+        if wanted:
+            raise _MovedError
+
+
+class WorkspaceStore:
+    """Read and write the saved workspaces of one chat, for its owner only."""
+
+    def __init__(self, engine: Any, objects: Any, username: str, conversation_id: str) -> None:
+        """Bind the store.
+
+        Args:
+            engine: The SQLAlchemy engine.
+            objects: The pack store.
+            username: The chat's owner.
+            conversation_id: The chat.
+        """
+        self._engine = engine
+        self._objects = objects
+        self._username = username
+        self._conversation_id = conversation_id
+        # Tree objects have their rows in the main database only.
+        self._shards = ShardMap(engine)
+
+    def _row(self, session: Session, repository: str, ref: str, *, lock: bool = False) -> ChatWorkspaceModel | None:
+        """Find the workspace of a repository and branch, when the user still owns the chat.
+
+        Args:
+            session: The open session.
+            repository: ``owner/name``.
+            ref: The selected branch.
+            lock: Lock the row until the commit.
+
+        Returns:
+            The row, or None.
+        """
+        query = (
+            select(ChatWorkspaceModel)
+            .join(AgentConversationModel, AgentConversationModel.id == ChatWorkspaceModel.conversation_id)
+            .where(
+                AgentConversationModel.username == self._username,
+                ChatWorkspaceModel.conversation_id == self._conversation_id,
+                ChatWorkspaceModel.repository == repository,
+                ChatWorkspaceModel.ref == ref,
+            )
+        )
+        return session.scalar(query.with_for_update(of=ChatWorkspaceModel) if lock else query)
+
+    @staticmethod
+    def _saved(row: ChatWorkspaceModel, stopped: Iterable[str] = ()) -> SavedWorkspace:
+        """Copy a row out of its session.
+
+        Args:
+            row: The row.
+            stopped: The commands of an earlier sandbox.
+
+        Returns:
+            The copy.
+        """
+        return SavedWorkspace(
+            id=row.id,
+            repository=row.repository,
+            ref=row.ref,
+            commit=row.commit,
+            tree_id=row.tree_id,
+            deleted=tuple(row.deleted),
+            left_out=tuple(row.left_out),
+            snapshot=row.snapshot,
+            stopped=tuple(stopped),
+        )
+
+    def load(self, repository: str, ref: str) -> SavedWorkspace | None:
+        """Read the saved state of a repository and branch.
+
+        Args:
+            repository: ``owner/name``.
+            ref: The selected branch.
+
+        Returns:
+            The state, or None when the chat has none.
+        """
+        with Session(self._engine) as session:
+            row = self._row(session, repository, ref)
+            return None if row is None else self._saved(row)
+
+    def claim(self, choice: RepoChoice, box_id: str) -> SavedWorkspace:
+        """Make a new sandbox the only one that may save, and read what it must hold.
+
+        A workspace with no saved change moves to the branch's newest commit.
+        One with changes stays at its commit, so an edit never meets other code.
+
+        Args:
+            choice: The selected repository.
+            box_id: The new sandbox.
+
+        Returns:
+            The saved state.
+
+        Raises:
+            WorkspaceError: When there is no commit to open.
+            SupersededError: When the chat is gone.
+        """
+        for _ in range(2):
+            with Session(self._engine) as session:
+                owned = select(AgentConversationModel.id).where(
+                    AgentConversationModel.id == self._conversation_id,
+                    AgentConversationModel.username == self._username,
+                )
+                if session.scalar(owned) is None:
+                    raise SupersededError("This chat was deleted.")
+                row = self._row(session, choice.repository, choice.ref, lock=True)
+                if row is None:
+                    if not choice.commit:
+                        raise WorkspaceError(choice.problem)
+                    row = ChatWorkspaceModel(
+                        id=str(uuid4()),
+                        conversation_id=self._conversation_id,
+                        repository=choice.repository,
+                        ref=choice.ref,
+                        commit=choice.commit,
+                        deleted=[],
+                        left_out=[],
+                        commands=[],
+                    )
+                    session.add(row)
+                elif choice.commit and row.tree_id is None and not row.deleted and not row.left_out:
+                    row.commit = choice.commit
+                row.box_id = box_id
+                saved = self._saved(row, [str(item["command"]) for item in row.commands])
+                try:
+                    session.commit()
+                except IntegrityError:  # another backend task made the row just now
+                    continue
+                return saved
+        raise SupersededError("Another sandbox of this chat opened.")
+
+    def _held(self, session: Session, workspace_id: str, box_id: str) -> ChatWorkspaceModel:
+        """Lock a workspace that this sandbox may write.
+
+        Args:
+            session: The open session.
+            workspace_id: The workspace.
+            box_id: The sandbox.
+
+        Returns:
+            The locked row.
+
+        Raises:
+            SupersededError: When a newer sandbox has it, or it is gone.
+        """
+        row = session.scalar(select(ChatWorkspaceModel).where(ChatWorkspaceModel.id == workspace_id).with_for_update())
+        if row is None or row.box_id != box_id:
+            raise SupersededError("Another sandbox of this chat opened, or the chat was deleted.")
+        return row
+
+    def set_commands(self, workspace_id: str, box_id: str, commands: list[dict[str, str]]) -> None:
+        """Record the commands that run now, before they start.
+
+        Args:
+            workspace_id: The workspace.
+            box_id: The sandbox.
+            commands: Each command's id and text.
+
+        Raises:
+            SupersededError: When this sandbox may not write any more.
+        """
+        with Session(self._engine) as session:
+            self._held(session, workspace_id, box_id).commands = commands
+            session.commit()
+
+    def set_snapshot(self, workspace_id: str, box_id: str, snapshot: dict[str, Any] | None) -> dict[str, Any] | None:
+        """Record or forget the provider's image of the workspace.
+
+        Args:
+            workspace_id: The workspace.
+            box_id: The sandbox.
+            snapshot: The image, or None.
+
+        Returns:
+            The image that the row named before.
+
+        Raises:
+            SupersededError: When this sandbox may not write any more.
+        """
+        with Session(self._engine) as session:
+            row = self._held(session, workspace_id, box_id)
+            old, row.snapshot = row.snapshot, snapshot
+            session.commit()
+            return old
+
+    def save(
+        self,
+        saved: SavedWorkspace,
+        box_id: str,
+        write: Callable[[TreeStore], tuple[SavedWorkspace, set[str]]],
+        commands: Callable[[], list[dict[str, str]]],
+    ) -> SavedWorkspace:
+        """Store the objects of a new state, then make the workspace point at them.
+
+        Args:
+            saved: The state now.
+            box_id: The sandbox.
+            write: Puts the new objects, and returns the new state and every object id that it uses.
+            commands: Returns the commands that still run.
+
+        Returns:
+            The new state.
+
+        Raises:
+            SupersededError: When this sandbox may not write any more.
+        """
+        log = StepLogStore(self._engine, self._objects, f"chat-{uuid4().hex}", shards=self._shards)
+        try:
+            state, keep = write(TreeStore(log))
+        except BaseException:
+            with suppress(Exception):
+                log.close()
+            raise
+        # The close writes the objects, so a row never names one that is not stored.
+        log.close()
+        with Session(self._engine) as session:
+            row = self._held(session, saved.id, box_id)
+            row.tree_id, row.deleted, row.left_out = state.tree_id, list(state.deleted), list(state.left_out)
+            row.commands = commands()
+            row.updated_at = datetime.now(UTC)
+            drop_unused_objects(session, saved.id, keep)
+            session.commit()
+        return state
+
+    def sizes(self, workspace_id: str, object_ids: Iterable[str]) -> dict[str, int]:
+        """Read the sizes of saved files, without the files.
+
+        Args:
+            workspace_id: The workspace.
+            object_ids: The files' object ids.
+
+        Returns:
+            Each found file's size in bytes.
+        """
+        header = len(encode_blob(b""))
+        return {object_id: row[3] - header for object_id, row in self._locate(workspace_id, set(object_ids)).items()}
+
+    def _locate(self, workspace_id: str, object_ids: set[str]) -> dict[str, tuple[str, int, int, int]]:
+        """Find where objects are stored.
+
+        Args:
+            workspace_id: The workspace, which owns them.
+            object_ids: The objects.
+
+        Returns:
+            Each found object's pack, offset, length and size.
+        """
+        found: dict[str, tuple[str, int, int, int]] = {}
+        wanted = sorted(object_ids)
+        table = TreeObjectModel
+        with Session(self._engine) as session:
+            for start in range(0, len(wanted), 5000):
+                rows = session.execute(
+                    select(table.object_id, table.pack_key, table.pack_offset, table.pack_length, table.byte_size)
+                    .where(table.username == chat_owner(workspace_id))
+                    .where(table.object_id.in_(wanted[start : start + 5000]))
+                )
+                found |= {row[0]: (row[1], row[2], row[3], row[4]) for row in rows}
+        return found
+
+    def objects(self, workspace_id: str, object_ids: Iterable[str]) -> Iterator[tuple[str, bytes]]:
+        """Read stored objects with few requests: neighbors in a pack come in one read.
+
+        Args:
+            workspace_id: The workspace.
+            object_ids: The objects.
+
+        Yields:
+            Each object's id and stored bytes, in the packs' order.
+
+        Raises:
+            WorkspaceError: When an object is missing or damaged.
+        """
+        left = set(object_ids)
+        for _ in range(_SAVE_TRIES):
+            if not left:
+                return
+            rows = sorted((*row[:3], object_id) for object_id, row in self._locate(workspace_id, left).items())
+            index = 0
+            while index < len(rows):
+                pack, start, length, _ = rows[index]
+                end, last = start + length, index + 1
+                while (
+                    last < len(rows)
+                    and rows[last][0] == pack
+                    and rows[last][1] - end <= _PACK_GAP_BYTES
+                    and rows[last][1] + rows[last][2] - start <= _PACK_READ_BYTES
+                ):
+                    end = max(end, rows[last][1] + rows[last][2])
+                    last += 1
+                try:
+                    data = self._objects.get(pack, start, end - start)
+                except KeyError:  # the compactor moved the objects to a new pack
+                    index = last
+                    continue
+                for _, offset, size, object_id in rows[index:last]:
+                    stored = data[offset - start : offset - start + size]
+                    if object_id_of(stored) != object_id:
+                        raise WorkspaceError("A saved file is damaged.")
+                    left.discard(object_id)
+                    yield object_id, stored
+                index = last
+        if left:
+            raise WorkspaceError("A saved file is missing.")
+
+    def tree(self, saved: SavedWorkspace) -> tuple[dict[str, SavedFile], dict[str, str]]:
+        """Read a saved tree's names, level by level.
+
+        Args:
+            saved: The workspace.
+
+        Returns:
+            Its files by path, and the object id of each folder; the root is ``""``.
+        """
+        files: dict[str, SavedFile] = {}
+        dirs: dict[str, str] = {}
+        level = {"": saved.tree_id} if saved.tree_id is not None else {}
+        while level:
+            dirs |= level
+            trees = {
+                object_id: decode_tree(stored) for object_id, stored in self.objects(saved.id, set(level.values()))
+            }
+            below: dict[str, str] = {}
+            for folder, tree_id in level.items():
+                for entry in trees[tree_id]:
+                    path = f"{folder}/{entry.name}" if folder else entry.name
+                    if entry.mode == "tree":
+                        below[path] = entry.object_id
+                    else:
+                        files[path] = SavedFile(entry.mode, entry.object_id)
+            level = below
+        return files, dirs
+
+
+class SnapshotKeeper(Protocol):
+    """Make and delete the provider's images of closed sandboxes."""
+
+    def take(self, env: SandboxEnvironment) -> dict[str, Any]:
+        """Stop a sandbox and keep an image of it; raise when that failed.
+
+        Args:
+            env: The running sandbox.
+        """
+        ...
+
+    def drop(self, snapshot: Mapping[str, Any]) -> None:
+        """Delete an image; a failure is only logged, because the image also expires.
+
+        Args:
+            snapshot: What :meth:`take` returned.
+        """
+        ...
+
+
+class VercelSnapshots:
+    """Keep the images as Vercel Sandbox snapshots."""
+
+    def take(self, env: SandboxEnvironment) -> dict[str, Any]:
+        """Stop a sandbox and keep a snapshot of its disk.
+
+        Args:
+            env: The running sandbox.
+
+        Returns:
+            The snapshot's id and the name of the box that made it.
+
+        Raises:
+            WorkspaceError: When the sandbox is not a Vercel sandbox.
+        """
+        if not isinstance(env, VercelEnvironment):
+            raise WorkspaceError("This sandbox provider keeps no image.")
+        # The provider adds one day after the deadline.
+        deadline = datetime.now(UTC) + timedelta(days=SNAPSHOT_DAYS - 1)
+        built = sync_bridge.run(partial(env.snapshot, run_deadline=deadline))
+        return {"id": built.snapshot_id, "builder": built.builder_name}
+
+    def drop(self, snapshot: Mapping[str, Any]) -> None:
+        """Delete a snapshot and the stopped box that made it.
+
+        Args:
+            snapshot: What :meth:`take` returned.
+        """
+        try:
+            sync_bridge.run(
+                VercelEnvironment.delete_snapshot, BuiltSnapshot(str(snapshot["id"]), str(snapshot["builder"]))
+            )
+        except Exception as error:
+            logger.warning("Could not delete a chat sandbox snapshot: %s", type(error).__name__)
+
+
+def chat_snapshots(session: Session, conversation_ids: Iterable[str]) -> list[dict[str, Any]]:
+    """Find the images of some chats, before their rows go away.
+
+    Args:
+        session: The open session.
+        conversation_ids: The chats.
+
+    Returns:
+        The images to give to :func:`drop_snapshots` after the commit.
+    """
+    ids = list(conversation_ids)
+    found: list[dict[str, Any]] = []
+    for start in range(0, len(ids), 1000):
+        rows = session.scalars(
+            select(ChatWorkspaceModel.snapshot).where(ChatWorkspaceModel.conversation_id.in_(ids[start : start + 1000]))
+        )
+        found += [row for row in rows if row]
+    return found
+
+
+def drop_snapshots(snapshots: list[dict[str, Any]], keeper: SnapshotKeeper | None = None) -> threading.Thread | None:
+    """Delete images in the background, so the user's delete does not wait for the provider.
+
+    Args:
+        snapshots: The images.
+        keeper: Deletes them; Vercel by default.
+
+    Returns:
+        The started thread, or None when there is nothing to delete.
+    """
+    if not snapshots:
+        return None
+    drop = (keeper or VercelSnapshots()).drop
+
+    def run() -> None:
+        """Delete each image."""
+        for snapshot in snapshots:
+            drop(snapshot)
+
+    thread = threading.Thread(target=run, name="chat-snapshot-delete", daemon=True)
+    thread.start()
+    return thread
+
+
+@dataclass
+class _Known:
+    """What the saved state says about the files in the sandbox."""
+
+    listing: _Listing | None = None
+    # The commit's files that nobody changed, with the listing's meta.
+    base: dict[str, str] = field(default_factory=dict)
+    base_dirs: set[str] = field(default_factory=set)
+    files: dict[str, tuple[str, SavedFile]] = field(default_factory=dict)
+    # Every stored object of the last save.
+    objects: set[str] = field(default_factory=set)
+
+
+class DurableCopy:
+    """Link one open sandbox to its saved workspace."""
+
+    def __init__(self, store: WorkspaceStore, env: SandboxEnvironment, choice: RepoChoice, box_id: str) -> None:
+        """Take over the workspace for a new sandbox.
+
+        Args:
+            store: The chat's store.
+            env: The sandbox, which may not run yet.
+            choice: The selected repository.
+            box_id: The sandbox's id.
+        """
+        self.box_id = box_id
+        self.saved = store.claim(choice, box_id)
+        self._store = store
+        self._env = env
+        self._lock = threading.RLock()
+        self._known = _Known()
+        self._commands: dict[str, str] = {}
+        self._running: set[str] = set()
+        self._alive: set[str] = set()
+        self._note = ""
+        # The reason why the last save failed, until one works.
+        self.failure = ""
+
+    @property
+    def background(self) -> bool:
+        """Tell whether a finished command left a process that still ran at the last save."""
+        return bool(self._alive)
+
+    def attach(self, env: SandboxEnvironment) -> None:
+        """Use another sandbox, because the first one did not open.
+
+        Args:
+            env: The sandbox.
+        """
+        self._env = env
+
+    def matches(self, choice: RepoChoice) -> bool:
+        """Tell whether this is the copy of the selected repository and branch.
+
+        Args:
+            choice: The selection.
+
+        Returns:
+            True when it is.
+        """
+        return (self.saved.repository, self.saved.ref) == (choice.repository, choice.ref)
+
+    def restore(self) -> None:
+        """Put the saved difference over the commit's files, which the caller unpacked.
+
+        Raises:
+            WorkspaceError: When the sandbox does not hold exactly the saved files afterwards.
+        """
+        files, dirs = self._store.tree(self.saved)
+        if self.saved.deleted:
+            upload_bytes(
+                self._env, f"{_STATE}/gone", b"".join(b"./" + path.encode() + b"\0" for path in self.saved.deleted)
+            )
+            self._run(f"xargs -0 rm -rf -- < {_STATE}/gone")
+        self._write_saved(files, dirs)
+        self._adopt(files, dirs)
+        if self.saved.left_out:
+            folders = ", ".join(self.saved.left_out[:20])
+            self._note += (
+                f"Note: these ignored folders are too large to save, so they are not here now: {folders}. "
+                "Install or build them again when you need them.\n\n"
+            )
+
+    def resume(self) -> None:
+        """Take over the files of a sandbox that started from the image of this state.
+
+        Raises:
+            WorkspaceError: When the files are not the ones that the image was made of.
+        """
+        self._adopt(*self._store.tree(self.saved))
+        listing = self._known.listing
+        if listing is None or listing.shape() != (self.saved.snapshot or {}).get("shape"):
+            raise WorkspaceError("The image does not hold the saved files.")
+
+    def _run(self, command: str) -> None:
+        """Run a command that must work.
+
+        Args:
+            command: The shell command.
+
+        Raises:
+            WorkspaceError: When it failed.
+        """
+        result = _call(partial(self._env.exec, command, timeout_sec=_READ_SECONDS))
+        if not result.ok:
+            raise WorkspaceError(f"The sandbox could not take the saved files: {result.stderr[-300:]}")
+
+    def _write_saved(self, files: Mapping[str, SavedFile], dirs: Iterable[str]) -> None:
+        """Unpack the saved files into the sandbox, in archives that fit in memory.
+
+        Args:
+            files: The files by path.
+            dirs: The folders, which can be empty.
+        """
+        paths: dict[str, list[str]] = {}
+        for path, item in files.items():
+            paths.setdefault(item.object_id, []).append(path)
+        buffer = io.BytesIO()
+        tar = tarfile.open(fileobj=buffer, mode="w:gz", compresslevel=1)  # noqa: SIM115
+        held = 0
+
+        def add(path: str, kind: bytes, mode: int, data: bytes = b"", link: str = "") -> None:
+            """Add one member.
+
+            Args:
+                path: The workspace path.
+                kind: The tar member type.
+                mode: The file mode.
+                data: The file's bytes.
+                link: The link's target.
+            """
+            info = tarfile.TarInfo(f"./{path}")
+            info.type, info.mode, info.size, info.linkname = kind, mode, len(data), link
+            tar.addfile(info, io.BytesIO(data) if data else None)
+
+        def send() -> None:
+            """Unpack the archive so far in the sandbox."""
+            tar.close()
+            upload_bytes(self._env, f"{_STATE}/saved.tgz", buffer.getvalue())
+            self._run(f"tar -xzf {_STATE}/saved.tgz --no-same-owner && rm -f {_STATE}/saved.tgz")
+
+        for path in sorted(set(dirs) - {""}):
+            add(path, tarfile.DIRTYPE, 0o755)
+        header = len(encode_blob(b""))
+        for object_id, stored in self._store.objects(self.saved.id, paths):
+            data = stored[header:]
+            for path in paths[object_id]:
+                if files[path].mode == "symlink":
+                    add(path, tarfile.SYMTYPE, 0o777, link=data.decode("utf-8"))
+                else:
+                    add(path, tarfile.REGTYPE, 0o755 if files[path].mode == "exec" else 0o644, data)
+                held += len(data) + 512
+                if held > _BATCH_BYTES:
+                    send()
+                    buffer, held = io.BytesIO(), 0
+                    tar = tarfile.open(fileobj=buffer, mode="w:gz", compresslevel=1)  # noqa: SIM115
+        if files or dirs:
+            send()
+
+    def _adopt(self, files: Mapping[str, SavedFile], dirs: Mapping[str, str]) -> None:
+        """Learn which files in the sandbox are the commit's and which are the saved ones.
+
+        Args:
+            files: The saved files.
+            dirs: The saved folders with their object ids.
+
+        Raises:
+            WorkspaceError: When a saved file is not there.
+        """
+        try:
+            listing, _ = _list_box(self._env, None)
+        except _MovedError as error:
+            raise WorkspaceError("The new sandbox could not list its files.") from error
+        for path, item in files.items():
+            if (there := listing.files.get(path)) is None or there.mode != item.mode:
+                raise WorkspaceError("A saved file did not reach the new sandbox.")
+        left_out = set(self.saved.left_out)
+        base = {
+            path: item.meta for path, item in listing.files.items() if path not in files and not _under(path, left_out)
+        }
+        self._known = _Known(
+            listing=listing,
+            base=base,
+            base_dirs=_ancestors([*base, *self.saved.deleted]),
+            files={path: (listing.files[path].meta, item) for path, item in files.items()},
+            objects={*dirs.values(), *(item.object_id for item in files.values())},
+        )
+
+    def begin(self, command: str) -> str:
+        """Record a command before it starts, so its loss is never silent.
+
+        Args:
+            command: The agent's command.
+
+        Returns:
+            The command's id, for :func:`tag_command`.
+
+        Raises:
+            SupersededError: When a newer sandbox took over.
+        """
+        with self._lock:
+            command_id = uuid4().hex
+            self._commands[command_id] = command[:_COMMAND_CHARS]
+            self._running.add(command_id)
+            try:
+                self._store.set_commands(self.saved.id, self.box_id, self._open_commands())
+            except BaseException:
+                self._running.discard(command_id)
+                raise
+            if self.saved.stopped:
+                shown = "\n".join(f"- {text}" for text in self.saved.stopped)
+                self._note += (
+                    "Note: the sandbox of this chat is new. These commands were still running when the last one "
+                    f"stopped. They do not run now, and Skynet did not start them again:\n{shown}\n\n"
+                )
+                self.saved = SavedWorkspace(**{**vars(self.saved), "stopped": ()})
+            return command_id
+
+    def forget(self, command_id: str) -> None:
+        """Drop a command whose sandbox is lost, because its result already says so.
+
+        Args:
+            command_id: What :meth:`begin` returned.
+        """
+        with self._lock:
+            self._running.discard(command_id)
+            with suppress(Exception):
+                self._store.set_commands(self.saved.id, self.box_id, self._open_commands())
+
+    def take_note(self) -> str:
+        """Take the text to put before the next command's result.
+
+        Returns:
+            The text, or an empty string.
+        """
+        with self._lock:
+            note, self._note = self._note, ""
+            return note
+
+    def _open_commands(self) -> list[dict[str, str]]:
+        """List the commands that run now, and forget the others.
+
+        Returns:
+            Each command's id and text.
+        """
+        open_ids = self._running | self._alive
+        self._commands = {key: text for key, text in self._commands.items() if key in open_ids}
+        return [{"id": key, "command": text} for key, text in self._commands.items()]
+
+    def save(self, done: str | None = None) -> None:
+        """Save every change since the last save.
+
+        Args:
+            done: The command that just ended.
+
+        Raises:
+            BoxLostError: When the sandbox does not answer.
+            SaveError: When the files cannot be saved; the next save tries again.
+            SupersededError: When a newer sandbox took over.
+        """
+        with self._lock:
+            if done is not None:
+                self._running.discard(done)
+            try:
+                with _SAVE_SLOTS:
+                    self._save()
+                self.failure = ""
+            except SaveError as error:
+                self.failure = str(error)
+                raise
+            except WorkspaceError:
+                raise
+            except Exception as error:
+                logger.exception("Could not save a chat workspace")
+                self.failure = f"the storage did not answer ({type(error).__name__})."
+                raise SaveError(self.failure) from error
+
+    def _save(self) -> None:
+        """Save once, and again when the files move during the read.
+
+        Raises:
+            SaveError: When the files never stay still.
+        """
+        for _ in range(_SAVE_TRIES):
+            try:
+                listing, alive = _list_box(self._env, self._known.listing)
+                self._alive = alive & set(self._commands)
+                if listing is self._known.listing:
+                    self._store.set_commands(self.saved.id, self.box_id, self._open_commands())
+                else:
+                    self._save_listing(listing)
+                return
+            except _MovedError:
+                continue
+        raise SaveError("the files changed all the time during the save. Stop the background commands.")
+
+    def _save_listing(self, listing: _Listing) -> None:
+        """Save the difference between the commit and a listing.
+
+        Args:
+            listing: The sandbox's files now.
+
+        Raises:
+            SaveError: When the difference is above a limit.
+        """
+        known = self._known
+        base = {
+            path: meta
+            for path, meta in known.base.items()
+            if (item := listing.files.get(path)) is not None and item.meta == meta
+        }
+        base_dirs = known.base_dirs & listing.dirs
+        # A changed file of the commit counts as removed and added, so it is never taken for a new ignored file.
+        removed = {*self.saved.deleted, *(known.base.keys() - base.keys()), *(known.base_dirs - base_dirs)}
+        deleted = {path for path in removed if not any(parent in removed for parent in _parents(path))}
+        changed = {path: item for path, item in listing.files.items() if path not in base}
+        left_out: set[str] = set()
+        if _too_large(changed):
+            left_out = self._ignored_roots(changed, listing, deleted)
+            changed = {path: item for path, item in changed.items() if not _under(path, left_out)}
+            if problem := _too_large(changed):
+                raise SaveError(problem)
+        dirs = {path for path in listing.dirs - base_dirs if not _under(path, left_out)}
+        files: dict[str, tuple[str, SavedFile]] = {}
+        to_read: dict[str, _Listed] = {}
+        for path, item in changed.items():
+            if (old := known.files.get(path)) is not None and old[0] == item.meta:
+                files[path] = old
+            else:
+                to_read[path] = item
+        keep: set[str] = set()
+
+        def write(trees: TreeStore) -> tuple[SavedWorkspace, set[str]]:
+            """Store the changed files and the tree above them.
+
+            Args:
+                trees: The store.
+
+            Returns:
+                The new state and its objects.
+            """
+            total = 0
+            for path, mode, data in _read_files(self._env, to_read):
+                total += len(data)
+                if total > MAX_SAVED_BYTES + _GROWTH_BYTES:
+                    raise SaveError(_LIMIT_TEXT)
+                files[path] = (to_read[path].meta, SavedFile(mode, trees.put_blob(self.saved.id, data)))
+            tree_id = _put_tree(
+                trees, self.saved.id, {path: item for path, (_, item) in files.items()}, dirs, known.objects, keep
+            )
+            state = SavedWorkspace(
+                id=self.saved.id,
+                repository=self.saved.repository,
+                ref=self.saved.ref,
+                commit=self.saved.commit,
+                tree_id=tree_id,
+                deleted=tuple(sorted(deleted)),
+                left_out=tuple(sorted(left_out)),
+                snapshot=self.saved.snapshot,
+                stopped=self.saved.stopped,
+            )
+            return state, keep
+
+        self.saved = self._store.save(self.saved, self.box_id, write, self._open_commands)
+        self._known = _Known(listing=listing, base=base, base_dirs=base_dirs, files=files, objects=keep)
+
+    def _ignored_roots(self, changed: Mapping[str, _Listed], listing: _Listing, deleted: set[str]) -> set[str]:
+        """Find the ignored folders to leave out when the difference is too large.
+
+        Args:
+            changed: The files to save.
+            listing: Every file of the sandbox.
+            deleted: The commit's files that changed or are gone.
+
+        Returns:
+            The highest folders and files that hold only new, ignored files.
+        """
+        prefix = f"{REPO_FOLDER}/"
+        new = [path for path in changed if path.startswith(prefix) and not _under(path, deleted)]
+        upload_bytes(self._env, f"{_STATE}/new", b"".join(b"./" + p.removeprefix(prefix).encode() + b"\0" for p in new))
+        git = f"git --git-dir=$S/git --work-tree=$S/../{REPO_FOLDER}"
+        # Git exits with 1 when it ignores none of them. The repository has no history here, so git gets an empty one.
+        found = _read_out(
+            self._env,
+            f'S="$PWD/{_STATE}"; rm -rf $S/git; git init -q --bare $S/git && cd {REPO_FOLDER}'
+            f" && {git} check-ignore -z --stdin --no-index < $S/new",
+            _LIST_BYTES,
+        )
+        names = {name.decode("utf-8", "replace").removeprefix("./") for name in found.split(b"\0") if name}
+        ignored = {path for path in new if path.removeprefix(prefix) in names}
+        kept = _ancestors(path for path in listing.files if path not in ignored) | {REPO_FOLDER}
+        roots: set[str] = set()
+        for path in ignored:
+            folders = [path, *_parents(path)]
+            roots.add(next(folder for folder in reversed(folders) if folder not in kept))
+        return roots
+
+    def close(self, snapshots: SnapshotKeeper, copied: Iterable[str]) -> None:
+        """Keep an image of the saved sandbox, stop it, and delete the image that this one replaces.
+
+        Args:
+            snapshots: Makes and deletes the images.
+            copied: The chat's attached files that the sandbox holds.
+
+        Raises:
+            Exception: The provider kept no image; the caller must stop the sandbox.
+        """
+        with self._lock:
+            listing = self._known.listing
+            if listing is None:
+                raise WorkspaceError("The sandbox holds no saved files.")
+            image = snapshots.take(self._env)
+            entry = {**image, "state": self.saved.state(), "shape": listing.shape(), "files": sorted(copied)}
+            try:
+                old = self._store.set_snapshot(self.saved.id, self.box_id, entry)
+            except Exception:
+                # The chat is gone or has a newer sandbox, so nothing would ever name this image.
+                snapshots.drop(image)
+                return
+        if old:
+            snapshots.drop(old)
+
+    def forget_snapshot(self, snapshots: SnapshotKeeper) -> None:
+        """Delete an image that did not open.
+
+        Args:
+            snapshots: Deletes the image.
+        """
+        old = self._store.set_snapshot(self.saved.id, self.box_id, None)
+        self.saved = SavedWorkspace(**{**vars(self.saved), "snapshot": None})
+        if old:
+            snapshots.drop(old)
+
+
+_LIMIT_TEXT = (
+    f"the changed files are above the limit of {MAX_SAVED_BYTES // 1024**2} MB, {MAX_SAVED_FILES} files or "
+    f"{MAX_SAVED_FILE_BYTES // 1024**2} MB for one file. Remove large files, or keep them in a folder that "
+    ".gitignore names."
+)
+
+
+def _too_large(files: Mapping[str, _Listed]) -> str:
+    """Check files against the save limits.
+
+    Args:
+        files: The files.
+
+    Returns:
+        The refusal, or an empty string.
+    """
+    if len(files) > MAX_SAVED_FILES or sum(item.size for item in files.values()) > MAX_SAVED_BYTES:
+        return _LIMIT_TEXT
+    return _LIMIT_TEXT if any(item.size > MAX_SAVED_FILE_BYTES for item in files.values()) else ""
+
+
+def _put_tree(
+    trees: TreeStore,
+    workspace_id: str,
+    files: Mapping[str, SavedFile],
+    dirs: set[str],
+    stored: set[str],
+    keep: set[str],
+) -> str | None:
+    """Store the folders above some files.
+
+    Args:
+        trees: The store.
+        workspace_id: The workspace.
+        files: The files by path.
+        dirs: More folders, which can be empty.
+        stored: The objects that are already stored.
+        keep: Takes every object id of the tree.
+
+    Returns:
+        The root's object id, or None when there is nothing to store.
+    """
+    if not files and not dirs:
+        return None
+    folders: dict[str, list[TreeEntry]] = {"": []}
+    for folder in dirs | _ancestors([*files, *dirs]):
+        folders.setdefault(folder, [])
+    for path, item in files.items():
+        parent, _, name = path.rpartition("/")
+        folders[parent].append(TreeEntry(name, item.mode, item.object_id))
+        keep.add(item.object_id)
+    root = ""
+    # The deepest folder first, because a folder's id needs the ids below it.
+    for folder in sorted(folders, key=lambda path: path.count("/") + 1 if path else 0, reverse=True):
+        object_id = object_id_of(encode_tree(folders[folder]))
+        if object_id not in stored:
+            trees.put_tree(workspace_id, folders[folder])
+        keep.add(object_id)
+        if folder:
+            parent, _, name = folder.rpartition("/")
+            folders[parent].append(TreeEntry(name, "tree", object_id))
+        else:
+            root = object_id
+    return root
+
+
+def tag_command(command: str, command_id: str) -> str:
+    """Mark a command's processes, so a save sees the ones that stay in the background.
+
+    The mark is in the command's text and not in the sandbox call's
+    environment, because a sandbox that got values there keeps no image.
+
+    Args:
+        command: The shell command.
+        command_id: What :meth:`DurableCopy.begin` returned.
+
+    Returns:
+        The command to run.
+    """
+    return f"export SKYNET_COMMAND_ID={command_id}\n{command}"
+
+
+def workspace_store(engine: Any, username: str, conversation_id: str) -> WorkspaceStore | None:
+    """Return the chat's store.
+
+    Args:
+        engine: The SQLAlchemy engine.
+        username: The chat's owner.
+        conversation_id: The chat.
+
+    Returns:
+        The store, or None when this deployment has no place for the files.
+    """
+    objects = pack_store()
+    return None if objects is None else WorkspaceStore(engine, objects, username, conversation_id)
+
+
+__all__ = [
+    "IDLE_CLOSE_SECONDS",
+    "REPO_FOLDER",
+    "BoxLostError",
+    "DurableCopy",
+    "RepoChoice",
+    "SaveError",
+    "SavedFile",
+    "SavedWorkspace",
+    "SnapshotKeeper",
+    "SupersededError",
+    "VercelSnapshots",
+    "WorkspaceError",
+    "WorkspaceStore",
+    "chat_snapshots",
+    "drop_snapshots",
+    "tag_command",
+    "upload_bytes",
+    "workspace_store",
+]
