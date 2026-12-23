@@ -165,7 +165,8 @@ export interface GeneralistAgentState {
   midTurn: MidTurnQueue;
   /** Returns false when the edit was refused; the editor then stays open. */
   editAndResend: (messageIndex: number, content: string) => boolean | void;
-  retry: () => void;
+  /** Send the last user message again; `automatic` when the countdown does it, not the user. */
+  retry: (automatic?: boolean) => void;
   stop: () => void;
   /** Answer the pending approval `callId`; `choice` carries the chat scope or a decline note. */
   confirmApproval: (callId: string, approved: boolean, choice?: ApprovalChoice) => Promise<void>;
@@ -1732,10 +1733,11 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
    */
   const sendTurn = React.useCallback(
     (key: string, text: string, turn?: QueuedTurn, first = false) => {
-      let messages = sessionsRef.current.get(key)?.messages ?? [];
+      const session = sessionsRef.current.get(key);
+      let messages = session?.messages ?? [];
       const refused = messages.at(-1);
       const queue = steerQueueFor(key);
-      queue.release(refused?.unsent ?? false);
+      queue.release(refused?.unsent || session?.status !== "error");
       if (refused?.unsent) {
         queue.setBusy(true);
         queue.enqueue(text, turn, first);
@@ -1877,7 +1879,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // user message so we don't re-feed a failed assistant turn into history.
   // A CLI with no rollback (Muse) retries too: the server refuses only when the retry
   // drops a turn that the chat's CLI session holds.
-  const retry = React.useCallback(() => {
+  const retry = React.useCallback((automatic = false) => {
     const key = activeKeyRef.current;
     const current = sessionsRef.current.get(key)?.messages ?? [];
     let lastUserIndex = -1;
@@ -1892,8 +1894,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     const lastUser = current[lastUserIndex];
     if (!lastUser) return;
     const truncated = current.slice(0, lastUserIndex);
-    const queue = steerQueueFor(key);
-    const released = queue.release(true);
+    // The user can be away when the countdown retries, so waiting messages stay held.
+    if (!automatic) steerQueueFor(key).release(true);
     if (lastUser.unsent) {
       // The server has no copy of it, so it goes as a new one.
       patchMessages(key, () => truncated);
@@ -1901,11 +1903,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       return;
     }
     const { regenerate, editUserTurn } = retryMode(runtimesRef.current.get(key)?.unsavedEdit ?? null);
-    if (!released) {
-      // This replaces a turn that did not fail, so the tray waits for the user, as after an edit.
-      queue.pause();
-      queue.release(false);
-    }
     requestRun(
       key,
       lastUser.content,

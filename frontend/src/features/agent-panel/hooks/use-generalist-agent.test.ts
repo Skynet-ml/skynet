@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import ts from "typescript";
@@ -70,6 +70,14 @@ registerHooks({
       }
     }
     return nextResolve(specifier, context);
+  },
+  // node strips types only, so the banner and its buttons need their JSX compiled.
+  load(url, context, nextLoad) {
+    if (!url.endsWith(".tsx") || url.includes("/node_modules/")) return nextLoad(url, context);
+    const { outputText } = ts.transpileModule(readFileSync(new URL(url), "utf8"), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.ReactJSX },
+    });
+    return { format: "module", source: outputText, shortCircuit: true };
   },
 });
 
@@ -1158,6 +1166,35 @@ function panelReload(): (context: Record<string, unknown>) => (id: string) => Pr
   return (context) => new Function(...Object.keys(context), `return ${code}`)(...Object.values(context));
 }
 
+/** The panel's own error banner element, with the real banner and countdown button. */
+async function panelBanner(): Promise<(agent: Agent) => React.ReactNode> {
+  const text = readFileSync(new URL("../components/GeneralistPanel.tsx", import.meta.url), "utf8");
+  const tree = ts.createSourceFile("panel.tsx", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let banner = "";
+  const visit = (node: ts.Node) => {
+    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(tree) === "ChatErrorBanner") banner = node.getText(tree);
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  assert.ok(banner);
+  const code = ts.transpileModule(`(${banner})`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
+    fileName: "banner.tsx",
+  }).outputText;
+  const { ChatErrorBanner } = await import("@/shared/ui/agent/chat-error-banner");
+  const { CAPACITY_ERROR_CODE, capacityRetryDelay } = await import("@/shared/ui/agent/capacity-retry");
+  const context = {
+    React,
+    ChatErrorBanner,
+    CAPACITY_ERROR_CODE,
+    capacityRetryDelay,
+    msg: (key: string) => key,
+    I18N_KEY: { BILLING_INSUFFICIENT_FUNDS: "funds" },
+  };
+  const render = new Function(...Object.keys(context), "agent", `return ${code}`);
+  return (agent) => (agent.error ? render(...Object.values(context), agent) : null);
+}
+
 /** The server's saved time ``n``. */
 const time = (n: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, n)).toISOString();
 
@@ -1696,7 +1733,7 @@ test("/loop during a reply waits its turn and does not stop the reply", async ()
  * One tab on one saved chat: the real hooks and the panel's own reload, with a server that keeps
  * the messages and their saved time. ``poll`` is the tab's next list read.
  */
-async function savedChat() {
+async function savedChat(view: (agent: Agent) => React.ReactNode = () => null) {
   const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
   const calls: Call[] = [];
@@ -1742,7 +1779,7 @@ async function savedChat() {
     const busy = agent.status === "streaming" || agent.status === "queued";
     const refused = agent.errorCode === "agent.schedule.running";
     useReloadOnServerTurn(agent.conversationId, busy, idle, rows, agent.savedAt, stable, refused);
-    return null;
+    return view(agent);
   }
   const root = createRoot(document.getElementById("root")!);
   const act = (work: () => unknown) => React.act(async () => void (await work()));
@@ -2109,8 +2146,8 @@ const GUARDED: Record<
 const FILE = { id: "f1", name: "a.png", kind: "image" } as unknown as NonNullable<Saved["media"]>[number];
 
 /** A tab on a chat whose server saves ids and refuses a view older than the latest run, as the backend does. */
-async function guardedTab(runNow: boolean) {
-  const chat = await savedChat();
+async function guardedTab(runNow: boolean, view?: (agent: Agent) => React.ReactNode) {
+  const chat = await savedChat(view);
   const calls = (globalThis as unknown as { agentTestCalls: Call[] }).agentTestCalls;
   const { server } = chat;
   let nextId = 1;
@@ -2179,11 +2216,11 @@ async function guardedTab(runNow: boolean) {
       tab.store({ role: "assistant", content: "hi" });
       await chat.finish(call, { updated_from: before, updated_at: time(server.now) });
     },
-    /** End the request that waits with a network error. */
-    fail: async () => {
+    /** End the request that waits with an error, by default a network error. */
+    fail: async (message = "network", code?: string) => {
       const call = calls[served++]!;
       await chat.act(() => {
-        call.handlers.onError!("network");
+        call.handlers.onError!(message, code);
         call.close();
       });
     },
@@ -2461,4 +2498,103 @@ for (const [how, { act, sent, visibleSent = sent }] of Object.entries(HOLD_EXITS
       }
     });
   }
+}
+
+/** What the user does after a capacity failure held WAITS. `sent` is each request after that failure. */
+const CAPACITY_EXITS: Record<
+  string,
+  { act: (t: GuardedTab, wait: (seconds: number) => Promise<void>, click: () => Promise<void>) => Promise<void>; sent: string[] }
+> = {
+  "a click on the countdown": {
+    act: async (t, _wait, click) => {
+      await click();
+      await t.serveAll();
+    },
+    sent: ["AAA", "WAITS"],
+  },
+  "the automatic retry works": {
+    act: async (t, wait) => {
+      await wait(10);
+      await t.serveAll();
+    },
+    sent: ["AAA"],
+  },
+  "the automatic retry works, then a new send": {
+    act: async (t, wait) => {
+      await wait(10);
+      await t.serveAll();
+      await t.say("NEXT");
+    },
+    sent: ["AAA", "NEXT", "WAITS"],
+  },
+  "the automatic retry works, then a send from the tray": {
+    act: async (t, wait) => {
+      await wait(10);
+      await t.serveAll();
+      const { midTurn } = t.chat.agent();
+      await t.chat.act(() => midTurn.promote(midTurn.queued[0]!.id));
+      await t.serveAll();
+    },
+    sent: ["AAA", "WAITS"],
+  },
+  "two automatic retries": {
+    act: async (t, wait) => {
+      await wait(10);
+      await t.fail("busy", "capacity");
+      await wait(30);
+      await t.serveAll();
+    },
+    sent: ["AAA", "AAA"],
+  },
+  "the automatic retry fails, then a click": {
+    act: async (t, wait, click) => {
+      await wait(10);
+      await t.fail("busy", "capacity");
+      await click();
+      await t.serveAll();
+    },
+    sent: ["AAA", "AAA", "WAITS"],
+  },
+  "each automatic retry fails, then a click on the plain button": {
+    act: async (t, wait, click) => {
+      for (const seconds of [10, 30, 120, 300]) {
+        await wait(seconds);
+        await t.fail("busy", "capacity");
+      }
+      await wait(600);
+      await click();
+      await t.serveAll();
+    },
+    sent: ["AAA", "AAA", "AAA", "AAA", "AAA", "WAITS"],
+  },
+};
+
+for (const [how, { act, sent }] of Object.entries(CAPACITY_EXITS)) {
+  test(`a message that waits behind a capacity failure: ${how}`, async () => {
+    const tab = await guardedTab(false, await panelBanner());
+    const { chat } = tab;
+    mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.now() });
+    // The button uses window timers; jsdom has its own, so route them to the mocked ones.
+    Object.assign(window, {
+      setInterval: (fn: () => void, ms: number) => setInterval(fn, ms),
+      clearInterval: (id: ReturnType<typeof setInterval>) => clearInterval(id),
+    });
+    const wait = (seconds: number) => chat.act(() => mock.timers.tick(seconds * 1000));
+    const click = () => chat.act(() => document.querySelector("button")!.click());
+    try {
+      await chat.act(() => chat.agent().send("AAA"));
+      await chat.act(() => chat.agent().midTurn.queue("WAITS"));
+      await tab.fail("busy", "capacity");
+      const from = tab.requests.length;
+      const tray = () => [chat.agent().midTurn.queued.map((m) => m.text), chat.agent().midTurn.paused];
+      assert.deepEqual(tray(), [["WAITS"], true]);
+      await act(tab, wait, click);
+      assert.deepEqual(tab.requests.slice(from).map(({ req }) => req.user_message), sent);
+      assert.deepEqual(tray(), sent.includes("WAITS") ? [[], false] : [["WAITS"], true]);
+      assert.equal(chat.agent().error, null);
+    } finally {
+      await chat.unmount();
+      mock.timers.reset();
+    }
+  });
 }

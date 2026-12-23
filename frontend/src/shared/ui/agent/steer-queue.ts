@@ -460,18 +460,18 @@ export class SteerQueue {
   }
 
   /**
-   * The user starts a turn; `again` when it sends the failed message again. This is the one rule
-   * for the end of a hold, besides a send from the tray (`promote`, `interrupt`) and `clear`:
-   * - A failed turn's hold ends when its message goes again, and the rest follows that turn.
+   * The user starts a turn; `failureOver` when it sends the failed message again, or when that
+   * message already went. This is the one rule for the end of a hold, besides a send from the
+   * tray (`promote`, `interrupt`) and `clear`:
+   * - A failed turn's hold ends when the user sends its message again, and the rest follows that turn.
+   * - The automatic retry does not call this, so the hold stays. After that retry works, the
+   *   user's next message ends the hold.
    * - A Stop's hold stays, because the tray shows it and the user can send from there.
    * - A hold with nothing in the tray ends with any turn, because the user cannot see or end it.
-   * Returns whether a hold ended.
    */
-  release(again: boolean): boolean {
-    const held = this.paused !== false;
-    if ((again && this.paused === "failure") || !this.showsInput()) this.paused = false;
+  release(failureOver: boolean): void {
+    if ((failureOver && this.paused === "failure") || !this.showsInput()) this.paused = false;
     this.emit();
-    return held && !this.paused;
   }
 
   /** Remove every queued follow-up and return them, to move them to another chat. */
