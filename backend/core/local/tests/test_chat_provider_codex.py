@@ -1325,6 +1325,58 @@ async def test_open_command_goes_on_after_the_reply(
     await _until(lambda: not _alive(child))
 
 
+@pytest.mark.parametrize("dies", [False, True])
+async def test_a_command_that_ends_right_behind_the_reply_is_not_lost(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded], dies: bool
+) -> None:
+    """The last open command ends before the turn reads the reply's end, so the turn itself streams the real end.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+        dies: Whether Codex stops right after that.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    config = _config(tmp_path, "background", keep_alive=True, on_background_end=ends.extend)
+    events = []
+    try:
+        async for event in session.run_turn(config, "hi"):
+            events.append(event)
+            if isinstance(event, ToolStarted):
+                _next(tmp_path, "0")
+                await _until(lambda: not session._commands)
+                if dies:
+                    session._events.put_nowait(codex._EOF)
+    finally:
+        await session.close()
+    assert events[-2:] == [ToolFinished("c1", "one\ntwo\n", False, exit_code=0), TurnCompleted("thr_1")]
+    assert not ends
+    assert not kept_clis.kept
+
+
+async def test_a_command_that_ends_before_the_watcher_starts_is_reported(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded]
+) -> None:
+    """The command ends between the reply and the close that keeps Codex; the watcher still reads that end.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    config = _config(tmp_path, "background", keep_alive=True, on_background_end=ends.extend)
+    events = await _run(session, config)
+    assert ToolFinished("c1", "one\n", False, background=True) in events
+    _next(tmp_path, "0")
+    await _until(lambda: not session._commands)
+    await session.close()
+    await _until(lambda: bool(ends))
+    assert ends == [BackgroundEnded("c1", "completed", exit_code=0, output="one\ntwo\n", title="npm run dev")]
+    await _until(lambda: not kept_clis.kept)
+
+
 async def test_open_subagent_goes_on_after_the_reply(
     tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded]
 ) -> None:

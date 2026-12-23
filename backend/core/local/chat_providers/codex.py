@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import itertools
 import json
 import os
 import re
@@ -1739,8 +1740,18 @@ class CodexChatSession:
 
         Returns:
             The events to stream before ``end``: ends that came right behind it, and one background end for
-            each open call. Nothing when the process closes with the turn.
+            each open call. Only the first when the process closes with the turn.
         """
+        queued = []
+        while not self._events.empty():
+            queued.append(self._events.get_nowait())
+        # What follows the process's end or a turn that Codex began by itself is not this turn's.
+        own = list(itertools.takewhile(lambda event: event is not _EOF and event is not _SELF_TURN, queued))
+        # No watcher reads these when the process closes, and then the chat would hear that the work is lost.
+        late: list[ProviderEvent] = [event for event in own if isinstance(event, ToolFinished | ToolOutputDelta)]
+        for event in queued:
+            if event not in late:
+                self._events.put_nowait(event)
         running = {self._children[thread] for thread in self._child_turns if thread in self._children}
         agents = [call for call in self._open_subagents if call in running]
         # An active goal makes Codex start paid turns by itself. An open question needs the user, who is gone.
@@ -1753,18 +1764,9 @@ class CodexChatSession:
             or self._pending
             or self._inputs
             or not (agents or any(process for _, process in self._commands.values()))
+            or len(own) < len(queued)
         ):
-            return []
-        queued = []
-        while not self._events.empty():
-            queued.append(self._events.get_nowait())
-        gone = _EOF in queued or _SELF_TURN in queued
-        late = [] if gone else [event for event in queued if isinstance(event, ToolFinished | ToolOutputDelta)]
-        for event in queued:
-            if event not in late:
-                self._events.put_nowait(event)
-        if gone:
-            return []
+            return late
         self._on_background_end = config.on_background_end
         self._handed = [*self._commands, *agents]
         return [
