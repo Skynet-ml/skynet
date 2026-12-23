@@ -4,6 +4,7 @@ import * as React from "react";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import type { CliProvider } from "@/features/billing";
+import { ACCOUNTS_CHANGED_EVENT } from "@/features/local-runtime";
 import type {
   CliLoginResult,
   CliLogoutStatus,
@@ -277,8 +278,13 @@ function setSetup(cli: CliProvider, change: Partial<CliSetup>) {
     // Only a failed step keeps an error.
     if (change.step !== "failed") change = { ...change, error: null };
   }
+  const before = setups[cli].folder;
   setups = { ...setups, [cli]: { ...setups[cli], ...change } };
   setupListeners.forEach((listener) => listener());
+  // Every way to sign in here ends in this folder change. The first read is no change: it only learns the state.
+  if (change.folder === "signed_in" && before !== null && before !== "signed_in") {
+    window.dispatchEvent(new Event(ACCOUNTS_CHANGED_EVENT));
+  }
 }
 
 /** CLIs that already had their one automatic sign-in, or that the user signed out of. */
