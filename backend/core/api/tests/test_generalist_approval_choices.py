@@ -1334,3 +1334,22 @@ def test_a_web_stop_without_a_confirmed_end_is_a_409(tmp_path: Path, monkeypatch
         "/optimizations/generalist-agent/subagent-stop", json={"call_id": "call-1", "conversation_id": "mine"}
     )
     assert response.status_code == 409
+
+
+@pytest.mark.parametrize("local", [True, False], ids=["mac", "web"])
+def test_a_command_stop_without_an_end_here_is_a_409(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, local: bool
+) -> None:
+    """Check that the route never says stopped for a command of this process that did not end in time."""
+    table = SessionTable()
+    monkeypatch.setattr(agent_mod.settings, "local_mode", local)
+    monkeypatch.setattr(agent_mod, "command_tables", lambda _conversation_id: [table])
+    monkeypatch.setattr(table, "stop_and_wait", lambda _session, _reason: False)
+    table.open().call_id = "call-1"
+    app = FastAPI()
+    app.include_router(agent_mod.create_generalist_agent_router(job_store=_ChatStore(tmp_path)))
+    bypass_auth(app)
+    response = TestClient(app).post(
+        "/optimizations/generalist-agent/subagent-stop", json={"call_id": "call-1", "conversation_id": "mine"}
+    )
+    assert response.status_code == 409

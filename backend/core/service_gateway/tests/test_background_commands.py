@@ -1046,6 +1046,29 @@ def test_a_sweep_that_cannot_list_the_processes_keeps_the_records(
         left.wait()
 
 
+@pytest.mark.parametrize(("boot", "kills"), [(1800, []), (-86400, [777777])], ids=["reboot", "same-boot"])
+def test_a_sweep_after_a_reboot_kills_nothing(monkeypatch: pytest.MonkeyPatch, boot: int, kills: list[int]) -> None:
+    """A record from before the Mac's last start names no live command, so its session id is another program's."""
+    recorded = time.time() - 3600
+    # The group has a member but no leader, so only the boot time tells that it is not the command's.
+    table = [(1, 1, recorded + boot), (777778, 777777, recorded + 3500)]
+    killed: list[int] = []
+    monkeypatch.setattr(command_groups, "_process_table", lambda: table)
+    monkeypatch.setattr(command_groups, "end_session", lambda session_id, **_: killed.append(session_id))
+    monkeypatch.setattr(command_groups, "_members", lambda _session_id: [] if killed else [777778])
+    assert command_groups._end_left(777777, recorded)
+    assert killed == kills
+
+
+def test_a_process_list_that_fails_after_the_kill_proves_no_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A command counts as gone only when the list says so, not when the list fails in the wait."""
+    monkeypatch.setattr(command_groups, "_GONE_WAIT_SECONDS", 0.2)
+    monkeypatch.setattr(command_groups, "_process_table", lambda: [(1, 1, 0.0)])
+    monkeypatch.setattr(command_groups, "end_session", lambda _session_id, **_: None)
+    monkeypatch.setattr(command_groups, "_members", lambda _session_id: None)
+    assert not command_groups._end_left(777777, time.time())
+
+
 def test_an_ended_command_leaves_no_record(tmp_path: Path) -> None:
     """The record of a command goes when the command ends, and a web backend keeps none."""
     HostCommandRunner(tmp_path).exec_command("true", yield_time_ms=20_000)
