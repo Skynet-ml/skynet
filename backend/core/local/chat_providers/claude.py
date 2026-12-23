@@ -2137,7 +2137,9 @@ class ClaudeCodeSession:
         """
         self._session_id = config.resume_id
         self._account = account_folder(config.env)
-        self._generation = login_generation(self._account) if config.login_generation is None else config.login_generation
+        self._generation = (
+            login_generation(self._account) if config.login_generation is None else config.login_generation
+        )
         self._title_message = title_input(config.title_message)
         # In a plan turn that the user chose, the CLI's asks still go to the user.
         self._full_access = config.mode is ChatMode.FULL_ACCESS and config.interaction_mode != "plan"
