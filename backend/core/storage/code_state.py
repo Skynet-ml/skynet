@@ -133,7 +133,7 @@ class CodeState:
             machine: The machine, or ``None`` when the turn has no change that the model still counts on. Data
                 past the size limit is dropped, and the next turn says so.
             unsaved: Whether the next turn must tell the model that variables can be missing or old.
-            told: The marks of earlier scripts that the model knows of now.
+            told: The marks of earlier scripts and history cuts that the model knows of now.
         """
         values: dict[str, Any] = {"turn": None}
         if machine is not None:
@@ -386,7 +386,13 @@ def mark_rewound(session: Session, conversation_id: str) -> None:
         session: The open session, which holds the chat's row. The caller commits.
         conversation_id: The chat's id.
     """
-    if session.get(AgentCodeStateModel, (conversation_id, _MACHINE)) is not None:
+    # Only the name: the machine's data can be large.
+    machine = (
+        select(AgentCodeStateModel.name)
+        .where(AgentCodeStateModel.conversation_id == conversation_id)
+        .where(AgentCodeStateModel.name == _MACHINE)
+    )
+    if session.scalar(machine) is not None:
         session.add(_new_mark(conversation_id, None))
 
 

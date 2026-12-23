@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from ...api.routers import generalist_agent as agent_mod
 from ...config import app_env
-from ..code_state import CodeState, SavedMachine
+from ..code_state import CodeState, SavedMachine, mark_rewound
 from ..models import (
     AgentCodeCallModel,
     AgentCodeStateModel,
@@ -212,5 +212,26 @@ def test_a_mark_that_waits_for_a_newer_turn_is_still_written(database: Engine) -
     state.save("new", SavedMachine("k", b"new"))
     loaded = state.begin("told")
     assert (loaded.machine, len(loaded.unsaved)) == (SavedMachine("k", b"new"), 1)
+    state.save("told", None, told=loaded.unsaved)
+    assert not state.begin("last").unsaved
+
+
+def test_a_cut_marks_only_a_chat_with_a_machine(database: Engine) -> None:
+    """The mark stays after the save of a turn that did not read it, and goes when the model knows of it.
+
+    Args:
+        database: The database.
+    """
+    state = CodeState(database, "a", "alice")
+    state.begin("old")
+    with Session(database) as session:
+        for chat in ("a", "b"):
+            mark_rewound(session, chat)
+        session.commit()
+        marked = select(AgentCodeStateModel.conversation_id).where(AgentCodeStateModel.unsaved)
+        assert session.scalars(marked).all() == ["a"]
+    state.save("old", SavedMachine("k", b"x"))
+    loaded = state.begin("told")
+    assert (loaded.machine, len(loaded.unsaved)) == (SavedMachine("k", b"x"), 1)
     state.save("told", None, told=loaded.unsaved)
     assert not state.begin("last").unsaved

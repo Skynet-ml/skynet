@@ -150,7 +150,8 @@ class LoadedMachine:
 
     # The last machine that was saved, or ``None`` when the store does not have the machine of an earlier script.
     machine: SavedMachine | None = None
-    # The marks of earlier scripts whose changes are not in ``machine``, until a result told the model.
+    # The marks of earlier scripts whose changes are not in ``machine``, and of cuts of the chat's history,
+    # until a result told the model.
     unsaved: tuple[str, ...] = ()
 
 
@@ -191,7 +192,7 @@ class StateStore(Protocol):
             turn: The turn's id.
             machine: The machine, or ``None`` when the turn has no change that the model still counts on.
             unsaved: Whether the next turn must tell the model that variables can be missing or old.
-            told: The marks of earlier scripts that the model knows of now.
+            told: The marks of earlier scripts and history cuts that the model knows of now.
         """
         ...
 

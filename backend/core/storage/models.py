@@ -2059,7 +2059,8 @@ class AgentScratchFileModel(Base):
 
 # What a chat's scripts leave behind in code mode: the memory of their machine
 # (the row with an empty name), the full text of results that were cut, and a mark
-# (``unsaved``) for each script whose changes are not in that memory, until the model knows it.
+# (``unsaved``) for each script whose changes are not in that memory and for each cut of the
+# chat's history, until the model knows it.
 # The machine's ``key`` is null until a first save, and its ``data`` is empty when there are
 # no variables, and null when they were lost.
 class AgentCodeStateModel(Base):
