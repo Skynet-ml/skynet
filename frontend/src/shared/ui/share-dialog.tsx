@@ -342,6 +342,13 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
               ) : (
                 <LocalShareNotice kind={target.kind} link={linkState(linked, linkLoad.failed)} />
               )
+            ) : state === null && loadFailed ? (
+              <div className="flex flex-col items-center gap-3 px-6 py-10 text-sm text-muted-foreground">
+                <p role="alert">{msg("share.error")}</p>
+                <Button variant="outline" size="sm" onClick={() => setLoadFailed(false)}>
+                  {msg("share.visibility.retry")}
+                </Button>
+              </div>
             ) : state === null ? (
               <div className="flex items-center justify-center gap-2 px-6 py-10 text-sm text-muted-foreground">
                 <Spinner className="size-4" />
