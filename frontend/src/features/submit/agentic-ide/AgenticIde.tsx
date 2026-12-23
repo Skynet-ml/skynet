@@ -12,9 +12,11 @@ import {
   useGeneralistPanelStateOptional,
   useWizardStateOptional,
   type DraftFiles,
+  type FileLinkHost,
 } from "@/features/agent-panel";
 import {
   newPaneChat,
+  openPaneTab,
   PaneHost,
   parsePaneTabs,
   type FilePickerProps,
@@ -23,18 +25,23 @@ import {
 } from "@/features/artifacts";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
 import { parseSourceKey } from "@/shared/lib/api-route";
+import { readDevicePrefs } from "@/shared/lib/device-prefs";
+import { resolveFileLink } from "@/shared/lib/file-links";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { openInDefaultApp, type FileTarget } from "@/shared/ui/agent/file-actions";
+import type { FileLinks } from "@/shared/ui/agent/markdown-media";
 import { lineCommentId } from "@/shared/ui/agent/line-comments";
 
 import type { RepoSource } from "../lib/repo-files";
 import { repoBaseText } from "../lib/repo-run";
 import { METRIC_FILE, RUN_FILE } from "../lib/wizard-v2";
 import { isChanged, keepFiles, lineMap, turnChanges, type DraftFile } from "./draft-changes";
-import type { RepoFile } from "./review/lib";
+import { FileDialog } from "./review/file-dialog";
+import { dirName, type RepoFile } from "./review/lib";
 import type { PaneComment } from "./review/parts";
 import { OpenFilePicker } from "./review/open-file-picker";
-import { ReviewPane } from "./review/review-pane";
+import { ReviewPane, type FileMark } from "./review/review-pane";
 import { clampShare, shareRange, snapAt, type Snap } from "./split";
 
 const ASCENT_TOML = "ascent.toml";
@@ -48,6 +55,7 @@ const SAVE_TABS_MS = 600;
 type RepoRead = { text: string } | { issue: "binary" | "too_large" | "missing" };
 const NO_READS: ReadonlyMap<string, RepoRead | null> = new Map();
 const NO_FILES: readonly string[] = [];
+const NO_TREE = { files: NO_FILES, settled: false };
 // Each chat keeps its own pane open state while the app runs; a chat not seen yet starts closed.
 const paneOpenByChat = new Map<string, boolean>();
 // The chats whose pane already opened by itself on the agent's first change.
@@ -141,25 +149,27 @@ function useRepoReads(
  *   repo: The run's repository, or null.
  *
  * Returns:
- *   The file paths, sorted; none while the tree loads or when it fails.
+ *   files: the file paths, sorted; none while the tree loads or when it fails.
+ *   settled: the tree arrived or failed.
  */
-function useRepoTree(repo: RepoSource | null): readonly string[] {
-  const [tree, setTree] = React.useState<{ repo: RepoSource | null; files: readonly string[] }>({
-    repo,
-    files: [],
-  });
+function useRepoTree(repo: RepoSource | null): { files: readonly string[]; settled: boolean } {
+  const [tree, setTree] = React.useState<{
+    repo: RepoSource | null;
+    files: readonly string[];
+    settled: boolean;
+  }>({ repo, files: NO_FILES, settled: false });
   React.useEffect(() => {
     if (!repo) return;
     let live = true;
     repo.tree.then(
-      (index) => live && setTree({ repo, files: [...index.files].sort() }),
-      () => undefined,
+      (index) => live && setTree({ repo, files: [...index.files].sort(), settled: true }),
+      () => live && setTree({ repo, files: NO_FILES, settled: true }),
     );
     return () => {
       live = false;
     };
   }, [repo]);
-  return tree.repo === repo ? tree.files : NO_FILES;
+  return tree.repo === repo ? tree : NO_TREE;
 }
 
 function useWidth(): [(el: HTMLElement | null) => void, number] {
@@ -227,6 +237,7 @@ export function AgenticIde({
   const lineComments = agent?.lineComments;
   const setChangesToggle = agent?.setChangesToggle;
   const setRepoPaths = agent?.setRepoPaths;
+  const setFileLinks = agent?.setFileLinks;
   const setChatFloat = agent?.setChatFloat;
 
   const [setRoot, width] = useWidth();
@@ -331,7 +342,7 @@ export function AgenticIde({
     [basePaths, opened, texts],
   );
   const { reads, retry } = useRepoReads(repo, readPaths);
-  const treePaths = useRepoTree(repo);
+  const { files: treePaths, settled: treeSettled } = useRepoTree(repo);
   // The base the draft changes: "" for a file the repository cannot give as text.
   // A failed or unreadable ascent.toml read maps to undefined: the repository
   // may have the file, so the Metric screen must not hold on it (SKY-693).
@@ -515,6 +526,103 @@ export function AgenticIde({
     [reads, retry],
   );
 
+  // The files that chat links name. The dialog keeps the link as written: its
+  // path is known only when the tree arrives.
+  const [link, setLink] = React.useState<{
+    raw: string;
+    line: number | null;
+    from?: string;
+  } | null>(null);
+  const [mark, setMark] = React.useState<FileMark | null>(null);
+  const origin = repo?.origin;
+  const folder = origin?.kind === "local" ? origin.folder : null;
+  const known = React.useMemo(() => new Set(mentionPaths), [mentionPaths]);
+  const resolve = React.useCallback(
+    (raw: string, from?: string) =>
+      resolveFileLink(raw, { folder, has: (path) => known.has(path), from }),
+    [folder, known],
+  );
+  const fileTarget = React.useCallback(
+    (raw: string, from?: string): FileTarget => {
+      const { path, inside, full } = resolve(raw, from);
+      const read = reads.get(path);
+      const saved = read && "text" in read ? read.text : undefined;
+      return {
+        path,
+        inside,
+        full: full ?? (origin?.kind === "host" ? `${origin.repository}/${path}` : path),
+        source: origin ?? null,
+        // The draft's own text is newer than the repository's file.
+        text: Object.hasOwn(texts, path) && texts[path] !== saved ? texts[path] : undefined,
+      };
+    },
+    [resolve, reads, origin, texts],
+  );
+  const showInPanel = React.useCallback((path: string, line: number | null) => {
+    setMark(line === null ? null : { path, line });
+    openPaneTab({ kind: "file", ref: path, preview: false });
+  }, []);
+  const openLink = (raw: string, line: number | null) => {
+    const { path, inside } = resolve(raw);
+    if (readDevicePrefs().fileLinkTarget === "panel") {
+      if (inside && known.has(path)) return showInPanel(path, line);
+      // The panel lists no ignored or outside file, but the Mac can still open it.
+      if (folder && treeSettled && window.skynetDesktop?.openFile)
+        return openInDefaultApp(folder, raw);
+    }
+    setLink({ raw, line });
+  };
+  // The chat's messages redraw when their links change, so the links read the
+  // newest draft here and stay the same while the agent writes.
+  const newest = React.useRef({ openLink, fileTarget });
+  React.useEffect(() => {
+    newest.current = { openLink, fileTarget };
+  });
+  const linkHost = React.useMemo<FileLinkHost>(
+    () => ({
+      folder,
+      has: (raw) => known.has(resolve(raw).path),
+      canOpen: (raw) => repo !== null || known.has(resolve(raw).path),
+      open: (raw, line) => newest.current.openLink(raw, line),
+      target: (raw) => newest.current.fileTarget(raw),
+    }),
+    [folder, known, resolve, repo],
+  );
+  React.useEffect(() => {
+    if (!setFileLinks) return;
+    setFileLinks(linkHost);
+    return () => setFileLinks(null);
+  }, [setFileLinks, linkHost]);
+
+  const linked = link && resolve(link.raw, link.from);
+  const linkedPath = linked?.inside ? linked.path : null;
+  React.useEffect(() => {
+    if (linkedPath !== null) openFile(linkedPath);
+    // Only a new path reads: `openFile` changes with each read, and a failed one must not loop.
+  }, [linkedPath]);
+  const linkedFile = React.useMemo((): RepoFile | null => {
+    if (linkedPath === null) return null;
+    const listed = paneFiles.find((f) => f.path === linkedPath);
+    if (listed) return listed;
+    const none = { path: linkedPath, before: "", after: "" };
+    if (!repo) return { ...none, issue: "missing" };
+    const read = reads.get(linkedPath);
+    if (read === undefined) return { ...none, loading: true };
+    if (read === null) return { ...none, issue: "unreadable" };
+    if ("issue" in read) return { ...none, issue: read.issue };
+    return { ...none, before: read.text, after: read.text };
+  }, [linkedPath, paneFiles, repo, reads]);
+  const linkedFrom = linkedPath === null ? undefined : dirName(linkedPath);
+  const dialogLinks: FileLinks = {
+    local: folder !== null && typeof window !== "undefined" && !!window.skynetDesktop?.openFile,
+    canOpen: (raw) => repo !== null || known.has(resolve(raw, linkedFrom).path),
+    open: (raw, line, reveal) => {
+      if (reveal && folder) openInDefaultApp(folder, resolve(raw, linkedFrom).path, true);
+      else setLink({ raw, line, from: linkedFrom });
+    },
+    target: (raw) => fileTarget(raw, linkedFrom),
+  };
+
   const comments = React.useMemo<PaneComment[]>(
     () =>
       (lineComments ?? []).map((c) => {
@@ -671,6 +779,8 @@ export function AgenticIde({
       full={full}
       onFull={tabs ? undefined : toggleFull}
       turn={turn}
+      target={fileTarget}
+      mark={mark}
     />
   );
   const renderPicker = React.useCallback(
@@ -910,6 +1020,21 @@ export function AgenticIde({
           </div>
         </section>
       </div>
+      <FileDialog
+        shown={linked && link ? { ...linked, line: link.line } : null}
+        file={linkedFile}
+        target={link && fileTarget(link.raw, link.from)}
+        links={dialogLinks}
+        onOpenInPanel={
+          linkedPath !== null && link && known.has(linkedPath)
+            ? () => {
+                setLink(null);
+                showInPanel(linkedPath, link.line);
+              }
+            : null
+        }
+        onClose={() => setLink(null)}
+      />
     </div>
   );
 }

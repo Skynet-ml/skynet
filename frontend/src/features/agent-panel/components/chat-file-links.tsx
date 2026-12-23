@@ -1,22 +1,30 @@
 "use client";
 
 /**
- * File links for one chat, as in Claude: in the Mac app a path inside the
- * chat's folder opens in its default app (Cmd-click shows it in Finder); on
- * the web a path that names a file attached to the chat opens its preview.
+ * File links for one chat. While the project's files are on the page, a link
+ * opens there, in the panel or a dialog. Without them, the Mac app opens the
+ * file in its default app. A path that names a file attached to the chat opens
+ * its preview. In the Mac app Cmd-click shows the file in Finder.
  */
 
 import * as React from "react";
-import { toast } from "react-toastify";
 
+import { resolveFileLink } from "@/shared/lib/file-links";
 import { msg } from "@/shared/lib/messages";
+import { openInDefaultApp } from "@/shared/ui/agent/file-actions";
 import { FileLinkContext, type FileLinks } from "@/shared/ui/agent/markdown-media";
 import { FilePage } from "@/shared/ui/agent/file-preview-body";
 import { fileTilePreview } from "@/shared/ui/agent/file-tiles";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
 import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
 
+import { useWizardStateOptional } from "../hooks/use-wizard-state";
+
 const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+
+// The chat holds only the text it extracted from these, not the file itself.
+const EXTRACTED = /\.(?:pdf|docx?|pptx?|xlsx?)$/i;
+const trimSlash = (folder: string) => folder.replace(/\/+$/, "");
 
 /**
  * Give the chat's messages file links.
@@ -37,6 +45,12 @@ export function ChatFileLinks({
 }) {
   const [shown, setShown] = React.useState<{ name: string; text: string } | null>(null);
   const openFile = typeof window === "undefined" ? undefined : window.skynetDesktop?.openFile;
+  const page = useWizardStateOptional()?.fileLinks ?? null;
+  // The page's files answer only for the folder that this chat works in.
+  const host =
+    page && (!folder || (page.folder !== null && trimSlash(page.folder) === trimSlash(folder)))
+      ? page
+      : null;
   const attached = React.useMemo(() => {
     if (folder && openFile) return new Map<string, string>();
     const files = new Map<string, string>();
@@ -50,22 +64,41 @@ export function ChatFileLinks({
       return {
         local: true,
         canOpen: () => true,
-        open: (path, _line, reveal) =>
-          void openFile(folder, path, reveal).then((ok) => {
-            if (!ok) toast.error(msg("shared.agent.open_file_failed", { path }));
-          }),
+        open: (path, line, reveal) => {
+          if (host && !reveal) host.open(path, line);
+          else openInDefaultApp(folder, path, reveal);
+        },
+        target: (raw) => {
+          if (host) return host.target(raw);
+          const { path, inside, full } = resolveFileLink(raw, { folder, has: () => false });
+          return { path, inside, full: full ?? raw, source: { kind: "local", folder } };
+        },
       };
-    if (attached.size === 0) return null;
+    if (attached.size === 0 && !host) return null;
+    // A project file goes before an attached file with the same name.
+    const attachedText = (path: string) =>
+      host?.has(path) ? undefined : attached.get(baseName(path));
     return {
       local: false,
-      canOpen: (path) => attached.has(baseName(path)),
-      open: (path) => {
-        const name = baseName(path);
-        const text = attached.get(name);
-        if (text !== undefined) setShown({ name, text });
+      canOpen: (path) => attachedText(path) !== undefined || !!host?.canOpen(path),
+      open: (path, line) => {
+        const text = attachedText(path);
+        if (text !== undefined) setShown({ name: baseName(path), text });
+        else host?.open(path, line);
+      },
+      target: (path) => {
+        const text = attachedText(path);
+        if (text === undefined && host) return host.target(path);
+        return {
+          path,
+          full: path,
+          inside: true,
+          source: null,
+          text: EXTRACTED.test(path) ? undefined : text,
+        };
       },
     };
-  }, [folder, openFile, attached]);
+  }, [folder, openFile, attached, host]);
   const preview = shown ? fileTilePreview(shown.name, shown.text) : null;
   return (
     <FileLinkContext.Provider value={links}>

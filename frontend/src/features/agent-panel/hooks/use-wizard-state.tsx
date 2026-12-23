@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { storedOptimizerChoice, type DataMode } from "@/shared/types/unified-run";
+import type { FileTarget } from "@/shared/ui/agent/file-actions";
 import { carryLineCommentId, type LineComment } from "@/shared/ui/agent/line-comments";
 
 import type { ScreenNav, ScreenNavigator } from "../lib/screen-agent";
@@ -114,6 +115,9 @@ interface WizardStateContextValue {
    */
   viewChanges: ViewChanges | null;
   setViewChanges: (open: ViewChanges | null) => void;
+  /** Opens the project files that chat messages name; null while no file pane is mounted. */
+  fileLinks: FileLinkHost | null;
+  setFileLinks: (host: FileLinkHost | null) => void;
   /** The chat header's Changes button: whether the pane is open, and its toggle. Null with no pane beside the chat. */
   changesToggle: ChangesToggle | null;
   setChangesToggle: (toggle: ChangesToggle | null) => void;
@@ -166,6 +170,19 @@ export interface DraftFiles {
   text: (path: string) => string;
   /** Write each edit's text before or after its turn; false while the agent is on a turn. */
   write: (edits: readonly FileEdit[], side: "before" | "after") => boolean;
+}
+
+/** The page that shows the project's files, for the file links in a chat. */
+export interface FileLinkHost {
+  /** The project folder on this computer, or null for a hosted repository or a draft alone. */
+  folder: string | null;
+  /** The project is known to hold this path. */
+  has: (path: string) => boolean;
+  /** This page can answer for the path, if only with a notice that it is not there. */
+  canOpen: (path: string) => boolean;
+  /** Open the file where Settings > Chat says. */
+  open: (path: string, line: number | null) => void;
+  target: (path: string) => FileTarget;
 }
 
 /**
@@ -277,6 +294,7 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
   const setViewChanges = React.useCallback((open: ViewChanges | null) => {
     setViewChangesState(() => open);
   }, []);
+  const [fileLinks, setFileLinks] = React.useState<FileLinkHost | null>(null);
   const [changesToggle, setChangesToggle] = React.useState<ChangesToggle | null>(null);
   const [repoBase, setRepoBase] = React.useState<ReadonlyMap<string, string> | null>(null);
   const [repoPaths, setRepoPaths] = React.useState<readonly string[] | null>(null);
@@ -514,6 +532,8 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       restoreWriteBefore,
       viewChanges,
       setViewChanges,
+      fileLinks,
+      setFileLinks,
       changesToggle,
       setChangesToggle,
       repoBase,
@@ -569,6 +589,8 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       viewChanges,
       changesToggle,
       setViewChanges,
+      fileLinks,
+      setFileLinks,
       repoBase,
       setRepoBase,
       repoPaths,

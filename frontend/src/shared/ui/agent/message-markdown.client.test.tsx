@@ -231,7 +231,12 @@ void test("leaves a remote image that the link check rejects out of the viewer",
 
 void test("opens a file named in a Markdown link without following the link", async () => {
   const opened: string[] = [];
-  const links = { canOpen: () => true, open: (path: string) => opened.push(path), local: true };
+  const links = {
+    canOpen: () => true,
+    open: (path: string) => opened.push(path),
+    local: true,
+    target: (path: string) => ({ path, full: path, inside: true, source: null }),
+  };
   const { container, unmount } = await mount("[`src/a.ts`](https://x.y/a)", undefined, (node) => (
     <FileLinkContext.Provider value={links}>{node}</FileLinkContext.Provider>
   ));
