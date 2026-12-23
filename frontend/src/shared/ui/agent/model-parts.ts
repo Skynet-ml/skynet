@@ -202,10 +202,14 @@ export function restoredParts(
   return carriedParts({ text: cut, modelParts: parts }, text);
 }
 
+/** The words of a text without the signs around them, as a name stands in it. */
+const wordsIn = (text: string) => [...text.matchAll(/[$@/\p{L}\p{N}](?:\S*[\p{L}\p{N}])?/gu)];
+
 /**
  * The parts of a text that a program put in the place of `old`, when only the two texts are known.
- * The start and the end that did not change keep their parts. When a piece can be either of them, it
- * counts as text that the user did not write.
+ * The start and the end that did not change keep their parts. Text with an unsure origin counts as text
+ * that the user did not write: a piece that can be of the start or of the end, a change in a part that
+ * stays, and a word that the change took away from a part and that is in the new text again.
  */
 export function carriedParts(old: Written, next: string): ModelParts {
   if (!old.modelParts.length) return NO_PARTS;
@@ -219,17 +223,32 @@ export function carriedParts(old: Written, next: string): ModelParts {
   let tail = 0;
   while (tail < most && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
   const by = inB + b.length - (inA + a.length);
-  return cleanParts(
-    old.modelParts.flatMap(([start, end]): Array<readonly [number, number]> => {
-      const before = [start, Math.min(end, inA + head)] as const;
-      const after = [Math.max(start, inA + a.length - tail), end] as const;
-      return [
-        ...(before[0] < before[1] ? [[before[0] - inA + inB, before[1] - inA + inB] as const] : []),
-        ...(after[0] < after[1] ? [[after[0] + by, after[1] + by] as const] : []),
-      ];
-    }),
-    next.length,
+  // What changed: `from` to `cut` of the old text became `from + inB - inA` to `put` of the new one.
+  const from = inA + head;
+  const cut = Math.max(from, inA + a.length - tail);
+  const start = inB + head;
+  const put = Math.max(start, inB + b.length - tail);
+  const touched = old.modelParts.filter(([first, last]) => first < cut && last > from);
+  const added: ModelParts = touched.some(([first, last]) => first < from || last > cut)
+    ? [[start, put]]
+    : [];
+  const gone = new Set(
+    touched.flatMap(([first, last]) =>
+      wordsIn(old.text.slice(Math.max(first, from), Math.min(last, cut))).map(([word]) => word),
+    ),
   );
+  const back = wordsIn(next.slice(start, put))
+    .filter(([word]) => gone.has(word))
+    .map((m) => [start + m.index, start + m.index + m[0].length] as const);
+  const kept = old.modelParts.flatMap(([first, last]): Array<readonly [number, number]> => {
+    const before = [first, Math.min(last, inA + head)] as const;
+    const after = [Math.max(first, inA + a.length - tail), last] as const;
+    return [
+      ...(before[0] < before[1] ? [[before[0] - inA + inB, before[1] - inA + inB] as const] : []),
+      ...(after[0] < after[1] ? [[after[0] + by, after[1] + by] as const] : []),
+    ];
+  });
+  return cleanParts([...kept, ...added, ...back], next.length);
 }
 
 /**

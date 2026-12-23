@@ -62,7 +62,14 @@ test("a program's new text keeps the places at the start and the end that did no
     ["⟦/a⟧ b", "/a b\n\ncard", "⟦/a⟧ b\n\ncard"],
     ["⟦/a⟧ b", "card /a b", "card ⟦/a⟧ b"],
     ["⟦/a⟧ b", "other", "other"],
-    ["⟦/a b⟧", "/a new b", "⟦/a ⟧new⟦ b⟧"],
+    // A change in a part that stays, and an old word that comes back, are not surely the user's.
+    ["⟦/a b⟧", "/a new b", "⟦/a new b⟧"],
+    ["⟦run $deploy now⟧", "run $mine now", "⟦run $mine now⟧"],
+    ["⟦a\r\n$deploy x\r\nb⟧", "a\n$deploy x\nb", "⟦a\n$deploy x\nb⟧"],
+    ["go ⟦($deploy)⟧ x", "go [$deploy] $mine x", "go [⟦$deploy⟧] $mine x"],
+    // At the edge of a part, and in the place of all of it, the text is the user's.
+    ["⟦/a⟧", "/a $mine", "⟦/a⟧ $mine"],
+    ["⟦$deploy⟧", "/mine x", "/mine x"],
     ["⟦/a⟧", "/a /a", "⟦/a⟧ ⟦/a⟧"],
     ["⟦/a⟧", "", ""],
   ] as const)

@@ -340,13 +340,18 @@ function inputType(props: Record<string, UiValue>): string | undefined {
 export function UiTextField({ node }: { node: UiElement }) {
   const id = React.useId();
   const props = withDefaults(node.tag, node.props);
-  const [value, setValue] = React.useState(() => {
-    const start = str(startValue(props)) ?? "";
+  // The default is the model's text. Each edit moves its places, so what stays of it is still the model's.
+  const [written, setWritten] = React.useState(() => {
+    // A text area gives each line end back as "\n".
+    const start = (str(startValue(props)) ?? "").replace(/\r\n?/g, "\n");
     // A field shows little, so runs of spaces or blank lines cannot push model text out of view.
-    return node.tag === "textarea"
-      ? start.replace(/^\s*\n/, "").replace(/\n\s*\n/g, "\n")
-      : oneLine(start).replace(/\s+/g, " ");
+    return byModel(
+      node.tag === "textarea"
+        ? start.replace(/^\s*\n/, "").replace(/\n\s*\n/g, "\n")
+        : oneLine(start).replace(/\s+/g, " "),
+    );
   });
+  const value = written.text;
   // Fixed at mount: a switch while the user types would drop the focus.
   const [wraps] = React.useState(
     () =>
@@ -361,17 +366,12 @@ export function UiTextField({ node }: { node: UiElement }) {
   const lines = React.useState(() =>
     value.split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 40)), 0),
   )[0];
-  // The default is the model's text. Each edit moves its places, so what stays of it is still the model's.
-  const [parts, setParts] = React.useState(() => byModel(value).modelParts);
-  const written = { text: value, modelParts: parts };
   useFormField(fieldLabel(props), ref, () => {
     const text = ref.current?.value ?? "";
     return asMessage({ text, modelParts: carriedParts(written, text) });
   });
-  const edit = (text: string) => {
-    setParts(carriedParts(written, text));
-    setValue(text);
-  };
+  const edit = (text: string) =>
+    setWritten((old) => ({ text, modelParts: carriedParts(old, text) }));
   const common = {
     id,
     ref,

@@ -42,7 +42,12 @@ export const schema = new Schema({
   nodes: baseSchema.spec.nodes.update("hard_break", {
     ...baseSchema.spec.nodes.get("hard_break")!,
     leafText: () => "\n",
-  }).update("code_block", { ...baseSchema.spec.nodes.get("code_block")!, marks: "model_part" }),
+  }).update("code_block", {
+    ...baseSchema.spec.nodes.get("code_block")!,
+    marks: "model_part",
+    // `by_model`: the user did not write the line of the fence.
+    attrs: { ...baseSchema.spec.nodes.get("code_block")!.attrs, by_model: { default: false } },
+  }),
   marks: baseSchema.spec.marks
     .update("code", { ...baseSchema.spec.marks.get("code")!, inclusive: false })
     .addToEnd("strike", {
@@ -399,8 +404,9 @@ const serializer = new MarkdownSerializer(
       const skip = out.indexOf("\n") + 1;
       for (const range of options.parts.get(node) ?? []) {
         const [from, to] = outPlace(node.textContent, out, skip, range.from, range.to);
-        // The line of the fence has no mark in the editor, but a name in it acts.
-        extend(range, start + (/[/$@]/.test(node.attrs.params) ? 0 : from), start + to);
+        // A name in the line of the fence acts too, and an empty range is that line alone.
+        if (range.from === range.to) extend(range, start, start + skip - 1);
+        else extend(range, start + (/[/$@]/.test(node.attrs.params) ? 0 : from), start + to);
       }
     },
     heading(state, node) {
@@ -591,13 +597,16 @@ function recordParts(doc: PMNode, text: string, runs: readonly PartRun[]): PMNod
   return sure && index === runs.length ? result : null;
 }
 
-/** The document with a `model_part` mark on all of its content. */
+/** The document with the records of a model's text on all of its content. */
 function allParts(doc: PMNode): PMNode {
   const cover = (node: PMNode): PMNode => {
     if (node.isInline) return node.mark(schema.marks.model_part.create().addToSet(node.marks));
     const children: PMNode[] = [];
     node.forEach((child) => children.push(cover(child)));
-    return node.copy(Fragment.fromArray(children));
+    const content = Fragment.fromArray(children);
+    return node.type === schema.nodes.code_block
+      ? node.type.create({ ...node.attrs, by_model: true }, content)
+      : node.copy(content);
   };
   return cover(doc);
 }
@@ -662,14 +671,14 @@ function withoutMarkCharacters(doc: PMNode): PMNode {
   return schema.nodeFromJSON(clean);
 }
 
-/** The ranges of each text block that have a `model_part` mark. */
+/** The ranges of a text block that the user did not write. An empty one is the line of a code fence. */
 function partRanges(block: PMNode): PartRange[] {
-  const ranges: PartRange[] = [];
+  const ranges: PartRange[] = block.attrs.by_model ? [{ from: 0, to: 0 }] : [];
   block.forEach((node, from) => {
-    if (!node.marks.some((mark) => mark.type === schema.marks.model_part)) return;
+    if (!has(node.marks, "model_part")) return;
     const to = from + node.nodeSize;
     const last = ranges.at(-1);
-    if (last?.to === from) last.to = to;
+    if (last?.to === from && last.from < from) last.to = to;
     else ranges.push({ from, to });
   });
   return ranges;

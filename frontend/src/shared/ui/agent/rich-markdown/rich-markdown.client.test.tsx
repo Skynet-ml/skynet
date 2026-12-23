@@ -151,6 +151,38 @@ void test("text that the user types in a model's name is part of it, and next to
   await editor.unmount();
 });
 
+void test("a name that the user did not write in a field of a node stays so after the user's edits", async () => {
+  const image = "![$deploy](https://a.com/$deploy \"$deploy\")";
+  // Each row: the draft, the text that the user replaces with their own, and what goes out.
+  for (const [marked, old, to] of [
+    ["⟦```$deploy\ncode\n```⟧", "code", "⟦```$deploy⟧\nmy $mine\n```"],
+    ["⟦```@deploy\ncode\n```⟧", "code", "⟦```@deploy⟧\nmy $mine\n```"],
+    ["⟦```/deploy\ncode\n```⟧", "code", "⟦```/deploy⟧\nmy $mine\n```"],
+    ["⟦```$deploy⟧\ncode\n```", "code", "⟦```$deploy⟧\nmy $mine\n```"],
+    ["⟦```$deploy\n```⟧", "", "⟦```$deploy⟧\nmy $mine\n```"],
+    // The link goes away with all of its text, and an edit inside of it is of the link.
+    ["⟦[docs](https://a.com/$deploy)⟧", "docs", "my $mine"],
+    ["⟦[docs](https://a.com/$deploy)⟧", "oc", "⟦[dmy $mines](https://a.com/$deploy)⟧"],
+    ['⟦[docs](https://a.com "$deploy")⟧', "oc", '⟦[dmy $mines](https://a.com "$deploy")⟧'],
+    [`⟦${image}⟧ x`, "x", `⟦${image}⟧ my $mine`],
+    ["1. ⟦$deploy⟧\n2. x", "x", "1. ⟦$deploy⟧\n2. my $mine"],
+    // The user's own fields stay the user's.
+    ["```$deploy\ncode\n```\n\n⟦x⟧", "code", "```$deploy\nmy $mine\n```\n\n⟦x⟧"],
+    ["[docs](https://a.com/$deploy) ⟦x⟧", "x", "[docs](https://a.com/$deploy) my $mine"],
+  ] as const) {
+    const [text, parts] = read(marked);
+    const editor = await mount(text, parts);
+    let at = 1;
+    editor.view.state.doc.descendants((node, pos) => {
+      if (old && node.text?.includes(old)) at = pos + node.text.indexOf(old);
+    });
+    await editor.select(at, at + old.length);
+    await editor.type("my $mine");
+    assert.equal(editor.records.at(-1), to, marked);
+    await editor.unmount();
+  }
+});
+
 void test("plain text that looks like syntax stays plain", () => {
   assert.equal(roundTrip("2 * 3 = 6"), "2 * 3 = 6");
   assert.equal(roundTrip("snake_case_name"), "snake_case_name");
