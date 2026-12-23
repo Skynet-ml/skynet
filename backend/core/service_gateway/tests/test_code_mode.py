@@ -1668,6 +1668,95 @@ async def test_the_model_gets_each_note_about_its_variables_once(last: str, stop
     assert [notes(text) for text in texts] == [[note] if read and note else [], [then] if then else [], []]
 
 
+@pytest.mark.parametrize("load", ["ok", "fails once", "always fails"])
+@pytest.mark.parametrize("save", ["ok", "fails", "not reached"])
+@pytest.mark.parametrize("end", ["normal", "script error", "stop", "time limit", "app quit"])
+async def test_a_change_that_the_next_turn_does_not_see_gives_a_note(
+    monkeypatch: pytest.MonkeyPatch, load: str, save: str, end: str
+) -> None:
+    """The next turn sees what the script left, or the model reads a note, and never both.
+
+    Args:
+        monkeypatch: Breaks the store during the middle turn.
+        load: How the start of the turn reads the store.
+        save: How the end of the turn writes it.
+        end: How the script and its turn end.
+    """
+    first, turn, last, clean = _turns(_chat_db(), 4)
+    await first.ready()
+    await _script(first, b"one")
+    await first.code_mode.close()
+    lost, real = RuntimeError("no connection"), turn.code_mode._store.begin
+    faults = {"ok": [], "fails once": [lost], "always fails": [lost] * 9}[load]
+
+    def begin(*args: Any, **options: Any) -> LoadedMachine:
+        """Read the store after the faults.
+
+        Args:
+            *args: The turn.
+            **options: Whether a script ran before.
+
+        Returns:
+            What the store has.
+        """
+        if faults:
+            raise faults.pop()
+        return real(*args, **options)
+
+    monkeypatch.setattr(turn.code_mode._store, "begin", begin)
+    if save == "fails":
+        monkeypatch.setattr(turn.code_mode._store, "save", Mock(side_effect=lost))
+    left, read = b"one", ""
+    if load != "always fails" or (await turn.handlers.code_step({"step": "tools"}))["ok"]:
+        await turn.ready(restored=None)
+        assert (await turn.handlers.code_step({"step": "start", "run": "code-1", "code": "1"}))["ok"]
+        left = b"two"
+        turn.state = {"key": "k", "data": base64.b64encode(left).decode()}
+        if end == "normal":
+            read = (await turn.end(value=1))["text"]
+        elif end == "script error":
+            read = (await turn.end(error="Error: a"))["error"]
+        elif end == "time limit":
+            read = (await turn.end(stopped="compute"))["error"]
+    else:
+        assert _wire_tools(turn.handlers) == {_READ, _WRITE, "submit"}
+    if save != "not reached" and end != "app quit":
+        await turn.code_mode.close()
+    seen = _sent_state(await last.ready(restored=True))
+    read += await _script(last, b"three")
+    assert (_OLD in read) is (seen != left)
+    assert "are gone" not in read
+    assert code_mode_text_module.REPLY_NOT_KEPT not in read
+    await last.code_mode.close()
+    await clean.ready(restored=True)
+    assert "<note" not in await _script(clean, b"four")
+
+
+@_needs_pi
+async def test_real_pi_keeps_the_normal_tools_when_the_store_cannot_be_read() -> None:
+    """A script could change variables that no later turn would know of, so the reply runs without scripts."""
+    events: list[dict[str, Any]] = []
+    store, log = _Store(SavedMachine("k", b"one")), _Log(0)
+    store.begin = Mock(side_effect=RuntimeError("no connection"))  # type: ignore[method-assign]
+    lm = _ScriptedLM([(_READ, {"path": "a"}), ("submit", {_REPLY: "done"})])
+    reply = await run_react_turn_on_pi(
+        _program(_tools(log)),
+        {"user_message": "go"},
+        cast(Any, lm),
+        emit=events.append,
+        output_field=_REPLY,
+        input_field="user_message",
+        binary=str(_REAL_PI),
+        pending_skip=frozenset(),
+        code_mode=CodeMode(events.append, _NO_SCRIPT_TOOLS, store=store),
+    )
+    assert reply == "done"
+    assert log.steps
+    assert {tool["function"]["name"] for tool in lm.requests[0]["tools"]} == {_READ, _WRITE, "submit"}
+    assert [event["data"]["kind"] for event in events if event["event"] == "provider_notice"] == ["code"]
+    assert store.machine == SavedMachine("k", b"one")
+
+
 @_needs_pi
 @pytest.mark.parametrize(
     ("first", "note"),
@@ -1876,28 +1965,6 @@ async def test_a_save_that_fails_gives_one_note_and_keeps_the_last_good_variable
     await told.code_mode.close()
     await clean.ready(restored=True)
     assert "<note" not in await _script(clean, b"four")
-
-
-async def test_a_store_that_cannot_be_read_keeps_the_variables_for_a_later_reply(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The scripts still run, say that nothing from before or for later is there, and write over nothing.
-
-    Args:
-        monkeypatch: Loses the database at the start of the second turn.
-    """
-    first, blind, last = _turns(_chat_db(), 3)
-    await first.ready()
-    await _script(first, b"one")
-    await first.code_mode.close()
-    with monkeypatch.context() as broken:
-        broken.setattr(CodeState, "begin", Mock(side_effect=RuntimeError("no connection")))
-        await blind.ready()
-    note = _part(await _script(blind, b"two"), "note")
-    assert "are gone, because Skynet could not load them." in note
-    assert note.endswith(code_mode_text_module.REPLY_NOT_KEPT)
-    await blind.code_mode.close()
-    assert _sent_state(await last.ready(restored=True)) == b"one"
 
 
 async def test_a_script_does_not_run_when_the_old_variables_cannot_be_marked() -> None:

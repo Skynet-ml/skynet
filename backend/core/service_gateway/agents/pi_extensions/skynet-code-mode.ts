@@ -281,6 +281,7 @@ export default async function (pi: ExtensionAPI) {
       pathToFileURL(find("@earendil-works/pi-codemode/dist/index.js")).href
     );
     const offer = await step("tools");
+    if (!offer.ok) throw new Error(offer.error);
     const taken = new Set<string>();
     const declared: { name: string; js: string; text: string; input: string }[] = [];
     for (const spec of (offer.tools ?? []) as ToolSpec[]) {
