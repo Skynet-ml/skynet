@@ -12,7 +12,7 @@ import postcss, { type Declaration, type Root, type Rule } from "postcss";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { Bell, GitBranch, Plus, X, XCircle, XSquare } from "@/shared/ui/icons";
+import { Bell, GitBranch, Minus, Plus, X, XCircle, XSquare } from "@/shared/ui/icons";
 
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
@@ -51,14 +51,14 @@ function declarations(props: string[], matches: (selector: string) => boolean) {
   return found;
 }
 
-void describe("X and + icons on hover", () => {
+void describe("X, + and - icons on hover", () => {
   before(async () => {
     const result = await postcss([tailwind()]).process(readFileSync(GLOBALS, "utf8"), { from: GLOBALS });
     css = result.root as Root;
   });
 
-  void it("marks every X and + icon, in any button, and no other icon", () => {
-    for (const Icon of [Plus, X, XCircle, XSquare]) {
+  void it("marks every X, + and - icon, in any button, and no other icon", () => {
+    for (const Icon of [Minus, Plus, X, XCircle, XSquare]) {
       const html = renderToStaticMarkup(
         <Button size="icon" autoTooltip={false} aria-label="x">
           <Icon />
@@ -92,15 +92,21 @@ void describe("X and + icons on hover", () => {
     assert.deepEqual(moves.map(({ decl }) => decl.toString()), []);
   });
 
-  void it("gives no X or + its own hover motion in the source", () => {
+  void it("gives no X, + or - its own hover motion in the source", () => {
     const found: string[] = [];
     for (const file of globSync("src/**/*.tsx")) {
       if (file.includes(".test.")) continue;
-      for (const [tag] of readFileSync(file, "utf8").matchAll(/<(?:X|Plus|XCircle|XSquare|FolderPlus)\s[^>]*>/g)) {
+      for (const [tag] of readFileSync(file, "utf8").matchAll(/<(?:X|Plus|Minus|XCircle|XSquare|FolderPlus)\s[^>]*>/g)) {
         if (/(hover|highlighted)[^\s"]*:-?(rotate|scale|translate|animate)-/.test(tag)) found.push(`${file}: ${tag}`);
       }
     }
     assert.deepEqual(found, []);
+  });
+
+  void it("lifts every repository source card on hover, also the ones with a plus icon", () => {
+    const source = readFileSync("src/features/submit/components/v2/RepoTargetCard.tsx", "utf8");
+    const card = source.slice(source.indexOf("function SourceCard("));
+    assert.match(card, /\n\s+"hover:-translate-y-0\.5 /);
   });
 
   void it("moves a choice-card tile on hover only when its icon has a gesture", () => {

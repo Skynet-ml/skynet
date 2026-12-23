@@ -863,7 +863,7 @@ body:has([data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] 
   }
 }
 
-/* X and + icons never move on hover. Shared buttons grow or turn the icon inside
+/* X, + and - icons never move on hover. Shared buttons grow or turn the icon inside
    them with Tailwind's rotate, scale and translate; this rule is outside every
    layer, so it wins over those utilities. */
 svg[data-still-icon] {

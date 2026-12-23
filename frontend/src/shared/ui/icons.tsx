@@ -284,7 +284,7 @@ function bold(Base: Icon): Icon {
 
 const STILL_PROPS = { "data-still-icon": "" };
 
-/** Like `bold`, for the X and + icons: globals.css keeps them from moving on hover, whatever their button does. */
+/** Like `bold`, for the X, + and - icons: globals.css keeps them from moving on hover, whatever their button does. */
 function still(Base: Icon): Icon {
   const Still = forwardRef<SVGSVGElement, IconProps>((props, ref) =>
     createElement(Base, { ref, weight: "bold", ...STILL_PROPS, ...props }),
@@ -500,7 +500,7 @@ export const MagnifyingGlassMinus = /* @__PURE__ */ bold(MagnifyingGlassMinusBas
 export const MagnifyingGlassPlus = /* @__PURE__ */ bold(MagnifyingGlassPlusBase);
 export const Megaphone = /* @__PURE__ */ bold(MegaphoneBase);
 export const Microphone = /* @__PURE__ */ bold(MicrophoneBase);
-export const Minus = /* @__PURE__ */ bold(MinusBase);
+export const Minus = /* @__PURE__ */ still(MinusBase);
 export const MinusCircle = /* @__PURE__ */ bold(MinusCircleBase);
 export const Moon = /* @__PURE__ */ bold(MoonBase);
 export const Package = /* @__PURE__ */ bold(PackageBase);
