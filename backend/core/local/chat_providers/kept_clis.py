@@ -14,7 +14,8 @@ import contextlib
 import os
 import signal
 import tempfile
-from collections import Counter, OrderedDict
+import time
+from collections import Counter, OrderedDict, deque
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -40,11 +41,21 @@ LOST_ENDS_WITH_REPLY = "ends_with_reply"
 LIMIT = 4
 # How long a kept CLI with background tasks may wait for them; Claude Code keeps such a CLI up too.
 TASK_SECONDS = 2 * 60 * 60.0
+# How long a kept CLI counts as working after a task ended, while it did not begin its turn about that end.
+# It need not begin one, as after a stop, so this wait has an end.
+REPLY_SECONDS = 30.0
 
 
 @dataclass(kw_only=True, eq=False)
 class KeptCli:
-    """A chat's CLI that stays up after its turn."""
+    """A chat's CLI that stays up after its turn.
+
+    The rule for each CLI that a turn leaves up: while something in it is unanswered, a watcher reads it or
+    its wake turn starts, and :attr:`works` is true. Unanswered is an open task, a line that the turn did not
+    handle, a task's end with no later turn of the CLI, or a turn that the CLI began by itself. The last two
+    need a CLI with ``on_wake``: without it, the CLI's own turn ends the CLI. The adapter applies the rule when
+    it parks the CLI, and its watcher keeps it up.
+    """
 
     provider_id: str
     # Whether the chat's next turn runs on this process; else :func:`end_before_turn` ends it first.
@@ -69,8 +80,17 @@ class KeptCli:
     # Called when a task ends between turns, and when the CLI ends with work in ``task_calls``, except for a
     # deleted chat or a turn that takes it.
     on_background_end: Callable[[list[BackgroundEnded]], None] | None = None
+    # Lines that the last turn read and did not handle; they come before stdout.
+    unread: deque[bytes] = field(default_factory=deque)
     # Whether the CLI began a turn by itself that no turn streams yet.
     woke: bool = False
+    # Until when the CLI's turn about an ended task is expected, on the monotonic clock.
+    reply_until: float = 0.0
+
+    @property
+    def works(self) -> bool:
+        """Whether the CLI has something unanswered, as the class describes."""
+        return bool(self.open_tasks) or self.woke or time.monotonic() < self.reply_until
 
     async def shut(self) -> None:
         """Stop the CLI as a turn's close does. It runs on the CLI's own event loop."""
@@ -256,7 +276,7 @@ def full_of_work(session_id: str) -> bool:
         Whether an idle CLI has no place.
     """
     others = [entry for sid, entry in kept.items() if sid != session_id]
-    return len(others) >= LIMIT and all(entry.open_tasks or entry.woke for entry in others)
+    return len(others) >= LIMIT and all(entry.works for entry in others)
 
 
 def park(session_id: str, entry: KeptCli, wait_seconds: float) -> None:
@@ -273,8 +293,8 @@ def park(session_id: str, entry: KeptCli, wait_seconds: float) -> None:
     if old is not None:
         end_soon(old)
     while len(kept) > LIMIT:
-        # A CLI whose background tasks still run goes last, so its tasks are not cut off.
-        idle = [sid for sid, other in kept.items() if not other.open_tasks and not other.woke]
+        # A CLI that still works goes last, so its tasks and its reply are not cut off.
+        idle = [sid for sid, other in kept.items() if not other.works]
         victim = idle[0] if idle else next(iter(kept))
         lose(victim, kept[victim], LOST_TOO_MANY)
 
@@ -339,16 +359,6 @@ async def retire_provider(provider_id: str) -> None:
             kill(entry)
 
 
-def start_wake(entry: KeptCli) -> None:
-    """Call a kept CLI's ``on_wake`` and keep the turn that it starts.
-
-    Args:
-        entry: The kept CLI that began a turn by itself.
-    """
-    if entry.on_wake is not None:
-        entry.wake = entry.on_wake()
-
-
 def woken(session_id: str) -> bool:
     """Tell whether a chat's kept CLI began a turn by itself that no turn streams yet.
 
@@ -372,7 +382,7 @@ def open_background_calls() -> set[str]:
 
 
 def works(provider_id: str) -> bool:
-    """Tell whether a kept CLI runs background work or a turn of its own that a chat still waits for.
+    """Tell whether a kept CLI has something unanswered that a chat still waits for (:attr:`KeptCli.works`).
 
     It leaves out a CLI whose wake turn ended and did not take it. Nobody reads that CLI, so its state
     cannot change before the chat's next message, and it would count as work until its time limit.
@@ -384,7 +394,7 @@ def works(provider_id: str) -> bool:
         Whether one does.
     """
     return any(
-        (entry.open_tasks or entry.woke) and not (entry.wake is not None and entry.wake.done())
+        entry.works and not (entry.wake is not None and entry.wake.done())
         for entry in list(kept.values())
         if entry.provider_id == provider_id
     )

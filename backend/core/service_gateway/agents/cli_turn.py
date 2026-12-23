@@ -621,7 +621,7 @@ def end_chat_cli(conversation_id: str) -> None:
     for cli in running:
         # An interrupted turn stops its CLI instead of keeping it.
         with contextlib.suppress(RuntimeError):
-            asyncio.run_coroutine_threadsafe(cli.provider.interrupt(), cli.loop)
+            asyncio.run_coroutine_threadsafe(cli.provider.interrupt(), cli.loop).add_done_callback(log_failure)
     if session_id is not None:
         end_session(session_id)
 

@@ -19,7 +19,8 @@ CANCEL_WAIT_SECONDS = 5.0
 def log_failure(task: asyncio.Future[Any] | concurrent.futures.Future[Any], level: int = logging.ERROR) -> None:
     """Log the error of a task that nobody reads any more, as its done callback.
 
-    Without it, asyncio logs "Task exception was never retrieved" at a random later time.
+    Without it, asyncio logs "Task exception was never retrieved" at a random later time, and the error of a
+    task that another thread started is never logged.
 
     Args:
         task: The ended task, or the future of a coroutine that another thread started.
