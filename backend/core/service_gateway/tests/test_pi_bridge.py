@@ -1020,3 +1020,35 @@ async def test_real_pi_loads_the_tool_bridge_and_calls_a_tool() -> None:
     tools = {tool["function"]["name"] for tool in handlers.bodies[0]["tools"]}
     assert tools == {"get_x", "submit"}
     assert handlers.bodies[1]["messages"][-1] == {"role": "tool", "content": "x=a", "tool_call_id": "c1"}
+
+
+async def test_a_script_step_past_the_body_limit_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The bridge stops reading a too large body, says why, and never runs the step.
+
+    Args:
+        monkeypatch: Lowers the limit.
+    """
+    steps: list[dict[str, Any]] = []
+
+    class _Scripts(_Handlers):
+        """Handlers of a turn with code mode."""
+
+        async def code_step(self, body: dict[str, Any]) -> dict[str, Any]:
+            """Note the step.
+
+            Args:
+                body: The step.
+
+            Returns:
+                An empty answer.
+            """
+            steps.append(body)
+            return {"ok": True}
+
+    monkeypatch.setattr(pi_bridge, "MAX_CODE_BODY_BYTES", 100)
+    async with _client(_BridgeApp(_Scripts(), _TOKEN)) as client:
+        assert (await client.post("/code", json={"step": "a"})).json() == {"ok": True}
+        refused = await client.post("/code", json={"step": "b", "text": "x" * 200})
+    assert refused.status_code == 413
+    assert "too much data" in refused.json()["error"]
+    assert steps == [{"step": "a"}]

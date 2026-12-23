@@ -319,6 +319,41 @@ def test_turn_forwards_chosen_model(
     assert seen["model_config"].extra == {"reasoning_effort": "high"}
 
 
+def test_the_first_message_fixes_the_code_mode_of_a_chat(
+    persistence_client: tuple[TestClient, Engine],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A later change of the setting reaches new chats only, so the tools of a chat never change."""
+    client, engine = persistence_client
+    _fund(engine)
+    seen: list[bool] = []
+
+    async def capture_stream(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record the forwarded mode and finish in one turn."""
+        seen.append(kwargs["code_mode"])
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", capture_stream)
+
+    def send(code_mode: bool, conversation_id: str | None) -> str:
+        """Send one message and return the chat's id."""
+        response = client.post(
+            "/optimizations/generalist-agent",
+            json={"user_message": "hi", "code_mode": code_mode, "conversation_id": conversation_id},
+            headers={"Authorization": f"Bearer {_session_token()}"},
+        )
+        assert response.status_code == 200
+        with Session(engine) as session:
+            rows = session.query(AgentConversationModel).order_by(AgentConversationModel.created_at.desc())
+            return conversation_id or str(rows[0].id)
+
+    for first in (True, False):
+        chat = send(first, None)
+        send(not first, chat)
+
+    assert seen == [True, True, False, False]
+
+
 def test_turn_rejects_unknown_model(
     persistence_client: tuple[TestClient, Engine],
     monkeypatch: pytest.MonkeyPatch,

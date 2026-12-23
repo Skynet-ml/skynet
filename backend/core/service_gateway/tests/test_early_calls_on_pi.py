@@ -16,6 +16,7 @@ from ..agents import pi_react
 from ..agents.code_mode import RUN_CODE_TOOL, CodeMode, observe_calls
 from ..agents.generalist import _NO_SCRIPT_TOOLS, ApprovalRegistry, _wrap_tool_with_approval
 from ..agents.pi_react import run_react_turn_on_pi
+from ..agents.repo_browser import script_reads
 from ..agents.speculative_calls import EarlyCalls, early_events, guessing
 from .test_code_mode import _READ, _REAL_PI, _REPLY, _WRITE, _needs_pi, _program
 from .test_pi_react import _ScriptedLM
@@ -62,6 +63,7 @@ class _Run:
         """Start with one file."""
         self.files = {"a": "b", "b": "text b", "c": "text c"}
         self.runs: list[tuple[str, str, bool]] = []
+        self.in_script: list[bool] = []
         self.events: list[dict[str, Any]] = []
         self.read_by_model: list[str] = []
         self.early: EarlyCalls | None = None
@@ -83,6 +85,7 @@ class _Run:
                 Its text.
             """
             self.runs.append(("read", path, guessing()))
+            self.in_script.append(script_reads.get())
             text = self.files[path]
             await asyncio.sleep(0.05)
             return text
@@ -127,21 +130,26 @@ class _Run:
 
 
 async def _turn(
-    monkeypatch: pytest.MonkeyPatch, step: Any, *, speculative_calls: bool = True, code_mode: bool = False
+    monkeypatch: pytest.MonkeyPatch,
+    *steps: Any,
+    speculative_calls: bool = True,
+    code_mode: bool = False,
+    **options: Any,
 ) -> _Run:
-    """Run one step and the final reply.
+    """Run the steps and the final reply.
 
     Args:
         monkeypatch: Keeps a reference to the turn's early calls.
-        step: The scripted calls of the first reply.
+        *steps: The scripted calls of each reply.
         speculative_calls: The setting.
         code_mode: The code mode setting.
+        **options: More options of code mode.
 
     Returns:
         The record of the turn.
     """
     turn = _Run()
-    lm = _StreamingLM([step, ("submit", {_REPLY: "done"})])
+    lm = _StreamingLM([*steps, ("submit", {_REPLY: "done"})])
 
     class Kept(EarlyCalls):
         """The turn's store, kept for the test."""
@@ -165,11 +173,11 @@ async def _turn(
         input_field="user_message",
         binary=str(_REAL_PI),
         pending_skip=frozenset(),
-        code_mode=CodeMode(turn.events.append, _NO_SCRIPT_TOOLS) if code_mode else None,
+        code_mode=CodeMode(turn.events.append, _NO_SCRIPT_TOOLS, **options) if code_mode else None,
         speculative_calls=speculative_calls,
     )
     assert reply == "done"
-    turn.read_by_model = [message["content"] for message in lm.requests[1]["messages"] if message["role"] == "tool"]
+    turn.read_by_model = [message["content"] for message in lm.requests[-1]["messages"] if message["role"] == "tool"]
     return turn
 
 
@@ -182,7 +190,7 @@ def _script(code: str) -> tuple[str, dict[str, Any]]:
     Returns:
         The scripted step.
     """
-    return (RUN_CODE_TOOL, {"title": "t", "code": code})
+    return (RUN_CODE_TOOL, {"description": "t", "code": code})
 
 
 # The model still writes this while the early calls run.
@@ -250,18 +258,76 @@ return all.join("+");"""
 
 
 async def test_a_partial_script_never_writes_or_leaves_a_trace(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A write runs once, in the real script; the read after it is new; the stored value counts once.
+    """A write runs once, in the real script; the read after it is new; the variable counts once.
 
     Args:
         monkeypatch: Keeps the store.
     """
-    code = f"""store("n", (load("n") ?? 0) + 1);
+    code = f"""globalThis.n = (globalThis.n ?? 0) + 1;
 const old = await tools.{_READ}({{ path: "b" }});
 await tools.{_WRITE}({{ path: "b" }});
-const now = await tools.{_READ}({{ path: "b" }});{_REST}return [load("n"), old, now].join("|");"""
+const now = await tools.{_READ}({{ path: "b" }});{_REST}return [n, old, now].join("|");"""
     turn = await _turn(monkeypatch, _script(code), code_mode=True)
     assert "1|text b|changed" in turn.read_by_model[-1]
     assert turn.runs == [("read", "b", True), ("write", "b", False), ("read", "b", False)]
+
+
+async def test_a_partial_script_starts_from_the_variables_of_earlier_scripts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The trial sees what an earlier script left, and what it changes there does not stay.
+
+    Args:
+        monkeypatch: Keeps the store.
+    """
+    first = 'const names = ["a", "b"];\nlet count = 1;\ncount'
+    second = f"""count += 1;
+const texts = await Promise.all(names.map((path) => {_READ}({{ path }})));{_REST}[count, ...texts].join("|")"""
+    turn = await _turn(monkeypatch, _script(first), _script(second), code_mode=True)
+    assert sorted(turn.runs) == [("read", "a", True), ("read", "b", True)]
+    assert "2|b|text b" in turn.read_by_model[-1]
+
+
+async def test_a_plain_tool_name_starts_early_as_a_script_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The early read knows that a script asked for it, so it gives the same result as the real call.
+
+    Args:
+        monkeypatch: Keeps the store.
+    """
+    turn = await _turn(monkeypatch, _script(f'const text = await {_READ}({{ path: "b" }});{_REST}text'), code_mode=True)
+    assert turn.runs == [("read", "b", True)]
+    assert turn.in_script == [True]
+    normal = await _turn(monkeypatch, [(_READ, {"path": "a"}), (_READ, {"path": "b"})])
+    assert normal.in_script == [False, False]
+
+
+async def test_a_refused_script_takes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The early reads of a script that Auto or the user refused stay out of the chat and the history.
+
+    Args:
+        monkeypatch: Keeps the store.
+    """
+
+    async def refuse(_run: str, _description: str, _code: str) -> str:
+        """Refuse each script, after its early calls ended.
+
+        Args:
+            _run: The script's id.
+            _description: What it does.
+            _code: Its code.
+
+        Returns:
+            The reason.
+        """
+        await asyncio.sleep(0.1)
+        return "Not this script."
+
+    code = f'const text = await {_READ}({{ path: "c" }});{_REST}text'
+    turn = await _turn(monkeypatch, _script(code), code_mode=True, review=refuse)
+    assert turn.runs == [("read", "c", True)]
+    assert turn.rows() == []
+    assert "Not this script." in turn.read_by_model[-1]
+    assert "text c" not in json.dumps([turn.events, turn.read_by_model])
+    assert turn.early is not None
+    assert (turn.early.hits, turn.early.wasted) == (0, 1)
 
 
 async def test_an_unused_guess_stays_hidden(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -45,6 +45,7 @@ from sqlalchemy.orm import Session
 from ...api.model_catalog import REASONING_EFFORTS, CatalogModel
 from ...storage.models import AgentApprovalModel
 from .agent_program import SUBMIT_TOOL, AgentProgram
+from .code_mode import CodeMode
 from .host_shell import USE_FOLDER_TOOL
 from .pi_bridge import joined_turn_stop, turn_stopped
 from .pi_react import run_react_program_on_pi
@@ -626,7 +627,8 @@ def tag_parent(emit: Callable[[dict[str, Any]], None]) -> Callable[[dict[str, An
         """
         parent = _PARENT_CALL.get()
         if parent and event.get("event") in ("tool_start", "tool_end") and isinstance(event.get("data"), dict):
-            event = {**event, "data": {**event["data"], "parent_id": parent}}
+            # A row that already has a parent belongs to a code-mode script of the subagent.
+            event = {**event, "data": {"parent_id": parent, **event["data"]}}
         emit(event)
 
     return tagged
@@ -775,6 +777,7 @@ def subagent_tool(
     environment: list[str] | None = None,
     owner: str | None = None,
     run_cli: CliRunner | None = None,
+    code_mode: Callable[[Callable[[dict[str, Any]], None]], CodeMode] | None = None,
 ) -> dspy.Tool:
     """Build the ``subagent`` tool of one chat turn.
 
@@ -796,6 +799,8 @@ def subagent_tool(
         run_cli: Runs a subagent on a host CLI model as a child CLI turn: it
             gets the subagent's program, task, model, effort and transcript
             emitter, and returns the CLI's reply. ``None`` refuses a host CLI pick.
+        code_mode: Builds the ``run_code`` tool of one subagent, with its own variables, from
+            the emitter of its rows. ``None`` when the chat has code mode off.
 
     Returns:
         The tool.
@@ -865,6 +870,15 @@ def subagent_tool(
         Returns:
             The subagent's report.
         """
+
+        def child_emit(event: dict[str, Any]) -> None:
+            """Send an event of the subagent's scripts under the subagent's row.
+
+            Args:
+                event: The stream event.
+            """
+            emit({**event, "data": {"parent_id": call_id, **event["data"]}})
+
         lm = build_lm(config)
         if before_call is not None:
             _check_before_each_call(lm, before_call)
@@ -875,6 +889,7 @@ def subagent_tool(
             input_field="task",
             binary=binary,
             emit=transcript_of(call_id, native_rows=False),
+            code_mode=code_mode(child_emit) if code_mode is not None else None,
         )
         return str(outputs.get("report") or "") if isinstance(outputs, dict) else outputs
 

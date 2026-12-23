@@ -1,0 +1,156 @@
+"""Tests for the script state of a chat (code mode, SKY-1390)."""
+
+from __future__ import annotations
+
+import zlib
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from sqlalchemy import Engine, create_engine, delete, select, update
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+from .. import code_state as code_state_module
+from ..code_state import OUTPUTS_MAX, CodeState, SavedMachine
+from ..models import AgentCodeStateModel, AgentConversationModel, Base
+
+
+@pytest.fixture
+def engine() -> Engine:
+    """Build an in-memory database with two chats of one user.
+
+    Returns:
+        The engine.
+    """
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all(AgentConversationModel(id=chat, username="alice", title="t") for chat in ("a", "b"))
+        session.commit()
+    return engine
+
+
+def _make_old(engine: Engine, chat: str) -> None:
+    """Move a chat's rows past the time limit.
+
+    Args:
+        engine: The database.
+        chat: The chat.
+    """
+    old = datetime.now(UTC) - timedelta(days=code_state_module.STATE_DAYS, minutes=1)
+    with Session(engine) as session:
+        session.execute(
+            update(AgentCodeStateModel).where(AgentCodeStateModel.conversation_id == chat).values(updated_at=old)
+        )
+        session.commit()
+
+
+def test_the_machine_belongs_to_one_chat(engine: Engine) -> None:
+    """A chat reads its own last machine, and never the machine of another chat.
+
+    Args:
+        engine: The database.
+    """
+    CodeState(engine, "a", "alice").save(SavedMachine("k1", b"one"))
+    CodeState(engine, "a", "alice").save(SavedMachine("k2", b"two"))
+    assert CodeState(engine, "a", "alice").load() == SavedMachine("k2", b"two")
+    assert CodeState(engine, "b", "alice").load() is None
+
+
+def test_a_machine_past_the_size_limit_is_not_stored(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The next turn learns that the variables are gone.
+
+    Args:
+        engine: The database.
+        monkeypatch: Lowers the limit.
+    """
+    monkeypatch.setattr(code_state_module, "MAX_STATE_BYTES", 3)
+    CodeState(engine, "a", "alice").save(SavedMachine("k", b"one"))
+    CodeState(engine, "a", "alice").save(SavedMachine("k", b"four"))
+    assert CodeState(engine, "a", "alice").load() == SavedMachine("k", None)
+
+
+def test_old_state_ends(engine: Engine) -> None:
+    """An old machine does not come back, and the next save of any chat deletes old rows.
+
+    Args:
+        engine: The database.
+    """
+    CodeState(engine, "a", "alice").save(SavedMachine("k", b"one"))
+    CodeState(engine, "a", "alice").write_output("code-output/1.txt", "text")
+    _make_old(engine, "a")
+    assert CodeState(engine, "a", "alice").load() == SavedMachine("k", None)
+    CodeState(engine, "b", "alice").save(SavedMachine("k", b"two"))
+    with Session(engine) as session:
+        assert session.scalars(select(AgentCodeStateModel.conversation_id)).all() == ["b"]
+
+
+def test_a_chat_keeps_its_last_outputs(engine: Engine) -> None:
+    """The text comes back whole, only in its chat, and the oldest texts leave.
+
+    Args:
+        engine: The database.
+    """
+    state = CodeState(engine, "a", "alice")
+    state.save(SavedMachine("k", b"one"))
+    for number in range(OUTPUTS_MAX + 2):
+        state.write_output(f"code-output/{number}.txt", f"שלום {number}")
+    assert state.read_output("code-output/0.txt") is None
+    assert state.read_output("code-output/2.txt") == "שלום 2"
+    assert state.read_output(f"code-output/{OUTPUTS_MAX + 1}.txt") == f"שלום {OUTPUTS_MAX + 1}"
+    assert CodeState(engine, "b", "alice").read_output("code-output/2.txt") is None
+    assert state.read_output("") is None
+    assert state.load() == SavedMachine("k", b"one")
+
+
+def test_a_repeated_text_cannot_grow_past_the_limit(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The limit counts the text, not its compressed size, and an older large row is cut when it is read.
+
+    Args:
+        engine: The database.
+        monkeypatch: Lowers the limit.
+    """
+    monkeypatch.setattr(code_state_module, "MAX_STATE_BYTES", 1000)
+    state = CodeState(engine, "a", "alice")
+    state.write_output("1", "a" * 100_000)
+    text = state.read_output("1")
+    assert text is not None
+    assert len(text) <= 1000
+    assert text.endswith("too long.]")
+    with Session(engine) as session:
+        for name, data in (("2", zlib.compress(b"b" * 100_000)), ("3", b"not compressed")):
+            session.add(AgentCodeStateModel(conversation_id="a", name=name, key="", data=data))
+        session.commit()
+    assert state.read_output("2") == "b" * 1000
+    assert state.read_output("3") is None
+
+
+@pytest.mark.parametrize("change", ["transfer", "delete"])
+def test_a_script_that_ends_after_its_chat_left_the_user_writes_nothing(engine: Engine, change: str) -> None:
+    """The next owner never gets the variables or the output of the old one, and a deleted chat gets no rows.
+
+    Args:
+        engine: The database.
+        change: What happened to the chat while the script ran.
+    """
+    state = CodeState(engine, "a", "alice")
+    state.save(SavedMachine("k", b"one"))
+    state.write_output("1", "secret")
+    with Session(engine) as session:
+        if change == "transfer":
+            session.execute(
+                update(AgentConversationModel).where(AgentConversationModel.id == "a").values(username="bob")
+            )
+        else:
+            session.execute(delete(AgentConversationModel).where(AgentConversationModel.id == "a"))
+        session.commit()
+    assert state.load() is None
+    assert state.read_output("1") is None
+    with Session(engine) as session:
+        session.execute(delete(AgentCodeStateModel))
+        session.commit()
+    state.save(SavedMachine("k", b"two"))
+    state.write_output("2", "secret")
+    assert CodeState(engine, "a", "bob").load() is None
+    with Session(engine) as session:
+        assert session.scalars(select(AgentCodeStateModel.name)).all() == []

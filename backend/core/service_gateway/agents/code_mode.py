@@ -1,19 +1,22 @@
 """Let the model call its tools from one script instead of one reply at a time.
 
 With code mode on, the model gets one ``run_code`` tool in place of most tool
-schemas. It writes JavaScript that calls the tools as functions, so reads
-overlap, a loop needs no model call per step, and only what the script prints
-or returns enters the context.
+schemas. It writes JavaScript that calls the tools as functions, so calls
+overlap, a loop needs no model call per step, and only what the script logs
+or ends with enters the context.
 
 * **Where the code runs.** In a QuickJS WebAssembly machine inside the turn's
   Pi process (``pi_extensions/skynet-code-mode.ts``), on hosted and on desktop.
-  It has no files, network, environment, timers or modules. Its only way out is
-  a tool call that comes back here through the turn's bridge.
+  It has no files, network, environment or modules. Its only way out is a tool
+  call that comes back here through the turn's bridge.
 * **What a nested call may do.** The same as a direct call: it runs the
   program's own tool object, so the chat mode, the approval card, the
-  auto-review and the audit rows apply. Tools that ask the user stay direct.
-* **Order.** Read-only calls overlap. A write waits for every earlier call and
-  runs alone.
+  auto-review and the audit rows apply. In Auto the whole script also passes
+  the review before it runs.
+* **Order.** Calls start in the script's order and overlap. Calls that change
+  the same shared thing run one after the other (``resource``).
+* **State.** The machine's memory stays between the scripts of one chat. A
+  turn saves it at its end, and the next turn of that chat loads it.
 * **Fallback.** The model sees ``run_code`` only after the extension reports
   that the machine works. Without that report the turn keeps its normal tools.
 """
@@ -21,70 +24,182 @@ or returns enters the context.
 from __future__ import annotations
 
 import asyncio
-import json
+import base64
+import logging
 import re
 import threading
 import time
-from collections.abc import Awaitable, Callable, Collection
+from collections import Counter, defaultdict, deque
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection
+from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
-from dspy.adapters.base import _tool_result_content
-
-from .deferred_tools import CORE_TOOLS, _score
+from .code_mode_text import (
+    MAX_OUTPUT_CHARS,
+    OUTPUT_FOLDER,
+    REPORTED_CALLS,
+    as_text,
+    call_report,
+    cut,
+    plain,
+    result_text,
+    row_outcome,
+    spec_parameters,
+    tool_description,
+)
+from .deferred_tools import _score
 from .pi_bridge import joined_turn_stop, turn_stopped
 from .read_only_tools import READ_ONLY_TOOLS
 from .repo_browser import script_reads
+from .tool_images import result_images
+
+logger = logging.getLogger(__name__)
 
 RUN_CODE_TOOL = "run_code"
 # The ``kind`` of the script's chat row; its nested rows name it as their parent.
 CODE_ROW_KIND = "code"
+# The row of ``searchTools`` and ``describeTool``.
+_SEARCH_ROW = "search_tools"
+# :data:`.subagents.SUBAGENT_TOOL`, which imports this module's caller. Its row holds its own transcript.
+_SUBAGENT = "subagent"
 
 # Both limits hold twice: the extension gets them from here and keeps a call past them from becoming
 # a request, and this module refuses what still arrives. Searches count too.
-MAX_CALLS = 100
-MAX_CONCURRENT_CALLS = 8
-# The time that a script waits for the user does not count toward either limit.
+MAX_CALLS = 50_000
+MAX_CONCURRENT_CALLS = 10
+# The time that a script waits for the user does not count.
 SCRIPT_SECONDS = 600.0
-# How long a script may compute with no tool call open; a longer time is an endless loop.
-COMPUTE_SECONDS = 30.0
-MAX_OUTPUT_CHARS = 24_000
-# A longer list costs more on every request than a search does on some turns.
-_DECLARATION_CHARS = 8_000
+# How long a script may compute by itself; the machine keeps this clock.
+COMPUTE_MS = 30_000
+COMPUTE_MAX_MS = 600_000
+# One backend process holds the machines of many users; the Mac app has one.
+_HOSTED_MEMORY = 256 * 1024 * 1024
+_LOCAL_MEMORY = 1024 * 1024 * 1024
+MAX_STATE_BYTES = 8 * 1024 * 1024
+STATE_DAYS = 7
+MAX_IMAGES = 8
+# Past these, a row waits: the chat and its history show the first and the last calls and a count.
+SHOWN_CALLS = 100
+LAST_CALLS = 20
 _SEARCH_RESULTS = 8
+_SEARCH_MAX = 25
+_INPUT_CHARS = 6_000
+_SEARCH_CHARS = 13_000
+_DESCRIBE_CHARS = 4_000
+_DESCRIBE_CONNECTOR_CHARS = 20_000
 _TICK_SECONDS = 0.25
 _CANCEL_WAIT_SECONDS = 12.0
 
-_DESCRIPTION = """\
-Run a JavaScript script that calls your tools. Use it for every task that needs more than one tool call, and to \
-filter a large result. Call a tool directly only when it is in your tool list.
+# What :class:`CodeMode`'s ``resource`` names for a call that no other call may overlap.
+EVERYTHING = "*"
 
-Rules for the script:
-- It is the body of an async function. Use `await`, and end with `return value`. `text(value)` and `console.log` \
-also print. You see only what the script returns or prints, so return the facts that you need, not whole results.
-- `tools.name({...})` calls a tool and gives its result: a string, or the parsed value of a JSON result. The result \
-types are not declared, so look at a small sample before you depend on a shape.
-- Start independent reads together with `await Promise.all([...])`. Calls that change something run one at a time, \
-in the order you start them. Await every call: a call that is still open when the script ends is cancelled.
-- A failed or declined call throws an Error. Catch it, or use `Promise.allSettled`, when the other results still \
-matter. Never repeat a call that the user declined.
-- There are no files, network, modules, timers or environment. Only the tools reach the outside.
-- Variables end with the script. `store(key, value)` keeps JSON data for a later script of this turn, and \
-`load(key)` reads it.
-- A script may make {calls} calls and run {minutes} minutes.
-- Where your instructions name a tool that is not in your tool list, call it here as `tools.name({...})`.
+_LOST = (
+    "The variables and functions of the scripts before this one are gone, because {why}. "
+    "Build again what you still need."
+)
+_RESETS = {
+    "stop": "This script did not stop in time, so its variables are lost. Those of earlier scripts stay.",
+    "memory": (
+        "The script used all the memory of the machine. Look for a loop with no end, or keep less in variables. "
+        "Its own variables are lost; those of earlier scripts stay."
+    ),
+    "crash": "The machine restarted, so the variables of this script are lost. Those of earlier scripts stay.",
+}
 
-Tools:
-"""
 
-_CHECK_FIRST = "A call that is ok took effect. For a call that may have taken effect, check the present state before you repeat it."
+@dataclass(frozen=True)
+class SavedMachine:
+    """The machine's memory after a chat's last script."""
 
-_MORE_TOOLS = """
+    # Names the build of the machine that wrote ``data``; another build cannot read it.
+    key: str
+    # ``None`` when it was too large to keep or too old.
+    data: bytes | None
 
-More tools, by name only. `await tools.search_tools({query: "words or exact names"})` returns their declarations; \
-print them before you call one:
-"""
+
+class StateStore(Protocol):
+    """Where a chat keeps its machine; :class:`core.storage.code_state.CodeState` is the real one."""
+
+    def load(self) -> SavedMachine | None:
+        """Read the machine of the chat's last script.
+
+        Returns:
+            The machine, or ``None`` when the chat ran no script.
+        """
+        ...
+
+    def save(self, machine: SavedMachine) -> None:
+        """Keep a machine for the chat's next turn.
+
+        Args:
+            machine: The machine.
+        """
+        ...
+
+    def write_output(self, name: str, text: str) -> None:
+        """Keep the full text of a result that was cut.
+
+        Args:
+            name: Its path, as the model reads it.
+            text: The text.
+        """
+        ...
+
+    def read_output(self, name: str) -> str | None:
+        """Read such a text.
+
+        Args:
+            name: Its path.
+
+        Returns:
+            The text, or ``None`` when it is not there.
+        """
+        ...
+
+
+class _TurnStore:
+    """The store of a run that has no saved chat: it ends with the turn."""
+
+    def __init__(self) -> None:
+        """Start empty."""
+        self._outputs: dict[str, str] = {}
+
+    def load(self) -> SavedMachine | None:
+        """Say that no script ran.
+
+        Returns:
+            ``None``.
+        """
+        return None
+
+    def save(self, machine: SavedMachine) -> None:
+        """Drop the machine, because no later turn can read it.
+
+        Args:
+            machine: The machine.
+        """
+
+    def write_output(self, name: str, text: str) -> None:
+        """Keep a full text until the turn ends.
+
+        Args:
+            name: Its path.
+            text: The text.
+        """
+        self._outputs[name] = text
+
+    def read_output(self, name: str) -> str | None:
+        """Read such a text.
+
+        Args:
+            name: Its path.
+
+        Returns:
+            The text, or ``None``.
+        """
+        return self._outputs.get(name)
 
 
 @dataclass
@@ -96,11 +211,20 @@ class _Call:
     name: str
     # waiting, running, ok, error, skipped (it never started) or unsure (it was interrupted).
     state: str = "waiting"
-    asks_user: bool = False
+    # The approvals that this call waits for: its own, and those of a subagent that it started.
+    asking: set[str] = field(default_factory=set)
+    # The id of the call's own chat row; a subagent sends the rows of its tools too.
+    row: str = ""
+    # The call of another script that runs the subagent that this script belongs to.
+    outer: _Call | None = None
     # The stop came while the call waited for the user; an approval in that moment clears it.
     held: bool = False
     # Set by a ``tool_end`` with an error status: some tools return their error as a value.
     failed: bool = False
+    # What the script got, for the report of a script that stopped.
+    result: str = ""
+    # The row's events while the chat does not show the call; ``None`` when it does.
+    hidden: list[dict[str, Any]] | None = None
     work: asyncio.Future[Any] | None = None
 
     @property
@@ -114,7 +238,7 @@ class _Call:
 
     @property
     def reads(self) -> bool:
-        """Report whether the call may overlap other reads.
+        """Report whether the call changes nothing.
 
         Returns:
             ``True`` for a read-only tool.
@@ -145,24 +269,56 @@ class _Script:
 
     id: str
     loop: asyncio.AbstractEventLoop
+    # Only the open calls: a script can make thousands.
     calls: dict[int, _Call] = field(default_factory=dict)
+    ended_calls: deque[tuple[str, str]] = field(default_factory=lambda: deque(maxlen=REPORTED_CALLS))
+    used: Counter[str] = field(default_factory=Counter)
+    next_seq: int = 0
+    active: int = 0
     # Tells the tool threads of this script, and no others, to give up.
     stop: threading.Event = field(default_factory=threading.Event)
     changed: asyncio.Condition = field(default_factory=asyncio.Condition)
     searches: int = 0
+    refused: list[str] = field(default_factory=list)
+    refusals: int = 0
+    images: list[tuple[str, str]] = field(default_factory=list)
+    more_images: int = 0
+    shown: Counter[bool] = field(default_factory=Counter)
+    # The rows of the last calls that the chat does not show yet.
+    last: deque[list[dict[str, Any]]] = field(default_factory=lambda: deque(maxlen=LAST_CALLS))
+    started: float = field(default_factory=time.monotonic)
+    # The part of the time limit that is used, and when that was last measured.
+    spent: float = 0.0
+    measured: float = field(default_factory=time.monotonic)
+    # Held while the user decides on one call, so a script never shows two approval cards at a time.
+    decision: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # A call that changes what every other call works in runs alone.
+    alone: bool = False
     # Why the script had to stop: the text for the model, and the state that the chat row words itself.
     reason: str = ""
     stopped_as: str = ""
     ended: bool = False
+
+    def tick(self) -> bool:
+        """Count the time since the last tick, except while the user decides on a call.
+
+        Returns:
+            ``True`` when the script used all its time.
+        """
+        now = time.monotonic()
+        passed, self.measured = now - self.measured, now
+        if not any(call.asking for call in self.calls.values()):
+            self.spent += passed
+        return self.spent > SCRIPT_SECONDS
 
     def halt(self, reason: str, stopped_as: str) -> None:
         """Stop the script and every call that is still open.
 
         Args:
             reason: What the model reads.
-            stopped_as: The row's state: ``declined``, ``time`` or ``compute``.
+            stopped_as: The row's state: ``declined`` or ``time``.
         """
-        if self.reason or self.ended:
+        if self.reason:
             return
         self.reason, self.stopped_as = reason, stopped_as
         self.stop_open()
@@ -177,7 +333,7 @@ class _Script:
         self.stop.set()
         for call in self.calls.values():
             if call.open and call.work is not None:
-                call.held = call.asks_user
+                call.held = bool(call.asking)
                 if call.held or call.state == "waiting":
                     call.work.cancel()
 
@@ -188,25 +344,16 @@ class _Script:
             if call.open and call.work is not None:
                 call.work.cancel()
 
-    def may_start(self, call: _Call) -> bool:
-        """Report whether a call's turn came.
-
-        Two requests can arrive in the wrong order, so a call also waits
-        until every call before it arrived.
+    def refuse(self, name: str, why: str) -> None:
+        """Note a call that was refused, for the script's result.
 
         Args:
-            call: The waiting call.
-
-        Returns:
-            Whether it can run now.
+            name: The tool.
+            why: The reason.
         """
-        if any(seq not in self.calls for seq in range(call.seq)):
-            return False
-        before = [other for other in self.calls.values() if other.seq < call.seq and other.open]
-        if not call.reads:
-            return not before
-        running = sum(other.state == "running" for other in self.calls.values())
-        return running < MAX_CONCURRENT_CALLS and all(other.reads for other in before)
+        self.refusals += 1
+        if len(self.refused) < REPORTED_CALLS:
+            self.refused.append(f"{name}: {cut(why, 500)}")
 
 
 _CURRENT: ContextVar[_Call | None] = ContextVar("code_mode_call", default=None)
@@ -223,7 +370,8 @@ def observe_calls(emit: Callable[[dict[str, Any]], None]) -> Callable[[dict[str,
         emit: The turn's emitter.
 
     Returns:
-        An emitter that also puts the script's id on its nested tool rows.
+        An emitter that also puts the script's id on its nested tool rows, and
+        keeps back the rows of a script that makes very many calls.
     """
 
     def observed(event: dict[str, Any]) -> None:
@@ -238,47 +386,140 @@ def observe_calls(emit: Callable[[dict[str, Any]], None]) -> Callable[[dict[str,
             emit(event)
             return
         kind = event.get("event")
-        if kind in ("tool_start", "tool_end"):
+        row_id = str(data.get("id") or "")
+        waiting: _Call | None = call
+        while waiting is not None:
+            if kind == "pending_approval":
+                waiting.asking.add(row_id)
+            elif kind in ("approval_resolved", "tool_end"):
+                waiting.asking.discard(row_id)
+            waiting = waiting.outer
+        row = kind in ("tool_start", "tool_end")
+        if row and not call.row and not data.get("parent_id"):
+            call.row = row_id
+        if data.get("parent_id") or (row_id and row_id != call.row):
+            # A subagent of this call sent it, so its row and its decision are the subagent's.
+            emit(event)
+            return
+        if row:
             event = {**event, "data": {**data, "parent_id": call.script.id}}
         if kind == "tool_end":
             call.failed = data.get("status") == "error"
-        call.asks_user = kind == "pending_approval" or (
-            call.asks_user and kind not in ("approval_resolved", "tool_end")
-        )
         if kind == "approval_resolved" and data.get("approved"):
             call.held = False
+        if call.hidden is not None and row:
+            call.hidden.append(event)
+            return
+        if call.hidden is not None and kind == "pending_approval":
+            # The card needs its row, however many rows the chat shows.
+            for held in call.hidden:
+                emit(held)
+            call.hidden = None
         emit(event)
-        if kind == "approval_resolved" and data.get("approved") is False and not data.get("note"):
-            # A decline with a note answers that one call; without one the user wants the work to stop.
-            reason = f"The user declined {call.name}, and that stopped the script. Do not try the call again."
-            call.script.loop.call_soon_threadsafe(lambda: call.script.halt(reason, "declined"))
+        if kind == "approval_resolved" and data.get("approved") is False:
+            note = str(data.get("note") or "")
+            call.script.refuse(call.name, f"the user declined it{f' and wrote: {note}' if note else ''}")
+            if not note:
+                # A decline with a note answers that one call; without one the user wants the work to stop.
+                reason = f"The user declined {call.name}, and that stopped the script. Do not try the call again."
+                call.script.loop.call_soon_threadsafe(lambda: call.script.halt(reason, "declined"))
 
     return observed
+
+
+@asynccontextmanager
+async def one_decision() -> AsyncGenerator[None]:
+    """Let the user decide on one call of a script at a time.
+
+    Outside a script it does nothing, as the turn runs such calls one by one.
+
+    Yields:
+        ``None``, when it is this call's turn to ask.
+    """
+    call = _CURRENT.get()
+    if call is None:
+        yield
+        return
+    # The call did not start its work yet, so a stop in the queue can cancel it.
+    call.asking.add("queue")
+    try:
+        async with call.script.decision:
+            if call.script.stop.is_set():
+                raise asyncio.CancelledError
+            yield
+    finally:
+        call.asking.discard("queue")
+
+
+def _throw(error: str) -> dict[str, Any]:
+    """Build the reply that a script gets as an exception.
+
+    Args:
+        error: Its message.
+
+    Returns:
+        The reply.
+    """
+    return {"ok": False, "throws": True, "error": error}
 
 
 class CodeMode:
     """The ``run_code`` tool of one turn."""
 
-    def __init__(self, emit: Callable[[dict[str, Any]], None], direct: Collection[str]) -> None:
+    def __init__(
+        self,
+        emit: Callable[[dict[str, Any]], None],
+        direct: Collection[str] = (),
+        *,
+        connectors: Collection[str] = (),
+        resource: Callable[[str, dict[str, Any]], str | None] = lambda _name, _args: None,
+        review: Callable[[str, str, str], Awaitable[str]] | None = None,
+        store: StateStore | None = None,
+        local: bool = False,
+    ) -> None:
         """Start with no script and no tools.
 
         Args:
             emit: Sends one stream event.
             direct: The tools that the model must call itself, never from a script.
+            connectors: The tools of the user's connectors. Only a search shows them.
+            resource: Names the shared thing that a call changes, or ``None``. Two calls that
+                change the same thing never overlap.
+            review: Checks a script before it runs, from its row's id, its description and its code.
+                It returns why the script may not run, or an empty text.
+            store: Keeps the machine between turns. Without it the state ends with the turn.
+            local: Whether this is the Mac app, where one user has the machine alone.
         """
         self._emit = emit
         self._direct = frozenset(direct) | {RUN_CODE_TOOL}
+        self._connectors = frozenset(connectors)
+        self._resource = resource
+        self._review = review
+        self._store = store or _TurnStore()
+        self._memory = _LOCAL_MEMORY if local else _HOSTED_MEMORY
         self._specs: dict[str, dict[str, Any]] = {}
-        self._declarations: dict[str, str] = {}
+        # What the extension made of each tool: ``{name, js, text, input}``.
+        self._tools: dict[str, dict[str, str]] = {}
         self._scripts: dict[str, _Script] = {}
+        self._locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._run_tool: Callable[[str, dict[str, Any]], Awaitable[Any]] | None = None
         self._offer: Callable[[dict[str, Any], frozenset[str]], None] | None = None
+        self._images = False
+        self._ran_before = False
+        self._loaded: SavedMachine | None = None
+        self._machine: SavedMachine | None = None
+        self._notice = ""
+        # A stop or a refusal also covers the other scripts of the same reply.
+        self._refused_reply = ""
 
     def bind(
         self,
         specs: list[dict[str, Any]],
         run_tool: Callable[[str, dict[str, Any]], Awaitable[Any]],
         offer: Callable[[dict[str, Any], frozenset[str]], None],
+        *,
+        images: bool = False,
+        ran_before: bool = False,
     ) -> None:
         """Take the turn's tools.
 
@@ -286,10 +527,18 @@ class CodeMode:
             specs: One ``{name, description, parameters}`` function spec per tool.
             run_tool: Runs one tool through the turn's normal path and returns its value.
             offer: Shows the model ``run_code`` in place of the named tools.
+            images: Whether the model takes images.
+            ran_before: Whether the chat's history has a script.
         """
         self._specs = {spec["name"]: spec for spec in specs if spec["name"] not in self._direct}
         self._run_tool = run_tool
         self._offer = offer
+        self._images = images
+        self._ran_before = ran_before
+
+    def new_reply(self) -> None:
+        """Take note that the model reads the results so far and writes a new reply."""
+        self._refused_reply = ""
 
     async def step(self, body: dict[str, Any]) -> dict[str, Any]:
         """Answer one request of the extension.
@@ -302,21 +551,30 @@ class CodeMode:
         """
         name = body.get("step")
         if name == "tools":
-            return {"ok": True, "tools": list(self._specs.values())}
+            return await self._offer_tools()
         if name == "ready":
-            return self._ready(body["tools"])
+            return self._ready(body["tools"], bool(body.get("restored")))
+        if name == "failed":
+            logger.warning("Code mode is not available: %s", body.get("error"))
+            # The panel words this notice from its kind, in the viewer's language.
+            message = "Code mode is not available for this reply, because the script machine did not start."
+            notice = {"level": "warning", "kind": CODE_ROW_KIND, "message": message}
+            self._emit({"event": "provider_notice", "data": notice})
+            return {"ok": True}
         if name == "start":
-            return self._start(str(body["run"]), str(body.get("title") or ""), str(body.get("code") or ""))
+            return await self._start(str(body["run"]), str(body.get("description") or ""), str(body.get("code") or ""))
         script = self._scripts.get(str(body.get("run")))
         if script is None:
-            return {"ok": False, "error": "This script does not run."}
+            return _throw("This script does not run.")
         if name == "watch":
             return await self._watch(script)
-        if name == "search":
+        if name in ("search", "describe", "output"):
             script.searches += 1
             if script.searches > MAX_CALLS:
-                return {"ok": False, "error": _limit_text()}
-            return {"ok": True, "value": self._search(str(body.get("query") or ""))}
+                return _throw(_limit_text())
+            if name == "output":
+                return await self._read_output(str(body.get("path")))
+            return self._look_up(script, name, body)
         if name == "call":
             args = body["args"] if isinstance(body.get("args"), dict) else {}
             return await self._call(script, int(body["seq"]), str(body.get("name")), args)
@@ -324,18 +582,42 @@ class CodeMode:
             return await self._end(script, body)
         return {"ok": False, "error": f"Unknown step: {name}"}
 
-    def close(self) -> None:
-        """End the rows of scripts that a stopped turn left open."""
+    async def close(self) -> None:
+        """End the rows of scripts that a stopped turn left open, and keep the machine for the next turn."""
         for script in list(self._scripts.values()):
             script.cancel_open()
             self._finish(script, "stopped", "", {"state": "stopped"})
+        if self._machine is not None and self._machine != self._loaded:
+            machine, self._machine = self._machine, None
+            try:
+                await asyncio.to_thread(self._store.save, machine)
+            except Exception:
+                # The next script says that the variables are gone; the reply itself is complete.
+                logger.exception("Could not keep the state of the scripts")
 
-    def _ready(self, tools: list[dict[str, str]]) -> dict[str, Any]:
+    async def _offer_tools(self) -> dict[str, Any]:
+        """Give the extension the tools and the machine of the last turn.
+
+        Returns:
+            ``{ok, tools, machine}``.
+        """
+        try:
+            self._loaded = await asyncio.to_thread(self._store.load)
+        except Exception:
+            logger.exception("Could not load the state of the scripts")
+        state = None
+        if self._loaded is not None and self._loaded.data is not None:
+            state = {"key": self._loaded.key, "data": base64.b64encode(self._loaded.data).decode()}
+        machine = {"memory_bytes": self._memory, "state_bytes": MAX_STATE_BYTES, "state": state}
+        return {"ok": True, "tools": list(self._specs.values()), "machine": machine}
+
+    def _ready(self, tools: list[dict[str, str]], restored: bool) -> dict[str, Any]:
         """Switch the model to ``run_code``, now that the machine works.
 
         Args:
-            tools: ``{name, js, text}`` per tool that a script can call: its
-                name, its name in the script, and its declaration.
+            tools: ``{name, js, text, input}`` per tool that a script can call: its name, its name
+                in the script, its declaration and the type of its input.
+            restored: Whether the machine has the variables of the last turn.
 
         Returns:
             ``run_code``'s spec for Pi, and the limits that the extension keeps.
@@ -343,63 +625,136 @@ class CodeMode:
         known = [tool for tool in tools if tool["name"] in self._specs]
         if not known or self._offer is None:
             return {"ok": False, "error": "No tool can run in a script."}
-        self._declarations = {tool["name"]: tool["text"] for tool in known}
-        small = sum(len(tool["text"]) for tool in known) <= _DECLARATION_CHARS
-        shown = [tool for tool in known if small or tool["name"] in CORE_TOOLS]
-        # Not str.format: the text shows JavaScript, which is full of braces.
-        description = _DESCRIPTION.replace("{calls}", str(MAX_CALLS))
-        description = description.replace("{minutes}", f"{SCRIPT_SECONDS / 60:.0f}") + "\n".join(
-            tool["text"] for tool in shown
-        )
-        if names := [tool["js"] for tool in known if tool not in shown]:
-            description += _MORE_TOOLS + ", ".join(names)
+        self._tools = {tool["name"]: tool for tool in known}
+        if not restored and (self._loaded is not None or self._ran_before):
+            too_old = self._loaded is not None and self._loaded.data is None
+            why = "they were too old or too large to keep" if too_old else "the machine is new"
+            self._notice = _LOST.replace("{why}", why)
+        shown = [tool["text"] for tool in known if tool["name"] not in self._connectors]
+        numbers = {
+            "calls": MAX_CALLS,
+            "open": MAX_CONCURRENT_CALLS,
+            "minutes": int(SCRIPT_SECONDS // 60),
+            "compute": COMPUTE_MS // 1000,
+            "chars": MAX_OUTPUT_CHARS,
+            "days": STATE_DAYS,
+        }
         spec = {
             "name": RUN_CODE_TOOL,
-            "description": description,
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "title": {
-                        "type": "string",
-                        "description": "What the script does, in a few words, in the user's language. The user sees it.",
-                    },
-                    "code": {"type": "string", "description": "The JavaScript code."},
-                },
-                "required": ["title", "code"],
-            },
+            "description": tool_description(shown, self._tools.keys(), len(known) - len(shown), numbers),
+            "parameters": spec_parameters(),
         }
-        self._offer(spec, frozenset(self._declarations))
-        limits = {"calls": MAX_CALLS, "open": MAX_CONCURRENT_CALLS, "error": _limit_text()}
+        self._offer(spec, frozenset(self._tools))
+        limits = {
+            "calls": MAX_CALLS,
+            "open": MAX_CONCURRENT_CALLS,
+            "error": _limit_text(),
+            "compute_ms": COMPUTE_MS,
+            "compute_max_ms": COMPUTE_MAX_MS,
+        }
         return {"ok": True, "spec": spec, "limits": limits}
 
-    def _search(self, query: str) -> str:
-        """Find declarations of tools by name or by words.
+    def _look_up(self, script: _Script, step: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Answer ``searchTools`` or ``describeTool`` and show its chat row.
+
+        Args:
+            script: The script.
+            step: ``search`` or ``describe``.
+            body: ``{query, max?}`` or ``{name}``.
+
+        Returns:
+            The reply for the script.
+        """
+        query = str(body.get("query" if step == "search" else "name") or "").strip()
+        row = f"{script.id}-find-{script.searches}"
+        shown = script.searches <= SHOWN_CALLS
+        head = {"id": row, "tool": _SEARCH_ROW, "parent_id": script.id}
+        if shown:
+            self._emit({"event": "tool_start", "data": {**head, "reason": "", "arguments": {"query": query}}})
+        reply = self._search(query, body.get("max")) if step == "search" else self._describe(query)
+        if shown:
+            result = as_text(reply["value"]) if reply["ok"] else reply["error"]
+            status = "ok" if reply["ok"] else "error"
+            self._emit({"event": "tool_end", "data": {**head, "status": status, "result": cut(result, 2_000)}})
+        return reply
+
+    def _search(self, query: str, most: Any) -> dict[str, Any]:
+        """Find tools by name or by words.
 
         Args:
             query: Exact tool names, or words.
+            most: How many tools to give, or ``None``.
 
         Returns:
-            The declarations, best match first.
+            The reply, with ``[{name, call, description, input}]``, best match first.
         """
+        if not query:
+            return _throw("searchTools(query) needs words or a tool name. tools.list() gives all names.")
+        count = min(max(int(most), 1), _SEARCH_MAX) if isinstance(most, int | float) else _SEARCH_RESULTS
         words = re.findall(r"[^\W_]+", query.lower())
-        exact = [name for name in re.findall(r"[\w-]+", query) if name in self._declarations]
-        scores = {name: _score(self._specs[name], words) for name in self._declarations}
+        named = set(re.findall(r"[\w-]+", query))
+        exact = [name for name, tool in self._tools.items() if name in named or tool["js"] in named]
+        scores = {name: _score(self._specs[name], words) for name in self._tools}
         ranked = sorted((name for name, score in scores.items() if score), key=lambda name: -scores[name])
-        found = list(dict.fromkeys([*exact, *ranked[:_SEARCH_RESULTS]]))
-        return "\n".join(self._declarations[name] for name in found) or "No tool matches. Use other words."
+        hits = []
+        room = _SEARCH_CHARS
+        for name in list(dict.fromkeys([*exact, *ranked]))[:count]:
+            tool = self._tools[name]
+            text = str(self._specs[name].get("description") or "").strip()
+            hit = {"name": tool["js"], "call": f"await {tool['js']}({{...}})", "description": cut(text, 300)}
+            size = min(_INPUT_CHARS, room)
+            hit["input"] = (
+                tool["input"] if len(tool["input"]) <= size else f'Too long here. Use describeTool("{tool["js"]}").'
+            )
+            room -= len(hit["input"])
+            hits.append(hit)
+        return {"ok": True, "value": hits}
 
-    def _start(self, run: str, title: str, code: str) -> dict[str, Any]:
+    def _describe(self, wanted: str) -> dict[str, Any]:
+        """Give the full text of one tool.
+
+        Args:
+            wanted: Its name, as a script or as the instructions write it.
+
+        Returns:
+            The reply, with the text and the input type.
+        """
+        for name, tool in self._tools.items():
+            if wanted in (name, tool["js"]):
+                size = _DESCRIBE_CONNECTOR_CHARS if name in self._connectors else _DESCRIBE_CHARS
+                text = cut(str(self._specs[name].get("description") or "").strip(), size)
+                return {"ok": True, "value": f"{text}\n\n{tool['js']}(args: {tool['input']})"}
+        return _throw(f"There is no tool {wanted!r}. searchTools(query) finds tools.")
+
+    async def _read_output(self, path: str) -> dict[str, Any]:
+        """Read the full text of an earlier result that was cut.
+
+        Args:
+            path: Its path.
+
+        Returns:
+            The reply for the script.
+        """
+        text = await asyncio.to_thread(self._store.read_output, path)
+        if text is None:
+            return _throw(f"{path} does not exist. The chat keeps only the last long results.")
+        return {"ok": True, "value": text}
+
+    async def _start(self, run: str, description: str, code: str) -> dict[str, Any]:
         """Open a script and its chat row.
 
         Args:
             run: The script's id, which is also the row's id.
-            title: What the script does.
-            code: Its code, for the row.
+            description: What the script does.
+            code: Its code.
 
         Returns:
-            ``{"ok": True}``.
+            ``{"ok": True}``, or why the script may not run.
         """
-        self._scripts[run] = _Script(id=run, loop=asyncio.get_running_loop())
+        if self._refused_reply:
+            return {"ok": False, "error": self._refused_reply}
+        title = description.strip() or next((line.strip() for line in code.splitlines() if line.strip()), "")[:80]
+        script = self._scripts[run] = _Script(id=run, loop=asyncio.get_running_loop())
         self._emit(
             {
                 "event": "tool_start",
@@ -407,15 +762,36 @@ class CodeMode:
                     "id": run,
                     "tool": RUN_CODE_TOOL,
                     "reason": title,
-                    "arguments": {"title": title, "code": code},
+                    "arguments": {"description": title, "code": code},
                     "kind": CODE_ROW_KIND,
                 },
             }
         )
+        if self._review is None:
+            return {"ok": True}
+        review = asyncio.ensure_future(self._review(run, title, code))
+        try:
+            while not review.done():
+                await asyncio.wait({review}, timeout=_TICK_SECONDS)
+                if turn_stopped() or script.ended:
+                    break
+        finally:
+            review.cancel()
+        if not review.done():
+            await asyncio.wait({review}, timeout=_CANCEL_WAIT_SECONDS)
+            self._finish(script, "stopped", "The script was stopped.", row_outcome("stopped", []))
+            return {"ok": False, "error": "The script was stopped before it ran."}
+        if refusal := review.result():
+            self._refused_reply = f"This script did not run, because an earlier one was refused: {refusal}"
+            text = f"The script did not run. {refusal}"
+            self._finish(script, "stopped", text, row_outcome("declined", []))
+            return {"ok": False, "error": text}
+        # The user's time to decide is not the script's time.
+        script.started = script.measured = time.monotonic()
         return {"ok": True}
 
     async def _watch(self, script: _Script) -> dict[str, Any]:
-        """Keep the script's clock until it ends or must stop.
+        """Keep the script's wall clock until it ends or must stop.
 
         Args:
             script: The script.
@@ -423,21 +799,10 @@ class CodeMode:
         Returns:
             The reason to stop, or an empty reason when the script ended first.
         """
-        total = idle = 0.0
-        last = time.monotonic()
         while not script.reason and not script.ended:
             await asyncio.sleep(_TICK_SECONDS)
-            now = time.monotonic()
-            passed, last = now - last, now
-            calls = [call for call in script.calls.values() if call.open]
-            if any(call.asks_user for call in calls):
-                continue
-            total += passed
-            idle = 0.0 if calls else idle + passed
-            if total > SCRIPT_SECONDS:
-                script.halt(f"The script ran longer than {SCRIPT_SECONDS:.0f} seconds.", "time")
-            elif idle > COMPUTE_SECONDS:
-                script.halt(f"The script computed for {COMPUTE_SECONDS:.0f} seconds with no tool call.", "time")
+            if script.tick():
+                script.halt(_time_text(), "time")
         return {"ok": True, "reason": script.reason}
 
     async def _call(self, script: _Script, seq: int, name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -450,45 +815,38 @@ class CodeMode:
             args: Its arguments.
 
         Returns:
-            ``{"ok": True, "value": ...}``, or the error that the script throws.
+            ``{ok, value}``, ``{ok, error}`` for a failure that the script gets as a value, or the
+            same with ``throws``.
         """
         if seq >= MAX_CALLS:
-            # Not kept: a script can try again without end, and no later call can start.
-            return {"ok": False, "error": _limit_text()}
-        call = script.calls[seq] = _Call(script=script, seq=seq, name=name)
-        problem = ""
-        if script.reason or script.ended:
-            problem, call.state = "The script stopped before this call.", "skipped"
-        elif name not in self._declarations:
-            problem, call.state = f"{name} cannot run in a script.", "error"
-        if problem:
-            await self._notify(script)
-            return {"ok": False, "error": problem}
-        call.work = asyncio.ensure_future(self._invoke(call, args))
+            return _throw(_limit_text())
+        call = script.calls[seq] = _Call(script=script, seq=seq, name=name, outer=_CURRENT.get())
         try:
-            await asyncio.wait({call.work})
-        except asyncio.CancelledError:
-            call.work.cancel()
-            await asyncio.wait({call.work}, timeout=_CANCEL_WAIT_SECONDS)
-            raise
+            if script.reason or script.ended:
+                call.state = "skipped"
+                return _throw("The script stopped before this call.")
+            call.work = asyncio.ensure_future(self._invoke(call, args))
+            try:
+                await asyncio.wait({call.work})
+            except asyncio.CancelledError:
+                call.work.cancel()
+                await asyncio.wait({call.work}, timeout=_CANCEL_WAIT_SECONDS)
+                raise
+            if call.work.cancelled():
+                return _throw(script.reason or "The script ended before this call did.")
+            return call.work.result()
         finally:
             call.interrupt()
-            await self._notify(script)
-        if call.work.cancelled():
-            return {"ok": False, "error": script.reason or "The script ended before this call did."}
-        return call.work.result()
-
-    async def _notify(self, script: _Script) -> None:
-        """Wake the calls that wait for their turn.
-
-        Args:
-            script: The script.
-        """
-        async with script.changed:
-            script.changed.notify_all()
+            del script.calls[seq]
+            script.ended_calls.append((call.report(), call.result))
+            if call.hidden:
+                script.last.append(call.hidden)
 
     async def _invoke(self, call: _Call, args: dict[str, Any]) -> dict[str, Any]:
         """Wait for the call's turn and run its tool.
+
+        Two requests can arrive in the wrong order, so the calls start by
+        their number. A call then holds one of the places until it ends.
 
         Args:
             call: The call.
@@ -498,13 +856,67 @@ class CodeMode:
             The reply for the script.
         """
         script = call.script
-        await self._notify(script)
+        shared = self._resource(call.name, args)
+        room = 1 if shared == EVERYTHING else MAX_CONCURRENT_CALLS
         async with script.changed:
-            await script.changed.wait_for(lambda: script.may_start(call))
-            if turn_stopped():
-                call.state = "skipped"
-                return {"ok": False, "error": "The turn stopped before this call."}
-            call.state = "running"
+            await script.changed.wait_for(
+                lambda: call.seq == script.next_seq and script.active < room and not script.alone
+            )
+            script.next_seq += 1
+            script.active += 1
+            script.alone = shared == EVERYTHING
+            script.changed.notify_all()
+        try:
+            if problem := self._problem(call.name, args):
+                call.state = "error"
+                return _throw(problem)
+            async with self._locks[shared] if shared else nullcontext():
+                return await self._run(call, args)
+        finally:
+            script.active -= 1
+            script.alone = False
+            async with script.changed:
+                script.changed.notify_all()
+
+    def _problem(self, name: str, args: dict[str, Any]) -> str:
+        """Say why a call cannot start.
+
+        Args:
+            name: The tool.
+            args: Its arguments.
+
+        Returns:
+            The reason, or an empty text.
+        """
+        if name not in self._tools:
+            return f"{name} cannot run in a script."
+        if name in self._connectors:
+            # A server often ignores what it does not know, and the script would trust the wrong result.
+            known = (self._specs[name].get("parameters") or {}).get("properties") or {}
+            if known and (extra := [key for key in args if key not in known]):
+                return f"{name} does not take {', '.join(extra)}. It takes {', '.join(known)}."
+        return ""
+
+    async def _run(self, call: _Call, args: dict[str, Any]) -> dict[str, Any]:
+        """Run the tool of a call whose turn came.
+
+        Args:
+            call: The call.
+            args: Its arguments.
+
+        Returns:
+            The reply for the script.
+        """
+        script = call.script
+        if turn_stopped() or script.stop.is_set():
+            call.state = "skipped"
+            return _throw("The script stopped before this call.")
+        call.state = "running"
+        script.used[call.name] += 1
+        # The changes have their own share, so many reads never hide one.
+        if script.shown[call.reads] >= SHOWN_CALLS and call.name != _SUBAGENT:
+            call.hidden = []
+        script.shown[call.reads] += 1
         assert self._run_tool is not None
         _CURRENT.set(call)
         script_reads.set(True)
@@ -512,58 +924,198 @@ class CodeMode:
             with joined_turn_stop(script.stop):
                 value = await self._run_tool(call.name, args)
         except Exception as error:
-            call.state = "unsure" if script.stop.is_set() else "error"
-            return {"ok": False, "error": f"{call.name}: {error}"}
-        plain = _plain(value)
+            return self._failed(call, str(error), None)
+        data = plain(value)
         if call.failed:
-            call.state = "unsure" if script.stop.is_set() else "error"
-            detail = plain.get("error") if isinstance(plain, dict) else None
-            return {"ok": False, "error": f"{call.name}: {_text(detail or plain)}"}
+            detail = data.get("error") if isinstance(data, dict) else None
+            return self._failed(call, as_text(detail or data), data)
         call.state = "ok"
-        return {"ok": True, "value": plain}
+        call.result = as_text(data)[:2_000]
+        if self._images:
+            found = result_images(value)
+            room = MAX_IMAGES - len(script.images)
+            script.images.extend(found[:room])
+            script.more_images += len(found[room:])
+        return {"ok": True, "value": data}
 
-    async def _end(self, script: _Script, outcome: dict[str, Any]) -> dict[str, Any]:
+    def _failed(self, call: _Call, error: str, detail: Any) -> dict[str, Any]:
+        """Build the reply of a call that failed.
+
+        Args:
+            call: The call.
+            error: What went wrong.
+            detail: The tool's whole answer, if any.
+
+        Returns:
+            An error value, or an exception for a connector's tool.
+        """
+        call.state = "unsure" if call.script.stop.is_set() else "error"
+        call.result = error[:2_000]
+        if call.name not in self._connectors:
+            return {"ok": False, "error": error}
+        return {**_throw(f"{call.name}: {error}"), "tool": call.name, "detail": detail if detail is not None else error}
+
+    async def _end(self, script: _Script, body: dict[str, Any]) -> dict[str, Any]:
         """Close a script and write what the model reads.
 
         Args:
             script: The script.
-            outcome: ``{ok, value, error, output, unsent}`` from the machine.
-                ``unsent`` names the calls that never became a request.
+            body: ``{state, report, output, hidden, unsent}`` from the machine. ``unsent`` names
+                the calls that never became a request, and ``hidden`` counts the logs past the limit.
 
         Returns:
-            ``{ok, text}`` or ``{ok, error}`` for Pi.
+            ``{ok, text, images}`` or ``{ok, error}`` for Pi.
         """
-        open_calls = [call for call in script.calls.values() if call.open]
         script.ended = True
-        script.stop_open()
-        if works := {call.work for call in open_calls if call.work is not None}:
-            _, late = await asyncio.wait(works, timeout=_CANCEL_WAIT_SECONDS)
-            for work in late:
-                work.cancel()
-        for call in open_calls:
+        report = body.get("report") or {}
+        waited = [call.name for call in script.calls.values() if call.state == "waiting"]
+        unsent = [str(name) for name in body.get("unsent") or []]
+        awaited = [call.name for call in script.calls.values() if call.state == "running"]
+        await self._settle(script, stopped=bool(script.reason or report.get("stopped")))
+        self._keep_state(body.get("state"))
+        printed = [part for part in body.get("output") or [] if isinstance(part, dict)]
+        error = "" if report.get("error") is None else str(report["error"])
+        if report.get("stopped") == "compute":
+            error = f"The script computed too long by itself. Give a longer `timeout` (up to {COMPUTE_MAX_MS} ms) or do less."
+        failed = bool(script.reason or error or report.get("stopped"))
+        notes: list[str] = [self._notice] if self._notice else []
+        self._notice = ""
+        if awaited and not failed:
+            names = ", ".join(awaited)
+            notes.append(f"The script ended while these calls still ran, so this result waited: {names}. Add `await`.")
+        notes += self._notes(script, report, waited, unsent, failed, printed, int(body.get("hidden") or 0))
+        value = None if failed else report.get("value")
+        main = (script.reason or error or "The script was stopped.") if failed else (value or {}).get("text", "")
+        name = f"{OUTPUT_FOLDER}{script.id.removeprefix('code-')}.txt"
+        refused = list(script.refused)
+        if script.refusals > len(refused):
+            refused.append(f"and {script.refusals - len(refused)} more")
+        text, was_cut = result_text(
+            [part["text"] for part in printed],
+            main,
+            failed=failed,
+            refused=refused,
+            notes=notes,
+            where=f'; `await file("{name}")` reads the full text',
+        )
+        if was_cut:
+            full = "\n".join([*(part["text"] for part in printed), main])
+            await asyncio.to_thread(self._store.write_output, name, full)
+        parts = [*printed, *([value] if value else [])]
+        if not failed:
+            text = text or "The script ended and showed nothing. End with a value or use log()."
+            self._finish(script, "ok", text, row_outcome("ok", parts))
+            images = [{"mimeType": mime, "data": data} for mime, data in script.images]
+            return {"ok": True, "text": text, "images": images}
+        state = script.stopped_as or (
+            "stopped"
+            if turn_stopped() or report.get("stopped") == "stopped"
+            else "time"
+            if report.get("stopped")
+            else "limit"
+            if _limit_text() in error
+            else "error"
+        )
+        if state == "declined":
+            self._refused_reply = f"This script did not run. {script.reason}"
+        row = row_outcome(state, parts, error if state == "error" else "")
+        self._finish(script, "stopped" if state in ("declined", "stopped") else "error", text, row)
+        return {"ok": False, "error": text}
+
+    async def _settle(self, script: _Script, *, stopped: bool) -> None:
+        """Wait until no call of an ended script runs.
+
+        A script that ended by itself gets the results of its running calls,
+        inside its time limit. A stopped one tells them to give up.
+
+        Args:
+            script: The script.
+            stopped: Whether the script was stopped.
+        """
+        for call in script.calls.values():
+            if call.state == "waiting" and call.work is not None:
+                call.work.cancel()
+        while not stopped and script.calls:
+            await asyncio.wait({call.work for call in script.calls.values() if call.work}, timeout=_TICK_SECONDS)
+            # Each call notes its own end, some steps of the loop later.
+            await asyncio.sleep(0)
+            if script.reason or script.tick():
+                script.halt(_time_text(), "time")
+                stopped = True
+        if script.calls:
+            script.stop_open()
+            works = {call.work for call in script.calls.values() if call.work is not None}
+            if works:
+                _, late = await asyncio.wait(works, timeout=_CANCEL_WAIT_SECONDS)
+                for work in late:
+                    work.cancel()
+            for _ in range(5):
+                await asyncio.sleep(0)
+        for call in list(script.calls.values()):
             call.interrupt()
-        unsent = [f"{name} did not run" for name in (outcome.get("unsent") or [])[:MAX_CALLS]]
-        printed = [str(part) for part in outcome.get("output") or []]
-        value = outcome.get("value") if outcome.get("ok") else None
-        text = "\n".join(printed if value is None else [*printed, _text(value)]).strip()
-        if outcome.get("ok") and not script.reason:
-            text = text or "The script ended and showed nothing. Return or print the facts that you need."
-            if missed := [*(call.report() for call in open_calls), *unsent]:
-                text += f"\n\nThe script did not wait for these calls: {', '.join(missed)}. {_CHECK_FIRST}"
-            text = _cut(text)
-            self._finish(script, "ok", text, _row_outcome("ok", printed, value))
-            return {"ok": True, "text": text}
-        error = str(outcome.get("error") or "The script failed.")
-        parts = [script.reason or error]
-        if text:
-            parts.append(f"Printed before that:\n{text}")
-        if ran := [*(call.report() for _, call in sorted(script.calls.items())), *unsent]:
-            parts.append(f"Calls of the script, in order: {', '.join(ran)}. {_CHECK_FIRST}")
-        state = script.stopped_as or ("stopped" if turn_stopped() else "limit" if _limit_text() in error else "error")
-        message = _cut("\n\n".join(parts))
-        row = _row_outcome(state, printed, None, error if state == "error" else "")
-        self._finish(script, "stopped" if state in ("declined", "stopped") else "error", message, row)
-        return {"ok": False, "error": message}
+            script.ended_calls.append((call.report(), call.result))
+
+    def _keep_state(self, state: Any) -> None:
+        """Remember the machine that a script left, for the next turn.
+
+        Args:
+            state: ``{key, data}``, or ``None`` when there is nothing that can be kept.
+        """
+        if isinstance(state, dict):
+            self._machine = SavedMachine(key=str(state["key"]), data=base64.b64decode(state["data"]))
+        else:
+            self._machine = SavedMachine(key="", data=None)
+
+    def _notes(
+        self,
+        script: _Script,
+        report: dict[str, Any],
+        waited: list[str],
+        unsent: list[str],
+        failed: bool,
+        printed: list[dict[str, Any]],
+        hidden: int,
+    ) -> list[str]:
+        """Collect what the model must know next to the result.
+
+        Args:
+            script: The script.
+            report: The machine's report.
+            waited: The calls that waited for their turn at the end.
+            unsent: The calls after those, which never became a request.
+            failed: Whether the script failed or was stopped.
+            printed: What the script logged.
+            hidden: How many logs are missing.
+
+        Returns:
+            One text per note.
+        """
+        notes: list[str] = []
+        if failed:
+            calls = [*script.ended_calls, *((f"{name} did not run", "") for name in unsent[:REPORTED_CALLS])]
+            total = script.next_seq + len(waited) + len(unsent)
+            if listed := call_report(calls, total, results=bool(script.reason or report.get("stopped"))):
+                notes.append(listed)
+        elif missed := [*waited, *unsent]:
+            names = ", ".join(missed[:REPORTED_CALLS])
+            notes.append(f"The script ended before these calls started, so they did not run: {names}. Add `await`.")
+        if unset := report.get("unset"):
+            notes.append(f"These names have no value, because the script ended before it set them: {', '.join(unset)}.")
+        if rejections := report.get("rejections"):
+            notes.append(f"Errors that the script did not handle: {'; '.join(rejections)}")
+        if report.get("reset") in _RESETS:
+            notes.append(_RESETS[report["reset"]])
+        if (lines := report.get("consoleLines")) and not printed and not report.get("value"):
+            notes.append(f"{lines} lines went to the console buffer. `log(console.tail(50))` shows the last ones.")
+        if hidden:
+            notes.append(f"{hidden} more logs are not shown, because the script logged too much.")
+        if script.more_images:
+            notes.append(f"{script.more_images} more images are not shown.")
+        if script.used:
+            most = script.used.most_common(REPORTED_CALLS)
+            used = ", ".join(name if count == 1 else f"{name} ×{count}" for name, count in most)
+            notes.append(f"Tools: {used}. Time: {time.monotonic() - script.started:.1f} s.")
+        return notes
 
     def _finish(self, script: _Script, status: str, result: str, outcome: dict[str, Any]) -> None:
         """End the script's chat row once.
@@ -572,11 +1124,17 @@ class CodeMode:
             script: The script.
             status: ``ok``, ``error`` or ``stopped``.
             result: What the model read. The chat keeps it for the history and never shows it.
-            outcome: What the row shows (:func:`_row_outcome`).
+            outcome: What the row shows (:func:`.code_mode_text.row_outcome`).
         """
         script.ended = True
         if self._scripts.pop(script.id, None) is None:
             return
+        for call in script.calls.values():
+            if call.hidden:
+                script.last.append(call.hidden)
+        for event in [event for row in script.last for event in row]:
+            self._emit(event)
+        total = script.next_seq + script.searches
         self._emit(
             {
                 "event": "tool_end",
@@ -585,10 +1143,19 @@ class CodeMode:
                     "tool": RUN_CODE_TOOL,
                     "status": status,
                     "result": result,
-                    "outcome": outcome,
+                    "outcome": {**outcome, "calls": total},
                 },
             }
         )
+
+
+def _time_text() -> str:
+    """Say that a script used up its time.
+
+    Returns:
+        The reason that the model reads.
+    """
+    return f"The script ran longer than {SCRIPT_SECONDS:.0f} seconds."
 
 
 def _limit_text() -> str:
@@ -600,89 +1167,13 @@ def _limit_text() -> str:
     return f"The script reached its limit of {MAX_CALLS} calls. Do the rest in another script."
 
 
-def _row_outcome(state: str, printed: list[str], value: Any, error: str = "") -> dict[str, Any]:
-    """Build what the chat row shows of a script's end.
-
-    The text for the model holds orders and joins all parts, so the row gets
-    the state as a code, which the chat words itself, and each part alone.
-
-    Args:
-        state: ``ok``, ``declined``, ``time``, ``limit``, ``stopped`` or ``error``.
-        printed: What the script printed.
-        value: What it returned, or ``None``.
-        error: The script's own error text.
-
-    Returns:
-        ``{state, output, error?, cut?}``. ``cut`` says that a part is missing or shorter.
-    """
-    outcome: dict[str, Any] = {"state": state}
-    output: list[Any] = []
-    left = MAX_OUTPUT_CHARS
-    for part in [*printed, *([] if value is None else [value])]:
-        text = _text(part)
-        if len(text) > left:
-            outcome["cut"] = True
-            # Half of a JSON value is no value, so only text is shortened.
-            if left and not text.lstrip().startswith(("{", "[")):
-                output.append(text[:left])
-            break
-        output.append(part)
-        left -= len(text)
-    if output:
-        outcome["output"] = output
-    if error:
-        outcome["error"] = error[:MAX_OUTPUT_CHARS]
-    return outcome
-
-
-def _plain(value: Any) -> Any:
-    """Turn a tool's value into what the script gets.
-
-    Args:
-        value: The tool's return value.
-
-    Returns:
-        JSON data, or a string that is no JSON object or list. MCP tools
-        send their data as JSON text.
-    """
-    content = _tool_result_content(value)
-    if isinstance(value, str) and not content.lstrip().startswith(("{", "[")):
-        return content
-    try:
-        return json.loads(content)
-    except ValueError:
-        return content
-
-
-def _text(value: Any) -> str:
-    """Write a value for the model.
-
-    Args:
-        value: JSON data.
-
-    Returns:
-        A string as it is, else its JSON text.
-    """
-    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-
-
-def _cut(text: str) -> str:
-    """Cut the middle out of a long output.
-
-    Args:
-        text: The output.
-
-    Returns:
-        The output, at most about :data:`MAX_OUTPUT_CHARS` long.
-    """
-    if len(text) <= MAX_OUTPUT_CHARS:
-        return text
-    half = MAX_OUTPUT_CHARS // 2
-    note = (
-        f"\n\n... ({len(text) - 2 * half} characters cut here. Return less: filter in the script, "
-        "or keep the data with store() and print a part.) ...\n\n"
-    )
-    return text[:half] + note + text[-half:]
-
-
-__all__ = ["CODE_ROW_KIND", "RUN_CODE_TOOL", "CodeMode", "observe_calls"]
+__all__ = [
+    "CODE_ROW_KIND",
+    "EVERYTHING",
+    "RUN_CODE_TOOL",
+    "CodeMode",
+    "SavedMachine",
+    "StateStore",
+    "observe_calls",
+    "one_decision",
+]

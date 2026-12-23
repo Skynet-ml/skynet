@@ -1983,6 +1983,8 @@ class AgentConversationModel(Base):
     activity: Mapped[str | None] = mapped_column(String(16), nullable=True)
     activity_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Whether the chat runs in code mode. The first message fixes it, so the tools of a chat never change.
+    code_mode: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     # The chat pane's open tabs as {"tabs": [{id, kind, ref, pinned, preview}], "active": id}
     # (SKY-1148). A kind this server does not know stays, so a newer client keeps its tabs.
     pane_tabs: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
@@ -2050,6 +2052,24 @@ class AgentScratchFileModel(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
+# What a chat's scripts leave behind in code mode: the memory of their machine
+# (the row with an empty name) and the full text of results that were cut.
+class AgentCodeStateModel(Base):
+    __tablename__ = "agent_code_state"
+
+    conversation_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("agent_conversations.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    name: Mapped[str] = mapped_column(String(200), primary_key=True)
+    key: Mapped[str] = mapped_column(String(200), nullable=False)
+    data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC), index=True
     )
 
 

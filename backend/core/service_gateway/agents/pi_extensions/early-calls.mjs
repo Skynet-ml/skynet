@@ -42,28 +42,40 @@ function callEnd(code, from) {
   return -1;
 }
 
+// A call by its plain name or through `tools`; the shell helper is also a template tag.
+const CALL = /(?<![\w$.])(?:tools\s*\.\s*)?([\w$]+)\s*[(`]/g;
+// The helpers of code-mode-prelude.js that can change something.
+const HELPERS = ["$", "write", "edit"];
+
 /**
  * Turns an unfinished script into a program that makes the calls which are already complete.
  *
- * `names` holds the script names of the tools that may start early. `calls` changes when a new
- * call can start, so the same program does not run again for each new word.
+ * `names` holds the script names of the tools that may start early, and `others` those of all other
+ * tools. `calls` changes when a new call can start, so the same program does not run again for each
+ * new word.
  */
-export function trialProgram(code, names) {
+export function trialProgram(code, names, others = []) {
+  // `file` reads through a read tool, and that tool must be on the list too.
+  const reads = new Set([...names, "file"]);
+  const barriers = new Set([...others, ...HELPERS]);
   const whole = wholePart(code);
   const rest = code.slice(whole.length);
   const calls = [];
-  const pattern = /\btools\.([\w$]+)\s*\(/g;
-  for (let match = pattern.exec(rest); match; match = pattern.exec(rest)) {
+  for (let match = CALL.exec(rest); match; match = CALL.exec(rest)) {
     // A read after a call that can write must see that write.
-    if (!names.has(match[1])) break;
+    if (barriers.has(match[1])) break;
+    if (!reads.has(match[1])) continue;
     const end = callEnd(rest, match.index);
     if (end < 0) break;
     calls.push(rest.slice(match.index, end));
-    pattern.lastIndex = end;
+    CALL.lastIndex = end;
   }
-  const inWhole = (whole.match(/\btools\.[\w$]+\s*\(/g) ?? []).length;
+  CALL.lastIndex = 0;
+  const inWhole = [...whole.matchAll(CALL)].filter(([, name]) => reads.has(name) || barriers.has(name)).length;
+  const started = calls.map((call) => `try { void ${call}.catch(() => {}); } catch {}`);
   return {
-    program: `${whole}\n${calls.map((call) => `try { void ${call}.catch(() => {}); } catch {}`).join("\n")}`,
+    // The machine takes no new call after a script's end, so this one waits for the calls that follow from a result.
+    program: `${whole}\n${started.join("\n")}\nawait new Promise(() => {});`,
     calls: inWhole + calls.length > 0 ? JSON.stringify([inWhole, calls]) : "",
   };
 }
@@ -97,10 +109,10 @@ function trialTools(early, guess, signal) {
  * Watches the replies of a turn for a script.
  *
  * `tool` is the name of the script tool, `early` maps the script name of each allowed tool to its
- * own name, `guess` asks the backend for a call, and `trial(program, call, {signal, timeoutMs})`
+ * own name, `others` lists the script names of all other tools, `guess` asks the backend for a call, and `trial(program, call, {signal, timeoutMs})`
  * runs a program in a machine of its own whose tools are `call(name, args)`.
  */
-export function watchScripts(pi, { tool, early, guess, trial }) {
+export function watchScripts(pi, { tool, early, others, guess, trial }) {
   const names = new Set(early.keys());
   const allowed = new Set(early.values());
   let index = null;
@@ -130,7 +142,7 @@ export function watchScripts(pi, { tool, early, guess, trial }) {
     const added = code.slice(read);
     read = code.length;
     if (!/[;\n})]/.test(added)) return;
-    const { program, calls } = trialProgram(code, names);
+    const { program, calls } = trialProgram(code, names, others);
     if (!calls || calls === last) return;
     last = calls;
     stop();

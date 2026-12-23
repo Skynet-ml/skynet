@@ -22,11 +22,12 @@ in the copy become draft files, and the deleted ones go into
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import posixpath
 import re
 import tomllib
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, cast
 
 import dspy
@@ -982,6 +983,36 @@ def workspace_tools(
                 result["ascent_toml_diagnostics_omitted"] = capped["diagnostics_omitted"]
         return result
 
+    # Calls of a code-mode script overlap: a write must not land between the read and the write of another.
+    draft_lock = asyncio.Lock()
+
+    def one_at_a_time(tool: Callable[..., Awaitable[dict[str, Any]]]) -> Callable[..., Awaitable[dict[str, Any]]]:
+        """Make a tool hold the draft lock while it runs.
+
+        Args:
+            tool: The tool function.
+
+        Returns:
+            The same tool, which waits until no other change of the draft runs.
+        """
+
+        @functools.wraps(tool)
+        async def alone(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            """Run the tool with the lock.
+
+            Args:
+                *args: The tool's arguments.
+                **kwargs: The tool's named arguments.
+
+            Returns:
+                The tool's result.
+            """
+            async with draft_lock:
+                return await tool(*args, **kwargs)
+
+        return alone
+
+    @one_at_a_time
     async def write_workspace_file(path: str, text: str) -> dict[str, Any]:
         """Write one file whole: ``metric.py`` or any file of the repository.
 
@@ -1089,6 +1120,7 @@ def workspace_tools(
                 return gone
         return await browse(lambda browser: browser.file_text(path, DRAFT_FILE_BYTES))
 
+    @one_at_a_time
     async def edit_workspace_file(path: str, old_text: str, new_text: str) -> dict[str, Any]:
         """Replace one exact part of one file: ``metric.py`` or any file of the repository.
 
@@ -1316,8 +1348,8 @@ def workspace_tools(
         # The chat closed during the call, so the copy is gone and holds no changes.
         if workspace.closed:
             return {"error": FOLDER_COPY_CLOSED}
-        # PiReactHandlers.call_tool runs one tool call at a time, so two syncs never mix in the turn's patch.
-        return {**result, **await asyncio.to_thread(sync, workspace)}
+        async with draft_lock:
+            return {**result, **await asyncio.to_thread(sync, workspace)}
 
     async def exec_command(
         cmd: str, workdir: str | None = None, yield_time_ms: int | None = None, max_output_tokens: int | None = None

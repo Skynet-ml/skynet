@@ -38,6 +38,7 @@ from ...service_gateway.agents.local_command_runner import SessionTable
 from ...service_gateway.agents.scratch_tools import scratch_tools
 from ...service_gateway.embedding_pipeline.conversations import _load_conversation_text
 from ...storage.models import (
+    AgentCodeStateModel,
     AgentConversationModel,
     AgentMessageModel,
     Base,
@@ -247,11 +248,17 @@ def test_fork_saves_a_copy_that_loads_again() -> None:
         "c-1",
         [("user", "first"), ("assistant", "one"), ("user", "second"), ("assistant", "two")],
     )
+    with store._session_factory() as session:
+        session.add(AgentCodeStateModel(conversation_id="c-1", name="", key="k", data=b"x"))
+        session.commit()
 
     resp = client.post("/agent/conversations/c-1/fork", json={"user_turns": 1})
     assert resp.status_code == 200, resp.text
     forked = resp.json()
     assert forked["id"] != "c-1"
+    with store._session_factory() as session:
+        # The variables of the chat's scripts stay with the source.
+        assert [row.conversation_id for row in session.query(AgentCodeStateModel)] == ["c-1"]
     assert forked["title"] == "c-1"
     assert forked["pinned"] is False
     assert forked["preview"] == "first"
