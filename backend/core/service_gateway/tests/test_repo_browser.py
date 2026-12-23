@@ -30,6 +30,7 @@ from ..agents.repo_browser import (
     fetch_repo_tarball,
     read_folder_text,
 )
+from ..agents.speculative_calls import EarlyCalls
 
 
 def _browser(paths: list[str]) -> RepoBrowser:
@@ -179,6 +180,43 @@ def test_a_repeat_read_in_one_turn_returns_a_note_and_uses_no_read(monkeypatch) 
         "error": "Read limit for this turn reached. Work with what you have read, or ask the user."
     }
     assert browser.files_read == ["evaluation/README.md"]
+
+
+async def test_an_early_read_counts_only_when_a_real_call_uses_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unused early read uses no read and is not marked as read; a used one counts once, with the note after it.
+
+    Args:
+        monkeypatch: Replaces the host read.
+    """
+    browser, caps = _reading(monkeypatch, "text")
+
+    async def run(_name: str, args: dict[str, Any]) -> Any:
+        """Read a file as the tool does.
+
+        Args:
+            _name: The tool.
+            args: Its arguments.
+
+        Returns:
+            The tool's value.
+        """
+        return browser.read_repo_file(**args)
+
+    args = {"path": "big.py"}
+    calls = EarlyCalls(run, ["read_repo_file"])
+    unused = calls.guess("reply", "read_repo_file", args)
+    assert unused is not None
+    await calls.value(unused)
+    calls.clear()
+    assert (browser._reads, browser.files_read) == (0, [])
+    calls.guess("reply", "read_repo_file", args)
+    first = await calls.run("reply", "read_repo_file", args, lambda: run("", args))
+    assert first == "   1 text"
+    assert (browser._reads, browser.files_read, len(caps)) == (1, ["big.py"], 2)
+    calls.guess("reply", "read_repo_file", args)
+    again = await calls.run("reply", "read_repo_file", args, lambda: run("", args))
+    assert "already read" in again["note"]
+    assert browser._reads == 1
 
 
 def _reading(monkeypatch: pytest.MonkeyPatch, text: str, truncated: bool = False) -> tuple[RepoBrowser, list[int]]:

@@ -239,6 +239,22 @@ class ToolStarted:
 
 
 @dataclass(frozen=True)
+class ToolInputDelta:
+    """A piece of the arguments' JSON of a main-agent call that the model still writes. It shows no row.
+
+    ``done`` marks the last piece; a call with no arguments can end with no text at all.
+    """
+
+    call_id: str
+    text: str
+    kind: ToolKind = "other"
+    mcp_server: str = ""
+    mcp_tool: str = ""
+    done: bool = False
+    type: Literal["tool_input_delta"] = "tool_input_delta"
+
+
+@dataclass(frozen=True)
 class ToolOutputDelta:
     """Live output of a running tool, for example a command's stdout."""
 
@@ -470,6 +486,7 @@ ProviderEvent = (
     TextDelta
     | ReasoningDelta
     | ToolStarted
+    | ToolInputDelta
     | ToolOutputDelta
     | ToolFinished
     | ApprovalRequested

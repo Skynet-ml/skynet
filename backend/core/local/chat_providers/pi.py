@@ -58,6 +58,7 @@ from core.local.chat_providers.base import (
     SessionConfig,
     TextDelta,
     ToolFinished,
+    ToolInputDelta,
     ToolKind,
     ToolOutputDelta,
     ToolStarted,
@@ -1272,6 +1273,8 @@ class PiChatSession:
         self._items: dict[int, _StreamItem] = {}
         self._context_window: int | None = None
         self._last_used: int | None = None
+        # The tool calls of the reply that streams now: content index to call id and tool name.
+        self._streamed_calls: dict[int, tuple[str, str]] = {}
         self._tool_args: dict[str, Any] = {}
         self._output_bytes: dict[str, int] = {}
         # Subagent tool call id -> the native ids of its tasks that still run.
@@ -1536,6 +1539,9 @@ class PiChatSession:
             update: The ``assistantMessageEvent``.
         """
         index = _int(update, "contentIndex") or 0
+        if kind in ("toolcall_start", "toolcall_delta", "toolcall_end"):
+            self._on_tool_input(kind, index, update)
+            return
         if kind in ("text_start", "thinking_start"):
             restarted = self._items.get(index)
             if restarted is not None and not restarted.completed:
@@ -1557,6 +1563,27 @@ class PiChatSession:
         # Some models send an empty or "\n\n" text part on tool-use steps; T3 does not show it.
         if item.text.strip():
             self._publish(item)
+
+    def _on_tool_input(self, kind: str, index: int, update: dict[str, Any]) -> None:
+        """Report a piece of the arguments of a call that the model still writes.
+
+        Args:
+            kind: The ``assistantMessageEvent`` type.
+            index: The block's place in the reply.
+            update: The ``assistantMessageEvent``.
+        """
+        if kind == "toolcall_start":
+            self._streamed_calls[index] = (str(update.get("id") or ""), str(update.get("toolName") or ""))
+        call_id, name = self._streamed_calls.get(index, ("", ""))
+        if not call_id:
+            return
+        delta = update.get("delta") if kind == "toolcall_delta" else ""
+        server, tool = mcp_name(name)
+        self._events.put_nowait(
+            ToolInputDelta(
+                call_id, delta if isinstance(delta, str) else "", tool_kind(name), server, tool, kind == "toolcall_end"
+            )
+        )
 
     def _complete(self, item: _StreamItem, content: str | None = None) -> None:
         """End a block, with Pi's final content when it has one (T3 ``completeStreamItem``).

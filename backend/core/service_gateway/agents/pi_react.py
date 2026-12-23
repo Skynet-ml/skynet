@@ -63,7 +63,7 @@ from dspy.utils.exceptions import format_error_for_lm
 from ...billing.model_dispatch import mark_lm_prompt_cache
 from .agent_program import SUBMIT_TOOL, AgentProgram, AppendOnlyChatAdapter
 from .code import ModelToolsUnsupportedError, _extract_reasoning_token
-from .code_mode import CodeMode
+from .code_mode import CodeMode, _plain
 from .deferred_tools import CORE_TOOLS, SEARCH_TOOL, DeferredTools, search_text
 from .pi_bridge import (
     ARGS_PATCH_INTERVAL,
@@ -76,6 +76,7 @@ from .pi_bridge import (
     turn_stopped,
 )
 from .read_only_tools import READ_ONLY_TOOLS
+from .speculative_calls import EarlyCalls, StreamedCalls
 from .steering import STEER_APPLIED_EVENT, SteerInbox, claim_delivery
 from .tool_images import model_takes_images, result_images
 
@@ -798,6 +799,7 @@ class ReactOnPi:
         output_field: str,
         steer_inbox: SteerInbox | None = None,
         code_mode: CodeMode | None = None,
+        speculative_calls: bool = False,
     ) -> None:
         """Render the turn's prompt prefix and bind the program's tools.
 
@@ -810,6 +812,7 @@ class ReactOnPi:
             output_field: The ``submit`` argument that holds the reply.
             steer_inbox: The turn's steer inbox, or ``None``.
             code_mode: The turn's ``run_code`` tool, or ``None`` when code mode is off.
+        speculative_calls: Start safe reads while the model still writes the call.
         """
         self._react = react
         self._lm = lm
@@ -834,6 +837,7 @@ class ReactOnPi:
         if code_mode is not None:
             specs = [spec["function"] for spec in self._lm_kwargs.get("tools") or []]
             code_mode.bind([spec for spec in specs if spec["name"] in react.tools], self._run_nested, self._offer_code)
+        self.early = EarlyCalls(self._run_early, react.tools) if speculative_calls else None
         self._steers: list[tuple[int, dict[str, Any]]] = []
         self._calls = 0
         self._forcing = False
@@ -879,7 +883,33 @@ class ReactOnPi:
         direct = [tool for tool in self._lm_kwargs["tools"] if tool["function"]["name"] not in hidden]
         self._defer([*direct, {"type": "function", "function": spec}])
 
+    async def _run_early(self, name: str, args: dict[str, Any]) -> Any:
+        """Run the tool of an early call.
+
+        Args:
+            name: The tool name.
+            args: The call's arguments.
+
+        Returns:
+            The tool's value.
+        """
+        return await _in_thread(self._react.tools[name], args, own_thread=True)
+
     async def _run_nested(self, name: str, args: dict[str, Any]) -> Any:
+        """Run a script's tool call, or give it the result of its early call.
+
+        Args:
+            name: The tool name.
+            args: The call's arguments.
+
+        Returns:
+            The tool's value.
+        """
+        if self.early is None:
+            return await self._run_script_tool(name, args)
+        return await self.early.run("code", name, args, functools.partial(self._run_script_tool, name, args))
+
+    async def _run_script_tool(self, name: str, args: dict[str, Any]) -> Any:
         """Run a script's tool call with the program's own tool object.
 
         Args:
@@ -906,7 +936,35 @@ class ReactOnPi:
         """
         if self.code_mode is None:
             return {"ok": False, "error": "Code mode is off."}
-        return await self.code_mode.step(body)
+        if self.early is None:
+            return await self.code_mode.step(body)
+        if body.get("step") == "guess":
+            return await self._guess_step(self.early, body)
+        reply = await self.code_mode.step(body)
+        if body.get("step") == "ready" and reply.get("ok"):
+            reply["early"] = sorted(self.early.names)
+        elif body.get("step") == "end":
+            self.early.clear("code")
+        return reply
+
+    async def _guess_step(self, early: EarlyCalls, body: dict[str, Any]) -> dict[str, Any]:
+        """Start a call that the trial run of a partial script made, and wait for its value.
+
+        Args:
+            early: The turn's early calls.
+            body: ``{name, args, nth}``.
+
+        Returns:
+            ``{ok, value}``, or only ``ok`` when there is no value.
+        """
+        args = body["args"] if isinstance(body.get("args"), dict) else {}
+        guess = early.guess("code", str(body.get("name")), args, int(body.get("nth") or 0))
+        if guess is None:
+            return {"ok": False}
+        try:
+            return {"ok": True, "value": _plain(await early.value(guess))}
+        except LookupError:
+            return {"ok": False}
 
     def tool_specs(self) -> list[dict[str, Any]]:
         """Return the program's tools as the model sees them.
@@ -965,7 +1023,8 @@ class ReactOnPi:
         """
         try:
             # Gated tools block on the event loop for approvals, so they run off it.
-            value = await _in_thread(tool, args, own_thread=own_thread)
+            call = functools.partial(_in_thread, tool, args, own_thread=own_thread)
+            value = await (call() if self.early is None else self.early.run("reply", name, args, call))
         except Exception as error:
             return ToolOutcome(
                 f"Execution error in {name}: {format_error_for_lm(error, traceback_frames=5)}", is_error=True
@@ -1090,6 +1149,9 @@ class ReactOnPi:
             OpenAI stream chunks as JSON strings.
         """
         self._calls += 1
+        if self.early is not None:
+            # What the last reply's calls did not take, no later call will take.
+            self.early.clear()
         raw = body.get("messages") or []
         first_user = next((i for i, message in enumerate(raw) if message.get("role") == "user"), len(raw))
         tail = []
@@ -1116,6 +1178,7 @@ class ReactOnPi:
         messages = self._messages(tail)
         budget = _PaceBudget()
         names: dict[int, str] = {}
+        watcher = StreamedCalls(self.early, "reply") if self.early is not None and not self._forcing else None
         streamed = False
         result: list[Any] = []
         inline = _InlineThinking()
@@ -1129,6 +1192,8 @@ class ReactOnPi:
                             name = getattr(call_delta.function, "name", None) if call_delta.function else None
                             if name:
                                 names[call_delta.index or 0] = name
+                            if watcher is not None and call_delta.function:
+                                watcher.feed(call_delta.index or 0, name, call_delta.function.arguments)
                     chunk_json = _visible_thinking(chunk, inline)
                     async for piece in _paced(
                         _submit_only(chunk_json, names) if self._forcing else chunk_json, names, budget
@@ -1325,6 +1390,7 @@ async def run_react_turn_on_pi(
     pending_skip: frozenset[str],
     steer_inbox: SteerInbox | None = None,
     code_mode: CodeMode | None = None,
+    speculative_calls: bool = False,
 ) -> str:
     """Run one program turn on Pi and return the reply.
 
@@ -1339,6 +1405,7 @@ async def run_react_turn_on_pi(
         pending_skip: Tools that get no ``tool_pending`` row.
         steer_inbox: The turn's steer inbox, or ``None``.
         code_mode: The turn's ``run_code`` tool, or ``None`` when code mode is off.
+        speculative_calls: Start safe reads while the model still writes the call.
 
     Returns:
         The accepted ``submit`` reply (from a forced ``submit`` when the
@@ -1356,6 +1423,7 @@ async def run_react_turn_on_pi(
         pending_skip=pending_skip,
         steer_inbox=steer_inbox,
         code_mode=code_mode,
+        speculative_calls=speculative_calls,
     )
     if handlers.reply is not None:
         return handlers.reply
@@ -1414,6 +1482,7 @@ async def _run_program(
     pending_skip: frozenset[str],
     steer_inbox: SteerInbox | None,
     code_mode: CodeMode | None = None,
+    speculative_calls: bool = False,
 ) -> tuple[ReactOnPi, PiEventTranslator]:
     """Drive one program turn on Pi.
 
@@ -1428,6 +1497,7 @@ async def _run_program(
         pending_skip: Tools that get no ``tool_pending`` row.
         steer_inbox: The turn's steer inbox, or ``None``.
         code_mode: The turn's ``run_code`` tool, or ``None`` when code mode is off.
+        speculative_calls: Start safe reads while the model still writes the call.
 
     Returns:
         The turn's handlers and translator, after Pi stops.
@@ -1441,6 +1511,7 @@ async def _run_program(
         output_field=output_field,
         steer_inbox=steer_inbox,
         code_mode=code_mode,
+        speculative_calls=speculative_calls,
     )
     try:
         await run_pi_turn(
@@ -1454,6 +1525,8 @@ async def _run_program(
     finally:
         if code_mode is not None:
             code_mode.close()
+        if handlers.early is not None:
+            await handlers.early.close()
     # A single output is the final text itself; with several, plain text would
     # leave the other fields empty. A turn that ends with no text has no reply
     # at all, so it also gets the forced submit: some models end a step after

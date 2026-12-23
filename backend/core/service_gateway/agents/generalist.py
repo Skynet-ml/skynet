@@ -163,6 +163,7 @@ from .skills import (
     skill_tool,
     skills_prompt,
 )
+from .speculative_calls import early_events, guessing
 from .steering import STEER_APPLIED_EVENT, SteerInbox, get_steer_store
 from .subagents import SUBAGENT_TOOL, SubagentRouting, subagent_instructions, subagent_tool, tag_parent
 from .todo_tools import TODO_WRITE_TOOL, todo_tool
@@ -1466,6 +1467,11 @@ class _ApprovalGatedTool:
             denied = False
             # A chat rule is the user's own choice, so it also skips the auto-review.
             ruled = self._tool_name in self._authoring_flag.chat_allowed and self._rule_allowed()
+            if guessing() and (
+                gated or self._tool_name in _ASKS_USER_TOOLS or self._needs_approval(self._tool_name, "supervised")
+            ):
+                # Nobody asked for this call yet, so it must not ask the user or the auto-review.
+                raise PermissionError("An early call cannot ask for approval.")
             if gated and ruled:
                 gated = False
             elif (
@@ -6068,6 +6074,7 @@ async def _drive_generalist_agent(
     subagent_lm: Callable[[ModelConfig], Any] | None = None,
     byok: bool = False,
     code_mode: bool = False,
+    speculative_calls: bool = False,
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
 
@@ -6124,6 +6131,7 @@ async def _drive_generalist_agent(
         byok: Whether ``lm`` runs on the user's own key; its ``context_usage``
             then sends no cost.
         code_mode: Whether the model may call its tools from a script.
+        speculative_calls: Whether safe reads start while the model still writes the call.
 
     Returns:
         The full assistant reply text after the loop completes.
@@ -6685,6 +6693,7 @@ async def _drive_generalist_agent(
                         steer_inbox=inbox,
                         # A setup screen has a few tools and needs none of this.
                         code_mode=CodeMode(emit, _NO_SCRIPT_TOOLS) if code_mode and screen is None else None,
+                        speculative_calls=speculative_calls,
                     )
                 finally:
                     PI_CONTEXT_WINDOW.reset(window_token)
@@ -6929,6 +6938,7 @@ async def run_generalist_agent(
     turn_context: TurnContext | None = None,
     subagents: SubagentRouting | None = None,
     code_mode: bool = False,
+    speculative_calls: bool = False,
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
 
@@ -7015,6 +7025,7 @@ async def run_generalist_agent(
             ``None`` for no ``subagent`` tool. A host CLI turn ignores it.
         code_mode: Whether the model may call its tools from a script. A
             host CLI turn and a setup screen ignore it.
+        speculative_calls: Whether safe reads start while the model still writes the call.
 
     Yields:
         SSE event dicts of shape ``{"event": str, "data": dict}``.
@@ -7042,7 +7053,9 @@ async def run_generalist_agent(
     # SSE events onto the out-queue below.
     out_queue: asyncio.Queue[dict] = asyncio.Queue()
     loop = asyncio.get_running_loop()
-    emit: Callable[[dict], None] = observe_calls(tag_parent(partial(_emit_to_queue_threadsafe, loop, out_queue)))
+    emit: Callable[[dict], None] = early_events(
+        observe_calls(tag_parent(partial(_emit_to_queue_threadsafe, loop, out_queue)))
+    )
     if turn_context is not None:
         emit = partial(_keep_context_state, turn_context, emit)
     reply_language = _reply_language(locale)
@@ -7104,6 +7117,7 @@ async def run_generalist_agent(
             subagent_lm=subagent_lm,
             byok=model_config is not None and model_config.token_source == TOKEN_SOURCE_BYOK,
             code_mode=code_mode,
+            speculative_calls=speculative_calls,
         )
     )
     if turn_context is not None:

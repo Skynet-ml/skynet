@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { watchScripts } from "./early-calls.mjs";
 
 type ToolSpec = { name: string; description?: string; parameters?: Record<string, unknown> };
 type Reply = { ok: boolean; error?: string; [key: string]: any };
@@ -186,6 +187,38 @@ export default async function (pi: ExtensionAPI) {
         return { content: [{ type: "text" as const, text: String(reply.text) }], details: undefined };
       },
     });
+
+    if (ready.early) {
+      watchScripts(pi, {
+        tool: ready.spec.name,
+        early: new Map(tools.filter(({ spec }) => ready.early.includes(spec.name)).map(({ spec, js }) => [js, spec.name])),
+        guess: (body: Record<string, unknown>) => step("guess", body),
+        /** Runs a program beside the real scripts: it starts from a copy of what they stored and changes nothing. */
+        trial: async (
+          code: string,
+          call: (name: string, args: unknown) => Promise<unknown>,
+          { signal, timeoutMs }: { signal: AbortSignal; timeoutMs: number },
+        ) => {
+          const machine = new CodemodeSandbox({
+            timeoutMs,
+            memoryLimitBytes: MEMORY_BYTES,
+            tools: [...tools.map(({ spec, schema }) => ({ name: spec.name, schema })), { name: SEARCH, schema: {} }].map(
+              ({ name, schema }) => ({
+                name,
+                description: "",
+                inputSchema: schema,
+                execute: (args: unknown) => call(name, args ?? {}),
+              }),
+            ),
+          });
+          try {
+            await machine.execute(code, { signal, store: structuredClone(saved) });
+          } finally {
+            await machine.close?.();
+          }
+        },
+      });
+    }
   } catch (error) {
     console.error(`Code mode is not available: ${error}`);
   }

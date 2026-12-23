@@ -687,6 +687,21 @@ async def test_only_a_chat_turn_gets_code_mode(monkeypatch: pytest.MonkeyPatch, 
     assert seen["options"]["code_mode"] is None
 
 
+async def test_early_calls_do_not_depend_on_code_mode(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The setting reaches the harness with code mode off and on, and it is off by default.
+
+    Args:
+        monkeypatch: Replaces the harnesses.
+        tmp_path: Unused CLI folder.
+    """
+    lm = _ScriptedLM([])
+    assert (await _drive(monkeypatch, tmp_path, lm=lm))["options"]["speculative_calls"] is False
+    for code_mode in (False, True):
+        seen = await _drive(monkeypatch, tmp_path, lm=lm, code_mode=code_mode, speculative_calls=True)
+        assert seen["options"]["speculative_calls"] is True
+        assert (seen["options"]["code_mode"] is not None) is code_mode
+
+
 async def _pi_turn(
     code: str, tools: list[dspy.Tool], *, events: list[dict[str, Any]] | None = None
 ) -> tuple[str, _ScriptedLM]:
