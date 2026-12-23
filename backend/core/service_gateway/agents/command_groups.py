@@ -12,6 +12,7 @@ and never touches the commands of a backend that still runs.
 
 A second file names the chat's calls whose work the process runs. The sweep
 keeps it: it proves that the app ended under that work (:func:`crashed_calls`).
+It stays until no stored reply needs it (``background_calls.clear_crash_records``).
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import contextlib
 import fcntl
 import logging
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -38,6 +40,8 @@ _LOCK_FILE = "lock"
 _CALLS_SUFFIX = ".calls"
 # In the folder of every backend's records. It has no lock file, so no sweep takes it for a backend's.
 _CRASHED_FOLDER = "crashed-calls"
+# The dead backend's folder name and the process's pid, so a pid that comes again makes another file.
+_CRASHED_NAME = re.compile(r"[0-9a-f]{32}-[0-9]+\.calls")
 # ``ps`` gives a start time in whole seconds.
 _START_SLACK_SECONDS = 2.0
 # How long the start sweep waits for a killed command to leave the process list.
@@ -45,6 +49,8 @@ _GONE_WAIT_SECONDS = 2.0
 
 _own_folder: tuple[Path, int] | None = None
 _own_lock = threading.Lock()
+# The damaged crash records that the log names already. Each read of a chat reads all records.
+_told_damaged: set[Path] = set()
 
 
 def _process_table() -> list[tuple[int, int, float]] | None:
@@ -232,7 +238,10 @@ def remember_calls(session_id: int, calls: Iterable[str]) -> None:
         path = _record_file(session_id)
         if path is not None:
             # Not in the record itself: the time of that file must stay the time of the process's start.
-            path.with_suffix(_CALLS_SUFFIX).write_text("\n".join(calls), encoding="utf-8")
+            new = path.with_suffix(".new")
+            new.write_bytes("".join(f"{call}\n" for call in calls).encode())
+            # A crash in the middle of the write leaves the file from before.
+            new.replace(path.with_suffix(_CALLS_SUFFIX))
     except OSError:
         logger.warning("Could not record the calls of a command", exc_info=True)
 
@@ -243,12 +252,37 @@ def crashed_calls() -> set[str]:
     Returns:
         The call ids, from every crash that a start of the app found.
     """
+    return set().union(*crash_records().values())
+
+
+def crash_records() -> dict[Path, set[str]]:
+    """Read the crash records. A damaged one gives its good lines, and an unreadable one is left out.
+
+    Returns:
+        The call ids of each record.
+    """
     root = _root()
-    if root is None:
-        return set()
-    return {
-        call for file in (root / _CRASHED_FOLDER).glob("*") for call in file.read_text(encoding="utf-8").splitlines()
-    }
+    records: dict[Path, set[str]] = {}
+    for file in (root / _CRASHED_FOLDER).glob("*") if root is not None else ():
+        if _CRASHED_NAME.fullmatch(file.name) is None:
+            continue
+        damage: object = None
+        try:
+            *lines, rest = file.read_bytes().split(b"\n")
+        except FileNotFoundError:
+            # Another start of the app removed it.
+            continue
+        except OSError as error:
+            damage = error
+        else:
+            calls = {line.decode(errors="replace") for line in lines}
+            records[file] = {call for call in calls if "\ufffd" not in call}
+            if rest or records[file] != calls:
+                damage = "a line is not whole"
+        if damage is not None and file not in _told_damaged:
+            _told_damaged.add(file)
+            logger.warning("Damaged crash record %s: %s", file.name, damage)
+    return records
 
 
 def forget(session_id: int) -> None:
@@ -281,7 +315,7 @@ def sweep_crashed() -> None:
                 calls = record.with_suffix(_CALLS_SUFFIX)
                 if calls.exists():
                     (root / _CRASHED_FOLDER).mkdir(exist_ok=True)
-                    calls.rename(root / _CRASHED_FOLDER / f"{folder.name}-{record.name}")
+                    calls.rename(root / _CRASHED_FOLDER / f"{folder.name}-{calls.name}")
                 if _end_left(int(record.name), record.stat().st_mtime):
                     record.unlink()
             # A record that stays lets the next start try again.

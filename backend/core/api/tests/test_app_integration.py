@@ -117,6 +117,25 @@ def test_lifespan_calls_recover_orphaned_jobs(mock_worker, mock_job_store):
             mock_job_store.recover_orphaned_jobs.assert_called_once()
 
 
+def test_the_mac_app_clears_its_crash_records_after_the_sweep(mock_worker, mock_job_store, monkeypatch, tmp_path):
+    """The start first ends the work of a crashed app, and then removes the records that no chat needs."""
+    order = []
+    monkeypatch.setattr(app_settings, "local_state_dir", str(tmp_path))
+    with (
+        patch("core.api.app.get_job_store", return_value=mock_job_store),
+        patch("core.api.app.get_worker", return_value=mock_worker),
+        patch("core.api.app.start_tree_compactor"),
+        patch("core.api.app.sweep_stale_copies"),
+        patch("core.api.app.sweep_crashed", side_effect=lambda: order.append("sweep")),
+        patch("core.api.app.clear_crash_records", side_effect=order.append),
+    ):
+        # The app reads the mode when it is built; the store of these tests is a mock, which the local app cannot use.
+        application = create_app(registry=ServiceRegistry())
+        monkeypatch.setattr(app_settings, "local_mode", True)
+        with TestClient(application, raise_server_exceptions=False):
+            assert order == ["sweep", mock_job_store.engine]
+
+
 def test_lifespan_calls_get_worker(mock_worker, mock_job_store):
     """Lifespan startup obtains the worker exactly once via ``get_worker``."""
     registry = ServiceRegistry()
