@@ -67,7 +67,11 @@ import {
   type SkillMention,
 } from "./file-mentions";
 import { modelTagCards, modelTokenText, moveTags } from "./model-tags";
-import { RichMarkdownEditor, type RichEditorHandle } from "./rich-markdown/editor";
+import {
+  RichMarkdownEditor,
+  type KeptDocument,
+  type RichEditorHandle,
+} from "./rich-markdown/editor";
 import { tagMarkOf } from "./rich-markdown/markdown";
 import { docModelTokens, insertTag, type DocModelToken } from "./rich-markdown/tag-records";
 import { useSkillHover } from "./skill-hover-card";
@@ -100,6 +104,8 @@ interface ComposerProps {
    * history, closes its menus, and drops a send that waits for a take's words.
    */
   chatKey?: string | number;
+  /** The editor document of each chat that was on screen, by `chatKey`. The composer fills it. */
+  editorDocs?: Map<string | number, KeptDocument>;
   value: string;
   /** The new draft with the models that it tags. Without tags, the whole draft is plain text. */
   onChange: (v: string, tags?: readonly ModelTag[]) => void;
@@ -378,6 +384,7 @@ function tabIsEditing(view: EditorView): boolean {
  */
 export function Composer({
   chatKey,
+  editorDocs,
   onUpdate,
   onHold,
   value,
@@ -1634,6 +1641,10 @@ export function Composer({
                 autoFocus={Boolean(onCancel)}
                 value={draft.text}
                 tags={draftTags}
+                kept={chatKey === undefined ? undefined : editorDocs?.get(chatKey)}
+                onClose={(kept) => {
+                  if (chatKey !== undefined) editorDocs?.set(chatKey, kept);
+                }}
                 onChange={(text, tags) => {
                   setSlashIndex(0);
                   setSlashDismissed(null);

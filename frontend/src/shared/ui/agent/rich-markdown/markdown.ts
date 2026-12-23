@@ -81,7 +81,7 @@ const parserOf = (from: ReturnType<typeof tokenizer>) =>
 const parser = parserOf(tokenizer());
 /**
  * Reads what this editor wrote. It writes code only in fences and each space as typed, so an indent is
- * only spaces here, and the spaces at the edges of a line stay.
+ * only spaces here, and the spaces at the edges of a paragraph's lines stay.
  */
 const draftTokenizer = () => {
   const md = tokenizer().disable("code");

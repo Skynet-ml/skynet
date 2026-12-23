@@ -126,12 +126,28 @@ export interface RichEditorHandle {
   focus: () => void;
 }
 
+/** The document that an editor had when it closed. Markdown cannot hold all of it, such as blank lines. */
+export interface KeptDocument {
+  doc: PMNode;
+  selection: Selection;
+  /** The draft that the document wrote. With another draft, the document is out of date. */
+  text: string;
+  tags: readonly ModelTag[];
+}
+
+const isBlank = (doc: PMNode) =>
+  doc.textContent === "" && doc.childCount === 1 && doc.firstChild?.type === N.paragraph;
+
 interface RichMarkdownEditorProps {
   /** The draft as Markdown. */
   value: string;
   /** The tagged models in `value`. Without it, a changed `value` has none. Text alone tags nothing. */
   tags?: readonly ModelTag[];
   onChange: (text: string, tags: ModelTag[]) => void;
+  /** The document to open with, if it still belongs to `value`. Without it, `value` is parsed. */
+  kept?: KeptDocument;
+  /** Gets the document when the editor closes. */
+  onClose?: (kept: KeptDocument) => void;
   /** Runs before the editor's own keys; true means the host handled the key. */
   onKeyDown?: (event: KeyboardEvent, view: EditorView) => boolean;
   /** Runs before the editor's own paste; true means the host handled it. */
@@ -460,6 +476,8 @@ export function RichMarkdownEditor({
   value,
   tags,
   onChange,
+  kept,
+  onClose,
   onKeyDown,
   onPaste,
   onSelectionChange,
@@ -482,9 +500,17 @@ export function RichMarkdownEditor({
   const [view, setView] = React.useState<EditorView | null>(null);
   const [state, setState] = React.useState<EditorState | null>(null);
   // The latest props, so the editor's plugins never call a stale handler.
-  const props = React.useRef({ onChange, onKeyDown, onPaste, onSelectionChange, onFocus, onBlur });
+  const props = React.useRef({
+    onChange,
+    onClose,
+    onKeyDown,
+    onPaste,
+    onSelectionChange,
+    onFocus,
+    onBlur,
+  });
   React.useLayoutEffect(() => {
-    props.current = { onChange, onKeyDown, onPaste, onSelectionChange, onFocus, onBlur };
+    props.current = { onChange, onClose, onKeyDown, onPaste, onSelectionChange, onFocus, onBlur };
   });
   const paintRef = React.useRef(paint);
   // Only the first list of models tags what stands in the text; a later one could change its host.
@@ -508,9 +534,13 @@ export function RichMarkdownEditor({
     const host = hostRef.current;
     if (!host) return;
     const records = tagRecordPlugin(() => paintRef.current?.models ?? []);
+    const stands = kept && kept.text === value && sameTags(kept.tags, tags ?? []);
+    const doc = stands ? kept.doc : parseDraft(value, tags);
+    setEmpty(isBlank(doc));
     const view = new EditorView(host, {
       state: EditorState.create({
-        doc: parseDraft(value, tags),
+        doc,
+        selection: stands ? kept.selection : Selection.atEnd(doc),
         plugins: [
           records.plugin,
           new Plugin({
@@ -557,11 +587,7 @@ export function RichMarkdownEditor({
         // The first list of models can tag typed names with no change of the text.
         const docChanged = transactions.some((one) => one.docChanged);
         if (docChanged) {
-          setEmpty(
-            next.doc.textContent === "" &&
-              next.doc.childCount === 1 &&
-              next.doc.firstChild?.type === N.paragraph,
-          );
+          setEmpty(isBlank(next.doc));
           if (!tr.getMeta(EXTERNAL)) {
             const sent = serializeTagged(next.doc);
             emitted.current = sent;
@@ -582,6 +608,8 @@ export function RichMarkdownEditor({
       view.dispatch(view.state.tr.setSelection(Selection.atEnd(view.state.doc)));
     }
     return () => {
+      const { doc, selection } = view.state;
+      props.current.onClose?.({ doc, selection, ...emitted.current });
       view.destroy();
       viewRef.current = null;
       setView(null);
