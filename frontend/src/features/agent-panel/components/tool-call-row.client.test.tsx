@@ -329,7 +329,7 @@ void test("a wait shows each agent's name, state and whole report", async () => 
   });
   const view = await openWith(wait, [backgroundAgent()]);
   const text = view.container.querySelector("[data-testid=tool-native-agents]")?.textContent ?? "";
-  assert.equal(text, "Audit the parserDoneThe parser drops the last line.");
+  assert.equal(text, "DoneThe parser drops the last line.");
   assert.doesNotMatch(view.container.textContent ?? "", /50000|retrieval/i);
   await view.unmount();
 
@@ -337,7 +337,7 @@ void test("a wait shows each agent's name, state and whole report", async () => 
     call("wait_agent", { kind: "other", arguments: { timeout_seconds: 50 }, result: "" }),
     [backgroundAgent()],
   );
-  assert.match(skynet.container.textContent ?? "", /Audit the parserDoneThe parser drops the last line\.$/);
+  assert.match(skynet.container.textContent ?? "", /Audit the parser.*DoneThe parser drops the last line\.$/);
   await skynet.unmount();
 
   const shell = await open(
@@ -363,7 +363,7 @@ void test("a message shows its recipient, its text and the outcome", async () =>
   );
   assert.equal(
     view.container.querySelector("[data-testid=tool-native-message]")?.textContent,
-    "To Audit the parserCheck the lexer too.Message queued for delivery",
+    "Check the lexer too.Message queued for delivery",
   );
   noJson(view.container.textContent ?? "");
   await view.unmount();
@@ -394,7 +394,7 @@ void test("an ended question shows its options, the picked one marked, and a typ
   const card = view.container.querySelector("[data-testid=tool-native-questions]");
   const picked = [...(card?.querySelectorAll("li[data-picked]") ?? [])].map((li) => li.textContent);
   assert.equal(picked.length, 1);
-  assert.match(picked[0] ?? "", /^Postgres/);
+  assert.match(picked[0] ?? "", /^1Postgres/);
   assert.match(card?.textContent ?? "", /Which database\?.*SQLite.*Which name\?.*core.*base.*kernel/);
   assert.doesNotMatch(view.container.textContent ?? "", /multiSelect|You can now continue/);
   await view.unmount();
@@ -594,7 +594,7 @@ void test("only simple field names read as words", async () => {
 void test("links in tool cards and ui blocks open in the built-in browser when Settings says so", async () => {
   const { registerLinkOpener } = await import("@/shared/lib/in-app-links");
   const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
-  const { NativeToolBody } = await import("./NativeToolBody");
+  const { nativeToolCard } = await import("./NativeToolBody");
   const { LinkResultsCard } = await import("./ToolResultCards");
   const { UiBlock } = await import("@/shared/ui/agent/ui-block-view");
   const url = "https://example.com/docs";
@@ -608,12 +608,10 @@ void test("links in tool cards and ui blocks open in the built-in browser when S
     payload: { arguments: {}, result: [{ title: "Docs", url }] },
   };
   const cards: Record<string, React.ReactNode> = {
-    "web hit": (
-      <NativeToolBody
-        status="done"
-        view={{ type: "web", target: "docs", hits: [{ title: "Docs", url }], text: "" }}
-      />
-    ),
+    "web hit": nativeToolCard({
+      status: "done",
+      view: { type: "web", target: "docs", hits: [{ title: "Docs", url }], text: "" },
+    }),
     "tool result": <LinkResultsCard call={call} />,
     "ui block": <UiBlock source={`<link href="${url}">Docs</link>`} open={false} />,
   };
@@ -643,4 +641,233 @@ void test("links in tool cards and ui blocks open in the built-in browser when S
     setDevicePrefs(DEFAULT_DEVICE_PREFS);
     unregister();
   }
+});
+
+// Each detail shows once: the open part of a row never says again what its line shows in full.
+const times = (view: { container: Element }, part: string) => (view.container.textContent ?? "").split(part).length - 1;
+const line = (view: { container: Element }) => view.container.querySelector("button[aria-expanded]");
+/** A row as a host names it: `reason` is the text of its line. */
+const named = (tool: string, reason: string, payload: Record<string, unknown>, status: AgentToolCall["status"] = "done") => ({
+  ...call(tool, payload, status),
+  reason,
+});
+
+void test("a sent message names its recipient once and reads as a quiet block with a status line", async () => {
+  const sent = (result: unknown, status: AgentToolCall["status"] = "done") =>
+    openWith(
+      call("SendMessage", { kind: "other", arguments: { to: "a1b2c3", message: "Check the lexer too." }, result }, status),
+      [backgroundAgent()],
+    );
+  const view = await sent("Resuming agent…");
+  assert.equal(times(view, "Audit the parser"), 1, view.container.textContent ?? "");
+  const card = view.container.querySelector("[data-testid=tool-native-message]");
+  assert.equal(card?.textContent, "Check the lexer too.Resuming agent…");
+  assert.match(card?.lastElementChild?.className ?? "", /text-muted-foreground/);
+  await view.unmount();
+
+  // An outcome that only says that the message went out adds nothing.
+  for (const result of ["ok", "Sent.", '{"success": true, "message": "Success"}']) {
+    const bare = await sent(result);
+    assert.equal(bare.container.querySelector("[data-testid=tool-native-message]")?.textContent, "Check the lexer too.");
+    await bare.unmount();
+  }
+  // A failed send always says so.
+  const refused = await sent('{"success": false, "message": "No such agent"}');
+  const why = refused.container.querySelector("[data-testid=tool-native-message]")?.lastElementChild;
+  assert.equal(why?.textContent, "No such agent");
+  assert.match(why?.className ?? "", /status-failed/);
+  await refused.unmount();
+  const bare = await sent('{"success": false, "message": "ok"}');
+  assert.match(bare.container.textContent ?? "", /too\.ok$/);
+  await bare.unmount();
+  const failed = await sent("Agent is gone", "error");
+  assert.equal(times(failed, "Agent is gone"), 1);
+  await failed.unmount();
+});
+
+void test("a message whose line shows something else still names its recipient", async () => {
+  const view = await openWith(
+    named("SendMessage", "More work", { kind: "other", arguments: { to: "a1b2c3", message: "Go on." }, result: "ok" }),
+    [backgroundAgent()],
+  );
+  assert.equal(view.container.querySelector("[data-testid=tool-native-message]")?.textContent, "To Audit the parserGo on.");
+  await view.unmount();
+});
+
+const question = (over: Record<string, unknown> = {}) => ({
+  question: "Which database?",
+  header: "Database",
+  multiSelect: false,
+  options: [{ label: "Postgres", description: "The one we run" }, { label: "SQLite" }, { label: "MySQL" }],
+  ...over,
+});
+const asked = (questions: unknown[], result?: string, status: AgentToolCall["status"] = "done") =>
+  call("AskUserQuestion", { kind: "other", arguments: { questions }, result }, status);
+/** What a sighted reader sees: the text without the parts for screen readers only. */
+const seen = (el: Element | null | undefined) => {
+  const copy = el?.cloneNode(true) as Element | undefined;
+  copy?.querySelectorAll(".sr-only").forEach((n) => n.remove());
+  return copy?.textContent ?? "";
+};
+const questionsCard = (view: { container: Element }) => view.container.querySelector("[data-testid=tool-native-questions]");
+
+void test("one question shows in the line only; each option keeps its number and the picked one adds a check", async () => {
+  for (const dir of ["ltr", "rtl"]) {
+    document.documentElement.dir = dir;
+    const view = await open(asked([question()], 'User has answered your questions: "Which database?"="SQLite".'));
+    assert.match(line(view)?.textContent ?? "", /Which database\?/);
+    assert.equal(seen(questionsCard(view)), "1PostgresThe one we run2SQLite3MySQL");
+    const rows = [...(questionsCard(view)?.querySelectorAll("li") ?? [])];
+    assert.deepEqual(rows.map((li) => li.hasAttribute("data-picked")), [false, true, false]);
+    assert.deepEqual(rows.map((li) => li.querySelectorAll("svg").length), [0, 1, 0]);
+    const layout = (li: Element) => [...li.children].slice(0, 2).map((el) => el.tagName);
+    assert.deepEqual(layout(rows[1]!), layout(rows[0]!));
+    const badge = (li: Element) => (li.firstElementChild?.className ?? "").match(/\b(size-\d|rounded-\w+|mt-px)\b/g);
+    assert.deepEqual(badge(rows[1]!), badge(rows[0]!));
+    // The check sits at the end of the row in both directions.
+    assert.match(rows[1]!.lastElementChild?.getAttribute("class") ?? "", /\bms-auto\b/);
+    await view.unmount();
+  }
+  document.documentElement.removeAttribute("dir");
+});
+
+void test("several questions keep each question above its own options", async () => {
+  const view = await open(
+    asked(
+      [question(), question({ question: "Which name?", options: [{ label: "core" }, { label: "base" }] })],
+      'User has answered your questions: "Which database?"="Postgres", "Which name?"="kernel".',
+    ),
+  );
+  assert.equal(
+    seen(questionsCard(view)),
+    "Which database?1PostgresThe one we run2SQLite3MySQLWhich name?1core2basekernel",
+  );
+  await view.unmount();
+});
+
+void test("a question that the line cannot hold shows in full when the row opens", async () => {
+  const long = `Which database? ${"More context. ".repeat(40)}End.`;
+  const lines = "Which database?\nThe old one stays.";
+  for (const text of [long, lines]) {
+    const view = await open(asked([question({ question: text })]));
+    assert.ok(seen(questionsCard(view)).startsWith(text), seen(questionsCard(view)));
+    await view.unmount();
+  }
+  // A shorter one is cut by the width only: the open line wraps, so its end can be read.
+  const wide = await mount(<ToolCallRow call={asked([question({ question: "Which database do we keep for the next release?" })])} />);
+  const detail = () => line(wide)?.querySelector("[title]")?.parentElement?.className ?? "";
+  assert.match(detail(), /\btruncate\b/);
+  await click(line(wide));
+  assert.doesNotMatch(detail(), /\btruncate\b/);
+  assert.match(detail(), /\bwrap-anywhere\b/);
+  await wide.unmount();
+});
+
+void test("a multi-select, a typed answer, a skipped and a waiting question keep their details", async () => {
+  const many = await open(asked([question({ multiSelect: true })], 'User has answered your questions: "Which database?"="Postgres, MySQL".'));
+  assert.deepEqual(
+    [...(questionsCard(many)?.querySelectorAll("li[data-picked]") ?? [])].map((li) => li.textContent),
+    ["1PostgresThe one we run", "3MySQL"],
+  );
+  await many.unmount();
+  const typed = await open(asked([question()], 'User has answered your questions: "Which database?"="DuckDB".'));
+  assert.equal(seen(questionsCard(typed)), "1PostgresThe one we run2SQLite3MySQLDuckDB");
+  await typed.unmount();
+  const skipped = await open(asked([question()]));
+  assert.match(seen(questionsCard(skipped)), /^1Postgres.*No answer$/);
+  await skipped.unmount();
+  const waiting = await open(asked([question()], undefined, "running"));
+  assert.equal(seen(questionsCard(waiting)), "1PostgresThe one we run2SQLite3MySQL");
+  await waiting.unmount();
+});
+
+void test("a path, query or address in the line does not show again in the details", async () => {
+  const cases: Array<[AgentToolCall, string, RegExp]> = [
+    // Claude Code
+    [named("Read", "src/a.ts", { kind: "file_read", arguments: { file_path: "src/a.ts" }, result: "x = 1" }), "src/a.ts", /x = 1/],
+    [named("Write", "src/a.ts", { kind: "file_change", arguments: { file_path: "src/a.ts", content: "x = 1" }, result: "ok" }), "src/a.ts", /x = 1/],
+    [named("Edit", "src/a.ts", { kind: "file_change", arguments: { file_path: "src/a.ts", old_string: "p", new_string: "q" } }), "src/a.ts", /-p\+q/],
+    [named("Grep", "TODO", { kind: "file_read", arguments: { pattern: "TODO", path: "lib" }, result: "lib/b.ts" }), "TODO", /TODOliblib\/b\.ts/],
+    [named("WebFetch", "https://x.test/a", { kind: "web_search", arguments: { url: "https://x.test/a", prompt: "Sum" }, result: "Fine." }), "https://x.test/a", /Fine\./],
+    [named("Skill", "layout", { kind: "other", arguments: { skill: "layout", args: "wide" }, result: "Loaded" }), "layout", /wide.*Loaded/],
+    // Codex: the line holds a verb and the path; an MCP line holds the server and the tool
+    [named("fileChange", "Edit src/a.ts", { kind: "file_change", changes: [{ path: "src/a.ts", change: "modify", diff: "@@ -1 +1 @@\n-p\n+q\n" }] }), "src/a.ts", /-p\+q/],
+    [named("fileChange", "Edit src/a.ts", { kind: "file_change", changes: [{ path: "src/a.ts", change: "add", diff: "@@ -0,0 +1 @@\n+q\n" }] }), "src/a.ts", /Added.*\+q/],
+    [named("mcp__github__create_issue", "github: create_issue", { kind: "mcp_tool", arguments: { title: "Bug" }, result: "ok" }), "create_issue", /Bug.*ok/],
+    // ACP hosts and fx: the title is the line
+    [named("search", "TODO", { kind: "search", arguments: { query: "TODO" }, result: "lib/b.ts" }), "TODO", /lib\/b\.ts/],
+    [named("subagent", "Find the bug", { kind: "subagent", arguments: { description: "Find the bug" }, result: "In a.ts" }), "Find the bug", /DoneResultIn a\.ts$/],
+  ];
+  for (const [c, text, rest] of cases) {
+    const view = await open(c);
+    assert.equal(times(view, text), 1, `${c.tool}: ${view.container.textContent}`);
+    assert.match(view.container.textContent ?? "", rest);
+    await view.unmount();
+  }
+});
+
+void test("details that differ from the line stay whole", async () => {
+  const several = await open(
+    named("fileChange", "Edit a.ts, b.ts", {
+      kind: "file_change",
+      changes: [{ path: "a.ts", change: "modify", diff: "+p" }, { path: "b.ts", change: "modify", diff: "+q" }],
+    }),
+  );
+  assert.match(several.container.textContent ?? "", /Changeda\.ts\+pChangedb\.ts\+q$/);
+  await several.unmount();
+  const moved = await open(
+    named("fileChange", "Edit b.ts", { kind: "file_change", changes: [{ path: "b.ts", change: "move", diff: "", oldPath: "a.ts" }] }),
+  );
+  assert.match(moved.container.textContent ?? "", /Moveda\.ts → b\.ts$/);
+  await moved.unmount();
+  const cut = "x".repeat(400);
+  const long = await open(named("subagent", cut, { kind: "subagent", arguments: { prompt: `${cut}END` }, result: "ok" }));
+  assert.match(long.container.textContent ?? "", /xEND/);
+  await long.unmount();
+  const task = await open(named("Agent", "Find the bug", { kind: "subagent", arguments: { description: "Find the bug", prompt: "Look in src" }, result: "ok" }));
+  assert.match(task.container.textContent ?? "", /DoneTaskLook in srcResult/);
+  await task.unmount();
+});
+
+void test("a command shows once; a described command still shows in the details", async () => {
+  const run = (reason: string, over: Record<string, unknown> = {}, status: AgentToolCall["status"] = "done") =>
+    named("Bash", reason, { kind: "command", arguments: { command: "npm test" }, result: "all green", exitCode: 0, ...over }, status);
+  const same = await open(run("npm test"));
+  assert.equal(times(same, "npm test"), 1, same.container.textContent ?? "");
+  assert.match(same.container.textContent ?? "", /all green/);
+  assert.ok(same.container.querySelector("button[aria-label='Copy command']"), "the command can still be copied");
+  await same.unmount();
+  const described = await open(run("Run the tests"));
+  assert.match(described.container.textContent ?? "", /Run the tests.*\$ npm test.*all green/);
+  await described.unmount();
+  // The live box under a closed row stands alone, so it names its command.
+  const live = await mount(<ToolCallRow call={run("npm test", { result: undefined, exitCode: undefined, liveOutput: "half" }, "running")} />);
+  assert.match(live.container.querySelector("[data-testid=tool-command]")?.textContent ?? "", /\$ npm test.*half/);
+  await live.unmount();
+});
+
+void test("a row opens only when it has more to show or its line can be cut", async () => {
+  const web = (query: string) => named("webSearch", query, { kind: "web_search", arguments: { query } });
+  const short = await mount(<ToolCallRow call={web("skynet")} />);
+  assert.ok(!line(short), "nothing new to show");
+  await short.unmount();
+  const query = "how to keep a very long search query readable in one line";
+  const long = await open(web(query));
+  assert.equal(times(long, query), 1);
+  assert.equal(line(long)?.getAttribute("aria-expanded"), "true");
+  await long.unmount();
+});
+
+void test("a wait on one agent that the line names shows its state and report only", async () => {
+  const wait = (ids: string[]) => call("wait_agent", { kind: "other", arguments: { ids }, result: "" });
+  const one = await openWith(wait(["a1b2c3"]), [backgroundAgent()]);
+  assert.equal(times(one, "Audit the parser"), 1);
+  assert.equal(
+    one.container.querySelector("[data-testid=tool-native-agents]")?.textContent,
+    "DoneThe parser drops the last line.",
+  );
+  await one.unmount();
+  const two = await openWith(wait(["a1b2c3", "zz"]), [backgroundAgent()]);
+  assert.match(two.container.querySelector("[data-testid=tool-native-agents]")?.textContent ?? "", /^Audit the parserDone/);
+  await two.unmount();
 });

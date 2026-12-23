@@ -66,6 +66,8 @@ interface StepRowProps {
   label: React.ReactNode;
   /** Muted text after the label: a target, a count, line stats. */
   detail?: React.ReactNode;
+  /** The open row wraps its detail, so text that the row cuts can be read whole. */
+  wrapDetail?: boolean;
   status: ActivityStatus;
   /** Trailing marks after the detail, e.g. a retry glyph. */
   marks?: React.ReactNode;
@@ -86,6 +88,7 @@ export function StepRow({
   icon: Icon,
   label,
   detail,
+  wrapDetail = false,
   status,
   marks,
   errorLabel,
@@ -95,25 +98,33 @@ export function StepRow({
   const [open, setOpen] = React.useState(false);
   const canOpen = children !== undefined && children !== null && children !== false;
   const failed = status === "error";
+  const wrapped = wrapDetail && open;
+  // A wrapped line aligns to its first text line, so each icon moves to that line's middle.
+  const iconClass = cn("size-3.5 shrink-0", wrapped && "mt-[3px]");
   const line = (
     <>
       {failed ? (
         <Warning
-          className={cn("size-3.5 shrink-0", ERROR_TONE)}
+          className={cn(iconClass, ERROR_TONE)}
           aria-hidden={!errorLabel}
           role={errorLabel ? "img" : undefined}
           aria-label={errorLabel}
         />
       ) : (
-        <Icon className="size-3.5 shrink-0" aria-hidden />
+        <Icon className={iconClass} aria-hidden />
       )}
       <span className={cn("shrink-0 truncate", status === "running" && "agent-shimmer-text")}>
         {label}
       </span>
-      {detail && <span className="min-w-0 truncate opacity-70">{detail}</span>}
+      {detail && (
+        <span className={cn("min-w-0 opacity-70", wrapped ? "wrap-anywhere" : "truncate")}>{detail}</span>
+      )}
       {marks}
       {canOpen && (
-        <CaretRight className={cn(CHEVRON, open ? "rotate-90" : CHEVRON_HIDDEN)} aria-hidden />
+        <CaretRight
+          className={cn(CHEVRON, open ? "rotate-90" : CHEVRON_HIDDEN, wrapped && "mt-1")}
+          aria-hidden
+        />
       )}
     </>
   );
@@ -136,12 +147,12 @@ export function StepRow({
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className={cn(lineClass, "cursor-pointer transition-colors hover:text-foreground", open && "text-foreground")}
+        className={cn(lineClass, "cursor-pointer transition-colors hover:text-foreground", open && "text-foreground", wrapped && "items-start")}
       >
         {line}
       </button>
       <Reveal open={open}>
-        <div className="space-y-2 pb-2 pe-1 ps-5.5 pt-0.5 text-[0.75rem] leading-snug text-muted-foreground">
+        <div className="space-y-2 pb-2 pe-1 ps-5.5 pt-0.5 text-[0.75rem] leading-snug text-muted-foreground empty:hidden">
           {children}
         </div>
       </Reveal>

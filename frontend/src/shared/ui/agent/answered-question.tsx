@@ -31,7 +31,7 @@ function PickedLine({ children }: { children: React.ReactNode }) {
 function AnsweredOptions({ item }: { item: AnsweredItem }) {
   return (
     <ul className="flex flex-col gap-1">
-      {item.options.map((option) => {
+      {item.options.map((option, index) => {
         const picked = item.picks.includes(option.label);
         return (
           <li
@@ -44,12 +44,13 @@ function AnsweredOptions({ item }: { item: AnsweredItem }) {
             )}
           >
             <span
+              aria-hidden
               className={cn(
-                "mt-px flex size-4 shrink-0 items-center justify-center rounded-sm",
-                picked ? "border on-primary on-ink-fill" : "border border-border/70",
+                "mt-px flex size-5 shrink-0 items-center justify-center rounded-md border text-[11px] font-medium tabular-nums",
+                picked ? "on-primary on-ink-fill" : "border-border/70 bg-muted",
               )}
             >
-              {picked && <Check aria-hidden className="size-3" />}
+              {index + 1}
             </span>
             <span className="flex min-w-0 flex-col">
               <span
@@ -64,6 +65,7 @@ function AnsweredOptions({ item }: { item: AnsweredItem }) {
                 </span>
               )}
             </span>
+            {picked && <Check aria-hidden className="ms-auto mt-0.5 size-4 shrink-0 text-primary" />}
           </li>
         );
       })}
@@ -77,16 +79,28 @@ function AnsweredOptions({ item }: { item: AnsweredItem }) {
  * Args:
  *   answers: The questions; an empty answer reads as "No answer".
  *   pending: The questions still wait for the user, so a missing answer is not said.
+ *   questionShown: The line above already shows the question, so only screen readers get it here.
  */
-export function AnsweredList({ answers, pending = false }: { answers: AnsweredItem[]; pending?: boolean }) {
+export function AnsweredList({
+  answers,
+  pending = false,
+  questionShown = false,
+}: {
+  answers: AnsweredItem[];
+  pending?: boolean;
+  questionShown?: boolean;
+}) {
   return (
     <dl className="flex flex-col gap-3">
       {answers.map((item, index) => (
         <div key={index}>
-          <dt dir="auto" className="text-xs leading-snug text-balance text-muted-foreground">
+          <dt
+            dir="auto"
+            className={questionShown ? "sr-only" : "text-xs leading-snug text-balance text-muted-foreground"}
+          >
             {item.question}
           </dt>
-          <dd className="mt-2 flex flex-col gap-1.5">
+          <dd className={cn("flex flex-col gap-1.5", !questionShown && "mt-2")}>
             {item.options.length > 0 ? (
               <>
                 <AnsweredOptions item={item} />

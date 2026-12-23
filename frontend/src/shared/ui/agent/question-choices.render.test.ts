@@ -433,9 +433,9 @@ async function renderTests() {
     assert.deepEqual(
       rows.map((li) => [li.textContent, li.hasAttribute("data-picked")]),
       [
-        ["train.csvTraining rows", true],
-        ["test.csv", false],
-        ["notes.md", true],
+        ["1train.csvTraining rows", true],
+        ["2test.csv", false],
+        ["3notes.md", true],
       ],
     );
     assert.equal(rows[1]!.getAttribute("aria-hidden"), "true");

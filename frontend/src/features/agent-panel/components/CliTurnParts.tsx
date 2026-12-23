@@ -40,20 +40,33 @@ export function fileChangesOf(payload: Record<string, unknown> | undefined): Fil
   });
 }
 
-/** Each changed file with its kind of change and its unified diff, as T3 Code's file-change item. */
-export function FileChangesList({ changes }: { changes: readonly FileChange[] }) {
+/**
+ * Each changed file with its kind of change and its unified diff, as T3 Code's file-change item.
+ * With `pathShown` the line above names the file, so a plain change shows its diff only.
+ */
+export function FileChangesList({
+  changes,
+  pathShown = false,
+}: {
+  changes: readonly FileChange[];
+  pathShown?: boolean;
+}) {
   return (
     <ul className="flex min-w-0 flex-col gap-2" data-testid="cli-file-changes">
       {changes.map((c, i) => (
         <li key={`${c.path}:${i}`} className="min-w-0">
-          <div className="flex min-w-0 items-baseline gap-2 text-[0.75rem]">
-            <span className="shrink-0 text-muted-foreground/80">
-              {c.change in CHANGE_KEYS ? msg(CHANGE_KEYS[c.change as keyof typeof CHANGE_KEYS]) : null}
-            </span>
-            <bdi dir="ltr" className="min-w-0 truncate font-mono text-foreground/90" title={c.path}>
-              {c.oldPath ? `${c.oldPath} → ${c.path}` : c.path}
-            </bdi>
-          </div>
+          {!(pathShown && c.change === "modify") && (
+            <div className="flex min-w-0 items-baseline gap-2 text-[0.75rem]">
+              <span className="shrink-0 text-muted-foreground/80">
+                {c.change in CHANGE_KEYS ? msg(CHANGE_KEYS[c.change as keyof typeof CHANGE_KEYS]) : null}
+              </span>
+              {!pathShown && (
+                <bdi dir="ltr" className="min-w-0 truncate font-mono text-foreground/90" title={c.path}>
+                  {c.oldPath ? `${c.oldPath} → ${c.path}` : c.path}
+                </bdi>
+              )}
+            </div>
+          )}
           {c.diff.trim() && <UnifiedDiff diff={c.diff} />}
         </li>
       ))}
