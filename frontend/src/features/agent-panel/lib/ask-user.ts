@@ -7,8 +7,6 @@ import type {
 } from "@/shared/ui/agent/types";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { answerValues, unansweredCount } from "../../../shared/ui/agent/types.ts";
-// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-import { ANSWERS_HEAD, ANSWERS_TAIL } from "../../../shared/ui/agent/answers-text.ts";
 
 // The picker's own rules live beside its types, where the shared picker reads them.
 export {
@@ -21,6 +19,9 @@ export {
   unansweredCount,
   // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 } from "../../../shared/ui/agent/types.ts";
+
+const ANSWERS_HEAD = "User has answered your questions: ";
+const ANSWERS_TAIL = ". You can now continue with the user's answers in mind.";
 
 export const ASK_USER_TOOL = "ask_user";
 

@@ -60,8 +60,15 @@ import {
 } from "./markdown-media";
 import { MARKDOWN_CSS } from "./message-markdown-styles";
 import { ModelTagToken } from "./model-tag-token";
-import { ANSWERS_TAIL, answersEnd } from "./answers-text";
-import { modelTagCards, modelTokens, storedModels, type TaggableModel } from "./model-tags";
+import {
+  TAG_LAST,
+  TAG_START,
+  hasTagMark,
+  markTags,
+  modelTagCards,
+  withoutTagMarks,
+  type ModelToken,
+} from "./model-tags";
 import { useSkillHover } from "./skill-hover-card";
 import type { ModelTag } from "./types";
 import { UiActionsContext, UiBlock, type UiBlockHost } from "./ui-block-view";
@@ -474,7 +481,7 @@ function TableBlock({
       el.removeEventListener("scroll", measure);
     };
   }, []);
-  const markdown = start !== undefined && end !== undefined ? source.slice(start, end) : "";
+  const markdown = start !== undefined && end !== undefined ? withoutTagMarks(source.slice(start, end)) : "";
   return (
     <div className="group/table relative">
       <div
@@ -705,41 +712,59 @@ function rehypeSkillTokens(names: ReadonlySet<string>) {
   return () => (tree: HastNode) => splitTextNodes(tree, split);
 }
 
-/** Wrap each tag of a stored model in a `data-model-tag` span, outside code, links and answers. */
-function rehypeModelTokens(models: readonly TaggableModel[], source: string) {
-  const answers = source.split(ANSWERS_TAIL).length - 1;
-  const split = (text: HastNode, own: number): HastNode[] => {
-    const value = text.value ?? "";
-    const out: HastNode[] = [];
-    let last = 0;
-    for (const { start, nameEnd, end, tag } of modelTokens(value, models)) {
-      if (start < own) continue;
-      if (start > last) out.push({ type: "text", value: value.slice(last, start) });
-      out.push({
-        type: "element",
-        tagName: "span",
-        properties: {
-          dataModelTag: JSON.stringify({
-            tag,
-            name: value.slice(start + 1, nameEnd),
-            effort: value.slice(nameEnd, end),
-          }),
-        },
-        children: [{ type: "text", value: value.slice(start, end) }],
-      });
-      last = end;
-    }
-    if (last < value.length) out.push({ type: "text", value: value.slice(last) });
-    return out;
-  };
+/**
+ * Wrap each tag that `markTags` marked in a `data-model-tag` span, outside code and links, and
+ * take the marks out of the rest.
+ */
+function rehypeModelTokens(places: readonly ModelToken[]) {
+  const marked = new RegExp(`@${TAG_START}([^${TAG_LAST}]*${TAG_LAST}.)?`, "gsu");
   return () => (tree: HastNode) => {
-    // The user's own text starts after the last answers.
-    let left = answers || (answersEnd(source) ? Infinity : 0);
-    splitTextNodes(tree, (text) => {
-      const parts = (text.value ?? "").split(ANSWERS_TAIL);
-      left -= parts.length - 1;
-      return left > 0 ? [text] : split(text, (text.value ?? "").length - parts.at(-1)!.length);
-    });
+    let index = 0;
+    const clean = (value: unknown): unknown =>
+      typeof value === "string"
+        ? withoutTagMarks(value)
+        : Array.isArray(value)
+          ? value.map(clean)
+          : value;
+    const walk = (node: HastNode, plain: boolean): HastNode[] => {
+      if (node.type !== "text") {
+        const inside = plain || ["code", "pre", "a"].includes(node.tagName ?? "");
+        for (const [name, value] of Object.entries(node.properties ?? {}))
+          node.properties![name] = clean(value);
+        node.children = node.children?.flatMap((child) => walk(child, inside));
+        return [node];
+      }
+      const value = node.value ?? "";
+      if (!hasTagMark(value)) return [node];
+      const out: HastNode[] = [];
+      let last = 0;
+      const push = (end: number) => {
+        if (end > last) out.push({ type: "text", value: withoutTagMarks(value.slice(last, end)) });
+      };
+      for (const m of value.matchAll(marked)) {
+        const place = places[index++];
+        if (plain || !place || !m[1]) continue;
+        push(m.index);
+        const shown = withoutTagMarks(m[0]);
+        const cut = place.tag.effort ? shown.indexOf("\u00a0") : shown.length;
+        out.push({
+          type: "element",
+          tagName: "span",
+          properties: {
+            dataModelTag: JSON.stringify({
+              tag: place.tag,
+              name: shown.slice(1, cut),
+              effort: shown.slice(cut),
+            }),
+          },
+          children: [{ type: "text", value: shown }],
+        });
+        last = m.index + m[0].length;
+      }
+      push(value.length);
+      return out;
+    };
+    walk(tree, false);
   };
 }
 
@@ -1065,6 +1090,7 @@ function headingComponents(offset: number): Components {
 const LinkRenderer = COMPONENTS.a as React.ComponentType<React.ComponentProps<"a">>;
 
 const NO_TAGS: readonly ModelTag[] = [];
+const NO_PLACES: ModelToken[] = [];
 
 export function MessageMarkdown({
   content,
@@ -1078,10 +1104,13 @@ export function MessageMarkdown({
   visualizations = false,
 }: MessageMarkdownProps) {
   const userTone = tone === "user-message";
-  const source = React.useMemo(() => {
-    if (userTone) return content;
-    return prepareMath(streaming ? repairStreamingMarkdown(content) : content);
-  }, [content, streaming, userTone]);
+  const { source, places } = React.useMemo(() => {
+    if (userTone) return markTags(content, modelTags);
+    return {
+      source: prepareMath(streaming ? repairStreamingMarkdown(content) : content),
+      places: NO_PLACES,
+    };
+  }, [content, streaming, userTone, modelTags]);
   const openFenceEnd =
     streaming && !userTone && endsInOpenFence(source) ? source.trimEnd().length : null;
   const uiChat = React.useContext(UiActionsContext) !== null;
@@ -1107,8 +1136,8 @@ export function MessageMarkdown({
   );
   const skills = React.useContext(SkillsContext);
   const hoverCards = React.useMemo(
-    () => (modelTags.length ? [...skills, ...modelTagCards(modelTags)] : skills),
-    [skills, modelTags],
+    () => (places.length ? [...skills, ...modelTagCards(places.map(({ tag }) => tag))] : skills),
+    [skills, places],
   );
   const skillHover = useSkillHover(hoverCards);
   const [viewerIndex, setViewerIndex] = React.useState<number | null>(null);
@@ -1117,19 +1146,18 @@ export function MessageMarkdown({
     () => ({ images: galleryImages, open: setViewerIndex }),
     [galleryImages],
   );
-  // Empty with no tags, so a streamed answer keeps its plugins.
-  const taggedSource = modelTags.length > 0 ? source : "";
   const rehypePlugins = React.useMemo(
     () => [
       ...REHYPE_PLUGINS,
       rehypeHexSwatches,
       rehypeGallery(galleryImages, allowLink),
+      // Before the skills, so that no other step cuts a marked tag in two.
+      ...(places.length > 0 ? [rehypeModelTokens(places)] : []),
       ...(userTone && skills.length > 0
         ? [rehypeSkillTokens(new Set(skills.map((s) => s.name)))]
         : []),
-      ...(userTone && modelTags.length > 0 ? [rehypeModelTokens(storedModels(modelTags, taggedSource), taggedSource)] : []),
     ],
-    [userTone, skills, modelTags, taggedSource, galleryImages, allowLink],
+    [userTone, skills, places, galleryImages, allowLink],
   );
   const { font, size } = useCodeAppearance();
   const codeFont = safeFontFamily(font);

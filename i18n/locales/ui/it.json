@@ -4235,7 +4235,6 @@
   "agent.mention.no_match_models": "Nessun modello, skill o file corrispondente",
   "agent.mention.models": "Modelli",
   "agent.model_tags.limit": "Un messaggio può taggare fino a {count} modelli.",
-  "agent.model_tags.unclear": "{tag} non corrisponde a un modello e a un livello di impegno disponibili. Scegli di nuovo il modello o elimina il tag.",
   "agent.model_tags.wait_compact": "Attendi che la compattazione della chat finisca, poi invia il messaggio con i modelli taggati.",
   "agent.line_comments.queued": "Commenti per il prossimo messaggio",
   "agent.line_comments.go_to": "Vai al commento",

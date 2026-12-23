@@ -32,8 +32,7 @@ import { appendNarration } from "@/shared/lib/narration";
 import { isTodoTool } from "@/shared/lib/todo-tools";
 
 import type { AgentMessage, AgentStatus, AgentToolCall, ModelTag } from "@/shared/ui/agent/types";
-import { MAX_MODEL_TAGS, type TaggableModel } from "@/shared/ui/agent/model-tags";
-import { editedTags, unclearEditedTag } from "@/shared/ui/agent/tagged-content";
+import { MAX_MODEL_TAGS } from "@/shared/ui/agent/model-tags";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
 import { keptOriginals } from "@/shared/ui/agent/file-originals";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
@@ -154,12 +153,12 @@ export interface GeneralistAgentState {
   /** The displayed chat's messages sent mid-turn: steered into the running
    *  turn or queued to run after it. */
   midTurn: MidTurnQueue;
-  /** Returns false when the edit was refused; the editor then stays open. `models` are the models
-   *  that the edited text can tag. */
+  /** Returns false when the edit was refused; the editor then stays open. `modelTags` are the
+   *  models that `content` tags, with their places in it. */
   editAndResend: (
     messageIndex: number,
     content: string,
-    models?: readonly TaggableModel[],
+    modelTags?: readonly ModelTag[],
   ) => boolean | void;
   retry: () => void;
   stop: () => void;
@@ -1712,7 +1711,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   );
 
   const editAndResend = React.useCallback(
-    (messageIndex: number, content: string, models?: readonly TaggableModel[]) => {
+    (messageIndex: number, content: string, modelTags: readonly ModelTag[] = []) => {
       const trimmed = content.trim();
       if (!trimmed) return;
       const key = activeKeyRef.current;
@@ -1726,12 +1725,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         return false;
       }
       const current = sessionsRef.current.get(key)?.messages ?? [];
-      const unclear = unclearEditedTag(current[messageIndex], trimmed, models);
-      if (unclear) {
-        toast.info(formatMsg("agent.model_tags.unclear", { tag: unclear }));
-        return false;
-      }
-      const modelTags = editedTags(current[messageIndex], trimmed, models);
       if (modelTags.length > MAX_MODEL_TAGS) {
         toast.info(formatMsg("agent.model_tags.limit", { count: MAX_MODEL_TAGS }));
         return false;

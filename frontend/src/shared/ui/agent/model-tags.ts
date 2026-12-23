@@ -1,11 +1,10 @@
 /**
- * A tagged model as plain text, as a picked skill is `$name`: `@Opus 5.5`, or with an effort
- * `@Opus 5.5 High`, where a no-break space joins the effort. The draft holds the whole tag, so
- * a second composer or a saved draft needs only the text and the models to read it back.
- * `TagPins` say which model a name in the text was written for: another host can get a model
- * with the same name later. A tag that does not name one model and effort is never guessed.
- * Only text that the user typed or picked can tag: the answers part of a message tags nothing,
- * and `asPlainText` breaks the tags of a text that came from elsewhere.
+ * A tagged model in a text, as a picked skill is `$name`: `@Opus 5.5`, or with an effort
+ * `@Opus 5.5 High`, where a no-break space joins the effort.
+ *
+ * A tag is a record, never only its text. The user makes one with a pick in the "@" menu, or by
+ * typing the full name in the editor. `ModelTag.at` holds its places in the Markdown text, and the
+ * editor moves them with each edit. Text with no record is plain text, from wherever it came.
  */
 
 import { EFFORT_WORDS } from "@/shared/lib/generated/effort-words";
@@ -16,13 +15,13 @@ import { msg } from "@/shared/lib/messages";
 import { HOST_CLI_PROVIDERS } from "../../lib/cli-providers.ts";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { LAB_NAMES } from "../../lib/model-provider.ts";
-// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-import { answersEnd } from "./answers-text.ts";
 import type { SkillMention } from "./file-mentions";
 import type { ModelTag } from "./types";
 
 const NBSP = "\u00a0";
-const WORD_JOINER = "\u2060";
+// Unicode keeps these two for a program's own use, so no text has them.
+export const TAG_START = "\ufdd0";
+export const TAG_LAST = "\ufdd1";
 // Markdown marks can touch a tag: "**@Opus 5.5**" is one, and so is "(@Opus 5.5)".
 const BEFORE_TAG = "^|[\\s*_~([\"']";
 
@@ -39,21 +38,7 @@ export interface TaggableModel {
   efforts?: readonly string[];
   /** A CLI that is signed out: nothing can tag it. */
   signedOut?: boolean;
-  /** The names in the text that were written for this model. */
-  pinned?: readonly string[];
-  /** The model left the list; only a pin still names it, and nothing can tag it. */
-  gone?: boolean;
 }
-
-/** A model that left the list. A menu does not list it. */
-export interface GoneModel extends TaggableModel {
-  name: string;
-  source: string;
-  gone: true;
-}
-
-/** The model id that each name in a text was written for, as plain data to store with the text. */
-export type TagPins = Readonly<Record<string, string>>;
 
 /** One tag in a text: `nameEnd` is the end of "@name", `end` the end of the effort. */
 export interface ModelToken {
@@ -63,13 +48,9 @@ export interface ModelToken {
   tag: ModelTag;
 }
 
-/** A tag as written; `problem` says that its model or its effort is not one of the list's. */
-type WrittenTag = ModelToken & { problem: boolean };
-
 const names = (model: TaggableModel) => (model.name ? [model.label, model.name] : [model.label]);
 const joined = (label: string) => label.replace(/\s/g, NBSP);
 const effortWord = (level: string) => joined(effortLabel(level));
-const escapeRegExp = (text: string) => text.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 const EFFORT_NAMES = Object.entries(EFFORT_WORDS)
@@ -92,66 +73,63 @@ function effortAt(text: string, at: number): { level: string | null; end: number
   return word ? { level: null, end: at + 1 + word.length } : null;
 }
 
-/** The " · Claude Code" after a name, for a source that a host can have. Other text is no source. */
-function sourceAt(text: string, at: number, models: readonly TaggableModel[]): string {
-  if (!text.startsWith(" · ", at)) return "";
-  const listed = models.map(({ label }) => label.slice(label.lastIndexOf(" · ") + 3));
-  const credits = msg("agent.model_menu.group_credits");
-  const known = [...listed, credits, ...Object.values(HOST_CLI_PROVIDERS), ...Object.values(LAB_NAMES)];
-  const hit = known
-    .sort((a, b) => b.length - a.length)
-    .find((source) => standsAt(text, at + 3, source));
-  return hit ? text.slice(at, at + 3 + hit.length) : "";
+/**
+ * Whether the name that ends at `at` goes on with another source, as in "@Opus 5.5 · Claude Code"
+ * when that host left the list: it is then not the Opus 5.5 of the host that is left.
+ */
+export function hasOtherSource(text: string, at: number, models: readonly TaggableModel[]): boolean {
+  if (!text.startsWith(" · ", at)) return false;
+  return [
+    ...models.map(({ label }) => label.slice(label.lastIndexOf(" · ") + 3)),
+    msg("agent.model_menu.group_credits"),
+    ...Object.values(HOST_CLI_PROVIDERS),
+    ...Object.values(LAB_NAMES),
+  ].some((source) => standsAt(text, at + 3, source));
 }
 
-/** The one model that a written name means: its pin, then its full label, then its only owner. */
+/** Whether a tag from `start` to `end` stands alone: not in an address, a longer name or another host's. */
+export const tagStands = (text: string, start: number, end: number) =>
+  new RegExp(`(?:${BEFORE_TAG})$`).test(text.slice(0, start)) &&
+  endsAt(text, end) &&
+  !hasOtherSource(text, end, []);
+
+/** The one model that a written name means: its full label, else its only owner. */
 function modelNamed(name: string, models: readonly TaggableModel[]): TaggableModel | undefined {
   const only = (found: TaggableModel[]) => (found.length === 1 ? found[0] : undefined);
   return (
-    only(models.filter((model) => model.pinned?.some((pin) => same(pin, name)))) ??
     only(models.filter((model) => same(model.label, name))) ??
     only(models.filter((model) => names(model).some((n) => same(n, name))))
   );
 }
 
-/** Find each tag in a plain text, the longest name first, also one that has a problem. */
-function writtenTags(text: string, models: readonly TaggableModel[]): WrittenTag[] {
-  if (!models.length || !text.includes("@")) return [];
-  const known = models
-    .flatMap((model) => [...names(model), ...(model.pinned ?? [])])
-    .sort((a, b) => b.length - a.length);
-  const out: WrittenTag[] = [];
+/**
+ * Find each full name in a text that the user typed, the longest name first. A name that does not
+ * mean one model and one of its efforts is left out. Only the editor calls this, for typed text.
+ */
+export function modelTokens(text: string, models: readonly TaggableModel[]): ModelToken[] {
+  const open = models.filter((model) => !model.signedOut);
+  if (!open.length || !text.includes("@")) return [];
+  const known = open.flatMap(names).sort((a, b) => b.length - a.length);
+  const out: ModelToken[] = [];
   for (const m of text.matchAll(new RegExp(`(?<=${BEFORE_TAG})@`, "g"))) {
     const start = m.index;
     if (start < (out.at(-1)?.end ?? 0)) continue;
     const name = known.find((n) => standsAt(text, start + 1, n));
-    if (!name) continue;
-    const model = modelNamed(name, models);
+    const model = name && modelNamed(name, open);
+    if (!model) continue;
     const nameEnd = start + 1 + name.length;
-    // "@Opus 5.5 · Claude" when that host left the list: not the Opus 5.5 of another host.
-    const source = sourceAt(text, nameEnd, models);
-    const effort = effortAt(text, nameEnd + source.length);
-    const { value, label } = model ?? { value: "", label: name };
+    const effort = effortAt(text, nameEnd);
+    if (effort && !(effort.level && model.efforts?.includes(effort.level))) continue;
+    if (hasOtherSource(text, nameEnd, open)) continue;
+    const { value, label } = model;
     out.push({
       start,
       nameEnd,
-      end: effort?.end ?? nameEnd + source.length,
+      end: effort?.end ?? nameEnd,
       tag: effort?.level ? { value, label, effort: effort.level } : { value, label },
-      problem:
-        !model ||
-        !!model.gone ||
-        !!source ||
-        (!!effort && !(effort.level && model.efforts?.includes(effort.level))),
     });
   }
   return out;
-}
-
-/** Find each tag in a plain text, the longest name first. */
-export function modelTokens(text: string, models: readonly TaggableModel[]): ModelToken[] {
-  return writtenTags(text, models)
-    .filter(({ problem }) => !problem)
-    .map(({ start, nameEnd, end, tag }) => ({ start, nameEnd, end, tag }));
 }
 
 /** The text that tags a model: its name when no other model has it, else its label. */
@@ -168,92 +146,103 @@ export function modelTokenText(
   return `@${shown}${effort ? NBSP + effortWord(effort) : ""}`;
 }
 
-/** A text that the user did not write in the composer, with each "@name" broken so that it tags nothing. */
-export function asPlainText(text: string, models: readonly TaggableModel[]): string {
-  if (!models.length || !text.includes("@")) return text;
-  // Markdown can escape the punctuation of a name.
-  const known = models
-    .flatMap((model) => [...names(model), ...(model.pinned ?? [])])
-    .map((name) => [...name].map((c) => `\\\\?${escapeRegExp(c)}`).join(""));
-  const tag = new RegExp(`(?<=(?:${BEFORE_TAG})\\\\?)@(?=${known.join("|")})`, "giu");
-  return text.replace(tag, `@${WORD_JOINER}`);
+/** Whether a text is the whole of a tag, as `modelTokenText` writes it in any language. */
+function writesTag(text: string, { value, label, effort }: ModelTag): boolean {
+  const cut = label.lastIndexOf(" · ");
+  const name = cut > 0 ? label.slice(0, cut) : undefined;
+  const [token] = modelTokens(text, [{ value, label, name, efforts: effort ? [effort] : [] }]);
+  return token?.start === 0 && token.end === text.length && token.tag.effort === effort;
 }
 
-/** The user's own text of a Markdown draft, with no escapes and no code, which tags nothing. */
-const plainText = (markdown: string) =>
-  markdown
-    .slice(answersEnd(markdown))
-    .replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|$(?![\s\S]))/gm, "`")
-    .replace(/(?<![\\`])(`+)(?!`)[\s\S]*?[^`]\1(?!`)/g, "`")
-    .replace(/\\([!-/:-@[-`{-~])/g, "$1");
+/** The tags of a Markdown text in order, where their text still stands. */
+export function placedTags(text: string, tags: readonly ModelTag[] | undefined): ModelToken[] {
+  let last = 0;
+  return (tags ?? [])
+    .flatMap(({ at = [], ...tag }) => at.map(([start, end]) => ({ start, end, tag })))
+    .sort((a, b) => a.start - b.start)
+    .flatMap(({ start, end, tag }) => {
+      const written = text.slice(start, end);
+      if (start < last || end > text.length) return [];
+      // A Markdown text can escape the punctuation of a name.
+      if (!writesTag(written.replace(/\\([!-/:-@[-`{-~])/g, "$1"), tag)) return [];
+      last = end;
+      const nameEnd = tag.effort ? start + written.indexOf(NBSP) : end;
+      return [{ start, nameEnd, end, tag }];
+    });
+}
 
-/** The distinct tags of a Markdown draft, in order. Code tags nothing. */
-export function modelTagsIn(markdown: string, models: readonly TaggableModel[]): ModelTag[] {
-  if (!models.length || !markdown.includes("@")) return [];
-  const seen = new Set<string>();
-  return modelTokens(plainText(markdown), models).flatMap(({ tag }) => {
-    const key = `${tag.value}\n${tag.effort ?? ""}`;
-    if (seen.has(key)) return [];
-    seen.add(key);
-    return [tag];
+/** Tags with their places as one list: one entry for a model and effort, in the order of the text. */
+export function tagRecords(
+  places: ReadonlyArray<{ start: number; end: number; tag: ModelTag }>,
+): ModelTag[] {
+  const records = new Map<string, ModelTag & { at: Array<[number, number]> }>();
+  for (const { start, end, tag } of places) {
+    const key = modelTagKey(tag);
+    const record = records.get(key) ?? { ...tag, at: [] };
+    record.at.push([start, end]);
+    records.set(key, record);
+  }
+  return [...records.values()];
+}
+
+/** The tags for a text that starts `by` characters later; a tag outside of `length` goes away. */
+export function shiftTags(
+  tags: readonly ModelTag[],
+  by: number,
+  length = Number.POSITIVE_INFINITY,
+): ModelTag[] {
+  return tags.flatMap((tag) => {
+    const at = (tag.at ?? [])
+      .map(([start, end]): [number, number] => [start + by, end + by])
+      .filter(([start, end]) => start >= 0 && end <= length);
+    return at.length ? [{ ...tag, at }] : [];
   });
 }
 
-/** The first tag of a Markdown draft that names no model and effort of the list, as written. */
-export function unclearTagIn(markdown: string, models: readonly TaggableModel[]): string | null {
-  const text = plainText(markdown);
-  const found = writtenTags(text, models).find(({ problem }) => problem);
-  return found ? text.slice(found.start, found.end) : null;
+/** The tags of `whole` that stand in `part`, with their places in `part`. */
+export function tagsWithin(
+  part: string,
+  whole: string,
+  tags: readonly ModelTag[] | undefined,
+): ModelTag[] {
+  const from = whole.indexOf(part);
+  return tags?.length && from >= 0 ? shiftTags(tags, -from, part.length) : [];
 }
 
-/** The pins that `withPins` put in a list. */
-export const pinsOf = (models: readonly TaggableModel[]): TagPins =>
-  Object.fromEntries(
-    models.flatMap(({ value, pinned = [] }) => pinned.map((name) => [name, value])),
-  );
+/** Whether two lists hold the same tags at the same places. */
+export const sameTags = (a: readonly ModelTag[], b: readonly ModelTag[]) =>
+  a === b ||
+  (a.length === b.length &&
+    a.every((tag, i) => {
+      const other = b[i]!;
+      return modelTagKey(tag) === modelTagKey(other) && String(tag.at) === String(other.at);
+    }));
 
-/** The pins after the user picks `model` for the tag `token`: its name now means that model. */
-export function pickPins(pins: TagPins, token: string, model: TaggableModel): TagPins {
-  const name = token.slice(1).split(NBSP)[0]!;
-  const others = Object.entries(pins).filter(([pin]) => !same(pin, name));
-  return Object.fromEntries([...others, [name, model.value]]);
+/**
+ * A Markdown text with a mark in each tag, so that a Markdown parser carries the tags to its
+ * result. The marks stand after the "@" and before the last character: there they do not change
+ * how Markdown reads the text around the tag.
+ */
+export function markTags(
+  text: string,
+  tags: readonly ModelTag[] | undefined,
+): { source: string; places: ModelToken[] } {
+  const places = hasTagMark(text) ? [] : placedTags(text, tags);
+  let source = "";
+  let from = 0;
+  for (const { start, end } of places) {
+    const last = end - (text[end - 2] === "\\" ? 2 : 1);
+    source += `${text.slice(from, start + 1)}${TAG_START}${text.slice(start + 1, last)}${TAG_LAST}`;
+    from = last;
+  }
+  return { source: source + text.slice(from), places };
 }
 
-/** The pins of a Markdown draft: each name in it, with the model it means or meant before. */
-export function tagPinsIn(markdown: string, models: readonly TaggableModel[]): TagPins {
-  const text = plainText(markdown);
-  return Object.fromEntries(
-    writtenTags(text, models)
-      .filter(({ tag }) => tag.value)
-      .map(({ start, nameEnd, tag }) => [text.slice(start + 1, nameEnd), tag.value]),
-  );
-}
+/** Whether a text has one of the marks of `markTags`. */
+export const hasTagMark = (text: string) => text.includes(TAG_START) || text.includes(TAG_LAST);
 
-/** The models with the names pinned to them, and an entry for each pinned model that left. */
-export function withPins<T extends TaggableModel>(
-  models: readonly T[],
-  pins: TagPins,
-): Array<T | GoneModel> {
-  const entries = Object.entries(pins);
-  if (!entries.length) return [...models];
-  const listed = new Set(models.map((model) => model.value));
-  return [
-    ...models.map((model) => {
-      const pinned = entries.flatMap(([name, value]) => (value === model.value ? [name] : []));
-      return pinned.length ? { ...model, pinned } : model;
-    }),
-    ...entries
-      .filter(([, value]) => !listed.has(value))
-      .map(([name, value]): GoneModel => ({
-        value,
-        label: name,
-        name,
-        source: "",
-        pinned: [name],
-        gone: true,
-      })),
-  ];
-}
+/** The text without the marks of `markTags`. */
+export const withoutTagMarks = (text: string) => text.replace(/[\ufdd0\ufdd1]/g, "");
 
 /** Ties a tag in the text to its hover card. */
 export const modelTagKey = ({ value, effort }: ModelTag) => `model:${value}:${effort ?? ""}`;
@@ -266,57 +255,4 @@ export function modelTagCards(tags: readonly ModelTag[]): SkillMention[] {
       ? `${tag.label} · ${msg("agent.model_menu.effort_label")}: ${effortLabel(tag.effort)}`
       : tag.label,
   }));
-}
-
-/** The models that a sent message's own tags name, as its text writes them. */
-export function storedModels(tags: readonly ModelTag[], text: string): TaggableModel[] {
-  const stored = new Map<string, TaggableModel>();
-  for (const { value, label } of tags) {
-    if (stored.has(value)) continue;
-    const efforts = tags.flatMap((tag) => (tag.value === value && tag.effort ? [tag.effort] : []));
-    const cut = label.lastIndexOf(" · ");
-    const name = cut > 0 ? label.slice(0, cut) : undefined;
-    stored.set(value, { value, label, name, efforts: [...new Set(efforts)] });
-  }
-  // Of two hosts with one name, the text can hold one label and one bare name: the bare name
-  // is the other host's.
-  const content = plainText(text).toLowerCase();
-  const models = [...stored.values()];
-  const bare = models.filter(({ name, label }) => name && !content.includes(`@${label.toLowerCase()}`));
-  return models.map((model) =>
-    bare.includes(model) && bare.every((other) => other === model || !same(other.name!, model.name!))
-      ? { ...model, pinned: [model.name!] }
-      : model,
-  );
-}
-
-/**
- * A sent message's text with each stored tag in it. A message from before the
- * tags were text has only the plain name, or nothing when the user removed it.
- */
-export function withStoredTags(text: string, tags: readonly ModelTag[] | undefined): string {
-  if (!tags?.length) return text;
-  const own = answersEnd(text);
-  if (own) {
-    const rest = text.slice(own).trimStart();
-    const marked = withStoredTags(rest, tags);
-    return marked === rest ? text : `${text.slice(0, own)}\n\n${marked}`;
-  }
-  const models = storedModels(tags, text);
-  const has = (draft: string, value: string) =>
-    modelTagsIn(draft, models).some((tag) => tag.value === value);
-  return tags.reduce((draft, tag) => {
-    if (has(draft, tag.value)) return draft;
-    const model = models.find((m) => m.value === tag.value)!;
-    for (const name of names(model).sort((a, b) => b.length - a.length)) {
-      // A saved draft can escape the punctuation of a name.
-      const pattern = [...name].map((c) => `\\\\?${escapeRegExp(c)}`).join("");
-      const plain = new RegExp(`(?<=^|\\s)${pattern}(?![\\p{L}\\p{N}])`, "u");
-      const marked = draft.replace(plain, (found) => `@${found}`);
-      if (has(marked, tag.value)) return marked;
-    }
-    // A list, a quote, a heading or a code block must stay at the start of its line.
-    const gap = /^\s*(?:[-*+>#|<]|\d+[.)]|`{3}|~{3})/.test(draft) ? "\n\n" : " ";
-    return `${modelTokenText(model, models, tag.effort)}${gap}${draft}`;
-  }, text);
 }

@@ -83,7 +83,6 @@
   "agent.mention.no_match_models": "No matching models, skills or files",
   "agent.mention.models": "Models",
   "agent.model_tags.limit": "A message can tag up to {count} models.",
-  "agent.model_tags.unclear": "{tag} does not match an available model and effort. Choose the model again, or delete the tag.",
   "agent.model_tags.wait_compact": "Wait for the chat to finish compacting, then send the message with its tagged models.",
   "submit.agentic_ide.loading_file": "Loading the file…",
   "submit.agentic_ide.resize": "Resize the chat and the Changes pane",

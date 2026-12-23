@@ -4235,7 +4235,6 @@
   "agent.mention.no_match_models": "No hay modelos, habilidades ni archivos que coincidan",
   "agent.mention.models": "Modelos",
   "agent.model_tags.limit": "Un mensaje puede etiquetar hasta {count} modelos.",
-  "agent.model_tags.unclear": "{tag} no coincide con un modelo y un esfuerzo disponibles. Vuelve a elegir el modelo o borra la etiqueta.",
   "agent.model_tags.wait_compact": "Espera a que termine la compactación del chat y luego envía el mensaje con los modelos etiquetados.",
   "agent.line_comments.queued": "Comentarios para el próximo mensaje",
   "agent.line_comments.go_to": "Ir al comentario",

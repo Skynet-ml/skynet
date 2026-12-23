@@ -7,7 +7,18 @@ import {
   schema as baseSchema,
   type MarkdownSerializerState,
 } from "prosemirror-markdown";
-import { Schema, type Node as PMNode } from "prosemirror-model";
+import { Fragment, Schema, type Mark, type Node as PMNode } from "prosemirror-model";
+
+import {
+  TAG_LAST,
+  TAG_START,
+  hasTagMark,
+  markTags,
+  tagRecords,
+  withoutTagMarks,
+  type ModelToken,
+} from "../model-tags";
+import type { ModelTag } from "../types";
 
 // The editor keeps the draft as Markdown text, the same text the plain
 // composer sent. Tables and task lists stay plain text in the editor.
@@ -24,7 +35,7 @@ type NodeName =
   | "text"
   | "image"
   | "hard_break";
-type MarkName = "em" | "strong" | "link" | "code" | "strike";
+type MarkName = "em" | "strong" | "link" | "code" | "strike" | "model_tag";
 
 export const schema = new Schema({
   nodes: baseSchema.spec.nodes.update("hard_break", {
@@ -36,6 +47,13 @@ export const schema = new Schema({
     .addToEnd("strike", {
       parseDOM: [{ tag: "s" }, { tag: "del" }, { tag: "strike" }],
       toDOM: () => ["s", 0],
+    })
+    // The record of a tagged model: `tag` says which one, `text` is what the tag must read. With
+    // no `parseDOM`, pasted HTML cannot make one. It is last, so it stands closest to the text.
+    .addToEnd("model_tag", {
+      attrs: { tag: {}, text: {} },
+      inclusive: false,
+      toDOM: () => ["span", 0],
     }),
 }) as unknown as Schema<NodeName, MarkName>;
 
@@ -107,17 +125,102 @@ const serializer = new MarkdownSerializer(
   {
     ...defaultMarkdownSerializer.marks,
     strike: { open: "~~", close: "~~", mixable: true, expelEnclosingWhitespace: true },
+    model_tag: { open: TAG_START, close: TAG_LAST },
   },
 );
 
-/** Parse a Markdown draft into an editor document. */
-export function parseMarkdown(text: string): PMNode {
-  return parser.parse(text) ?? schema.node("doc", null, [schema.node("paragraph")]);
+/** The record of a tagged model on a text node or in a mark set. */
+export const tagMarkOf = (marks: readonly Mark[]) =>
+  marks.find((mark) => mark.type === schema.marks.model_tag);
+
+/** The mark that records `tag` on the text `text`. */
+export const tagMark = ({ value, label, effort }: ModelTag, text: string) =>
+  schema.marks.model_tag.create({ tag: { value, label, ...(effort ? { effort } : {}) }, text });
+
+const parsePlain = (text: string): PMNode =>
+  parser.parse(text) ?? schema.node("doc", null, [schema.node("paragraph")]);
+
+/** Turn the marks of `markTags` in a parsed document into records. */
+function recordTags(doc: PMNode, places: readonly ModelToken[]): PMNode {
+  let index = 0;
+  const convert = (node: PMNode, inCode: boolean): PMNode[] => {
+    if (!node.isText) {
+      const code = inCode || Boolean(node.type.spec.code);
+      const children: PMNode[] = [];
+      node.forEach((child) => children.push(...convert(child, code)));
+      return [node.copy(Fragment.fromArray(children))];
+    }
+    const text = node.text ?? "";
+    if (!hasTagMark(text)) return [node];
+    const plain = inCode || node.marks.some((mark) => mark.type === schema.marks.code);
+    const out: PMNode[] = [];
+    const push = (part: string, mark?: Mark) => {
+      const shown = withoutTagMarks(part);
+      if (shown) out.push(schema.text(shown, mark ? mark.addToSet(node.marks) : node.marks));
+    };
+    let from = 0;
+    for (const m of text.matchAll(new RegExp(`@${TAG_START}([^${TAG_LAST}]*${TAG_LAST}.)?`, "gsu"))) {
+      const place = places[index++];
+      if (plain || !place || !m[1]) continue;
+      push(text.slice(from, m.index));
+      push(m[0], tagMark(place.tag, withoutTagMarks(m[0])));
+      from = m.index + m[0].length;
+    }
+    push(text.slice(from));
+    return out;
+  };
+  return convert(doc, false)[0]!;
+}
+
+/** The document with no record of a tagged model. */
+function withoutTags(doc: PMNode): PMNode {
+  const strip = (node: PMNode): PMNode => {
+    if (node.isText) return node.mark(node.marks.filter((mark) => mark.type !== schema.marks.model_tag));
+    const children: PMNode[] = [];
+    node.forEach((child) => children.push(strip(child)));
+    return node.copy(Fragment.fromArray(children));
+  };
+  return strip(doc);
+}
+
+/** Parse a Markdown draft into an editor document; only `tags` makes a tagged model. */
+export function parseMarkdown(text: string, tags: readonly ModelTag[] = []): PMNode {
+  const plain = parsePlain(text);
+  const { source, places } = markTags(text, tags);
+  if (!places.length) return plain;
+  const tagged = recordTags(parsePlain(source), places);
+  // The marks must never change the text itself.
+  return withoutTags(tagged).eq(plain) ? tagged : plain;
+}
+
+/** Write an editor document back to the Markdown draft and the places of its tagged models. */
+export function serializeTagged(doc: PMNode): { text: string; tags: ModelTag[] } {
+  const marked = serializer.serialize(doc, { tightLists: true });
+  const text = withoutTagMarks(marked);
+  const tags: ModelTag[] = [];
+  doc.descendants((node) => {
+    const mark = node.isText ? tagMarkOf(node.marks) : undefined;
+    if (mark) tags.push(mark.attrs.tag as ModelTag);
+  });
+  if (!tags.length) return { text, tags };
+  const places: Array<{ start: number; end: number; tag: ModelTag }> = [];
+  let seen = 0;
+  let start = -1;
+  let clean = true;
+  for (const m of marked.matchAll(/[\ufdd0\ufdd1]/g)) {
+    const at = m.index - seen++;
+    const opens = m[0] === TAG_START;
+    clean &&= opens === (start < 0);
+    if (!opens && tags[places.length]) places.push({ start, end: at, tag: tags[places.length]! });
+    start = opens ? at : -1;
+  }
+  // A text that already has these characters gives no sure place.
+  return { text, tags: clean && seen === tags.length * 2 ? tagRecords(places) : [] };
 }
 
 /** Write an editor document back to the Markdown draft the composer sends. */
 export function serializeMarkdown(doc: PMNode): string {
-  return serializer.serialize(doc, { tightLists: true });
+  return serializeTagged(doc).text;
 }
 
 /**

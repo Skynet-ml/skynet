@@ -4235,7 +4235,6 @@
   "agent.mention.no_match_models": "冇相符嘅模型、技能或者檔案",
   "agent.mention.models": "模型",
   "agent.model_tags.limit": "一個訊息最多可以標記 {count} 個模型。",
-  "agent.model_tags.unclear": "{tag} 同可用嘅模型同思考程度唔相符。請再揀一次模型，或者刪除標記。",
   "agent.model_tags.wait_compact": "等對話壓縮完成，再傳送有標記模型嘅訊息。",
   "agent.line_comments.queued": "下一個訊息嘅留言",
   "agent.line_comments.go_to": "去留言",

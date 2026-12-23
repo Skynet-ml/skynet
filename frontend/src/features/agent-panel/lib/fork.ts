@@ -4,16 +4,15 @@
 import { splitLineComments } from "@/shared/ui/agent/line-comments";
 import type { MediaAttachment } from "@/shared/ui/agent/media-attachments";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
-import type { TagPins } from "@/shared/ui/agent/model-tags";
-import { sentPins, taggedContent } from "@/shared/ui/agent/tagged-content";
-import type { AgentMessage } from "@/shared/ui/agent/types";
+import { tagsWithin } from "@/shared/ui/agent/model-tags";
+import type { AgentMessage, ModelTag } from "@/shared/ui/agent/types";
 
 /** What a fork opens: the new chat's messages, and the composer's text and media. */
 export interface ForkSlice {
   history: AgentMessage[];
   draft: string;
-  /** The model each tag in the draft was sent to. */
-  pins: TagPins;
+  /** The models that the draft tags, with their places in it. */
+  modelTags: readonly ModelTag[];
   media: readonly MediaAttachment[];
 }
 
@@ -27,17 +26,19 @@ export interface ForkSlice {
 export function forkSlice(messages: readonly AgentMessage[], index: number): ForkSlice | null {
   const target = messages[index];
   if (!target) return null;
-  if (target.role === "user")
+  if (target.role === "user") {
+    const draft = splitLineComments(target.content).rest;
     return {
       history: messages.slice(0, index).map(withoutCost),
-      draft: taggedContent(splitLineComments(target.content).rest, target.modelTags),
-      pins: sentPins(target),
+      draft,
+      modelTags: tagsWithin(draft, target.content, target.modelTags),
       media: target.media ?? [],
     };
+  }
   return {
     history: messages.slice(0, index + 1).map(withoutCost),
     draft: "",
-    pins: {},
+    modelTags: [],
     media: [],
   };
 }

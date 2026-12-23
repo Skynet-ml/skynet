@@ -672,7 +672,7 @@ void test("a link opens in the built-in browser only when Settings says so", asy
   }
 });
 
-void test("a sent message shows its tag inside the text, also one from before tags were text", async () => {
+void test("a sent message shows its tag inside the text; text with no record is plain", async () => {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -682,9 +682,9 @@ void test("a sent message shows its tag inside the text, also one from before ta
       <>
         <UserBubble
           content={"ask @Opus 5.5\u00a0High now"}
-          modelTags={[{ ...opus, effort: "high" }]}
+          modelTags={[{ ...opus, effort: "high", at: [[4, 18]] }]}
         />
-        <UserBubble content="ask Opus 5.5 now" modelTags={[opus]} />
+        <UserBubble content="ask @Opus 5.5 now" modelTags={[opus]} />
       </>,
     ),
   );
@@ -692,13 +692,13 @@ void test("a sent message shows its tag inside the text, also one from before ta
     ...container.querySelectorAll("[data-user-message-bubble] [data-model-tag]"),
   ];
   // The Markdown module and the logo's package load on first use.
-  for (let i = 0; i < 100 && !tokens()[1]?.querySelector("svg"); i++)
+  for (let i = 0; i < 100 && !tokens()[0]?.querySelector("svg"); i++)
     await React.act(() => new Promise<void>((resolve) => setTimeout(resolve, 100)));
   try {
     assert.deepEqual(
       // The logo's title is not part of the text.
       tokens().map((el) => el.textContent?.replace("Anthropic", "")),
-      ["@Opus 5.5\u00a0High", "@Opus 5.5"],
+      ["@Opus 5.5\u00a0High"],
     );
     assert.ok(tokens().every((el) => el.querySelector("svg")), "the provider's logo");
   } finally {
@@ -718,7 +718,13 @@ void test("a sent message shows no tag in the answers that a model's question ho
     root.render(
       <UserBubble
         content={`${answers}\n\nask @GPT-6 now`}
-        modelTags={[{ value: "codex-cli/gpt", label: "GPT-6 · Codex" }]}
+        modelTags={[
+          {
+            value: "codex-cli/gpt",
+            label: "GPT-6 · Codex",
+            at: [[answers.length + 6, answers.length + 12]],
+          },
+        ]}
       />,
     ),
   );

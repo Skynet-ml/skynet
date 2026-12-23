@@ -1056,18 +1056,19 @@ function datasetSubmit(options: {
   staging?: boolean;
   compacting?: boolean;
   media?: { kind: string }[];
-  modelTags?: { value: string; label: string }[];
-  unclearModel?: string;
+  draft?: string;
+  answers?: string;
+  modelTags?: { value: string; label: string; at?: [number, number][] }[];
   noCard?: boolean;
   sendFails?: boolean;
 }) {
   const calls: unknown[][] = [];
   const submit = expression(panel, "handleSubmit", {
-    draft: "use it <card>",
-    setDraftPins: () => {},
+    draft: options.draft ?? "use it <card>",
     modelTags: options.modelTags ?? [],
-    unclearModel: options.unclearModel ?? null,
     MAX_MODEL_TAGS: 8,
+    shiftTags: (tags: { at?: [number, number][] }[], by: number) =>
+      tags.map((tag) => (tag.at ? { ...tag, at: tag.at.map(([a, b]) => [a + by, b + by]) } : tag)),
     formatMsg: (key: string, params: { count?: number; tag?: string }) =>
       `${key}:${params.count ?? params.tag}`,
     lineComments: [],
@@ -1091,10 +1092,11 @@ function datasetSubmit(options: {
     agent: { send: (...args: unknown[]) => (calls.push(["send", ...args]), !options.sendFails) },
     setDraft: (text: string) => calls.push(["setDraft", text]),
     clearLineComments: () => {},
-    asked: null,
+    asked: options.answers ? { questions: [] } : null,
     askAnswers: [],
     streaming: false,
-    withAnswersSoFar: (_questions: unknown, _answers: unknown, typed: string) => typed,
+    withAnswersSoFar: (_questions: unknown, _answers: unknown, typed: string) =>
+      `${options.answers}\n\n${typed}`,
   });
   submit();
   return calls;
@@ -1153,6 +1155,23 @@ test("Send passes the tagged models, and a /compact or a refused Send keeps them
     "toast",
     "agent.model_tags.wait_compact",
   ]);
+});
+
+test("Send moves each tag with its text: the space before it goes, picked answers come first", () => {
+  const tag = { value: "codex-cli/gpt", label: "GPT-6" };
+  const sent = (answers?: string) =>
+    datasetSubmit({
+      noCard: true,
+      answers,
+      draft: "  ask @GPT-6 ",
+      modelTags: [{ ...tag, at: [[6, 12]] }],
+    }).find(([name]) => name === "send");
+  for (const answers of [undefined, "Asked: @GPT-6"]) {
+    const [, message, , options] = sent(answers) as [string, string, unknown, { modelTags: { at: [number, number][] }[] }];
+    const [start, end] = options.modelTags[0]!.at[0]!;
+    assert.equal(message.slice(start, end), "@GPT-6");
+    assert.equal(start, message.lastIndexOf("@GPT-6"));
+  }
 });
 
 test("a mid-turn Send with the dataset card goes through handleSubmit, not the queue (SKY-780)", () => {
@@ -1665,22 +1684,17 @@ test("a tagged model holds a message during a reply, but not the answer to a CLI
       chatMedia: { tiles: [] },
       draftFiles: [],
       modelTags: [],
-      unclearModel: null,
       pendingInput: undefined,
       ...over,
     });
   const modelTags = [{ value: "codex-cli/gpt", label: "GPT" }];
   assert.equal(waits({}), false);
   assert.equal(waits({ modelTags }), true);
-  assert.equal(waits({ unclearModel: "@GPT" }), true);
   assert.equal(waits({ modelTags, pendingInput: { requestId: "r" } }), false);
   assert.equal(waits({ draftFiles: ["a.csv"], pendingInput: { requestId: "r" } }), true);
 });
 
 test("Send refuses a message with nine tagged models and keeps the draft", () => {
-  assert.deepEqual(datasetSubmit({ noCard: true, unclearModel: "@GPT" }), [
-    ["toast", "agent.model_tags.unclear:@GPT"],
-  ]);
   const modelTags = Array.from({ length: 9 }, (_, i) => ({ value: `m${i}`, label: `m${i}` }));
   assert.deepEqual(datasetSubmit({ noCard: true, modelTags }), [
     ["toast", "agent.model_tags.limit:8"],

@@ -4235,7 +4235,6 @@
   "agent.mention.no_match_models": "Aucun modèle, aucune compétence ni aucun fichier correspondant",
   "agent.mention.models": "Modèles",
   "agent.model_tags.limit": "Un message peut mentionner jusqu’à {count} modèles.",
-  "agent.model_tags.unclear": "{tag} ne correspond à aucun modèle et effort disponibles. Choisissez à nouveau le modèle ou supprimez la mention.",
   "agent.model_tags.wait_compact": "Attendez la fin de la compaction du chat, puis envoyez le message avec les modèles mentionnés.",
   "agent.line_comments.queued": "Commentaires pour le prochain message",
   "agent.line_comments.go_to": "Aller au commentaire",

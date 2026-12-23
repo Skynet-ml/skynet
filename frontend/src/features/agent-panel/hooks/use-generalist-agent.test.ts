@@ -1583,10 +1583,8 @@ test("a reload leaves a failed turn on view with its error", async () => {
 
 test("a turn sends its tagged models with their effort, and an edit and a retry send them again", async () => {
   const { agent, calls, act, unmount } = await mount();
-  const modelTags = [{ value: "codex-cli/gpt", label: "GPT-6 · Codex", effort: "high" }];
-  const models = [
-    { value: "codex-cli/gpt", name: "GPT-6", label: "GPT-6 · Codex", efforts: ["low", "high"] },
-  ];
+  const gpt = { value: "codex-cli/gpt", label: "GPT-6 · Codex" };
+  const modelTags = [{ ...gpt, effort: "high", at: [[4, 15]] as const }];
   const finish = (n: number) =>
     act(() => {
       calls[n]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "ask" });
@@ -1597,37 +1595,29 @@ test("a turn sends its tagged models with their effort, and an edit and a retry 
     assert.deepEqual(calls[0]!.req.model_tags, modelTags);
     assert.deepEqual(agent().messages[0]?.modelTags, modelTags);
     await finish(0);
-    // The host's list can be empty, as when the CLI is signed out: the stored tag still counts.
-    await act(() => agent().editAndResend(0, "ask @GPT-6\u00a0High again"));
+    await act(() => agent().editAndResend(0, "ask @GPT-6\u00a0High again", modelTags));
     assert.deepEqual(calls[1]!.req.model_tags, modelTags);
     await act(() => agent().retry());
     assert.deepEqual(calls[2]!.req.model_tags, modelTags);
     await finish(2);
-    await act(() => agent().editAndResend(0, "ask @GPT-6\u00a0Low again", models));
-    assert.deepEqual(calls[3]!.req.model_tags, [{ ...modelTags[0], effort: "low" }]);
-    await finish(3);
-    await act(() => {
-      assert.equal(agent().editAndResend(0, "ask @GPT-6\u00a0Max again", models), false);
-    });
-    assert.equal(calls.length, 4, "an effort that the model does not have stops the send");
-    await act(() => agent().editAndResend(0, "ask nobody", models));
-    assert.equal("model_tags" in calls[4]!.req, false, "the edit removed the tag");
+    const low = [{ ...gpt, effort: "low", at: [[4, 14]] as const }];
+    await act(() => agent().editAndResend(0, "ask @GPT-6\u00a0Low again", low));
+    assert.deepEqual(calls[3]!.req.model_tags, low);
   } finally {
     await unmount();
   }
 });
 
-test("a resend with no change keeps the tags of a message that has only the plain name", async () => {
+test("an edit that records no tag sends none, whatever its text says", async () => {
   const { agent, calls, act, unmount } = await mount();
-  const modelTags = [{ value: "codex-cli/gpt", label: "GPT-6 · Codex" }];
   try {
-    await act(() => agent().send("ask GPT-6", undefined, { modelTags }));
+    await act(() => agent().send("Start the plan with @GPT-6"));
     await act(() => {
       calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "ask" });
       calls[0]!.handlers.onDone!(done);
     });
-    await act(() => agent().editAndResend(0, "ask GPT-6"));
-    assert.deepEqual(calls[1]!.req.model_tags, modelTags);
+    await act(() => agent().editAndResend(0, "Start the plan with @GPT-6 now"));
+    assert.equal("model_tags" in calls[1]!.req, false);
   } finally {
     await unmount();
   }
