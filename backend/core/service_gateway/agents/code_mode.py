@@ -348,6 +348,8 @@ class _Script:
     ended_calls: deque[tuple[str, str]] = field(default_factory=lambda: deque(maxlen=REPORTED_CALLS))
     used: Counter[str] = field(default_factory=Counter)
     next_seq: int = 0
+    # The calls that arrived. ``next_seq`` misses those that a stop cancelled before their turn.
+    made: int = 0
     active: int = 0
     # Tells the tool threads of this script, and no others, to give up.
     stop: threading.Event = field(default_factory=threading.Event)
@@ -926,6 +928,7 @@ class CodeMode:
         """
         if seq >= self._max_calls:
             return _throw(_limit_text(self._max_calls))
+        script.made += 1
         call = script.calls[seq] = _Call(script=script, seq=seq, name=name, outer=_CURRENT.get())
         try:
             if script.reason or script.ended:
@@ -1218,10 +1221,11 @@ class CodeMode:
                 await asyncio.sleep(0)
         for call in list(script.calls.values()):
             call.interrupt()
-            script.ended_calls.append((call.report(), call.result))
             if call.recorded:
                 script.ends[call.seq] = call.state
         await self._store_ends(script)
+        # Only now: a call that ended during the write noted itself.
+        script.ended_calls.extend((call.report(), call.result) for call in script.calls.values())
 
     def _keep_state(self, state: Any) -> None:
         """Remember the machine that a script left, for the next turn.
@@ -1261,7 +1265,7 @@ class CodeMode:
         notes = list(script.comments)
         if failed:
             calls = [*script.ended_calls, *((f"{name} did not run", "") for name in unsent[:REPORTED_CALLS])]
-            total = script.next_seq + len(waited) + len(unsent)
+            total = script.made + len(unsent)
             if listed := call_report(calls, total, results=bool(script.reason or report.get("stopped"))):
                 notes.append(listed)
         elif missed := [*waited, *unsent]:
