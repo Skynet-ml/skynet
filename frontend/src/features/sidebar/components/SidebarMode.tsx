@@ -69,7 +69,6 @@ import {
   SIDEBAR_ROW_HIT_CLASS,
   SIDEBAR_ROW_IDLE_CLASS,
 } from "@/shared/ui/sidebar-row";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { applyChatOrder, reorderChatIds } from "../lib/chat-order";
 import {

@@ -1046,11 +1046,7 @@ function ApiTab() {
     try {
       const created = await generateApiToken();
       setRevealed(created.token);
-      setInfo({
-        last4: created.last4,
-        created_at: created.created_at,
-        last_used_at: null,
-      });
+      setInfo({ last4: created.last4, created_at: created.created_at, last_used_at: null });
       toast.success(msg("settings.api.generated_toast"));
     } catch (err) {
       toast.error(userErrorMessage(err, msg("settings.api.generate_failed")));
@@ -1199,11 +1195,7 @@ function ApiTab() {
           >
             <DialogTitle className="sr-only">{msg("settings.api.docs_label")}</DialogTitle>
             {referenceOpen && (
-              <iframe
-                src={docsUrl}
-                title={msg("settings.api.docs_label")}
-                className="size-full border-0 border-t border-border"
-              />
+              <iframe src={docsUrl} title={msg("settings.api.docs_label")} className="size-full border-0 border-t border-border" />
             )}
           </DialogContent>
         </Dialog>
@@ -1221,7 +1213,11 @@ function ApiTab() {
           className="size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
           aria-label={msg("settings.api.guide_action")}
         >
-          <a href={docsPathForLocale(locale, "api")} target="_blank" rel="noopener noreferrer">
+          <a
+            href={docsPathForLocale(locale, "api")}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
             <ArrowSquareOut className="size-3.5 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5" />
           </a>
         </Button>
