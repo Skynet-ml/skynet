@@ -2455,7 +2455,7 @@ def _shell_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[dict[st
     _pick(monkeypatch, tmp_path / "state", root)
     monkeypatch.setattr(folder_workspace, "_WORKSPACES", {})
     monkeypatch.setattr(folder_workspace, "_KEY_LOCKS", {})
-    monkeypatch.setattr(folder_workspace, "_ABORTED", set())
+    monkeypatch.setattr(folder_workspace, "_COPYING", {})
     return state, root
 
 
@@ -3000,31 +3000,31 @@ async def test_a_stop_of_folder_commands_does_not_hold_the_event_loop(
     assert workspace is not None
     started, ended = threading.Event(), threading.Event()
 
-    def run(*_args: Any) -> str:
-        """Run a command until its stop.
+    def start(*_args: Any) -> Any:
+        """Open a command that runs until its stop.
 
         Args:
             _args: The command's arguments.
 
         Returns:
-            Its output.
+            Its session.
         """
-        workspace.runner.open()
+        session = workspace.runner.open()
         started.set()
-        ended.wait(10)
-        return ""
+        return session
 
-    def slow_stop(_session: Any, _reason: str) -> None:
+    def slow_stop(session: Any, _reason: str) -> None:
         """End the command after a slow process list.
 
         Args:
-            _session: The command's session.
+            session: The command's session.
             _reason: Why it ends.
         """
         time.sleep(1.5)
+        session.finish(143)
         ended.set()
 
-    monkeypatch.setattr(workspace.runner, "exec_command", run)
+    monkeypatch.setattr(workspace.runner, "start", start)
     monkeypatch.setattr(workspace.runner, "stop", slow_stop)
     call = asyncio.create_task(tools["exec_command"].acall(cmd="sleep 60"))
     await asyncio.to_thread(started.wait, 10)
@@ -3034,6 +3034,50 @@ async def test_a_stop_of_folder_commands_does_not_hold_the_event_loop(
         await call
     assert time.monotonic() - before < 1
     assert await asyncio.to_thread(ended.wait, 10)
+
+
+@on_mac
+@pytest.mark.asyncio
+async def test_a_folder_command_that_opens_after_the_stop_ends(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
+) -> None:
+    """A Stop while the chat files load also ends the command that starts after the load."""
+    state, _ = _shell_run(monkeypatch, tmp_path)
+    tools = _shell_tools(state, _TurnAuthoringFlag())
+    await tools["apply_patch"].acall(patch="*** Begin Patch\n*** Add File: a.txt\n+a\n*** End Patch")
+    workspace = folder_workspace.live_workspace("chat-1")
+    assert workspace is not None
+    loading, go, opened = threading.Event(), threading.Event(), threading.Event()
+    sessions: list[Any] = []
+    real_open = workspace.runner.open
+
+    def load() -> None:
+        """Hold the load of the chat files."""
+        loading.set()
+        go.wait(30)
+
+    def note_open() -> Any:
+        """Open the command, and keep its session.
+
+        Returns:
+            The session.
+        """
+        sessions.append(real_open())
+        opened.set()
+        return sessions[0]
+
+    monkeypatch.setattr(workspace, "_sync_attachments", load)
+    monkeypatch.setattr(workspace.runner, "open", note_open)
+    call = asyncio.create_task(tools["exec_command"].acall(cmd="sleep 60", yield_time_ms=100))
+    assert await asyncio.to_thread(loading.wait, 10)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    go.set()
+    assert await asyncio.to_thread(opened.wait, 10)
+    ended = await asyncio.to_thread(sessions[0].wait_end, 5)
+    workspace.runner.stop(sessions[0], "test")
+    assert ended
 
 
 @on_mac
