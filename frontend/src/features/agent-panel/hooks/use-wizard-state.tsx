@@ -17,6 +17,7 @@ type WizardKey = keyof WizardState;
 type WriteSource = "user" | "agent";
 
 const NO_KEYS: readonly string[] = [];
+const NO_LINE_COMMENTS: readonly LineComment[] = [];
 
 interface WizardStateContextValue {
   state: WizardState;
@@ -139,7 +140,7 @@ interface WizardStateContextValue {
   /** Bumped when the agent's start writes the chat's draft; the wizard reads the draft again. */
   setupStartTick: number;
   noteSetupStart: () => void;
-  /** Comments on diff lines that wait for the next message. */
+  /** Comments on diff lines that wait for the next message of the chat on screen. */
   lineComments: readonly LineComment[];
   addLineComment: (comment: LineComment) => void;
   removeLineComment: (comment: LineComment) => void;
@@ -147,7 +148,10 @@ interface WizardStateContextValue {
   updateLineComment: (comment: LineComment, text: string) => void;
   /** Move a file's comments to new line numbers after a write moves its lines. */
   moveLineComments: (path: string, to: (line: number) => number) => void;
-  clearLineComments: () => void;
+  /** Drop the comments of one composer draft; of the draft on screen when no id is given. */
+  clearLineComments: (draftId?: string) => void;
+  /** The chat panel names the composer draft on screen, whose comments show. */
+  setLineCommentsDraft: (draftId: string) => void;
 }
 
 /** A chat setup as its card in the chat shows it (SKY-1164). */
@@ -311,18 +315,36 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
   }, []);
   const [setupStartTick, setSetupStartTick] = React.useState(0);
   const noteSetupStart = React.useCallback(() => setSetupStartTick((t) => t + 1), []);
-  const [lineComments, setLineComments] = React.useState<readonly LineComment[]>([]);
-  const addLineComment = React.useCallback((comment: LineComment) => {
-    setLineComments((prev) => [...prev, comment]);
-  }, []);
-  const removeLineComment = React.useCallback((comment: LineComment) => {
-    setLineComments((prev) => prev.filter((c) => c !== comment));
-  }, []);
-  const updateLineComment = React.useCallback((comment: LineComment, text: string) => {
-    setLineComments((prev) =>
-      prev.map((c) => (c === comment ? carryLineCommentId(c, { ...c, text }) : c)),
-    );
-  }, []);
+  // Each chat's composer draft has its own comments, by draft id.
+  const [commentsByDraft, setCommentsByDraft] = React.useState<
+    Readonly<Record<string, readonly LineComment[]>>
+  >({});
+  const [commentsDraft, setLineCommentsDraft] = React.useState("");
+  const lineComments = commentsByDraft[commentsDraft] ?? NO_LINE_COMMENTS;
+  const setLineComments = React.useCallback(
+    (change: (prev: readonly LineComment[]) => readonly LineComment[]) =>
+      setCommentsByDraft((all) => {
+        const prev = all[commentsDraft] ?? NO_LINE_COMMENTS;
+        const next = change(prev);
+        return next === prev ? all : { ...all, [commentsDraft]: next };
+      }),
+    [commentsDraft],
+  );
+  const addLineComment = React.useCallback(
+    (comment: LineComment) => setLineComments((prev) => [...prev, comment]),
+    [setLineComments],
+  );
+  const removeLineComment = React.useCallback(
+    (comment: LineComment) => setLineComments((prev) => prev.filter((c) => c !== comment)),
+    [setLineComments],
+  );
+  const updateLineComment = React.useCallback(
+    (comment: LineComment, text: string) =>
+      setLineComments((prev) =>
+        prev.map((c) => (c === comment ? carryLineCommentId(c, { ...c, text }) : c)),
+      ),
+    [setLineComments],
+  );
   const moveLineComments = React.useCallback((path: string, to: (line: number) => number) => {
     setLineComments((prev) =>
       prev.some((c) => c.path === path && to(c.line) !== c.line)
@@ -333,8 +355,11 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
           )
         : prev,
     );
-  }, []);
-  const clearLineComments = React.useCallback(() => setLineComments([]), []);
+  }, [setLineComments]);
+  const clearLineComments = React.useCallback(
+    (draftId = commentsDraft) => setCommentsByDraft(({ [draftId]: _gone, ...rest }) => rest),
+    [commentsDraft],
+  );
   // A ref, not state: the frame re-registers on every render that changes its
   // handlers, and the agent reads it only when a move arrives.
   const navigatorRef = React.useRef<ScreenNavigator | null>(null);
@@ -484,10 +509,10 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
     });
     setAutoFeedback(null);
     setWriteBefore({});
-    setLineComments([]);
+    clearLineComments();
     setReturnScreen(null);
     pendingNavsRef.current = [];
-  }, []);
+  }, [clearLineComments]);
 
   const overriddenFields = React.useMemo(() => Array.from(overridden).sort(), [overridden]);
 
@@ -554,6 +579,7 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       updateLineComment,
       moveLineComments,
       clearLineComments,
+      setLineCommentsDraft,
     }),
     [
       state,

@@ -7,6 +7,9 @@ export type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem" | 
 
 export const DRAFT_KEY_PREFIX = "skynet:composer-draft:";
 
+/** Tells the open panel that a sign-out cleared every draft. */
+export const DRAFTS_CLEARED_EVENT = "composer-draft:cleared";
+
 /** The browser's storage, or null when it is blocked. */
 export function draftStorage(): DraftStorage | null {
   try {
@@ -16,9 +19,15 @@ export function draftStorage(): DraftStorage | null {
   }
 }
 
-/** Delete the stored drafts whose key matches; every account's when `match` is left out. */
+/** Clear every draft on a sign-out, in the storage and in the open panel: the Mac app's page stays. */
+export function clearAllDrafts(): void {
+  clearStoredDrafts(() => true);
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(DRAFTS_CLEARED_EVENT));
+}
+
+/** Delete the stored drafts whose key matches. */
 export function clearStoredDrafts(
-  match: (key: string) => boolean = () => true,
+  match: (key: string) => boolean,
   storage: DraftStorage | null = draftStorage(),
 ): void {
   if (!storage) return;

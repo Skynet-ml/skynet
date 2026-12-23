@@ -183,7 +183,7 @@ test("another user sees no draft, and a sign-out deletes them all", () => {
   clearOtherOwners("bob", storage);
   assert.deepEqual([...storage.map.keys()], ["another-key"]);
   p.type("bob's text");
-  clearStoredDrafts(undefined, storage);
+  clearStoredDrafts(() => true, storage);
   assert.deepEqual([...storage.map.keys()], ["another-key"]);
 });
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { clearStoredDrafts } from "@/shared/lib/composer-draft-storage";
+import { clearAllDrafts } from "@/shared/lib/composer-draft-storage";
 import { Kbd } from "@/shared/ui/kbd";
 import * as React from "react";
 import { useRouter } from "next/navigation";
@@ -149,7 +149,7 @@ export function GlobalSearch() {
                   );
                   return;
                 }
-                clearStoredDrafts();
+                clearAllDrafts();
                 void signOut({ callbackUrl: "/login" });
               },
             },

@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM, VirtualConsole } from "jsdom";
+import type { EditorView } from "prosemirror-view";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 
 // An error thrown in a page event handler does not reach the test; jsdom only
@@ -31,6 +32,7 @@ Object.assign(globalThis, {
   HTMLInputElement: dom.window.HTMLInputElement,
   Element: dom.window.Element,
   Node: dom.window.Node,
+  NodeFilter: dom.window.NodeFilter,
   Text: dom.window.Text,
   Event: dom.window.Event,
   CustomEvent: dom.window.CustomEvent,
@@ -107,13 +109,22 @@ const { AppRouterContext } = await import("next/dist/shared/lib/app-router-conte
 const { PathnameContext, SearchParamsContext } = await import(
   "next/dist/shared/lib/hooks-client-context.shared-runtime"
 );
-const { SessionProvider } = await import("next-auth/react");
-const { WizardStateProvider, GeneralistPanelProvider } = await import("@/features/agent-panel");
+const { WizardStateProvider, GeneralistPanelProvider, useWizardStateOptional } = await import(
+  "@/features/agent-panel"
+);
+const { forgetChatDraft, patchDraft, saveDrafts, startDrafts } = await import(
+  "@/features/agent-panel/lib/composer-drafts"
+);
+const { DRAFT_KEY_PREFIX } = await import("@/shared/lib/composer-draft-storage");
+const { AccountMenu } = await import("@/shared/layout/account-menu");
+const { GlobalSearch } = await import("@/shared/layout/global-search");
+const { announceAccountMissing } = await import("@/shared/lib/account-missing");
+const { PrivacyTab } = await import("@/features/settings/components/PrivacyTab");
 const { BalanceProvider, ByokKeysProvider } = await import("@/features/billing");
 const { SettingsModalProvider, UserPrefsProvider } = await import("@/features/settings");
 const { ExperienceProvider } = await import("@/features/experience");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
-const { LocaleProvider, ThemeProvider } = await import("@/shared/providers");
+const { LocaleProvider, SessionProvider, ThemeProvider } = await import("@/shared/providers");
 const { GeneralistPanel } = await import("@/features/agent-panel/components/GeneralistPanel");
 const { default: ChatPage } = await import("./page");
 
@@ -128,18 +139,18 @@ const router = {
   forward() {},
 };
 
-/** Render /chat with the app's providers, at the given query string. */
-async function renderChat(search = "") {
+/** Render /chat with the app's providers, at the given query string; `extra` mounts beside the panel. */
+async function renderChat(search = "", extra: React.ReactNode = null) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container, {
     onUncaughtError: (error) => pageErrors.push(error as Error),
   });
-  await React.act(async () =>
+  const show = (link: string) => React.act(async () =>
     root.render(
       <AppRouterContext.Provider value={router as never}>
         <PathnameContext.Provider value="/chat">
-          <SearchParamsContext.Provider value={new URLSearchParams(search) as never}>
+          <SearchParamsContext.Provider value={new URLSearchParams(link) as never}>
             <SessionProvider
               session={{
                 user: { name: "Test User", email: "t@example.test" },
@@ -159,6 +170,7 @@ async function renderChat(search = "") {
                                 <GeneralistPanelProvider>
                                   <ChatPage />
                                   <GeneralistPanel />
+                                  {extra}
                                 </GeneralistPanelProvider>
                               </WizardStateProvider>
                             </SettingsModalProvider>
@@ -175,7 +187,8 @@ async function renderChat(search = "") {
       </AppRouterContext.Provider>,
     ),
   );
-  return { container, root };
+  await show(search);
+  return { container, root, show };
 }
 
 // SKY-1158: the wizard's budget setters changed on every render, so the Changes
@@ -328,3 +341,274 @@ void test("a computer access card opens the minimized chat", async () => {
     answer = () => undefined;
   }
 });
+
+const at = "2026-12-06T10:00:00Z";
+const wait = (ms: number) => React.act(async () => new Promise((r) => setTimeout(r, ms)));
+const tags = [{ value: "openai/one", label: "Model One" }];
+
+/** Answer the reads of the saved chats "a" and "b". */
+function savedChat(url: string, init?: RequestInit): unknown {
+  const { pathname } = new URL(url, "https://example.test");
+  if ((init?.method ?? "GET") !== "GET") return undefined;
+  const row = (id: string) => ({
+    id,
+    title: `Chat ${id}`,
+    pinned: false,
+    archived_at: null,
+    created_at: at,
+    updated_at: at,
+  });
+  const id = /\/agent\/conversations\/([ab])$/.exec(pathname)?.[1];
+  if (id)
+    return {
+      ...row(id),
+      messages: [
+        { role: "user", content: `hello ${id}`, created_at: at },
+        { role: "assistant", content: `ready ${id}`, created_at: at },
+      ],
+    };
+  if (pathname.endsWith("/agent/conversations")) return [row("a"), row("b")];
+  if (pathname.endsWith("/wizard/setup-draft")) return { revision: 1, changed: true, draft: null };
+  return undefined;
+}
+
+/** Store a draft of chat "a", as an earlier visit left it. */
+function storeDraft(text: string) {
+  localStorage.clear();
+  const view = {
+    owner: "t@example.test",
+    conversationId: "a",
+    sessionKey: "a",
+    blank: false,
+    setup: false,
+  };
+  const state = startDrafts(view, null);
+  saveDrafts(null, patchDraft(state, state.shown, () => ({ text, modelTags: tags })), localStorage);
+}
+
+const storedDrafts = () =>
+  Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)!).filter((key) =>
+    key.startsWith(DRAFT_KEY_PREFIX),
+  );
+const editor = (container: HTMLElement) =>
+  container.querySelector<HTMLElement & { pmView: EditorView }>(".ProseMirror")!;
+const type = (container: HTMLElement, text: string) =>
+  React.act(async () => {
+    const view = editor(container).pmView;
+    view.dispatch(view.state.tr.insertText(text));
+  });
+const press = (label: string, root: ParentNode = document) =>
+  React.act(async () => {
+    // The last one: earlier messages carry the same actions as the newest.
+    const button = [...root.querySelectorAll<HTMLElement>("button")].findLast(
+      (b) => (b.getAttribute("aria-label") ?? b.textContent?.trim()) === label,
+    );
+    assert.ok(button, `the "${label}" button shows`);
+    button.click();
+  });
+
+const send = (container: HTMLElement) =>
+  React.act(async () => {
+    const button = container.querySelector<HTMLButtonElement>('button[type="submit"]');
+    assert.ok(button && !button.disabled, "Send is ready");
+    button.click();
+  });
+
+let wizard!: NonNullable<ReturnType<typeof useWizardStateOptional>>;
+function Probe() {
+  wizard = useWizardStateOptional()!;
+  return null;
+}
+
+void test("line comments stay with the chat they were made in", async () => {
+  localStorage.clear();
+  const turns: string[] = [];
+  answer = (url, init) => {
+    if (url.endsWith("/optimizations/generalist-agent")) turns.push(String(init?.body));
+    return savedChat(url, init);
+  };
+  const { container, root, show } = await renderChat("chat=a", <Probe />);
+  const open = async (id: string) => {
+    await show("");
+    await show(`chat=${id}`);
+    await wait(100);
+  };
+  const queued = () => container.innerHTML.includes("Comments for the next message");
+  // The file view draws its marks from this list.
+  const marks = () => wizard.lineComments.map((c) => c.text);
+  try {
+    await wait(300);
+    await React.act(async () =>
+      wizard.addLineComment({ path: "x.py", line: 2, text: "Rename in a" }),
+    );
+    assert.deepEqual(marks(), ["Rename in a"]);
+    assert.ok(queued(), "the composer of a shows its comment");
+
+    await open("b");
+    assert.deepEqual(marks(), [], "the file view marks no line in b");
+    assert.equal(queued(), false);
+    await type(container, "only b");
+    await send(container);
+    await wait(50);
+    assert.equal(turns.length, 1);
+    assert.match(turns[0]!, /only b/);
+    assert.doesNotMatch(turns[0]!, /Rename in a/, "b's message takes no comment of a");
+
+    await open("a");
+    assert.deepEqual(marks(), ["Rename in a"], "b's send kept a's comment");
+    await send(container);
+    await wait(50);
+    assert.match(turns[1]!, /Rename in a/, "a's message takes it");
+    assert.deepEqual(marks(), []);
+
+    await React.act(async () => wizard.addLineComment({ path: "x.py", line: 3, text: "Second" }));
+    await open("b");
+    await React.act(async () => forgetChatDraft("a"));
+    await open("a");
+    assert.deepEqual(marks(), [], "the deleted chat's comments are gone");
+  } finally {
+    await React.act(async () => root.unmount());
+    answer = () => undefined;
+  }
+});
+
+// A failed send does not refill the composer: the message stays in its chat with "Try again".
+void test("a send that fails after a chat change stays whole in the chat that sent it", async () => {
+  storeDraft("from a");
+  const turns: Array<Record<string, unknown>> = [];
+  let drop: () => void = () => {};
+  const realFetch = globalThis.fetch;
+  answer = (url, init) =>
+    url.endsWith("/agent/media") && init?.method === "POST"
+      ? { id: "file-1", name: "note.png", kind: "image" }
+      : savedChat(url, init);
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (!String(input).endsWith("/optimizations/generalist-agent")) return realFetch(input, init);
+    turns.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+    return new Promise((_, reject) => {
+      drop = () => reject(new TypeError("offline"));
+    });
+  }) as typeof fetch;
+  URL.createObjectURL = () => "blob:test";
+  URL.revokeObjectURL = () => {};
+  const { container, root, show } = await renderChat("chat=a", <Probe />);
+  const open = async (id: string) => {
+    await show("");
+    await show(`chat=${id}`);
+    await wait(100);
+  };
+  const chatText = () => container.textContent ?? "";
+  try {
+    await wait(300);
+    assert.equal(editor(container).textContent, "from a");
+    const input = container.querySelector<HTMLInputElement>('input[type="file"][multiple]')!;
+    Object.defineProperty(input, "files", {
+      configurable: true,
+      value: [new File([new Uint8Array(3)], "note.png", { type: "image/png" })],
+    });
+    await React.act(async () => {
+      input.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    });
+    await wait(100);
+    await send(container);
+    assert.equal(turns.length, 1);
+    await type(container, "typed since in a");
+    await open("b");
+    await type(container, "draft of b");
+
+    await React.act(async () => drop());
+    await wait(50);
+    assert.equal(editor(container).textContent, "draft of b", "the open chat keeps its own text");
+    assert.doesNotMatch(chatText(), /from a|Model One|Try again/, "nothing of a shows in b");
+
+    await open("a");
+    assert.equal(editor(container).textContent, "typed since in a");
+    assert.match(chatText(), /from a/, "the failed message shows in its chat");
+    await press("Try again", container);
+    assert.equal(turns.length, 2);
+    for (const field of ["user_message", "conversation_id", "model_tags", "media"])
+      assert.deepEqual(turns[1]![field], turns[0]![field], `the retry sends the same ${field}`);
+    assert.equal(turns[1]!.conversation_id, "a");
+    assert.match(JSON.stringify(turns[1]), /file-1/);
+    assert.match(JSON.stringify(turns[1]), /openai\/one/);
+    assert.equal(editor(container).textContent, "typed since in a");
+  } finally {
+    await React.act(async () => root.unmount());
+    globalThis.fetch = realFetch;
+    answer = () => undefined;
+  }
+});
+
+for (const [name, extra, signOut] of [
+  [
+    "the account menu",
+    <AccountMenu key="menu" />,
+    async () => {
+      await press("Account menu");
+      await wait(50);
+      await press("Log out");
+    },
+  ],
+  [
+    "the search palette",
+    <GlobalSearch key="search" />,
+    async () => {
+      await React.act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true }));
+      });
+      await wait(50);
+      const row = document.getElementById("global-search-action-sign-out");
+      await React.act(async () => row!.click());
+    },
+  ],
+  [
+    "the account delete",
+    <PrivacyTab key="privacy" />,
+    async () => {
+      await press("Delete account");
+      await wait(50);
+      const field = document.querySelector<HTMLInputElement>("#delete-confirm")!;
+      const setValue = Object.getOwnPropertyDescriptor(
+        dom.window.HTMLInputElement.prototype,
+        "value",
+      )!.set!;
+      await React.act(async () => {
+        setValue.call(field, "DELETE");
+        field.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      });
+      await press("Delete my account");
+    },
+  ],
+  ["a missing account", null, async () => React.act(async () => announceAccountMissing())],
+] as const) {
+  void test(`a sign-out by ${name} clears the drafts before the session ends`, async () => {
+    storeDraft("secret of a");
+    let storedAtSignOut: string[] | null = null;
+    answer = (url, init) => {
+      if (url.includes("/api/auth/")) storedAtSignOut ??= storedDrafts();
+      if (url.endsWith("/account/delete")) return {};
+      if (url.includes("/api/auth/csrf")) return { csrfToken: "t" };
+      if (url.includes("/api/auth/signout")) return { url: "https://example.test/chat#out" };
+      return savedChat(url, init);
+    };
+    const { container, root } = await renderChat("chat=a", [<Probe key="probe" />, extra]);
+    try {
+      await wait(300);
+      assert.equal(editor(container).textContent, "secret of a");
+      await React.act(async () => wizard.addLineComment({ path: "x.py", line: 1, text: "c" }));
+      assert.equal(storedDrafts().length, 1);
+      storedAtSignOut = null;
+      await signOut();
+      await wait(100);
+      assert.deepEqual(storedAtSignOut, [], "the storage is empty when the sign-out request goes");
+      assert.equal(editor(container).textContent, "", "the open page shows no draft");
+      assert.deepEqual(wizard.lineComments, []);
+      assert.deepEqual(storedDrafts(), [], "nothing writes the draft back");
+    } finally {
+      await React.act(async () => root.unmount());
+      pageErrors.length = 0;
+      localStorage.clear();
+      answer = () => undefined;
+    }
+  });
+}

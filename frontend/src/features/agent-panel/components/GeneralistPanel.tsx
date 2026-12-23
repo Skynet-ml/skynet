@@ -1236,6 +1236,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
 
   // Each chat has its own text, model tags and files. The Mac app has one user.
   const discardMediaRef = React.useRef<(draftId: string) => void>(() => {});
+  const clearLineComments = wizardCtx?.clearLineComments;
   const {
     draftId,
     draft,
@@ -1253,8 +1254,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       blank: agent.messages.length === 0,
       setup: setupChat,
     },
-    (id) => discardMediaRef.current(id),
+    (id) => {
+      discardMediaRef.current(id);
+      clearLineComments?.(id);
+    },
   );
+  const setLineCommentsDraft = wizardCtx?.setLineCommentsDraft;
+  // A layout effect, so the other chat's comments never paint.
+  React.useLayoutEffect(() => setLineCommentsDraft?.(draftId), [setLineCommentsDraft, draftId]);
   const tagModel = React.useCallback(
     ({ value, label }: ModelMention) => {
       if (modelTags.some((tag) => tag.value === value)) return;
@@ -1373,7 +1380,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   );
 
   const lineComments = wizardCtx?.lineComments ?? NO_COMMENTS;
-  const clearLineComments = wizardCtx?.clearLineComments;
   // A file card's id links its stored original, so a card that leaves the
   // draft takes its original out of the message (SKY-782).
   const draftFiles = React.useMemo(() => splitPastes(draft).files, [draft]);

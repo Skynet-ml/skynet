@@ -8,7 +8,7 @@ import {
 } from "next-auth/react";
 import type { ComponentProps } from "react";
 import * as React from "react";
-import { clearStoredDrafts } from "@/shared/lib/composer-draft-storage";
+import { clearAllDrafts } from "@/shared/lib/composer-draft-storage";
 import { setApiAuthToken, setApiAuthTokenRefresher } from "@/shared/lib/api";
 import { ACCOUNT_MISSING_EVENT, signOutOnce } from "@/shared/lib/account-missing";
 
@@ -58,7 +58,7 @@ function ApiAuthTokenBridge() {
   // send the user to sign in rather than leaving every request failing.
   React.useEffect(() => {
     const onAccountMissing = signOutOnce(() => {
-      clearStoredDrafts();
+      clearAllDrafts();
       return signOut({ callbackUrl: "/login" });
     });
     window.addEventListener(ACCOUNT_MISSING_EVENT, onAccountMissing);

@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { draftStorage } from "@/shared/lib/composer-draft-storage";
+import { DRAFTS_CLEARED_EVENT, draftStorage } from "@/shared/lib/composer-draft-storage";
 import type { ModelTag } from "@/shared/ui/agent/types";
 
 import {
@@ -80,9 +80,11 @@ export function useComposerDrafts(
   }, [view.owner]);
 
   const onDropRef = React.useRef(onDrop);
+  const viewRef = React.useRef(view);
   React.useEffect(() => {
     onDropRef.current = onDrop;
-  }, [onDrop]);
+    viewRef.current = view;
+  });
   React.useEffect(() => {
     const onDeleted = (e: Event) => {
       const slot = chatSlot((e as CustomEvent<string>).detail);
@@ -91,8 +93,17 @@ export function useComposerDrafts(
       commit((s) => dropSlot(s, slot));
       onDropRef.current?.(id);
     };
+    const onCleared = () => {
+      const ids = Object.keys(latestRef.current.drafts);
+      commit((s) => startDrafts(viewRef.current, null, s.next));
+      for (const id of ids) onDropRef.current?.(id);
+    };
     window.addEventListener(DRAFT_DELETED_EVENT, onDeleted);
-    return () => window.removeEventListener(DRAFT_DELETED_EVENT, onDeleted);
+    window.addEventListener(DRAFTS_CLEARED_EVENT, onCleared);
+    return () => {
+      window.removeEventListener(DRAFT_DELETED_EVENT, onDeleted);
+      window.removeEventListener(DRAFTS_CLEARED_EVENT, onCleared);
+    };
   }, [commit]);
 
   const setDraftOf = React.useCallback(

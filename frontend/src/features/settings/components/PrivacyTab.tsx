@@ -1,6 +1,6 @@
 "use client";
 
-import { clearStoredDrafts } from "@/shared/lib/composer-draft-storage";
+import { clearAllDrafts } from "@/shared/lib/composer-draft-storage";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import * as React from "react";
 import { signOut, useSession } from "next-auth/react";
@@ -258,7 +258,7 @@ export function PrivacyTab() {
       await deleteAccount();
       // The account is gone; drop the local session and land on the sign-in page.
       setDeleteOpen(false);
-      clearStoredDrafts();
+      clearAllDrafts();
       await signOut({ callbackUrl: "/" });
     } catch (err) {
       toast.error(describeError(err, msg("settings.privacy.delete.error")));
