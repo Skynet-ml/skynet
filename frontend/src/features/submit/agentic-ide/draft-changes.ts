@@ -138,6 +138,12 @@ export function replaceLine(text: string, line: number, next: string | null): st
   return text.endsWith("\n") && (joined !== "" || next !== null) ? `${joined}\n` : joined;
 }
 
+// The most steps one exact line match may take. It counts steps, not time, so
+// two texts always give the same result. It takes about 0.1 s on a fast laptop.
+const MATCH_STEPS = 60_000_000;
+// Reading a line into the match's tables costs about as much as this many word steps.
+const LINE_STEPS = 32;
+
 /**
  * Count the lines that `a` and each start of `b` have in common, in order (the
  * longest common subsequence). One step handles 32 lines of `b`, so files of
@@ -148,11 +154,20 @@ export function replaceLine(text: string, line: number, next: string | null): st
  *   b: The lines whose starts are counted, as numbers.
  *   low: The least that a line may move down; negative for up. Farther pairs may be left out.
  *   high: The most that a line may move down.
+ *   work: The steps that are left; the count takes its own off.
  *
  * Returns:
- *   At index j, the count for the first j lines of `b`.
+ *   At index j, the count for the first j lines of `b`; null when no steps are left.
  */
-function commonCounts(a: Int32Array, b: Int32Array, low: number, high: number): Int32Array {
+function commonCounts(
+  a: Int32Array,
+  b: Int32Array,
+  low: number,
+  high: number,
+  work: { left: number },
+): Int32Array | null {
+  work.left -= (a.length + b.length) * LINE_STEPS;
+  if (work.left < 0) return null;
   // Where each line is in `b`: pairs of a word's index and the line's bits in
   // it. `next` skips the pairs that are too far up for the rest of `a`.
   const places = new Map<number, { at: number[]; next: number }>();
@@ -166,15 +181,16 @@ function commonCounts(a: Int32Array, b: Int32Array, low: number, high: number): 
   });
   // A bit is 0 where the count goes up by one.
   const row = new Uint32Array((b.length + 31) >>> 5).fill(0xffffffff);
-  a.forEach((line, i) => {
-    const place = places.get(line);
-    if (!place) return;
+  for (let i = 0; i < a.length; i++) {
+    const place = places.get(a[i]!);
+    if (!place) continue;
     const { at } = place;
     const first = Math.max(0, i + low) >>> 5;
     const last = Math.min(b.length - 1, i + high) >> 5;
     while (place.next < at.length && at[place.next]! < first) place.next += 2;
     let k = place.next;
     let carry = 0;
+    let steps = 0;
     // A word with no match and no carry does not change.
     for (let w = at[k] ?? Infinity; w <= last; w = carry ? w + 1 : (at[k] ?? Infinity)) {
       const bits = at[k] === w ? at[k + 1]! : 0;
@@ -183,8 +199,11 @@ function commonCounts(a: Int32Array, b: Int32Array, low: number, high: number): 
       const sum = old + ((old & bits) >>> 0) + carry;
       row[w] = sum | (old & ~bits);
       carry = sum > 0xffffffff ? 1 : 0;
+      steps++;
     }
-  });
+    work.left -= steps;
+    if (work.left < 0) return null;
+  }
   const counts = new Int32Array(b.length + 1);
   for (let j = 0; j < b.length; j++) {
     counts[j + 1] = counts[j]! + (((row[j >>> 5]! >>> (j & 31)) & 1) ^ 1);
@@ -213,18 +232,29 @@ function equalEnds<T>(a: ArrayLike<T>, b: ArrayLike<T>): [head: number, tail: nu
  *   from: The index of the first line of `a` in its file.
  *   to: The index of the first line of `b` in its file.
  *   pair: Gets the new index of each old line that is kept.
+ *   work: The steps that are left for the whole match.
+ *
+ * Returns:
+ *   False when the steps ran out, so `pair` is not complete.
  */
-function pairLines(a: Int32Array, b: Int32Array, from: number, to: number, pair: Int32Array): void {
+function pairLines(
+  a: Int32Array,
+  b: Int32Array,
+  from: number,
+  to: number,
+  pair: Int32Array,
+  work: { left: number },
+): boolean {
   const [head, tail] = equalEnds(a, b);
   for (let i = 0; i < head; i++) pair[from + i] = to + i;
   for (let i = 1; i <= tail; i++) pair[from + a.length - i] = to + b.length - i;
   const old = a.subarray(head, a.length - tail);
   const now = b.subarray(head, b.length - tail);
-  if (!old.length || !now.length) return;
+  if (!old.length || !now.length) return true;
   if (old.length === 1) {
     const j = now.indexOf(old[0]!);
     if (j >= 0) pair[from + head] = to + head + j;
-    return;
+    return true;
   }
   const mid = old.length >> 1;
   const top = old.subarray(0, mid);
@@ -237,8 +267,9 @@ function pairLines(a: Int32Array, b: Int32Array, from: number, to: number, pair:
   // so the result is exact when `reach` covers it.
   for (let reach = 32; ; ) {
     const [low, high] = [Math.min(0, longer) - reach, Math.max(0, longer) + reach];
-    const above = commonCounts(top, now, low, high);
-    const below = commonCounts(bottom, back, low, high);
+    const above = commonCounts(top, now, low, high, work);
+    const below = above && commonCounts(bottom, back, low, high, work);
+    if (!above || !below) return false;
     let split = 0;
     let best = -1;
     for (let j = 0; j <= now.length; j++) {
@@ -250,11 +281,60 @@ function pairLines(a: Int32Array, b: Int32Array, from: number, to: number, pair:
       reach = Math.min(missed, reach * 8);
       continue;
     }
-    if (best === 0) return;
-    pairLines(top, now.subarray(0, split), from + head, to + head, pair);
-    pairLines(old.subarray(mid), now.subarray(split), from + head + mid, to + head + split, pair);
-    return;
+    if (best === 0) return true;
+    return (
+      pairLines(top, now.subarray(0, split), from + head, to + head, pair, work) &&
+      pairLines(
+        old.subarray(mid),
+        now.subarray(split),
+        from + head + mid,
+        to + head + split,
+        pair,
+        work,
+      )
+    );
   }
+}
+
+/**
+ * Pair only the lines that each text holds exactly once, as many as keep their
+ * order. For texts that are too much work for `pairLines`: a repeated line has
+ * no sure match there, so it gets none.
+ *
+ * Args:
+ *   a: The old lines, as numbers.
+ *   b: The new lines, as numbers.
+ *   from: The index of the first line of both in their files.
+ *   pair: Gets the new index of each old line that is kept.
+ */
+function pairUniqueLines(a: Int32Array, b: Int32Array, from: number, pair: Int32Array): void {
+  const once = (lines: Int32Array) => {
+    const at = new Map<number, number>();
+    lines.forEach((line, i) => at.set(line, at.has(line) ? -1 : i));
+    return at;
+  };
+  const inA = once(a);
+  const inB = once(b);
+  // The longest rising run of `b` indexes (patience sorting): `ends[n]` is the
+  // old line that ends the best run of n + 1 lines so far.
+  const ends: number[] = [];
+  const target = new Int32Array(a.length);
+  const before = new Int32Array(a.length).fill(-1);
+  a.forEach((line, i) => {
+    const j = inB.get(line) ?? -1;
+    if (j < 0 || inA.get(line) !== i) return;
+    target[i] = j;
+    let low = 0;
+    let high = ends.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (target[ends[mid]!]! < j) low = mid + 1;
+      else high = mid;
+    }
+    if (low) before[i] = ends[low - 1]!;
+    ends[low] = i;
+  });
+  for (let i = ends.at(-1) ?? -1; i >= 0; i = before[i]!) pair[from + i] = from + target[i]!;
 }
 
 /**
@@ -319,6 +399,8 @@ const lineMaps = new Map<string, { to: string; map: LineMap }>();
  * Map each line number of a file's old text to the same line in its new
  * text, so a comment stays on its line when lines above it move. The map keeps
  * as many lines as a smallest diff; `placeBlocks` has the rule for repeated lines.
+ * When the changed part needs more than `MATCH_STEPS`, only its lines that
+ * occur once in both texts are kept.
  *
  * Args:
  *   from: The file's old text.
@@ -355,7 +437,11 @@ function newLineMap(from: string, to: string): LineMap {
     return known;
   };
   const numbers = (lines: string[]) => Int32Array.from(lines.slice(head, lines.length - tail), id);
-  pairLines(numbers(a), numbers(b), head, head, pair);
+  const [old, now] = [numbers(a), numbers(b)];
+  if (!pairLines(old, now, head, head, pair, { left: MATCH_STEPS })) {
+    pair.fill(-1, head, a.length - tail);
+    pairUniqueLines(old, now, head, pair);
+  }
   const back = inverse(pair, b.length);
   placeBlocks(b, back, a.length);
   const placed = inverse(back, a.length);

@@ -255,6 +255,61 @@ test("the comments on one text share one line map", () => {
   assert.notEqual(lineMap(old, `${now}\nmore`), map);
 });
 
+/** Records, and the same records with one line of each indented again, between a head and an end. */
+function reformat(count: number): (line: number) => number | null {
+  const text = (indent: string) =>
+    Array.from({ length: count }, (_, i) => [
+      "  {",
+      `    "id": ${i},`,
+      `${indent}"n": ${i}`,
+      "  },",
+    ]);
+  const file = (records: string[][]) => ["[", "", ...records.flat(), "", "]"].join("\n");
+  return lineMap(file(text("    ")), file(text("      ")));
+}
+/** The new line of each of a record's four lines, from the record's number. */
+const recordLines = (to: (line: number) => number | null, record: number) =>
+  [3, 4, 5, 6].map((line) => to(record * 4 + line));
+
+test("a reformat of every record keeps the other lines up to the limit, and the sure ones above it", () => {
+  // The sizes just below and just above the step limit; a new limit needs new sizes.
+  const [below, above] = [4823, 4824];
+  const record = 2000;
+  const line = record * 4 + 3;
+  assert.deepEqual(recordLines(reformat(below), record), [line, line + 1, null, line + 3]);
+  // A repeated line has no sure match now; a line that occurs once has.
+  assert.deepEqual(recordLines(reformat(above), record), [null, line + 1, null, null]);
+});
+
+test("above the limit, a comment outside the changed part stays on its line", () => {
+  const count = 25_000;
+  const to = reformat(count);
+  assert.deepEqual([1, 2, 3, 4].map(to), [1, 2, 3, 4]);
+  const end = count * 4 + 4;
+  assert.deepEqual([end - 2, end - 1, end].map(to), [end - 2, end - 1, end]);
+  assert.deepEqual(recordLines(to, 12_000), [null, 48_004, null, null]);
+});
+
+test("above the limit, unrelated texts keep only lines that occur once, in order", () => {
+  let seed = 11;
+  const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+  const repeated = () => Array.from({ length: 50_000 }, () => `line ${random(8)}`);
+  const [a, b] = [repeated(), repeated()];
+  a[0] = "old top";
+  b[0] = "new top";
+  a[49_999] = "old end";
+  b[49_999] = "new end";
+  // "moved" goes above the other two, so it is not in order with them.
+  [a[10_000], a[20_000], a[30_000]] = ["one", "two", "moved"];
+  [b[15_000], b[40_000], b[5000]] = ["one", "two", "moved"];
+  const to = lineMap(a.join("\n"), b.join("\n"));
+  const kept = a.flatMap((_, i) => (to(i + 1) === null ? [] : [[i + 1, to(i + 1)]]));
+  assert.deepEqual(kept, [
+    [10_001, 15_001],
+    [20_001, 40_001],
+  ]);
+});
+
 /** The slow reference: the most lines a diff can keep, from the table of all line pairs. */
 function mostKept(a: readonly string[], b: readonly string[]): number {
   let row = new Uint16Array(b.length + 1);
