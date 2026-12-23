@@ -46,7 +46,7 @@ const {
   setupTurnFollows,
 } = await import("./screen-agent.ts");
 const { SteerQueue } = await import("../../../shared/ui/agent/steer-queue.ts");
-const { withLatePicks } = await import("./user-input.ts");
+const { carriesPicks, withLatePicks } = await import("./user-input.ts");
 type UserInputRequestPayload = import("./types").UserInputRequestPayload;
 
 const hook = "src/features/agent-panel/hooks/use-generalist-agent.ts";
@@ -1130,10 +1130,10 @@ const late: UserInputRequestPayload = {
 };
 // The first question has a pick and the second one is on screen.
 const lateStates = { q1: { answers: [{ picks: ["This"], other: "" }], step: 1 } };
-const PICKED = "> \u2063Which one?\n\u2063This\n\n";
+const PICKED = "> \u2063Which one?\u2064\n\u2063This\u2064\n\n";
 
 test("Send under a late question names the question that the text answers", () => {
-  assert.equal(datasetSubmit({ noCard: true, late: [late] })[1]![1], "> \u2063Which one?\nuse it <card>");
+  assert.equal(datasetSubmit({ noCard: true, late: [late] })[1]![1], "> \u2063Which one?\u2064\nuse it <card>");
 });
 
 test("a message sent mid-turn carries the picks of a late question, then closes its card", () => {
@@ -1151,13 +1151,16 @@ test("a message sent mid-turn carries the picks of a late question, then closes 
       inputStates: lateStates,
       inputLate: true,
       withLatePicks,
+      carriesPicks,
       msg: (key: string) => key,
       closeLateInputs: () => calls.push(["close"]),
     })();
   for (const name of ["steer", "queue", "interruptWith"]) {
-    calls.length = 0;
-    make([late])[name]("stop there");
-    assert.deepEqual(calls, [[name, `${PICKED}> \u2063And then?\nstop there`], ["close"]]);
+    for (const text of ["stop there", "/Users/me/app"]) {
+      calls.length = 0;
+      make([late])[name](text);
+      assert.deepEqual(calls, [[name, `${PICKED}> \u2063And then?\u2064\n${text}`], ["close"]]);
+    }
     // A slash command goes alone, and the card keeps the picks for the next message.
     calls.length = 0;
     make([late])[name]("/goal ship it");
@@ -1168,12 +1171,15 @@ test("a message sent mid-turn carries the picks of a late question, then closes 
 
 test("a prompt from another feature and a picked folder take the picks of a late question along", async () => {
   const sent: string[] = [];
-  const sendWithPicks = expression(panel, "sendWithPicks", {
-    agentSend: (text: string) => sent.push(text),
+  const withPicks = expression(panel, "withPicks", {
     withLatePicks,
     lateInputs: [late],
     inputStates: lateStates,
     msg: (key: string) => key,
+  });
+  const sendWithPicks = expression(panel, "sendWithPicks", {
+    agentSend: (text: string) => sent.push(text),
+    withPicks,
   });
   const listeners: Record<string, (event: unknown) => void> = {};
   const scope = {
@@ -1193,6 +1199,12 @@ test("a prompt from another feature and a picked folder take the picks of a late
   listeners.folder!({ detail: { path: "/tmp/x" } });
   await new Promise((resolve) => setTimeout(resolve));
   assert.deepEqual(sent, [`${PICKED}ask`, `${PICKED}picked`]);
+  // Retry, Edit and Regenerate add them too (LA-c-2).
+  let compose: unknown;
+  expression(panel, "retryWithPicks", { agentRetry: (fn: unknown) => (compose = fn), withPicks })();
+  assert.equal(compose, withPicks);
+  assert.match(source(panel), /editAndResend=\{\(index, content\) => agent\.editAndResend\(index, withPicks\(content\)\)\}/);
+  assert.doesNotMatch(source(panel), /: agent\.retry\b/);
   // Run plan and the answers to the agent's own questions go the same way.
   assert.doesNotMatch(source(panel), /agent\.send\((answersMessage|DECLINED_ANSWER)|agentSend\(`/);
 });

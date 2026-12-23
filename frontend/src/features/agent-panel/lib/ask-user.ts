@@ -7,6 +7,8 @@ import type {
 } from "@/shared/ui/agent/types";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { answerValues, unansweredCount } from "../../../shared/ui/agent/types.ts";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { modelText, withoutMarks } from "../../../shared/ui/agent/model-marks.ts";
 
 // The picker's own rules live beside its types, where the shared picker reads them.
 export {
@@ -95,8 +97,8 @@ export function askedQuestions(messages: readonly AgentMessage[]): AskedSet | nu
  */
 export function answersMessage(questions: readonly AskedQuestion[], answers: readonly AskAnswer[]): string {
   const pairs = questions.flatMap((q, i) => {
-    const values = answerValues(q, answers[i]);
-    return values.length ? [`"${q.question}"="${values.join(", ")}"`] : [];
+    const values = answerValues(q, answers[i]).map((v) => (q.options.some((o) => o.label === v) ? modelText(v) : v));
+    return values.length ? [`"${modelText(q.question)}"="${values.join(", ")}"`] : [];
   });
   return pairs.length ? `${ANSWERS_HEAD}${pairs.join(", ")}${ANSWERS_TAIL}` : DECLINED_ANSWER;
 }
@@ -206,7 +208,7 @@ export function answeredQuestion(
   while (before >= 0 && messages[before]?.hidden) before--;
   const shown = shownQuestions(messages[before]);
   if (!shown) return null;
-  const text = reply.content.trim();
+  const text = withoutMarks(reply.content).trim();
   if (text === DECLINED_ANSWER) return { answers: [], note: "", declined: true };
   const parsed = parseAnswers(text, shown.questions);
   if (parsed) return parsed;

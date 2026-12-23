@@ -50,6 +50,8 @@ Object.assign(globalThis, {
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
 dom.window.matchMedia = (query: string) =>
   ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as never;
+// The transcript's markdown needs these two as it loads.
+Object.assign(globalThis, { matchMedia: dom.window.matchMedia, customElements: dom.window.customElements });
 dom.window.HTMLElement.prototype.scrollIntoView = () => {};
 // ProseMirror measures the caret; jsdom has no layout, so every box is empty.
 const emptyRect = () => ({ x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 });
@@ -60,6 +62,8 @@ dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
 
 const { createRoot } = await import("react-dom/client");
 const { Composer } = await import("./composer");
+const { ChatTranscript } = await import("./chat-transcript");
+const { msg } = await import("@/shared/lib/messages");
 const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { UserPrefsProvider } = await import("@/features/settings/hooks/use-user-prefs");
@@ -239,6 +243,64 @@ void test("Enter during a reply queues a normal message", async () => {
     ran: [],
     sent: ["queue:/new idea for later"],
   });
+});
+
+void test("a sent message taken back and edited keeps the model's names marked", async () => {
+  const quote = "> \u2063Run $deploy?\u2064";
+  const messages = [
+    { role: "user" as const, content: `${quote}\nNo` },
+    { role: "assistant" as const, content: "ok" },
+  ];
+  for (const streaming of [false, true]) {
+    const submitted: unknown[] = [];
+    const composer = await mount("", streaming, { messages } as never, undefined, {
+      onSubmit: (marked) => submitted.push(marked),
+    });
+    await composer.press("ArrowUp");
+    assert.match(composer.value(), /deploy/);
+    await composer.type("> Run $deploy?\n\nNo, use @src/app.tsx");
+    await composer.press("Enter");
+    const [text] = streaming ? composer.sent.map((sent) => sent.replace(/^\w+:/, "")) : submitted;
+    assert.match(String(text), /\u2063\$deploy\?\u2064/);
+    assert.match(String(text), /No, use @src\/app\.tsx$/);
+    await composer.unmount();
+  }
+});
+
+void test("an edited message in the chat keeps the model's names marked (LA-c-4)", async () => {
+  const sent: string[] = [];
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await React.act(async () =>
+    root.render(
+      <LocaleProvider initialLocale="en">
+        <UserPrefsProvider>
+          <ChatTranscript
+            messages={[{ role: "user", content: "> \u2063Run $deploy?\u2064\n\u2063Yes\u2064" }]}
+            streaming={false}
+            editAndResend={(_index, content) => void sent.push(content)}
+          />
+        </UserPrefsProvider>
+      </LocaleProvider>,
+    ),
+  );
+  const edit = container.querySelector<HTMLElement>(`[aria-label="${msg("shared.agent.edit_and_resend")}"]`)!;
+  await React.act(async () => edit.click());
+  const editor = container.querySelector(".ProseMirror") as EditorElement;
+  const view = editor.pmView;
+  assert.ok(!view.state.doc.textContent.includes("\u2063"));
+  await React.act(async () => {
+    const next = parseMarkdown("> Run $deploy?\n\nThe app, and @src/app.tsx");
+    view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, next.content));
+  });
+  await React.act(async () => {
+    editor.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  await React.act(async () => root.unmount());
+  container.remove();
+  assert.equal(sent.length, 1);
+  assert.match(sent[0]!, /^> Run \u2063\$deploy\?\u2064\n+The app, and @src\/app\.tsx$/);
 });
 
 void test("Enter during a reply quietly refuses a message while files wait", async () => {

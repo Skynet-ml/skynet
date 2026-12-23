@@ -46,6 +46,7 @@ import { UserMessageRail } from "@/shared/ui/agent/user-message-rail";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
 import { UiActionsContext, type UiActions } from "@/shared/ui/agent/ui-block-view";
 import { Composer } from "@/shared/ui/agent/composer";
+import { modelText } from "@/shared/ui/agent/model-marks";
 import { splitPastes, withFilePaths } from "@/shared/ui/agent/pasted-text";
 import { LineCommentLinkContext } from "@/shared/ui/agent/user-bubble";
 import { MediaUrlContext } from "@/shared/ui/agent/media-attachments";
@@ -140,7 +141,7 @@ import { railItemsOf } from "../lib/rail-items";
 import { sessionStats } from "../lib/session-stats";
 import { stableSubagentLister, subagentChildren } from "../lib/subagent-calls";
 import { noticeRecovered, noticesBeforeCalls } from "../lib/notice-order";
-import { advanceInput, shownInput, userInputAnswers, withCustomAnswer, withLatePicks } from "../lib/user-input";
+import { advanceInput, carriesPicks, shownInput, userInputAnswers, withCustomAnswer, withLatePicks } from "../lib/user-input";
 import { toolStepLabel } from "../lib/tool-meta";
 import type { CompactBlock, ContextCompactControls } from "./ChatContextPopover";
 import { ChatContextUsage } from "./ChatContextUsage";
@@ -1365,8 +1366,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     Record<string, { answers: AskAnswer[]; step: number }>
   >({});
   const [editingTurn, setEditingTurn] = React.useState(false);
-  const handleSubmit = React.useCallback(() => {
-    const trimmed = draft.trim();
+  const handleSubmit = React.useCallback((marked?: string) => {
+    const trimmed = (marked ?? draft).trim();
     const files = splitPastes(draft).files;
     const media = chatMedia.ready(files);
     if (media === null) {
@@ -1514,7 +1515,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     const carry = (send: (text: string) => void) => (text: string) => {
       send(withLatePicks(lateInputs, inputStates, text, msg("agent.input.choose"), inputLate));
       // A slash command goes without the picks, so the cards keep them.
-      if (!text.trimStart().startsWith("/")) closeLateInputs();
+      if (carriesPicks(text)) closeLateInputs();
     };
     return {
       ...controls,
@@ -1528,10 +1529,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // the caller shows the chat. One queued before the lazy panel mounted drains here.
   const agentSend = agent.send;
   // Each send but a slash command closes the late cards, so it takes their picks along.
-  const sendWithPicks = React.useCallback(
-    (text: string) => agentSend(withLatePicks(lateInputs, inputStates, text, msg("agent.input.choose"))),
-    [agentSend, lateInputs, inputStates],
+  const withPicks = React.useCallback(
+    (text: string) => withLatePicks(lateInputs, inputStates, text, msg("agent.input.choose")),
+    [lateInputs, inputStates],
   );
+  const sendWithPicks = React.useCallback((text: string) => agentSend(withPicks(text)), [agentSend, withPicks]);
+  const agentRetry = agent.retry;
+  const retryWithPicks = React.useCallback(() => agentRetry(withPicks), [agentRetry, withPicks]);
   // A button in an answer's ui block sends its label as the user's next message.
   // It is off while the chat shows the agent working: a send would stop that turn.
   const uiBusy = activeBusy || shownStreaming;
@@ -1732,7 +1736,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               {message === lastMessage && (
                 <RunPlanButton
                   disabled={activeBusy}
-                  onRun={() => sendWithPicks(`${PLAN_IMPLEMENTATION_PROMPT_PREFIX}${plan}`)}
+                  onRun={() => sendWithPicks(`${PLAN_IMPLEMENTATION_PROMPT_PREFIX}${modelText(plan)}`)}
                 />
               )}
             </ProposedPlanCard>
@@ -2331,7 +2335,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                         key={chatView.key}
                         messages={agent.messages}
                         streaming={shownStreaming}
-                        editAndResend={(index, content) => agent.editAndResend(index, content)}
+                        editAndResend={(index, content) => agent.editAndResend(index, withPicks(content))}
                         renderBeforeUser={(index) => {
                           const change = changedModels.get(index);
                           return (
@@ -2458,7 +2462,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                 onRetry={
                                   agent.errorCode === I18N_KEY.BILLING_INSUFFICIENT_FUNDS
                                     ? undefined
-                                    : agent.retry
+                                    : retryWithPicks
                                 }
                                 action={
                                   agent.errorCode === I18N_KEY.BILLING_INSUFFICIENT_FUNDS ? (

@@ -72,6 +72,7 @@ const { LIVE_OUTPUT_MAX_CHARS, tailOutput, useGeneralistAgent } = await import(
   "./use-generalist-agent.ts"
 );
 const { BACKGROUND_WAKE } = await import("../lib/screen-agent.ts");
+const { withLatePicks } = await import("../lib/user-input.ts");
 const { createRoot } = await import("react-dom/client");
 
 interface Call {
@@ -1033,7 +1034,7 @@ test("a failed answer brings no old card into the next queued turn", async () =>
       calls[1]!.handlers.onDone!(done);
       calls[1]!.close();
     });
-    assert.equal(calls[2]?.req.user_message, "> \u2063Which?\ny");
+    assert.equal(calls[2]?.req.user_message, "> \u2063Which?\u2064\ny");
   } finally {
     delete g.approvalCalls;
     delete g.approvalOk;
@@ -1069,7 +1070,7 @@ test("an answer after the time limit becomes the next message, once", async () =
     await act(() => void agent().answerInput("q1", { x: ["Hide it"] }));
     await act(() => void agent().answerInput("q1", { x: ["Hide it"] }));
     assert.equal(calls.length, 2);
-    assert.equal(calls[1]!.req.user_message, "> \u2063Hide the header?\nHide it");
+    assert.equal(calls[1]!.req.user_message, "> \u2063Hide the header?\u2064\nHide it");
     assert.deepEqual(agent().lateInputs, []);
   } finally {
     delete g.inputOutcome;
@@ -1092,7 +1093,7 @@ test("a late answer while the turn goes on waits for its end", async () => {
       h.onDone!(done);
       calls[0]!.close();
     });
-    assert.equal(calls[1]?.req.user_message, "> \u2063Hide the header?\nHide it");
+    assert.equal(calls[1]?.req.user_message, "> \u2063Hide the header?\u2064\nHide it");
   } finally {
     delete g.inputOutcome;
     await unmount();
@@ -1116,7 +1117,7 @@ test("an answer the server no longer waits for, or that the CLI did not take, be
         h.onDone!(done);
         calls[0]!.close();
       });
-      assert.equal(calls[1]?.req.user_message, "> \u2063Hide the header?\nHide it", way);
+      assert.equal(calls[1]?.req.user_message, "> \u2063Hide the header?\u2064\nHide it", way);
     } finally {
       delete g.inputOutcome;
       await unmount();
@@ -1139,6 +1140,69 @@ test("a slash command keeps the late questions for the next message", async () =
       assert.equal(calls[turn + 1]!.req.user_message, text);
     }
     assert.deepEqual(agent().lateInputs, []);
+  } finally {
+    await unmount();
+  }
+});
+
+// Each path that sends a user message, and each kind of message. The panel adds the picks with `withPicks`.
+for (const path of ["send", "edit", "regenerate", "retry"] as const) {
+  for (const [kind, text] of [
+    ["message", "fix it"],
+    ["path", "/Users/me/app"],
+    ["command", "/goal ship it"],
+    ["automatic turn", "[Automatic setup check] It failed."],
+  ] as const) {
+    test(`the picks of a late question arrive once: ${path}, ${kind}`, async () => {
+      const { agent, calls, act, unmount } = await mount();
+      const states = { q1: { answers: [{ picks: [], other: "Hide it" }], step: 0 } };
+      const withPicks = (typed: string) => withLatePicks(agent().lateInputs, states, typed, "Choose");
+      const end = () =>
+        act(() => {
+          calls.at(-1)!.handlers.onDone!(done);
+          calls.at(-1)!.close();
+        });
+      try {
+        await act(() => agent().send(text));
+        await act(() => calls[0]!.handlers.onUserInputRequest!(lateQuestion));
+        await end();
+        assert.deepEqual(agent().lateInputs, [lateQuestion]);
+
+        if (path === "send") await act(() => agent().send(withPicks(text)));
+        else if (path === "retry") await act(() => agent().retry(withPicks));
+        else await act(() => void agent().editAndResend(0, withPicks(path === "edit" ? `${text} now` : text)));
+        const carried = kind === "message" || kind === "path";
+        assert.equal(calls.length, 2);
+        assert.ok((calls[1]!.req.user_message as string).includes(text));
+        assert.deepEqual(agent().lateInputs, carried ? [] : [lateQuestion]);
+        // The server finds the stored turn by its old text.
+        if (path === "retry") assert.equal(calls[1]!.req.edit_user_text, carried ? text : undefined);
+        await end();
+        await act(() => agent().send(withPicks("go on")));
+
+        const picks = "> \u2063Hide the header?\u2064\nHide it\n\n";
+        const sent = calls.slice(1).map((call) => call.req.user_message as string);
+        assert.deepEqual(sent.map((message) => message.startsWith(picks)), [carried, !carried]);
+        assert.deepEqual(agent().lateInputs, []);
+      } finally {
+        await unmount();
+      }
+    });
+  }
+}
+
+test("a retry of a hidden request leaves the late question open", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("hidden", undefined, { hidden: true }));
+    await act(() => calls[0]!.handlers.onUserInputRequest!(lateQuestion));
+    await act(() => {
+      calls[0]!.handlers.onError!("boom");
+      calls[0]!.close();
+    });
+    await act(() => agent().retry((text: string) => `picks ${text}`));
+    assert.equal(calls[1]!.req.user_message, "hidden");
+    assert.deepEqual(agent().lateInputs, [lateQuestion]);
   } finally {
     await unmount();
   }

@@ -27,6 +27,7 @@ import { ComposerLoader } from "./composer-loader";
 import { handleComposerEscape } from "./composer-keys";
 import { MAX_ATTACHMENT_MB, describeAttachments, splitClaimed } from "./file-attachments";
 import { isUnsupportedImage, type MediaAttachment, mediaKind, TileRow } from "./media-attachments";
+import { keepModelMarks } from "./model-marks";
 import { HISTORY_IDLE, historyKeyDirection, sentHistory, stepHistory } from "./input-history";
 import { PastedTextCard } from "./pasted-text-card";
 import { DraftAttachments } from "./file-tiles";
@@ -81,7 +82,8 @@ interface ComposerProps {
   chatKey?: string | number;
   value: string;
   onChange: (v: string) => void;
-  onSubmit: () => void;
+  /** `marked` is the draft with a model's text marked again; it comes only when that differs from `value`. */
+  onSubmit: (marked?: string) => void;
   onStop?: () => void;
   placeholder?: string;
   disabled?: boolean;
@@ -400,6 +402,14 @@ export function Composer({
   // messages feed the Up/Down recall of what the user sent.
   const history = React.useMemo(() => sentHistory(suggest?.messages), [suggest?.messages]);
   const historyNav = React.useRef(HISTORY_IDLE);
+  // Messages taken back into the draft. A model wrote some of their text, and an edit must not turn it into the user's.
+  const recalled = React.useRef("");
+  React.useEffect(() => {
+    if (!value) recalled.current = "";
+  }, [value]);
+  React.useEffect(() => {
+    recalled.current = "";
+  }, [chatKey]);
   // Long pastes live in `value` as tagged blocks; the textarea only edits
   // what was typed, and each block shows as a card above it.
   const draft = splitPastes(value);
@@ -674,12 +684,13 @@ export function Composer({
     }
     if (acceptsMidTurn && !acceptsMidTurn(value)) return;
     setLengthNotice(null);
+    const text = keepModelMarks(recalled.current, value);
     // Steer interrupts: stop the answer, then send this message as the next turn.
     if (mode === "steer" && onStop) {
-      midTurn.interruptWith(value);
+      midTurn.interruptWith(text);
       onStop();
-    } else if (mode === "steer") midTurn.steer(value);
-    else midTurn.queue(value);
+    } else if (mode === "steer") midTurn.steer(text);
+    else midTurn.queue(text);
     onChange("");
   };
 
@@ -705,7 +716,9 @@ export function Composer({
     }
     // The layout effect on value shrinks the textarea when the host clears the
     // draft; a Send the host refuses keeps the draft and its height.
-    onSubmit();
+    const text = keepModelMarks(recalled.current, value);
+    if (text === value) onSubmit();
+    else onSubmit(text);
   };
 
   const submitAfterTake = React.useEffectEvent(() => handleSubmit({ preventDefault() {} }));
@@ -733,6 +746,7 @@ export function Composer({
   const editPending = async (id: string) => {
     const text = await midTurn?.edit(id);
     if (text == null) return;
+    recalled.current += `\n${text}`;
     onChange(appendToDraft(valueRef.current, text));
     refocus();
   };
@@ -849,6 +863,7 @@ export function Composer({
         const text = midTurn.recallLast();
         if (text !== null) {
           e.preventDefault();
+          recalled.current = text;
           onChange(text);
           refocus();
         }
@@ -869,6 +884,7 @@ export function Composer({
       if (step) {
         e.preventDefault();
         historyNav.current = step.nav;
+        recalled.current = step.nav.index === null ? "" : step.value;
         onChange(step.value);
         refocus();
       }

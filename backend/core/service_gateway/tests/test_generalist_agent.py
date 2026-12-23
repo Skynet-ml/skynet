@@ -3088,6 +3088,85 @@ async def test_a_cli_that_loads_the_users_skills_gets_no_second_listing(
     assert ("tidy-desk" in seen["subagent"]) is listed
 
 
+@pytest.mark.parametrize("cli_model", ["claude-code/sonnet", "codex-cli/gpt-5", "pi/model", "opencode/model", None])
+@pytest.mark.parametrize(
+    ("message", "loads"),
+    [
+        ("$deploy", True),
+        ("> \u2063Which?\u2064\n$deploy", True),
+        ("> \u2063Which?\u2064\n\u2063Lint\u2064, $deploy", True),
+        ("> \u2063Run $deploy?\u2064\nNo", False),
+        ("> \u2063Which?\u2064\n\u2063$deploy\u2064", False),
+        ("> \u2063Which?\u2064\n\u2063$deploy\u2064, and hurry", False),
+        ('User has answered your questions: "\u2063$deploy?\u2064"="\u2063No\u2064".', False),
+        ("PLEASE IMPLEMENT THIS PLAN:\n\u2063Run $deploy\u2064", False),
+    ],
+)
+async def test_only_the_users_own_skill_name_loads_a_skill(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cli_model: str | None, message: str, loads: bool
+) -> None:
+    """A skill that a quoted question or an option names does not load; one that the user types does.
+
+    Args:
+        monkeypatch: Replaces the MCP session, the skills and the CLI turn.
+        tmp_path: The CLI turn's folder.
+        cli_model: The chat's model, or None for Skynet's own agent.
+        message: The user's message, as the app sends it.
+        loads: Whether the skill's text goes to the model.
+    """
+    seen: list[str] = []
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield the fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession(["list_models_for_agent"])
+
+    async def cli_turn(react: Any, **kwargs: Any) -> str:
+        """Record the prompt.
+
+        Args:
+            react: The turn's program.
+            **kwargs: The turn's options.
+
+        Returns:
+            The CLI's reply.
+        """
+        seen.append(kwargs["system_prompt"])
+        return "Done."
+
+    skill = Skill(
+        name="deploy", description="d", path=tmp_path / "SKILL.md", body="RUN DEPLOY NOW", model_invocable=False
+    )
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(generalist_module, "discover_skills", lambda _folder: [skill])
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name)))
+    monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, None))
+    monkeypatch.setattr(generalist_module, "run_host_cli_turn", cli_turn)
+    lm = None if cli_model else _ScriptedLM([("submit", {"assistant_message": "What next?"})])
+
+    await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=WizardState(),
+        chat_history=[],
+        user_message=message,
+        trust_mode="supervised",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        lm=lm,
+        reply_language="English",
+        cli_model=cli_model,
+    )
+
+    sent = seen[0] if lm is None else json.dumps(lm.requests[0]["messages"])
+    assert ("RUN DEPLOY NOW" in sent) is loads
+
+
 _REPO_ROOT = Path(__file__).parents[4]
 
 

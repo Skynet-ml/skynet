@@ -10,6 +10,7 @@ import { Input } from "@/shared/ui/primitives/input";
 import { Textarea } from "@/shared/ui/primitives/textarea";
 import { Spinner } from "@/shared/ui/spinner";
 
+import { modelText } from "./model-marks";
 import { uiText, type UiElement } from "./ui-block";
 import { flag, num, startValue, str, withDefaults, type UiValue } from "./ui-registry";
 import { BUTTON_SIZE, BUTTON_VARIANT } from "./ui-style";
@@ -128,7 +129,7 @@ function formMessage(label: string, fields: FormFields): string {
     return x.compareDocumentPosition(y) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
   });
   const lines = shown.map(
-    ({ label: name, read }) => `${name}: ${read().replace(LINE_BREAK, "\n  ")}`,
+    ({ label: name, read }) => `${modelText(name)}: ${read().replace(LINE_BREAK, "\n  ")}`,
   );
   return [label, ...lines].join("\n");
 }

@@ -2,6 +2,10 @@ import type { AskAnswer } from "@/shared/ui/agent/types";
 
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { answerValues, pickOption } from "../../../shared/ui/agent/types.ts";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { automaticTurnBody } from "../../../shared/ui/agent/automatic-turn.ts";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { modelText } from "../../../shared/ui/agent/model-marks.ts";
 
 import type { UserInputQuestion, UserInputRequestPayload } from "./types";
 
@@ -72,15 +76,13 @@ export function userInputAnswers(
   return Object.fromEntries(questions.map((q, i) => [q.id, answerValues(q, answers[i])]));
 }
 
-/**
- * Starts each line that a model wrote in a late answer. It shows nothing. The server takes it off, and
- * keeps such a line from loading a file or a skill (`_MODEL_MARK` in cli_turn.py).
- */
-const MODEL_MARK = "\u2063";
-
 /** The question as a quote; one with no words quotes `choose`, as its card shows. */
 function quoted(question: UserInputQuestion, choose: string): string {
-  return ((question.question || question.header).trim() || choose).replace(/^/gm, `> ${MODEL_MARK}`);
+  const words = (question.question || question.header).trim() || choose;
+  return words
+    .split(/\r\n|[\n\r\u2028\u2029]/)
+    .map((line) => `> ${modelText(line)}`)
+    .join("\n");
 }
 
 /**
@@ -102,17 +104,26 @@ export function lateAnswerMessage(
   return questions
     .flatMap((q) => {
       const values = answers[q.id] ?? [];
-      const answer = values.join(", ");
+      const answer = values
+        .map((value) => (q.options.some((option) => option.label === value) ? modelText(value) : value))
+        .join(", ");
       if (!answer) return none ? [`${quoted(q, choose)}\n${none}`] : [];
-      const picked = values.every((value) => q.options.some((option) => option.label === value));
-      return [`${quoted(q, choose)}\n${picked ? answer.replace(/^/gm, MODEL_MARK) : answer}`];
+      return [`${quoted(q, choose)}\n${answer}`];
     })
     .join("\n\n");
 }
 
 /**
+ * A message can carry the picks of late questions. A slash command and the app's own automatic turn work
+ * only at the start of a message, so each goes alone and the cards stay. A second slash makes it a path.
+ */
+export function carriesPicks(message: string): boolean {
+  return !/^\s*\/[^\s/]+(\s|$)/.test(message) && automaticTurnBody(message) === null;
+}
+
+/**
  * A message sent under late questions carries the answers picked so far, as those cards then close.
- * A slash command works only at the start of a message, so it goes alone and the cards stay.
+ * A message that `carriesPicks` refuses goes alone.
  *
  * Args:
  *   late: The late questions, the one on screen first.
@@ -128,7 +139,7 @@ export function withLatePicks(
   choose: string,
   typed = false,
 ): string {
-  if (text.trimStart().startsWith("/")) return text;
+  if (!carriesPicks(text)) return text;
   const picked = late.map(({ requestId, questions }) =>
     lateAnswerMessage(questions, userInputAnswers(questions, states[requestId]?.answers ?? []), choose),
   );

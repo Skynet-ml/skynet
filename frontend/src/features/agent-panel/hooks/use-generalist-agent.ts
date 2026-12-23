@@ -70,9 +70,9 @@ import {
   settleToolCalls,
   stopToolCalls,
 } from "../lib/pending-tool-calls";
-import { editMode, retryMode, rollbackRefused } from "../lib/edit-turn";
+import { editMode, editTarget, retryMode, rollbackRefused } from "../lib/edit-turn";
 import { askedQuestions } from "../lib/ask-user";
-import { lateAnswerMessage } from "../lib/user-input";
+import { carriesPicks, lateAnswerMessage } from "../lib/user-input";
 import { BACKGROUND_WAKE } from "../lib/screen-agent";
 import type {
   ApprovalChoice,
@@ -160,7 +160,8 @@ export interface GeneralistAgentState {
   midTurn: MidTurnQueue;
   /** Returns false when the edit was refused; the editor then stays open. */
   editAndResend: (messageIndex: number, content: string) => boolean | void;
-  retry: () => void;
+  /** Send the last user message again; `compose` adds the picks of late questions to it. */
+  retry: (compose?: (text: string) => string) => void;
   stop: () => void;
   /** Answer the pending approval `callId`; `choice` carries the chat scope or a decline note. */
   confirmApproval: (callId: string, approved: boolean, choice?: ApprovalChoice) => Promise<void>;
@@ -1740,7 +1741,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         const queue = steerQueueFor(key);
         queue.setBusy(true);
         queue.enqueue(trimmed);
-        if (!trimmed.startsWith("/")) dropLateInputs(key);
+        if (carriesPicks(trimmed)) dropLateInputs(key);
         return true;
       }
       const history = sessionsRef.current.get(key)?.messages ?? [];
@@ -1758,7 +1759,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       );
       // The user went on without the late questions; the panel puts their picks in this message.
       // A slash command goes without them, so the cards stay.
-      if (!options?.hidden && !trimmed.startsWith("/")) dropLateInputs(key);
+      if (!options?.hidden && carriesPicks(trimmed)) dropLateInputs(key);
       return true;
     },
     [dropLateInputs, getRuntime, requestRun, steerQueueFor],
@@ -1803,7 +1804,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         current[messageIndex]?.media,
         current[messageIndex]?.modelTags,
       );
-      dropLateInputs(key);
+      if (carriesPicks(trimmed)) dropLateInputs(key);
       if (rt && held) rt.afterCompact = held;
     },
     [dropLateInputs, requestRun, steerQueueFor],
@@ -1814,7 +1815,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // user message so we don't re-feed a failed assistant turn into history.
   // A CLI with no rollback (Muse) retries too: the server refuses only when the retry
   // drops a turn that the chat's CLI session holds.
-  const retry = React.useCallback(() => {
+  const retry = React.useCallback((compose?: (text: string) => string) => {
     const key = activeKeyRef.current;
     const current = sessionsRef.current.get(key)?.messages ?? [];
     let lastUserIndex = -1;
@@ -1829,13 +1830,17 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     const lastUser = current[lastUserIndex];
     if (!lastUser) return;
     const truncated = current.slice(0, lastUserIndex);
+    const carries = !lastUser.hidden && carriesPicks(lastUser.content);
+    const text = carries && compose ? compose(lastUser.content) : lastUser.content;
+    // The server finds the stored turn by its text, so a retry with added picks names the old text.
     const { regenerate, editUserTurn } = retryMode(
-      runtimesRef.current.get(key)?.unsavedEdit ?? null,
+      runtimesRef.current.get(key)?.unsavedEdit ??
+        (text === lastUser.content ? null : editTarget(current, lastUserIndex)),
     );
     steerQueueFor(key).pause();
     requestRun(
       key,
-      lastUser.content,
+      text,
       truncated,
       undefined,
       regenerate,
@@ -1845,7 +1850,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       lastUser.media,
       lastUser.modelTags,
     );
-    dropLateInputs(key);
+    if (carries) dropLateInputs(key);
   }, [dropLateInputs, requestRun, steerQueueFor]);
 
   const stopSession = React.useCallback((key: string) => {

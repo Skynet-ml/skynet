@@ -920,6 +920,65 @@ async def test_a_quoted_question_steered_mid_turn_loads_no_skill() -> None:
     assert provider.steers == [_LATE_SENT + cli_turn._CODEX_ESCAPE_NOTE]
 
 
+# Each place that text can have in a message, as the app writes it (model-marks.test.ts checks the writers).
+_MODEL_PLACES = {
+    "question": "> \u2063{}\u2064\nNo",
+    "picked option": "> \u2063Which?\u2064\n\u2063{}\u2064",
+    "picked option before typed text": "> \u2063Which?\u2064\n\u2063{}\u2064, and hurry",
+    "asked question": 'User has answered your questions: "\u2063{}\u2064"="\u2063No\u2064".',
+    "plan": "PLEASE IMPLEMENT THIS PLAN:\n\u2063{}\u2064",
+    "quote with typed text after it": "> \u2063Which?\u2064 No \u2063{}\u2064 is wrong",
+    "quote whose first mark is gone": "> {}\u2064\nNo",
+    "quote whose last mark is gone": "> \u2063{}\nNo",
+}
+_USER_PLACES = {
+    "message": "{}",
+    "answer": "> \u2063Which?\u2064\n{}",
+    "after a picked option": "> \u2063Which?\u2064\n\u2063Lint\u2064, {}",
+    "in an edited quote": "> \u2063Which?\u2064 {}\nYes",
+}
+_NAMES = ["keep @src/app.tsx", "$deploy", "[@ship](plugin://ship)"]
+_ACTS = re.compile(r"(^|\s)@([^\s]+)\b|\$[\w:-]|\[@")
+
+
+async def _reaches(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, path: str, message: str) -> str:
+    """Send a message to a host on one of the paths that a message can take.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        host: The provider id.
+        path: ``send`` (also a queued, resent or edited message), ``replay`` or ``steer``.
+        message: The message, as the app sends it.
+
+    Returns:
+        The text that the host gets.
+    """
+    if path != "steer":
+        return await _late_prompt(monkeypatch, tmp_path, host, message, path == "replay")
+    provider = _Provider(_events(), True)
+    await cli_turn._send_steer(provider, _inbox([], []), [("m1", message)])
+    return provider.steers[0]
+
+
+@pytest.mark.parametrize("host", _HOSTS)
+@pytest.mark.parametrize("path", ["send", "replay", "steer"])
+@pytest.mark.parametrize("name", _NAMES)
+async def test_only_a_name_from_the_user_works_on_each_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, path: str, name: str
+) -> None:
+    """A name in a model's text is an escape on each path to each host. The user's own name goes as it is."""
+    for place, message in _MODEL_PLACES.items():
+        sent = await _reaches(monkeypatch, tmp_path, host, path, message.format(name))
+        assert _ACTS.search(sent) is None, place
+        assert re.search("[\u2063\u2064]", sent) is None, place
+        assert name in re.sub(r"\\u(0024|0040|005b|005c)", lambda code: chr(int(code[1], 16)), sent), place
+    for place, message in _USER_PLACES.items():
+        sent = await _reaches(monkeypatch, tmp_path, host, path, message.format(name))
+        assert name in sent, place
+        assert re.search("[\u2063\u2064]", sent) is None, place
+
+
 def _inbox(events: list[dict[str, Any]], stored: list[str]) -> SteerInbox:
     """Build a steer inbox on an in-memory store with one waiting message.
 

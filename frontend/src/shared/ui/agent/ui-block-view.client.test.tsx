@@ -34,6 +34,7 @@ dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
 
 const { createRoot } = await import("react-dom/client");
 const { UiActionsContext, UiBlock } = await import("./ui-block-view");
+const { withoutMarks } = await import("./model-marks");
 const { UiButton, UiFormScope, UiTextField } = await import("./ui-controls");
 
 after(() => dom.window.close());
@@ -41,13 +42,14 @@ after(() => dom.window.close());
 /** Mount a block; `update` draws new source into the same root, as a stream does. */
 async function mount(source: string, opts: { open?: boolean; busy?: boolean } = {}) {
   const sent: string[] = [];
+  const raw: string[] = [];
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   const draw = (src: string, open: boolean, busy: boolean) =>
     React.act(async () =>
       root.render(
-        <UiActionsContext.Provider value={{ send: (text) => sent.push(text), busy }}>
+        <UiActionsContext.Provider value={{ send: (text) => (raw.push(text), sent.push(withoutMarks(text))), busy }}>
           <UiBlock source={src} open={open} />
         </UiActionsContext.Provider>,
       ),
@@ -56,6 +58,7 @@ async function mount(source: string, opts: { open?: boolean; busy?: boolean } = 
   return {
     container,
     sent,
+    raw,
     update: (src: string, open = false, busy = false) => draw(src, open, busy),
     unmount: async () => {
       await React.act(async () => root.unmount());
@@ -242,6 +245,8 @@ void test("a form lists fields in page order after a keyed field moves", async (
   );
   await click(buttonByText(view.container, "Go"));
   assert.deepEqual(view.sent, ["Go\nA: \nB: "]);
+  // The agent wrote the field names, so a skill or a file in one does not load.
+  assert.deepEqual(view.raw, ["Go\n\u2063A\u2064: \n\u2063B\u2064: "]);
   await view.unmount();
 });
 

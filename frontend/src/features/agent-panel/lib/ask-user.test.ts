@@ -110,6 +110,9 @@ test("pickOption replaces a single pick and toggles a multi pick; Other replaces
   ]);
 });
 
+// The server reads what stands between the marks as a model's text.
+const m = (text: string) => `\u2063${text}\u2064`;
+
 test("answersMessage uses Claude Code's format and leaves out unanswered questions", () => {
   const answers = [
     { picks: ["Judge model"], other: "" },
@@ -117,12 +120,12 @@ test("answersMessage uses Claude Code's format and leaves out unanswered questio
   ];
   assert.equal(
     answersMessage(both.questions, answers),
-    'User has answered your questions: "Which measure?"="Judge model", "Which files?"="train.csv, notes.md". ' +
+    `User has answered your questions: "${m("Which measure?")}"="${m("Judge model")}", "${m("Which files?")}"="${m("train.csv")}, ${m("notes.md")}". ` +
       "You can now continue with the user's answers in mind.",
   );
   assert.equal(
     answersMessage(both.questions, [emptyAnswers(1)[0]!, { picks: [], other: "all of them" }]),
-    'User has answered your questions: "Which files?"="all of them". You can now continue with the user\'s answers in mind.',
+    `User has answered your questions: "${m("Which files?")}"="all of them". You can now continue with the user's answers in mind.`,
   );
   assert.equal(answersMessage(both.questions, emptyAnswers(2)), DECLINED_ANSWER);
   assert.equal(unansweredCount(both.questions, [answers[0]!, emptyAnswers(1)[0]!]), 1);

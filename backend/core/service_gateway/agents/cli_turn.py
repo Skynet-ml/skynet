@@ -176,7 +176,7 @@ _CODEX_MENTION = re.compile(r"\$(?=[A-Za-z0-9_:-])|\[(?=@)")
 # A text can already hold one of the escapes. Its backslash is then an escape too, so each text can be read back.
 _CODEX_ESCAPE = re.compile(r"\\(?=u0024|u0040|u005b|u005c)")
 _CODEX_ESCAPED = re.compile(f"{_CODEX_MENTION.pattern}|{_CODEX_ESCAPE.pattern}")
-# What a CLI can act on in a line that a model wrote. The Claude CLI attaches the file of an ``@path`` and asks nobody.
+# What a CLI can act on in a text that a model wrote. The Claude CLI attaches the file of an ``@path`` and asks nobody.
 _MODEL_MENTION = re.compile(f"{_CODEX_MENTION.pattern}|@")
 _MODEL_ESCAPED = re.compile(f"{_MODEL_MENTION.pattern}|{_CODEX_ESCAPE.pattern}")
 _CODEX_ESCAPE_NOTE = (
@@ -184,8 +184,10 @@ _CODEX_ESCAPE_NOTE = (
     "square bracket and \\u005c for a backslash. Read each of them once, from left to right, also after another "
     "backslash. So \\u005cu0024 is not a dollar sign: it is a backslash and then the text u0024. All other text means what it says."
 )
-# The app puts U+2063 in each line that a model wrote when it quotes a question in the user's message.
-_MODEL_MARK = "\u2063"
+# The app puts these around the text that a model wrote in the user's message, line by line (model-marks.ts).
+_MODEL_OPEN = "\u2063"
+_MODEL_CLOSE = "\u2064"
+_MODEL_PART = re.compile(f"([{_MODEL_OPEN}{_MODEL_CLOSE}\n])")
 
 
 class TurnInterruptedError(Exception):
@@ -592,25 +594,60 @@ def _plain_codex_text(prompt: str) -> str:
     return _CODEX_ESCAPED.sub(lambda part: f"\\u{ord(part[0]):04x}", prompt) + _CODEX_ESCAPE_NOTE
 
 
-def _user_text(text: str) -> str:
-    """Take the app's marks off the lines that a model wrote, and keep those lines from loading a file or a skill.
+def _model_parts(text: str) -> tuple[str, list[bool]]:
+    """Read which characters of a message a model wrote.
 
-    Every CLI gets the same escapes: an ACP agent can be Claude or Codex behind an adapter. A quote starts
-    with ``> ``, so a ``/`` command in a marked line never starts the message.
+    A mark with no partner covers its line up to the next mark, so an edit that deletes one mark frees no text.
 
     Args:
         text: A message, or a prompt that holds messages.
 
     Returns:
-        The text with no marks. The names in the marked lines are escapes; the user's own ``@path`` or ``$skill`` works.
+        The text with no marks, and for each of its characters whether a model wrote it.
     """
-    lines = [(line.replace(_MODEL_MARK, ""), _MODEL_MARK in line) for line in text.split("\n")]
-    if not any(marked and _MODEL_MENTION.search(line) for line, marked in lines):
-        return "\n".join(line for line, _ in lines)
+    # The split gives texts at the even places, and the mark or line break between them at the odd ones.
+    parts = ["\n", *_MODEL_PART.split(text), "\n"]
+    clean: list[str] = []
+    written: list[bool] = []
+    for at in range(1, len(parts) - 1, 2):
+        model = parts[at - 1] == _MODEL_OPEN or parts[at + 1] == _MODEL_CLOSE
+        line_break = "\n" if parts[at + 1] == "\n" and at + 2 < len(parts) else ""
+        clean.append(parts[at] + line_break)
+        written += [model] * len(parts[at]) + [False] * len(line_break)
+    return "".join(clean), written
+
+
+def typed_text(message: str) -> str:
+    """Take the ``$skill`` names that a model wrote out of the user's message.
+
+    Args:
+        message: The user's message, with the app's marks.
+
+    Returns:
+        The message with no marks, where only the user's own ``$`` signs stay.
+    """
+    clean, written = _model_parts(message)
+    return "".join(" " if model and char == "$" else char for char, model in zip(clean, written, strict=True))
+
+
+def _user_text(text: str) -> str:
+    """Take the app's marks off a message, and keep the text that a model wrote from loading a file or a skill.
+
+    Every CLI gets the same escapes: an ACP agent can be Claude or Codex behind an adapter. A quote starts
+    with ``> ``, so a ``/`` command in a model's text never starts the message.
+
+    Args:
+        text: A message, or a prompt that holds messages.
+
+    Returns:
+        The text with no marks. The names that a model wrote are escapes; the user's own ``@path`` or ``$skill`` works.
+    """
+    clean, written = _model_parts(text)
+    if not any(written[part.start()] for part in _MODEL_MENTION.finditer(clean)):
+        return clean
     return (
-        "\n".join(
-            (_MODEL_ESCAPED if marked else _CODEX_ESCAPE).sub(lambda part: f"\\u{ord(part[0]):04x}", line)
-            for line, marked in lines
+        _MODEL_ESCAPED.sub(
+            lambda part: f"\\u{ord(part[0]):04x}" if part[0] == "\\" or written[part.start()] else part[0], clean
         )
         + _CODEX_ESCAPE_NOTE
     )
@@ -2270,7 +2307,7 @@ async def _run_host_cli_turn(
                     # The CLI runs its own slash command (T3 sends ``/goal`` and ``/compact`` as typed).
                     prompt = message
                 if factory.provider_id == CODEX_PROVIDER_ID and not typed_commands:
-                    prompt = _plain_codex_text(prompt.replace(_MODEL_MARK, ""))
+                    prompt = _plain_codex_text(_model_parts(prompt)[0])
                 else:
                     prompt = _user_text(prompt)
                 config = SessionConfig(

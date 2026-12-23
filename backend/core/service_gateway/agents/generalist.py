@@ -116,6 +116,7 @@ from .cli_turn import (
     helper_session_file,
     mark_helper_done,
     run_host_cli_turn,
+    typed_text,
 )
 from .code import _agent_error_payload, _format_agent_error, _reply_language, _require_answer
 from .compaction import IMAGE_TOKENS, compact_threshold, context_rows, split_system_and_tools
@@ -6719,7 +6720,7 @@ async def _drive_generalist_agent(
             if not own_skills:
                 signature = signature.with_instructions(f"{signature.instructions}\n\n{listing_text}")
             subagent_notes.append(listing_text)
-        picked = mentioned_skills(user_message, found_skills)
+        picked = mentioned_skills(typed_text(user_message), found_skills)
         if picked_text := mentions_prompt(picked, session_key or ""):
             signature = signature.with_instructions(f"{signature.instructions}\n\n{picked_text}")
         if screen is None and SCRATCH_TOOLS & turn_tools:

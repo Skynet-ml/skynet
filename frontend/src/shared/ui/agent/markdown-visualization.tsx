@@ -14,6 +14,7 @@ import { ArrowClockwise, ArrowsOut, DownloadSimple, WarningCircle } from "@/shar
 import { CopyButton } from "@/shared/ui/copy-button";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
+import { modelText } from "./model-marks";
 import { UiActionsContext } from "./ui-block-view";
 import {
   CHART_CSP,
@@ -194,7 +195,7 @@ function VisualizationFrame({ code, className }: { code: string; className?: str
   if (state.kind === "error") {
     // The fragment writes the error text, so it goes in only as one short quoted line.
     const fixPrompt = msg("shared.agent.visualization_fix_prompt", {
-      error: quotableError(state.message) || msg("shared.agent.visualization_error"),
+      error: modelText(quotableError(state.message)) || msg("shared.agent.visualization_error"),
     });
     return (
       <div

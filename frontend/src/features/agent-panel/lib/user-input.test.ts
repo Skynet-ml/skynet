@@ -93,42 +93,48 @@ test("the composer answers a CLI question only while its card shows", () => {
   assert.equal(shownInput([], false), null);
 });
 
-// The server reads it as "a model wrote this line".
-const M = "\u2063";
+// The server reads what stands between the marks as a model's text.
+const m = (text: string) => `\u2063${text}\u2064`;
 
 test("a late answer to a question with no words still names what it answers", () => {
   const blank = { ...questions[0]!, question: "", header: "" };
-  assert.equal(lateAnswerMessage([blank], { lang: ["Go"] }, "Choose"), `> ${M}Choose\n${M}Go`);
+  assert.equal(lateAnswerMessage([blank], { lang: ["Go"] }, "Choose"), `> ${m("Choose")}\n${m("Go")}`);
 });
 
 test("text typed under an open late question names that question", () => {
   const late = [{ requestId: "r", questions }];
   const under = (text: string, answers: { picks: string[]; other: string }[] = [], step = 0) =>
     withLatePicks(late, { r: { answers, step } }, text, "Choose", true);
-  assert.equal(under("Rust"), `> ${M}Which language?\nRust`);
-  assert.equal(withLatePicks(late, {}, "Rust", "Choose", true), `> ${M}Which language?\nRust`);
+  assert.equal(under("Rust"), `> ${m("Which language?")}\nRust`);
+  assert.equal(withLatePicks(late, {}, "Rust", "Choose", true), `> ${m("Which language?")}\nRust`);
   // The question on screen, below the picks of the ones before it.
   const go = { picks: ["Go"], other: "" };
-  assert.equal(under("Fuzz", [go], 1), `> ${M}Which language?\n${M}Go\n\n> ${M}Which checks?\nFuzz`);
+  assert.equal(under("Fuzz", [go], 1), `> ${m("Which language?")}\n${m("Go")}\n\n> ${m("Which checks?")}\nFuzz`);
   // It has a pick already, so the text is a remark.
-  assert.equal(under("and hurry", [go]), `> ${M}Which language?\n${M}Go\n\nand hurry`);
+  assert.equal(under("and hurry", [go]), `> ${m("Which language?")}\n${m("Go")}\n\nand hurry`);
   // A command works only at the start of the message, so it goes alone, also with a pick before it.
   assert.equal(under("/goal ship it"), "/goal ship it");
   assert.equal(under("/goal ship it", [go], 1), "/goal ship it");
+  // A path is no command (LA-c-3).
+  assert.equal(under("/Users/me/app"), `> ${m("Which language?")}\n/Users/me/app`);
 });
 
 test("a late answer goes as a message that quotes each question", () => {
   assert.equal(
     lateAnswerMessage(questions, { lang: ["Go"], checks: ["Lint", "Tests"] }, "Choose"),
-    `> ${M}Which language?\n${M}Go\n\n> ${M}Which checks?\n${M}Lint, Tests`,
+    `> ${m("Which language?")}\n${m("Go")}\n\n> ${m("Which checks?")}\n${m("Lint")}, ${m("Tests")}`,
   );
   // A multi-select question answered with nothing says so; an open one drops out.
   assert.equal(lateAnswerMessage(questions, { checks: [] }, "Choose", "None of these").split("\n").at(-1), "None of these");
-  assert.equal(lateAnswerMessage(questions, { lang: ["Go"], checks: [] }, "Choose"), `> ${M}Which language?\n${M}Go`);
+  assert.equal(lateAnswerMessage(questions, { lang: ["Go"], checks: [] }, "Choose"), `> ${m("Which language?")}\n${m("Go")}`);
   const plain = { ...questions[0]!, question: "\u05d0\u05d9\u05d6\u05d5 \u201cשפה\u201d?\nPick one" };
-  assert.equal(lateAnswerMessage([plain], { lang: ["Go"] }, "Choose"), `> ${M}איזו \u201cשפה\u201d?\n> ${M}Pick one\n${M}Go`);
-  // The user's own words carry no mark, so a skill they name still loads.
-  assert.equal(lateAnswerMessage([questions[0]!], { lang: ["use $rust"] }, "Choose"), `> ${M}Which language?\nuse $rust`);
+  assert.equal(lateAnswerMessage([plain], { lang: ["Go"] }, "Choose"), `> ${m("איזו \u201cשפה\u201d?")}\n> ${m("Pick one")}\n${m("Go")}`);
+  // The user's own words carry no mark, so a skill they name still loads, also beside an option.
+  assert.equal(
+    lateAnswerMessage([questions[1]!], { checks: ["Lint", "use $rust"] }, "Choose"),
+    `> ${m("Which checks?")}\n${m("Lint")}, use $rust`,
+  );
+  assert.equal(lateAnswerMessage([questions[0]!], { lang: ["use $rust"] }, "Choose"), `> ${m("Which language?")}\nuse $rust`);
 });
 
 test("each line that a model wrote is marked in a late answer, and an option's description stays out", () => {
@@ -138,7 +144,7 @@ test("each line that a model wrote is marked in a late answer, and an option's d
     const q = { ...questions[0]!, question: "", header: "", [place]: evil, options: [option] };
     const lines = lateAnswerMessage([q], { [q.id]: [evil] }, "Choose").split("\n");
     assert.equal(lines.length, 4, place);
-    for (const line of lines) assert.ok(line.includes(M), line);
+    for (const line of lines) assert.match(line, /^(> )?\u2063[^\u2063\u2064]+\u2064$/);
     assert.ok(!lines.join().includes("@described"));
   }
 });
@@ -148,6 +154,6 @@ test("text typed under late questions carries the picks so far", () => {
   assert.equal(withLatePicks(late, {}, "go on", "Choose"), "go on");
   assert.equal(
     withLatePicks(late, { r: { answers: [{ picks: ["Go"], other: "" }], step: 0 } }, "go on", "Choose"),
-    `> ${M}Which language?\n${M}Go\n\ngo on`,
+    `> ${m("Which language?")}\n${m("Go")}\n\ngo on`,
   );
 });

@@ -9,7 +9,8 @@ import { handleComposerEscape } from "./composer-keys.ts";
 import { midTurnOf, SteerQueue } from "./steer-queue.ts";
 import { visibleSuggestion } from "./next-prompt.ts";
 import { dispatchGeneralistEvent } from "../../../features/agent-panel/lib/stream-events.ts";
-import { editMode, retryMode } from "../../../features/agent-panel/lib/edit-turn.ts";
+import { editMode, editTarget, retryMode } from "../../../features/agent-panel/lib/edit-turn.ts";
+import { carriesPicks } from "../../../features/agent-panel/lib/user-input.ts";
 import { BACKGROUND_WAKE } from "../../../features/agent-panel/lib/screen-agent.ts";
 import { closeThinking } from "../../lib/thinking-segments.ts";
 
@@ -258,13 +259,14 @@ test("R2 an idle next-prompt hint cannot block streaming Escape", () => {
     const messages = [{ role: "user", content: "previous" }];
     const callback = expression(file, action, {
       activeKeyRef: { current: "chat" }, sessionsRef: { current: new Map([["chat", { messages }]]) },
-      runtimesRef: { current: new Map() }, editMode, retryMode, BACKGROUND_WAKE,
+      runtimesRef: { current: new Map() }, editMode, editTarget, retryMode, carriesPicks, BACKGROUND_WAKE,
       steerQueueFor: () => queue, steerStore: queue, messages, setMessages: () => {}, patchSession: () => {}, dropLateInputs: () => {},
       autoFixAttemptsRef: { current: 0 }, requestRun: () => {}, runAgent: () => {},
       rollbackRefused: () => false, hostCliCapabilities: () => null, modelRef: { current: null },
       hostCliTurnModel: (pick: string | null) => pick, webPicked: () => false, parseSourceKey: () => null,
     });
-    callback(0, "replacement");
+    if (action === "retry") callback();
+    else callback(0, "replacement");
     assert.equal(queue.getSnapshot().paused, true);
   });
   }
