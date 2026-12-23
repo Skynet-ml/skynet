@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { createRoot } from "react-dom/client";
-import { history } from "prosemirror-history";
+import { closeHistory, history } from "prosemirror-history";
 import { Fragment, Slice, type Mark, type Node as PMNode } from "prosemirror-model";
 import { liftListItem, wrapInList } from "prosemirror-schema-list";
 import { setBlockType, toggleMark } from "prosemirror-commands";
@@ -133,13 +133,15 @@ export interface RichEditorHandle {
   focus: () => void;
 }
 
-/** The document that an editor had when it closed. Markdown cannot hold all of it, such as blank lines. */
+/** What an editor had when it closed. Markdown cannot hold all of it, such as blank lines. */
 export interface KeptDocument {
-  doc: PMNode;
-  selection: Selection;
-  /** The draft that the document wrote. With another draft, the document is out of date. */
+  /** The document and cursor, with the Undo history and the ranges that the user typed. */
+  state: EditorState;
+  /** The draft that the document wrote. A different draft came from outside and replaces it. */
   text: string;
   tags: readonly ModelTag[];
+  /** Whether the first list of models arrived. */
+  modelsSeen: boolean;
 }
 
 const isBlank = (doc: PMNode) =>
@@ -151,9 +153,9 @@ interface RichMarkdownEditorProps {
   /** The tagged models in `value`. Without it, a changed `value` has none. Text alone tags nothing. */
   tags?: readonly ModelTag[];
   onChange: (text: string, tags: ModelTag[]) => void;
-  /** The document to open with, if it still belongs to `value`. Without it, `value` is parsed. */
+  /** What to open with. Without it, `value` is parsed. */
   kept?: KeptDocument;
-  /** Gets the document when the editor closes. */
+  /** Gets what to keep when the editor closes. */
   onClose?: (kept: KeptDocument) => void;
   /** Runs before the editor's own keys; true means the host handled the key. */
   onKeyDown?: (event: KeyboardEvent, view: EditorView) => boolean;
@@ -521,9 +523,11 @@ export function RichMarkdownEditor({
   });
   const paintRef = React.useRef(paint);
   // Only the first list of models tags what stands in the text; a later one could change its host.
-  const modelsSeen = React.useRef(false);
+  const modelsSeen = React.useRef(kept?.modelsSeen ?? false);
   // The text and tags this editor last sent to the host; a different value came from outside.
-  const emitted = React.useRef({ text: value, tags: tags ?? [] });
+  const emitted = React.useRef<{ text: string; tags: readonly ModelTag[] }>(
+    kept ? { text: kept.text, tags: kept.tags } : { text: value, tags: tags ?? [] },
+  );
   const [focused, setFocused] = React.useState(false);
   const [popupFocus, setPopupFocus] = React.useState(false);
   const [stylesOpen, setStylesOpen] = React.useState(false);
@@ -541,52 +545,57 @@ export function RichMarkdownEditor({
     const host = hostRef.current;
     if (!host) return;
     const records = tagRecordPlugin(() => paintRef.current?.models ?? []);
-    const stands = kept && kept.text === value && sameTags(kept.tags, tags ?? []);
-    const doc = stands ? kept.doc : parseDraft(value, tags);
-    setEmpty(isBlank(doc));
-    const view = new EditorView(host, {
-      state: EditorState.create({
-        doc,
-        selection: stands ? kept.selection : Selection.atEnd(doc),
-        plugins: [
-          records.plugin,
-          new Plugin({
-            props: {
-              handleKeyDown: (v, e) => {
-                if (v.composing || e.isComposing || e.keyCode === 229) return false;
-                return props.current.onKeyDown?.(e, v) ?? false;
-              },
-              handlePaste: (v, e) => {
-                if (props.current.onPaste?.(e, v)) return true;
-                const text = e.clipboardData?.getData("text/plain") ?? "";
-                const { from, to, empty: none } = v.state.selection;
-                const href = /^https?:\/\/\S+$/i.test(text.trim()) ? normalizeLink(text) : null;
-                if (none || !href || v.state.selection.$from.parent.type.spec.code) return false;
-                v.dispatch(v.state.tr.addMark(from, to, M.link.create({ href })));
-                return true;
-              },
-              handleDOMEvents: {
-                focus: () => {
-                  setFocused(true);
-                  props.current.onFocus?.();
-                  return false;
-                },
-                blur: () => {
-                  setFocused(false);
-                  props.current.onBlur?.();
-                  return false;
-                },
-              },
-              clipboardTextParser: parseClipboardText,
-              clipboardTextSerializer: clipboardMarkdown,
+    const plugins = [
+      records.plugin,
+      new Plugin({
+        props: {
+          handleKeyDown: (v, e) => {
+            if (v.composing || e.isComposing || e.keyCode === 229) return false;
+            return props.current.onKeyDown?.(e, v) ?? false;
+          },
+          handlePaste: (v, e) => {
+            if (props.current.onPaste?.(e, v)) return true;
+            const text = e.clipboardData?.getData("text/plain") ?? "";
+            const { from, to, empty: none } = v.state.selection;
+            const href = /^https?:\/\/\S+$/i.test(text.trim()) ? normalizeLink(text) : null;
+            if (none || !href || v.state.selection.$from.parent.type.spec.code) return false;
+            v.dispatch(v.state.tr.addMark(from, to, M.link.create({ href })));
+            return true;
+          },
+          handleDOMEvents: {
+            focus: () => {
+              setFocused(true);
+              props.current.onFocus?.();
+              return false;
             },
-          }),
-          markdownInputRules(),
-          ...markdownKeymaps(),
-          history(),
-          paintPlugin(paintRef),
-        ],
+            blur: () => {
+              setFocused(false);
+              props.current.onBlur?.();
+              return false;
+            },
+          },
+          clipboardTextParser: parseClipboardText,
+          clipboardTextSerializer: clipboardMarkdown,
+        },
       }),
+      markdownInputRules(),
+      ...markdownKeymaps(),
+      history(),
+      paintPlugin(paintRef),
+    ];
+    let state: EditorState;
+    if (kept) {
+      // Only the Undo history and the typed ranges have a key, so all other plugins start new.
+      state = kept.state.reconfigure({ plugins });
+      // The new view counts its compositions from the start, so none may join an old Undo step.
+      state = state.apply(closeHistory(state.tr));
+    } else {
+      const doc = parseDraft(value, tags);
+      state = EditorState.create({ doc, selection: Selection.atEnd(doc), plugins });
+    }
+    setEmpty(isBlank(state.doc));
+    const view = new EditorView(host, {
+      state,
       dispatchTransaction(tr) {
         records.stamp(tr);
         const { state: next, transactions } = view.state.applyTransaction(tr);
@@ -615,8 +624,8 @@ export function RichMarkdownEditor({
       view.dispatch(view.state.tr.setSelection(Selection.atEnd(view.state.doc)));
     }
     return () => {
-      const { doc, selection } = view.state;
-      props.current.onClose?.({ doc, selection, ...emitted.current });
+      const { state } = view;
+      props.current.onClose?.({ state, ...emitted.current, modelsSeen: modelsSeen.current });
       view.destroy();
       viewRef.current = null;
       setView(null);

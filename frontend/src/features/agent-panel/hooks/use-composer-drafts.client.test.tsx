@@ -143,7 +143,7 @@ void test("the composer shows each chat's own text, and Undo does not cross chat
   await p.show(chat("a"));
   assert.equal(p.view().state.doc.textContent, "alpha");
   await React.act(async () => void undo(p.view().state, p.view().dispatch));
-  assert.equal(p.drafts().draft, "alpha");
+  assert.equal(p.drafts().draft, "", "Undo works on this chat's own text");
   await p.show(chat("b"));
   assert.equal(p.view().state.doc.textContent, "beta");
   await p.unmount();
@@ -593,6 +593,76 @@ void test("a draft with no kept document opens with the cursor at its end", asyn
   await keys(reloaded, "!");
   assert.equal(reloaded.drafts().draft, "kept late!!");
   await reloaded.unmount();
+});
+
+const listed = [
+  { value: "openai/one", label: "Model One" },
+  { value: "openai/one-b", label: "Model One B" },
+] as unknown as NonNullable<Extra["models"]>;
+const undoIn = (p: Panel) => React.act(async () => void undo(p.view().state, p.view().dispatch));
+for (const [first, rest, name] of [
+  ["@Model O", "ne ", "Model One"],
+  ["@Model One", " B ", "Model One B"],
+] as const) {
+  void test(`${JSON.stringify(first)} typed before a chat change becomes the tag ${name} after it`, async () => {
+    const p = await mountPanel(chat("a"), { models: listed });
+    await keys(p, first);
+    await p.show(chat("b"));
+    await keys(p, "other");
+    await p.show(chat("a"));
+    await keys(p, rest);
+    assert.deepEqual(
+      p.drafts().modelTags.map(({ label, at }) => [label, at]),
+      [[name, [[0, name.length + 1]]]],
+    );
+    await p.unmount();
+  });
+}
+
+void test("the first list of models tags a typed name also after a chat change; a later list does not", async () => {
+  const extra: Extra = {};
+  const p = await mountPanel(chat("a"), extra);
+  await keys(p, "@Model One ");
+  await p.show(chat("b"));
+  extra.models = listed.slice(0, 1);
+  await p.show(chat("b"));
+  await p.show(chat("a"));
+  assert.deepEqual(
+    p.drafts().modelTags.map(({ label }) => label),
+    ["Model One"],
+  );
+  await p.show(chat("c"));
+  await keys(p, "@Model Two ");
+  await p.show(chat("b"));
+  extra.models = [...listed, { ...listed[0]!, value: "openai/two", label: "Model Two" }];
+  await p.show(chat("c"));
+  assert.deepEqual(p.drafts().modelTags, []);
+  await p.unmount();
+});
+
+void test("each chat keeps its Undo history over chat changes, also when text from outside came", async () => {
+  const p = await mountPanel(chat("a"));
+  const { draftId } = p.drafts();
+  await keys(p, "alpha");
+  await p.show(chat("b"));
+  await keys(p, "beta");
+  await p.show(chat("a"));
+  await keys(p, " more");
+  await undoIn(p);
+  assert.equal(p.drafts().draft, "alpha", "a chat change ends an Undo step");
+  await p.show(chat("b"));
+  await React.act(async () => p.drafts().setDraftOf(draftId, (text) => `${text} late`));
+  await undoIn(p);
+  assert.equal(p.drafts().draft, "");
+  await undoIn(p);
+  assert.equal(p.drafts().draft, "", "nothing of chat a comes here");
+  await p.show(chat("a"));
+  assert.equal(p.view().state.doc.textContent, "alpha late", "text from outside wins");
+  await undoIn(p);
+  assert.equal(p.drafts().draft, "alpha");
+  await undoIn(p);
+  assert.equal(p.drafts().draft, "");
+  await p.unmount();
 });
 
 void test("a deleted chat and a sign-out leave no kept document", async () => {

@@ -100,11 +100,11 @@ const NO_CURSOR: CursorBlock = { text: "", offset: 0, base: 1, inTag: false };
 
 interface ComposerProps {
   /**
-   * The chat this draft belongs to. A change gives the editor a new Undo
+   * The chat this draft belongs to. A change gives the editor that chat's Undo
    * history, closes its menus, and drops a send that waits for a take's words.
    */
   chatKey?: string | number;
-  /** The editor document of each chat that was on screen, by `chatKey`. The composer fills it. */
+  /** The editor state of each chat that was on screen, by `chatKey`. The composer fills it. */
   editorDocs?: Map<string | number, KeptDocument>;
   value: string;
   /** The new draft with the models that it tags. Without tags, the whole draft is plain text. */

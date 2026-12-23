@@ -35,7 +35,7 @@ export interface ComposerDrafts {
   /** The id of the draft on screen. It stays when a new chat becomes a saved one. */
   draftId: string;
   draft: string;
-  /** The editor document of each draft that was on screen in this page session, by draft id. */
+  /** The editor state of each draft that was on screen in this page session, by draft id. */
   editorDocs: Map<string | number, KeptDocument>;
   /**
    * Sets the text of the draft that was on screen when the caller got this setter.
