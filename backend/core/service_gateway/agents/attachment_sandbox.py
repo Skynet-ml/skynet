@@ -67,7 +67,9 @@ from .local_command_runner import (
     CommandSession,
     LocalCommandRunner,
     SessionTable,
+    chat_deleted,
     clamp_yield_ms,
+    mark_chat_deleted,
     run_command_call,
 )
 from .repo_browser import RepoCheckoutError
@@ -1224,12 +1226,15 @@ def chat_runner(engine: Any, username: str, conversation_id: str) -> CommandRunn
         conversation_id: The chat.
 
     Returns:
-        The Mac runner in the Mac app, else the chat's sandbox runner.
+        The Mac runner in the Mac app, else the chat's sandbox runner. A chat
+        deleted in the Mac app gets a closed runner, which leaves no folder.
     """
     now = time.monotonic()
     with _RUNNERS_LOCK:
         stale = _take_stale_runners(now)
-        runner = _RUNNERS.get(conversation_id)
+        # Under the lock, because a delete marks the chat first and takes its cached runner after.
+        deleted = chat_deleted(conversation_id)
+        runner = None if deleted else _RUNNERS.get(conversation_id)
         if runner is not None and _RUNNER_OWNERS.get(conversation_id) != username:
             stale.append(runner)
             runner = None
@@ -1240,9 +1245,13 @@ def chat_runner(engine: Any, username: str, conversation_id: str) -> CommandRunn
                 if settings.local_mode
                 else SandboxCommandRunner(conversation_id, load)
             )
-            _RUNNERS[conversation_id] = runner
-            _RUNNER_OWNERS[conversation_id] = username
-        _RUNNERS_USED[conversation_id] = now
+            if not deleted:
+                _RUNNERS[conversation_id] = runner
+                _RUNNER_OWNERS[conversation_id] = username
+        if not deleted:
+            _RUNNERS_USED[conversation_id] = now
+    if deleted:
+        runner.close()
     if stale:
         threading.Thread(target=_close_all, args=(stale,), name="chat-sandbox-sweep", daemon=True).start()
     return runner
@@ -1332,6 +1341,9 @@ def stop_chat_runner(conversation_id: str, owner: str | None = None) -> threadin
         The started thread that closes the runner, or None when the cached
         runner is another owner's.
     """
+    if owner is None and settings.local_mode:
+        # The Storage page can delete a chat whose turn still runs, and that turn must make nothing new.
+        mark_chat_deleted(conversation_id)
     with _RUNNERS_LOCK:
         if owner is not None and conversation_id in _RUNNERS and _RUNNER_OWNERS.get(conversation_id) != owner:
             return None

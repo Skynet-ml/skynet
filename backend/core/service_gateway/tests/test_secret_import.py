@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import logging
+import os
 import sys
+import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -12,17 +16,41 @@ from typing import Any
 import pytest
 
 from core.api.errors import DomainError
+from core.config import settings
 from core.service_gateway.agents.generalist import _needs_approval, chat_rule_allowed
 from core.service_gateway.agents.host_shell import HostCommandRunner
+from core.service_gateway.agents.local_command_runner import (
+    LOST_FOLDER_CHANGED,
+    CommandSession,
+    allow_commands,
+    quit_commands,
+)
 from core.service_gateway.agents.secret_import import (
     SAVE_SECRET_FROM_COMMAND_TOOL,
     checked_save_hosts,
     save_secret_tool,
 )
+from core.service_gateway.agents.tool_output import ToolOutputStream, tool_stream
 
 on_mac = pytest.mark.skipif(sys.platform != "darwin" or not Path("/bin/zsh").exists(), reason="needs macOS zsh")
 
 VALUE = "s3cr3t-value-9f2c"
+
+
+def _alive(pid: int) -> bool:
+    """Tell whether a process runs.
+
+    Args:
+        pid: The pid.
+
+    Returns:
+        Whether it runs.
+    """
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 @pytest.fixture
@@ -103,6 +131,130 @@ def call(tool: Any, checked: tuple[str, ...] | None = (), **kwargs: Any) -> Any:
         return asyncio.run(tool.func(**kwargs))
     finally:
         checked_save_hosts.reset(token)
+
+
+_ENDS: dict[str, Callable[[HostCommandRunner], None]] = {
+    "chat delete": lambda runner: runner.close(),
+    "folder change": lambda runner: runner.retire(LOST_FOLDER_CHANGED),
+    "app quit": lambda _runner: quit_commands(),
+}
+
+
+@on_mac
+@pytest.mark.parametrize("by", ["stop", *_ENDS])
+def test_a_stopped_command_ends_and_saves_nothing(
+    runner: HostCommandRunner,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    by: str,
+) -> None:
+    """Each end of a chat's commands ends this one too, and the value it printed reaches nothing."""
+    caplog.set_level(logging.DEBUG)
+    state = tmp_path / "state"
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(state))
+    (runner.workspace / "value").write_text(VALUE, encoding="utf-8")
+    pid, go = runner.workspace / "pid", runner.workspace / "go"
+    saved: list[Any] = []
+    events: list[dict[str, Any]] = []
+    sessions: list[CommandSession] = []
+    records: list[tuple[str, bytes]] = []
+    real_open = runner.open
+
+    def note_open() -> CommandSession:
+        """Open the session, and keep it.
+
+        Returns:
+            The session.
+        """
+        sessions.append(real_open())
+        return sessions[-1]
+
+    async def turn() -> Any:
+        """Run the tool, end it after the value is printed, then let a command that still runs finish.
+
+        Returns:
+            The tool's result, or None after a Stop.
+        """
+        tool = save_secret_tool(runner, recorder(saved), no_hosts)
+        command = "cat value; cat value >&2; echo $$ > pid; while [ ! -e go ]; do sleep 0.05; done"
+        run = asyncio.create_task(tool.func(name="API_KEY", command=command))
+        while not (pid.exists() and pid.read_text().strip()):  # noqa: ASYNC110
+            await asyncio.sleep(0.02)
+        records.extend((path.name, path.read_bytes()) for path in state.rglob("*") if path.is_file())
+        if by == "stop":
+            run.cancel()
+        else:
+            await asyncio.to_thread(_ENDS[by], runner)
+        deadline = time.monotonic() + 5
+        while _alive(int(pid.read_text())) and time.monotonic() < deadline:  # noqa: ASYNC110
+            await asyncio.sleep(0.02)
+        ended.append(not _alive(int(pid.read_text())))
+        go.touch()
+        with contextlib.suppress(asyncio.CancelledError):
+            return await run
+        return None
+
+    ended: list[bool] = []
+    monkeypatch.setattr(runner, "open", note_open)
+    checked = checked_save_hosts.set(())
+    stream = tool_stream.set(ToolOutputStream("call-1", events.append))
+    try:
+        # The end of the loop waits for the tool's thread, so a late save shows here.
+        result = asyncio.run(turn())
+    finally:
+        tool_stream.reset(stream)
+        checked_save_hosts.reset(checked)
+        allow_commands()
+    assert saved == []
+    assert ended == [True]
+    if by != "stop":
+        assert result["status"] == "not_saved"
+        assert "stopped" in result["reason"]
+    [session] = sessions
+    assert session.done
+    assert runner.held() == []
+    assert any(name == str(session.process.pid) for name, _ in records if session.process)
+    seen = [result, events, session.last_output(), session.end(), records, caplog.text]
+    assert VALUE not in repr(seen)
+    assert not [path for path in state.rglob("*") if path.is_file() and VALUE.encode() in path.read_bytes()]
+
+
+@on_mac
+def test_a_saved_value_reaches_no_session_event_log_or_record(
+    runner: HostCommandRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A normal save leaves no session for the chat to show, and the value is only in the save."""
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    (runner.workspace / "value").write_text(VALUE, encoding="utf-8")
+    saved: list[Any] = []
+    events: list[dict[str, Any]] = []
+    sessions: list[CommandSession] = []
+    real_open = runner.open
+
+    def note_open() -> CommandSession:
+        """Open the session, and keep it.
+
+        Returns:
+            The session.
+        """
+        sessions.append(real_open())
+        return sessions[-1]
+
+    monkeypatch.setattr(runner, "open", note_open)
+    stream = tool_stream.set(ToolOutputStream("call-1", events.append))
+    try:
+        result = call(save_secret_tool(runner, recorder(saved), no_hosts), name="API_KEY", command="cat value")
+    finally:
+        tool_stream.reset(stream)
+    assert saved == [("API_KEY", VALUE, [])]
+    assert runner.held() == []
+    [session] = sessions
+    assert VALUE not in repr([result, events, session.last_output(), session.end(), caplog.text])
+    assert not [p for p in (tmp_path / "state").rglob("*") if p.is_file() and VALUE.encode() in p.read_bytes()]
 
 
 @on_mac

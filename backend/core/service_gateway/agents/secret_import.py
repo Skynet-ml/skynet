@@ -18,9 +18,8 @@ the value when the secret's hosts changed after the gate checked them
 
 from __future__ import annotations
 
-import asyncio
+import contextlib
 import os
-import signal
 import subprocess
 import threading
 from collections.abc import Callable, Sequence
@@ -32,7 +31,9 @@ import dspy
 
 from ...api.errors import DomainError
 from ...connectors.saved_secrets import MAX_SECRET_BYTES, clean_allowed_hosts
+from .command_groups import end_session
 from .host_shell import SCRATCH_PATH_REFUSAL, HostCommandRunner, user_path_outside
+from .local_command_runner import CommandSession, run_command_call
 from .secret_request import _HOST, _NAME
 
 SAVE_SECRET_FROM_COMMAND_TOOL = "save_secret_from_command"
@@ -75,20 +76,23 @@ def save_problem(name: str, command: str, host: str) -> str | None:
     return None
 
 
-def read_command_output(runner: HostCommandRunner, command: str) -> tuple[int, bytes, str]:
+def read_command_output(runner: HostCommandRunner, session: CommandSession, command: str) -> tuple[int, bytes, str]:
     """Run the command in the chat's folder and read only its own standard output.
 
     The login shell's setup files can print to standard output too, so the
     command's output goes to a pipe of its own and the shell's own output is
     dropped. A pipe, not a file, carries the value: a file in the shared
-    temporary folder can be read by the user's other commands.
+    temporary folder can be read by the user's other commands. No output goes
+    to the session, because the chat can show a session's output.
 
     Args:
         runner: The chat's host runner.
+        session: The runner's open session, whose stop ends the command.
         command: The shell command.
 
     Returns:
-        The exit code (-1 on timeout), the command's standard output, and its error output.
+        The exit code (-1 on timeout, or when the session was stopped before the
+        start), the command's standard output, and its error output.
     """
     read_fd, write_fd = os.pipe()
     chunks: list[bytes] = []
@@ -101,14 +105,13 @@ def read_command_output(runner: HostCommandRunner, command: str) -> tuple[int, b
     # A newline before "}" ends a command that ends in a comment.
     wrapped = f"{{ {command}\n}} >| /dev/fd/{write_fd}"
     try:
-        proc = subprocess.Popen(
+        proc = runner.spawn(
+            session,
             runner._argv(wrapped),
-            cwd=runner.workspace,
-            env=runner.command_env(),
+            runner.workspace,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
-            start_new_session=True,
             pass_fds=(write_fd,),
         )
     except BaseException:
@@ -116,16 +119,24 @@ def read_command_output(runner: HostCommandRunner, command: str) -> tuple[int, b
         raise
     finally:
         os.close(write_fd)
+    if proc is None:
+        os.close(read_fd)
+        return -1, b"", ""
     reader = threading.Thread(target=drain, daemon=True)
     reader.start()
+    err = b""
     try:
         _, err = proc.communicate(timeout=_TIMEOUT_SECONDS)
         code = proc.returncode
     except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
-        _, err = proc.communicate()
+        end_session(proc.pid, leader_reaped=proc.returncode is not None)
+        # A process that left the session can hold the error output open.
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            _, err = proc.communicate(timeout=_DRAIN_SECONDS)
         code = -1
     reader.join(_DRAIN_SECONDS)
+    # No tool can read or stop what the command left behind, so it ends here.
+    end_session(proc.pid, leader_reaped=proc.returncode is not None)
     if reader.is_alive():
         # A child outside the killed group still holds the pipe, so the value may be incomplete.
         return -1, b"", err.decode("utf-8", "replace")
@@ -173,7 +184,34 @@ def save_secret_tool(
             return missing
         if scratch_root is not None and (named := user_path_outside(command, runner.workspace, scratch_root)):
             return SCRATCH_PATH_REFUSAL.format(path=named)
-        code, raw, err = read_command_output(runner, command)
+        session = runner.open()
+        session.cmd = command
+        try:
+            return save_output(session, name, command, host, checked)
+        finally:
+            # The session stays open during the save, so a stop until then still counts.
+            runner.end_process(session, 0)
+            runner.drop(session)
+
+    def save_output(
+        session: CommandSession, name: str, command: str, host: str, checked: tuple[str, ...]
+    ) -> dict[str, Any]:
+        """Run the command in its session and save its output, unless the session is stopped.
+
+        Args:
+            session: The command's open session.
+            name: The secret's name.
+            command: The shell command.
+            host: The bare host, or empty.
+            checked: The hosts that the approval gate checked.
+
+        Returns:
+            The result for the model; it never holds the value.
+        """
+        code, raw, err = read_command_output(runner, session, command)
+        stopped = {"name": name, "status": "not_saved", "reason": "The command was stopped, so nothing was saved."}
+        if session.reason is not None:
+            return stopped
         value = raw.decode("utf-8", "replace")
         value = value.removesuffix("\n")
         failed: dict[str, Any] = {"name": name, "status": "not_saved", "exit_code": code}
@@ -195,6 +233,8 @@ def save_secret_tool(
             # The save replaces the host list, so a new value keeps the approved hosts, as the Settings form does.
             current = list(hosts_of(name))
             hosts = list(dict.fromkeys([*current, *(clean_allowed_hosts([host]) if host else [])]))
+            if session.reason is not None:
+                return stopped
             if set(hosts) != set(checked) or not save(name, value, hosts, current):
                 return {
                     **failed,
@@ -215,7 +255,7 @@ def save_secret_tool(
         Returns:
             The result for the model; it never holds the value.
         """
-        return await asyncio.to_thread(run, name.strip(), command, host.strip())
+        return await run_command_call(lambda: run(name.strip(), command, host.strip()))
 
     return dspy.Tool(
         save_secret_from_command,

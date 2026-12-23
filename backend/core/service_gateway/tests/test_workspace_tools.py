@@ -3078,6 +3078,7 @@ async def test_a_folder_command_that_opens_after_the_stop_ends(
     ended = await asyncio.to_thread(sessions[0].wait_end, 5)
     workspace.runner.stop(sessions[0], "test")
     assert ended
+    assert sessions[0].process is None
 
 
 @on_mac

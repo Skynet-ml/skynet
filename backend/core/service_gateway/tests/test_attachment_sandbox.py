@@ -489,6 +489,23 @@ def test_stop_chat_runner_deletes_a_mac_workspace_with_no_runner(
     assert not module.local_workspace("chat-1").exists()
 
 
+def test_a_turn_after_a_mac_chat_delete_leaves_no_workspace(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Check that a turn that runs on after its chat's delete writes no files and starts no command."""
+    monkeypatch.setattr(module.settings, "local_mode", True)
+    monkeypatch.setattr(module.settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(module, "_RUNNERS", {})
+    files = [module.ChatFile("m1", "a.txt", b"a")]
+    monkeypatch.setattr(module, "chat_file_loader", lambda *_args: lambda _skip: ({"m1"}, iter(files)))
+    module.write_local_chat_files(None, "alice@example.com", "chat-1")
+    assert (module.local_workspace("chat-1") / "attachments" / "m1" / "a.txt").exists()
+    _stop_and_wait("chat-1")
+    module.write_local_chat_files(None, "alice@example.com", "chat-1")
+    result = module.chat_runner(None, "alice@example.com", "chat-1").exec_command("true")
+    assert "this chat was deleted" in result
+    assert not module.local_workspace("chat-1").exists()
+    assert module._RUNNERS == {}
+
+
 def test_web_runner_unused_for_a_lifetime_is_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     """Check that a web chat's runner leaves memory and stops its box after a whole idle lifetime."""
     monkeypatch.setattr(module.settings, "local_mode", False)

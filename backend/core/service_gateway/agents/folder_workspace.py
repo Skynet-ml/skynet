@@ -56,7 +56,7 @@ from ...local.folder_tree import (
 from ...local.picked_folders import is_picked
 from ...models.blackbox import DRAFT_FILE_BYTES, clean_draft_path
 from .apply_patch import apply_patch, remove_inside, write_inside
-from .local_command_runner import LOST_CHAT_CLOSED, LocalCommandRunner, clamp_yield_ms
+from .local_command_runner import LOST_CHAT_CLOSED, LocalCommandRunner, chat_deleted, clamp_yield_ms
 from .local_egress_proxy import LocalEgressProxy, SetupSecret
 from .repo_browser import LOCAL_FOLDER_READ_BYTES
 
@@ -729,7 +729,7 @@ def open_workspace(
         FolderTreeError: When ``source`` is not a folder, or the user did not
             pick it (or a folder above it) in the app.
         ValueError: For a chat id that is not a safe folder name, or a chat
-            that closed while its copy was made.
+            that is deleted, or that closed while its copy was made.
     """
     session = session_folder(key)
     folder = Path(source)
@@ -738,6 +738,9 @@ def open_workspace(
     with _LOCK:
         key_lock = _KEY_LOCKS.setdefault(key, threading.Lock())
     with key_lock:
+        # A delete marks the chat before it closes the copy, so a delete after this check still finds this copy.
+        if chat_deleted(key):
+            raise ValueError("The chat is deleted.")
         with _LOCK:
             found = _WORKSPACES.get(key)
         if found is not None and not found.closed and found.source == folder and not found.source_changed():

@@ -773,6 +773,47 @@ def test_deleting_a_chat_deletes_its_folder_copy(state_dir: Path, source: Path) 
     assert not session_folder("chat1").exists()
 
 
+def test_a_turn_that_waits_for_a_chat_delete_makes_no_copy(
+    state_dir: Path, source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tool call that waits for the delete's lock, or comes after it, leaves no folder copy behind."""
+    old, _ = open_workspace("chat1", source)
+    killing, go = _held_kill(old, monkeypatch)
+    stopping = stop_chat_runner("chat1")
+    assert stopping is not None
+    assert killing.wait(10)
+    opened: list[Any] = []
+
+    def turn() -> None:
+        """Open the copy as a tool call does, and note the result."""
+        try:
+            opened.append(open_workspace("chat1", source))
+        except ValueError as error:
+            opened.append(str(error))
+
+    waiting = threading.Thread(target=turn)
+    waiting.start()
+    waiting.join(1)
+    go.set()
+    stopping.join(10)
+    waiting.join(10)
+    turn()
+    assert opened == ["The chat is deleted."] * 2
+    assert live_workspace("chat1") is None
+    assert not session_folder("chat1").exists()
+
+
+def test_a_transfer_or_a_run_submit_does_not_block_the_next_copy(state_dir: Path, source: Path) -> None:
+    """Only a delete is final: the chat of a new owner, or of a sent run, copies its folder again."""
+    open_workspace("chat1", source)
+    stopping = stop_chat_runner("chat1", "alice")
+    assert stopping is not None
+    stopping.join(10)
+    assert open_workspace("chat1", source)[1]
+    close_workspace("chat1")
+    assert open_workspace("chat1", source)[1]
+
+
 def test_revert_restores_the_folder_file_or_removes_a_new_one(state_dir: Path, source: Path) -> None:
     """A refused change goes back to the folder's bytes and mode; a file the folder lacks goes away."""
     workspace, _ = open_workspace("chat1", source)

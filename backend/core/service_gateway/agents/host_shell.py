@@ -61,6 +61,7 @@ from .local_command_runner import (
     CommandSession,
     LocalCommandRunner,
     SessionTable,
+    chat_deleted,
     run_command_call,
 )
 from .stop_command import STOP_COMMAND_PROMPT, stop_command_tool
@@ -460,18 +461,14 @@ class HostCommandRunner(LocalCommandRunner):
         self._retired = LOST_CHAT_CLOSED
         super().close()
 
-    def start(self, cmd: str, workdir: str | None = None) -> CommandSession | str:
-        """Start a command, and end it at once when the runner retired while it opened.
-
-        Args:
-            cmd: The shell command.
-            workdir: The directory to run in, relative to the folder.
+    def open(self) -> CommandSession:
+        """Make a new session, already stopped when the runner retired, so its command never starts.
 
         Returns:
-            The command's session, or the error text when it cannot start.
+            The new session.
         """
-        session = super().start(cmd, workdir)
-        if self._retired is not None and not isinstance(session, str):
+        session = super().open()
+        if self._retired is not None:
             self.stop(session, self._retired)
         return session
 
@@ -553,9 +550,13 @@ def _bind_runner(conversation_id: str, path: Path, scratch: bool = False) -> Hos
         scratch: Whether the runner is the sandboxed scratch runner.
 
     Returns:
-        The runner.
+        The runner; a deleted chat gets a closed one, which starts no command.
     """
     with _RUNNERS_LOCK:
+        if chat_deleted(conversation_id):
+            closed = HostCommandRunner(path, scratch)
+            closed.close()
+            return closed
         runner = _RUNNERS.get(conversation_id)
         if runner is not None and runner.workspace == path and runner.scratch == scratch:
             return runner
