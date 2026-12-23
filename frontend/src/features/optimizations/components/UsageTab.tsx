@@ -542,6 +542,7 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
         {groups.length === 0 ? (
           <EmptyState
             icon={Coins}
+            iconWrap="tile"
             title={msg("usage_tab.empty_title")}
             description={msg("usage_tab.empty_body")}
           />

@@ -652,7 +652,6 @@ export function AgentRunTranscript({ transcript, live }: { transcript: string; l
             text={transcript}
             ariaLabel={msg("agent_run.transcript.copy")}
             copiedAriaLabel={msg("agent_run.transcript.copied")}
-            autoTooltip={false}
             className="text-muted-foreground"
           />
         ) : null}

@@ -45,17 +45,13 @@ const LOW_BALANCE_USD = 0.5;
 
 /**
  * The backend's live pricing terms, served on the wallet response so estimates
- * and fee previews never hardcode them.
+ * never hardcode them.
  */
 export interface PricingTerms {
   /** Multiplier on provider cost for platform-paid model tokens and sandbox compute. */
   usageMarkup: number;
   /** BYOK model fee as a fraction of provider cost; currently zero. */
   byokFeeFraction: number;
-  /** Top-up service fee, as a fraction of the top-up amount. */
-  purchaseFeeRate: number;
-  /** Flat top-up service fee, in cents. */
-  purchaseFeeFixedCents: number;
 }
 
 /**
@@ -66,27 +62,7 @@ export interface PricingTerms {
 export const DEFAULT_PRICING_TERMS: PricingTerms = {
   usageMarkup: 1.15,
   byokFeeFraction: 0,
-  purchaseFeeRate: 0.125,
-  purchaseFeeFixedCents: 35,
 };
-
-/**
- * The platform fee for topping up `cents`, in USD: the fee rate of the top-up
- * amount rounded up to the cent, plus the flat fee. Mirrors backend
- * `purchase_fee_cents`. The buyer pays the top-up amount plus this fee; only the
- * top-up amount is added to the balance.
- */
-function purchaseFeeUsd(cents: number, terms: PricingTerms = DEFAULT_PRICING_TERMS): number {
-  return (Math.ceil(cents * terms.purchaseFeeRate) + terms.purchaseFeeFixedCents) / 100;
-}
-
-/** What the buyer actually pays for a top-up of `cents`: the amount plus the platform fee. */
-export function purchaseTotalUsd(
-  cents: number,
-  terms: PricingTerms = DEFAULT_PRICING_TERMS,
-): number {
-  return centsToUsd(cents) + purchaseFeeUsd(cents, terms);
-}
 
 /** One row of the usage ledger. `label`/`model` are backend-supplied, not translated. */
 export interface UsageEntry {

@@ -183,8 +183,11 @@
 }
 
 /* ════════════════════════════════════════════
-   LIGHT MODE — Warm monochromatic palette
-   Beige / Brown / Cream / Warm greys
+   LIGHT MODE — Tomato on white
+   White page, warm-neutral grays, tomato #ec4d36 fills.
+   White on that fill is 3.70:1, below WCAG AA for small text: the
+   owner chose this tomato as the brand color. The text tomato
+   (--primary, --blue) clears 4.5:1 on white, muted and accent.
    ════════════════════════════════════════════ */
 :root {
   color-scheme: light;
@@ -194,7 +197,7 @@
   --code-accent: #8a4a2f;
   --code-type: #8a6a12;
   --code-number: #a85a1c;
-  --code-text: #1c1612;
+  --code-text: #1d1b1b;
   --code-string: #3f7a3a;
   --code-comment: #88898d;
   --code-punct: #78797c;
@@ -205,48 +208,53 @@
   --duration-base: 160ms;
   --ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
 
-  --background: #fcfaf7;
-  --foreground: #1c1612;
+  --background: #ffffff;
+  --foreground: #1d1b1b;
   --card: #ffffff;
-  --card-foreground: #1c1612;
+  --card-foreground: #1d1b1b;
   --popover: #ffffff;
-  --popover-foreground: #1c1612;
-  --primary: #b4521f;
+  --popover-foreground: #1d1b1b;
+  --primary: #c33a26;
   --primary-foreground: #ffffff;
-  --primary-hover: #8f4318;
-  --primary-fill: #b4521f;
-  /* The composer Send fill matches the Claude app's Code-tab Send button 1:1 (SKY-1344). */
-  --composer-send: #c6613f;
-  --composer-send-hover: #d97757;
-  --secondary: #f3eee8;
-  --secondary-foreground: #1c1612;
-  --muted: #f3eee8;
-  --muted-foreground: #706356;
-  --accent: #ede6dd;
-  --accent-foreground: #1c1612;
-  --accent-muted: rgba(180, 82, 31, 0.05);
+  --primary-hover: #d4402b;
+  --primary-fill: #ec4d36;
+  /* Ink fill is the Claude app's own gray: Stop, primary buttons, chosen answers and
+     tooltips. It flips per theme (near-black on light, near-white on dark) and stays the
+     same in every color theme. Send stays the brand color (Gilad, 2026-12-22). */
+  --ink-fill: #191919;
+  --ink-fill-hover: #3c3c3c;
+  --on-ink-fill: #ffffff;
+  --composer-send: var(--primary-fill);
+  --composer-send-hover: var(--primary-hover);
+  --secondary: #f4f3f3;
+  --secondary-foreground: #1d1b1b;
+  --muted: #f4f3f3;
+  --muted-foreground: #6b6565;
+  --accent: #eeecec;
+  --accent-foreground: #1d1b1b;
+  --accent-muted: rgba(236, 77, 54, 0.05);
   --destructive: #d03b3b;
-  --border: #e6ded4;
-  --input: #d8cdc0;
-  --ring: #b4521f;
+  --border: #e7e4e4;
+  --input: #d6d2d2;
+  --ring: #ec4d36;
   /* The effort slider's ramp: calm neutral, hot amber, white-hot core. */
   --effort-calm: oklch(0.72 0.012 70);
   --effort-volt: oklch(0.7 0.2 52);
   --effort-core: oklch(0.99 0.03 85);
   --effort-arc: oklch(0.6 0.21 45);
 
-  --bg: #f5f0ea;
+  --bg: #f8f7f7;
   --surface-1: #ffffff;
-  --surface-2: #faf7f3;
-  --surface-3: #f3eee8;
+  --surface-2: #faf9f9;
+  --surface-3: #f4f3f3;
   --splash-ground: var(--surface-3);
   --splash-ink: var(--foreground);
-  --border-subtle: #ece5dc;
-  --text-1: #1c1612;
-  --text-2: #574a3f;
-  --text-3: #706356;
-  --blue: #b4521f;
-  --blue-light: rgba(180, 82, 31, 0.1);
+  --border-subtle: #efeded;
+  --text-1: #1d1b1b;
+  --text-2: #4d4848;
+  --text-3: #6b6565;
+  --blue: #c33a26;
+  --blue-light: rgba(236, 77, 54, 0.1);
 
   --danger: #c4413a;
   --danger-dim: rgba(196, 65, 58, 0.1);
@@ -291,28 +299,28 @@
   --status-success: var(--status-running);
   --status-running: #3f6faa;
   --status-failed: var(--danger);
-  --status-pending: #f1dccb;
+  --status-pending: #f9d9d4;
   /* The pending dot is a quiet fill; the pending spinner arc needs 3:1 on the sidebar. */
-  --status-pending-strong: #b07650;
-  --status-paused: #a0694a;
-  --status-cancelled: #a89a8c;
+  --status-pending-strong: #b85546;
+  --status-paused: #a8574a;
+  --status-cancelled: #a29c9b;
   --tree-pass: var(--primary);
   --tree-fail: var(--muted-foreground);
   --tree-winner: #9c7a3f;
   --tree-winner-halo: rgba(156, 122, 63, 0.18);
   --tree-winner-fill: #f8ebc8;
-  --tree-winner-number: #1c1612;
+  --tree-winner-number: #1d1b1b;
   --tree-winner-badge-ink: #ffffff;
-  --tree-ghost-fill: #e8e1d8;
-  --tree-grid: oklch(0.91 0.006 50);
+  --tree-ghost-fill: #eae8e8;
+  --tree-grid: oklch(0.91 0.004 20);
   --mode-supervised: #3d6db0;
   --mode-auto-accept-edits: #2e7d4f;
   --mode-auto: #9a6510;
   --mode-full-access: #c03a3a;
 
-  --chart-1: #b4521f;
-  --chart-2: #cf7a3a;
-  --chart-3: #ddb27c;
+  --chart-1: #ec4d36;
+  --chart-2: #f2836f;
+  --chart-3: #f7b4a8;
   --chart-4: #6aa5dc;
   --chart-5: #c9def2;
   /* --chart-6..12 give each of a chat chart's up to 12 series or slices its own colour. */
@@ -324,32 +332,34 @@
   --chart-11: #5f7186;
   --chart-12: #c03a3a;
 
-  --gradient-progress: linear-gradient(90deg, #8f4318, #b4521f, #cf7a3a);
+  --gradient-progress: linear-gradient(90deg, #cc3d28, #ec4d36, #f2836f);
 
-  --sidebar: #f5f0ea;
-  --sidebar-foreground: #1c1612;
-  --sidebar-primary: #b4521f;
+  --sidebar: #f8f7f7;
+  --sidebar-foreground: #1d1b1b;
+  --sidebar-primary: #ec4d36;
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #ede6dd;
-  --sidebar-accent-foreground: #1c1612;
-  --sidebar-border: #e6ded4;
-  --sidebar-ring: #b4521f;
+  --sidebar-accent: #eeecec;
+  --sidebar-accent-foreground: #1d1b1b;
+  --sidebar-border: #e7e4e4;
+  --sidebar-ring: #ec4d36;
 
   --skeleton-base: color-mix(in srgb, var(--text-1) 8%, transparent);
-  --skeleton-highlight: #f6f2ed;
-  --scrollbar-thumb: rgba(28, 22, 18, 0.18);
-  --scrollbar-thumb-hover: rgba(28, 22, 18, 0.32);
+  --skeleton-highlight: #f6f5f5;
+  --scrollbar-thumb: rgba(29, 27, 27, 0.18);
+  --scrollbar-thumb-hover: rgba(29, 27, 27, 0.32);
   /* Hover/glow tints and the dim behind overlays. */
-  --gold-tint: rgba(180, 82, 31, 0.1);
-  --spotlight-dim: rgba(28, 22, 18, 0.56);
+  --gold-tint: rgba(236, 77, 54, 0.1);
+  --spotlight-dim: rgba(29, 27, 27, 0.56);
 }
 
 /* ════════════════════════════════════════════
    DARK MODE
-   Bronze-brown: page #221d19, cards a step up,
-   borders #483d34. Warm off-white text, taupe muted
-   text, rufous accent (deep #b4521f fills, #e0935a
-   text). Every text pair clears WCAG AA.
+   Warm black: page #1d1b1b, cards a step up,
+   borders #3a3535. Warm off-white text, tomato
+   accent (#ec4d36 fills, lifted #f3725f text).
+   The lifted text clears 4.5:1 on the page, muted and accent. White on
+   the fill is 3.70:1, below WCAG AA for small text: the owner chose
+   this tomato as the brand color.
    ════════════════════════════════════════════ */
 .dark {
   color-scheme: dark;
@@ -359,7 +369,7 @@
   --code-accent: #e8b48f;
   --code-type: #dcbc72;
   --code-number: #e6a86e;
-  --code-text: #f3ede6;
+  --code-text: #f5ecea;
   --code-string: #a9c48d;
   --code-comment: #8b8c92;
   --code-punct: #a0a1a6;
@@ -368,48 +378,50 @@
   /* Desktop shape: the main panel is the darkest
      surface, the sidebar sits one step lighter behind a hairline, and cards
      step clearly up with a lighter 1px border. Kept warm, not neutral gray. */
-  --background: #1c1814;
-  --foreground: #f3ede6;
-  --card: #2c2621;
-  --card-foreground: #f3ede6;
-  --popover: #312a24;
-  --popover-foreground: #f3ede6;
-  --primary: #e0935a;
+  --background: #1d1b1b;
+  --foreground: #f5ecea;
+  --card: #282626;
+  --card-foreground: #f5ecea;
+  --popover: #2f2b2b;
+  --popover-foreground: #f5ecea;
+  --primary: #f3725f;
   --primary-foreground: #ffffff;
-  /* Solid surfaces (buttons, bars, dots) keep the deep Light rufous with white on top and
-     brighten on hover; --primary is a lifted amber because it also colours text on dark. */
-  --primary-hover: #c9622a;
-  --primary-fill: #b4521f;
-  --composer-send-hover: #db7e5f;
-  --secondary: #382f28;
-  --secondary-foreground: #f3ede6;
-  --muted: #382f28;
-  --muted-foreground: #a0917f;
-  --accent: #3e342c;
-  --accent-foreground: #f3ede6;
-  --accent-muted: rgba(224, 147, 90, 0.06);
+  /* Solid surfaces (buttons, bars, dots) keep the tomato fill with white on top;
+     --primary is a lifted tomato because it also colours text on dark. */
+  --primary-hover: #d4402b;
+  --primary-fill: #ec4d36;
+  --ink-fill: #efefef;
+  --ink-fill-hover: #d7d7d7;
+  --on-ink-fill: #191919;
+  --secondary: #2f2b2b;
+  --secondary-foreground: #f5ecea;
+  --muted: #2f2b2b;
+  --muted-foreground: #9d9493;
+  --accent: #363131;
+  --accent-foreground: #f5ecea;
+  --accent-muted: rgba(242, 99, 77, 0.06);
   --destructive: #e66767;
-  --border: #483d34;
-  --input: #54483d;
-  --ring: #e0935a;
+  --border: #3a3535;
+  --input: #474141;
+  --ring: #f2634d;
   --effort-calm: oklch(0.52 0.012 70);
   --effort-volt: oklch(0.8 0.17 62);
   --effort-core: oklch(0.99 0.03 85);
   --effort-arc: oklch(0.99 0.03 85);
 
-  --bg: #1c1814;
-  --surface-1: #2c2621;
-  --surface-2: #27211d;
-  --surface-3: #382f28;
+  --bg: #1d1b1b;
+  --surface-1: #282626;
+  --surface-2: #242222;
+  --surface-3: #2f2b2b;
   /* The setup splash keeps its own near-black with pure white type, for full contrast. */
-  --splash-ground: #171411;
+  --splash-ground: #171515;
   --splash-ink: #ffffff;
-  --border-subtle: #3a312a;
-  --text-1: #f3ede6;
-  --text-2: #cdbfb1;
-  --text-3: #a0917f;
-  --blue: #e0935a;
-  --blue-light: rgba(224, 147, 90, 0.14);
+  --border-subtle: #2f2b2b;
+  --text-1: #f5ecea;
+  --text-2: #c9bebc;
+  --text-3: #9d9493;
+  --blue: #f3725f;
+  --blue-light: rgba(242, 99, 77, 0.14);
 
   --danger: #ef8a6a;
   --danger-dim: rgba(239, 138, 106, 0.15);
@@ -439,10 +451,10 @@
   --status-success: var(--status-running);
   --status-running: #82b8e6;
   --status-failed: var(--danger);
-  --status-pending: #5a3e2c;
-  --status-pending-strong: #c99a76;
-  --status-paused: #c08a66;
-  --status-cancelled: #75695e;
+  --status-pending: #5a2f28;
+  --status-pending-strong: #d98476;
+  --status-paused: #c9786a;
+  --status-cancelled: #746c6b;
   --tree-pass: var(--primary);
   --tree-fail: var(--muted-foreground);
   --tree-winner: #d9a441;
@@ -450,18 +462,18 @@
   --tree-winner-fill: #8a6212;
   --tree-winner-number: #ffffff;
   --tree-winner-badge-ink: #2a1f08;
-  --tree-ghost-fill: #382f28;
+  --tree-ghost-fill: #2f2b2b;
   --tree-grid: rgba(255, 255, 255, 0.07);
   --mode-supervised: #7ba3dd;
   --mode-auto-accept-edits: #7fbf8e;
   --mode-auto: #e0b25c;
   --mode-full-access: #e8706a;
 
-  --chart-1: #e0935a;
-  --chart-2: #f0b98a;
-  --chart-3: #ddb27c;
+  --chart-1: #f2634d;
+  --chart-2: #f59a8a;
+  --chart-3: #f7b4a8;
   --chart-4: #82b8e6;
-  --chart-5: #8a7d70;
+  --chart-5: #8a807f;
   --chart-6: #7fbf8e;
   --chart-7: #b39ce6;
   --chart-8: #6cc7bf;
@@ -470,22 +482,22 @@
   --chart-11: #9fb0c3;
   --chart-12: #e8706a;
 
-  --gradient-progress: linear-gradient(90deg, #b4521f, #e0935a, #f0b98a);
+  --gradient-progress: linear-gradient(90deg, #cc3d28, #ec4d36, #f2836f);
 
-  --sidebar: #221d19;
-  --sidebar-foreground: #f3ede6;
-  --sidebar-primary: #e0935a;
+  --sidebar: #1f1d1d;
+  --sidebar-foreground: #f5ecea;
+  --sidebar-primary: #f3725f;
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #382f28;
-  --sidebar-accent-foreground: #f3ede6;
-  --sidebar-border: #3a312a;
-  --sidebar-ring: #e0935a;
+  --sidebar-accent: #2f2b2b;
+  --sidebar-accent-foreground: #f5ecea;
+  --sidebar-border: #2f2b2b;
+  --sidebar-ring: #f2634d;
 
   --skeleton-base: color-mix(in srgb, var(--text-1) 8%, transparent);
-  --skeleton-highlight: #3e342c;
+  --skeleton-highlight: #363131;
   --scrollbar-thumb: rgba(255, 255, 255, 0.16);
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);
-  --gold-tint: rgba(224, 147, 90, 0.14);
+  --gold-tint: rgba(242, 99, 77, 0.14);
   /* The page is already near-black, so the tour's dim goes deeper still to
      read as a dim. */
   --spotlight-dim: rgba(0, 0, 0, 0.62);
@@ -510,6 +522,9 @@
   --color-primary-foreground: var(--primary-foreground);
   --color-primary-hover: var(--primary-hover);
   --color-primary-fill: var(--primary-fill);
+  --color-ink-fill: var(--ink-fill);
+  --color-ink-fill-hover: var(--ink-fill-hover);
+  --color-on-ink-fill: var(--on-ink-fill);
   --color-composer-send: var(--composer-send);
   --color-composer-send-hover: var(--composer-send-hover);
   --color-secondary: var(--secondary);
@@ -854,8 +869,8 @@ body:has([data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] 
     color: var(--muted-foreground);
     cursor: pointer;
     transition:
-      color 100ms,
-      background-color 100ms;
+      color 150ms ease-out,
+      background-color 150ms ease-out;
   }
   .close-button:hover {
     color: var(--foreground);
@@ -865,13 +880,20 @@ body:has([data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] 
   /* Only the glyph scales: a button that shrinks under the pointer can move
      its edge off the pointer between press and release and drop the click. */
   .close-button svg {
-    transition: transform 100ms;
+    transition: transform 200ms ease-out;
   }
-  .close-button:hover svg {
-    transform: scale(1.08);
+  /* Every close-button holds an X, so it turns a quarter like the other X controls. */
+  .close-button:not(:disabled):hover svg {
+    transform: rotate(90deg);
   }
-  .close-button:active svg {
-    transform: scale(0.9);
+  .close-button:not(:disabled):active svg {
+    transform: rotate(90deg) scale(0.9);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .close-button:not(:disabled):hover svg,
+    .close-button:not(:disabled):active svg {
+      transform: none;
+    }
   }
   .close-button:focus-visible {
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 30%, transparent);
@@ -892,6 +914,12 @@ body:has([data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] 
       --close-btn-size: 44px !important;
     }
   }
+  @media (prefers-reduced-motion: reduce) {
+    .close-button,
+    .close-button svg {
+      transition: none;
+    }
+  }
 }
 
 [data-settings-text-buttons] [data-slot="button"]:not([data-size^="icon"]) {
@@ -906,6 +934,11 @@ body:has([data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] 
 /* Solid accent surface: text inside turns white, but controls that paint their own fill keep theirs. */
 .on-primary {
   @apply border-primary-fill bg-primary-fill text-primary-foreground;
+}
+/* Chosen answers use the ink fill, where Claude uses its dark neutral fill (Gilad, 2026-12-22). */
+.on-ink-fill {
+  --primary-fill: var(--ink-fill);
+  --primary-foreground: var(--on-ink-fill);
 }
 .on-primary
   :is(.text-foreground, .text-primary, [class*="text-primary/"], [class*="text-foreground/"]):not(
@@ -925,12 +958,12 @@ body:has([data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] 
 .on-primary [data-slot="number-input"] {
   color: var(--foreground);
 }
-/* Opt-in (data-accent) actions keep the solid accent fill inside the outlined settings set. */
+/* Opt-in (data-accent) actions use the solid ink fill inside the outlined settings set. */
 [data-settings-text-buttons] [data-slot="button"][data-accent]:not([data-size^="icon"]) {
-  @apply border-transparent bg-primary-fill text-primary-foreground;
+  @apply border-transparent bg-ink-fill text-on-ink-fill;
 }
 [data-settings-text-buttons] [data-slot="button"][data-accent]:not([data-size^="icon"]):hover {
-  @apply bg-primary-hover text-primary-foreground;
+  @apply bg-ink-fill-hover text-on-ink-fill;
 }
 [data-settings-text-buttons]
   [data-slot="button"][data-variant="destructive"]:not([data-size^="icon"]) {

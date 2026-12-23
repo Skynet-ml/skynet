@@ -99,7 +99,6 @@ export function HeroComposer({
             <Button
               type="submit"
               size="icon"
-              autoTooltip={false}
               aria-label={msg("landing.send")}
               className="shrink-0 rounded-full"
               disabled={!canSend}

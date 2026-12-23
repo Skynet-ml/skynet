@@ -341,7 +341,6 @@ void it("records with no request, then sends the whole take once and hands back 
   recorders[0]!.speak("two");
   await tickTo(5000);
   const whileRecording = calls.length;
-  const seconds = view.current!.seconds;
   await React.act(async () => view.current!.finish());
   const kind = view.current!.state.kind;
   const sent = calls.length;
@@ -351,7 +350,6 @@ void it("records with no request, then sends the whole take once and hands back 
   const texts = [...view.texts];
   await unmount();
   assert.equal(whileRecording, 0);
-  assert.equal(seconds, 10);
   assert.equal(kind, "busy");
   assert.equal(sent, 1);
   assert.equal(audio, "one two");
@@ -360,15 +358,12 @@ void it("records with no request, then sends the whole take once and hands back 
   assert.deepEqual(texts, ["hello there"]);
 });
 
-void it("cancel sends nothing and releases the mic", async () => {
+void it("an unmount during a take sends nothing and releases the mic", async () => {
   const { view, unmount } = await mount();
   const stream = await startTake(view);
   recorders[0]!.speak();
-  await React.act(async () => view.current!.cancel());
-  const kind = view.current!.state.kind;
   await unmount();
   assert.equal(calls.length, 0);
-  assert.equal(kind, "idle");
   assert.equal(stream.track.stopped, true);
 });
 
@@ -594,20 +589,6 @@ async function mountComposer() {
   };
 }
 
-void it("Cancel puts focus back in the editor", async () => {
-  const composer = await mountComposer();
-  await composer.record();
-  const cancel = composer.button("agent.composer.record_cancel")!;
-  cancel.focus();
-  await React.act(async () => cancel.click());
-  await composer.frame();
-  const editor = composer.container.querySelector(".ProseMirror");
-  const focused = document.activeElement === editor;
-  await composer.unmount();
-  assert.ok(editor);
-  assert.equal(focused, true);
-});
-
 void it("focus returns to the editor when a failed take's error closes", async () => {
   const timers = fakeTimeouts();
   try {
@@ -674,7 +655,9 @@ void it("puts Stop in the Send slot while a take records", async () => {
   recorders[0]!.speak();
   const finish = named(msg("agent.composer.record_finish"))!;
   const during = {
-    send: named("send"),
+    // As in the Claude app, Send stays at the inline end of Stop, so the user can send at once.
+    sendAfterStop: finish.nextElementSibling === named("send")?.parentElement,
+    sendEnabled: named("send")?.disabled === false,
     mic: named(msg("agent.composer.record")),
     sameSlot: finish.parentElement === slot,
     focused: document.activeElement === finish,
@@ -687,11 +670,189 @@ void it("puts Stop in the Send slot while a take records", async () => {
   const sent = calls.length;
   await React.act(async () => root.unmount());
   container.remove();
-  assert.deepEqual(during, { send: null, mic: null, sameSlot: true, focused: true });
+  assert.deepEqual(during, {
+    sendAfterStop: true,
+    sendEnabled: true,
+    mic: null,
+    sameSlot: true,
+    focused: true,
+  });
   assert.equal(replyStop, null);
   assert.equal(busyStop, null, "a second click cannot stop the reply");
   assert.equal(sent, 1);
   assert.equal(stops, 0);
+});
+
+type HostProps = Partial<
+  Pick<React.ComponentProps<typeof Composer>, "chatKey" | "disabled" | "sendBlocked" | "streaming">
+>;
+type MidTurnQueue = NonNullable<React.ComponentProps<typeof Composer>["midTurn"]>;
+
+/** Mount a composer that keeps its draft, as a chat does, and count its sends. */
+async function mountDraftComposer(initial: string, midTurn?: MidTurnQueue) {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const sent: string[] = [];
+  const state = { value: initial, set: (_props: HostProps) => {} };
+  function Host() {
+    const [value, setValue] = React.useState(initial);
+    const [props, setProps] = React.useState<HostProps>({ chatKey: 1 });
+    state.value = value;
+    state.set = (next) => setProps((current) => ({ ...current, ...next }));
+    return (
+      <Composer
+        value={value}
+        onChange={setValue}
+        onSubmit={() => {
+          sent.push(value);
+          setValue("");
+        }}
+        sendAriaLabel="send"
+        midTurn={midTurn}
+        {...props}
+      />
+    );
+  }
+  await React.act(async () =>
+    root.render(
+      <LocaleProvider initialLocale="en">
+        <UserPrefsProvider>
+          <Host />
+        </UserPrefsProvider>
+      </LocaleProvider>,
+    ),
+  );
+  const named = (label: string) =>
+    container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  await React.act(async () => named(msg("agent.composer.record"))!.click());
+  await React.act(async () => micPrompts.at(-1)!.resolve(new FakeStream()));
+  recorders[0]!.speak();
+  return {
+    named,
+    sent,
+    state,
+    unmount: async () => {
+      await React.act(async () => root.unmount());
+      container.remove();
+    },
+  };
+}
+
+void it("Send during a take ends it, waits for the words, then sends the draft with them once", async () => {
+  const composer = await mountDraftComposer("hello");
+  const send = composer.named("send")!;
+  await React.act(async () => send.click());
+  const stopped = recorders[0]!.state;
+  const waited = [...composer.sent];
+  // A second click while the words come back must not send twice.
+  await React.act(async () => composer.named("send")?.click());
+  await React.act(async () => calls.at(-1)!.reply.resolve(ok("there")));
+  await settle();
+  const sent = [...composer.sent];
+  const requests = calls.length;
+  await composer.unmount();
+  assert.equal(stopped, "inactive");
+  assert.deepEqual(waited, []);
+  assert.equal(requests, 1);
+  assert.deepEqual(sent, ["hello there"]);
+});
+
+void it("Send during a take that fails sends nothing and keeps the draft", async () => {
+  const composer = await mountDraftComposer("hello");
+  await React.act(async () => composer.named("send")!.click());
+  await React.act(async () => calls.at(-1)!.reply.resolve(refusal(502, "transcription.failed")));
+  await settle();
+  const sent = [...composer.sent];
+  const draft = composer.state.value;
+  await composer.unmount();
+  assert.deepEqual(sent, []);
+  assert.equal(draft, "hello");
+});
+
+void it("a transcript that comes back empty sends nothing and keeps the draft", async () => {
+  const composer = await mountDraftComposer("hello");
+  await React.act(async () => composer.named("send")!.click());
+  await React.act(async () => calls.at(-1)!.reply.resolve(ok("  ")));
+  await settle();
+  const sent = [...composer.sent];
+  const draft = composer.state.value;
+  await composer.unmount();
+  assert.deepEqual(sent, []);
+  assert.equal(draft, "hello");
+});
+
+void it("a chat change after Send keeps the words in the draft and sends nothing", async () => {
+  const composer = await mountDraftComposer("hello");
+  await React.act(async () => composer.named("send")!.click());
+  await React.act(async () => composer.state.set({ chatKey: 2 }));
+  await React.act(async () => calls.at(-1)!.reply.resolve(ok("there")));
+  await settle();
+  const sent = [...composer.sent];
+  const draft = composer.state.value;
+  await composer.unmount();
+  assert.deepEqual(sent, []);
+  assert.equal(draft, "hello there");
+});
+
+for (const [name, props] of [
+  ["is disabled", { disabled: true }],
+  ["must wait", { sendBlocked: "A file uploads" }],
+] as const) {
+  void it(`a composer that ${name} when the words arrive keeps them and sends nothing`, async () => {
+    const composer = await mountDraftComposer("hello");
+    await React.act(async () => composer.named("send")!.click());
+    await React.act(async () => composer.state.set(props));
+    await React.act(async () => calls.at(-1)!.reply.resolve(ok("there")));
+    await settle();
+    await React.act(async () => composer.state.set({ disabled: false, sendBlocked: null }));
+    await settle();
+    const sent = [...composer.sent];
+    const draft = composer.state.value;
+    await composer.unmount();
+    assert.deepEqual(sent, [], "a later change does not send by itself");
+    assert.equal(draft, "hello there");
+  });
+}
+
+void it("Send during a take queues the message while a reply streams", async () => {
+  const queued: string[] = [];
+  const composer = await mountDraftComposer("hello", {
+    steering: [],
+    queued: [],
+    queue: (text: string) => queued.push(text),
+  } as unknown as MidTurnQueue);
+  await React.act(async () => composer.state.set({ streaming: true }));
+  await React.act(async () => composer.named(msg("agent.composer.queue"))!.click());
+  await React.act(async () => calls.at(-1)!.reply.resolve(ok("there")));
+  await settle();
+  const sent = [...composer.sent];
+  const draft = composer.state.value;
+  await composer.unmount();
+  assert.deepEqual(queued, ["hello there"]);
+  assert.deepEqual(sent, []);
+  assert.equal(draft, "");
+});
+
+void it("a live stream lost after Send keeps the cut-off words and sends nothing", async () => {
+  Object.assign(globalThis, {
+    WebSocket: FakeSocket,
+    AudioWorkletNode: FakeWorkletNode,
+    AudioContext: FakeAudioContext,
+  });
+  const composer = await mountDraftComposer("hello");
+  await settle();
+  const socket = FakeSocket.last!;
+  await React.act(async () => socket.onopen!());
+  await socket.words("the");
+  await React.act(async () => composer.named("send")!.click());
+  await React.act(async () => socket.onclose!());
+  await settle();
+  const sent = [...composer.sent];
+  const draft = composer.state.value;
+  await composer.unmount();
+  assert.deepEqual(sent, []);
+  assert.equal(draft, "hello the");
 });
 
 void it("shows the recording strip in the composer", async () => {
@@ -717,13 +878,10 @@ void it("shows the recording strip in the composer", async () => {
   await tickTo(3000);
 
   assert.equal(container.querySelector(".ProseMirror"), null);
-  const cancel = container.querySelector(
-    `button[aria-label="${msg("agent.composer.record_cancel")}"]`,
-  );
-  assert.ok(cancel, container.innerHTML);
-  // The voice strip is the cancel button's row.
-  const strip = cancel.parentElement!;
-  assert.ok(strip.querySelector("canvas"), container.innerHTML);
+  const strip = container.querySelector("canvas")?.parentElement;
+  assert.ok(strip, container.innerHTML);
+  // Stop dictation is the only control of a take: the strip has no button.
+  assert.equal(strip.querySelector("button"), null);
   // Screen readers hear the state from an always-mounted status outside the strip.
   assert.equal(strip.closest('[role="status"]'), null);
   const announced = () =>
@@ -731,10 +889,9 @@ void it("shows the recording strip in the composer", async () => {
   assert.match(announced(), new RegExp(msg("agent.composer.recording")));
   // No preview request goes out while the user records.
   assert.equal(calls.length, 0);
-  // The timer changes each second, so screen readers must not hear it in the live region.
-  const timer = strip.querySelector('span[dir="ltr"]');
-  assert.equal(timer?.textContent, "0:03");
-  assert.equal(timer?.getAttribute("aria-hidden"), "true");
+  // The strip shows only the waveform: no recording dot and no timer.
+  assert.equal(strip.querySelector('span[dir="ltr"]'), null);
+  assert.equal(strip.querySelector(".animate-ping, .motion-safe\\:animate-ping"), null);
 
   const finish = container.querySelector(
     `button[aria-label="${msg("agent.composer.record_finish")}"]`,
@@ -744,10 +901,7 @@ void it("shows the recording strip in the composer", async () => {
   assert.equal(calls.length, 1);
   assert.ok(container.textContent?.includes(msg("agent.composer.transcribing")));
   assert.match(announced(), new RegExp(msg("agent.composer.transcribing")));
-  assert.equal(
-    container.querySelector(`button[aria-label="${msg("agent.composer.record_cancel")}"]`),
-    null,
-  );
+  assert.equal(strip.querySelector("button"), null);
   assert.match(strip.querySelector("canvas")!.className, /(^|\s)text-muted-foreground(\s|$)/);
   await React.act(async () => root.unmount());
   container.remove();
@@ -932,27 +1086,25 @@ void it("keeps the words when the stream fails in the middle", async () => {
   await unmount();
 });
 
-void it("says when it heard no speech", async () => {
+void it("goes back to idle without a message when it heard no speech", async () => {
   const { view, unmount } = await mount();
   const { socket } = await startLive(view);
   await React.act(async () => socket.onopen!());
   await React.act(async () => view.current!.finish());
   await socket.say({ finished: true });
   assert.deepEqual(view.texts, []);
-  assert.deepEqual(view.current!.state, { kind: "err", message: msg("agent.composer.no_speech") });
+  assert.deepEqual(view.current!.state, { kind: "idle" });
   await unmount();
 });
 
-void it("cancel drops the live words", async () => {
+void it("an unmount during a take closes the live stream and drops its words", async () => {
   const { view, unmount } = await mount();
   const { socket } = await startLive(view);
   await React.act(async () => socket.onopen!());
   await socket.words("Never mind");
-  await React.act(async () => view.current!.cancel());
+  await unmount();
   assert.ok(socket.closed);
   assert.deepEqual(view.texts, []);
-  assert.deepEqual(view.current!.live, { final: "", partial: "" });
-  await unmount();
 });
 
 void it("pauses for 10 seconds after three quick failures", async () => {

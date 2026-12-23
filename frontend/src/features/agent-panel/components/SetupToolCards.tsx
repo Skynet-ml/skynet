@@ -12,7 +12,7 @@ import {
   Brain,
   Check,
   Columns,
-  Copy,
+  CopySimple,
   Cpu,
   Crown,
   Database,
@@ -735,7 +735,7 @@ export function DatasetProfileCard({ call }: { call: AgentToolCall }) {
             cols={profile.outputs}
           />
           {profile.duplicates > 0 && (
-            <IconLine icon={Copy} className="text-[var(--warning)]">
+            <IconLine icon={CopySimple} className="text-[var(--warning)]">
               {formatMsg("agent.tool.profile.duplicates", { count: profile.duplicates })}
             </IconLine>
           )}

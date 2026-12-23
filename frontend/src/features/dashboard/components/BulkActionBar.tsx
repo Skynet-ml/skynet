@@ -1,7 +1,7 @@
 import { AnimatePresence, motion } from "motion/react";
 import * as React from "react";
 import {
-  Copy,
+  CopySimple,
   Pause,
   Play,
   PushPin,
@@ -124,14 +124,16 @@ export function BulkActionBar({
               )}
             </span>
             <div aria-hidden="true" className="mx-1 h-5 w-px bg-border/70" />
-            <button
-              type="button"
-              onClick={onClear}
-              className="close-button [--close-btn-size:32px] [--close-btn-radius:9999px] [--close-btn-icon:16px]"
-              aria-label={msg("auto.features.dashboard.components.bulkactionbar.literal.1")}
-            >
-              <X />
-            </button>
+            <TooltipButton tooltip={msg("auto.features.dashboard.components.bulkactionbar.literal.1")}>
+              <button
+                type="button"
+                onClick={onClear}
+                className="close-button [--close-btn-size:32px] [--close-btn-radius:9999px] [--close-btn-icon:16px]"
+                aria-label={msg("auto.features.dashboard.components.bulkactionbar.literal.1")}
+              >
+                <X />
+              </button>
+            </TooltipButton>
             {selectedJobId && (
               <>
                 {canManageShare && (
@@ -150,7 +152,7 @@ export function BulkActionBar({
                 )}
                 {canClone && (
                   <SelectionAction label={msg("share.clone_tooltip")} onClick={onClone}>
-                    <Copy className="size-4" />
+                    <CopySimple className="size-4" />
                   </SelectionAction>
                 )}
               </>

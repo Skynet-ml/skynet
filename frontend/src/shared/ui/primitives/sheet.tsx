@@ -6,6 +6,7 @@ import { Dialog as SheetPrimitive } from "radix-ui";
 
 import { cn } from "@/shared/lib/utils";
 import { msg } from "@/shared/lib/messages";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./tooltip";
 
 function Sheet({ ...props }: React.ComponentProps<typeof SheetPrimitive.Root>) {
   return <SheetPrimitive.Root data-slot="sheet" {...props} />;
@@ -80,13 +81,27 @@ function SheetContent({
       >
         {children}
         {showCloseButton && (
-          <SheetPrimitive.Close
-            data-slot="sheet-close"
-            className="close-button absolute top-4 end-4 [@media(any-pointer:coarse)]:top-2 [@media(any-pointer:coarse)]:end-2"
-          >
-            <X />
-            <span className="sr-only">{msg("shared.dialog.close")}</span>
-          </SheetPrimitive.Close>
+          <TooltipProvider>
+            <Tooltip>
+              {/* The tooltip repeats the label, so screen readers must not read it twice. It opens
+                only on hover: the dialog can focus this button on open, and a focus tooltip
+                would then catch the first Escape. */}
+              <TooltipTrigger
+                asChild
+                aria-describedby={undefined}
+                onFocus={(event) => event.preventDefault()}
+              >
+                <SheetPrimitive.Close
+                  data-slot="sheet-close"
+                  className="close-button absolute top-4 end-4 [@media(any-pointer:coarse)]:top-2 [@media(any-pointer:coarse)]:end-2"
+                >
+                  <X />
+                  <span className="sr-only">{msg("shared.dialog.close")}</span>
+                </SheetPrimitive.Close>
+              </TooltipTrigger>
+              <TooltipContent>{msg("shared.dialog.close")}</TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
         )}
       </SheetPrimitive.Content>
     </SheetPortal>

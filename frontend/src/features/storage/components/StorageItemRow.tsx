@@ -130,7 +130,7 @@ export function StorageItemRow({
                 onNavigate?.();
               }}
             >
-              <ArrowSquareOut className="size-4" />
+              <ArrowSquareOut className="size-4 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5" />
             </Link>
           </Button>
         )}

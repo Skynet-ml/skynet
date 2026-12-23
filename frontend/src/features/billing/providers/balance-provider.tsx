@@ -87,8 +87,6 @@ function applyWalletResponse(prev: WalletBalance, r: BillingWalletResponse): Wal
       ? {
           usageMarkup: r.pricing.usage_markup,
           byokFeeFraction: r.pricing.byok_fee_fraction,
-          purchaseFeeRate: r.pricing.purchase_fee_rate,
-          purchaseFeeFixedCents: r.pricing.purchase_fee_fixed_cents,
         }
       : prev.pricing,
   };

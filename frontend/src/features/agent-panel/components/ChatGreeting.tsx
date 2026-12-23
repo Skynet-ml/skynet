@@ -144,7 +144,8 @@ export function ChatGreeting({ name }: { name: string | null | undefined }) {
           height={30}
           startMs={welcomeEnd}
           endless
-          className="mt-4 text-foreground dark:text-primary"
+          className="mt-4 text-foreground"
+          flipClassName="text-primary"
         />
       ) : (
         <p

@@ -3,11 +3,15 @@
 import * as React from "react";
 import {
   ArrowClockwise,
+  Asterisk,
   FloppyDisk,
   Key,
+  LockKey,
   Plus,
   SignIn,
+  Star,
   Trash,
+  type Icon,
 } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { toast } from "react-toastify";
@@ -141,6 +145,11 @@ function useOpenRouterFinishFragment(): boolean {
 }
 
 const KEY_MODES: ByokKeyMode[] = ["prefer", "required", "exclusive"];
+const KEY_MODE_ICONS: Record<ByokKeyMode, Icon> = {
+  prefer: Star,
+  required: Asterisk,
+  exclusive: LockKey,
+};
 
 interface ByokRoutingValue {
   routing: ByokRouting | null;
@@ -218,6 +227,7 @@ function KeyRoutingControls({
       <DropdownMenuContent align="end">
         {KEY_MODES.map((mode) => {
           const selected = mode === keyRouting.mode;
+          const ModeIcon = KEY_MODE_ICONS[mode];
           return (
             <DropdownMenuItem
               key={mode}
@@ -225,6 +235,7 @@ function KeyRoutingControls({
               aria-checked={selected}
               onSelect={() => void handleMode(mode)}
             >
+              <ModeIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               <span className={cn("flex-1", selected && "font-medium text-foreground")}>{msg(`settings.keys.mode.${mode}`)}</span>
             </DropdownMenuItem>
           );

@@ -74,8 +74,18 @@ function VisibilityRow({
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
-          <SelectItem value="public">{msg("share.visibility.public")}</SelectItem>
-          <SelectItem value="private">{msg("share.visibility.private")}</SelectItem>
+          <SelectItem value="public">
+            <span className="flex items-center gap-2">
+              <Globe className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+              {msg("share.visibility.public")}
+            </span>
+          </SelectItem>
+          <SelectItem value="private">
+            <span className="flex items-center gap-2">
+              <Lock className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+              {msg("share.visibility.private")}
+            </span>
+          </SelectItem>
         </SelectContent>
       </Select>
     </SettingsRow>

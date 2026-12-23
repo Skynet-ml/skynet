@@ -11,7 +11,7 @@ import { cn } from "@/shared/lib/utils";
 // not the BoardUI teal. The light draws over the surface, so the surface's
 // own border never hides the crisp line.
 
-const COLORS = ["#8f4318", "#b4521f", "#e0935a", "#cf7a3a"] as const;
+const COLORS = ["#cc3d28", "#ec4d36", "#f2836f", "#f2634d"] as const;
 const SPEED_S = 4.5;
 const INTENSITY = 0.7;
 const BLOOM = 16;

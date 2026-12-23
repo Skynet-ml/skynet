@@ -7,6 +7,7 @@ import * as React from "react";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { Check } from "@/shared/ui/icons";
+import { Button } from "@/shared/ui/primitives/button";
 import type { AskAnswer, AskedQuestion, QuestionChoice } from "./types";
 import { answerValues, arrowStep, moveStep, nextUnanswered, pickOption } from "./types";
 
@@ -119,7 +120,7 @@ export function QuestionChoices({
                 // The press shows at pointer-down, before the click lands.
                 "transition-[color,background-color,border-color,scale] duration-100 ease-out motion-reduce:transition-none",
                 "active:scale-[0.98] motion-reduce:active:scale-100",
-                pressed ? "on-primary" : "border-border bg-background",
+                pressed ? "on-primary on-ink-fill" : "border-border bg-background",
                 "cursor-pointer hover:border-primary-fill/50 hover:bg-primary-fill/5",
                 "focus-visible:border-primary-fill/60 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
                 "disabled:pointer-events-none disabled:opacity-50",
@@ -130,7 +131,7 @@ export function QuestionChoices({
                 className={cn(
                   "mt-px flex size-5 shrink-0 items-center justify-center rounded-md text-[11px] font-medium tabular-nums",
                   pressed
-                    ? "border on-primary"
+                    ? "border on-primary on-ink-fill"
                     : "border border-border/70 bg-muted text-muted-foreground",
                   "transition-colors duration-100 motion-reduce:transition-none",
                   "group-hover:border-primary-fill/40 group-hover:bg-primary-fill/10 group-hover:text-primary",
@@ -271,6 +272,20 @@ function sanitizePreview(html: string): string {
   });
 }
 
+/** The hint of a multi-select question. A touch device has a send button and no Enter key. */
+export function MultiSelectHint() {
+  return (
+    <>
+      <span className="[@media(hover:none)_and_(pointer:coarse)]:hidden">
+        {msg("agent.choices.hint_multi_enter")}
+      </span>
+      <span className="hidden [@media(hover:none)_and_(pointer:coarse)]:inline">
+        {msg("agent.choices.hint_multi_touch")}
+      </span>
+    </>
+  );
+}
+
 interface AskQuestionsProps {
   /** Short title over the questions; may be empty. */
   title?: string;
@@ -291,9 +306,10 @@ interface AskQuestionsProps {
  * The `ask_user` picker, as Claude Code's AskUserQuestion: each question's
  * options in `QuestionChoices`'s cards. The composer is the free-text path,
  * so the picker has no "Other" row (Gilad, 2026-12-17), and it has no
- * submit button: a pick on a single-select question sends the answers when
+ * submit button for a mouse or keyboard: a pick on a single-select question sends the answers when
  * every question has one, else it opens the next open question. A
- * multi-select question toggles on click or Space and moves on with Enter.
+ * multi-select question toggles on click or Space and moves on with Enter,
+ * or with a button on a touch device, which has no Enter key.
  * Several questions get a tab bar of their headers.
  *
  * Keys, as in Claude Code: Up and Down move through the options; Tab and
@@ -409,17 +425,21 @@ export function AskQuestions({
   const previewOption = hoveredOption ?? focusedOption;
   const preview =
     question && previewOption !== null ? question.options[previewOption]?.preview : undefined;
+  const answered = question !== undefined && answerValues(question, answer).length > 0;
+  const othersOpen = questions.some(
+    (q, i) => i !== step && answerValues(q, answers[i]).length === 0,
+  );
   const previewId = `${id}-preview`;
   const panelId = `${id}-panel`;
   const questionId = `${id}-question`;
-  const hintText = question?.multiSelect ? msg("agent.choices.hint_multi_enter") : hint;
+  const hintText = question?.multiSelect ? <MultiSelectHint /> : hint;
 
   /** A row's badge: a number for single-select, a checkbox for multi-select. */
   const badge = (number: number, checked: boolean) =>
     question?.multiSelect ? (
       <span
         aria-hidden
-        className={cn(BADGE, checked ? "border on-primary" : "border border-border bg-background")}
+        className={cn(BADGE, checked ? "border on-primary on-ink-fill" : "border border-border bg-background")}
       >
         {checked && <Check className="size-3" />}
       </span>
@@ -428,7 +448,7 @@ export function AskQuestions({
         aria-hidden
         className={cn(
           BADGE,
-          checked ? "border on-primary" : BADGE_IDLE,
+          checked ? "border on-primary on-ink-fill" : BADGE_IDLE,
           "group-hover:border-primary-fill/40 group-hover:bg-primary-fill/10 group-hover:text-primary",
         )}
       >
@@ -479,7 +499,7 @@ export function AskQuestions({
                   "flex max-w-40 shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium",
                   "transition-colors duration-100 motion-reduce:transition-none",
                   "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
-                  current ? "border on-primary" : cn(BADGE_IDLE, "hover:border-primary-fill/40"),
+                  current ? "border on-primary on-ink-fill" : cn(BADGE_IDLE, "hover:border-primary-fill/40"),
                 )}
               >
                 {done && <Check aria-hidden className="size-3 shrink-0" />}
@@ -536,7 +556,7 @@ export function AskQuestions({
                     if (question.multiSelect) event.currentTarget.focus();
                     pick(option.label);
                   }}
-                  className={cn(CARD, checked ? "on-primary" : "border-border bg-background")}
+                  className={cn(CARD, checked ? "on-primary on-ink-fill" : "border-border bg-background")}
                 >
                   {badge(index + 1, checked)}
                   <span className="flex min-w-0 flex-col gap-0.5 wrap-anywhere">
@@ -572,6 +592,23 @@ export function AskQuestions({
           )}
           {hintText && (
             <p className="px-0.5 pt-0.5 text-xs text-muted-foreground/70">{hintText}</p>
+          )}
+          {question.multiSelect && (
+            <Button
+              type="button"
+              size="sm"
+              disabled={!answered}
+              onClick={() => advance(answers)}
+              className="hidden self-end [@media(hover:none)_and_(pointer:coarse)]:inline-flex"
+            >
+              {msg(
+                othersOpen
+                  ? "agent.input.next"
+                  : several
+                    ? "agent.input.submit_all"
+                    : "agent.input.submit_one",
+              )}
+            </Button>
           )}
         </div>
       )}

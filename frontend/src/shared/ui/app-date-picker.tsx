@@ -9,6 +9,7 @@ import {
 } from "@/shared/ui/primitives/popover";
 import { msg, formatMsg } from "@/shared/lib/messages";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 // Weekday label message keys, indexed by JS getDay() (0=Sun..6=Sat). Resolved
 // per-render via msg() so the labels follow the active locale.
@@ -295,30 +296,34 @@ export function AppDatePicker({
       >
         <div dir={getActiveDir()} className="flex flex-col">
           <div className="flex items-center justify-between gap-2 border-b border-border/60 px-3 py-2">
-            <button
-              type="button"
-              onClick={() => setViewDate(addMonths(viewDate, -1))}
-              aria-label={msg("explore.datepicker.previous_month")}
-              disabled={prevMonthDisabled}
-              className="inline-flex size-7 items-center justify-center rounded-md text-foreground/60 transition-colors cursor-pointer hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:text-foreground/25 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
-            >
-              <PrevMonthIcon className="size-4" aria-hidden="true" />
-            </button>
+            <TooltipButton tooltip={msg("explore.datepicker.previous_month")}>
+              <button
+                type="button"
+                onClick={() => setViewDate(addMonths(viewDate, -1))}
+                aria-label={msg("explore.datepicker.previous_month")}
+                disabled={prevMonthDisabled}
+                className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-7 items-center justify-center rounded-md text-foreground/60 transition-colors duration-150 ease-out motion-reduce:transition-none cursor-pointer hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:text-foreground/25 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+              >
+                <PrevMonthIcon className="size-4" aria-hidden="true" />
+              </button>
+            </TooltipButton>
             <div
               className="text-[13px] font-medium text-foreground"
               aria-live="polite"
             >
               {monthHeader}
             </div>
-            <button
-              type="button"
-              onClick={() => setViewDate(addMonths(viewDate, 1))}
-              aria-label={msg("explore.datepicker.next_month")}
-              disabled={nextMonthDisabled}
-              className="inline-flex size-7 items-center justify-center rounded-md text-foreground/60 transition-colors cursor-pointer hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:text-foreground/25 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
-            >
-              <NextMonthIcon className="size-4" aria-hidden="true" />
-            </button>
+            <TooltipButton tooltip={msg("explore.datepicker.next_month")}>
+              <button
+                type="button"
+                onClick={() => setViewDate(addMonths(viewDate, 1))}
+                aria-label={msg("explore.datepicker.next_month")}
+                disabled={nextMonthDisabled}
+                className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-7 items-center justify-center rounded-md text-foreground/60 transition-colors duration-150 ease-out motion-reduce:transition-none cursor-pointer hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:text-foreground/25 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+              >
+                <NextMonthIcon className="size-4" aria-hidden="true" />
+              </button>
+            </TooltipButton>
           </div>
 
           <div

@@ -4,13 +4,15 @@ import * as React from "react";
 
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { MultiSelectHint } from "@/shared/ui/agent/question-choices";
+import { answerValues } from "@/shared/ui/agent/types";
 import { CaretDown, Check } from "@/shared/ui/icons";
 import { Kbd } from "@/shared/ui/kbd";
 import { Button } from "@/shared/ui/primitives/button";
 import type { AskAnswer } from "@/shared/ui/agent/types";
 
 import type { UserInputRequestPayload } from "../lib/types";
-import { advanceInput, inputAnswered, inputComplete, pickInputOption } from "../lib/user-input";
+import { advanceInput, inputAnswered, pickInputOption } from "../lib/user-input";
 
 /** A single-select pick shows its mark this long before the card moves on, as in T3 Code. */
 const AUTO_ADVANCE_MS = 200;
@@ -28,8 +30,10 @@ function isEditable(target: EventTarget | null): boolean {
 /**
  * A local CLI's questions, as T3 Code's pending user-input panel: one question
  * at a time under its header and an "n/total" count, radio or checkbox rows
- * with digit keys, Previous and Next, and one submit that sends every answer.
- * The composer is the custom answer of the question on screen.
+ * with digit keys, and Previous and Next. A pick on the last question, or Enter
+ * on a multi-select one, sends every answer; only a touch device, which has no
+ * Enter key, shows a submit button. The composer is the custom answer of the
+ * question on screen, sent with Enter.
  */
 export function UserInputCard({
   request,
@@ -51,7 +55,6 @@ export function UserInputCard({
   const answer = answers[index];
   const several = questions.length > 1;
   const isLast = index === questions.length - 1;
-  const complete = inputComplete(questions, answers);
   const [collapsed, setCollapsed] = React.useState(false);
   const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   /** The answers the pending auto-advance picked; any other change cancels it. */
@@ -105,9 +108,12 @@ export function UserInputCard({
     timer.current = setTimeout(advance, AUTO_ADVANCE_MS);
   };
   const pickFromKey = React.useEffectEvent(pick);
+  // Enter must not answer "none of these" by accident, so it needs a pick first. Next and the touch button can.
+  const enterSends = question.multiSelect && answerValues(question, answer).length > 0;
 
   // Digits pick an option from anywhere in the chat; in the composer, Alt or Option plus the digit
   // does (Control too, on a Mac), so a bare digit still types, as in T3 Code. Other text fields keep their keys.
+  // Enter sends a multi-select question from the same places: digits, and a click in Safari, leave focus on the page.
   const shortcuts = collapsed ? 0 : Math.min(question.options.length, 9);
   React.useEffect(() => {
     if (!shortcuts) return;
@@ -136,6 +142,13 @@ export function UserInputCard({
         digit = match ? Number(match[1]) : Number.NaN;
       } else {
         if (event.altKey || event.ctrlKey) return;
+        if (event.key === "Enter") {
+          // Enter on a button or link presses it; the option group handles its own.
+          if (!enterSends || event.repeat || target?.closest('button, a, summary, [role="button"]')) return;
+          event.preventDefault();
+          advance();
+          return;
+        }
         digit = Number.parseInt(event.key, 10);
       }
       if (!(digit >= 1 && digit <= shortcuts)) return;
@@ -144,13 +157,7 @@ export function UserInputCard({
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [shortcuts, question]);
-
-  const primary = !isLast
-    ? msg("agent.input.next")
-    : several
-      ? msg("agent.input.submit_all")
-      : msg("agent.input.submit_one");
+  }, [shortcuts, question, enterSends]);
 
   return (
     <section
@@ -201,7 +208,17 @@ export function UserInputCard({
           <p id={questionId} dir="auto" className="whitespace-pre-wrap pt-0.5 text-sm text-foreground/85">
             {question.question || msg("agent.input.choose")}
           </p>
-          <div role="group" aria-labelledby={questionId} className="-ms-1.5">
+          <div
+            role="group"
+            aria-labelledby={questionId}
+            className="-ms-1.5"
+            // Enter sends a multi-select question's checks instead of toggling the focused one.
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" || !question.multiSelect) return;
+              event.preventDefault();
+              if (enterSends && !event.repeat) go(answers);
+            }}
+          >
             {question.options.map((option, i) => {
               const selected = !answer?.other.trim() && (answer?.picks.includes(option.label) ?? false);
               return (
@@ -263,7 +280,13 @@ export function UserInputCard({
             </p>
           )}
           <div className="flex items-center gap-2 pt-1">
-            <p className="min-w-0 flex-1 text-xs text-muted-foreground/70">{msg(question.options.length ? "agent.input.hint" : "agent.input.hint_free")}</p>
+            <p className="min-w-0 flex-1 text-xs text-muted-foreground/70">
+              {question.multiSelect ? (
+                <MultiSelectHint />
+              ) : (
+                msg(question.options.length ? "agent.input.hint" : "agent.input.hint_free")
+              )}
+            </p>
             {index > 0 && (
               <Button size="sm" variant="outline" onClick={() => {
                   cancelAdvance();
@@ -272,13 +295,20 @@ export function UserInputCard({
                 {msg("agent.input.previous")}
               </Button>
             )}
-            <Button
-              size="sm"
-              disabled={isLast ? !complete : !inputAnswered(question, answer)}
-              onClick={() => go(answers)}
-            >
-              {primary}
-            </Button>
+            {!isLast && (
+              <Button size="sm" disabled={!inputAnswered(question, answer)} onClick={() => go(answers)}>
+                {msg("agent.input.next")}
+              </Button>
+            )}
+            {isLast && question.multiSelect && (
+              <Button
+                size="sm"
+                className="hidden [@media(hover:none)_and_(pointer:coarse)]:inline-flex"
+                onClick={() => go(answers)}
+              >
+                {msg(several ? "agent.input.submit_all" : "agent.input.submit_one")}
+              </Button>
+            )}
           </div>
         </div>
       )}

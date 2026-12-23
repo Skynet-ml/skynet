@@ -50,8 +50,10 @@ import { ArrowsClockwise, Key, Plug, Plus, Trash, Wrench } from "@/shared/ui/ico
 import { Spinner } from "@/shared/ui/spinner";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { KeyFormActions } from "@/shared/ui/key-form-actions";
-import { LoadingState } from "@/shared/ui/loading-state";
 import { PanelHeading } from "@/shared/ui/panel-heading";
+// The bare package, not shared/ui/skeleton: the root layout already loads the bone
+// styles and theme, and the stylesheet import would break the node tests that load this file.
+import Skeleton from "react-loading-skeleton";
 import { SettingsHeading } from "@/shared/ui/settings-row";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
@@ -830,6 +832,30 @@ function CustomServerForm({
   );
 }
 
+/** The connections while they load: two bones in the shape of a connection row. */
+export function ConnectionsSkeleton() {
+  return (
+    <div role="status">
+      <span className="sr-only">{msg("share.loading")}</span>
+      <ul aria-hidden="true" className="flex flex-col gap-2.5">
+        {Array.from({ length: 2 }, (_, row) => (
+          <li
+            key={row}
+            className="flex items-center gap-2.5 rounded-lg border border-border/50 px-3 py-2.5"
+          >
+            <Skeleton width={20} height={20} borderRadius={4} />
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <Skeleton width="35%" height={14} />
+              <Skeleton width="55%" height={12} />
+            </div>
+            <Skeleton width={32} height={18} borderRadius={9} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 /**
  * Settings → Connectors: the MCP servers of the user, the same on the web and
  * on the Mac. The web app signs in in a new tab and comes back on
@@ -1216,7 +1242,7 @@ export function McpConnectionsList({
       )}
 
       {loading && connections.length === 0 ? (
-        <LoadingState className="py-4" />
+        <ConnectionsSkeleton />
       ) : error && connections.length === 0 ? (
         <div className="flex items-center justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5">
           <p className="text-sm text-muted-foreground">{msg("connectors.mcp.error")}</p>

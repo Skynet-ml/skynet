@@ -135,6 +135,21 @@ function Preview({
   );
 }
 
+/** A theme in one chip: its background with the keyword, string, function and type colors. */
+function CodeSwatch({ palette: c }: { palette: CodePalette }) {
+  return (
+    <span
+      aria-hidden
+      className="flex h-5 shrink-0 items-center gap-1 rounded-md px-1.5 ring-1 ring-black/10 dark:ring-white/15"
+      style={{ background: c.bg }}
+    >
+      {[c.keyword, c.string, c.fn, c.type].map((color, i) => (
+        <span key={i} className="size-2 rounded-full" style={{ background: color }} />
+      ))}
+    </span>
+  );
+}
+
 /** The theme select over its preview, as the Claude app shows it. */
 function ThemeColumn({
   mode,
@@ -167,7 +182,10 @@ function ThemeColumn({
         <SelectContent>
           {themes.map((t) => (
             <SelectItem key={t.id} value={t.id}>
-              {t.name}
+              <span className="flex min-w-0 items-center gap-2.5">
+                <CodeSwatch palette={t.palette} />
+                <span className="truncate">{t.name}</span>
+              </span>
             </SelectItem>
           ))}
         </SelectContent>

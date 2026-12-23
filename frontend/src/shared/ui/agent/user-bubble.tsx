@@ -128,7 +128,7 @@ export function UserBubble({
           // `!` because the global ::selection rule is unlayered and beats any utility.
           <div
             data-user-message-bubble
-            className="relative max-w-full rounded-md bg-primary-fill text-primary-foreground px-3.5 py-2 text-sm leading-[1.45] selection:bg-primary-foreground/35! selection:text-primary-foreground"
+            className="relative max-w-full rounded-xl bg-primary-fill text-primary-foreground px-3.5 py-2 text-sm leading-[1.45] selection:bg-primary-foreground/35! selection:text-primary-foreground"
             dir="auto"
           >
             <CollapsibleMessage>

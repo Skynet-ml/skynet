@@ -34,7 +34,6 @@ import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { CAPACITY_ERROR_CODE, capacityRetryDelay } from "@/shared/ui/agent/capacity-retry";
 import { ReconnectingNotice } from "@/shared/ui/agent/reconnecting-notice";
 import { ModelChangedNotice } from "@/shared/ui/agent/chat-notices";
-import { RAIL_MIN_ITEMS } from "@/shared/ui/agent/message-rail";
 import { UserMessageRail } from "@/shared/ui/agent/user-message-rail";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
 import { UiActionsContext, type UiActions } from "@/shared/ui/agent/ui-block-view";
@@ -2021,8 +2020,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         )}
       >
         <AgentThread
-          // The rail marks are 40px wide at the start edge; keep the text clear of them.
-          className={cn("overscroll-contain", railItems.length >= RAIL_MIN_ITEMS && "ps-11")}
+          className="overscroll-contain"
           streaming={shownStreaming}
           isEmpty={agent.messages.length === 0}
           emptyState={emptyState}
@@ -2205,6 +2203,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       </div>
 
       <Composer
+        chatKey={chatView.key}
         value={draft}
         streamingHue={hue}
         onChange={setDraft}

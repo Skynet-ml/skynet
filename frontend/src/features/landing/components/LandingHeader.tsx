@@ -13,6 +13,7 @@ import { AnimatedWordmark } from "@/shared/ui/animated-wordmark";
 import { useColorTheme } from "@/shared/providers/theme-provider";
 import { cn } from "@/shared/lib/utils";
 import { msg } from "@/shared/lib/messages";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { DISPLAY, Dot, RUN_TARGET, useScrollFrame } from "./landing-bits";
 
 const EASE = "ease-[cubic-bezier(.16,1,.3,1)]";
@@ -104,17 +105,21 @@ export function LandingHeader() {
               )}
             />
             {(["light", "dark"] as const).map((mode) => (
-              <button
+              <TooltipButton
                 key={mode}
-                type="button"
-                role="radio"
-                aria-checked={resolved === mode}
-                aria-label={msg(mode === "light" ? "landing.theme_light" : "landing.theme_dark")}
-                onClick={() => setTheme(mode)}
-                className="relative grid size-8 cursor-pointer place-items-center rounded-md text-muted-foreground transition-colors duration-200 hover:text-foreground aria-checked:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 max-[860px]:size-7"
+                tooltip={msg(mode === "light" ? "landing.theme_light" : "landing.theme_dark")}
               >
-                {mode === "light" ? <Sun className="size-4" /> : <Moon className="size-4" />}
-              </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={resolved === mode}
+                  aria-label={msg(mode === "light" ? "landing.theme_light" : "landing.theme_dark")}
+                  onClick={() => setTheme(mode)}
+                  className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 relative grid size-8 cursor-pointer place-items-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-muted/60 hover:text-foreground aria-checked:hover:bg-transparent aria-checked:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 motion-reduce:transition-none max-[860px]:size-7"
+                >
+                  {mode === "light" ? <Sun className="size-4" /> : <Moon className="size-4" />}
+                </button>
+              </TooltipButton>
             ))}
           </div>
           <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-border max-[860px]:hidden" />
