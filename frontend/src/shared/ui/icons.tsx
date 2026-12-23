@@ -208,6 +208,7 @@ import { PlusMinus as PlusMinusBase } from "@phosphor-icons/react/dist/ssr/PlusM
 import { Pulse as PulseBase } from "@phosphor-icons/react/dist/ssr/Pulse";
 import { PushPin as PushPinBase } from "@phosphor-icons/react/dist/ssr/PushPin";
 import { PushPinSlash as PushPinSlashBase } from "@phosphor-icons/react/dist/ssr/PushPinSlash";
+import { Rabbit as RabbitBase } from "@phosphor-icons/react/dist/ssr/Rabbit";
 import { Repeat as RepeatBase } from "@phosphor-icons/react/dist/ssr/Repeat";
 import { Robot as RobotBase } from "@phosphor-icons/react/dist/ssr/Robot";
 import { RocketLaunch as RocketLaunchBase } from "@phosphor-icons/react/dist/ssr/RocketLaunch";
@@ -502,6 +503,7 @@ export const PlusMinus = /* @__PURE__ */ bold(PlusMinusBase);
 export const Pulse = /* @__PURE__ */ bold(PulseBase);
 export const PushPin = /* @__PURE__ */ bold(PushPinBase);
 export const PushPinSlash = /* @__PURE__ */ bold(PushPinSlashBase);
+export const Rabbit = /* @__PURE__ */ bold(RabbitBase);
 export const Repeat = /* @__PURE__ */ bold(RepeatBase);
 export const Robot = /* @__PURE__ */ bold(RobotBase);
 export const RocketLaunch = /* @__PURE__ */ bold(RocketLaunchBase);

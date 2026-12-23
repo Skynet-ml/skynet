@@ -5216,5 +5216,7 @@
   "agent.code_run.limit": "コードはツール呼び出しの上限に達したため停止しました。",
   "agent.code_run.cut": "出力はここに表示されている内容より長くなっています。",
   "settings.agent.code_mode.label": "コードモード",
-  "settings.agent.code_mode.description": "エージェントがコードから複数のツールをまとめて実行し、出力だけがチャットのコンテキストに入ります。CLI モデルには適用されません。"
+  "settings.agent.code_mode.description": "エージェントがコードから複数のツールをまとめて実行し、出力だけがチャットのコンテキストに入ります。CLI モデルには適用されません。",
+  "settings.agent.early_calls.label": "ツールを早めに開始",
+  "settings.agent.early_calls.description": "モデルがまだ書いている間にエージェントが安全な読み取りを始めるため、回答が少し早く届くことがあります。CLI モデルでは Claude Code と Pi のみ対応しています。"
 }

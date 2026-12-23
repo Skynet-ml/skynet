@@ -53,6 +53,8 @@ export interface GeneralistAgentRequest {
   ultrafast_mode?: boolean;
   /** Let the model call its tools from a script; a CLI host ignores it. */
   code_mode?: boolean;
+  /** Start safe reads while the model still writes the call; not tied to code mode. */
+  speculative_calls?: boolean;
   /** Client-generated id of this turn; `/agent-steer` messages posted with
    *  it are delivered into the running turn. */
   steer_key?: string;

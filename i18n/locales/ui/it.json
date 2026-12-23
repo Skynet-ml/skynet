@@ -5216,5 +5216,7 @@
   "agent.code_run.limit": "Il codice ha raggiunto il limite di chiamate a strumenti e si è fermato.",
   "agent.code_run.cut": "L’output è più lungo di quanto mostrato qui.",
   "settings.agent.code_mode.label": "Modalità codice",
-  "settings.agent.code_mode.description": "L’agente esegue più strumenti insieme dal codice e solo l’output entra nel contesto della chat. Non si applica ai modelli CLI."
+  "settings.agent.code_mode.description": "L’agente esegue più strumenti insieme dal codice e solo l’output entra nel contesto della chat. Non si applica ai modelli CLI.",
+  "settings.agent.early_calls.label": "Avvia prima gli strumenti",
+  "settings.agent.early_calls.description": "L’agente avvia letture sicure mentre il modello sta ancora scrivendo, quindi la risposta può arrivare un po’ prima. Tra i modelli CLI, solo Claude Code e Pi lo supportano."
 }

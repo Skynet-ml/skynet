@@ -5216,5 +5216,7 @@
   "agent.code_run.limit": "Kod araç çağrısı sınırına ulaştı ve durdu.",
   "agent.code_run.cut": "Çıktı burada gösterilenden daha uzun.",
   "settings.agent.code_mode.label": "Kod modu",
-  "settings.agent.code_mode.description": "Ajan birden fazla aracı koddan birlikte çalıştırır ve sohbet bağlamına yalnızca çıktı girer. CLI modelleri için geçerli değildir."
+  "settings.agent.code_mode.description": "Ajan birden fazla aracı koddan birlikte çalıştırır ve sohbet bağlamına yalnızca çıktı girer. CLI modelleri için geçerli değildir.",
+  "settings.agent.early_calls.label": "Araçları erken başlat",
+  "settings.agent.early_calls.description": "Model hâlâ yazarken ajan güvenli okumaları başlatır; böylece yanıt biraz daha erken gelebilir. CLI modellerinden yalnızca Claude Code ve Pi bunu destekler."
 }

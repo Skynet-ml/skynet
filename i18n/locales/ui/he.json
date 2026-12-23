@@ -5216,5 +5216,7 @@
   "agent.code_run.limit": "הקוד הגיע למגבלת הקריאות לכלים ונעצר.",
   "agent.code_run.cut": "הפלט ארוך יותר ממה שמוצג כאן.",
   "settings.agent.code_mode.label": "מצב קוד",
-  "settings.agent.code_mode.description": "הסוכן מפעיל כמה כלים יחד מתוך קוד, ורק הפלט נכנס להקשר של השיחה. לא חל על מודלים של CLI."
+  "settings.agent.code_mode.description": "הסוכן מפעיל כמה כלים יחד מתוך קוד, ורק הפלט נכנס להקשר של השיחה. לא חל על מודלים של CLI.",
+  "settings.agent.early_calls.label": "הפעלת כלים מוקדמת",
+  "settings.agent.early_calls.description": "הסוכן מתחיל חיפושים וקריאות בטוחים עוד בזמן שהמודל כותב, כך שהתשובה עשויה להגיע מעט מהר יותר. מבין מודלי ה-CLI, רק Claude Code ו-Pi תומכים בכך."
 }

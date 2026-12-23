@@ -19,7 +19,8 @@ const stubs: Record<string, string> = {
     "export const hostCliTurnModel = (pick) => pick ?? globalThis.cliTurnModel ?? null;",
   "@/features/settings":
     "export const composerSeed = () => ({ model: null, effort: null });" +
-    "export const readPref = (key) => key === 'agentCodeMode' && globalThis.codeMode === true;" +
+    "export const readPref = (key) => (key === 'agentCodeMode' && globalThis.codeMode === true) || " +
+    "(key === 'agentEarlyCalls' && globalThis.earlyCalls === true);" +
     "export const rememberComposerPick = () => {};",
   "@/shared/lib/messages": "export const msg = (k) => k; export const formatMsg = (k) => k;",
   "@/shared/lib/i18n": "export const I18N_KEY = { BILLING_INSUFFICIENT_FUNDS: 'funds' };",
@@ -146,6 +147,22 @@ test("a turn asks for code mode only while the setting is on", async () => {
     assert.equal(calls[1]!.req.code_mode, true);
   } finally {
     Object.assign(globalThis, { codeMode: false });
+    await unmount();
+  }
+});
+
+test("a turn asks for early calls only while that setting is on, also with code mode off", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("one"));
+    assert.equal(calls[0]!.req.speculative_calls, undefined);
+    await act(() => calls[0]!.handlers.onDone!(done));
+    Object.assign(globalThis, { earlyCalls: true });
+    await act(() => agent().send("two"));
+    assert.equal(calls[1]!.req.speculative_calls, true);
+    assert.equal(calls[1]!.req.code_mode, undefined);
+  } finally {
+    Object.assign(globalThis, { earlyCalls: false });
     await unmount();
   }
 });

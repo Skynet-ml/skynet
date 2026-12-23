@@ -5216,5 +5216,7 @@
   "agent.code_run.limit": "代码达到工具调用上限，已停止。",
   "agent.code_run.cut": "输出比此处显示的更长。",
   "settings.agent.code_mode.label": "代码模式",
-  "settings.agent.code_mode.description": "智能体从代码中同时运行多个工具，只有输出会进入对话的上下文。不适用于 CLI 模型。"
+  "settings.agent.code_mode.description": "智能体从代码中同时运行多个工具，只有输出会进入对话的上下文。不适用于 CLI 模型。",
+  "settings.agent.early_calls.label": "提前启动工具",
+  "settings.agent.early_calls.description": "模型还在书写时，智能体就会开始安全的读取，因此回答可能会稍快一些。在 CLI 模型中，只有 Claude Code 和 Pi 支持此功能。"
 }

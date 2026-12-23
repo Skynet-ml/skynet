@@ -5216,5 +5216,7 @@
   "agent.code_run.limit": "Der Code hat sein Limit an Tool-Aufrufen erreicht und wurde angehalten.",
   "agent.code_run.cut": "Die Ausgabe ist länger als hier angezeigt.",
   "settings.agent.code_mode.label": "Code-Modus",
-  "settings.agent.code_mode.description": "Der Agent führt mehrere Tools gemeinsam aus Code heraus aus, und nur die Ausgabe gelangt in den Kontext des Chats. Gilt nicht für CLI-Modelle."
+  "settings.agent.code_mode.description": "Der Agent führt mehrere Tools gemeinsam aus Code heraus aus, und nur die Ausgabe gelangt in den Kontext des Chats. Gilt nicht für CLI-Modelle.",
+  "settings.agent.early_calls.label": "Tools früh starten",
+  "settings.agent.early_calls.description": "Der Agent startet sichere Lesezugriffe, während das Modell noch schreibt. So kann eine Antwort etwas früher kommen. Von den CLI-Modellen unterstützen das nur Claude Code und Pi."
 }

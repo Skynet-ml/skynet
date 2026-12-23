@@ -5216,5 +5216,7 @@
   "agent.code_run.limit": "कोड टूल कॉल की अपनी सीमा तक पहुँचकर रुक गया।",
   "agent.code_run.cut": "आउटपुट यहाँ दिख रहे हिस्से से लंबा है।",
   "settings.agent.code_mode.label": "कोड मोड",
-  "settings.agent.code_mode.description": "एजेंट कोड से कई टूल एक साथ चलाता है, और केवल आउटपुट चैट के संदर्भ में जाता है। CLI मॉडल पर लागू नहीं होता।"
+  "settings.agent.code_mode.description": "एजेंट कोड से कई टूल एक साथ चलाता है, और केवल आउटपुट चैट के संदर्भ में जाता है। CLI मॉडल पर लागू नहीं होता।",
+  "settings.agent.early_calls.label": "टूल पहले शुरू करें",
+  "settings.agent.early_calls.description": "मॉडल के लिखते समय ही एजेंट सुरक्षित रीड शुरू कर देता है, इसलिए जवाब थोड़ा जल्दी आ सकता है। CLI मॉडल में से केवल Claude Code और Pi में यह काम करता है।"
 }

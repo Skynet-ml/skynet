@@ -5216,5 +5216,7 @@
   "agent.code_run.limit": "Le code a atteint sa limite d’appels d’outils et s’est arrêté.",
   "agent.code_run.cut": "La sortie est plus longue que ce qui s’affiche ici.",
   "settings.agent.code_mode.label": "Mode code",
-  "settings.agent.code_mode.description": "L’agent exécute plusieurs outils ensemble depuis du code, et seule la sortie entre dans le contexte de la discussion. Ne s’applique pas aux modèles CLI."
+  "settings.agent.code_mode.description": "L’agent exécute plusieurs outils ensemble depuis du code, et seule la sortie entre dans le contexte de la discussion. Ne s’applique pas aux modèles CLI.",
+  "settings.agent.early_calls.label": "Démarrer les outils plus tôt",
+  "settings.agent.early_calls.description": "L’agent lance des lectures sans risque pendant que le modèle écrit encore ; la réponse peut donc arriver un peu plus tôt. Parmi les modèles CLI, seuls Claude Code et Pi le permettent."
 }
