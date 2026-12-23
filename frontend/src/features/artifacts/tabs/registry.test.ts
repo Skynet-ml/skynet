@@ -329,7 +329,21 @@ test("an extra tab of a kind gets the lowest free number, its own id and the sel
   // A saved id that is open already changes nothing.
   assert.equal(addInstance(state, "tasks", "tasks#3"), state);
   assert.ok(isInstance("library#2") && isInstance("data#12") && isInstance("changes#2"));
-  assert.ok(!isInstance("tasks") && !isInstance("setup#2") && !isInstance("tasks#0"));
+  assert.ok(isInstance("setup#2") && isInstance("subagents#2") && isInstance("optimizations#2"));
+  assert.ok(!isInstance("tasks") && !isInstance("artifact#2") && !isInstance("tasks#0"));
+});
+
+test("a saved extra Subagents tab keeps the subagent that it shows", () => {
+  const saved = parsePaneTabs({
+    tabs: [
+      { id: "subagents", kind: "subagents", ref: null },
+      { id: "subagents#2", kind: "subagents", ref: "call-1" },
+    ],
+    active: "subagents#2",
+  });
+  assert.deepEqual(ids(saved), ["subagents", "subagents#2"]);
+  assert.equal(saved.tabs[1].ref, "call-1");
+  assert.deepEqual(parsePaneTabs(paneTabsSnapshot(saved)), saved);
 });
 
 test("saved extra tabs come back with their ids and selection", () => {

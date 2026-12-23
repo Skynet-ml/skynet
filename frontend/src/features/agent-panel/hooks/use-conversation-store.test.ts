@@ -12,22 +12,15 @@ const stubs: Record<string, string> = {
     "export const patchConversation = (...a) => globalThis.storeTestPatch ? globalThis.storeTestPatch(...a) : Promise.resolve(null);" +
     "export const markConversationSeen = async (id) => { (globalThis.storeTestSeen ??= []).push(id); return true; };" +
     "export const markConversationUnseen = async (...a) => globalThis.storeTestUnseen ? globalThis.storeTestUnseen(...a) : true;",
-  "@/shared/ui/resource-mode-switch":
-    "export const useResourceMode = () => ({ web: globalThis.storeTestWeb });",
+  "@/shared/ui/resource-mode-switch": "export const useResourceMode = () => ({ web: globalThis.storeTestWeb });",
 };
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === "@/shared/hooks/use-source-swap") {
-      return {
-        shortCircuit: true,
-        url: new URL("../../../shared/hooks/use-source-swap.ts", import.meta.url).href,
-      };
+      return { shortCircuit: true, url: new URL("../../../shared/hooks/use-source-swap.ts", import.meta.url).href };
     }
     if (stubs[specifier]) {
-      return {
-        shortCircuit: true,
-        url: `data:text/javascript,${encodeURIComponent(stubs[specifier])}`,
-      };
+      return { shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(stubs[specifier])}` };
     }
     return nextResolve(specifier, context);
   },
@@ -62,10 +55,7 @@ test("a chat list reply from the side the user left does not replace the current
 
     await React.act(async () => pending[1]!([{ id: "web-chat" }]));
     await React.act(async () => pending[0]!([{ id: "local-chat" }]));
-    assert.deepEqual(
-      current!.conversations.map((row) => row.id),
-      ["web-chat"],
-    );
+    assert.deepEqual(current!.conversations.map((row) => row.id), ["web-chat"]);
     assert.equal(current!.loading, false);
   } finally {
     await React.act(async () => root.unmount());
@@ -91,11 +81,7 @@ test("a model title renames only a listed row that still shows the cut title", a
   let finishPatch: (value: ReturnType<typeof row>) => void = () => {};
   Object.assign(globalThis, {
     storeTestWeb: true,
-    storeTestList: async () => [
-      row("kept", "cut a"),
-      row("renamed", "cut b"),
-      row("gone", "cut c"),
-    ],
+    storeTestList: async () => [row("kept", "cut a"), row("renamed", "cut b"), row("gone", "cut c")],
     storeTestPatch: () => new Promise((resolve) => (finishPatch = resolve)),
   });
   let current: ReturnType<typeof useConversationStore>;
@@ -299,11 +285,7 @@ test("two stores share one seen map, so a chat one store marks seen is not lost 
     updatedAt: "2026-01-01T00:00:00Z",
     preview: null,
   });
-  Object.assign(globalThis, {
-    storeTestWeb: true,
-    storeTestList: async () => [row("x"), row("y")],
-    storeTestSeen: [],
-  });
+  Object.assign(globalThis, { storeTestWeb: true, storeTestList: async () => [row("x"), row("y")], storeTestSeen: [] });
   const stores: Record<string, ReturnType<typeof useConversationStore>> = {};
   function Probe({ name }: { name: string }) {
     stores[name] = useConversationStore({ enabled: true });
@@ -407,15 +389,7 @@ test("a resync after a saved reply reads every store's list again, so the sideba
     storeTestList: async () => {
       asked.push("list");
       return [
-        {
-          id: "b",
-          title: "b",
-          pinned: false,
-          archivedAt: null,
-          createdAt: updatedAt,
-          updatedAt,
-          preview: null,
-        },
+        { id: "b", title: "b", pinned: false, archivedAt: null, createdAt: updatedAt, updatedAt, preview: null },
       ];
     },
   });

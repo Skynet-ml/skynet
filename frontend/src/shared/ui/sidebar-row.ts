@@ -1,4 +1,4 @@
-import type { MouseEvent, PointerEvent } from "react";
+import type { KeyboardEvent, MouseEvent, PointerEvent } from "react";
 
 /**
  * Make a sidebar context menu trigger ignore a press that is not its own. React also sends it
@@ -18,6 +18,29 @@ export function ignoreForeignPress(event: MouseEvent) {
  */
 export function keepLongPress(event: PointerEvent) {
   if (event.pointerType !== "mouse") event.stopPropagation();
+}
+
+/**
+ * Open the focused element's right-click menu with Shift+F10 or the menu key.
+ * macOS sends no contextmenu event for these keys, so this sends one.
+ *
+ * Args:
+ *   e: The key press; one that comes from a child, such as a row, is ignored.
+ */
+export function openMenuByKey(e: KeyboardEvent<HTMLElement>) {
+  if (e.target !== e.currentTarget) return;
+  if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
+  e.preventDefault();
+  const box = e.currentTarget.getBoundingClientRect();
+  e.currentTarget.dispatchEvent(
+    new window.MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: box.left + box.width / 2,
+      // A scrolled list starts above the window.
+      clientY: Math.max(box.top, 0) + 16,
+    }),
+  );
 }
 
 // One look for the optimization rows and the chat rows in the sidebar.

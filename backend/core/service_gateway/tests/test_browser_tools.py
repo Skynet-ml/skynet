@@ -189,3 +189,30 @@ def test_old_shots_are_removed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     for _ in range(4):
         bt.result_text(str(tmp_path), {"content": [{"type": "image", "data": _PNG}]})
     assert len(list((tmp_path / bt.SHOTS_DIR).glob("shot-*.png"))) == 2
+
+
+def test_a_shot_that_another_chat_removed_is_no_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A shot that goes away during the cleanup does not fail the new shot."""
+    monkeypatch.setattr(bt, "_MAX_SHOTS", 2)
+    folder = tmp_path / bt.SHOTS_DIR
+    folder.mkdir()
+    for name in ("gone", "one", "two"):
+        (folder / f"shot-{name}.png").write_bytes(b"x")
+    real_stat = Path.stat
+
+    def stat(path: Path, **kwargs: Any) -> os.stat_result:
+        """Fail for the shot that another thread removed.
+
+        Args:
+            path: The file.
+            **kwargs: The options of ``Path.stat``.
+
+        Returns:
+            The file's real status.
+        """
+        if path.name == "shot-gone.png":
+            raise FileNotFoundError(path)
+        return real_stat(path, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    assert bt._save_image(str(tmp_path), _PNG).read_bytes() == base64.b64decode(_PNG)

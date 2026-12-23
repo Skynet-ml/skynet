@@ -99,7 +99,7 @@ dom.window.HTMLElement.prototype.getBoundingClientRect = function () {
 };
 
 const { createRoot } = await import("react-dom/client");
-const { browserTab } = await import("./browser-tab");
+const { browserTab, markFreshBrowserTab } = await import("./browser-tab");
 const { PaneHost } = await import("../components/PaneHost");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { msg } = await import("@/shared/lib/messages");
@@ -545,6 +545,27 @@ void it("Chrome's tab keys work while the pane has focus", async () => {
     { type: "select-index", index: 2 },
     { type: "select-step", step: -1 },
   ]);
+});
+
+void it("a tab key in a dialog of the pane leaves the pages alone", async () => {
+  const fake = installBridge(STATE, { records: [{ site: "docs.test", importedAt: 0 }] });
+  const { host } = await render();
+  await settle();
+  await openMore(host);
+  await act(async () =>
+    byText(document, '[role="menuitem"]', msg("agent.browser.menu_import")).click(),
+  );
+  await act(async () => {
+    document.querySelector('[role="dialog"]')!.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", {
+        key: "w",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  assert.deepEqual(fake.commands, []);
 });
 
 void it("each other page opens in its own app tab", async () => {
@@ -1035,4 +1056,18 @@ void it("a chat change shows the new chat's page, also when both tabs have the s
   const url = (id: string) => w.pages().find((p: BrowserPage) => p.tabId === id)?.url;
   assert.equal(url(second!), "https://typed.test/");
   assert.equal(url(first!), "https://mine.test/");
+});
+
+void it("a tab that the user just opened asks for a new page and leaves the open one", async () => {
+  const fake = installBridge(STATE);
+  markFreshBrowserTab("browser");
+  const refs: string[] = [];
+  await render(true, { setTabRef: (_id: string, ref: string | null) => void refs.push(ref ?? "") });
+  assert.deepEqual(fake.commands[0], { type: "new" });
+  assert.deepEqual(refs, []);
+  const own = page("tab_new", "New", { active: true });
+  await act(async () =>
+    fake.emit({ ...STATE, tabs: [...STATE.tabs.map((t) => ({ ...t, active: false })), own] }),
+  );
+  assert.deepEqual(refs, ["tab_new"]);
 });
