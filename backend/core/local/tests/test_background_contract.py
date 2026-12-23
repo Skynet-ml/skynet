@@ -7,7 +7,8 @@ import json
 import os
 import signal
 import sys
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,7 +26,14 @@ from core.api.tests.turn_ends import quiet_background
 from core.config import settings
 from core.local import cli_login_folders, cli_update
 from core.local.chat_providers import acp_registry, kept_clis, registry
-from core.local.chat_providers.base import BackgroundEnded, ChatMode, ChatProvider, ProviderFactory, SessionConfig
+from core.local.chat_providers.base import (
+    BackgroundEnded,
+    ChatMode,
+    ChatProvider,
+    ProviderEvent,
+    ProviderFactory,
+    SessionConfig,
+)
 from core.local.cli_catalog import CLI_PROVIDER_IDS, CliProvider
 from core.local.tests import test_chat_provider_acp as acp_fakes
 from core.local.tests import test_chat_provider_claude as claude_fakes
@@ -197,6 +205,8 @@ class _Chat:
         self.provider_id = provider_id
         self.tmp_path = tmp_path
         self.leaves = True
+        # Holds the turn open after its first row, so a cut never comes after the CLI ended the turn.
+        self.holds = False
         self.rows: dict[str, dict[str, Any]] = {}
         self.has_row = asyncio.Event()
         self.ends: list[BackgroundEnded] = []
@@ -251,10 +261,26 @@ class _Chat:
             if self.cli.prompts:
                 prompt = self.cli.prompts[self.leaves]
                 config = replace(config, system_prompt="")
-            return run_turn(replace(config, env=env), prompt)
+            events = run_turn(replace(config, env=env), prompt)
+            return self._held(events) if self.holds else events
 
         session.run_turn = scripted
         return session
+
+    async def _held(self, events: AsyncGenerator[ProviderEvent, None]) -> AsyncIterator[ProviderEvent]:
+        """Pass the events on until the chat has its first row, then wait for the cut.
+
+        Args:
+            events: The turn's events.
+
+        Yields:
+            The events.
+        """
+        async with aclosing(events):
+            async for event in events:
+                yield event
+                if self.has_row.is_set():
+                    await asyncio.Event().wait()
 
     async def turn(self, *, leaves: bool = True) -> None:
         """Run one turn and store its rows as the chat does.
@@ -702,6 +728,7 @@ async def test_the_end_of_a_turn_leaves_no_lost_task(chat: _Chat, cut: bool, cap
     """
     async with quiet_background(caplog):
         before = asyncio.all_tasks()
+        chat.holds = cut
         turn = asyncio.create_task(chat.turn())
         if cut:
             await asyncio.wait_for(chat.has_row.wait(), 30)
