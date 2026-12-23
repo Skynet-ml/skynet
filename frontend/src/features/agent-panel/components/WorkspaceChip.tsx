@@ -218,12 +218,8 @@ export function WorkspaceChip({
                 className={COMPACT_POPOVER_ITEM_CLASS}
               >
                 <NO_WORKSPACE_ICON className={COMPACT_POPOVER_ICON_CLASS} />
-                <span className="min-w-0 flex-1 truncate">
-                  {msg("agent.workspace.no_environment")}
-                </span>
-                {!value && (
-                  <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
-                )}
+                <span className="min-w-0 flex-1 truncate">{msg("agent.workspace.no_environment")}</span>
+                {!value && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
               </button>
               <div role="separator" className="mx-3.5 my-1 border-t border-border/40" />
               {folders && (
