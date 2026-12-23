@@ -224,13 +224,16 @@ class _Driver:
         body = {"step": "call", "run": "code-1", "seq": seq, "name": name, "args": {"path": path}}
         return await self.handlers.code_step(body)
 
-    async def end(self, *output: str, run: str = "code-1", unsent: Any = (), **report: Any) -> dict[str, Any]:
+    async def end(
+        self, *output: str, run: str = "code-1", unsent: Any = (), hidden: int = 0, **report: Any
+    ) -> dict[str, Any]:
         """End the script.
 
         Args:
             *output: What the script logged.
             run: The script's id.
             unsent: The calls that never became a request.
+            hidden: How many logs are missing.
             **report: What the machine reports. ``value`` is the script's value itself.
 
         Returns:
@@ -239,7 +242,12 @@ class _Driver:
         if (value := report.get("value")) is not None:
             text = value if isinstance(value, str) else json.dumps(value)
             report["value"] = {"text": text} if isinstance(value, str) else {"text": text, "json": value}
-        body = {"report": report, "output": [{"text": text} for text in output], "unsent": list(unsent), "hidden": 0}
+        body = {
+            "report": report,
+            "output": [{"text": text} for text in output],
+            "unsent": list(unsent),
+            "hidden": hidden,
+        }
         return await self.handlers.code_step({"step": "end", "run": run, "state": self.state, **body})
 
 
@@ -297,7 +305,7 @@ async def test_the_description_declares_all_tools_but_those_of_connectors() -> N
     description = spec["function"]["description"]
     assert f"{_READ}(): x;" in description
     assert _WRITE not in description
-    assert "1 more tools come from the user's connectors" in description
+    assert "1 more tool comes from the user's connectors" in description
     assert "{" + "days}" not in description
 
 
@@ -1491,7 +1499,7 @@ async def test_the_end_waits_for_the_calls_that_run(monkeypatch: pytest.MonkeyPa
     await asyncio.sleep(0.05)
     text = (await driver.end(value="x", unsent=[_READ]))["text"]
     assert [reply["ok"] for reply in await asyncio.gather(*calls)] == [True, False]
-    assert f"while these calls still ran, so this result waited: {_WRITE}." in text
+    assert f"while this call still ran, so this result waited: {_WRITE}." in text
     assert f"so they did not run: {_WRITE}, {_READ}." in text
     assert log.steps == ["+w0", "-w0"]
 
@@ -1580,6 +1588,187 @@ async def test_the_report_of_a_failed_script_has_a_limit() -> None:
     assert "The last 30 of 60 calls" in error
     assert error.count(f"- {_WRITE} ok: wrote aaa") == 30
     assert len(error) < 30_000
+
+
+def _names(first: int, end: int, state: str = "") -> str:
+    """Name the calls ``u<first>`` to ``u<end - 1>``, as a report lists them.
+
+    Args:
+        first: The number of the first call.
+        end: The number after the last one.
+        state: What became of each call.
+
+    Returns:
+        The names in one line.
+    """
+    return ", ".join(f"u{number}{state}" for number in range(first, end))
+
+
+_LOST_CALLS = " did not run"
+
+
+@pytest.mark.parametrize(
+    ("sent", "unsent", "report", "expected"),
+    [
+        # A failed script: each call that it made, or the last 30 of them.
+        (0, 0, {"error": "x"}, "<error>\nx\n</error>"),
+        (1, 0, {"error": "x"}, f"The only call of the script: {_WRITE} ok. A call"),
+        (0, 1, {"error": "x"}, "The only call of the script: u0 did not run. A call"),
+        (1, 1, {"error": "x"}, f"Calls of the script, in order: {_WRITE} ok, u0 did not run. A call"),
+        (30, 0, {"error": "x"}, f"Calls of the script, in order: {', '.join([f'{_WRITE} ok'] * 30)}. A call"),
+        (31, 0, {"error": "x"}, f"The last 30 of 31 calls, in order: {', '.join([f'{_WRITE} ok'] * 30)}. A call"),
+        (0, 30, {"error": "x"}, f"Calls of the script, in order: {_names(0, 30, _LOST_CALLS)}. A call"),
+        (0, 31, {"error": "x"}, f"The last 30 of 31 calls, in order: {_names(1, 31, _LOST_CALLS)}. A call"),
+        (10, 35, {"error": "x"}, f"The last 30 of 45 calls, in order: {_names(5, 35, _LOST_CALLS)}. A call"),
+        (2, 1200, {"error": "x"}, f"The last 30 of 1,202 calls, in order: {_names(1170, 1200, _LOST_CALLS)}. A call"),
+        # A script that ended without `await`: the first 30 calls that it lost, and a count.
+        (1, 0, {"value": 1}, f"<note>\nTools: {_WRITE}. Time"),
+        (1, 1, {"value": 1}, "ended before this call started, so it did not run: u0. Add `await`."),
+        (1, 30, {"value": 1}, f"before these calls started, so they did not run: {_names(0, 30)}. Add `await`."),
+        (1, 31, {"value": 1}, f"so they did not run: {_names(0, 30)}, and 1 more. Add `await`."),
+        (1, 1200, {"value": 1}, f"so they did not run: {_names(0, 30)}, and 1,170 more. Add `await`."),
+        # The other counts of the notes.
+        (0, 0, {"unset": ["a"]}, "This name has no value, because the script ended before it set it: a."),
+        (0, 0, {"unset": ["a", "b"]}, "These names have no value, because the script ended before it set them: a, b."),
+        (0, 0, {"rejections": ["a"]}, "Error that the script did not handle: a"),
+        (0, 0, {"rejections": [*"abcd"]}, "Errors that the script did not handle: a; b; c; d"),
+        (
+            0,
+            0,
+            {"rejections": [*"abcde"]},
+            "Errors that the script did not handle (at most 5 are shown): a; b; c; d; e",
+        ),
+        (0, 0, {"consoleLines": 1}, "1 line went to the console buffer. `log(console.tail(1))` shows it."),
+        (0, 0, {"consoleLines": 50}, "50 lines went to the console buffer. `log(console.tail(50))` shows them."),
+        (0, 0, {"consoleLines": 51}, "51 lines went to the console buffer. `log(console.tail(50))` shows the last 50."),
+        (0, 0, {"hidden": 1}, "1 more log is not shown, because"),
+        (0, 0, {"hidden": 2}, "2 more logs are not shown, because"),
+        (0, 0, {"images": 1}, "1 more image is not shown."),
+        (0, 0, {"tools": 30}, f"Tools: {_names(0, 30)}. Time"),
+        (0, 0, {"tools": 31}, f"Tools: {_names(0, 30)}, and 1 more. Time"),
+        (0, 0, {"refused": 1}, "<refused>\nu0: no\n</refused>"),
+        (0, 0, {"refused": 30}, "u29: no\n</refused>"),
+        (0, 0, {"refused": 31}, "u29: no\nand 1 more\n</refused>"),
+        # A refused call of a failed script is in both lists.
+        (1, 1, {"error": "x", "refused": 31}, "u29: no\nand 1 more\n</refused>"),
+    ],
+)
+async def test_the_lists_of_a_report_are_true_at_their_limits(
+    sent: int, unsent: int, report: dict[str, Any], expected: str
+) -> None:
+    """Each list names the calls that its words say, and says when it leaves some out.
+
+    Args:
+        sent: How many calls end well.
+        unsent: How many calls never became a request.
+        report: What the machine reports, and ``images``, ``tools`` and ``refused`` as counts.
+        expected: What the model reads.
+    """
+    report = dict(report)
+    driver = _Driver(_tools(_Log(seconds=0)))
+    await driver.start()
+    script = driver.code_mode._scripts["code-1"]
+    script.more_images = report.pop("images", 0)
+    script.used.update(f"u{number}" for number in range(report.pop("tools", 0)))
+    for number in range(report.pop("refused", 0)):
+        script.refuse(f"u{number}", "no")
+    for seq in range(sent):
+        await driver.call(seq, _WRITE, "w")
+    reply = await driver.end(unsent=[f"u{number}" for number in range(unsent)], **report)
+    text = reply.get("text") or reply["error"]
+    assert expected in text
+    if not sent and not unsent:
+        assert "of the script" not in text
+
+
+@pytest.mark.parametrize(("reads", "listed"), [(1, "Calls of the script"), (35, "The last 30 of 36 calls")])
+async def test_the_report_lists_calls_in_the_order_of_the_script(
+    monkeypatch: pytest.MonkeyPatch, reads: int, listed: str
+) -> None:
+    """The first call ends last. Its place stays first, and a long list still names it when it is unsure.
+
+    Args:
+        monkeypatch: Gives up on the open call soon.
+        reads: How many calls end while the first one runs.
+        listed: How the report calls its list.
+    """
+    monkeypatch.setattr(code_mode_module, "_CANCEL_WAIT_SECONDS", 0.02)
+    begun, go_on = threading.Event(), threading.Event()
+
+    def write(path: str) -> str:
+        """Run until the test lets it end.
+
+        Args:
+            path: Not used.
+
+        Returns:
+            A short note.
+        """
+        begun.set()
+        assert go_on.wait(10)
+        return "done"
+
+    def read(path: str) -> str:
+        """Give a text that the report shortens.
+
+        Args:
+            path: Not used.
+
+        Returns:
+            The text.
+        """
+        return "r" * 2_801
+
+    driver = _Driver([dspy.Tool(write, name=_WRITE), dspy.Tool(read, name=_READ)])
+    await driver.start()
+    first = asyncio.create_task(driver.call(0, _WRITE, "w"))
+    assert await asyncio.to_thread(begun.wait, 10)
+    for seq in range(1, reads + 1):
+        await driver.call(seq, _READ, "r")
+    error = (await driver.end(stopped="stopped"))["error"]
+    go_on.set()
+    await first
+    assert listed in error
+    assert error.count(f"{_WRITE} may have taken effect") == 1
+    assert error.index(f"{_WRITE} may have taken effect") < error.index(f"- {_READ} ok: rrr")
+    kept = 2_000 if reads == 1 else 800
+    assert error.count(f": {'r' * kept}... ({2_801 - kept:,} more characters)") == min(reads, 30)
+
+
+async def test_the_count_of_cut_logs_is_exact() -> None:
+    """Long logs are cut together, and the note counts what the whole text lost."""
+    text, was_cut = code_mode_text_module.result_text(
+        ["x" * (MAX_PART_CHARS + 1)] * 4, "", failed=False, refused=[], notes=[], where=""
+    )
+    # Three line breaks join the four logs.
+    assert was_cut
+    assert f"({4 * (MAX_PART_CHARS + 1) + 3 - MAX_OUTPUT_CHARS:,} characters cut here)" in text
+    assert "(1 character cut here)" in code_mode_text_module.cut("abc", 2)
+
+
+@pytest.mark.parametrize(("count", "more"), [(0, None), (1, None), (4, None), (5, "1 more"), (9, "5 more")])
+def test_a_record_says_how_many_arguments_it_leaves_out(count: int, more: str | None) -> None:
+    """The record of a change keeps four arguments.
+
+    Args:
+        count: How many arguments the call has.
+        more: What the record says about the others.
+    """
+    short = code_mode_text_module.short_arguments({f"a{number}": "v" for number in range(count)})
+    assert short.pop("…", None) == more
+    assert list(short) == [f"a{number}" for number in range(min(count, 4))]
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+def test_the_row_says_that_its_error_is_cut(extra: int) -> None:
+    """The chat row shows the start of a long error.
+
+    Args:
+        extra: How many characters are past the limit.
+    """
+    outcome = code_mode_text_module.row_outcome("error", [], "e" * (ROW_CHARS + extra))
+    assert outcome["error"] == "e" * ROW_CHARS
+    assert outcome.get("cut", False) is bool(extra)
 
 
 @pytest.mark.parametrize("stopped", [False, True])
@@ -2299,6 +2488,30 @@ async def test_real_pi_names_the_place_of_an_error() -> None:
     assert "syntax error. Nothing ran.\nLine 2, column 7" in texts[1]
     assert f"would replace {_WRITE}" in texts[2]
     assert log.steps == ["+w", "-w"]
+
+
+@_needs_pi
+@pytest.mark.parametrize(("count", "more"), [(5, ""), (6, "1 more error"), (8, "3 more errors")])
+async def test_real_pi_says_how_many_errors_it_leaves_out(count: int, more: str) -> None:
+    """A script fails with several errors, in its syntax or while it runs, and one error is long.
+
+    Args:
+        count: How many errors there are.
+        more: What the text says about those past the limit.
+    """
+    scripts = [
+        f"await Promise.any(Array.from({{ length: {count} }}, (_, n) => Promise.reject(new Error(`e${{n}}`))))",
+        "\n".join(f"let a{number} = 1; let a{number} = 2;" for number in range(count)),
+        "Promise.reject(new Error('y'.repeat(3000))); await sleep(5); 1",
+        "preview('abc', 2)",
+    ]
+    texts, _ = await _pi_turn(scripts, _tools(_Log(seconds=0)))
+    assert texts[0].count("Caused by: Error: e") == 5
+    assert re.findall(r"Caused by: (\d.*)", texts[0]) == ([more] if more else [])
+    assert texts[1].count("Line ") == 5
+    assert re.findall(r"^\d+ more .*", texts[1], re.MULTILINE) == ([more] if more else [])
+    assert "The rest was not kept" in _part(texts[2], "note")
+    assert "1 character left out" in texts[3]
 
 
 @_needs_pi

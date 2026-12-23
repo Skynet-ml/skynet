@@ -103,7 +103,7 @@
     const { text } = format(value);
     if (text.length <= size) return text;
     const head = Math.ceil(size * 0.6);
-    return `${text.slice(0, head)}\n... ${text.length - size} characters left out ...\n${text.slice(text.length - (size - head))}`;
+    return `${text.slice(0, head)}\n... ${text.length - size} ${text.length - size === 1 ? "character" : "characters"} left out ...\n${text.slice(text.length - (size - head))}`;
   }
 
   // ---- The hidden console ----
@@ -526,7 +526,8 @@
       stack: String(error.stack ?? ""),
       inner: more
         .slice(0, 5)
-        .map((item) => (item instanceof Error ? `${item.name}: ${item.message}` : inspect(item, 1))),
+        .map((item) => (item instanceof Error ? `${item.name}: ${item.message}` : inspect(item, 1)))
+        .concat(more.length > 5 ? [`${more.length - 5} more ${more.length === 6 ? "error" : "errors"}`] : []),
     };
   };
 

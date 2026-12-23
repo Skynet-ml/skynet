@@ -151,7 +151,8 @@ export function describeParseErrors(source, errors) {
     const code = (lines[line - 1] ?? "").trim().slice(0, 200);
     return `Line ${line}, column ${column}: ${message}${code ? `\n    ${code}` : ""}`;
   });
-  if (errors.length > MAX_ERRORS) shown.push(`${errors.length - MAX_ERRORS} more errors`);
+  if (errors.length > MAX_ERRORS)
+    shown.push(`${errors.length - MAX_ERRORS} more ${errors.length - MAX_ERRORS === 1 ? "error" : "errors"}`);
   const all = errors.map((error) => error.message).join(" ");
   const hints = [];
   if (/\bimport\b|\bexport\b/.test(all))

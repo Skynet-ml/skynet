@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Collection, Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 from dspy.adapters.base import _tool_result_content
 
@@ -22,6 +22,10 @@ RECORD_CHARS = 80
 # What a stopped script tells about its finished calls.
 REPORTED_CALLS = 30
 _REPORT_CHARS = 24_000
+# The machine keeps no more errors than this (``MAX_REJECTIONS`` in ``code-mode-machine.mjs``).
+_KEPT_REJECTIONS = 5
+# How many console lines a note tells the model to read.
+_CONSOLE_TAIL = 50
 # A cut keeps more of the start, where a listing or a file says what it is.
 _HEAD_SHARE = 0.6
 # Where a script finds the full text of an output that was cut: ``file("code-output/<id>.txt")``.
@@ -81,6 +85,45 @@ _FILE_HELPERS = """\
 """
 
 
+class EndedCall(NamedTuple):
+    """What the report of a script keeps of one call."""
+
+    # The tool's name and what happened.
+    state: str
+    # Whether the call may have changed something, and nobody knows.
+    unsure: bool = False
+    # The start of what the script got, and the length of all of it.
+    result: str = ""
+    length: int = 0
+
+
+def counted(number: int, one: str, many: str) -> str:
+    """Write a number with its noun.
+
+    Args:
+        number: The number.
+        one: The noun for 1.
+        many: The noun for each other number.
+
+    Returns:
+        For example ``1 call`` or ``2,000 calls``.
+    """
+    return f"{number:,} {one if number == 1 else many}"
+
+
+def name_list(names: Sequence[str]) -> str:
+    """List names in one line, and say how many are left out.
+
+    Args:
+        names: The names.
+
+    Returns:
+        The first names, and a count of the others.
+    """
+    more = len(names) - REPORTED_CALLS
+    return ", ".join([*names[:REPORTED_CALLS], *([f"and {more:,} more"] if more > 0 else [])])
+
+
 def tool_description(
     declarations: Sequence[str], names: Collection[str], connectors: int, limits: dict[str, int]
 ) -> str:
@@ -105,7 +148,8 @@ def tool_description(
     text = text.replace("{connector_errors}", "A connector tool throws an Error with `detail`. " if connectors else "")
     text += "\n".join(declarations)
     if connectors:
-        text += f"\n\n{connectors} more tools come from the user's connectors. `searchTools` finds them."
+        come = counted(connectors, "more tool comes", "more tools come")
+        text += f"\n\n{come} from the user's connectors. `searchTools` finds {'it' if connectors == 1 else 'them'}."
     return text
 
 
@@ -177,7 +221,7 @@ def cut(text: str, size: int, where: str = "") -> str:
     if len(text) <= size:
         return text
     head = int(size * _HEAD_SHARE)
-    note = f"\n\n... ({len(text) - size:,} characters cut here{where}) ...\n\n"
+    note = f"\n\n... ({counted(len(text) - size, 'character', 'characters')} cut here{where}) ...\n\n"
     return text[:head] + note + text[len(text) - (size - head) :]
 
 
@@ -201,21 +245,25 @@ def result_text(
     end = cut(result, MAX_PART_CHARS, where)
     logged = "\n".join(cut(part, MAX_PART_CHARS, where) for part in printed)
     room = MAX_OUTPUT_CHARS - len(end)
+    is_cut = len(logged) > room or any(len(part) > MAX_PART_CHARS for part in [*printed, result])
+    if len(logged) > room:
+        # From the whole logs: a second cut would not count what the first one took.
+        logged = cut("\n".join(printed), room, where)
     blocks = [
-        ("log", cut(logged, room, where)),
+        ("log", logged),
         ("refused", "\n".join(refused)),
         (tag, end),
         ("note", "\n".join(notes)),
     ]
-    is_cut = len(logged) > room or any(len(part) > MAX_PART_CHARS for part in [*printed, result])
     return "\n".join(f"<{name}>\n{text}\n</{name}>" for name, text in blocks if text), is_cut
 
 
-def call_report(calls: Sequence[tuple[str, str]], total: int, results: bool) -> str:
+def call_report(calls: Sequence[EndedCall], total: int, results: bool) -> str:
     """List the calls of a script that did not end well.
 
     Args:
-        calls: What became of each call, and the start of its result; the newest is last.
+        calls: The last calls in the script's order. Before them can be earlier ones, of which the
+            report names only those that may have taken effect.
         total: How many calls the script made.
         results: Whether to show the results, because the script cannot.
 
@@ -226,11 +274,57 @@ def call_report(calls: Sequence[tuple[str, str]], total: int, results: bool) -> 
         return ""
     shown = calls[-REPORTED_CALLS:]
     head = f"The last {len(shown)} of {total:,} calls" if total > len(shown) else "Calls of the script"
+    if total == 1:
+        head = "The only call of the script"
+    elif len(shown) > 1:
+        head += ", in order"
+    unsure = [call.state for call in calls[:-REPORTED_CALLS] if call.unsure]
+    check = f"Before these: {name_list(unsure)}. {CHECK_FIRST}" if unsure else CHECK_FIRST
     if not results:
-        return f"{head}, in order: {', '.join(state for state, _ in shown)}. {CHECK_FIRST}"
+        return f"{head}: {', '.join(call.state for call in shown)}. {check}"
     room = _REPORT_CHARS // len(shown)
-    lines = [f"- {state}" + (f": {cut(text, room)}" if text else "") for state, text in shown]
-    return "\n".join([f"{head}, in order. {CHECK_FIRST}", *lines])
+    lines = []
+    for call in shown:
+        kept = call.result[:room]
+        missing = call.length - len(kept)
+        more = f"... ({counted(missing, 'more character', 'more characters')})" if missing else ""
+        lines.append(f"- {call.state}" + (f": {kept}{more}" if kept else ""))
+    return "\n".join([f"{head}. {check}", *lines])
+
+
+def report_notes(report: dict[str, Any], *, quiet: bool, hidden: int, more_images: int) -> list[str]:
+    """Word what the machine's report and the size limits left out of the result.
+
+    Args:
+        report: The machine's report.
+        quiet: Whether the script logged nothing and gave no value.
+        hidden: How many logs are missing.
+        more_images: How many images are missing.
+
+    Returns:
+        One text per note.
+    """
+    notes = []
+    if unset := report.get("unset"):
+        words = "This name has no value" if len(unset) == 1 else "These names have no value"
+        them = "it" if len(unset) == 1 else "them"
+        notes.append(f"{words}, because the script ended before it set {them}: {', '.join(unset)}.")
+    if rejections := report.get("rejections"):
+        words = "Error" if len(rejections) == 1 else "Errors"
+        limit = f" (at most {_KEPT_REJECTIONS} are shown)" if len(rejections) >= _KEPT_REJECTIONS else ""
+        notes.append(f"{words} that the script did not handle{limit}: {'; '.join(rejections)}")
+    if (lines := report.get("consoleLines")) and quiet:
+        which = "it" if lines == 1 else "them" if lines <= _CONSOLE_TAIL else f"the last {_CONSOLE_TAIL}"
+        notes.append(
+            f"{counted(lines, 'line', 'lines')} went to the console buffer. "
+            f"`log(console.tail({min(lines, _CONSOLE_TAIL)}))` shows {which}."
+        )
+    if hidden:
+        logs = counted(hidden, "more log is", "more logs are")
+        notes.append(f"{logs} not shown, because the script logged too much.")
+    if more_images:
+        notes.append(f"{counted(more_images, 'more image is', 'more images are')} not shown.")
+    return notes
 
 
 def short_arguments(args: dict[str, Any]) -> dict[str, str]:
@@ -240,12 +334,18 @@ def short_arguments(args: dict[str, Any]) -> dict[str, str]:
         args: The arguments.
 
     Returns:
-        The first arguments, each as a short text, so that a record has a fixed largest size.
+        The first arguments, each as a short text, and a count of the others, so that a record has a
+        fixed largest size.
     """
     short: dict[str, str] = {}
     for key, value in list(args.items())[:RECORD_ARGUMENTS]:
         text = value if isinstance(value, str) else as_text(value)
-        short[str(key)[:RECORD_CHARS]] = text if len(text) <= RECORD_CHARS else f"{text[: RECORD_CHARS - 1]}…"
+        name, text = (
+            part if len(part) <= RECORD_CHARS else f"{part[: RECORD_CHARS - 1]}…" for part in (str(key), text)
+        )
+        short[name] = text
+    if len(args) > RECORD_ARGUMENTS:
+        short["…"] = f"{len(args) - RECORD_ARGUMENTS:,} more"
     return short
 
 
@@ -280,4 +380,6 @@ def row_outcome(state: str, parts: list[dict[str, Any]], error: str = "") -> dic
         outcome["output"] = output
     if error:
         outcome["error"] = error[:ROW_CHARS]
+        if len(error) > ROW_CHARS:
+            outcome["cut"] = True
     return outcome
