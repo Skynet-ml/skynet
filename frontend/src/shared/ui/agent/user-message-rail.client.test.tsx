@@ -227,6 +227,8 @@ void test("on a narrow screen the rail fills only the side of the text", async (
   assert.ok(nav.includes("start-0"), nav.join(" "));
   const mark = container.querySelector('[data-rail-position="1"]')!.className.split(" ");
   assert.ok(mark.includes("w-3"), mark.join(" "));
+  // Without it, touch screens widen every button to 44px, over the text.
+  assert.ok(mark.includes("min-w-0!"), mark.join(" "));
   await React.act(async () => root.unmount());
   container.remove();
   box.remove();

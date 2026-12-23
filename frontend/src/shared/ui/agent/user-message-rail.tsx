@@ -313,7 +313,8 @@ export function UserMessageRail({
               }}
               onClick={() => !swallowClick.current && jump(item.index, "click")}
               // The mark fills only the thread's own side padding, so it never takes a click on text.
-              className="flex h-2.5 w-3 shrink-0 cursor-pointer items-center outline-none md:w-8"
+              // `min-w-0!` undoes the 44px touch minimum of globals.css, which would cover the text.
+              className="flex h-2.5 w-3 min-w-0! shrink-0 cursor-pointer items-center outline-none md:w-8"
             >
               <span
                 aria-hidden
