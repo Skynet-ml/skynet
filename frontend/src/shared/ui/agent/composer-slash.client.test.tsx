@@ -1397,6 +1397,89 @@ for (const loaded of [true, false])
     });
   }
 
+// Each change that a program makes, and the tags that the draft must show after it. Only the user's
+// own typing or pick changes the tags.
+const attach = async (c: Mounted) => {
+  const event = new dom.window.Event("paste", { bubbles: true, cancelable: true });
+  const files = [new NodeFile(["x"], "notes.zip")];
+  Object.defineProperty(event, "clipboardData", { value: { getData: () => "", files } });
+  await React.act(async () => c.editor.dispatchEvent(event));
+};
+const editQueued = async (c: Mounted) => {
+  const button = document.querySelector<HTMLElement>("[aria-label='Edit message']");
+  assert.ok(button, "the queued message has an edit button");
+  await React.act(async () => button.click());
+  assert.match(c.value(), /queued/);
+};
+const lateList = async (c: Mounted) => {
+  await c.keys(NAMED);
+  await c.models(TAG_MODELS);
+  assert.deepEqual(tagPieces(), ["GPT-6"]);
+};
+const up = (c: Mounted) => c.press("ArrowUp");
+const down = (c: Mounted) => c.press("ArrowDown");
+const plain = { role: "user" as const, content: NAMED };
+const tagged = { ...plain, modelTags: recordsOf(NAMED, TAG_MODELS) };
+const reply = { role: "assistant" as const, content: "ok" };
+type Step = (c: Mounted) => Promise<unknown>;
+const RULE: Record<string, { messages?: Array<typeof plain | typeof tagged | typeof reply>; steps: Step[]; tags: string[] }> = {
+  "a late list, then a file": { steps: [lateList, attach], tags: ["GPT-6"] },
+  "a late list, then a queued message": { steps: [lateList, editQueued], tags: ["GPT-6"] },
+  "a late list, then an empty list": { steps: [lateList, (c) => c.models([])], tags: ["GPT-6"] },
+  "a file, then a late list": { steps: [(c) => c.set(NAMED), attach, (c) => c.models(TAG_MODELS)], tags: [] },
+  "recall of a plain message after a tagged one": {
+    messages: [tagged, reply, plain, reply],
+    steps: [up],
+    tags: [],
+  },
+  "recall of the older tagged one": {
+    messages: [tagged, reply, plain, reply],
+    steps: [up, up],
+    tags: ["GPT-6"],
+  },
+  "recall of the older plain one": {
+    messages: [plain, reply, tagged, reply],
+    steps: [up, up],
+    tags: [],
+  },
+  "recall, then back to the newer one": {
+    messages: [plain, reply, tagged, reply],
+    steps: [up, up, down],
+    tags: ["GPT-6"],
+  },
+  "recall, then back to the own draft": {
+    messages: [plain, reply],
+    steps: [lateList, (c) => caretAt(c, 1), up, down],
+    tags: ["GPT-6"],
+  },
+  "an email address": {
+    steps: [(c) => c.models(TAG_MODELS), (c) => c.keys("mail @GPT-6@example.com now")],
+    tags: [],
+  },
+  "a package path": {
+    steps: [(c) => c.models(TAG_MODELS), (c) => c.keys("see @GPT-6@file.ts now")],
+    tags: [],
+  },
+};
+for (const [name, { messages, steps, tags }] of Object.entries(RULE))
+  void test(`only the user's edit changes the tags: ${name}`, async () => {
+    const store = new SteerQueue();
+    const midTurn = {
+      ...midTurnOf(() => store, store.getSnapshot()),
+      queued: [{ id: "q1", text: "queued words" }],
+      edit: async () => "queued words",
+    };
+    const composer = await mount("", false, messages && { messages }, undefined, {
+      models: [],
+      ...(messages ? {} : { midTurn }),
+    });
+    await React.act(async () => composer.editor.focus());
+    for (const step of steps) await step(composer);
+    assert.deepEqual(tagPieces(), tags, "shown");
+    assert.deepEqual(composer.tags().map(({ value }) => value), tags.map(() => "codex-cli/gpt"), "sent");
+    await composer.unmount();
+  });
+
 /** Mount the edit box of a sent message, with the caret at the start of its text. */
 async function editBox(content: string, modelTags: readonly ModelTag[]) {
   const container = document.createElement("div");

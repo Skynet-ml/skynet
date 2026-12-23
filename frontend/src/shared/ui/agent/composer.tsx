@@ -44,7 +44,7 @@ import { PendingMessages } from "./pending-messages";
 import { suggestKeyAction } from "./next-prompt";
 import { appendToDraft, midTurnKeyAction, type MidTurnQueue } from "./steer-queue";
 import { SuggestionGhost } from "./suggestion-ghost";
-import { typedTags } from "./tagged-content";
+import { standingTags } from "./tagged-content";
 import {
   completeSlash,
   optionsMenu,
@@ -391,7 +391,10 @@ export function Composer({
   React.useEffect(() => {
     valueRef.current = value;
     modelTagsRef.current = modelTags;
-  }, [value]);
+  }, [value, modelTags]);
+  /** Every change of the draft by a program that keeps its text; `standingTags` has the rule. */
+  const putDraft = (next: string, tags = modelTagsRef.current) =>
+    onChange(next, standingTags(next, tags));
   // Send during a take: it waits for the take's words, then sends the draft with them.
   const sendAfterTake = React.useRef(false);
   // The draft with the take's words, so the send waits until the host shows it.
@@ -410,7 +413,7 @@ export function Composer({
       const prev = valueRef.current;
       const next = prev.trim() ? `${prev.replace(/\s+$/, "")} ${text}` : text;
       if (sendAfterTake.current) takeDraft.current = next;
-      onChange(next, modelTagsRef.current);
+      putDraft(next);
       // The editor remounts from the live text on this same commit —
       // focus it once it's back in the tree.
       requestAnimationFrame(() => editorRef.current?.focus());
@@ -462,8 +465,6 @@ export function Composer({
   // messages feed the Up/Down recall of what the user sent.
   const history = React.useMemo(() => sentHistory(suggest?.messages), [suggest?.messages]);
   const historyNav = React.useRef(HISTORY_IDLE);
-  // The own draft with its tags while the user browses the history.
-  const ownDraft = React.useRef<{ text: string; tags: readonly ModelTag[] }>({ text: "", tags: [] });
   // Long pastes live in `value` as tagged blocks; the textarea only edits
   // what was typed, and each block shows as a card above it.
   const draft = splitPastes(value);
@@ -473,9 +474,9 @@ export function Composer({
     [draft.text, value, modelTags],
   );
   const setPastes = (pastes: string[], text = draft.text) =>
-    onChange(joinPastes({ ...draft, text, pastes }), text ? draftTags : undefined);
+    putDraft(joinPastes({ ...draft, text, pastes }), draftTags);
   const setFiles = (files: AttachedFile[]) =>
-    onChange(joinPastes({ ...draft, files }), draftTags);
+    putDraft(joinPastes({ ...draft, files }), draftTags);
 
   const [slashIndex, setSlashIndex] = React.useState(0);
   // Escape hides the menu for this exact draft; typing shows it again.
@@ -657,10 +658,7 @@ export function Composer({
     if (!read.attached.length) return;
     const latest = splitPastes(base);
     const added = read.attached.map((file) => attachedFile(file.name, file.text));
-    onChange(
-      joinPastes({ ...latest, files: [...latest.files, ...added] }),
-      latest.text ? modelTagsRef.current : undefined,
-    );
+    putDraft(joinPastes({ ...latest, files: [...latest.files, ...added] }));
     onOriginalFiles?.(read.attached.map((a, i) => ({ file: a.file, card: added[i]!.id })));
   };
 
@@ -869,7 +867,7 @@ export function Composer({
   const editPending = async (id: string) => {
     const text = await midTurn?.edit(id);
     if (text == null) return;
-    onChange(appendToDraft(valueRef.current, text), modelTagsRef.current);
+    putDraft(appendToDraft(valueRef.current, text));
     refocus();
   };
 
@@ -1038,22 +1036,12 @@ export function Composer({
     const inCode = Boolean(view.state.selection.$from.parent.type.spec.code);
     const direction = menuOpen || inCode ? null : historyKeyDirection(e, historyField(view));
     if (direction) {
-      const step = stepHistory(history, historyNav.current, value, direction);
+      const now = { text: value, tags: modelTags };
+      const step = stepHistory(history, historyNav.current, now, direction);
       if (step) {
         e.preventDefault();
-        const { index } = historyNav.current;
-        if (index === null || history[index] !== value)
-          ownDraft.current = { text: value, tags: draftTags };
         historyNav.current = step.nav;
-        const recalled = suggest?.messages.findLast(
-          (m) => m.role === "user" && !m.hidden && m.content === step.value,
-        );
-        onChange(
-          step.value,
-          step.nav.index === null && ownDraft.current.text === step.value
-            ? ownDraft.current.tags
-            : typedTags(step.value, recalled?.modelTags),
-        );
+        putDraft(step.entry.text, step.entry.tags);
         refocus();
       }
       return;

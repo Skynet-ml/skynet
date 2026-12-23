@@ -57,8 +57,9 @@ const EFFORT_NAMES = Object.entries(EFFORT_WORDS)
   .flatMap(([level, words]) => [level, ...words].map((word) => ({ level, word: joined(word) })))
   .sort((a, b) => b.word.length - a.word.length);
 
-/** Whether a name can end here: "@GPT-6" is no tag inside "@GPT-6.1" or "@GPT-6x". */
-const endsAt = (text: string, at: number) => !/^[.\-_/:]*[\p{L}\p{M}\p{N}]/u.test(text.slice(at));
+/** Whether a name can end here: "@GPT-6" is no tag in "@GPT-6.1", "@GPT-6x" or "@GPT-6@site.com". */
+const endsAt = (text: string, at: number) =>
+  !/^(?:@|[.\-_/:+%]*[\p{L}\p{M}\p{N}])/u.test(text.slice(at));
 
 /** Whether `word` stands at `at`. Case can change a text's length, so only the slice is folded. */
 const standsAt = (text: string, at: number, word: string) =>

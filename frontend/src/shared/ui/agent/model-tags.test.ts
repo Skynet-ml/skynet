@@ -71,6 +71,8 @@ test("two models with one name are tagged by their labels", () => {
 test("the longest name wins, and a part of a word is no tag", () => {
   assert.deepEqual(typed("@GPT-6 mini, @gpt-6: go", MODELS), [tagOf(MINI), tagOf(GPT)]);
   assert.deepEqual(typed("@GPT-6.1 a@GPT-6 @GPT-6x GPT-6", MODELS), []);
+  assert.deepEqual(typed("@GPT-6@example.com @GPT-6@file.ts @GPT-6+x@example.com", MODELS), []);
+  assert.deepEqual(typed("@GPT-6/@GPT-6 mini", MODELS), [tagOf(GPT)]);
   assert.deepEqual(typed("Done with @GPT-6.", MODELS), [tagOf(GPT)]);
 });
 
