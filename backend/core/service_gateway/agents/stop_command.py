@@ -41,7 +41,8 @@ def _running(table: SessionTable) -> str:
             ensure_ascii=False,
         )
         for session in table.held()
-        if not session.done
+        # A command that left the table is ending, and its id can belong to a new command.
+        if not session.done and table.peek(session.id) is session
     ]
     return "Running commands:\n" + "\n".join(lines) if lines else "No command runs."
 

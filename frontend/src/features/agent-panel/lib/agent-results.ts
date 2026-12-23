@@ -7,7 +7,7 @@
 import type { BackgroundState, SubagentItem } from "@/shared/lib/subagent-transcript";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-import { subagentEnd, transcriptOf } from "../../../shared/lib/subagent-transcript.ts";
+import { backgroundOf, subagentEnd, transcriptOf } from "../../../shared/lib/subagent-transcript.ts";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { resultText } from "./native-tool-view.ts";
 import type { AgentReport } from "./native-tool-view";
@@ -18,6 +18,8 @@ export interface WaitedAgent {
   /** Empty when neither the call nor the chat names the agent. */
   name: string;
   state: BackgroundState | null;
+  /** Why it ended, when `state` is the agent's own end. */
+  reason: string | null;
   /** Empty when the chat holds no report. */
   report: string;
   /** What else the result told of the agent, as JSON text. */
@@ -112,11 +114,13 @@ function joined(report: AgentReport, item: SubagentItem | undefined): WaitedAgen
   const own = item && subagentEnd(item.call).status;
   // "Lost" only says that this chat saw no end, so an end that the result tells wins over it.
   const ended = own === "lost" && report.state && report.state !== "running" ? report.state : own;
+  // The agent can end after the wait, so its own end is the newer fact.
+  const state = ended && ended !== "running" ? ended : (report.state ?? own ?? null);
   return {
     id: report.id,
     name: (item && subagentName(item.call)) || report.name,
-    // The agent can end after the wait, so its own end is the newer fact.
-    state: ended && ended !== "running" ? ended : (report.state ?? own ?? null),
+    state,
+    reason: item && state === own ? backgroundOf(item.call).reason : null,
     report: report.text || (item ? subagentReport(item.call) : ""),
     rest: report.rest,
   };

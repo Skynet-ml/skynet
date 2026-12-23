@@ -203,6 +203,7 @@
     "admin.user_not_found": "Não foi encontrada nenhuma conta para '{email}'.",
     "agent.approval.unknown_call_id": "Não há nenhuma aprovação pendente para o call_id indicado.",
     "agent.cli.rollback_unavailable": "Este fornecedor não permite reverter o histórico da conversa. Inicie antes uma nova conversa.",
+    "agent.cli.updating": "O {cli} está a ser atualizado. Envie a mensagem novamente quando a atualização terminar.",
     "agent.media.changed": "Um ficheiro foi alterado enquanto a conversa era guardada. Tente novamente.",
     "agent.schedule.busy": "Já há outro turno em andamento neste chat.",
     "agent.schedule.running": "Uma execução agendada está trabalhando neste chat. Aguarde o término ou interrompa-a.",

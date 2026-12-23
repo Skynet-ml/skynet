@@ -1556,6 +1556,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       ((call.status === "running" && lastTurnCalls.has(call.id)) || worksInBackground(call)),
     [lastTurnCalls],
   );
+  const [shellLister] = React.useState(stableShellLister);
+  const shellItems = React.useMemo(
+    () => shellLister(agent.messages),
+    [shellLister, agent.messages],
+  );
+  const shellsByCall = React.useMemo(() => new Map(shellItems.map((s) => [s.id, s])), [shellItems]);
   const renderCall = React.useCallback(
     (call: AgentToolCall) => {
       // The turn's last write of an artifact shows its one card.
@@ -1609,6 +1615,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           awaitingApproval={pendingApprovalIds.has(c.id)}
           nested={subagentCalls.get(c.id)?.map((child) => row(child))}
           subagentCalls={subagentCalls.get(c.id)}
+          shell={shellsByCall.get(c.id)}
           onStop={subagentStoppable(c) ? () => void agentStopSubagent(c.id) : undefined}
           onOpen={c.payload?.kind === "subagent" ? () => openSubagents(c.id) : undefined}
         />
@@ -1618,6 +1625,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [
       pendingApprovalIds,
       replacedArtifacts,
+      shellsByCall,
       subagentCalls,
       agentStopSubagent,
       subagentStoppable,
@@ -1720,11 +1728,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const subagentItems = React.useMemo(
     () => subagentLister(agent.messages),
     [subagentLister, agent.messages],
-  );
-  const [shellLister] = React.useState(stableShellLister);
-  const shellItems = React.useMemo(
-    () => shellLister(agent.messages),
-    [shellLister, agent.messages],
   );
   const agentStopAllSubagents = agent.stopAllSubagents;
   // The row renderers change with every token; the source calls the newest ones through this ref, so it

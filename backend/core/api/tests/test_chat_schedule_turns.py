@@ -26,7 +26,14 @@ from sqlalchemy import create_engine, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from ...constants import TOKEN_SOURCE_BYOK
+from ...local import cli_busy, cli_update
+from ...local.chat_providers.base import ProviderEvent, SessionConfig, TurnCompleted
+from ...models import ModelConfig
 from ...service_gateway.agents import generalist, schedule_tools
+from ...service_gateway.agents.subagents import SubagentCatalog
+from ...service_gateway.tests.test_cli_turn import _events as _fake_cli_events
+from ...service_gateway.tests.test_cli_turn import _install as _install_fake_cli
 from ...service_gateway.tests.test_pi_react import _ScriptedLM, _Session
 from ...storage.models import (
     AgentConversationModel,
@@ -50,6 +57,7 @@ from ..routers.chat_schedules import create_chat_schedules_router
 from ..routers.chat_share import create_chat_share_router
 from ..routers.generalist_agent import create_generalist_agent_router
 from .test_generalist_persistence import _SECRET, _session_token, _StubStore
+from .turn_ends import install_waiting_turn, quiet_background
 
 _ALICE = "alice@example.com"
 _MALLORY = "mallory@example.com"
@@ -1183,14 +1191,15 @@ async def test_a_second_stop_does_not_cut_the_first_ones_result(world: _World, m
     await asyncio.wait_for(world.held.wait(), 60)
     end = runner_mod._end_turn
 
-    async def slow_end(turn: Any) -> None:
+    async def slow_end(turn: Any, deletes: Any) -> None:
         """Take a moment to end the turn.
 
         Args:
             turn: The turn's task.
+            deletes: Passed on.
         """
         await asyncio.sleep(0.1)
-        await end(turn)
+        await end(turn, deletes)
 
     monkeypatch.setattr(runner_mod, "_end_turn", slow_end)
     first = asyncio.create_task(world.runner.stop())
@@ -1338,3 +1347,170 @@ async def test_the_stop_signal_closes_the_schedules_at_once(local: bool) -> None
         assert chained == []
         waiting[0]()
     assert chained == [15]
+
+
+@pytest.mark.parametrize("new_chat", [False, True])
+@pytest.mark.parametrize("kind", ["managed", "byok"])
+async def test_a_deleted_chat_ends_its_scheduled_turn_at_once(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    kind: str,
+    new_chat: bool,
+) -> None:
+    """The delete itself stops the turn, before the next lease beat, and the run's cost still counts."""
+    chat = await _loop_chat(world, new_chat_each_run=new_chat)
+    world.runner._beat_seconds = 60
+    world.now = _next(world)
+    talking = asyncio.Event()
+    turn, _finish = install_waiting_turn(monkeypatch, tmp_path, kind, talking.set, talks=True)
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    settled: list[RunResult] = []
+    settle = world.runner._settle
+
+    def record(run: Any, result: RunResult) -> None:
+        """Keep the result, then store it.
+
+        Args:
+            run: The run.
+            result: Its result.
+        """
+        settled.append(result)
+        settle(run, result)
+
+    monkeypatch.setattr(world.runner, "_settle", record)
+    async with quiet_background(caplog):
+        tasks = await world.runner.sweep()
+        await asyncio.wait_for(talking.wait(), 60)
+        with Session(world.engine) as session:
+            chats = set(session.scalars(select(AgentConversationModel.id)))
+        running = (chats - {chat}).pop() if new_chat else chat
+        assert (await world.call("DELETE", f"/agent/conversations/{running}")).status_code == 204
+        await asyncio.wait_for(asyncio.gather(*tasks), 30)
+    assert [(result.outcome, result.cents) for result in settled] == [("interrupted", 40)]
+    if new_chat:
+        row = world.rows()[0]
+        assert (row.status, row.failure_streak, row.spent_cents, row.lease_token) == ("active", 0, 40, None)
+        assert row.next_at is not None
+    else:
+        assert world.rows() == []
+
+
+def _helper_world(world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Make the world the Mac app, whose agent can start a helper on the CLI "fake".
+
+    Args:
+        world: The world.
+        monkeypatch: Sets the app's settings and its model list.
+        tmp_path: The app's state folder.
+    """
+    monkeypatch.setattr(auth_mod.settings, "local_mode", True)
+    monkeypatch.setattr(auth_mod.settings, "local_state_dir", tmp_path)
+
+    async def catalog(*_args: Any, **_kwargs: Any) -> SubagentCatalog:
+        """List the one CLI model.
+
+        Args:
+            *_args: Unused.
+            **_kwargs: Unused.
+
+        Returns:
+            The list.
+        """
+        return SubagentCatalog({"fake/m1": ()}, "fake/m1", None, cli_models=frozenset({"fake/m1"}))
+
+    config = ModelConfig(name="openai/m1", token_source=TOKEN_SOURCE_BYOK)
+    # The Mac app has no hosted model without a linked account, so the turn runs on the user's own key.
+    monkeypatch.setattr(agent_mod, "route_agent_model", lambda *_args, **_kwargs: config)
+    monkeypatch.setattr(agent_mod, "_subagent_catalog", catalog)
+
+
+async def test_a_scheduled_turn_goes_on_when_its_cli_helper_updates(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The agent reads the true reason and finishes the run, so no failure counts toward the pause."""
+    await _loop_chat(world)
+    _helper_world(world, monkeypatch, tmp_path)
+
+    async def script(_config: SessionConfig, _provider: Any) -> AsyncIterator[ProviderEvent]:
+        """End at once.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The end.
+        """
+        yield TurnCompleted(resume_id="s", stop_reason="end_turn")
+
+    factory = _install_fake_cli(monkeypatch, script)
+    world.now = _next(world)
+    assert cli_busy.begin_update("fake")
+    try:
+        await world.sweep(("subagent", {"task": "look", "model": "fake/m1"}), "I looked myself.")
+    finally:
+        cli_busy.end_update("fake")
+    assert factory.sessions == []
+    assert "is updating now" in json.dumps(world.models[-1].requests[-1]["messages"])
+    row = world.rows()[0]
+    assert (row.status, row.failure_streak, row.last_error, row.run_count) == ("active", 0, None, 1)
+    assert world.messages(row.conversation_id)[-1][1] == "I looked myself."
+
+
+async def test_a_scheduled_turns_running_cli_helper_refuses_the_update(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The update answers busy while the helper runs, and the run ends as usual."""
+    await _loop_chat(world)
+    _helper_world(world, monkeypatch, tmp_path)
+    answers: list[Any] = []
+
+    async def script(_config: SessionConfig, _provider: Any) -> AsyncIterator[ProviderEvent]:
+        """Ask for an update in the middle of the helper's turn.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The end.
+        """
+        answers.append(await cli_update.start_update("fake"))
+        yield TurnCompleted(resume_id="s", stop_reason="end_turn")
+
+    _install_fake_cli(monkeypatch, script)
+    world.now = _next(world)
+    await world.sweep(("subagent", {"task": "look", "model": "fake/m1"}), "Done.")
+    assert [answer["status"] for answer in answers] == ["busy"]
+    row = world.rows()[0]
+    assert (row.status, row.failure_streak, row.run_count) == ("active", 0, 1)
+
+
+@pytest.mark.parametrize("model", ["fake/m1", None])
+async def test_a_host_cli_turn_cannot_make_a_schedule(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, model: str | None
+) -> None:
+    """So no scheduled turn runs on a CLI: an update cannot refuse one, and a kept CLI cannot wake one."""
+    if model:
+        _helper_world(world, monkeypatch, tmp_path)
+        _install_fake_cli(monkeypatch, _fake_cli_events())
+    targets: list[Any] = []
+
+    async def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Keep the turn's schedule target.
+
+        Args:
+            **kwargs: The agent's arguments.
+
+        Yields:
+            The reply's end.
+        """
+        targets.append(kwargs["schedule"])
+        yield {"event": "done", "data": {"assistant_message": "Hi.", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    response = await world.say("Hello", **({"model": model} if model else {}))
+    assert response.status_code == 200, response.text
+    assert [target is None for target in targets] == [model is not None]

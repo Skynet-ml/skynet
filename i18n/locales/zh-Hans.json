@@ -203,6 +203,7 @@
     "admin.user_not_found": "未找到 '{email}' 的账户。",
     "agent.approval.unknown_call_id": "没有与该 call_id 对应的待审批项。",
     "agent.cli.rollback_unavailable": "此提供方不支持回退对话历史。请改为新建对话。",
+    "agent.cli.updating": "{cli} 正在更新。请在更新结束后重新发送消息。",
     "agent.media.changed": "保存对话时有文件发生了更改。请重试。",
     "agent.schedule.busy": "此聊天中有另一个回合正在运行。",
     "agent.schedule.running": "此聊天中有一个定时运行正在进行。请等待其完成，或将其停止。",

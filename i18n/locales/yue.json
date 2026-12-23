@@ -178,6 +178,7 @@
     "admin.invalid_username": "用戶名稱唔可以留空。",
     "agent.approval.unknown_call_id": "搵唔到指定 call_id 嘅待批核項目。",
     "agent.cli.rollback_unavailable": "呢個供應商唔支援還原對話記錄。請改為開一個新對話。",
+    "agent.cli.updating": "{cli} 正在更新。等更新完咗，再傳送一次訊息。",
     "agent.media.changed": "儲存對話嗰陣有個檔案變咗。請再試一次。",
     "agent.schedule.busy": "呢個對話有另一個回合進行緊。",
     "agent.schedule.running": "呢個對話有排程執行進行緊。等佢完成，或者停止佢。",

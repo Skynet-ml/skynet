@@ -34,7 +34,7 @@ from ..auth import AuthenticatedUser, _verify_hs256, get_authenticated_user
 from ..errors import DomainError
 from ..routers import generalist_agent as agent_mod
 from ..routers import local_runtime
-from ..routers.agent_history import ACTIVITY_QUESTION
+from ..routers.agent_history import ACTIVITY_QUESTION, create_agent_history_router
 
 _USER = "alice@example.com"
 _PICK = "claude-code/claude-haiku-5-5"
@@ -918,6 +918,34 @@ async def test_a_kept_cli_that_ends_with_background_work_marks_its_chat_changed(
         session.commit()
     chat.lost([BackgroundEnded(call_id="nobody", outcome="lost", reason="cli_closed")])
     await chat.settle()
+
+
+async def test_a_delete_stops_the_turn_that_the_kept_cli_began(
+    waking_chat: _WakingChat, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A wake turn has no client that could stop it, so only the delete does (BG-j-1), without an error (BG-k-1).
+
+    Args:
+        waking_chat: The chat.
+        caplog: Records the logs.
+    """
+    chat = waking_chat
+    chat.app.include_router(create_agent_history_router(job_store=_Store(chat.engine)))
+    await chat.send("one")
+    chat.started.clear()
+    chat.begin()
+    await asyncio.wait_for(chat.started.wait(), 5)
+    async with AsyncClient(transport=ASGITransport(app=chat.app), base_url="http://test") as http:
+        assert (await http.delete(f"/agent/conversations/{chat.conversation_id}")).status_code == 204
+    try:
+        await asyncio.wait_for(asyncio.shield(asyncio.gather(*agent_mod._WAKE_TASKS)), 5)
+    finally:
+        chat.gate.set()
+        await chat.settle()
+    with Session(chat.engine) as session:
+        assert session.get(AgentConversationModel, chat.conversation_id) is None
+    assert "the agents are done" not in chat.rows()
+    assert [record.getMessage() for record in caplog.records if record.levelname == "ERROR"] == []
 
 
 async def test_background_work_that_ends_during_the_first_turn_still_gets_its_reply(waking_chat: _WakingChat) -> None:

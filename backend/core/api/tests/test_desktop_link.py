@@ -655,6 +655,7 @@ _POLICY_CASES: list[tuple[str, bool]] = [
     ("/agent/conversations", True),
     ("/billing/wallet", True),
     ("/account/experience", True),
+    ("/account/agent-instructions", True),
     ("/settings/user-preferences", True),
     ("/notifications", True),
     ("/sandbox-providers", True),

@@ -18,11 +18,13 @@ from datetime import UTC, datetime
 from functools import partial
 from typing import Any, Protocol
 
+import anyio
 from sqlalchemy.orm import Session
 
 from ..api.errors import DomainError
 from ..api.routers.agent_history import turn_may_run
 from ..local.chat_providers.base import USER_AWAY
+from ..service_gateway.agents.chat_stop import stopped_on_delete
 from .chat_schedules import (
     LEASE,
     ClaimedRun,
@@ -55,6 +57,7 @@ class TurnResponse(Protocol):
     """The part of the chat router's response that a run reads."""
 
     body_iterator: AsyncIterable[Any]
+    conversation_id: str | None
 
     async def close(self) -> None:
         """Free what the turn holds."""
@@ -98,16 +101,20 @@ def observe(result: RunResult, event: dict[str, Any]) -> None:
             result.outcome = "ok"
 
 
-async def _end_turn(turn: asyncio.Task[None]) -> None:
+async def _end_turn(turn: asyncio.Task[None], deletes: list[anyio.CancelScope]) -> None:
     """Cancel a turn once, and wait until its stream reported the last cost.
+
+    A delete of the chat may have cancelled the turn already. Then this only waits.
 
     A shutdown may cancel the wait. The wait then goes on: a second cancel of the
     turn would cut short the cleanup that reads the cost. The run ends right after.
 
     Args:
         turn: The turn.
+        deletes: The scope with which a delete of the chat cancels the turn, once the turn streams.
     """
-    turn.cancel()
+    if not any(scope.cancel_called for scope in deletes):
+        turn.cancel()
     while not turn.done():
         with contextlib.suppress(asyncio.CancelledError):
             await asyncio.wait({turn})
@@ -355,23 +362,27 @@ class ChatScheduleRunner:
         if not started:
             return
         result = RunResult()
-        turn = asyncio.create_task(self._drain(run, result))
+        deletes: list[anyio.CancelScope] = []
+        turn = asyncio.create_task(self._drain(run, result, deletes))
         try:
-            await self._watch(run, turn, result)
+            await self._watch(run, turn, result, deletes)
         except asyncio.CancelledError:
-            await _end_turn(turn)
+            await _end_turn(turn, deletes)
             result.end("interrupted")
             await _to_end(self._settle, run, result)
             raise
         await _to_end(self._settle, run, result)
 
-    async def _watch(self, run: ClaimedRun, turn: asyncio.Task[None], result: RunResult) -> None:
+    async def _watch(
+        self, run: ClaimedRun, turn: asyncio.Task[None], result: RunResult, deletes: list[anyio.CancelScope]
+    ) -> None:
         """Renew the lease until the turn ends, and stop the turn when the run may not go on.
 
         Args:
             run: The run.
             turn: Its turn.
             result: Its result.
+            deletes: As in :func:`_end_turn`.
         """
         started = kept_at = time.monotonic()
         lost = False
@@ -391,27 +402,33 @@ class ChatScheduleRunner:
             timed_out = time.monotonic() - started > MAX_RUN_SECONDS
             if go_on and not timed_out:
                 continue
-            await _end_turn(turn)
+            await _end_turn(turn, deletes)
             if timed_out:
                 result.end("failed", "timeout")
             else:
                 result.end("interrupted" if lost else "stopped")
 
-    async def _drain(self, run: ClaimedRun, result: RunResult) -> None:
+    async def _drain(self, run: ClaimedRun, result: RunResult, deletes: list[anyio.CancelScope]) -> None:
         """Start the turn and read it to its end.
 
         Args:
             run: The run.
             result: The result to fill.
+            deletes: Gets the scope with which a delete of the chat cancels the turn.
         """
         assert self.start_turn is not None
         try:
             response = await self.start_turn(run, partial(observe, result))
             try:
-                async for _ in response.body_iterator:
-                    pass
+                with stopped_on_delete(response.conversation_id) as delete:
+                    deletes.append(delete)
+                    async for _ in response.body_iterator:
+                        pass
             finally:
                 await response.close()
+            if delete.cancelled_caught:
+                # The user deleted this run's chat. A loop that opens a new chat for each run goes on.
+                result.end("interrupted")
         except DomainError as error:
             code = str(error.code)
             result.end(

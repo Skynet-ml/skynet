@@ -203,6 +203,7 @@
     "admin.user_not_found": "Nessun account trovato per '{email}'.",
     "agent.approval.unknown_call_id": "Nessuna approvazione in sospeso per il call_id indicato.",
     "agent.cli.rollback_unavailable": "Questo provider non supporta il ripristino della cronologia della conversazione. Avvia invece una nuova chat.",
+    "agent.cli.updating": "{cli} si sta aggiornando. Invia di nuovo il messaggio quando l'aggiornamento finisce.",
     "agent.media.changed": "Un file è cambiato durante il salvataggio della chat. Riprova.",
     "agent.schedule.busy": "In questa chat è già in corso un altro turno.",
     "agent.schedule.running": "Un'esecuzione pianificata sta lavorando in questa chat. Attendi che finisca o interrompila.",

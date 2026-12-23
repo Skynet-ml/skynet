@@ -203,6 +203,7 @@
     "admin.user_not_found": "'{email}' のアカウントが見つかりません。",
     "agent.approval.unknown_call_id": "指定された call_id に対する保留中の承認はありません。",
     "agent.cli.rollback_unavailable": "このプロバイダーは会話履歴の巻き戻しに対応していません。代わりに新しいチャットを開始してください。",
+    "agent.cli.updating": "{cli} は更新中です。更新が終わったら、メッセージをもう一度送信してください。",
     "agent.media.changed": "チャットの保存中にファイルが変更されました。もう一度お試しください。",
     "agent.schedule.busy": "このチャットでは別のターンが実行中です。",
     "agent.schedule.running": "このチャットでスケジュール実行が進行中です。終了を待つか、停止してください。",

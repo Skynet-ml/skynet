@@ -52,6 +52,7 @@ except ImportError:  # Optional dep: tests/CI can run without the Scalar docs UI
     DocumentDownloadType = None  # type: ignore[assignment, misc]
     get_scalar_api_reference = None  # type: ignore[assignment]
 
+from ..async_tasks import closing_tasks
 from ..billing import (
     StripeBillingService,
     start_issuing_funding_sweeper,
@@ -65,7 +66,7 @@ from ..config import LOCAL_MODE_LOOPBACK_HOSTS, settings
 from ..connectors.registry import oauth_config_problems
 from ..error_reporting import capture_exception
 from ..exceptions import AppError
-from ..local import app_terminal
+from ..local import app_terminal, cli_update
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
 from ..notifications import configure_notification_preferences, start_notification_hold_sweeper
 from ..registry import ServiceRegistry
@@ -104,7 +105,6 @@ from .observability import (
 from .remote_mcp import mount_remote_mcp
 from .remote_mcp_repo import drain_judge_scores, register_repo_tools
 from .remote_mcp_routes import register_route_tools
-from .routers._helpers import closing_streams
 from .routers.account_data import create_account_data_router
 from .routers.account_security import create_account_security_router
 from .routers.accounts import create_accounts_router
@@ -112,6 +112,7 @@ from .routers.admin import create_admin_router
 from .routers.admin_dashboard import create_admin_dashboard_router
 from .routers.agent_history import create_agent_history_router
 from .routers.agent_ide_completion import create_agent_ide_completion_router
+from .routers.agent_instructions import create_agent_instructions_router
 from .routers.agent_settings import create_agent_settings_router
 from .routers.agent_tabs import create_agent_tabs_router
 from .routers.analytics import create_analytics_router
@@ -996,6 +997,7 @@ def create_app(
                     # First, because the Mac app kills a backend that takes too long to stop.
                     await asyncio.to_thread(app_terminal.close_all)
                     await asyncio.to_thread(quit_commands)
+                    await asyncio.to_thread(cli_update.stop_updates)
                     # A background judge score needs the app's database to store its outcome, so it ends first.
                     await asyncio.wait_for(
                         # The scores also ran while the scheduled chats finished, and the platform counts that time.
@@ -1009,9 +1011,8 @@ def create_app(
                     worker.stop(timeout=min(30.0, max(0.0, stop_at - loop.time())))
                 logger.info("Background worker stopped")
             # Not ``wait_for``: its cancel would reach the cut turns a second time, while they store their cost.
-            await asyncio.wait(
-                {loop.create_task(schedule_runner.stop()), *closing_streams}, timeout=max(0.0, stop_at - loop.time())
-            )
+            runner_stop = loop.create_task(schedule_runner.stop())
+            await asyncio.wait({runner_stop, *closing_tasks}, timeout=max(0.0, stop_at - loop.time()))
             for sweeper in (
                 queue_metrics_refresher,
                 orphan_sweeper,
@@ -1522,6 +1523,7 @@ def create_app(
     app.include_router(create_notifications_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_experience_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_model_privacy_router(job_store=job_store), tags=["Settings"])
+    app.include_router(create_agent_instructions_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_setup_billing_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_scorer_dependencies_router(job_store=job_store), tags=["Wizard"])
     app.include_router(create_datasets_router(job_store=job_store), tags=["Datasets"])

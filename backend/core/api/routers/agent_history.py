@@ -31,7 +31,6 @@ from sqlalchemy.orm import Session, load_only
 
 from ...config import settings
 from ...constants import WAKE_MARK
-from ...local import app_terminal
 from ...local.chat_providers.claude import LOST_CLI_CLOSED, open_background_calls
 from ...models import (
     BulkDeleteByIdsRequest,
@@ -42,7 +41,6 @@ from ...service_gateway.agents.attachment_sandbox import (
     local_workspace,
     rewrite_paths,
     sandbox_lifetime_seconds,
-    stop_chat_runner,
 )
 from ...service_gateway.agents.background_calls import (
     as_utc,
@@ -51,11 +49,11 @@ from ...service_gateway.agents.background_calls import (
     mark_changed,
     running_background_count,
 )
+from ...service_gateway.agents.chat_stop import stop_deleted_chat
 from ...service_gateway.agents.cli_turn import (
     CLI_FORK_FILE,
     CLI_SESSION_FILE,
     cli_turn_running,
-    end_chat_cli,
     read_cli_file,
     runs_in_background,
 )
@@ -695,7 +693,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             delete_chat_schedules(session, [conversation_id])
             session.delete(row)
             session.commit()
-        _stop_chat(conversation_id)
+        stop_deleted_chat(conversation_id)
 
     @router.post(
         "/agent/conversations/{conversation_id}/fork",
@@ -862,22 +860,10 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 deleted.append(conversation_id)
             session.commit()
         for conversation_id in deleted:
-            _stop_chat(conversation_id)
+            stop_deleted_chat(conversation_id)
         return BulkDeleteByIdsResponse(deleted=deleted, skipped=skipped)
 
     return router
-
-
-def _stop_chat(conversation_id: str) -> None:
-    """Stop everything that a deleted chat keeps running.
-
-    Args:
-        conversation_id: The chat.
-    """
-    # The runner's stop deletes the folder with the session file.
-    end_chat_cli(conversation_id)
-    stop_chat_runner(conversation_id)
-    app_terminal.close(conversation_id)
 
 
 def _end_lost_background_calls(detail: ConversationDetail) -> None:
@@ -913,7 +899,8 @@ def _end_lost_background_calls(detail: ConversationDetail) -> None:
 def _end_lost_shells(detail: ConversationDetail) -> None:
     """Fill in how a Skynet command stands when its row has no stored end.
 
-    A command that this process runs gets its newest output. The Mac app is
+    A command that this process runs gets its newest output and the time of
+    it, so the panel can tell an older read by the agent. The Mac app is
     one process, so a command that no table holds is lost. On the web another
     process can hold the runner, so such a command counts as running until
     its box is surely gone: one box lifetime after its turn was saved.
@@ -931,7 +918,13 @@ def _end_lost_shells(detail: ConversationDetail) -> None:
                 continue
             session = sessions.get(call.get("id"))
             if session is not None:
-                known = session.end() if session.done else {"backgroundOutput": session.last_output()}
+                # The time comes first, so the output holds everything that a read took before it.
+                at = int(datetime.now(UTC).timestamp() * 1000)
+                known = (
+                    session.end()
+                    if session.done
+                    else {"backgroundOutputAt": at, "backgroundOutput": session.last_output()}
+                )
             elif settings.local_mode:
                 known = {"backgroundEnd": "lost", "backgroundReason": LOST_APP_CLOSED}
             elif _aware(message.created_at) < box_gone:

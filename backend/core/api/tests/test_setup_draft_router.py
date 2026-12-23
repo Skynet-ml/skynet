@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -945,6 +945,52 @@ async def test_a_tool_that_writes_no_draft_takes_no_lease() -> None:
     assert _lease(engine)[0] == "page-a"
 
 
+def _serialize_store_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the turn's store calls one at a time.
+
+    The threads share one SQLite connection here, so one thread's rollback can
+    undo a write that another thread has not committed yet. On Postgres each
+    thread has its own connection.
+
+    Args:
+        monkeypatch: Pytest fixture.
+    """
+    lock = threading.RLock()
+
+    def _locked(call: Callable[..., Any]) -> Callable[..., Any]:
+        """Wrap a store call so that it runs under the lock.
+
+        Args:
+            call: The store call.
+
+        Returns:
+            The wrapped call.
+        """
+
+        def _run(*args: Any, **kwargs: Any) -> Any:
+            """Run the store call under the lock.
+
+            Args:
+                *args: The call's arguments.
+                **kwargs: The call's keyword arguments.
+
+            Returns:
+                The call's result.
+            """
+            with lock:
+                return call(*args, **kwargs)
+
+        return _run
+
+    for name in (
+        "_persist_assistant_turn",
+        "_write_activity",
+        "hold_agent_setup_lock",
+        "release_agent_setup_lock",
+    ):
+        monkeypatch.setattr(agent_mod, name, _locked(getattr(agent_mod, name)))
+
+
 @pytest.mark.usefixtures("no_embed")
 async def test_the_turn_heartbeat_renews_the_agent_lease(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each heartbeat after the first hold renews the agent's lease.
@@ -967,6 +1013,7 @@ async def test_the_turn_heartbeat_renews_the_agent_lease(monkeypatch: pytest.Mon
 
     monkeypatch.setattr(agent_mod, "ACTIVITY_BEAT_SECONDS", 0.02)
     monkeypatch.setattr(agent_mod, "hold_agent_setup_lock", _hold)
+    _serialize_store_calls(monkeypatch)
 
     async def _turn() -> AsyncIterator[dict[str, Any]]:
         """Start a setup write tool, wait for some heartbeats, then end the turn."""
@@ -1032,6 +1079,7 @@ async def test_a_stream_cancelled_by_its_task_group_still_frees_the_lease(monkey
     """
     _, engine, _ = _harness()
     monkeypatch.setattr(agent_mod, "ACTIVITY_BEAT_SECONDS", 0.02)
+    _serialize_store_calls(monkeypatch)
     tool_ended = anyio.Event()
 
     async def _turn() -> AsyncIterator[dict[str, Any]]:

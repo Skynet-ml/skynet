@@ -441,6 +441,17 @@ void it("opens a subagent's own chat in order, and goes back to the list", async
   assert.ok(host.querySelector('[data-section="active"]'));
 });
 
+void it("says in a lost subagent's own chat why it was lost", async () => {
+  const messages = savedTurn();
+  const lost = messages.flatMap((m) => m.toolCalls ?? []).find((c) => c.id === "sa-done")!;
+  lost.payload = { ...lost.payload, background: true, backgroundEnd: "lost", backgroundReason: "cli_closed" };
+  publish(messages);
+  const host = await mount(<Pane initial="sa-done" />);
+  const status = host.querySelector("header [data-status-label]")!;
+  assert.equal(status.getAttribute("data-status-label"), "lost");
+  assert.equal(status.querySelector("[data-reason]")!.textContent, msg("agent.background.reason.cli_closed"));
+});
+
 void it("shows a subagent's own to-do list calls in its chat", async () => {
   const messages = savedTurn();
   messages[1]!.toolCalls!.push(child("todo", "sa-done", { tool: "TodoWrite", reason: "2 to-dos" }));

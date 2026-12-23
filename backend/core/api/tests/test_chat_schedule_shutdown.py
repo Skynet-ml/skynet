@@ -98,6 +98,7 @@ class Turn:
     def __init__(self, on_event):
         self.on_event = on_event
         self.body_iterator = self.stream()
+        self.conversation_id = None
 
     async def stream(self):
         mark("turn")

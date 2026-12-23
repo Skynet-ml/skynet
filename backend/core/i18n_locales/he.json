@@ -217,6 +217,7 @@
     "dataset.library.forbidden": "אין לך הרשאה לבצע פעולה זו על ה{term.dataset}.",
     "agent.approval.unknown_call_id": "אין אישור ממתין ל-call_id שצוין.",
     "agent.cli.rollback_unavailable": "הספק הזה לא תומך בהחזרה של היסטוריית השיחה. פתחו שיחה חדשה במקום.",
+    "agent.cli.updating": "{cli} מתעדכן עכשיו. שלחו את ההודעה שוב כשהעדכון יסתיים.",
     "agent.media.changed": "קובץ השתנה בזמן שהצ'אט נשמר. נסו שוב.",
     "agent.schedule.busy": "כבר רץ תור אחר בצ'אט הזה.",
     "agent.schedule.running": "הרצה מתוזמנת עובדת כעת בצ'אט הזה. אפשר לחכות שתסתיים או לעצור אותה.",

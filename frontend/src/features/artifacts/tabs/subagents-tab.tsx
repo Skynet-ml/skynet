@@ -623,8 +623,11 @@ function SubagentDetail({
           </span>
           <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
             <span data-status-label={info.status} className="inline-flex shrink-0 items-center gap-1.5">
-              <StatusDot status={info.status} />
-              <span aria-hidden="true">{msg(BACKGROUND_STATES[info.status].label)}</span>
+              {/* The label reads the state out; the dot's own name would say it twice. */}
+              <span aria-hidden="true" className="inline-flex">
+                <StatusDot status={info.status} />
+              </span>
+              <BackgroundStateLabel state={info.status} reason={backgroundOf(entry.call).reason} />
             </span>
             {info.elapsedMs !== null && (
               <>

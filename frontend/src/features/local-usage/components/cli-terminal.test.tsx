@@ -145,6 +145,7 @@ async function withSetup(
         })),
       });
     }
+    if (url.endsWith("/local/cli-usage/updates")) return json({ updates: [] });
     // The panel's cost and token read: no report, so the page shows only the limits.
     if (url.includes("/local/cli-usage/tokens")) {
       return Promise.resolve(new Response("{}", { status: 404 }));
