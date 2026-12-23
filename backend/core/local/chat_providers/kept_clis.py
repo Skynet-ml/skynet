@@ -72,7 +72,8 @@ REPLY_SECONDS = 30.0
 # Stop acts only on a turn that streams: it stops the CLI, and the open calls are lost.
 # Cancel on an approval does the same, also in a turn that the CLI began by itself.
 # No row stops a CLI without the ends of its open calls: the turn gives them in its stream, and ``tell_lost``
-# between turns. Only a deleted chat and an app close tell nobody.
+# between turns. Only a deleted chat and an app close tell nobody; a chat with no end for its work reads
+# it as lost with the app.
 #
 # Claude Code follows the whole table. Codex (``takes_turns`` is false) is only ever open, and differs so:
 # - The end of its last task with a Stop stops it. Codex begins no turn about that end, so it has no owed or

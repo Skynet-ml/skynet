@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session, load_only
 
 from ...config import settings
 from ...constants import WAKE_MARK
-from ...local.chat_providers.kept_clis import LOST_CLI_CLOSED, open_background_calls
+from ...local.chat_providers.kept_clis import open_background_calls
 from ...models import (
     BulkDeleteByIdsRequest,
     BulkDeleteByIdsResponse,
@@ -855,9 +855,9 @@ def create_agent_history_router(*, job_store) -> APIRouter:
 
 
 def _end_lost_background_calls(detail: ConversationDetail) -> None:
-    """Show background work as lost when the CLI that ran it is gone.
+    """Show background work as lost when the app closed with the CLI that ran it.
 
-    A CLI that ends between turns, or with the app, reports no end for its work.
+    Any other end is stored: only an app close kills the kept CLIs and tells no chat.
 
     Args:
         detail: The chat, as the reader gets it. The stored rows do not change.
@@ -873,7 +873,7 @@ def _end_lost_background_calls(detail: ConversationDetail) -> None:
                     "payload": {
                         **(call.get("payload") or {}),
                         "backgroundEnd": "lost",
-                        "backgroundReason": LOST_CLI_CLOSED,
+                        "backgroundReason": LOST_APP_CLOSED,
                     },
                 }
                 if runs_in_background(call)

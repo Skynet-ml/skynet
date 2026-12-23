@@ -51,7 +51,7 @@ with (
     uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]), log_level="warning")
 """
 
-# The real app, response, save and signals. Only the turn's events are fake: a helper that works on.
+# The real app, response, save and signals. Only the turn's events are fake: a helper and a CLI's command work on.
 _TURN_SERVER = """
 import asyncio, sys
 from unittest.mock import patch
@@ -80,6 +80,7 @@ async def turn():
     yield _helper_start("a" * 12)
     if sys.argv[4] == "reply":
         yield {"event": "message_patch", "data": {"chunk": "The reply"}}
+    yield {"event": "tool_start", "data": {"id": "b", "tool": "Bash", "arguments": {}, "kind": "command"}}
     yield {"event": "tool_start", "data": {"id": "t", "tool": "lookup", "arguments": {}}}
     await asyncio.sleep(3600)
 
@@ -299,8 +300,8 @@ def test_agent_wait_does_not_keep_a_job_alive(server: _Server, tmp_path: Path, s
 
 @pytest.mark.parametrize("mode", ["local", "hosted"])
 @pytest.mark.parametrize("written", ["nothing", "reply"])
-def test_a_quit_stores_a_running_helper_as_lost(tmp_path: Path, mode: str, written: str) -> None:
-    """The stop signal cuts the open turn off: its helper is lost, as after a crash, and its other call failed."""
+def test_a_quit_stores_running_work_as_lost(tmp_path: Path, mode: str, written: str) -> None:
+    """The stop signal cuts the open turn off: its helper and command are lost, and its other call failed."""
     database = tmp_path / "chat.db"
     with (
         _running(tmp_path, _TURN_SERVER, mode, str(database), written) as server,
@@ -312,10 +313,15 @@ def test_a_quit_stores_a_running_helper_as_lost(tmp_path: Path, mode: str, writt
         ((content, stored),) = rows.execute(
             "SELECT content, tool_calls FROM agent_messages WHERE role = 'assistant'"
         ).fetchall()
-    helper, lookup = json.loads(stored)
+    helper, command, lookup = json.loads(stored)
     assert content == ("The reply" if written == "reply" else "")
     assert (helper["status"], helper["payload"]["backgroundEnd"], helper["payload"]["backgroundReason"]) == (
         "error",
+        "lost",
+        "app_closed",
+    )
+    assert (command["status"], command["payload"]["backgroundEnd"], command["payload"]["backgroundReason"]) == (
+        "done",
         "lost",
         "app_closed",
     )

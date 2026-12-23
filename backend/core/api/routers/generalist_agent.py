@@ -54,7 +54,7 @@ from ...constants import WAKE_MARK as _WAKE_MARK
 from ...local import cli_busy
 from ...local.chat_providers import registry
 from ...local.chat_providers.base import LEGACY_TRUST_MODES, BackgroundEnded
-from ...local.chat_providers.kept_clis import open_background_calls, woken
+from ...local.chat_providers.kept_clis import LOST_CLI_CLOSED, open_background_calls, woken
 from ...local.chat_providers.registry import is_host_cli_model
 from ...local.cli_catalog import RetiredEffort
 from ...models import ModelConfig
@@ -90,6 +90,7 @@ from ...service_gateway.agents.cli_turn import (
     get_subagent_stops,
     read_cli_file,
     rollback_refused,
+    runs_in_background,
     stop_cli_background_call,
 )
 from ...service_gateway.agents.code import _reply_language
@@ -110,7 +111,7 @@ from ...service_gateway.agents.generalist import (
     get_user_input_registry,
     run_generalist_agent,
 )
-from ...service_gateway.agents.local_command_runner import STOPPED_BY_USER, app_closing
+from ...service_gateway.agents.local_command_runner import LOST_APP_CLOSED, STOPPED_BY_USER, app_closing
 from ...service_gateway.agents.next_prompt import suggest_next_prompt
 from ...service_gateway.agents.steering import (
     STEER_APPLIED_EVENT,
@@ -2647,16 +2648,8 @@ async def _wrap_with_persistence(
             ):
                 # A call the close cut off never ends. Stored as running, a
                 # wizard write locked the reloaded wizard's fields for good.
-                ended_at = int(datetime.now(UTC).timestamp() * 1000)
-                for call in tool_calls.values():
-                    if call["status"] != "running":
-                        continue
-                    if call["tool"] == SUBAGENT_TOOL and app_closing():
-                        # The same end as after a crash, when no reply is stored.
-                        call.update(lost_calls([call])[0])
-                    else:
-                        call["status"] = "error"
-                        call["endedAt"] = ended_at
+                held = background_ends.held() if background_ends is not None else []
+                _end_cut_calls(tool_calls, {end["data"]["id"] for end in held})
                 try:
                     await _do_persist("".join(assistant_buf))
                 finally:
@@ -2761,6 +2754,43 @@ def _mark_stopped(tool_calls: dict[str, dict[str, Any]]) -> None:
         if _take_stopped(call_id) and call["status"] != "running":
             call["status"] = "done"
             call["payload"] = {**(call.get("payload") or {}), "stopped": True}
+
+
+def _end_cut_calls(tool_calls: dict[str, dict[str, Any]], known: set[str]) -> None:
+    """End the calls that are still open when a turn is cut off or fails.
+
+    Work that a CLI still ran when the app closed is lost, as after a normal reply. A stop and a failure
+    store their reason now: a later read takes background work with no end for work that the app close ended.
+
+    Args:
+        tool_calls: The turn's stored calls, by id; changed in place.
+        known: The calls whose background work has an end that waits for this reply.
+    """
+    ended_at = int(datetime.now(UTC).timestamp() * 1000)
+    closing = app_closing()
+    settled = known | open_background_calls()
+    for call_id, call in tool_calls.items():
+        if call["status"] == "running":
+            # A stop that the CLI confirmed is the call's true end, also while the app closes.
+            lost = closing and call_id not in _STOPPED_CALLS
+            if lost and call["tool"] == SUBAGENT_TOOL:
+                # The same end as after a crash, when no reply is stored.
+                call.update(lost_calls([call])[0])
+                continue
+            call["endedAt"] = ended_at
+            if lost and (call.get("payload") or {}).get("kind") in ("command", "subagent"):
+                call["status"] = "done"
+                call["payload"] = {**call["payload"], "result": "", "background": True}
+            else:
+                call["status"] = "error"
+        payload = call.get("payload") or {}
+        if runs_in_background(call) and not payload.get("backgroundEnd") and call_id not in settled:
+            call["payload"] = {
+                **payload,
+                "backgroundEnd": "lost",
+                "backgroundEndedAt": ended_at,
+                "backgroundReason": LOST_APP_CLOSED if closing else LOST_CLI_CLOSED,
+            }
 
 
 def _add_transcript(call: dict[str, Any] | None, name: str, data: dict[str, Any], tools: int) -> None:

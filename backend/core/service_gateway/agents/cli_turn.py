@@ -113,6 +113,7 @@ from ...local.chat_providers.kept_clis import (
     LOST_ENDS_WITH_REPLY,
     LOST_NEXT_MESSAGE,
     LOST_SETTINGS_CHANGED,
+    LOST_TURN_ENDED,
     end_before_turn,
     end_session,
     running_background_calls,
@@ -131,7 +132,7 @@ from .deferred_tools import (
     proxied_call,
     search_text,
 )
-from .local_command_runner import END_OUTPUT_CHARS, chat_deleted, mark_chat_deleted
+from .local_command_runner import END_OUTPUT_CHARS, LOST_APP_CLOSED, app_closing, chat_deleted, mark_chat_deleted
 from .pi_bridge import _TURN_STOP, _LoopbackServer
 from .pi_react import CONCURRENT_TOOLS, _in_thread
 from .skills import SKILL_TOOL
@@ -909,14 +910,17 @@ def running_cli_calls(conversation_id: str) -> set[str]:
 def background_end_data(event: BackgroundEnded) -> dict[str, Any]:
     """Build the ``background_end`` event's data.
 
+    An app close also ends the CLIs, so work that is lost with its CLI then is lost with the app.
+
     Args:
         event: The end of the background work.
 
     Returns:
         The call's id, the outcome, and the payload keys of what else is known.
     """
+    closed = event.outcome == "lost" and event.reason in (LOST_CLI_CLOSED, LOST_TURN_ENDED) and app_closing()
     known = {
-        "backgroundReason": event.reason,
+        "backgroundReason": LOST_APP_CLOSED if closed else event.reason,
         "backgroundExitCode": event.exit_code,
         "backgroundOutput": event.output or None,
         "backgroundReport": event.report or None,
