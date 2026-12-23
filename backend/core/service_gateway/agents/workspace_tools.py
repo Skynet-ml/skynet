@@ -1294,7 +1294,7 @@ def workspace_tools(
             files of the patch stay changed.
 
         Raises:
-            asyncio.CancelledError: When the turn stops; the copy's commands end first.
+            asyncio.CancelledError: When the turn stops; the copy's commands end too.
         """
         workspace = await folder_shell()
         if isinstance(workspace, str):

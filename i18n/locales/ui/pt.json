@@ -5053,6 +5053,7 @@
   "agent.background.unnamed_shell": "Comando em segundo plano",
   "agent.background.stop_failed": "Não foi possível parar esta tarefa. Ela ainda pode estar em execução.",
   "agent.background.reason.app_closed": "o app foi fechado",
+  "agent.background.reason.chat_closed": "o chat foi fechado",
   "agent.background.reason.chat_rewound": "o chat voltou atrás",
   "agent.background.reason.cli_closed": "a CLI foi fechada",
   "agent.background.reason.ends_with_reply": "esta CLI encerra o trabalho com a resposta",

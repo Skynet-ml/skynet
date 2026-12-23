@@ -5053,6 +5053,7 @@
   "agent.background.unnamed_shell": "أمر في الخلفية",
   "agent.background.stop_failed": "تعذّر إيقاف هذه المهمة. ربما لا تزال قيد التشغيل.",
   "agent.background.reason.app_closed": "أُغلق التطبيق",
+  "agent.background.reason.chat_closed": "أُغلقت المحادثة",
   "agent.background.reason.chat_rewound": "عادت المحادثة إلى نقطة سابقة",
   "agent.background.reason.cli_closed": "أُغلقت أداة CLI",
   "agent.background.reason.ends_with_reply": "تُنهي أداة CLI هذه عملها مع ردّها",

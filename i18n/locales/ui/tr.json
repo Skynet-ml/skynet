@@ -5053,6 +5053,7 @@
   "agent.background.unnamed_shell": "Arka plan komutu",
   "agent.background.stop_failed": "Bu görev durdurulamadı. Hâlâ çalışıyor olabilir.",
   "agent.background.reason.app_closed": "uygulama kapandı",
+  "agent.background.reason.chat_closed": "sohbet kapandı",
   "agent.background.reason.chat_rewound": "sohbet geri alındı",
   "agent.background.reason.cli_closed": "CLI kapandı",
   "agent.background.reason.ends_with_reply": "bu CLI işini yanıtıyla birlikte bitirir",

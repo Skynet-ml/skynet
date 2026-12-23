@@ -5053,6 +5053,7 @@
   "agent.background.unnamed_shell": "Фоновая команда",
   "agent.background.stop_failed": "Не удалось остановить задачу. Возможно, она ещё выполняется.",
   "agent.background.reason.app_closed": "приложение закрылось",
+  "agent.background.reason.chat_closed": "чат закрылся",
   "agent.background.reason.chat_rewound": "чат вернулся назад",
   "agent.background.reason.cli_closed": "CLI закрылся",
   "agent.background.reason.ends_with_reply": "этот CLI завершает работу вместе с ответом",

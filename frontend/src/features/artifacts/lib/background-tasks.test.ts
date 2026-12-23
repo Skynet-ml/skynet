@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
@@ -202,6 +203,55 @@ void describe("listBackgroundShells", () => {
     assert.equal(backgroundReasonLabel("ends_with_reply"), "agent.background.reason.ends_with_reply");
     assert.equal(backgroundReasonLabel("next_message"), "agent.background.reason.next_message");
     assert.equal(backgroundReasonLabel("user"), null, "the state says it");
+  });
+
+  void it("names every reason for lost work that the backend knows, in every base language", () => {
+    const core = new URL("../../../../../backend/core/", import.meta.url);
+    const reasons = new Set<string>();
+    for (const path of readdirSync(core, { recursive: true, encoding: "utf8" })) {
+      if (!path.endsWith(".py") || path.split("/").includes("tests")) continue;
+      const source = readFileSync(new URL(path, core), "utf8");
+      for (const [, reason] of source.matchAll(/^LOST_[A-Z_]+ = "([a-z_]+)"$/gm)) reasons.add(reason!);
+    }
+    assert.ok(reasons.has("chat_closed") && reasons.has("turn_ended"), "both files with reasons are read");
+    const missing = [...reasons].filter((reason) => backgroundReasonLabel(reason) === null);
+    assert.deepEqual(missing, [], "reasons without a label");
+
+    const catalogs = new URL("../../../../../i18n/locales/ui/", import.meta.url);
+    // A regional catalog holds only what differs from its base.
+    const base = readdirSync(catalogs).filter((name) => /^([a-z]+|zh-Hans)\.json$/.test(name));
+    assert.equal(base.length, 17);
+    for (const name of base) {
+      const texts = JSON.parse(readFileSync(new URL(name, catalogs), "utf8")) as Record<string, string>;
+      const untold = [...reasons].filter((reason) => !texts[backgroundReasonLabel(reason)!]);
+      assert.deepEqual(untold, [], name);
+    }
+  });
+
+  void it("keeps saved output and a saved end over an older read, and takes a newer read", () => {
+    const start = call("a", "exec_command", { cmd: "make" }, "Process running with session ID 1\nOutput:\nFIRST", T0);
+    const read = (id: string, text: string, at: number) => call(id, "write_stdin", { session_id: 1 }, text, at);
+    const running = "Process running with session ID 1\nOutput:\n";
+    const old = read("r1", `${running}MID`, T0 + 1_000);
+    const facts = (payload: Record<string, unknown>, ...reads: AgentToolCall[]) => {
+      const { state, output, endedAt, reason } = listBackgroundShells(
+        turn({ ...start, payload: { ...start.payload, ...payload } }, ...reads),
+      )[0]!;
+      return [state, output, endedAt, reason];
+    };
+
+    const live = { backgroundOutput: "SAVED", backgroundOutputAt: T0 + 5_000 };
+    assert.deepEqual(facts(live, old), ["running", "SAVED", null, null]);
+    assert.deepEqual(facts(live, old, read("r2", `${running}LATER`, T0 + 6_000)), ["running", "LATER", null, null]);
+    // A read that saw the end is the last one, also when the browser's clock is behind.
+    const last = read("r3", "Process exited with code 0\nOutput:\nFINAL", T0 + 2_000);
+    assert.deepEqual(facts(live, last), ["done", "FINAL", T0 + 2_100, null]);
+
+    const lost = { backgroundEnd: "lost", backgroundReason: "app_closed" };
+    const saved = { ...lost, backgroundOutput: "LAST", backgroundEndedAt: T0 + 9_000 };
+    const unknown = read("r4", "Unknown session 1", T0 + 9_500);
+    assert.deepEqual(facts(saved, old, unknown), ["lost", "LAST", T0 + 9_000, "app_closed"]);
+    assert.deepEqual(facts(lost, old, unknown), ["lost", "MID", T0 + 9_600, "app_closed"], "no saved time or output");
   });
 
   void it("tells a subagent that works on after its launch from one that ended", () => {

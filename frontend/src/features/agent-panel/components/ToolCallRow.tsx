@@ -60,7 +60,7 @@ interface ToolCallRowProps {
   /** A subagent's own calls; their presence marks the row as a subagent. */
   subagentCalls?: readonly AgentToolCall[];
   /** The background shell that this call started, as the Background tab lists it. */
-  shell?: Pick<BackgroundWork, "state" | "reason">;
+  shell?: Pick<BackgroundWork, "state" | "reason" | "exitCode" | "output">;
   /** Stops a running subagent; the open row shows the action. Pass it only while a stop can work. */
   onStop?: () => void;
   /** Opens the subagent's own chat in the Subagents tab; the open row shows the action. */
@@ -122,9 +122,10 @@ export function ToolCallRow({
   const commandBox = command && (!hasResult || exec) && (
     <CommandBox
       command={command}
-      output={exec?.output || liveOutput || (backgroundOf(call).output ?? "")}
-      exitCode={exec?.exitCode ?? cliExitCode}
-      isError={isError}
+      // The call's own result tells only how a background command started.
+      output={shell ? (shell.output ?? "") : exec?.output || liveOutput || (backgroundOf(call).output ?? "")}
+      exitCode={shell ? shell.exitCode : (exec?.exitCode ?? cliExitCode)}
+      isError={isError || shell?.state === "failed"}
     />
   );
   // A local CLI's file-change item opens to each file's diff.

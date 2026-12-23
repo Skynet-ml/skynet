@@ -5053,6 +5053,7 @@
   "agent.background.unnamed_shell": "バックグラウンドコマンド",
   "agent.background.stop_failed": "このタスクを停止できませんでした。まだ実行中の可能性があります。",
   "agent.background.reason.app_closed": "アプリが終了",
+  "agent.background.reason.chat_closed": "チャットが終了",
   "agent.background.reason.chat_rewound": "チャットが巻き戻された",
   "agent.background.reason.cli_closed": "CLIが終了",
   "agent.background.reason.ends_with_reply": "このCLIは返信と同時に作業を終了",

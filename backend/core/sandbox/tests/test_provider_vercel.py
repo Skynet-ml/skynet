@@ -4371,3 +4371,22 @@ async def test_a_cancel_of_one_waiter_keeps_the_copy_for_the_other(client: FakeC
     assert [created["image"] for created in client.create_kwargs] == [_VCR_IMAGE]
     assert vercel._COPYING == {}
     await second_env.stop()
+
+
+def test_a_cancel_after_the_group_write_starts_no_command(tmp_path: Path) -> None:
+    """A cancel that comes between the two looks of the group script still keeps the command from starting."""
+    group, ran = tmp_path / "group", tmp_path / "ran"
+    # The script waits in its write until the pipe has a reader, which is after its first look.
+    os.mkfifo(group)
+    script = subprocess.Popen(["/bin/bash", "-c", vercel.GROUP_SCRIPT, str(group), "/usr/bin/touch", str(ran)])
+    try:
+        time.sleep(1)
+        assert script.poll() is None
+        (tmp_path / "group.cancel").touch()
+        with group.open() as written:
+            assert int(written.read()) == script.pid
+        assert script.wait(10) == 1
+        assert not ran.exists()
+    finally:
+        script.kill()
+        script.wait()

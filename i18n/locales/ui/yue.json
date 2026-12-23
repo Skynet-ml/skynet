@@ -5053,6 +5053,7 @@
   "agent.background.unnamed_shell": "背景指令",
   "agent.background.stop_failed": "停唔到呢個工作，佢可能仲喺度執行。",
   "agent.background.reason.app_closed": "應用程式已關閉",
+  "agent.background.reason.chat_closed": "對話已關閉",
   "agent.background.reason.chat_rewound": "對話已返回之前",
   "agent.background.reason.cli_closed": "CLI 已關閉",
   "agent.background.reason.ends_with_reply": "呢個 CLI 會喺回覆完結時結束工作",

@@ -55,7 +55,7 @@ from ...local.folder_tree import (
 from ...local.picked_folders import is_picked
 from ...models.blackbox import DRAFT_FILE_BYTES, clean_draft_path
 from .apply_patch import apply_patch, remove_inside, write_inside
-from .local_command_runner import LocalCommandRunner
+from .local_command_runner import LOST_CHAT_CLOSED, LocalCommandRunner
 from .local_egress_proxy import LocalEgressProxy, SetupSecret
 from .repo_browser import LOCAL_FOLDER_READ_BYTES
 
@@ -294,6 +294,7 @@ class FolderWorkspace:
         self.session = session
         self.folder = session / COPY_DIR
         self._lock = threading.Lock()
+        self._stops: list[threading.Thread] = []
         self.closed = False
         self._attachments = attachments
         self._held: set[str] = set()
@@ -603,14 +604,34 @@ class FolderWorkspace:
             return "\n".join(apply_patch(self.folder, patch))
 
     def stop_commands(self) -> None:
-        """End every running command of the chat, for the Stop button."""
-        self.runner.close()
+        """End every running command of the chat, for the Stop button, without a wait for the end.
+
+        :meth:`wait_stops` waits for it.
+        """
+        # Taken out here, not on the thread, so a command that the next turn starts is never one of them.
+        sessions = self.runner.all()
+
+        def end() -> None:
+            """End the commands."""
+            for session in sessions:
+                self.runner.stop(session, LOST_CHAT_CLOSED)
+
+        # Each kill lists the processes, which must not hold the event loop.
+        thread = threading.Thread(target=end, name="folder-stop", daemon=True)
+        thread.start()
+        self._stops = [*(stop for stop in self._stops if stop.is_alive()), thread]
+
+    def wait_stops(self) -> None:
+        """Wait until the commands of every earlier :meth:`stop_commands` got their kill."""
+        for stop in self._stops:
+            stop.join()
 
     def close(self) -> None:
         """End the commands, stop the proxy and delete the copy."""
         with self._lock:
             self.closed = True
         self.runner.close()
+        self.wait_stops()
         self._egress.stop()
         shutil.rmtree(self.session, ignore_errors=True)
 
@@ -696,6 +717,8 @@ def open_workspace(
             _ABORTED.discard(key)
             found = _WORKSPACES.get(key)
         if found is not None and not found.closed and found.source == folder and not found.source_changed():
+            # A stopped command of the last turn must not write into the copy that this turn reads.
+            found.wait_stops()
             return found, False
         if found is not None:
             with _LOCK:
