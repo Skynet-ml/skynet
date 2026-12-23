@@ -182,22 +182,27 @@ export function WaitedAgentsBody({
 // A host's bare word for "it went out", which a sent message already says.
 const SENT_RE = /^(ok|okay|done|sent|success)[.!]?$/i;
 
+/** What came of a message; empty when it only says that the message went out, or repeats it. */
+export function messageStatus({ text, outcome, failed }: { text: string; outcome: string; failed: boolean }): string {
+  const told = outcome.trim();
+  return !failed && (SENT_RE.test(told) || told === text.trim()) ? "" : told;
+}
+
 /**
  * A message to an agent: its text in a quiet block, and what came of it as a
- * status line. `to` or `text` is empty when the line above shows it.
+ * status line. A part is empty when the line above shows it or it says nothing new.
  */
 export function MessageBody({
   to,
   text,
-  outcome,
+  status,
   failed,
 }: {
   to: string;
   text: string;
-  outcome: string;
+  status: string;
   failed: boolean;
 }) {
-  const status = !failed && (SENT_RE.test(outcome.trim()) || outcome.trim() === text.trim()) ? "" : outcome;
   return (
     <div className="flex min-w-0 flex-col gap-1.5" data-testid="tool-native-message">
       {to && (
@@ -218,7 +223,7 @@ export function MessageBody({
             failed ? "text-[var(--status-failed)]" : "text-muted-foreground/70",
           )}
         >
-          {parseJsonText(outcome) ? <AgentText text={outcome} /> : outcome}
+          {parseJsonText(status) ? <AgentText text={status} /> : status}
         </div>
       )}
     </div>

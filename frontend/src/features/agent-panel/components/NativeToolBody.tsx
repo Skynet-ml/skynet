@@ -92,11 +92,12 @@ export function nativeToolCard({
     case "todo":
       return <Checklist items={view.items} />;
     case "questions": {
-      // With several questions the line names the first only, so each group keeps its own.
-      const [only] = view.items.length === 1 ? view.items : [];
-      const shown = only !== undefined && inRow(only.question);
+      // The line names the first question only, so the others keep theirs.
+      const [first] = view.items;
+      const shown = first !== undefined && inRow(first.question);
+      const only = view.items.length === 1;
       const waiting = status === "running";
-      if (shown && waiting && !only.options.length && !only.answer && !view.declined && !view.note) return null;
+      if (shown && only && waiting && !first.options.length && !first.answer && !view.declined && !view.note) return null;
       return (
         <div className="flex min-w-0 flex-col gap-2" data-testid="tool-native-questions">
           {view.declined && <p>{msg("agent.choices.declined")}</p>}
