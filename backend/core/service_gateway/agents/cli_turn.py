@@ -1681,7 +1681,9 @@ async def run_host_cli_turn(
             held.enter_context(cli_busy.turn(factory.provider_id))
         except cli_busy.CliUpdatingError as exc:
             raise ServiceError(
-                f"{factory.label} is updating now. Send the message again when the update ends."
+                f"{factory.label} is updating now. Send the message again when the update ends.",
+                code="agent.cli.updating",
+                params={"cli": factory.label},
             ) from exc
         # After the update check: a CLI can be missing for a moment while its updater replaces it.
         if not await asyncio.to_thread(factory.available):

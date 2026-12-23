@@ -3944,7 +3944,7 @@
   "localUsage.updateProgress": "正在下载 {cli}：{done} / {total}（{percent}）",
   "localUsage.updateFailed": "无法更新 {cli}。请稍后重试。",
   "localUsage.updated": "{cli} 现在是 {version} 版本。",
-  "localUsage.updateBusy": "{cli} 正在对话中工作。请在本轮结束后更新。",
+  "localUsage.updateBusy": "{cli} 正在对话中工作。请在本轮和后台任务结束后更新。如需立即结束，请停止本轮，或在对话中让 {cli} 停止任务。",
   "localUsage.updateUnchanged": "更新已结束，但 {cli} 仍是 {version} 版本。",
   "localUsage.updateTimeout": "{cli} 更新耗时过长，已停止。",
   "localUsage.updateUnknown": "无法检查 {cli} 是否有新版本。",

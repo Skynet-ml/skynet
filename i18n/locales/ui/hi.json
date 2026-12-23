@@ -3944,7 +3944,7 @@
   "localUsage.updateProgress": "{cli} डाउनलोड हो रहा है: {total} में से {done} ({percent})",
   "localUsage.updateFailed": "{cli} अपडेट नहीं हो सका। बाद में फिर कोशिश करें।",
   "localUsage.updated": "{cli} अब संस्करण {version} पर है।",
-  "localUsage.updateBusy": "{cli} एक चैट में काम कर रहा है। टर्न खत्म होने पर इसे अपडेट करें।",
+  "localUsage.updateBusy": "{cli} एक चैट में काम कर रहा है। इसका टर्न और बैकग्राउंड कार्य खत्म होने पर इसे अपडेट करें। इन्हें अभी खत्म करने के लिए टर्न रोकें, या चैट में {cli} से उसके कार्य रोकने को कहें।",
   "localUsage.updateUnchanged": "अपडेट पूरा हुआ, लेकिन {cli} अब भी संस्करण {version} पर है।",
   "localUsage.updateTimeout": "{cli} के अपडेट में बहुत समय लगा, इसलिए उसे रोक दिया गया।",
   "localUsage.updateUnknown": "{cli} के नए संस्करण की जाँच नहीं हो सकी।",

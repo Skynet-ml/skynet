@@ -4171,7 +4171,7 @@
   "localUsage.updateProgress": "מוריד את {cli}: {done} מתוך {total} ({percent})",
   "localUsage.updateFailed": "העדכון של {cli} נכשל. נסו שוב מאוחר יותר.",
   "localUsage.updated": "{cli} עכשיו בגרסה {version}.",
-  "localUsage.updateBusy": "{cli} עובד עכשיו בצ'אט. עדכנו אותו כשהתור יסתיים.",
+  "localUsage.updateBusy": "{cli} עובד עכשיו בצ'אט. עדכנו אותו כשהתור ומשימות הרקע שלו יסתיימו. כדי לסיים אותם עכשיו, עצרו את התור, או בקשו מ-{cli} בצ'אט לעצור את המשימות.",
   "localUsage.updateUnchanged": "העדכון הסתיים, אבל {cli} עדיין בגרסה {version}.",
   "localUsage.updateTimeout": "העדכון של {cli} נמשך יותר מדי זמן ולכן נעצר.",
   "localUsage.updateUnknown": "לא ניתן לבדוק אם יש גרסה חדשה יותר של {cli}.",

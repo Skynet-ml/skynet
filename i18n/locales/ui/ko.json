@@ -3944,7 +3944,7 @@
   "localUsage.updateProgress": "{cli} 다운로드 중: {total} 중 {done} ({percent})",
   "localUsage.updateFailed": "{cli}을(를) 업데이트하지 못했습니다. 나중에 다시 시도하세요.",
   "localUsage.updated": "{cli}의 버전이 이제 {version}입니다.",
-  "localUsage.updateBusy": "{cli}이(가) 채팅에서 작업 중입니다. 턴이 끝나면 업데이트하세요.",
+  "localUsage.updateBusy": "{cli}이(가) 채팅에서 작업 중입니다. 턴과 백그라운드 작업이 끝나면 업데이트하세요. 지금 끝내려면 턴을 중지하거나 채팅에서 {cli}에 작업 중지를 요청하세요.",
   "localUsage.updateUnchanged": "업데이트가 끝났지만 {cli}의 버전은 아직 {version}입니다.",
   "localUsage.updateTimeout": "{cli} 업데이트가 너무 오래 걸려 중지했습니다.",
   "localUsage.updateUnknown": "{cli}의 새 버전을 확인할 수 없습니다.",

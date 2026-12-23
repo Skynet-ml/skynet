@@ -3944,7 +3944,7 @@
   "localUsage.updateProgress": "Baixando {cli}: {done} de {total} ({percent})",
   "localUsage.updateFailed": "Não foi possível atualizar {cli}. Tente novamente mais tarde.",
   "localUsage.updated": "O {cli} está agora na versão {version}.",
-  "localUsage.updateBusy": "O {cli} está a trabalhar num chat. Atualize-o quando o turno terminar.",
+  "localUsage.updateBusy": "O {cli} está a trabalhar num chat. Atualize-o quando o turno e as tarefas em segundo plano terminarem. Para os terminar agora, pare o turno ou peça ao {cli} no chat que pare as tarefas.",
   "localUsage.updateUnchanged": "A atualização terminou, mas o {cli} continua na versão {version}.",
   "localUsage.updateTimeout": "A atualização do {cli} demorou demasiado e foi interrompida.",
   "localUsage.updateUnknown": "Não foi possível verificar se existe uma versão mais recente do {cli}.",

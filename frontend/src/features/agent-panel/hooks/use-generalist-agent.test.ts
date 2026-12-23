@@ -22,6 +22,8 @@ const stubs: Record<string, string> = {
     "export const rememberComposerPick = () => {};",
   "@/shared/lib/messages": "export const msg = (k) => k; export const formatMsg = (k) => k;",
   "@/shared/lib/i18n": "export const I18N_KEY = { BILLING_INSUFFICIENT_FUNDS: 'funds' };",
+  "@/shared/lib/user-error":
+    "export const knownErrorCodeMessage = (c, p) => (c === 'agent.cli.updating' ? `${c}:${p?.cli}` : undefined);",
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
   "@/shared/lib/runtime-env": "export const isLocalMode = () => true;",
   "@/shared/lib/api":
@@ -109,6 +111,25 @@ async function mount() {
 }
 
 const done = { assistant_message: "hi", model: null, served_model: null, stats: null };
+
+test("a refusal shows the translation of its code, or the server's text", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    for (const [args, shown] of [
+      [["Codex is updating now.", "agent.cli.updating", { cli: "Codex" }], "agent.cli.updating:Codex"],
+      // A refusal of the request itself has no params, so its template would show an empty placeholder.
+      [["Codex is updating now.", "agent.cli.updating"], "Codex is updating now."],
+      [["Something else.", "agent.cli.unknown", {}], "Something else."],
+      [["No credit.", "funds", {}], "agent.error.insufficient_funds"],
+    ] as const) {
+      await act(() => agent().send("go"));
+      await act(() => calls.at(-1)!.handlers.onError!(...args));
+      assert.equal(agent().error, shown);
+    }
+  } finally {
+    await unmount();
+  }
+});
 
 test("an error after done leaves the next turn untouched", async () => {
   const { agent, calls, act, unmount } = await mount();

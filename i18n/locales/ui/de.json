@@ -3944,7 +3944,7 @@
   "localUsage.updateProgress": "{cli} wird geladen: {done} von {total} ({percent})",
   "localUsage.updateFailed": "{cli} konnte nicht aktualisiert werden. Versuche es später erneut.",
   "localUsage.updated": "{cli} hat jetzt Version {version}.",
-  "localUsage.updateBusy": "{cli} arbeitet gerade in einem Chat. Aktualisiere es, wenn der Durchgang endet.",
+  "localUsage.updateBusy": "{cli} arbeitet gerade in einem Chat. Aktualisiere es, wenn der Durchgang und die Hintergrundaufgaben enden. Um sie jetzt zu beenden, stoppe den Durchgang oder bitte {cli} im Chat, die Aufgaben zu stoppen.",
   "localUsage.updateUnchanged": "Die Aktualisierung ist beendet, aber {cli} hat noch Version {version}.",
   "localUsage.updateTimeout": "Die Aktualisierung von {cli} dauerte zu lange und wurde beendet.",
   "localUsage.updateUnknown": "Es konnte nicht geprüft werden, ob es eine neuere Version von {cli} gibt.",

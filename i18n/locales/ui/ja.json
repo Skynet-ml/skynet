@@ -3944,7 +3944,7 @@
   "localUsage.updateProgress": "{cli} をダウンロード中: {total} 中 {done}（{percent}）",
   "localUsage.updateFailed": "{cli} を更新できませんでした。後でもう一度お試しください。",
   "localUsage.updated": "{cli} はバージョン {version} になりました。",
-  "localUsage.updateBusy": "{cli} はチャットで作業中です。ターンが終わったら更新してください。",
+  "localUsage.updateBusy": "{cli} はチャットで作業中です。ターンとバックグラウンドタスクが終わったら更新してください。今すぐ終わらせるには、ターンを停止するか、チャットで {cli} にタスクの停止を依頼してください。",
   "localUsage.updateUnchanged": "更新は終了しましたが、{cli} はまだバージョン {version} です。",
   "localUsage.updateTimeout": "{cli} の更新に時間がかかりすぎたため、停止しました。",
   "localUsage.updateUnknown": "{cli} の新しいバージョンを確認できませんでした。",

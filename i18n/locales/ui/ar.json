@@ -3944,7 +3944,7 @@
   "localUsage.updateProgress": "جارٍ تنزيل {cli}: {done} من {total} ({percent})",
   "localUsage.updateFailed": "تعذّر تحديث {cli}. حاول مرة أخرى لاحقًا.",
   "localUsage.updated": "أصبح {cli} الآن بالإصدار {version}.",
-  "localUsage.updateBusy": "{cli} يعمل الآن في محادثة. حدّثه عندما ينتهي الدور.",
+  "localUsage.updateBusy": "{cli} يعمل الآن في محادثة. حدّثه عندما ينتهي دوره ومهامه في الخلفية. لإنهائها الآن، أوقف الدور، أو اطلب من {cli} في المحادثة إيقاف مهامه.",
   "localUsage.updateUnchanged": "انتهى التحديث، لكن {cli} ما زال بالإصدار {version}.",
   "localUsage.updateTimeout": "استغرق تحديث {cli} وقتًا طويلًا، لذلك أُوقف.",
   "localUsage.updateUnknown": "تعذّر التحقق من وجود إصدار أحدث من {cli}.",

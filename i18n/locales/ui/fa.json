@@ -3944,7 +3944,7 @@
   "localUsage.updateProgress": "در حال دانلود {cli}: {done} از {total} ({percent})",
   "localUsage.updateFailed": "به‌روزرسانی {cli} انجام نشد. بعداً دوباره امتحان کنید.",
   "localUsage.updated": "نسخهٔ {cli} اکنون {version} است.",
-  "localUsage.updateBusy": "{cli} در یک گفتگو مشغول کار است. پس از پایان نوبت آن را به‌روزرسانی کنید.",
+  "localUsage.updateBusy": "{cli} در یک گفتگو مشغول کار است. پس از پایان نوبت و کارهای پس‌زمینه‌اش آن را به‌روزرسانی کنید. برای پایان دادن به آن‌ها، نوبت را متوقف کنید یا در گفتگو از {cli} بخواهید کارهایش را متوقف کند.",
   "localUsage.updateUnchanged": "به‌روزرسانی پایان یافت، اما نسخهٔ {cli} هنوز {version} است.",
   "localUsage.updateTimeout": "به‌روزرسانی {cli} بیش از حد طول کشید و متوقف شد.",
   "localUsage.updateUnknown": "بررسی نسخهٔ جدیدتر {cli} ممکن نشد.",

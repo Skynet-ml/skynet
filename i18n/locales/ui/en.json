@@ -4171,7 +4171,7 @@
   "localUsage.updateProgress": "Downloading {cli}: {done} of {total} ({percent})",
   "localUsage.updateFailed": "Could not update {cli}. Try again later.",
   "localUsage.updated": "{cli} is now version {version}.",
-  "localUsage.updateBusy": "{cli} is working in a chat. Update it when the turn ends.",
+  "localUsage.updateBusy": "{cli} is working in a chat. Update it when its turn and background tasks end. To end them now, stop the turn, or ask {cli} in the chat to stop its tasks.",
   "localUsage.updateUnchanged": "The update ended, but {cli} is still version {version}.",
   "localUsage.updateTimeout": "The {cli} update took too long, so it was stopped.",
   "localUsage.updateUnknown": "Could not check for a newer {cli} version.",

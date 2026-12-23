@@ -2313,8 +2313,9 @@ async def test_a_turn_and_an_update_of_one_cli_never_overlap(monkeypatch: pytest
     factory = _install(monkeypatch, script)
     assert cli_busy.begin_update("fake")
     try:
-        with pytest.raises(ServiceError, match="is updating now"):
+        with pytest.raises(ServiceError, match="is updating now") as caught:
             await _turn(tmp_path, [])
+        assert (caught.value.code, caught.value.params) == ("agent.cli.updating", {"cli": factory.label})
         assert not await cli_turn.prewarm_host_cli("fake/m1", ChatMode.AUTO, cli_turn.CliTurnSettings())
     finally:
         cli_busy.end_update("fake")

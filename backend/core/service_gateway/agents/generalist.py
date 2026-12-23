@@ -6803,6 +6803,20 @@ def _turn_error_payload(exc: BaseException) -> dict[str, str]:
     return payload
 
 
+def _service_error_payload(exc: ServiceError) -> dict[str, Any]:
+    """Build the ``error`` event data for a refused turn.
+
+    Args:
+        exc: The refusal. Its ``details`` are internal, so they stay out.
+
+    Returns:
+        The text, plus the i18n code and its params when the refusal has them.
+    """
+    if exc.code is None:
+        return {"error": str(exc)}
+    return {"error": str(exc), "code": exc.code, "params": exc.params or {}}
+
+
 def build_turn_lm(model_config: ModelConfig | None) -> Any:
     """Build the metered LM that a chat turn runs on.
 
@@ -7000,7 +7014,7 @@ async def run_generalist_agent(
     try:
         lm = None if cli_model else build_turn_lm(model_config)
     except ServiceError as exc:
-        yield {"event": "error", "data": {"error": str(exc)}}
+        yield {"event": "error", "data": _service_error_payload(exc)}
         return
     if usage_sink is not None and lm is not None:
         usage_sink.append(lm)
@@ -7113,7 +7127,7 @@ async def run_generalist_agent(
             if ev.get("event") == "thinking_summary":
                 yield ev
     except ServiceError as exc:
-        yield {"event": "error", "data": {"error": str(exc)}}
+        yield {"event": "error", "data": _service_error_payload(exc)}
     except Exception as exc:
         logger.exception("generalist agent failed")
         yield {"event": "error", "data": _turn_error_payload(exc)}

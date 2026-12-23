@@ -3944,7 +3944,7 @@
   "localUsage.updateProgress": "下載緊 {cli}：{done} / {total}（{percent}）",
   "localUsage.updateFailed": "更新唔到 {cli}。請稍後再試。",
   "localUsage.updated": "{cli} 而家係 {version} 版本。",
-  "localUsage.updateBusy": "{cli} 正喺對話度做緊嘢。等呢一輪完咗先更新。",
+  "localUsage.updateBusy": "{cli} 正喺對話度做緊嘢。等呢一輪同背景任務完咗先更新。想即刻結束，可以停止呢一輪，或者喺對話度叫 {cli} 停止任務。",
   "localUsage.updateUnchanged": "更新完咗，但 {cli} 仲係 {version} 版本。",
   "localUsage.updateTimeout": "{cli} 更新得太耐，所以停咗。",
   "localUsage.updateUnknown": "檢查唔到 {cli} 有冇新版本。",

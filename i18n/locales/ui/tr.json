@@ -3944,7 +3944,7 @@
   "localUsage.updateProgress": "{cli} indiriliyor: {total} içinden {done} ({percent})",
   "localUsage.updateFailed": "{cli} güncellenemedi. Daha sonra tekrar deneyin.",
   "localUsage.updated": "{cli} artık {version} sürümünde.",
-  "localUsage.updateBusy": "{cli} bir sohbette çalışıyor. Tur bitince güncelleyin.",
+  "localUsage.updateBusy": "{cli} bir sohbette çalışıyor. Turu ve arka plan görevleri bitince güncelleyin. Şimdi bitirmek için turu durdurun veya sohbette {cli} aracından görevlerini durdurmasını isteyin.",
   "localUsage.updateUnchanged": "Güncelleme bitti, ancak {cli} hâlâ {version} sürümünde.",
   "localUsage.updateTimeout": "{cli} güncellemesi çok uzun sürdüğü için durduruldu.",
   "localUsage.updateUnknown": "{cli} için daha yeni bir sürüm olup olmadığı denetlenemedi.",

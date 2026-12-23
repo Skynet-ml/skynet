@@ -443,6 +443,9 @@ export function dispatchGeneralistEvent(
       handlers.onError(
         String(data.error ?? unknownError()),
         typeof data.code === "string" ? data.code : undefined,
+        data.params && typeof data.params === "object"
+          ? (data.params as Record<string, unknown>)
+          : undefined,
       );
       break;
   }

@@ -3944,7 +3944,7 @@
   "localUsage.updateProgress": "Téléchargement de {cli} : {done} sur {total} ({percent})",
   "localUsage.updateFailed": "Impossible de mettre à jour {cli}. Réessayez plus tard.",
   "localUsage.updated": "{cli} est maintenant en version {version}.",
-  "localUsage.updateBusy": "{cli} travaille dans un chat. Mettez-le à jour quand le tour se termine.",
+  "localUsage.updateBusy": "{cli} travaille dans un chat. Mettez-le à jour quand son tour et ses tâches en arrière-plan se terminent. Pour y mettre fin maintenant, arrêtez le tour ou demandez à {cli} dans le chat d'arrêter ses tâches.",
   "localUsage.updateUnchanged": "La mise à jour est terminée, mais {cli} est toujours en version {version}.",
   "localUsage.updateTimeout": "La mise à jour de {cli} a pris trop de temps et a été arrêtée.",
   "localUsage.updateUnknown": "Impossible de vérifier s'il existe une version plus récente de {cli}.",

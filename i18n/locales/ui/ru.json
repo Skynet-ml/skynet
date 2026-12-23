@@ -3944,7 +3944,7 @@
   "localUsage.updateProgress": "Загрузка {cli}: {done} из {total} ({percent})",
   "localUsage.updateFailed": "Не удалось обновить {cli}. Попробуйте позже.",
   "localUsage.updated": "Версия {cli} теперь {version}.",
-  "localUsage.updateBusy": "{cli} сейчас работает в чате. Обновите его, когда ход закончится.",
+  "localUsage.updateBusy": "{cli} сейчас работает в чате. Обновите его, когда закончатся ход и фоновые задачи. Чтобы завершить их сейчас, остановите ход или попросите {cli} в чате остановить задачи.",
   "localUsage.updateUnchanged": "Обновление завершилось, но версия {cli} по-прежнему {version}.",
   "localUsage.updateTimeout": "Обновление {cli} заняло слишком много времени и было остановлено.",
   "localUsage.updateUnknown": "Не удалось проверить, есть ли более новая версия {cli}.",
