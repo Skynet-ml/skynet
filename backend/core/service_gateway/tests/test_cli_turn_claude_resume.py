@@ -1,9 +1,10 @@
 """Tests for a chat turn on the real Claude Code adapter that fails, or that leaves code mode.
 
-A fake ``claude`` logs each start and each prompt. A failed turn must start one
-CLI, send its message once and show the error, whatever the Code mode switch
-is. Only a session that ran in code mode moves to a new session, and only
-before a CLI starts.
+A fake ``claude`` logs each start and each prompt. Like the real one, it
+refuses to resume a session that started with code mode when code mode is off.
+A failed turn must start one CLI, send its message once and show the error,
+whatever the Code mode switch is. Only a session that started with code mode
+moves to a new session, and only before a CLI starts.
 """
 
 from __future__ import annotations
@@ -13,7 +14,8 @@ import json
 import os
 import sys
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -28,9 +30,12 @@ from core.service_gateway.agents import cli_turn
 from core.service_gateway.agents.agent_program import SUBMIT_TOOL
 
 _FAKE_CLAUDE = r"""
-import json, os, sys
+import json, os, sys, threading, time
 
 args, kind = sys.argv[1:], os.environ["FAKE_KIND"]
+settings = json.loads(args[args.index("--settings") + 1]) if "--settings" in args else {}
+code_mode = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE" in settings.get("env", {})
+resumed = args[args.index("--resume") + 1] if "--resume" in args else None
 
 
 def log(name, value):
@@ -43,29 +48,63 @@ def out(message):
     sys.stdout.flush()
 
 
-log("start", args[args.index("--resume") + 1] if "--resume" in args else None)
+def say(text):
+    delta = {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}
+    out({"type": "stream_event", "session_id": session, "event": delta})
+    record = {"id": "m1", "role": "assistant", "content": [{"type": "text", "text": text}]}
+    out({"type": "assistant", "session_id": session, "message": record})
+
+
+def end():
+    out({"type": "result", "subtype": "success", "is_error": False, "result": "", "session_id": session})
+
+
+def own_turn():
+    while not os.path.exists("task-ends"):
+        time.sleep(0.01)
+    done = {"task_id": "t1", "status": "completed", "summary": "done"}
+    out({"type": "system", "subtype": "task_notification", "session_id": session, **done})
+    out({"type": "system", "subtype": "init", "session_id": session})
+    say("own reply")
+    end()
+
+
+with open(os.environ["FAKE_LOG"], "a+") as file:
+    file.seek(0)
+    starts = sum(json.loads(line)[0] == "start" for line in file)
+log("start", resumed)
 if kind == "refused":
     sys.stderr.write("cannot resume\n")
     sys.exit(1)
+if resumed and os.path.exists(f"code-{resumed}") and not code_mode:
+    sys.stderr.write("code mode session\n")
+    sys.exit(1)
+session = resumed if resumed and "--fork-session" not in args else f"new-{starts}"
+if (code_mode and not resumed) or (resumed and os.path.exists(f"code-{resumed}")):
+    open(f"code-{session}", "w").close()
 for line in sys.stdin:
     message = json.loads(line)
     if message.get("type") == "control_request":
         reply = {"subtype": "success", "request_id": message["request_id"], "response": {}}
         out({"type": "control_response", "response": reply})
     elif message.get("type") == "user":
-        out({"type": "system", "subtype": "init", "session_id": "new-sess"})
+        out({"type": "system", "subtype": "init", "session_id": session})
+        text = json.dumps(message["message"]["content"])
         log("prompt", message["message"]["content"])
-        if kind in ("after", "answer"):
-            delta = {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "model answer"}}
-            out({"type": "stream_event", "session_id": "new-sess", "event": delta})
-            content = [{"type": "text", "text": "model answer"}]
-            record = {"id": "m1", "role": "assistant", "content": content}
-            out({"type": "assistant", "session_id": "new-sess", "message": record})
-        if kind == "answer":
-            out({"type": "result", "subtype": "success", "is_error": False, "result": "", "session_id": "new-sess"})
-        elif kind != "stop":
+        ways = {"FAIL": "before", "HALF": "after", "HANG": "stop", "TALK": "talk"}
+        way = next((way for word, way in ways.items() if word in text), kind)
+        if "TASK" in text:
+            task = {"task_id": "t1", "task_type": "local_bash", "tool_use_id": "tu1"}
+            out({"type": "system", "subtype": "task_started", "session_id": session, **task})
+        if way in ("after", "answer", "talk"):
+            say("model answer")
+        if way == "answer":
+            end()
+        elif way in ("before", "after"):
             failed = {"subtype": "error_during_execution", "is_error": True, "result": "It failed."}
-            out({"type": "result", "session_id": "new-sess", **failed})
+            out({"type": "result", "session_id": session, **failed})
+        if "TASK" in text:
+            threading.Thread(target=own_turn, daemon=True).start()
 """
 
 _HISTORY = [{"role": "user", "content": "earlier question"}, {"role": "assistant", "content": "earlier answer"}]
@@ -89,7 +128,7 @@ async def chat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncIterator
     binary.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
     binary.chmod(0o755)
     config = tmp_path / "cfg"
-    for session in ("old-sess", "new-sess"):
+    for session in ("old-sess", *(f"new-{start}" for start in range(5))):
         transcript = config / "projects" / claude.project_folder_name(tmp_path) / f"{session}.jsonl"
         transcript.parent.mkdir(parents=True, exist_ok=True)
         transcript.write_text("{}\n")
@@ -157,6 +196,9 @@ async def _turn(
     mode: ChatMode = ChatMode.SUPERVISED,
     history: list[dict] | None = None,
     files: tuple[cli_turn.AttachedFile, ...] = (),
+    model: str = "claude-opus-5-5",
+    emit: Callable[[dict[str, Any]], None] = lambda _event: None,
+    **settings: Any,
 ) -> str:
     """Run one turn of the chat.
 
@@ -167,6 +209,9 @@ async def _turn(
         mode: The runtime mode.
         history: The chat's earlier turns.
         files: The attached files.
+        model: The CLI's model.
+        emit: Gets the stream events.
+        **settings: More settings of the turn.
 
     Returns:
         The reply.
@@ -189,7 +234,7 @@ async def _turn(
     program: Any = SimpleNamespace(tools={SUBMIT_TOOL: submit})
     return await cli_turn.run_host_cli_turn(
         program,
-        model=f"{claude.PROVIDER.provider_id}/claude-opus-5-5",
+        model=f"{claude.PROVIDER.provider_id}/{model}",
         cwd=chat,
         mode=mode,
         system_prompt="",
@@ -197,11 +242,11 @@ async def _turn(
         fields={"user_message": message},
         state_file=chat / "cli-session.json",
         conversation_id="c-1",
-        emit=lambda _event: None,
+        emit=emit,
         approve=no_approval,
         ask_input=None,
         steer_inbox=None,
-        turn_settings=cli_turn.CliTurnSettings(files=files, **switch),
+        turn_settings=cli_turn.CliTurnSettings(files=files, **switch, **settings),
     )
 
 
@@ -242,8 +287,8 @@ async def test_a_failed_turn_runs_once_and_shows_its_error(
         turn.cancel()
         with pytest.raises(asyncio.CancelledError):
             await turn
-        # A stopped turn keeps the session that it resumed.
-        assert _state(chat) == (state and {**state, **({"code_mode": True} if code_mode else {})})
+        # A stopped turn keeps the session that it resumed, and what started it.
+        assert _state(chat) == state
     else:
         error = "cannot resume" if failure == "refused" else "It failed."
         with pytest.raises(ServiceError, match=error):
@@ -303,45 +348,369 @@ async def test_a_code_mode_session_goes_on_in_a_new_session_with_code_mode_off(
     assert prompt.count("hello") == 1
     stored = _state(chat)
     assert stored is not None
-    assert stored["resume_id"] == "new-sess"
+    assert stored["resume_id"] == "new-0"
     assert "code_mode" not in stored
 
 
-async def test_a_slash_command_in_a_code_mode_session_is_not_sent_as_text(
-    monkeypatch: pytest.MonkeyPatch, chat: Path
-) -> None:
-    """The CLI's refusal is shown, because a new session would get the command as text.
+async def _end_kept() -> None:
+    """End the kept CLIs, as an app restart does."""
+    while kept_clis.kept:
+        await kept_clis.end(kept_clis.kept.popitem()[1])
+
+
+def _ran(chat: Path) -> tuple[Any, Any]:
+    """Read which session the chat goes on in.
 
     Args:
-        monkeypatch: Makes the CLI refuse.
+        chat: The chat's folder.
+
+    Returns:
+        The session id and its code mode mark, or ``None`` twice when the chat has no session.
+    """
+    state = _state(chat)
+    return (None, None) if state is None else (state["resume_id"], state.get("code_mode", False))
+
+
+_KEPT = pytest.mark.parametrize("kept", [False, True], ids=["cold", "kept"])
+_STARTED = pytest.mark.parametrize("started", [False, True], ids=["unmarked", "marked"])
+_NOW = pytest.mark.parametrize(
+    ("switch", "mode"),
+    [(False, ChatMode.SUPERVISED), (True, ChatMode.SUPERVISED), (True, ChatMode.AUTO), (False, ChatMode.AUTO)],
+    ids=["off", "on", "auto-on", "auto-off"],
+)
+
+
+@_KEPT
+@_STARTED
+@_NOW
+@pytest.mark.parametrize("message", ["hello", "/Users/me/notes.txt is my file"], ids=["text", "path"])
+async def test_a_message_leaves_only_a_session_that_started_with_code_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    chat: Path,
+    started: bool,
+    switch: bool,
+    mode: ChatMode,
+    kept: bool,
+    message: str,
+) -> None:
+    """Each other session goes on, with its own mark; the new session gets the history.
+
+    Args:
+        monkeypatch: Makes the CLI answer.
+        chat: The chat's folder.
+        started: The switch at the session's start.
+        switch: The switch now.
+        mode: The runtime mode now; Auto mode has no code mode.
+        kept: Whether the session's CLI is still open.
+        message: The user's message.
+    """
+    monkeypatch.setenv("FAKE_KIND", "answer")
+    await asyncio.wait_for(_turn(chat, "one", code_mode=started), 20)
+    assert _ran(chat) == ("new-0", started)
+    if not kept:
+        await _end_kept()
+    on = switch and mode is not ChatMode.AUTO
+    reply = await asyncio.wait_for(_turn(chat, message, code_mode=switch, mode=mode, history=_HISTORY), 20)
+    assert reply == "model answer"
+    leaves = started and not on
+    prompts = [json.dumps(prompt) for prompt in _log(chat, "prompt")]
+    assert len(prompts) == 2
+    assert message in prompts[1]
+    assert ("earlier question" in prompts[1]) is leaves
+    assert _ran(chat) == (("new-1", False) if leaves else ("new-0", started))
+    reuses = kept and started == on and mode is not ChatMode.AUTO
+    assert _log(chat, "start") == [None, *([None] if leaves else [] if reuses else ["new-0"])]
+
+
+@_KEPT
+@_STARTED
+@_NOW
+async def test_a_command_runs_in_its_session_or_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch, chat: Path, started: bool, switch: bool, mode: ChatMode, kept: bool
+) -> None:
+    """A refused command and its repeat reach no CLI, and the command runs once the switch is on again.
+
+    Args:
+        monkeypatch: Makes the CLI answer.
+        chat: The chat's folder.
+        started: The switch at the session's start.
+        switch: The switch now.
+        mode: The runtime mode now.
+        kept: Whether the session's CLI is still open.
+    """
+    monkeypatch.setenv("FAKE_KIND", "answer")
+    await asyncio.wait_for(_turn(chat, "one", code_mode=started), 20)
+    if not kept:
+        await _end_kept()
+    before, open_clis = _state(chat), dict(kept_clis.kept)
+    leaves = started and (not switch or mode is ChatMode.AUTO)
+    command = partial(_turn, chat, "/compact", history=_HISTORY)
+    for _ in range(2):
+        if leaves:
+            with pytest.raises(ServiceError) as caught:
+                await asyncio.wait_for(command(code_mode=switch, mode=mode), 20)
+            assert caught.value.code == "agent.cli.command_needs_code_mode"
+            assert _state(chat) == before
+            assert kept_clis.kept == open_clis
+            assert len(_log(chat, "prompt")) == len(_log(chat, "start")) == 1
+        else:
+            await asyncio.wait_for(command(code_mode=switch, mode=mode), 20)
+    if leaves:
+        await asyncio.wait_for(command(code_mode=True), 20)
+        assert _log(chat, "start") == [None, *([] if kept else ["new-0"])]
+    assert _ran(chat) == ("new-0", started)
+    assert all("/compact" in json.dumps(prompt) for prompt in _log(chat, "prompt")[1:])
+    assert "earlier question" not in json.dumps(_log(chat, "prompt"))
+
+
+@_KEPT
+@_STARTED
+@_NOW
+async def test_a_failed_message_keeps_the_session_that_it_leaves(
+    monkeypatch: pytest.MonkeyPatch, chat: Path, started: bool, switch: bool, mode: ChatMode, kept: bool
+) -> None:
+    """The old session stays until a new one answers; a failure in a resumed session forgets it, as before.
+
+    Args:
+        monkeypatch: Makes the CLI answer.
+        chat: The chat's folder.
+        started: The switch at the session's start.
+        switch: The switch now.
+        mode: The runtime mode now.
+        kept: Whether the session's CLI is still open.
+    """
+    monkeypatch.setenv("FAKE_KIND", "answer")
+    await asyncio.wait_for(_turn(chat, "one", code_mode=started), 20)
+    if not kept:
+        await _end_kept()
+    on = switch and mode is not ChatMode.AUTO
+    leaves = started and not on
+    again = partial(_turn, chat, code_mode=switch, mode=mode, history=_HISTORY)
+    for _ in range(2 if leaves else 1):
+        with pytest.raises(ServiceError, match="It failed"):
+            await asyncio.wait_for(again("FAIL"), 20)
+        assert _ran(chat) == (("new-0", True) if leaves else (None, None))
+    assert await asyncio.wait_for(again("hello"), 20) == "model answer"
+    assert _log(chat, "start")[-1] is None
+    assert "earlier question" in json.dumps(_log(chat, "prompt")[-1])
+    session, mark = _ran(chat)
+    assert session not in (None, "new-0")
+    assert mark is on
+
+
+@pytest.mark.parametrize(
+    ("message", "session"), [("HANG", "new-0"), ("TALK", None), ("HALF", None)], ids=["silent", "talked", "failed"]
+)
+async def test_the_left_session_goes_when_the_new_one_answers(
+    monkeypatch: pytest.MonkeyPatch, chat: Path, message: str, session: str | None
+) -> None:
+    """After text of the new session, the old one misses a part of the chat, so the next turn replays the chat.
+
+    Args:
+        monkeypatch: Makes the CLI answer.
+        chat: The chat's folder.
+        message: How the new session's turn goes.
+        session: The session that the chat goes on in.
+    """
+    monkeypatch.setenv("FAKE_KIND", "answer")
+    await asyncio.wait_for(_turn(chat, "one", code_mode=True), 20)
+    (chat / "log.jsonl").unlink()
+    shown = asyncio.Event()
+    turn = asyncio.create_task(_turn(chat, message, code_mode=False, history=_HISTORY, emit=lambda _event: shown.set()))
+    if message == "HALF":
+        with pytest.raises(ServiceError, match="It failed"):
+            await asyncio.wait_for(turn, 20)
+    else:
+        async with asyncio.timeout(20):
+            await asyncio.to_thread(_wait_for_prompt, chat)
+            if message == "TALK":
+                await shown.wait()
+        turn.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await turn
+    assert _ran(chat)[0] == session
+
+
+async def test_the_switch_never_marks_a_session_that_started_without_it(
+    monkeypatch: pytest.MonkeyPatch, chat: Path
+) -> None:
+    """A session keeps its native context through each change of the switch, the model and the account.
+
+    Args:
+        monkeypatch: Makes the CLI answer, and changes the account.
         chat: The chat's folder.
     """
-    monkeypatch.setenv("FAKE_KIND", "refused")
-    _save_state(chat, code_mode=True)
-    with pytest.raises(ServiceError, match="cannot resume"):
-        await asyncio.wait_for(_turn(chat, "/deploy now", code_mode=False, history=_HISTORY), 20)
-    assert _log(chat, "start") == ["old-sess"]
-    assert _state(chat) is None
+    monkeypatch.setenv("FAKE_KIND", "answer")
+    account = "a"
+    monkeypatch.setattr(cli_turn, "claude_login_token", lambda _settings: account)
+    for switch in (False, True, False, True):
+        await asyncio.wait_for(_turn(chat, "hello", code_mode=switch, history=_HISTORY if _state(chat) else []), 20)
+    await asyncio.wait_for(_turn(chat, "hello", code_mode=True, history=_HISTORY, model="claude-sonnet-5-5"), 20)
+    account = "b"
+    await asyncio.wait_for(_turn(chat, "hello", code_mode=False, history=_HISTORY), 20)
+    assert _log(chat, "start") == [None, *["new-0"] * 5]
+    assert _ran(chat) == ("new-0", False)
 
 
-async def test_a_changed_switch_leaves_the_kept_code_mode_session(monkeypatch: pytest.MonkeyPatch, chat: Path) -> None:
-    """A turn with the switch on marks its session; the next one with it off stops that CLI and starts a new session.
+@pytest.mark.parametrize("change", ["model", "account"])
+async def test_a_changed_model_or_account_keeps_a_code_mode_session(
+    monkeypatch: pytest.MonkeyPatch, chat: Path, change: str
+) -> None:
+    """A new CLI resumes the session with code mode on, and the session keeps its mark.
+
+    Args:
+        monkeypatch: Makes the CLI answer, and changes the account.
+        chat: The chat's folder.
+        change: What the user changed.
+    """
+    monkeypatch.setenv("FAKE_KIND", "answer")
+    account = "a"
+    monkeypatch.setattr(cli_turn, "claude_login_token", lambda _settings: account)
+    await asyncio.wait_for(_turn(chat, "one", code_mode=True), 20)
+    account = "b" if change == "account" else "a"
+    model = "claude-sonnet-5-5" if change == "model" else "claude-opus-5-5"
+    await asyncio.wait_for(_turn(chat, "two", code_mode=True, history=_HISTORY, model=model), 20)
+    assert _log(chat, "start") == [None, "new-0"]
+    assert _ran(chat) == ("new-0", True)
+    await asyncio.wait_for(_turn(chat, "three", code_mode=False, history=_HISTORY, model=model), 20)
+    assert _log(chat, "start") == [None, "new-0", None]
+    assert _ran(chat) == ("new-2", False)
+
+
+async def _start_task(chat: Path) -> None:
+    """Start a code mode session whose CLI begins a turn of its own after the user's turn.
+
+    Args:
+        chat: The chat's folder.
+    """
+    woke = asyncio.Event()
+    await asyncio.wait_for(
+        _turn(chat, "TASK", code_mode=True, on_wake=woke.set, on_background_end=lambda _ended: None), 20
+    )
+    await asyncio.to_thread((chat / "task-ends").write_text, "")
+    await asyncio.wait_for(woke.wait(), 20)
+
+
+@pytest.mark.parametrize("message", ["two", "FAIL two"], ids=["answers", "fails"])
+async def test_the_message_after_a_reply_of_the_left_cli_reaches_the_new_session(
+    monkeypatch: pytest.MonkeyPatch, chat: Path, message: str
+) -> None:
+    """The chat shows the reply that the old CLI owed, and the new session knows it.
+
+    Args:
+        monkeypatch: Makes the CLI answer.
+        chat: The chat's folder.
+        message: The user's message.
+    """
+    monkeypatch.setenv("FAKE_KIND", "answer")
+    await _start_task(chat)
+    turn = _turn(chat, message, code_mode=False, history=_HISTORY)
+    if message == "two":
+        assert await asyncio.wait_for(turn, 20) == "own reply\n\nmodel answer"
+        assert _ran(chat) == ("new-1", False)
+    else:
+        with pytest.raises(ServiceError, match="It failed"):
+            await asyncio.wait_for(turn, 20)
+        assert _state(chat) == {
+            "provider": claude.PROVIDER.provider_id,
+            "cwd": str(chat),
+            "resume_id": "new-0",
+            "code_mode": True,
+        }
+    assert _log(chat, "start") == [None, None]
+    prompts = [json.dumps(prompt) for prompt in _log(chat, "prompt")]
+    assert len(prompts) == 2
+    assert prompts[1].index("earlier question") < prompts[1].index("own reply") < prompts[1].index(message)
+
+
+async def test_a_wake_turn_never_leaves_its_session(monkeypatch: pytest.MonkeyPatch, chat: Path) -> None:
+    """The kept CLI's own reply streams with the switch off, and only the next message leaves the session.
 
     Args:
         monkeypatch: Makes the CLI answer.
         chat: The chat's folder.
     """
     monkeypatch.setenv("FAKE_KIND", "answer")
-    await asyncio.wait_for(_turn(chat, "one", code_mode=True), 20)
-    await asyncio.wait_for(_turn(chat, "two", code_mode=True, history=_HISTORY), 20)
-    marked = _state(chat)
-    assert marked is not None
-    assert marked["code_mode"] is True
-    assert _log(chat, "start") == [None]
-    await asyncio.wait_for(_turn(chat, "three", code_mode=False, history=_HISTORY), 20)
+    await _start_task(chat)
+    assert await asyncio.wait_for(_turn(chat, "", code_mode=False, history=_HISTORY, wake=True), 20) == "own reply"
+    assert _ran(chat) == ("new-0", True)
+    assert await asyncio.wait_for(_turn(chat, "two", code_mode=False, history=_HISTORY), 20) == "model answer"
     assert _log(chat, "start") == [None, None]
-    assert "earlier question" in json.dumps(_log(chat, "prompt")[-1])
-    assert len(_log(chat, "prompt")) == 3
-    stored = _state(chat)
-    assert stored is not None
-    assert "code_mode" not in stored
+    assert _ran(chat) == ("new-1", False)
+
+
+def _fork(chat: Path, marked: bool) -> tuple[Path, dict[str, Any]]:
+    """Make the chat a fork that ran no turn yet.
+
+    Args:
+        chat: The chat's folder.
+        marked: Whether the source session started with code mode.
+
+    Returns:
+        The fork's marker file and its content.
+    """
+    state = _save_state(chat, session="k", turns=1, **({"code_mode": True} if marked else {}))
+    if marked:
+        (chat / "code-old-sess").write_text("")
+    source = chat / "source" / "cli-session.json"
+    source.parent.mkdir()
+    source.write_text(json.dumps(state))
+    marker = {"resume_id": "old-sess", "session": "k", "keep_turns": 1, "source": str(source)}
+    path = chat / cli_turn.CLI_FORK_FILE
+    path.write_text(json.dumps(marker))
+    return path, marker
+
+
+@_STARTED
+async def test_a_fork_takes_the_mark_of_its_source(monkeypatch: pytest.MonkeyPatch, chat: Path, started: bool) -> None:
+    """A fork copies the session, so it copies how the session started.
+
+    Args:
+        monkeypatch: Makes the CLI answer.
+        chat: The chat's folder.
+        started: Whether the source session started with code mode.
+    """
+    monkeypatch.setenv("FAKE_KIND", "answer")
+    _fork(chat, started)
+    await asyncio.wait_for(_turn(chat, "hello", code_mode=True, history=_HISTORY), 20)
+    assert _log(chat, "start") == ["old-sess"]
+    assert _ran(chat) == ("new-0", started)
+
+
+@pytest.mark.parametrize("message", ["/compact", "FAIL"], ids=["command", "failed"])
+async def test_a_pending_fork_stays_pending(monkeypatch: pytest.MonkeyPatch, chat: Path, message: str) -> None:
+    """A message that no new session answered changes neither the fork nor its session file.
+
+    Args:
+        monkeypatch: Makes the CLI answer.
+        chat: The chat's folder.
+        message: The user's message.
+    """
+    monkeypatch.setenv("FAKE_KIND", "answer")
+    path, marker = _fork(chat, True)
+    before = _state(chat)
+    with pytest.raises(ServiceError):
+        await asyncio.wait_for(_turn(chat, message, code_mode=False, history=_HISTORY), 20)
+    assert _state(chat) == before
+    assert json.loads(await asyncio.to_thread(path.read_text)) == marker
+    await asyncio.wait_for(_turn(chat, "hello", code_mode=True, history=_HISTORY), 20)
+    assert _log(chat, "start")[-1] == "old-sess"
+    assert _ran(chat)[1] is True
+
+
+@pytest.mark.parametrize("message", ["/compact", "FAIL"], ids=["command", "failed"])
+async def test_an_edit_forgets_the_session_that_holds_the_old_turns(
+    monkeypatch: pytest.MonkeyPatch, chat: Path, message: str
+) -> None:
+    """The chat no longer has the turns that the edit took back, so no later turn may resume them.
+
+    Args:
+        monkeypatch: Makes the CLI answer.
+        chat: The chat's folder.
+        message: The edited message.
+    """
+    monkeypatch.setenv("FAKE_KIND", "answer")
+    _save_state(chat, session="k", turns=2, code_mode=True)
+    with pytest.raises(ServiceError):
+        await asyncio.wait_for(_turn(chat, message, code_mode=False, history=_HISTORY, rewind=True, keep=("k", 1)), 20)
+    assert _state(chat) is None

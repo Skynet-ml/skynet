@@ -3085,10 +3085,8 @@ async def test_a_user_turn_that_meets_the_clis_own_turn_loses_no_reply(
     assert kept_clis.open_background_calls() == set()
 
 
-async def test_a_reply_of_a_code_mode_cli_is_not_lost_when_the_switch_goes_off(
-    fake_cli: Path, tmp_path: Path, no_live: None
-) -> None:
-    """A turn that already showed the CLI's own reply does not move to a new session, which would drop that reply.
+async def test_a_session_to_leave_gives_its_own_reply_first(fake_cli: Path, tmp_path: Path, no_live: None) -> None:
+    """The CLI's own reply streams, then the CLI stops with no message sent and the turn asks for a new session.
 
     Args:
         fake_cli: The log file that the fake ``claude`` writes.
@@ -3103,10 +3101,12 @@ async def test_a_reply_of_a_code_mode_cli_is_not_lost_when_the_switch_goes_off(
     await session.close()
     await asyncio.wait_for(woke.wait(), 5)
     session = claude.PROVIDER.create()
-    events = await _collect(session, config(resume_id="sess-1", resume_code_mode=True))
+    events = await _collect(session, config(resume_id="sess-1", leave_session=True))
     await session.close()
     assert next(event.text for event in events if isinstance(event, TextDelta)) == "woke"
-    assert not events[-1].resume_failed
+    assert events[-1].resume_failed
+    assert len(_log(fake_cli, "argv")) == 1
+    assert kept_clis.kept == {}
 
 
 _REPORT = {"summary": "The report.", "summary_is_report": True}
@@ -3442,33 +3442,19 @@ async def test_an_error_of_a_started_cli_is_not_a_failed_resume(
     assert done.error
 
 
-@pytest.mark.parametrize(
-    ("code_mode", "mode", "refused"),
-    [
-        (False, ChatMode.SUPERVISED, True),
-        (True, ChatMode.AUTO, True),
-        (True, ChatMode.SUPERVISED, False),
-    ],
-)
-async def test_a_code_mode_session_is_not_resumed_with_code_mode_off(
-    fake_cli: Path, tmp_path: Path, code_mode: bool, mode: ChatMode, refused: bool
-) -> None:
+async def test_a_session_to_leave_starts_no_cli(fake_cli: Path, tmp_path: Path) -> None:
     """The adapter reports the failed resume before a CLI starts, so nothing can run twice.
 
     Args:
         fake_cli: The log file that the fake ``claude`` writes.
         tmp_path: The test's temporary folder.
-        code_mode: The switch.
-        mode: The runtime mode.
-        refused: Whether the session cannot be resumed.
     """
     _save_transcript(tmp_path, claude.project_folder_name(tmp_path))
     session = claude.PROVIDER.create()
-    config = _config(tmp_path, "text", resume_id="old-sess", code_mode=code_mode, mode=mode, resume_code_mode=True)
-    events = await _collect(session, config)
+    events = await _collect(session, _config(tmp_path, "text", resume_id="old-sess", leave_session=True))
     await session.close()
-    assert events[-1].resume_failed is refused
-    assert bool(_stdin_if_logged(fake_cli)) is not refused
+    assert events[-1].resume_failed
+    assert not _stdin_if_logged(fake_cli)
 
 
 @pytest.mark.parametrize("interaction_mode", ["default", "plan"])

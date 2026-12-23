@@ -774,7 +774,7 @@ class SessionStart:
         fork_rollback: For a fork's first turn, how many of the source session's last turns to drop.
         session: The key of the session's turn count, or ``None`` when the count is unknown.
         turns: The session's completed turns after the fork's rollback, or ``None`` when unknown.
-        code_mode: Whether the session ran in code mode.
+        code_mode: Whether Skynet started the session with code mode on, see :func:`_leaves_session`.
     """
 
     resume_id: str | None
@@ -870,7 +870,7 @@ def _write_resume_id(
         turns: The session's completed turns.
         steered: The last of those turns that took a steer, or 0 for none.
         conversation_id: The chat, or ``None`` for a turn of no stored chat.
-        code_mode: Whether the session ran in code mode.
+        code_mode: Whether Skynet started the session with code mode on, see :func:`_leaves_session`.
     """
     if state_file is None or (conversation_id is not None and chat_deleted(conversation_id)):
         # A write for a deleted chat would create its folder again.
@@ -1446,6 +1446,8 @@ async def _stream_turn(
     allowed: set[str] | None = None,
     on_title: Callable[[str], Awaitable[None]] | None = None,
     lost_reason: str = LOST_CLI_CLOSED,
+    shown: str = "",
+    on_output: Callable[[], None] | None = None,
 ) -> tuple[str, TurnCompleted | None]:
     """Run the provider's turn and map its events to the chat's stream events.
 
@@ -1463,6 +1465,8 @@ async def _stream_turn(
         allowed: The actions the user allowed for the chat's session, or ``None`` for this turn only.
         on_title: Saves the session title the CLI writes, or ``None``.
         lost_reason: Why work that is still open at the turn's end is lost.
+        shown: Reply text of this turn that the chat already shows; the CLI's text goes on after it.
+        on_output: Called on each text and each tool call of the CLI.
 
     Returns:
         The reply text and the provider's last event, or ``None`` when it sent none.
@@ -1470,10 +1474,10 @@ async def _stream_turn(
     Raises:
         asyncio.CancelledError: When the turn is stopped; the CLI gets an interrupt first.
     """
-    reply: list[str] = []
+    reply: list[str] = [shown] if shown else []
     session_allowed = set() if allowed is None else allowed
     # Text with no phase is the reply only when no tool call follows it.
-    loose = False
+    loose = bool(shown)
     plan = ""
     names: dict[str, str] = {}
     # The commands and subagents that got no end yet, each with the last output it sent.
@@ -1529,6 +1533,8 @@ async def _stream_turn(
         while (event := await queue.get()) is not None:
             if on_event is not None:
                 on_event()
+            if on_output is not None and isinstance(event, (TextDelta, ToolStarted)):
+                on_output()
             if isinstance(event, TextDelta):
                 # A subagent's text shows inside its row; only the main agent's text is the reply.
                 if event.phase != "commentary" and event.parent_call_id is None:
@@ -2081,7 +2087,7 @@ async def _run_host_cli_turn(
         The CLI's reply.
 
     Raises:
-        ServiceError: When the CLI fails or ends the turn with an error.
+        ServiceError: When the CLI fails or ends the turn with an error, or a command needs code mode.
         TurnInterruptedError: When the user's Cancel on an approval ends the turn,
             the chat is deleted before the CLI starts, or a wake finds its kept CLI gone.
     """
@@ -2105,9 +2111,45 @@ async def _run_host_cli_turn(
     if factory.binary == "claude" and (login_token := await asyncio.to_thread(claude_login_token, settings)):
         env["CLAUDE_CODE_OAUTH_TOKEN"] = login_token
     lost_steer = took_steer = False
-    # Claude Code, the only CLI that needs this mark, runs with no code mode in Auto mode.
-    code_mode = turn.code_mode and mode is not ChatMode.AUTO
+    # Claude Code is the only CLI that cannot resume a code mode session with code mode off, so only its
+    # sessions get the mark. It has no code mode in Auto mode.
+    code_mode = factory.binary == "claude" and turn.code_mode and mode is not ChatMode.AUTO
+    leaves = False
+    if resume_id is not None and not turn.wake:
+        try:
+            leaves = _leaves_session(start, code_mode, str(list(fields.values())[-1]) if fields else "", typed_commands)
+        except ServiceError:
+            if own_rollback:
+                # The edit already took back stored turns that the session still holds.
+                await asyncio.to_thread(
+                    _write_resume_id, state_file, factory.provider_id, cwd, None, conversation_id=conversation_id
+                )
+            raise
+    new_works = False
+    shown = ""
     taken: list[str] = []
+
+    def on_output() -> None:
+        """Note that the new session answers, so it takes the place of the one that the turn leaves."""
+        nonlocal new_works
+        new_works = True
+
+    def store_unfinished(stopped: bool) -> None:
+        """Store what the next turn resumes, after a turn that did not end well.
+
+        Args:
+            stopped: Whether the user stopped the turn; else it failed.
+        """
+        if leaves and not new_works:
+            # The left session is still the chat's only good one. A pending fork stays pending; its source did
+            # not change. The left CLI may have added a turn of its own, so the old count is not trusted.
+            if start.fork_rollback is None or own_rollback:
+                _write_stopped_turn(state_file, factory, cwd, start, resume_id, own_rollback or 0, conversation_id)
+        elif stopped:
+            _write_stopped_turn(state_file, factory, cwd, start, resume, rollback or 0, conversation_id)
+        else:
+            _write_resume_id(state_file, factory.provider_id, cwd, None, conversation_id=conversation_id)
+
     if steer_inbox is not None:
         store_steer = steer_inbox.on_taken
 
@@ -2163,8 +2205,7 @@ async def _run_host_cli_turn(
                     options=_options(capabilities, turn),
                     interaction_mode=turn.interaction_mode if "plan_mode" in capabilities else "default",
                     code_mode=turn.code_mode,
-                    # A new session would get a slash command as text for the model.
-                    resume_code_mode=start.code_mode and resume is not None and not message.startswith("/"),
+                    leave_session=leaves and resume is not None,
                     attachments=attachments,
                     fork=resume is not None and start.fork_rollback is not None,
                     rollback_turns=rollback if resume else 0,
@@ -2203,27 +2244,15 @@ async def _run_host_cli_turn(
                         else None,
                         on_title=turn.on_title,
                         lost_reason=LOST_CLI_CLOSED if "background_work" in capabilities else LOST_ENDS_WITH_REPLY,
+                        shown=shown,
+                        on_output=on_output if resume is None else None,
                     )
                 except asyncio.CancelledError:
-                    await asyncio.shield(
-                        asyncio.to_thread(
-                            _write_stopped_turn,
-                            state_file,
-                            factory,
-                            cwd,
-                            start,
-                            resume,
-                            rollback,
-                            conversation_id,
-                            code_mode,
-                        )
-                    )
+                    await asyncio.shield(asyncio.to_thread(store_unfinished, True))
                     raise
                 except Exception:
                     # The CLI may hold part of the turn, so the next turn replays the chat in a new session.
-                    await asyncio.to_thread(
-                        _write_resume_id, state_file, factory.provider_id, cwd, None, conversation_id=conversation_id
-                    )
+                    await asyncio.to_thread(store_unfinished, False)
                     raise
                 finally:
                     if conversation_id is not None:
@@ -2236,6 +2265,10 @@ async def _run_host_cli_turn(
                 if completed is None or not completed.resume_failed or turn.wake:
                     break
                 logger.warning("%s could not resume its session: %s", factory.label, completed.error)
+                if leaves and reply:
+                    # The left CLI gave a reply of its own first. The chat shows it, and the new session must know it.
+                    shown = reply
+                    history = [*history, {"role": "assistant", "content": reply.strip()}]
                 if taken:
                     # The refused session took these messages with it, so they join the message that starts the
                     # new one. That session then holds one prompt for the turn, as with no steer.
@@ -2248,25 +2281,19 @@ async def _run_host_cli_turn(
     if completed is not None and completed.stop_reason == "interrupted":
         # The user's Cancel on an approval interrupts the CLI; it ends the turn as a stop does, with no error,
         # as T3 marks the turn interrupted.
-        await asyncio.to_thread(
-            _write_stopped_turn, state_file, factory, cwd, start, resume, rollback, conversation_id, code_mode
-        )
+        await asyncio.to_thread(store_unfinished, True)
         raise TurnInterruptedError(reply)
     if turn.wake and completed is not None and completed.resume_failed:
         # The kept CLI ended before this turn could take it. The user typed nothing, so there is nothing to
         # fail: the turn ends with no reply, and the session stays for the next message. The CLI may have written
         # its own turn to the session, so the old count is not trusted.
         if resume is not None:
-            await asyncio.to_thread(
-                _write_stopped_turn, state_file, factory, cwd, start, resume, rollback, conversation_id, code_mode
-            )
+            await asyncio.to_thread(store_unfinished, True)
         logger.info("%s: the kept CLI ended before its wake turn", factory.label)
         raise TurnInterruptedError(reply)
     if completed is None or completed.stop_reason != "end_turn":
         # A failed resume would fail every later turn the same way, so the next turn starts a new session.
-        await asyncio.to_thread(
-            _write_resume_id, state_file, factory.provider_id, cwd, None, conversation_id=conversation_id
-        )
+        await asyncio.to_thread(store_unfinished, False)
         detail = (completed.error if completed else None) or (
             "the turn was interrupted" if completed else "the CLI ended with no answer"
         )
@@ -2290,11 +2317,50 @@ async def _run_host_cli_turn(
         turns,
         steered,
         conversation_id,
-        code_mode or (resumed and start.code_mode),
+        start.code_mode if resumed else code_mode,
     )
     if session is not None and turns is not None:
         emit({"event": "cli_session", "data": {"session": session, "turns": turns}})
     return reply
+
+
+def _leaves_session(start: SessionStart, code_mode: bool, message: str, commands: bool) -> bool:
+    """Decide, before a CLI starts, whether a turn leaves its session because code mode is off now.
+
+    This is the one rule for the ``code_mode`` mark of the session file. The mark means that Skynet started
+    the session with code mode on: Claude Code cannot resume such a session with code mode off, and it gives
+    a session that started without code mode none later. So:
+
+    - Only a turn that started a new session sets the mark, from its own setting. A turn that resumed the
+      session, a stopped turn and a fork keep the old mark.
+    - A marked session with code mode off is left for a new session, which gets the chat's history. Each
+      other session is resumed.
+    - The session file names the old session until the new one shows its first text or tool call.
+    - A new session would get a command of the CLI as text for the model. So the command is refused here, and
+      the session stays. Only an edit that took back turns of the session forgets it.
+
+    Args:
+        start: The session the turn would resume.
+        code_mode: Whether the turn's CLI runs with code mode.
+        message: The user's message.
+        commands: Whether a message that starts with ``/`` goes to the CLI as its own command.
+
+    Returns:
+        Whether the turn needs a new session.
+
+    Raises:
+        ServiceError: When the message is a command.
+    """
+    if not start.code_mode or code_mode:
+        return False
+    # A path such as ``/Users/me/notes`` is a normal message.
+    if commands and message.startswith("/") and "/" not in message.split(maxsplit=1)[0][1:]:
+        raise ServiceError(
+            "This chat started with code mode, so the command did not run. Turn on Code mode and leave Auto mode, "
+            "or send a normal message first.",
+            code="agent.cli.command_needs_code_mode",
+        )
+    return True
 
 
 def _write_stopped_turn(
@@ -2305,7 +2371,6 @@ def _write_stopped_turn(
     resume: str | None,
     rollback: int,
     conversation_id: str | None = None,
-    code_mode: bool = False,
 ) -> None:
     """Store the session of a turn that the user stopped.
 
@@ -2320,7 +2385,6 @@ def _write_stopped_turn(
         resume: The session id the turn resumed, or ``None`` for a new session.
         rollback: How many of the session's last turns the turn dropped.
         conversation_id: The chat, or ``None`` for a turn of no stored chat.
-        code_mode: Whether the stopped turn ran in code mode.
     """
     plain = resume is not None and not rollback and start.fork_rollback is None
     _write_resume_id(
@@ -2329,7 +2393,7 @@ def _write_stopped_turn(
         cwd,
         resume if plain else None,
         conversation_id=conversation_id,
-        code_mode=code_mode or start.code_mode,
+        code_mode=start.code_mode,
     )
 
 

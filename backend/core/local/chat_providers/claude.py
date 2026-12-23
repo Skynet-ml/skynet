@@ -2032,7 +2032,7 @@ class ClaudeCodeSession:
         resume_id, resume_at = config.resume_id, None
         key = _live_key(binary, config, env)
         self._keep_key = key if config.keep_alive else None
-        reused = own_turn = False
+        reused = False
         if config.wake:
             # The kept CLI began this turn by itself; it streams here with no user message.
             woken = _live(resume_id or "")
@@ -2071,7 +2071,7 @@ class ClaudeCodeSession:
             if live is not None and reused and owned != key:
                 await self._await_own_turn(min(live.reply_until, time.monotonic() + _LIVE_BEGIN_SECONDS))
             if reused and any(map(_begins_turn, self._early)):
-                self._joined = own_turn = True
+                self._joined = True
                 said = False
                 async for event in self._stream_turn():
                     if not isinstance(event, TurnCompleted):
@@ -2098,13 +2098,11 @@ class ClaudeCodeSession:
                 for event in lost:
                     yield event
         if resume_id and not reused:
-            if config.resume_code_mode and not _code_mode(config) and not own_turn:
-                # Claude Code refuses to resume a code mode session with code mode off. No CLI started here, so
-                # the new session is the only one that gets the message.
+            if config.leave_session:
                 yield TurnCompleted(
                     resume_id=None,
                     stop_reason="error",
-                    error="Claude Code cannot resume a code mode session with code mode off.",
+                    error="The turn needs a new session.",
                     resume_failed=True,
                 )
                 return
