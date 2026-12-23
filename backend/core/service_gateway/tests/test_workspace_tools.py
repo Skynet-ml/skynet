@@ -2209,7 +2209,7 @@ async def test_an_unused_early_read_does_not_fix_the_file_list(monkeypatch: pyte
         """Run one of the turn's tools."""
         return await tools[name].acall(**args)
 
-    calls = EarlyCalls(run, list(tools))
+    calls = EarlyCalls(run, [READ_REPO_TOOL])
     readme, fresh = {"path": "README.md"}, {"path": "new.txt"}
     unused = calls.guess("reply", READ_REPO_TOOL, readme)
     assert unused is not None
