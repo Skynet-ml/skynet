@@ -188,9 +188,13 @@ export function useLinkedAccount(refreshKey: unknown = 0): LinkedAccount | undef
 
 /**
  * The hosted account of the Mac app, as useLinkedAccount reads it, and whether
- * the last read failed. `failed` stays false outside local mode.
+ * the last read failed. `failed` stays false outside local mode. Nothing is read
+ * while `enabled` is false; each change to true reads the link again.
  */
-export function useLinkedAccountLoad(refreshKey: unknown = 0): {
+export function useLinkedAccountLoad(
+  refreshKey: unknown = 0,
+  enabled = true,
+): {
   account: LinkedAccount | undefined;
   failed: boolean;
 } {
@@ -207,7 +211,7 @@ export function useLinkedAccountLoad(refreshKey: unknown = 0): {
   }, [local]);
 
   React.useEffect(() => {
-    if (!local) return;
+    if (!local || !enabled) return;
     let cancelled = false;
     loadLinkedAccount()
       .then((next) => {
@@ -221,7 +225,7 @@ export function useLinkedAccountLoad(refreshKey: unknown = 0): {
     return () => {
       cancelled = true;
     };
-  }, [local, refreshKey, changes]);
+  }, [local, enabled, refreshKey, changes]);
 
   return local ? { account, failed } : { account: undefined, failed: false };
 }

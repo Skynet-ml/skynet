@@ -7,7 +7,6 @@ import {
   ArrowsDownUp,
   CalendarBlank,
   CalendarDots,
-  CaretDown,
   ChartLineUp,
   CheckCircle,
   CircleNotch,
@@ -251,11 +250,11 @@ const NAV_ROW_CLASS =
 
 /**
  * The sidebar's first row, above the pages, as in the Claude app: "New chat"
- * and a plus. It opens a new chat, where a new optimization also starts. A
- * caret at its end opens a menu with New chat and New optimization (the
- * submit page). With the agent off the row says New optimization, opens the
- * submit page and has no caret. The collapsed rail shows only the plus,
- * named by a tooltip, with the caret under it.
+ * and a plus. The label opens a new chat, where a new optimization also
+ * starts. The plus opens a menu beside the row with New chat and New
+ * optimization (the submit page). With the agent off the row is one button
+ * that says New optimization and opens the submit page. The collapsed rail
+ * shows only the plus, named by a tooltip.
  */
 export function NewChatNavItem({
   collapsed,
@@ -270,70 +269,77 @@ export function NewChatNavItem({
   const newOptimization = sentenceCase(TERMS.notificationNewOpt);
   // With the agent off the row opens the submit page, so it says so.
   const label = agent ? newChat : newOptimization;
+  const openNew = () => router.push(newRunHref());
   const icon = (
     <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center">
       <Plus className="size-4" />
     </span>
   );
-  const button = (
+  const rail = (
     <button
       type="button"
-      aria-label={collapsed ? label : undefined}
-      onClick={() => router.push(newRunHref())}
+      aria-label={label}
+      onClick={agent ? undefined : openNew}
       data-setup="new-chat"
-      className={cn(
-        NAV_ROW_CLASS,
-        "group",
-        collapsed
-          ? "sidebar-collapse-in justify-center p-2"
-          : "min-h-[44px] min-w-0 flex-1 justify-between gap-2.5 ps-2.5 pe-1.5 lg:min-h-9",
-      )}
+      className={cn(NAV_ROW_CLASS, "group sidebar-collapse-in justify-center p-2")}
     >
-      {!collapsed && <span className="sidebar-expand-in truncate">{label}</span>}
       {icon}
     </button>
   );
-  const row = collapsed ? (
-    <Tooltip>
-      <TooltipTrigger asChild>{button}</TooltipTrigger>
-      <TooltipContent side={tooltipSide}>{label}</TooltipContent>
-    </Tooltip>
-  ) : (
-    button
+  const railTip = <TooltipContent side={tooltipSide}>{label}</TooltipContent>;
+  const row = (
+    <button
+      type="button"
+      onClick={openNew}
+      data-setup="new-chat"
+      className={cn(
+        NAV_ROW_CLASS,
+        "group min-h-[44px] min-w-0 flex-1 justify-between gap-2.5 ps-2.5 pe-1.5 lg:min-h-9",
+      )}
+    >
+      <span className="sidebar-expand-in truncate">{label}</span>
+      {!agent && icon}
+    </button>
   );
-  if (!agent) return row;
+  if (!agent) {
+    if (!collapsed) return row;
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>{rail}</TooltipTrigger>
+        {railTip}
+      </Tooltip>
+    );
+  }
   const P = DROPDOWN_MENU_PARTS;
   return (
-    <div className={cn("flex items-center", collapsed ? "flex-col" : "gap-0.5")}>
-      {row}
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label={msg("sidebar.new_menu.more")}
-            className={cn(
-              "shrink-0 rounded-lg text-muted-foreground hover:bg-sidebar-accent/50 hover:text-foreground data-[state=open]:bg-sidebar-accent/50 data-[state=open]:text-foreground",
-              collapsed
-                ? "sidebar-collapse-in h-6 w-10"
-                : "sidebar-expand-in size-9 max-lg:size-11",
-            )}
-          >
-            <CaretDown className="size-3.5" aria-hidden="true" />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent
-          side={collapsed ? tooltipSide : "bottom"}
-          align={collapsed ? "start" : "end"}
-          className={VIEW_MENU_CLASS}
-        >
-          {menuAction(P, "chat", Plus, newChat, () => router.push(newRunHref()))}
-          {menuAction(P, "optimization", ChartLineUp, newOptimization, () =>
-            router.push("/submit"),
-          )}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </div>
+    <DropdownMenu>
+      {collapsed ? (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <DropdownMenuTrigger asChild>{rail}</DropdownMenuTrigger>
+          </TooltipTrigger>
+          {railTip}
+        </Tooltip>
+      ) : (
+        <div className="flex items-center gap-0.5">
+          {row}
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={msg("sidebar.new_menu.more")}
+              className="sidebar-expand-in size-9 shrink-0 rounded-lg text-muted-foreground hover:bg-sidebar-accent/50 hover:text-foreground data-[state=open]:bg-sidebar-accent/50 data-[state=open]:text-foreground max-lg:size-11"
+            >
+              <Plus className="size-4" aria-hidden="true" />
+            </Button>
+          </DropdownMenuTrigger>
+        </div>
+      )}
+      <DropdownMenuContent side={tooltipSide} align="start" className={VIEW_MENU_CLASS}>
+        {menuAction(P, "chat", Plus, newChat, openNew)}
+        {menuAction(P, "optimization", ChartLineUp, newOptimization, () => router.push("/submit"))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
