@@ -45,6 +45,7 @@ class I18nKey(StrEnum):
     ADMIN_USER_NOT_FOUND = 'admin.user_not_found'
     AGENT_APPROVAL_UNKNOWN_CALL_ID = 'agent.approval.unknown_call_id'
     AGENT_CLI_ROLLBACK_UNAVAILABLE = 'agent.cli.rollback_unavailable'
+    AGENT_CLI_UPDATING = 'agent.cli.updating'
     AGENT_MEDIA_CHANGED = 'agent.media.changed'
     AGENT_STATUS_TOOL_END = 'agent.status.tool_end'
     AGENT_STATUS_TOOL_START = 'agent.status.tool_start'

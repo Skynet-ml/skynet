@@ -37,6 +37,7 @@ from typing import Any, Literal
 
 import httpx
 
+from core.async_tasks import log_failure
 from core.local.chat_providers.base import (
     ApprovalDecision,
     ApprovalKind,
@@ -1579,6 +1580,8 @@ class AcpChatProvider:
             for future in self._waiters.values():
                 if not future.done():
                     future.set_exception(AcpError(f"the {self.binary} CLI stopped"))
+                    # A request whose send fails now never awaits this answer, and asyncio would report it.
+                    future.exception()
             self._events.put_nowait(_EOF)
 
     async def _read_stderr(self) -> None:
@@ -2145,6 +2148,7 @@ class AcpChatProvider:
         finally:
             self._prompting = False
             for task in self._prompt_tasks:
+                task.add_done_callback(log_failure)
                 task.cancel()
 
     async def _prompt(self, blocks: list[dict[str, Any]], seq: int) -> None:

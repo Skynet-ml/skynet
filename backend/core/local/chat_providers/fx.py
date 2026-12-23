@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from core.async_tasks import log_failure
 from core.local.chat_providers.acp import structured_changes
 from core.local.chat_providers.base import (
     ApprovalDecision,
@@ -865,6 +866,8 @@ class FxChatSession:
             for future in self._waiters.values():
                 if not future.done():
                     future.set_exception(FxRpcError("fx stopped"))
+                    # A request whose send fails now never awaits this answer, and asyncio would report it.
+                    future.exception()
             self._events.put_nowait(_EOF)
 
     async def _read_stderr(self) -> None:
@@ -1402,6 +1405,7 @@ class FxChatSession:
             self._in_turn = False
             steers, self._steers = self._steers, []
             for task in (prompt_task, *steers):
+                task.add_done_callback(log_failure)
                 task.cancel()
 
     def _failure(self, reason: str) -> str:

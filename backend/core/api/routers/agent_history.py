@@ -31,7 +31,6 @@ from sqlalchemy.orm import Session, load_only
 
 from ...config import settings
 from ...constants import WAKE_MARK
-from ...local import app_terminal
 from ...local.chat_providers.kept_clis import LOST_CLI_CLOSED, open_background_calls
 from ...models import (
     BulkDeleteByIdsRequest,
@@ -42,7 +41,6 @@ from ...service_gateway.agents.attachment_sandbox import (
     local_workspace,
     rewrite_paths,
     sandbox_lifetime_seconds,
-    stop_chat_runner,
 )
 from ...service_gateway.agents.background_calls import (
     as_utc,
@@ -51,11 +49,11 @@ from ...service_gateway.agents.background_calls import (
     mark_changed,
     running_background_count,
 )
+from ...service_gateway.agents.chat_stop import stop_deleted_chat
 from ...service_gateway.agents.cli_turn import (
     CLI_FORK_FILE,
     CLI_SESSION_FILE,
     cli_turn_running,
-    end_chat_cli,
     read_cli_file,
     runs_in_background,
 )
@@ -680,7 +678,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             release_conversation_artifacts(session, [conversation_id])
             session.delete(row)
             session.commit()
-        _stop_chat(conversation_id)
+        stop_deleted_chat(conversation_id)
 
     @router.post(
         "/agent/conversations/{conversation_id}/fork",
@@ -846,22 +844,10 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 deleted.append(conversation_id)
             session.commit()
         for conversation_id in deleted:
-            _stop_chat(conversation_id)
+            stop_deleted_chat(conversation_id)
         return BulkDeleteByIdsResponse(deleted=deleted, skipped=skipped)
 
     return router
-
-
-def _stop_chat(conversation_id: str) -> None:
-    """Stop everything that a deleted chat keeps running.
-
-    Args:
-        conversation_id: The chat.
-    """
-    # The runner's stop deletes the folder with the session file.
-    end_chat_cli(conversation_id)
-    stop_chat_runner(conversation_id)
-    app_terminal.close(conversation_id)
 
 
 def _end_lost_background_calls(detail: ConversationDetail) -> None:

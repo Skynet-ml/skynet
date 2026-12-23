@@ -35,7 +35,7 @@ from sqlalchemy.pool import StaticPool
 from ...config import settings
 from ...constants import WAKE_MARK
 from ...local.picked_folders import PICKED_FOLDERS_FILE
-from ...service_gateway.agents import attachment_sandbox, cli_turn, command_groups, host_shell
+from ...service_gateway.agents import attachment_sandbox, chat_stop, cli_turn, command_groups, host_shell
 from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ...service_gateway.agents.cli_turn import CLI_FORK_FILE, CLI_SESSION_FILE
 from ...service_gateway.agents.generalist import WizardState, cli_scratch_folder
@@ -732,8 +732,8 @@ def test_delete_and_bulk_delete_stop_the_chats_command_runner(monkeypatch: pytes
     """Deleting a chat stops its file workspace and its Terminal tab shell; a skipped id stops nothing."""
     stopped: list[str] = []
     closed: list[str] = []
-    monkeypatch.setattr(agent_history, "stop_chat_runner", stopped.append)
-    monkeypatch.setattr(agent_history.app_terminal, "close", closed.append)
+    monkeypatch.setattr(chat_stop, "stop_chat_runner", stopped.append)
+    monkeypatch.setattr(chat_stop.app_terminal, "close", closed.append)
     client, store = _client(_ALICE)
     _seed(store, ("c-1", "alice"), ("c-2", "alice"), ("c-3", "bob"))
     assert client.delete("/agent/conversations/c-1").status_code < 300

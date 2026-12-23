@@ -5,14 +5,14 @@ from __future__ import annotations
 import contextlib
 from datetime import date
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from ...config import Settings, settings
-from ...local import cli_quota
+from ...local import cli_quota, cli_update
 from ...service_gateway.agents.cli_turn import CliTurnSettings
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..routers import local_cli_usage as local_cli_usage_router
@@ -246,3 +246,69 @@ def test_a_sign_out_stops_the_kept_processes_after_the_login_is_gone(
     with pytest.raises(RuntimeError) if fails else contextlib.nullcontext():
         assert _client().post(f"/local/cli-usage/{cli}/logout").status_code == 200
     assert calls == ["sign_out", provider_id]
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/local/cli-usage/updates"),
+        ("POST", "/local/cli-usage/providers/fx/update"),
+        ("GET", "/local/cli-usage/providers/fx/update"),
+    ],
+)
+def test_update_routes_are_404_outside_local_mode(method: str, path: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hosted deployments check and update nothing, and the schema does not show the routes."""
+    monkeypatch.setattr(settings, "local_mode", False)
+    for name in ("read_updates", "start_update", "read_update"):
+        monkeypatch.setattr(cli_update, name, lambda *_a: pytest.fail("update code ran"))
+    client = _client()
+    assert client.request(method, path).status_code == 404
+    app = client.app
+    assert isinstance(app, FastAPI)
+    assert not [route for route in app.openapi()["paths"] if "update" in route]
+
+
+def test_update_routes_need_a_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A call with no sign-in starts no update."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(cli_update, "start_update", lambda *_a: pytest.fail("an update started"))
+    client = _client()
+    cast(FastAPI, client.app).dependency_overrides.clear()
+    assert client.post("/local/cli-usage/providers/fx/update").status_code == 401
+
+
+def test_update_routes_answer_in_local_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The routes pass on the check, the start and the progress, and refuse an unknown id."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    started: list[str] = []
+
+    async def updates() -> list[dict[str, str]]:
+        """Return one check.
+
+        Returns:
+            One entry.
+        """
+        return [{"id": "fx"}]
+
+    async def start(provider_id: str) -> dict[str, str]:
+        """Record the start.
+
+        Args:
+            provider_id: The provider.
+
+        Returns:
+            A running update.
+        """
+        started.append(provider_id)
+        return {"status": "running"}
+
+    monkeypatch.setattr(cli_update, "read_updates", updates)
+    monkeypatch.setattr(cli_update, "start_update", start)
+    client = _client()
+    assert client.get("/local/cli-usage/updates").json() == {"updates": [{"id": "fx"}]}
+    assert client.get("/local/cli-usage/providers/fx/update").json()["status"] == "idle"
+    assert started == []
+    assert client.post("/local/cli-usage/providers/fx/update").json() == {"status": "running"}
+    assert started == ["fx"]
+    assert client.post("/local/cli-usage/providers/nope/update").status_code == 404
+    assert client.get("/local/cli-usage/providers/nope/update").status_code == 404

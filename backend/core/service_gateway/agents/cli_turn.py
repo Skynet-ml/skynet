@@ -65,8 +65,10 @@ from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from starlette.types import Receive, Scope, Send
 
+from ...async_tasks import log_failure
 from ...config import settings
 from ...exceptions import ServiceError
+from ...local import cli_busy
 from ...local.chat_providers import registry
 from ...local.chat_providers.base import (
     ROLLBACK_CAPABILITIES,
@@ -127,7 +129,7 @@ from .deferred_tools import (
     proxied_call,
     search_text,
 )
-from .local_command_runner import END_OUTPUT_CHARS
+from .local_command_runner import END_OUTPUT_CHARS, chat_deleted, mark_chat_deleted
 from .pi_bridge import _TURN_STOP, _LoopbackServer
 from .pi_react import _in_thread
 from .skills import SKILL_TOOL
@@ -153,11 +155,21 @@ CLI_FORK_FILE = "cli-fork.json"
 
 # The session files of the turns that run now. A fork never counts a source turn that has not ended.
 _RUNNING_TURNS: set[str] = set()
-# The CLI of each of those turns with its event loop, so a deleted chat can stop its turn, and whether the CLI
-# runs work past a turn.
-_RUNNING_PROVIDERS: dict[str, tuple[asyncio.AbstractEventLoop, ChatProvider, bool]] = {}
-# The session files of the chats that this process deleted: a turn that was still in its setup finds its chat here.
-_DELETED_CHATS: set[str] = set()
+
+
+@dataclass(frozen=True)
+class _RunningCli:
+    """One CLI that runs now for a chat: its turn's own CLI, or a helper agent's."""
+
+    loop: asyncio.AbstractEventLoop
+    provider: ChatProvider
+    helper: bool
+    # Whether the CLI runs work past a turn.
+    background_work: bool
+
+
+# By chat id, not by session file: a helper has no session file, and a deleted chat must stop it too.
+_RUNNING_PROVIDERS: dict[str, list[_RunningCli]] = {}
 _RUNNING_LOCK = threading.Lock()
 # The actions each stored chat's user allowed for the session, by session file, folder and mode
 # (T3 ``acceptForSession`` holds for one thread in one runtime mode).
@@ -579,11 +591,11 @@ async def stop_cli_background_call(conversation_id: str, call_id: str) -> Subage
     """
     state_file = local_workspace(conversation_id) / CLI_SESSION_FILE
     with _RUNNING_LOCK:
-        running = _RUNNING_PROVIDERS.get(str(state_file))
+        running = next((cli for cli in _RUNNING_PROVIDERS.get(conversation_id, []) if not cli.helper), None)
     # Pi, which runs no work past a turn, answers "completed" for a call that it does not know.
-    if running is not None and running[2]:
-        loop, provider, _ = running
-        future = asyncio.run_coroutine_threadsafe(cast(SubagentStopper, provider).stop_subagent(call_id), loop)
+    if running is not None and running.background_work:
+        stopper = cast(SubagentStopper, running.provider)
+        future = asyncio.run_coroutine_threadsafe(stopper.stop_subagent(call_id), running.loop)
         outcome = await asyncio.wrap_future(future)
         if outcome is not None:
             return outcome
@@ -592,40 +604,58 @@ async def stop_cli_background_call(conversation_id: str, call_id: str) -> Subage
 
 
 def end_chat_cli(conversation_id: str) -> None:
-    """Stop the CLI of a deleted chat with its background work, also while a turn runs or starts.
+    """Stop every CLI of a deleted chat, its helpers' too, also while a turn runs or starts.
 
-    Call it before the chat's folder goes, as the session file there names the CLI.
-    Safe to call from any thread.
+    The mark refuses each CLI that would start later. Call it before the chat's folder goes, as the
+    session file there names the CLI. Safe to call from any thread.
 
     Args:
         conversation_id: The chat.
     """
-    state_file = local_workspace(conversation_id) / CLI_SESSION_FILE
+    # Marked before the list is read: a CLI that starts now is either in the list, or sees the mark.
+    mark_chat_deleted(conversation_id)
     with _RUNNING_LOCK:
-        _DELETED_CHATS.add(str(state_file))
-        running = _RUNNING_PROVIDERS.get(str(state_file))
+        running = list(_RUNNING_PROVIDERS.get(conversation_id, []))
     # Read after the mark: a turn that ends now either wrote its session before, or sees the mark.
-    session_id = _own_session_id(state_file)
-    if running is not None:
+    session_id = _own_session_id(local_workspace(conversation_id) / CLI_SESSION_FILE)
+    for cli in running:
         # An interrupted turn stops its CLI instead of keeping it.
-        loop, provider, _ = running
         with contextlib.suppress(RuntimeError):
-            asyncio.run_coroutine_threadsafe(provider.interrupt(), loop)
+            asyncio.run_coroutine_threadsafe(cli.provider.interrupt(), cli.loop)
     if session_id is not None:
         end_session(session_id)
 
 
-def _chat_deleted(state_file: Path | None) -> bool:
-    """Tell whether the chat with this session file was deleted.
+def _add_running_cli(conversation_id: str, cli: _RunningCli) -> bool:
+    """List a CLI that is about to start for a chat, unless the chat was deleted.
 
     Args:
-        state_file: The chat's session file, or ``None``.
+        conversation_id: The chat.
+        cli: The CLI with its event loop.
 
     Returns:
-        True after :func:`end_chat_cli`.
+        False for a deleted chat, whose CLI must not start.
     """
     with _RUNNING_LOCK:
-        return str(state_file) in _DELETED_CHATS
+        if chat_deleted(conversation_id):
+            return False
+        _RUNNING_PROVIDERS.setdefault(conversation_id, []).append(cli)
+        return True
+
+
+def _remove_running_cli(conversation_id: str, cli: _RunningCli) -> None:
+    """Take an ended CLI off the chat's list.
+
+    Args:
+        conversation_id: The chat.
+        cli: The entry that :func:`_add_running_cli` added.
+    """
+    with _RUNNING_LOCK:
+        left = [other for other in _RUNNING_PROVIDERS.get(conversation_id, []) if other is not cli]
+        if left:
+            _RUNNING_PROVIDERS[conversation_id] = left
+        else:
+            _RUNNING_PROVIDERS.pop(conversation_id, None)
 
 
 def _own_session_id(state_file: Path) -> str | None:
@@ -816,6 +846,7 @@ def _write_resume_id(
     session: str | None = None,
     turns: int | None = None,
     steered: int = 0,
+    conversation_id: str | None = None,
 ) -> None:
     """Store the provider session id for the next turn, or forget it, and end a pending fork.
 
@@ -830,8 +861,9 @@ def _write_resume_id(
         session: The key of the session's turn count, or ``None`` when the count is unknown.
         turns: The session's completed turns.
         steered: The last of those turns that took a steer, or 0 for none.
+        conversation_id: The chat, or ``None`` for a turn of no stored chat.
     """
-    if state_file is None or _chat_deleted(state_file):
+    if state_file is None or (conversation_id is not None and chat_deleted(conversation_id)):
         # A write for a deleted chat would create its folder again.
         return
     if resume_id is None:
@@ -1238,6 +1270,8 @@ async def _return_taken(inbox: SteerInbox, take: asyncio.Future[list[tuple[str, 
         inbox: The turn's steer inbox.
         take: The store read that was running when the turn ended.
     """
+    # The shield drops the read of a store that fails later than this wait.
+    take.add_done_callback(functools.partial(log_failure, level=logging.WARNING))
     await asyncio.wait({take}, timeout=_INTERRUPT_GRACE_SECONDS)
     if not take.done() or take.cancelled() or take.exception() is not None or not take.result():
         return
@@ -1732,7 +1766,9 @@ async def prewarm_host_cli(model: str, mode: ChatMode, turn: CliTurnSettings) ->
         return False
     factory, local_model = resolved
     prewarm = getattr(factory, "prewarm", None)
-    if prewarm is None or not await asyncio.to_thread(factory.available):
+    if prewarm is None or cli_busy.is_updating(factory.provider_id):
+        return False
+    if not await asyncio.to_thread(factory.available):
         return False
     env: dict[str, str] = {}
     # Read before the token: a sign-out between the two reads then keeps no spare with the old token.
@@ -1774,6 +1810,7 @@ async def run_host_cli_turn(
     subagent_excluded: frozenset[str] = frozenset(),
     subagent_prompt: str = "",
     typed_commands: bool = True,
+    conversation_id: str | None = None,
 ) -> str:
     """Run one turn on the host CLI that the composer pick names.
 
@@ -1795,12 +1832,15 @@ async def run_host_cli_turn(
         subagent_excluded: The served tools that the CLI's subagents do not get.
         subagent_prompt: The instructions of the CLI's subagents, which name none of ``subagent_excluded``.
         typed_commands: Whether a message that starts with ``/`` goes to the CLI as its own command.
+        conversation_id: The stored chat whose delete stops this CLI. A helper agent has no ``state_file``,
+            so it must name its chat here.
 
     Returns:
         The CLI's reply.
 
     Raises:
-        ServiceError: When the CLI is missing, cannot take back the turns, fails, or ends the turn with an error.
+        ServiceError: When the CLI is missing, updates now, cannot take back the turns, fails, or
+            ends the turn with an error.
         TurnInterruptedError: When the user's Cancel on an approval ends the turn,
             the chat is deleted before the CLI starts, or a wake finds its kept CLI gone.
     """
@@ -1808,15 +1848,28 @@ async def run_host_cli_turn(
     if resolved is None:
         raise ServiceError(f"No CLI on this Mac runs the model {model}.")
     factory, local_model = resolved
-    if not await asyncio.to_thread(factory.available):
-        raise ServiceError(f"{factory.label} is not installed on this Mac.")
     async with contextlib.AsyncExitStack() as held:
+        try:
+            held.enter_context(cli_busy.turn(factory.provider_id))
+        except cli_busy.CliUpdatingError as exc:
+            raise ServiceError(
+                f"{factory.label} is updating now. Send the message again when the update ends.",
+                code="agent.cli.updating",
+                params={"cli": factory.label},
+            ) from exc
+        # After the update check: a CLI can be missing for a moment while its updater replaces it.
+        if not await asyncio.to_thread(factory.available):
+            raise ServiceError(f"{factory.label} is not installed on this Mac.")
         await held.enter_async_context(chat_lock(state_file))
         if state_file is not None:
             running = str(state_file)
             with _RUNNING_LOCK:
                 _RUNNING_TURNS.add(running)
             held.callback(_end_running, running)
+        # The delete finds no new session file yet, so only this turn can name the CLI that it kept. A delete
+        # also cancels the turn, so this must run on each way out.
+        kept: list[str] = []
+        held.callback(_end_deleted_sessions, conversation_id, kept)
         # T3's CommandPolicy.ensureRollback refuses before the provider runs. The check runs under
         # the lock, so a turn of the chat that still stops has written its session.
         if (
@@ -1858,6 +1911,8 @@ async def run_host_cli_turn(
             subagent_excluded=subagent_excluded,
             subagent_prompt=subagent_prompt,
             typed_commands=typed_commands,
+            conversation_id=conversation_id,
+            kept=kept,
             # The CLI sends events only once its session runs, so the fork exists by its first one.
             on_event=functools.partial(_release_source, source_held),
         )
@@ -1893,7 +1948,30 @@ def _end_running(running: str) -> None:
     """
     with _RUNNING_LOCK:
         _RUNNING_TURNS.discard(running)
-        _RUNNING_PROVIDERS.pop(running, None)
+
+
+def _end_deleted_sessions(conversation_id: str | None, kept: list[str]) -> None:
+    """End the CLIs that a turn kept up, when its chat was deleted. A second call for the same CLI does nothing.
+
+    Args:
+        conversation_id: The chat, or ``None`` for a turn of no stored chat.
+        kept: The session ids of the ended turn.
+    """
+    if conversation_id is not None and chat_deleted(conversation_id):
+        for session_id in kept:
+            end_session(session_id)
+
+
+async def _close_cli(provider: ChatProvider, conversation_id: str | None, kept: list[str]) -> None:
+    """Close a turn's CLI, and end it for a deleted chat, also when the turn is cancelled during the close.
+
+    Args:
+        provider: The CLI.
+        conversation_id: The chat, or ``None`` for a turn of no stored chat.
+        kept: The session ids of the ended turn.
+    """
+    await provider.close()
+    _end_deleted_sessions(conversation_id, kept)
 
 
 def _release_source(held: list[asyncio.Lock]) -> None:
@@ -1958,6 +2036,8 @@ async def _run_host_cli_turn(
     subagent_excluded: frozenset[str] = frozenset(),
     subagent_prompt: str = "",
     typed_commands: bool = True,
+    conversation_id: str | None,
+    kept: list[str],
     on_event: Callable[[], None] | None = None,
 ) -> str:
     """Run one turn on a resolved host CLI while the chat's turn is marked as running.
@@ -1981,6 +2061,8 @@ async def _run_host_cli_turn(
         subagent_excluded: The served tools that the CLI's subagents do not get.
         subagent_prompt: The instructions of the CLI's subagents.
         typed_commands: Whether a message that starts with ``/`` goes to the CLI as its own command.
+        conversation_id: The stored chat whose delete stops this CLI.
+        kept: Gets the session id of the ended turn, whose CLI can stay up.
         on_event: Called on each event the CLI sends.
 
     Returns:
@@ -2074,17 +2156,15 @@ async def _run_host_cli_turn(
                     on_background_end=turn.on_background_end if state_file is not None else None,
                 )
                 provider = factory.create()
-                if state_file is not None:
-                    with _RUNNING_LOCK:
-                        deleted = str(state_file) in _DELETED_CHATS
-                        if not deleted:
-                            _RUNNING_PROVIDERS[str(state_file)] = (
-                                asyncio.get_running_loop(),
-                                provider,
-                                "background_work" in capabilities,
-                            )
-                    if deleted:
-                        break
+                running = _RunningCli(
+                    asyncio.get_running_loop(),
+                    provider,
+                    helper=state_file is None,
+                    background_work="background_work" in capabilities,
+                )
+                if conversation_id is not None and not _add_running_cli(conversation_id, running):
+                    deleted = True
+                    break
                 try:
                     reply, completed = await _stream_turn(
                         provider,
@@ -2105,16 +2185,24 @@ async def _run_host_cli_turn(
                     )
                 except asyncio.CancelledError:
                     await asyncio.shield(
-                        asyncio.to_thread(_write_stopped_turn, state_file, factory, cwd, start, resume, rollback)
+                        asyncio.to_thread(
+                            _write_stopped_turn, state_file, factory, cwd, start, resume, rollback, conversation_id
+                        )
                     )
                     raise
                 except Exception:
                     # The CLI may hold part of the turn, so the next turn replays the chat in a new session.
-                    await asyncio.to_thread(_write_resume_id, state_file, factory.provider_id, cwd, None)
+                    await asyncio.to_thread(
+                        _write_resume_id, state_file, factory.provider_id, cwd, None, conversation_id=conversation_id
+                    )
                     raise
                 finally:
+                    if conversation_id is not None:
+                        _remove_running_cli(conversation_id, running)
                     # A stop must still end the CLI's process group.
-                    await asyncio.shield(provider.close())
+                    if completed is not None and completed.resume_id:
+                        kept.append(completed.resume_id)
+                    await asyncio.shield(_close_cli(provider, conversation_id, kept))
                 resumed = resume is not None
                 if completed is None or not completed.resume_failed or turn.wake:
                     break
@@ -2125,19 +2213,23 @@ async def _run_host_cli_turn(
     if completed is not None and completed.stop_reason == "interrupted":
         # The user's Cancel on an approval interrupts the CLI; it ends the turn as a stop does, with no error,
         # as T3 marks the turn interrupted.
-        await asyncio.to_thread(_write_stopped_turn, state_file, factory, cwd, start, resume, rollback)
+        await asyncio.to_thread(_write_stopped_turn, state_file, factory, cwd, start, resume, rollback, conversation_id)
         raise TurnInterruptedError(reply)
     if turn.wake and completed is not None and completed.resume_failed:
         # The kept CLI ended before this turn could take it. The user typed nothing, so there is nothing to
         # fail: the turn ends with no reply, and the session stays for the next message. The CLI may have written
         # its own turn to the session, so the old count is not trusted.
         if resume is not None:
-            await asyncio.to_thread(_write_stopped_turn, state_file, factory, cwd, start, resume, rollback)
+            await asyncio.to_thread(
+                _write_stopped_turn, state_file, factory, cwd, start, resume, rollback, conversation_id
+            )
         logger.info("%s: the kept CLI ended before its wake turn", factory.label)
         raise TurnInterruptedError(reply)
     if completed is None or completed.stop_reason != "end_turn":
         # A failed resume would fail every later turn the same way, so the next turn starts a new session.
-        await asyncio.to_thread(_write_resume_id, state_file, factory.provider_id, cwd, None)
+        await asyncio.to_thread(
+            _write_resume_id, state_file, factory.provider_id, cwd, None, conversation_id=conversation_id
+        )
         detail = (completed.error if completed else None) or (
             "the turn was interrupted" if completed else "the CLI ended with no answer"
         )
@@ -2152,11 +2244,16 @@ async def _run_host_cli_turn(
         session, turns = None, None
     steered = await asyncio.to_thread(_last_steered_turn, state_file, session, turns, took_steer)
     await asyncio.to_thread(
-        _write_resume_id, state_file, factory.provider_id, cwd, completed.resume_id, session, turns, steered
+        _write_resume_id,
+        state_file,
+        factory.provider_id,
+        cwd,
+        completed.resume_id,
+        session,
+        turns,
+        steered,
+        conversation_id,
     )
-    if completed.resume_id and _chat_deleted(state_file):
-        # The delete found no session file, so only this turn can name the CLI that it kept.
-        end_session(completed.resume_id)
     if session is not None and turns is not None:
         emit({"event": "cli_session", "data": {"session": session, "turns": turns}})
     return reply
@@ -2169,6 +2266,7 @@ def _write_stopped_turn(
     start: SessionStart,
     resume: str | None,
     rollback: int,
+    conversation_id: str | None = None,
 ) -> None:
     """Store the session of a turn that the user stopped.
 
@@ -2182,9 +2280,10 @@ def _write_stopped_turn(
         start: The session the turn continued.
         resume: The session id the turn resumed, or ``None`` for a new session.
         rollback: How many of the session's last turns the turn dropped.
+        conversation_id: The chat, or ``None`` for a turn of no stored chat.
     """
     plain = resume is not None and not rollback and start.fork_rollback is None
-    _write_resume_id(state_file, factory.provider_id, cwd, resume if plain else None)
+    _write_resume_id(state_file, factory.provider_id, cwd, resume if plain else None, conversation_id=conversation_id)
 
 
 def _rewind_turns(start: SessionStart, turn: CliTurnSettings) -> int | None:

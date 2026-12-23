@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from core.async_tasks import log_failure
 from core.local.chat_providers import kept_clis
 from core.local.chat_providers.base import (
     USER_AWAY,
@@ -2335,6 +2336,7 @@ class ClaudeCodeSession:
                 loop.call_soon(entry.on_wake)
             else:
                 entry.watcher = loop.create_task(_watch_live(session_id, entry))
+                entry.watcher.add_done_callback(log_failure)
         kept_clis.park(session_id, entry, kept_clis.TASK_SECONDS if watched else _LIVE_IDLE_SECONDS)
         return True
 

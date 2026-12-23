@@ -31,6 +31,11 @@ sends nothing but a fetch of LiteLLM's public price table.
 writes the first message, as Claude Desktop does for a draft. The body has
 the composer's ``model``, ``trust_mode``, ``reasoning_effort``, ``fast_mode``
 and ``interaction_mode``; the answer is ``{ready}``.
+
+``GET /local/cli-usage/updates`` compares every installed host CLI with its
+newest version, apart from the report so that a slow check never holds it.
+``POST /local/cli-usage/providers/{provider_id}/update`` starts the update that
+the user asked for, and ``GET`` on the same path reads its progress.
 """
 
 from __future__ import annotations
@@ -42,7 +47,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
 from ...config import settings
-from ...local import provider_usage
+from ...local import cli_update, provider_usage
 from ...local.chat_providers import kept_clis
 from ...local.cli_catalog import CLI_PROVIDER_IDS, CliProvider
 from ...local.cli_login import sign_out_cli, start_cli_login
@@ -71,8 +76,9 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         ``POST /local/cli-usage/{cli}/reset``, ``POST /local/cli-usage/{cli}/login``,
         ``POST /local/cli-usage/{cli}/logout``, ``GET /local/cli-usage/{cli}/login-folder``,
         ``POST /local/cli-usage/{cli}/install``, ``POST /local/cli-usage/{cli}/login/code``,
-        ``GET /local/cli-usage/{cli}/models``, ``POST /local/cli-usage/prewarm`` and
-        ``POST /local/cli-usage/providers/{provider_id}/allow``.
+        ``GET /local/cli-usage/{cli}/models``, ``POST /local/cli-usage/prewarm``,
+        ``POST /local/cli-usage/providers/{provider_id}/allow``, ``GET /local/cli-usage/updates`` and
+        ``POST`` and ``GET /local/cli-usage/providers/{provider_id}/update``.
     """
     router = APIRouter()
 
@@ -120,6 +126,65 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         if not provider_usage.allow(provider_id):
             raise HTTPException(status_code=404, detail="this provider needs no usage access")
         return {"allowed": True}
+
+    @router.get("/local/cli-usage/updates", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def cli_updates(user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Compare every installed host CLI with its newest version.
+
+        Args:
+            user: The signed-in local user.
+
+        Returns:
+            ``{"updates": [...]}`` from :func:`cli_update.read_updates`.
+        """
+        del user
+        return {"updates": await cli_update.read_updates()}
+
+    @router.post(
+        "/local/cli-usage/providers/{provider_id}/update",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def start_cli_update(provider_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Update a host CLI through the owner of its install.
+
+        Args:
+            provider_id: The provider id, such as ``codex-cli``.
+            user: The signed-in local user.
+
+        Returns:
+            The progress from :func:`cli_update.start_update`; ``busy`` while the CLI works in a chat.
+
+        Raises:
+            HTTPException: 404 when no host CLI has the id.
+        """
+        del user
+        if not cli_update.supports(provider_id):
+            raise HTTPException(status_code=404, detail="no CLI has this id")
+        return await cli_update.start_update(provider_id)
+
+    @router.get(
+        "/local/cli-usage/providers/{provider_id}/update",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def read_cli_update(provider_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Read the progress of a host CLI's update.
+
+        Args:
+            provider_id: The provider id.
+            user: The signed-in local user.
+
+        Returns:
+            The progress from :func:`cli_update.read_update`.
+
+        Raises:
+            HTTPException: 404 when no host CLI has the id.
+        """
+        del user
+        if not cli_update.supports(provider_id):
+            raise HTTPException(status_code=404, detail="no CLI has this id")
+        return cli_update.read_update(provider_id)
 
     @router.get("/local/cli-usage/tokens", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     def cli_token_usage(

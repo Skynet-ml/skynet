@@ -5,6 +5,7 @@ import dynamic from "next/dynamic";
 import { ChatText, ListChecks, PencilSimple } from "@/shared/ui/icons";
 
 import { cn } from "@/shared/lib/utils";
+import { readDevicePrefs } from "@/shared/lib/device-prefs";
 import { msg } from "@/shared/lib/messages";
 import { Button } from "@/shared/ui/primitives/button";
 import { CopyButton } from "@/shared/ui/copy-button";
@@ -128,7 +129,7 @@ export function UserBubble({
           // `!` because the global ::selection rule is unlayered and beats any utility.
           <div
             data-user-message-bubble
-            className="relative max-w-full rounded-xl bg-primary-fill text-primary-foreground px-3.5 py-2 text-sm leading-[1.45] selection:bg-primary-foreground/35! selection:text-primary-foreground"
+            className="relative max-w-full rounded-xl bg-primary-fill text-primary-foreground px-3.5 py-2 text-(length:--chat-font-size,0.875rem) leading-[1.45] selection:bg-primary-foreground/35! selection:text-primary-foreground"
             dir="auto"
           >
             <CollapsibleMessage>
@@ -196,7 +197,7 @@ function AutomaticBubble({ body, createdAt }: { body: string; createdAt?: number
       <div className="flex max-w-[80%] flex-col items-end gap-1.5">
         <div
           data-user-message-bubble
-          className="max-w-full rounded-2xl rounded-ee-[4px] border border-dashed border-border bg-muted/40 px-4 py-2.5 text-sm leading-[1.45] text-foreground"
+          className="max-w-full rounded-2xl rounded-ee-[4px] border border-dashed border-border bg-muted/40 px-4 py-2.5 text-(length:--chat-font-size,0.875rem) leading-[1.45] text-foreground"
           dir="auto"
         >
           <p className="mb-1 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
@@ -281,9 +282,13 @@ export function UserBubbleEditor({
           value={draft.text}
           onChange={(text) => change({ ...draft, text })}
           onKeyDown={(e, view) => {
-            // Enter sends, as in the composer; in a list or code it edits the text.
-            const plain = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
-            if (e.key === "Enter" && plain && !enterIsEditing(view.state)) {
+            // The composer's send key sends; plain Enter in a list or code edits the text.
+            const command = e.ctrlKey || e.metaKey;
+            const sends =
+              readDevicePrefs().sendKey === "mod-enter"
+                ? command
+                : !command && !enterIsEditing(view.state);
+            if (e.key === "Enter" && !e.shiftKey && !e.altKey && sends) {
               onSubmit();
               return true;
             }

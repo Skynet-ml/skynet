@@ -238,11 +238,13 @@ test("done reports the requested and the served model, blank ones as null", () =
 test("an error carries its code, and falls back to the generic text", () => {
   const calls = dispatch([
     ["error", { error: "no credit", code: "insufficient_funds" }],
+    ["error", { error: "busy", code: "agent.cli.updating", params: { cli: "Codex" } }],
     ["error", {}],
   ]);
   assert.deepEqual(calls, [
-    ["error", "no credit", "insufficient_funds"],
-    ["error", "unknown failure", undefined],
+    ["error", "no credit", "insufficient_funds", undefined],
+    ["error", "busy", "agent.cli.updating", { cli: "Codex" }],
+    ["error", "unknown failure", undefined, undefined],
   ]);
 });
 

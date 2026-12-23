@@ -7,6 +7,7 @@ import { CaretRight } from "@/shared/ui/icons";
 
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
+import { useDevicePrefs } from "@/shared/lib/device-prefs";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import type { ActivityKind } from "@/shared/lib/activity-summary";
 import { groupByNarration, type NarrationPart } from "@/shared/lib/narration";
@@ -237,10 +238,12 @@ export function TurnActivity({
   // The live row shows the reasoning, so the line steps aside for it.
   const showThinking = streaming && !answering && !toolRunning && !liveRow;
   if (showThinking !== lineShown) setLineShown(showThinking);
-  // Codex folds the history once the final answer starts; a click overrides.
+  // Codex folds the history once the final answer starts; Settings can keep it open, and a
+  // click overrides both.
   const [openChoice, setOpenChoice] = React.useState<boolean | null>(null);
+  const { keepStepsOpen } = useDevicePrefs();
   const foldable = !isLive || answering;
-  const historyOpen = !foldable || (openChoice ?? false);
+  const historyOpen = !foldable || (openChoice ?? keepStepsOpen);
   // Codex shows no header until the turn has history to show; a live row
   // still shows, alone.
   const headerless = isLive && !hasHistory;

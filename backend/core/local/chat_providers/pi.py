@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from core.api.model_catalog import CatalogModel
+from core.async_tasks import log_failure
 from core.local.chat_providers.base import (
     ApprovalDecision,
     ApprovalKind,
@@ -1386,6 +1387,7 @@ class PiChatSession:
         task = asyncio.create_task(self._probe_settle())
         self._probes.add(task)
         task.add_done_callback(self._probes.discard)
+        task.add_done_callback(log_failure)
 
     async def _probe_settle(self) -> None:
         """End the turn when Pi is idle after it settled (T3 ``t3.settle_probe``)."""
@@ -1431,6 +1433,8 @@ class PiChatSession:
             for future in self._waiters.values():
                 if not future.done():
                     future.set_exception(PiRpcError("pi stopped"))
+                    # A request whose send fails now never awaits this answer, and asyncio would report it.
+                    future.exception()
             self._events.put_nowait(_EOF)
 
     async def _read_stderr(self) -> None:
@@ -1854,6 +1858,7 @@ class PiChatSession:
         run = asyncio.create_task(self._run_subagent(dialog_id, call_id, child, config, task))
         self._subagent_runs.add(run)
         run.add_done_callback(self._subagent_runs.discard)
+        run.add_done_callback(log_failure)
 
     async def _run_subagent(
         self, dialog_id: str, call_id: str, child: PiChatSession, config: SessionConfig, task: str

@@ -17,6 +17,8 @@ import {
   useCodeAppearance,
   type CodePalette,
 } from "@/shared/lib/code-appearance";
+import { setCodeWrap, useCodeWrap } from "@/shared/lib/code-wrap";
+import { openInApp } from "@/shared/lib/in-app-links";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { CopyButton, CopyGlyph } from "@/shared/ui/copy-button";
@@ -96,39 +98,6 @@ function extractCodeText(node: React.ReactNode): string {
     return extractCodeText(props.children);
   }
   return "";
-}
-
-// One wrap setting for every code block, kept across reloads, as in Codex.
-const WRAP_KEY = "skynet:code-wrap";
-const wrapListeners = new Set<() => void>();
-let wrapCache: boolean | null = null;
-
-function readWrap(): boolean {
-  if (wrapCache === null) {
-    try {
-      wrapCache = localStorage.getItem(WRAP_KEY) === "1";
-    } catch {
-      wrapCache = false;
-    }
-  }
-  return wrapCache;
-}
-
-function setWrap(next: boolean) {
-  wrapCache = next;
-  try {
-    localStorage.setItem(WRAP_KEY, next ? "1" : "0");
-  } catch {
-    // Storage is blocked: the setting lasts for this tab only.
-  }
-  wrapListeners.forEach((l) => l());
-}
-
-function subscribeWrap(listener: () => void) {
-  wrapListeners.add(listener);
-  return () => {
-    wrapListeners.delete(listener);
-  };
 }
 
 const HIGHLIGHT_THROTTLE_MS = 120;
@@ -264,7 +233,7 @@ function CodeBlock({
   /** A rendered view of the code (an image or a formula); the header toggles it with the source. */
   preview?: React.ReactNode;
 }) {
-  const wrap = React.useSyncExternalStore(subscribeWrap, readWrap, () => false);
+  const wrap = useCodeWrap();
   const root = React.useRef<HTMLDivElement>(null);
   const near = useNearViewport(root);
   const highlighted = useHighlight(language || guessed || "", code, near, open);
@@ -312,7 +281,7 @@ function CodeBlock({
               size="icon-xs"
               aria-pressed={wrap}
               aria-label={wrapLabel}
-              onClick={() => setWrap(!wrap)}
+              onClick={() => setCodeWrap(!wrap)}
             >
               <TextAlignLeft className="size-3.5" aria-hidden="true" />
             </Button>
@@ -919,6 +888,7 @@ const COMPONENTS: Components = {
     <a
       {...rest}
       href={href}
+      onClick={(e) => openInApp(e, href)}
       // A footnote's `#` link moves within this message; every other link opens a new tab.
       {...(href?.startsWith("#") ? {} : { target: "_blank", rel: "noreferrer noopener" })}
     >

@@ -22,7 +22,7 @@ from core.api.auth import AuthenticatedUser, get_authenticated_user
 from core.api.routers import agent_history, generalist_agent
 from core.api.routers import local_cli_usage as local_cli_usage_router
 from core.config import settings
-from core.local import cli_login_folders
+from core.local import cli_login_folders, cli_update
 from core.local.chat_providers import acp_registry, kept_clis, registry
 from core.local.chat_providers.base import BackgroundEnded, ChatMode, ChatProvider, ProviderFactory, SessionConfig
 from core.local.cli_catalog import CLI_PROVIDER_IDS, CliProvider
@@ -300,6 +300,7 @@ class _Chat:
             history=[],
             fields={"user_message": "hi"},
             state_file=self.state_file,
+            conversation_id="c-1",
             emit=emit,
             approve=approve,
             turn_settings=cli_turn.CliTurnSettings(on_wake=lambda: None, on_background_end=self.ends.extend),
@@ -620,3 +621,56 @@ async def test_only_a_sign_in_that_works_ends_the_kept_cli_of_that_provider(
         (call, "lost", kept_clis.LOST_SIGNED_OUT) for call in calls
     ]
     assert await claude_fakes._gone(pid)
+
+
+@pytest.mark.parametrize("updated", ["claude-code", "codex-cli", "opencode"])
+@pytest.mark.parametrize("provider_id", KEPT)
+async def test_an_update_ends_the_kept_cli_of_that_provider_only(
+    provider_id: str,
+    updated: str,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    ends: list[BackgroundEnded],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An update waits for the open work of its own CLI, then ends the idle CLI that runs the old binary.
+
+    Args:
+        provider_id: The provider whose CLI is kept.
+        updated: The provider that updates.
+        request: Gives the provider's fake CLI.
+        tmp_path: The test's folder.
+        ends: The ends after the turn.
+        monkeypatch: Replaces the updater.
+    """
+    pid = await _keep(provider_id, request, tmp_path, ends)
+    [entry] = kept_clis.kept.values()
+    versions = iter(["1.0.0", "1.1.0"])
+
+    async def run_command(*_args: Any) -> tuple[int, str]:
+        """End as an updater that worked."""
+        return 0, ""
+
+    monkeypatch.setattr(cli_update, "_jobs", {})
+    monkeypatch.setattr(cli_update, "find_cli", lambda _binary: "cli")
+    monkeypatch.setattr(
+        cli_update, "_plan", lambda *_a: SimpleNamespace(argv=["update"], source="npm", source_key="cli")
+    )
+    monkeypatch.setattr(cli_update, "_installed_version", lambda *_a: next(versions))
+    monkeypatch.setattr(cli_update, "_cached_latest", lambda *_a: None)
+    monkeypatch.setattr(cli_update, "_run_command", run_command)
+    if updated == provider_id:
+        assert (await cli_update.start_update(updated))["status"] == "busy"
+        assert list(kept_clis.kept.values()) == [entry]
+        entry.open_tasks.clear()
+        entry.task_calls.clear()
+    assert (await cli_update.start_update(updated))["status"] == "running"
+    await asyncio.gather(*cli_update._tasks)
+    assert cli_update.read_update(updated)["status"] == "updated"
+    assert not ends
+    if updated == provider_id:
+        assert not kept_clis.kept
+        assert await claude_fakes._gone(pid)
+    else:
+        assert list(kept_clis.kept.values()) == [entry]
+        assert entry.proc.returncode is None

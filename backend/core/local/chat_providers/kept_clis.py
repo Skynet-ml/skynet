@@ -19,6 +19,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
+from core.async_tasks import log_failure
 from core.local.chat_providers.base import BackgroundEnded, SubagentOutcome
 from core.service_gateway.agents.command_groups import end_session as end_session_processes
 from core.service_gateway.agents.command_groups import forget, remember, started_groups
@@ -186,6 +187,7 @@ def end_soon(entry: KeptCli) -> None:
     task = entry.loop.create_task(end(entry))
     closing.add(task)
     task.add_done_callback(closing.discard)
+    task.add_done_callback(log_failure)
 
 
 def tell_lost(entry: KeptCli, reason: str) -> None:
@@ -293,6 +295,9 @@ atexit.register(kill_all)
 async def stop_provider(provider_id: str) -> None:
     """Kill every kept CLI of one provider and its spare, so none keeps a login that the user ended or replaced.
 
+    An update of the CLI calls it too, so none keeps the old binary. An update starts only while no turn
+    and no background work of the CLI runs, so it loses no work.
+
     A turn that runs now stops its CLI at its end, and a prewarm that runs now parks no spare.
 
     Args:
@@ -321,13 +326,21 @@ def woken(session_id: str) -> bool:
     return entry is not None and entry.woke
 
 
-def open_background_calls() -> set[str]:
+def open_background_calls(provider_id: str | None = None) -> set[str]:
     """Return the tool calls whose background work still runs in a kept CLI.
+
+    Args:
+        provider_id: The provider whose CLIs count, or ``None`` for all.
 
     Returns:
         The call ids. A call whose end no turn streamed yet counts as open.
     """
-    return {call for entry in list(kept.values()) for call in list(entry.task_calls.values())}
+    return {
+        call
+        for entry in list(kept.values())
+        if provider_id in (None, entry.provider_id)
+        for call in list(entry.task_calls.values())
+    }
 
 
 def running_background_calls(session_id: str) -> set[str]:

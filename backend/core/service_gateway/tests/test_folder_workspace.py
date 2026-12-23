@@ -86,7 +86,7 @@ def state_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(fw, "_WORKSPACES", {})
     monkeypatch.setattr(fw, "_KEY_LOCKS", {})
-    monkeypatch.setattr(fw, "_ABORTED", set())
+    monkeypatch.setattr(fw, "_COPYING", {})
     yield state
     for key in list(fw._WORKSPACES):
         close_workspace(key)
@@ -409,6 +409,213 @@ def test_a_close_waits_for_the_stop_before_it_deletes_the_copy(
     assert not session_folder("chat1").exists()
 
 
+@pytest.mark.parametrize("path", ["close", "next turn"])
+def test_a_stop_that_just_took_the_commands_is_still_waited_for(
+    state_dir: Path, source: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """A chat delete or a next turn waits also when Stop took the commands but did not start their kill yet."""
+    workspace, _ = open_workspace("chat1", source)
+    stopped = _slow_stops(workspace, monkeypatch, 0)
+    command = workspace.runner.open().id
+    taken, go = threading.Event(), threading.Event()
+    take = workspace.runner.all
+
+    def hold() -> list[Any]:
+        """Take the sessions, and hold the Stop that took them.
+
+        Returns:
+            The sessions.
+        """
+        sessions = take()
+        if sessions:
+            taken.set()
+            go.wait(30)
+        return sessions
+
+    monkeypatch.setattr(workspace.runner, "all", hold)
+    seen: list[list[int]] = []
+
+    def other() -> None:
+        """Close or reopen the copy, and note the commands that ended before that returned."""
+        if path == "close":
+            close_workspace("chat1")
+        else:
+            open_workspace("chat1", source)
+        seen.append(list(stopped))
+
+    stop = threading.Thread(target=workspace.stop_commands)
+    stop.start()
+    assert taken.wait(10)
+    waiter = threading.Thread(target=other)
+    waiter.start()
+    waiter.join(1)
+    go.set()
+    stop.join(10)
+    waiter.join(10)
+    assert seen == [[command]]
+
+
+def test_a_second_close_waits_for_the_kills_of_the_first(
+    state_dir: Path, source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two closes at the same time delete the copy only when the commands ended."""
+    workspace, _ = open_workspace("chat1", source)
+    workspace.runner.open()
+    killing, go = threading.Event(), threading.Event()
+
+    def stop(_session: Any, _reason: str) -> None:
+        """Hold the kill.
+
+        Args:
+            _session: The session.
+            _reason: Why it ends.
+        """
+        killing.set()
+        go.wait(30)
+
+    monkeypatch.setattr(workspace.runner, "stop", stop)
+    first = threading.Thread(target=workspace.close)
+    first.start()
+    assert killing.wait(10)
+    second = threading.Thread(target=workspace.close)
+    second.start()
+    second.join(1)
+    kept = workspace.folder.exists()
+    go.set()
+    first.join(10)
+    second.join(10)
+    assert kept
+    assert not session_folder("chat1").exists()
+
+
+def _held_kill(workspace: FolderWorkspace, monkeypatch: pytest.MonkeyPatch) -> tuple[threading.Event, threading.Event]:
+    """Give a chat's copy one command whose kill waits for the test.
+
+    Args:
+        workspace: The chat's folder copy.
+        monkeypatch: Replaces the runner's stop.
+
+    Returns:
+        The event that tells that the kill started, and the event that lets it end.
+    """
+    killing, go = threading.Event(), threading.Event()
+
+    def stop(_session: Any, _reason: str) -> None:
+        """Hold the kill.
+
+        Args:
+            _session: The session.
+            _reason: Why it ends.
+        """
+        killing.set()
+        go.wait(30)
+
+    workspace.runner.open()
+    monkeypatch.setattr(workspace.runner, "stop", stop)
+    return killing, go
+
+
+def test_a_turn_during_a_close_gets_a_fresh_copy_that_the_close_does_not_delete(
+    state_dir: Path, source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run submit that still ends the old commands never deletes the copy of the chat's next turn."""
+    old, _ = open_workspace("chat1", source)
+    killing, go = _held_kill(old, monkeypatch)
+    close = threading.Thread(target=close_workspace, args=("chat1",))
+    close.start()
+    assert killing.wait(10)
+    opened: list[tuple[FolderWorkspace, bool]] = []
+    turn = threading.Thread(target=lambda: opened.append(open_workspace("chat1", source)))
+    turn.start()
+    turn.join(1)
+    go.set()
+    close.join(10)
+    turn.join(10)
+    [(fresh, new)] = opened
+    assert new
+    assert fresh is not old
+    assert live_workspace("chat1") is fresh
+    assert not fresh.closed
+    assert (fresh.folder / "README.md").read_text() == "# Project\n"
+    assert fresh.changes().deleted == []
+
+
+def test_a_second_chat_close_keeps_the_folder_until_the_kills_of_the_first_end(
+    state_dir: Path, source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chat delete during a run submit's close does not delete the folder under live commands."""
+    workspace, _ = open_workspace("chat1", source)
+    killing, go = _held_kill(workspace, monkeypatch)
+    first = threading.Thread(target=close_workspace, args=("chat1",))
+    first.start()
+    assert killing.wait(10)
+    second = threading.Thread(target=close_workspace, args=("chat1",))
+    second.start()
+    second.join(1)
+    kept = workspace.folder.exists()
+    go.set()
+    first.join(10)
+    second.join(10)
+    assert kept
+    assert not session_folder("chat1").exists()
+
+
+@on_mac
+def test_a_command_that_starts_during_a_close_ends_with_it(
+    state_dir: Path, source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A command that passed the closed check before the close does not run on after the copy is deleted."""
+    workspace, _ = open_workspace("chat1", source)
+    opening, go, running = threading.Event(), threading.Event(), threading.Event()
+    sessions: list[Any] = []
+    real_start, real_open, real_stop = workspace.runner.start, workspace.runner.open, workspace._egress.stop
+
+    def held_open() -> Any:
+        """Hold the command just before it opens.
+
+        Returns:
+            The session.
+        """
+        opening.set()
+        go.wait(30)
+        return real_open()
+
+    def start(*args: Any) -> Any:
+        """Start the command, and tell when it runs.
+
+        Args:
+            args: The start's arguments.
+
+        Returns:
+            The session.
+        """
+        sessions.append(real_start(*args))
+        running.set()
+        return sessions[0]
+
+    def stop_proxy() -> None:
+        """Hold the close after its kills and before its delete, until the command runs."""
+        running.wait(30)
+        real_stop()
+
+    monkeypatch.setattr(workspace.runner, "open", held_open)
+    monkeypatch.setattr(workspace.runner, "start", start)
+    monkeypatch.setattr(workspace._egress, "stop", stop_proxy)
+    command = threading.Thread(target=workspace.exec_command, args=("sleep 60", None, 100))
+    command.start()
+    assert opening.wait(10)
+    close = threading.Thread(target=close_workspace, args=("chat1",))
+    close.start()
+    close.join(1)
+    go.set()
+    close.join(30)
+    command.join(30)
+    ended = sessions[0].wait_end(5)
+    workspace.runner.stop(sessions[0], "test")
+    assert ended
+    assert not session_folder("chat1").exists()
+
+
 def test_only_saved_secrets_with_hosts_reach_the_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
     views = [
         SimpleNamespace(id="1", name="API_KEY", allowed_hosts=["api.example.com"]),
@@ -564,6 +771,47 @@ def test_deleting_a_chat_deletes_its_folder_copy(state_dir: Path, source: Path) 
     assert workspace.closed
     assert live_workspace("chat1") is None
     assert not session_folder("chat1").exists()
+
+
+def test_a_turn_that_waits_for_a_chat_delete_makes_no_copy(
+    state_dir: Path, source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tool call that waits for the delete's lock, or comes after it, leaves no folder copy behind."""
+    old, _ = open_workspace("chat1", source)
+    killing, go = _held_kill(old, monkeypatch)
+    stopping = stop_chat_runner("chat1")
+    assert stopping is not None
+    assert killing.wait(10)
+    opened: list[Any] = []
+
+    def turn() -> None:
+        """Open the copy as a tool call does, and note the result."""
+        try:
+            opened.append(open_workspace("chat1", source))
+        except ValueError as error:
+            opened.append(str(error))
+
+    waiting = threading.Thread(target=turn)
+    waiting.start()
+    waiting.join(1)
+    go.set()
+    stopping.join(10)
+    waiting.join(10)
+    turn()
+    assert opened == ["The chat is deleted."] * 2
+    assert live_workspace("chat1") is None
+    assert not session_folder("chat1").exists()
+
+
+def test_a_transfer_or_a_run_submit_does_not_block_the_next_copy(state_dir: Path, source: Path) -> None:
+    """Only a delete is final: the chat of a new owner, or of a sent run, copies its folder again."""
+    open_workspace("chat1", source)
+    stopping = stop_chat_runner("chat1", "alice")
+    assert stopping is not None
+    stopping.join(10)
+    assert open_workspace("chat1", source)[1]
+    close_workspace("chat1")
+    assert open_workspace("chat1", source)[1]
 
 
 def test_revert_restores_the_folder_file_or_removes_a_new_one(state_dir: Path, source: Path) -> None:

@@ -1,0 +1,713 @@
+"""Tests for the host CLI updates: install owner, version check and the update itself.
+
+Every CLI here is a small script in a temporary HOME, and no test reaches the network.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import threading
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from ...api.tests.turn_ends import quiet_background
+from .. import cli_busy, cli_update
+from ..chat_providers import acp_registry, kept_clis, registry
+
+# The ``home`` fixture replaces both for the update tests.
+_download_size = cli_update._download_size
+_count_bytes = cli_update._count_bytes
+
+
+@pytest.fixture(autouse=True)
+def home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Path]:
+    """Give each test an own HOME, empty caches and no network.
+
+    Args:
+        monkeypatch: Replaces the environment and the release checks.
+        tmp_path: Holds the HOME.
+
+    Yields:
+        The HOME.
+    """
+    folder = tmp_path / "home"
+    folder.mkdir()
+    monkeypatch.setenv("HOME", str(folder))
+    monkeypatch.setattr(cli_update, "_latest", {})
+    monkeypatch.setattr(cli_update, "_jobs", {})
+    monkeypatch.setattr(cli_update, "_download_size", lambda *_a: None)
+    monkeypatch.setattr(cli_update, "_count_bytes", lambda *_a: None)
+
+    def offline(*_args: Any, **_kwargs: Any) -> httpx.Response:
+        """Fail like a Mac with no network.
+
+        Args:
+            *_args: Unused.
+            **_kwargs: Unused.
+
+        Raises:
+            httpx.ConnectError: Always.
+        """
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(httpx, "get", offline)
+    monkeypatch.setattr(httpx, "head", offline)
+    yield folder
+    assert cli_update._groups == set()
+
+
+def _script(path: Path, body: str = "echo 1.0.0") -> Path:
+    """Write an executable shell script.
+
+    Args:
+        path: Where.
+        body: Its commands.
+
+    Returns:
+        The path.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def _find(monkeypatch: pytest.MonkeyPatch, **paths: Path) -> None:
+    """Make :func:`find_cli` know only these commands.
+
+    Args:
+        monkeypatch: Replaces the lookup.
+        **paths: The path of each binary name.
+    """
+    monkeypatch.setattr(
+        cli_update, "find_cli", lambda name: str(paths[name]) if name in paths and paths[name].exists() else None
+    )
+
+
+def _newest(monkeypatch: pytest.MonkeyPatch, version: str | None) -> list[str]:
+    """Give every release source one answer.
+
+    Args:
+        monkeypatch: Replaces the fetch.
+        version: The answer; ``None`` is a failed check.
+
+    Returns:
+        The sources that were asked, in order.
+    """
+    asked: list[str] = []
+
+    def fetch(source: str, _key: str | None) -> str | None:
+        """Record the source.
+
+        Args:
+            source: The URL.
+            _key: Unused.
+
+        Returns:
+            The answer.
+        """
+        asked.append(source)
+        return version
+
+    monkeypatch.setattr(cli_update, "_fetch_latest", fetch)
+    return asked
+
+
+async def _finish(provider_id: str) -> dict[str, Any]:
+    """Wait for the running updates to end.
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        The final progress.
+    """
+    await asyncio.gather(*cli_update._tasks)
+    return cli_update.read_update(provider_id)
+
+
+def test_every_built_in_cli_has_an_update() -> None:
+    """A CLI added to the registry must also get its update here."""
+    built_in = {name for name in registry.PROVIDERS if not name.startswith(acp_registry.PROVIDER_ID_PREFIX)}
+    assert built_in == set(cli_update._CLIS)
+
+
+@pytest.mark.parametrize(
+    ("provider_id", "real", "args"),
+    [
+        ("claude-code", ".local/share/claude/versions/2.1.0", ["update"]),
+        ("codex-cli", ".codex/packages/standalone/releases/0.1.0/bin/codex", ["update"]),
+        ("antigravity", ".local/bin/agy", ["update"]),
+        ("kiro", ".local/bin/kiro-cli", ["update"]),
+        ("copilot", ".local/bin/copilot", ["update"]),
+        ("opencode", ".opencode/bin/opencode", ["upgrade"]),
+        ("pi", ".pi/agent/bin/pi", ["update", "--self"]),
+        ("fx", ".local/bin/fx", ["upgrade"]),
+    ],
+)
+def test_a_vendor_install_updates_with_its_own_command(
+    provider_id: str, real: str, args: list[str], home: Path
+) -> None:
+    """The link on PATH runs the vendor's update command."""
+    target = _script(home / real)
+    link = home / "links" / registry.PROVIDERS[provider_id].binary
+    link.parent.mkdir()
+    link.symlink_to(target)
+    plan = cli_update._plan(provider_id, str(link))
+    assert plan.argv == (str(link), *args)
+    assert plan.manual is None
+
+
+def test_muse_updates_through_its_launcher_only(home: Path) -> None:
+    """The launcher needs its variables; another program with the same name is not updated."""
+    muse = _script(home / ".local/bin/muse", 'if [ -n "$MUSE_LAUNCHER_INSTALL" ]; then exit 0; fi')
+    assert cli_update._plan("muse", str(muse)).argv is None
+    (muse.parent / ".muse-version").write_text("1.5.1-R11278.1\n", encoding="utf-8")
+    plan = cli_update._plan("muse", str(muse))
+    assert plan.argv == (str(muse),)
+    assert plan.env == {"MUSE_LAUNCHER_INSTALL": "1", "MUSE_LOGIN": "0"}
+    assert cli_update._installed_version("muse", str(muse)) == "1.5.1-R11278.1"
+    _script(muse, "echo other")
+    assert cli_update._plan("muse", str(muse)).argv is None
+
+
+@pytest.mark.parametrize(
+    ("provider_id", "package", "flags"),
+    [
+        ("claude-code", "@anthropic-ai/claude-code", []),
+        ("codex-cli", "@openai/codex", []),
+        ("copilot", "@github/copilot", []),
+        ("opencode", "opencode-ai", []),
+        ("opencode", "@opencode/cli", []),
+        ("pi", "@earendil-works/pi-coding-agent", ["--ignore-scripts"]),
+    ],
+)
+def test_an_npm_install_updates_with_the_npm_of_its_prefix(
+    provider_id: str, package: str, flags: list[str], tmp_path: Path
+) -> None:
+    """The owning npm installs the same package into the same prefix."""
+    prefix = tmp_path / "node"
+    npm = _script(prefix / "bin/npm")
+    real = _script(prefix / "lib/node_modules" / package / "cli.js")
+    plan = cli_update._plan(provider_id, str(real))
+    root = os.path.realpath(prefix)
+    assert plan.argv == (
+        os.path.realpath(npm), "install", "-g", *flags, "--prefix", root, f"{package}@latest",
+    )  # fmt: skip
+    assert plan.source == f"https://registry.npmjs.org/{package}/latest"
+
+
+def test_an_npm_install_without_npm_shows_the_command(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """No npm on this Mac leaves the exact command for the user."""
+    _find(monkeypatch)
+    real = _script(tmp_path / "node/lib/node_modules/@openai/codex/bin/codex.js")
+    plan = cli_update._plan("codex-cli", str(real))
+    assert plan.argv is None
+    assert plan.manual == f"npm install -g --prefix {os.path.realpath(tmp_path / 'node')} @openai/codex@latest"
+
+
+@pytest.mark.parametrize(
+    ("path", "command"),
+    [
+        ("Library/pnpm/codex", "pnpm add -g @openai/codex@latest"),
+        (".bun/install/global/node_modules/@openai/codex/bin/codex.js", "bun add -g @openai/codex@latest"),
+    ],
+)
+def test_other_package_managers_show_their_command(path: str, command: str, home: Path) -> None:
+    """Skynet does not run pnpm or Bun, and does not change the install's owner."""
+    plan = cli_update._plan("codex-cli", str(_script(home / path)))
+    assert (plan.argv, plan.manual) == (None, command)
+
+
+@pytest.mark.parametrize(
+    ("provider_id", "cask"),
+    [
+        ("claude-code", "claude-code"),
+        ("claude-code", "claude-code@latest"),
+        ("codex-cli", "codex"),
+        ("antigravity", "antigravity-cli"),
+        ("copilot", "copilot-cli"),
+        ("kiro", "kiro-cli"),
+    ],
+)
+def test_a_cask_updates_with_homebrew(provider_id: str, cask: str, tmp_path: Path) -> None:
+    """Homebrew upgrades the cask that is installed, and its version comes from Homebrew."""
+    real = _script(tmp_path / "Caskroom" / cask / "1.0.0,5/bin/tool")
+    root = os.path.realpath(tmp_path)
+    plan = cli_update._plan(provider_id, str(real))
+    assert (plan.argv, plan.manual) == (None, f"brew upgrade --cask {cask}")
+    _script(tmp_path / "bin/brew")
+    plan = cli_update._plan(provider_id, str(real))
+    assert plan.argv == (f"{root}/bin/brew", "upgrade", "--cask", cask)
+    assert plan.env == {"HOMEBREW_NO_ASK": "1"}
+    assert plan.source == f"https://formulae.brew.sh/api/cask/{cask}.json"
+
+
+def test_only_homebrews_own_formula_updates(tmp_path: Path) -> None:
+    """A formula of another tap gets no command, also with npm files inside its folder."""
+    keg = tmp_path / "Cellar/pi-coding-agent/1.0.0"
+    real = _script(keg / "libexec/lib/node_modules/@earendil-works/pi-coding-agent/cli.js")
+    _script(tmp_path / "bin/brew")
+    receipt = keg / "INSTALL_RECEIPT.json"
+    receipt.write_text(json.dumps({"source": {"tap": "someone/tap"}}), encoding="utf-8")
+    plan = cli_update._plan("pi", str(real))
+    assert (plan.argv, plan.manual) == (None, None)
+    receipt.write_text(json.dumps({"source": {"tap": "homebrew/core"}}), encoding="utf-8")
+    plan = cli_update._plan("pi", str(real))
+    assert plan.argv == (f"{os.path.realpath(tmp_path)}/bin/brew", "upgrade", "--formula", "pi-coding-agent")
+    assert plan.source_key == "versions.stable"
+
+
+def test_an_unknown_install_gets_no_command(tmp_path: Path) -> None:
+    """A binary with no known owner is never updated, and no command is guessed."""
+    plan = cli_update._plan("codex-cli", str(_script(tmp_path / "somewhere/codex")))
+    assert (plan.argv, plan.manual) == (None, None)
+
+
+def test_claude_follows_its_release_channel(home: Path) -> None:
+    """The offered version is the one of the channel that ``claude update`` installs."""
+    path = str(_script(home / ".local/share/claude/versions/2.1.0"))
+    assert cli_update._plan("claude-code", path).source.endswith("/latest")
+    settings = home / ".claude/settings.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"autoUpdatesChannel": "stable"}), encoding="utf-8")
+    assert cli_update._plan("claude-code", path).source.endswith("/stable")
+
+
+@pytest.mark.parametrize(
+    ("older", "newer"),
+    [
+        ("1.9.9", "1.10.0"),
+        ("1.0.0-beta.1", "1.0.0"),
+        ("1.5.1-R11278.1", "1.5.4-R11531.1"),
+        ("1.5.4-R9999.1", "1.5.4-R11531.1"),
+    ],
+)
+def test_versions_sort_by_number(older: str, newer: str) -> None:
+    """Numbers compare as numbers, and a full release is newer than its preview."""
+    assert cli_update._order(newer) > cli_update._order(older)
+
+
+@pytest.mark.parametrize(
+    ("body", "key", "version"),
+    [
+        ("v0.0.21\n", None, "0.0.21"),
+        ('{"version": "1.6.2,123"}', "version", "1.6.2"),
+        ('{"versions": {"stable": "2.5.1"}}', "versions.stable", "2.5.1"),
+        ('{"tag_name": "v1.0.129"}', "tag_name", "1.0.129"),
+        ('{"error": "none"}', "version", None),
+        ("<html>sign in</html>", "version", None),
+    ],
+)
+def test_release_answers(body: str, key: str | None, version: str | None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each source's shape gives its version, and any other answer is a failed check."""
+    request = httpx.Request("GET", "https://example.test")
+    monkeypatch.setattr(httpx, "get", lambda *_a, **_k: httpx.Response(200, text=body, request=request))
+    assert cli_update._fetch_latest("https://example.test", key) == version
+
+
+@pytest.mark.parametrize(
+    ("newest", "status"), [("1.1.0", "available"), ("1.0.0", "current"), ("0.9.0", "current"), (None, "unknown")]
+)
+async def test_status_of_an_installed_cli(
+    newest: str | None, status: str, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Newer, same, older and failed checks each have their own status; missing CLIs are left out."""
+    _find(monkeypatch, fx=_script(home / ".local/bin/fx"))
+    _newest(monkeypatch, newest)
+    assert await cli_update.read_updates() == [
+        {"id": "fx", "current": "1.0.0", "latest": newest, "status": status, "automatic": True, "manual": None}
+    ]
+
+
+async def test_offline_is_unknown_and_retries_soon(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no network the CLI is not "current", and the failed check does not stay for hours."""
+    _find(monkeypatch, fx=_script(home / ".local/bin/fx"))
+    [entry] = await cli_update.read_updates()
+    assert (entry["current"], entry["latest"], entry["status"]) == ("1.0.0", None, "unknown")
+    asked = _newest(monkeypatch, "1.1.0")
+    [entry] = await cli_update.read_updates()
+    assert (entry["status"], asked) == ("unknown", [])
+    source, (_at, answer) = next(iter(cli_update._latest.items()))
+    cli_update._latest[source] = (time.monotonic() - cli_update._FAILED_CACHE_SECONDS - 1, answer)
+    [entry] = await cli_update.read_updates()
+    assert entry["status"] == "available"
+    await cli_update.read_updates()
+    assert len(asked) == 1
+
+
+@pytest.mark.parametrize("body", ["echo broken", "echo 1.0.0; exit 1", "echo '0.0.16-57eadd6 [dev]'"])
+async def test_an_unreadable_version_is_unknown(body: str, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A CLI that does not give its version, or a development build, gets no update offer."""
+    _find(monkeypatch, fx=_script(home / ".local/bin/fx", body))
+    _newest(monkeypatch, "9.0.0")
+    [entry] = await cli_update.read_updates()
+    assert (entry["current"], entry["status"]) == (None, "unknown")
+
+
+def _fx(home: Path, update: str) -> Path:
+    """Write a fake fx whose version is in a file.
+
+    Args:
+        home: The HOME.
+        update: The commands of ``fx upgrade``; ``$V`` is the version file.
+
+    Returns:
+        The binary.
+    """
+    version = home / "version"
+    version.write_text("1.0.0", encoding="utf-8")
+    return _script(home / ".local/bin/fx", f'V="{version}"\nif [ "$1" = upgrade ]; then\n{update}\nelse cat "$V"; fi')
+
+
+async def test_an_update_installs_and_reads_the_new_version(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The update ends as ``updated`` with the new version, gets no provider key, and frees the CLI."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-secret-value")
+    _find(monkeypatch, fx=_fx(home, f'env > "{home}/env"; printf 1.1.0 > "$V"'))
+    _newest(monkeypatch, "1.1.0")
+    first = await cli_update.start_update("fx")
+    again = await cli_update.start_update("fx")
+    assert first["status"] == again["status"] == "running"
+    assert len(cli_update._tasks) == 1
+    result = await _finish("fx")
+    assert (result["status"], result["version"], result["reason"]) == ("updated", "1.1.0", None)
+    assert "sk-secret-value" not in (home / "env").read_text(encoding="utf-8")
+    assert not cli_busy.is_updating("fx")
+
+
+async def test_a_failed_update_gives_a_reason_without_secrets(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The end of the output is the reason; keys and the home folder do not show."""
+    body = (
+        "echo start; echo 'npm_token=abc123secret' >&2; echo 'https://me:pw@host.test/x ghp_abcdefghijkl'; "
+        f"printf '\\033[31mno space in {home}/x\\033[0m\\n'; exit 3"
+    )
+    _find(monkeypatch, fx=_fx(home, body))
+    _newest(monkeypatch, "1.1.0")
+    await cli_update.start_update("fx")
+    result = await _finish("fx")
+    assert (result["status"], result["version"]) == ("error", "1.0.0")
+    assert result["reason"] == "npm_token=*** https://***@host.test/x *** no space in ~/x"
+
+
+@pytest.mark.parametrize("broken", ["_download_size", "_plan"])
+async def test_an_unexpected_failure_is_logged_once(
+    broken: str, home: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A failed update is one error and frees the CLI; a failed size read is a warning and the update goes on."""
+
+    def fail(*_args: Any) -> None:
+        """Fail in a way that the module does not handle."""
+        raise RuntimeError("unexpected")
+
+    _find(monkeypatch, fx=_fx(home, 'sleep 0.3; printf 1.1.0 > "$V"'))
+    _newest(monkeypatch, "1.1.0")
+    monkeypatch.setattr(cli_update, broken, fail)
+    lost = "A task that nobody waits for any more failed"
+    async with quiet_background(caplog) as expected:
+        expected += [lost] if broken == "_plan" else []
+        await cli_update.start_update("fx")
+        await _until(lambda: not cli_busy.is_updating("fx"))
+    assert cli_update.read_update("fx")["status"] == ("error" if broken == "_plan" else "updated")
+    assert [record.message for record in caplog.records].count(lost) == 1
+
+
+async def test_an_update_that_changes_nothing_is_not_a_success(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exit code 0 with the old version is ``unchanged``, and the updater's words explain it."""
+    _find(monkeypatch, fx=_fx(home, "echo updates are off"))
+    _newest(monkeypatch, "1.1.0")
+    await cli_update.start_update("fx")
+    result = await _finish("fx")
+    assert (result["status"], result["version"], result["reason"]) == ("unchanged", "1.0.0", "updates are off")
+
+
+async def test_a_cli_that_updated_itself_first_is_updated(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The CLI's own updater can win the race; the newest version is then already there."""
+    _find(monkeypatch, fx=_fx(home, "true"))
+    _newest(monkeypatch, "1.0.0")
+    await cli_update.start_update("fx")
+    assert (await _finish("fx"))["status"] == "updated"
+
+
+@pytest.mark.parametrize(("new", "stops"), [("2.1.0", 1), ("2.0.0", 0)])
+async def test_a_claude_update_stops_the_kept_processes(
+    new: str, stops: int, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a version change no kept process runs the old binary; with no change they stay."""
+    version = home / "version"
+    version.write_text("2.0.0", encoding="utf-8")
+    body = f'if [ "$1" = update ]; then printf {new} > "{version}"; else cat "{version}"; fi'
+    _find(monkeypatch, claude=_script(home / ".local/share/claude/versions/claude", body))
+    _newest(monkeypatch, "2.1.0")
+    stopped: list[tuple[str, str]] = []
+
+    async def stop(provider_id: str) -> None:
+        """Record the provider and the version that is installed at the stop.
+
+        Args:
+            provider_id: The provider whose kept CLIs stop.
+        """
+        stopped.append((provider_id, version.read_text(encoding="utf-8")))
+
+    monkeypatch.setattr(kept_clis, "stop_provider", stop)
+    await cli_update.start_update("claude-code")
+    assert (await _finish("claude-code"))["version"] == new
+    assert stopped == [("claude-code", new)] * stops
+
+
+def _alive(pid: int) -> bool:
+    """Tell whether a process exists.
+
+    Args:
+        pid: Its id.
+
+    Returns:
+        Whether it does.
+    """
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, 0)
+        return True
+    return False
+
+
+async def _until(ready: Callable[[], bool]) -> None:
+    """Wait for a condition for at most five seconds.
+
+    Args:
+        ready: The condition.
+    """
+    for _ in range(250):
+        if ready():
+            return
+        await asyncio.sleep(0.02)
+    pytest.fail("the condition never became true")
+
+
+async def test_a_slow_update_ends_with_all_its_processes(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """After the time limit, a child that ignores TERM ends too."""
+    child = home / "child"
+    _find(monkeypatch, fx=_fx(home, f"(trap '' TERM; while :; do sleep 0.1; done) & echo $! > '{child}'; wait"))
+    _newest(monkeypatch, "1.1.0")
+    monkeypatch.setattr(cli_update, "_UPDATE_SECONDS", 0.7)
+    monkeypatch.setattr(cli_update, "_STOP_SECONDS", 0.2)
+    await cli_update.start_update("fx")
+    assert (await _finish("fx"))["status"] == "timeout"
+    pid = int(child.read_text(encoding="utf-8"))
+    await _until(lambda: not _alive(pid))
+
+
+async def test_app_close_ends_a_running_update(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The app leaves no updater behind."""
+    child = home / "child"
+    _find(monkeypatch, fx=_fx(home, f"echo $$ > '{child}'; exec sleep 30"))
+    _newest(monkeypatch, "1.1.0")
+    await cli_update.start_update("fx")
+    await _until(lambda: child.exists() and child.read_text(encoding="utf-8").strip() != "")
+    await asyncio.to_thread(cli_update.stop_updates)
+    assert (await _finish("fx"))["status"] == "error"
+    assert not _alive(int(child.read_text(encoding="utf-8")))
+
+
+async def test_a_busy_cli_is_not_updated(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A chat turn, or background work of the CLI, refuses the update and starts nothing."""
+    _find(monkeypatch, fx=_fx(home, "touch ran"))
+    with cli_busy.turn("fx"):
+        assert (await cli_update.start_update("fx"))["status"] == "busy"
+    monkeypatch.setattr(
+        kept_clis, "open_background_calls", lambda provider_id: {"task"} if provider_id == "claude-code" else set()
+    )
+    assert (await cli_update.start_update("claude-code"))["status"] == "busy"
+    assert cli_update._tasks == set()
+    assert cli_update.read_update("fx")["status"] == "idle"
+
+
+def test_a_turn_waits_out_no_update() -> None:
+    """A turn that starts during an update gets an error, not a half-replaced binary."""
+    assert cli_busy.begin_update("fx")
+    try:
+        assert not cli_busy.begin_update("fx")
+        with pytest.raises(cli_busy.CliUpdatingError), cli_busy.turn("fx"):
+            pytest.fail("the turn started")
+    finally:
+        cli_busy.end_update("fx")
+
+
+class _Agent(acp_registry.RegistryProviderFactory):
+    """An installed ACP agent with an old version."""
+
+    def __init__(self, *, fresh: bool = True, error: bool = False) -> None:
+        """Bind the fake.
+
+        Args:
+            fresh: Whether the index is recent.
+            error: Whether the install fails.
+        """
+        super().__init__(acp_registry.Catalog(Path("unused")), {"id": "demo", "name": "Demo"})
+        self.is_new, self.fresh, self.error = False, fresh, error
+
+    def agent(self) -> dict[str, Any]:
+        """Return the index entry.
+
+        Returns:
+            Version 2.0.0.
+        """
+        return {"id": "demo", "version": "2.0.0"}
+
+    def installed(self) -> bool:
+        """Tell whether version 2.0.0 is installed.
+
+        Returns:
+            Whether the update ran.
+        """
+        return self.is_new
+
+    def installed_any_version(self) -> bool:
+        """Tell whether some version is installed.
+
+        Returns:
+            Always ``True``.
+        """
+        return True
+
+    def index_is_fresh(self) -> bool:
+        """Tell whether the index is recent.
+
+        Returns:
+            The fake's setting.
+        """
+        return self.fresh
+
+    async def install(self) -> None:
+        """Install 2.0.0, or fail.
+
+        Raises:
+            RegistryError: When the fake is set to fail.
+        """
+        if self.error:
+            raise acp_registry.RegistryError("checksum_mismatch", "The checksum is wrong.")
+        self.is_new = True
+
+
+async def _no_refresh() -> list[Any]:
+    """Skip the registry fetch.
+
+    Returns:
+        Nothing.
+    """
+    return []
+
+
+async def test_a_registry_agent_updates_through_skynets_install(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skynet owns these installs; an old index says "unknown", not "current"."""
+    _find(monkeypatch)
+    monkeypatch.setattr(acp_registry, "refresh_providers", _no_refresh)
+    agent = _Agent()
+    monkeypatch.setitem(registry.PROVIDERS, "acp:demo", agent)
+    [entry] = await cli_update.read_updates()
+    assert (entry["id"], entry["latest"], entry["status"]) == ("acp:demo", "2.0.0", "available")
+    agent.fresh = False
+    assert [each["status"] for each in await cli_update.read_updates()] == ["unknown"]
+    agent.fresh = True
+    await cli_update.start_update("acp:demo")
+    result = await _finish("acp:demo")
+    assert (result["status"], result["version"]) == ("updated", "2.0.0")
+    assert [each["status"] for each in await cli_update.read_updates()] == ["current"]
+    monkeypatch.setitem(registry.PROVIDERS, "acp:demo", _Agent(error=True))
+    await cli_update.start_update("acp:demo")
+    result = await _finish("acp:demo")
+    assert (result["status"], result["reason"]) == ("error", "The checksum is wrong.")
+
+
+@pytest.mark.parametrize(
+    ("line", "found"),
+    [("21:17:10.196379,curl.29064,10185066,", (29064, 10185066)), ("time,,bytes_in,", None), ("", None)],
+)
+def test_nettop_lines(line: str, found: tuple[int, int] | None) -> None:
+    """The process name can hold dots, and headers give nothing."""
+    assert cli_update._nettop_bytes(line) == found
+
+
+def test_download_sizes_come_from_the_release_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Claude reads its release manifest; a standalone Codex and a cask read the file size."""
+    monkeypatch.setattr(cli_update.sys, "platform", "darwin")
+    monkeypatch.setattr(cli_update.platform, "machine", lambda: "arm64")
+    claude = "https://downloads.claude.ai/claude-code-releases/2.1.346/manifest.json"
+    codex = "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-package-aarch64-apple-darwin.tar.gz"
+    cask = "https://formulae.brew.sh/api/cask/antigravity-cli.json"
+    agy = "https://storage.googleapis.com/antigravity-public/cli_mac_arm64.tar.gz"
+    bodies = {claude: {"platforms": {"darwin-arm64": {"size": 319535184}}}, cask: {"url": agy}}
+    sizes = {codex: "170807262", agy: "97826582"}
+
+    def plan(source: str, *argv: str) -> cli_update._Plan:
+        """Build an update whose command is ``argv``."""
+        return cli_update._Plan(source=source, source_key="version", argv=argv)
+
+    claude_update = plan("claude", "/bin/claude", "update")
+    codex_update = plan("codex", "/bin/codex", "update")
+    cask_update = plan(cask, "/opt/homebrew/bin/brew", "upgrade", "--cask", "antigravity-cli")
+    monkeypatch.setattr(
+        cli_update, "_cached_latest", lambda source, _key: {"claude": "2.1.346", "codex": "0.177.4"}.get(source)
+    )
+    # The fixture is offline: no size, and no error.
+    assert [
+        _download_size("claude-code", claude_update),
+        _download_size("codex-cli", codex_update),
+        _download_size("agy", cask_update),
+    ] == [None, None, None]
+
+    def get(url: str, **_kwargs: Any) -> httpx.Response:
+        """Answer with a release file's JSON."""
+        return httpx.Response(200, json=bodies[url], request=httpx.Request("GET", url))
+
+    def head(url: str, **_kwargs: Any) -> httpx.Response:
+        """Answer with a download's size."""
+        return httpx.Response(200, headers={"content-length": sizes[url]}, request=httpx.Request("HEAD", url))
+
+    monkeypatch.setattr(httpx, "get", get)
+    monkeypatch.setattr(httpx, "head", head)
+    assert _download_size("claude-code", claude_update) == 319535184
+    assert _download_size("codex-cli", codex_update) == 170807262
+    assert _download_size("agy", cask_update) == 97826582
+    assert _download_size("codex-cli", plan("codex", "/bin/npm", "install", "-g", "@openai/codex")) is None
+    assert _download_size("agy", plan("codex", "/bin/agy", "update")) is None
+    assert _download_size("claude-code", plan("no answer", "/bin/claude", "update")) is None
+
+
+async def test_the_byte_count_covers_the_updater_and_its_children(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The count adds the newest bytes of the updater's processes only, and leaves no watcher."""
+    updater = await asyncio.create_subprocess_exec(
+        "/bin/sh", "-c", "sleep 30 & echo $!; wait", stdout=asyncio.subprocess.PIPE
+    )
+    assert updater.stdout is not None
+    child = int(await updater.stdout.readline())
+    lines = [
+        "time,,bytes_in,",
+        f"21:17:10.1,claude.{updater.pid},100,",
+        f"21:17:10.1,curl.{child},2000,",
+        f"21:17:10.1,Google Chrome.{os.getpid()},50000,",
+        f"21:17:11.1,curl.{child},3000,",
+    ]
+    nettop = _script(home / "nettop", "\n".join([*(f"echo '{line}'" for line in lines), "exec sleep 30"]))
+    monkeypatch.setattr(cli_update.shutil, "which", lambda *_a, **_k: str(nettop))
+    job: dict[str, Any] = {}
+    done = threading.Event()
+    counter = threading.Thread(target=_count_bytes, args=(job, updater.pid, done), daemon=True)
+    try:
+        counter.start()
+        await _until(lambda: job.get("bytes") == 3100)
+        assert len(cli_update._watchers) == 1
+    finally:
+        done.set()
+        await asyncio.to_thread(counter.join, 5)
+        os.kill(child, 9)
+        await updater.wait()
+    assert not counter.is_alive()
+    assert job["bytes"] == 3100
+    assert cli_update._watchers == set()

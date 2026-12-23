@@ -95,6 +95,8 @@ export function NumberInput({
       data-slot="number-input"
       className={cn(
         "flex items-center rounded-xl border border-input/90 bg-background/75 backdrop-blur-sm overflow-hidden",
+        // On touch each of the three parts is at least 44px wide; a narrower field cuts off the plus.
+        "[@media(any-pointer:coarse)]:min-w-[134px]",
         size === "sm" ? TOUCH_FIELD_SM : TOUCH_FIELD,
         disabled && "opacity-50 pointer-events-none",
         className,

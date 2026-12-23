@@ -33,7 +33,7 @@ from collections import deque
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from .command_groups import end_session, forget, remember, session_lives
 from .tool_output import tool_stream
@@ -42,6 +42,8 @@ if TYPE_CHECKING:
     from .local_egress_proxy import LocalEgressProxy
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 DEFAULT_YIELD_MS = 10_000
 MAX_YIELD_MS = 30_000
@@ -65,6 +67,8 @@ _STOP_POLL_SECONDS = 1.0
 _END_GRACE_SECONDS = 2.0
 # How long a Stop waits for the end; it is longer than the grace above, after which every local command counts as ended.
 _STOP_WAIT_SECONDS = _END_GRACE_SECONDS + 3.0
+# The exit code of a command that was stopped before it had a process, as a shell reports a SIGTERM.
+_STOPPED_EXIT_CODE = 143
 # The newest output that a command's end keeps for the user and for the agent's notice.
 END_OUTPUT_CHARS = 2_000
 
@@ -82,6 +86,29 @@ LOST_WORKSPACE_CLOSED = "workspace_closed"
 _quitting = threading.Event()
 # The stop of each running local command of this process, by its shell's pid.
 _running: dict[int, Callable[[str], None]] = {}
+# The chats that this process deleted. The server makes every chat id once, so none comes back.
+_deleted_chats: set[str] = set()
+
+
+def mark_chat_deleted(conversation_id: str) -> None:
+    """Note a deleted chat, so a turn of it that still runs makes no new workspace, folder copy or shell.
+
+    Args:
+        conversation_id: The chat.
+    """
+    _deleted_chats.add(conversation_id)
+
+
+def chat_deleted(conversation_id: str) -> bool:
+    """Tell whether this process deleted a chat.
+
+    Args:
+        conversation_id: The chat.
+
+    Returns:
+        Whether the chat is deleted.
+    """
+    return conversation_id in _deleted_chats
 
 
 def clamp_yield_ms(yield_time_ms: int | None) -> int:
@@ -592,6 +619,15 @@ class SessionTable:
             shell_exit_code=session.shell_exit_code,
         )
 
+    def drop(self, session: CommandSession) -> None:
+        """Take one session out of the table.
+
+        Args:
+            session: The session.
+        """
+        with self._lock:
+            self._sessions.pop(session.id, None)
+
     def all(self) -> list[CommandSession]:
         """Take every session out of the table.
 
@@ -662,8 +698,8 @@ class CommandCall:
 _command_call: contextvars.ContextVar[CommandCall | None] = contextvars.ContextVar("command_call", default=None)
 
 
-async def run_command_call(work: Callable[[], str]) -> str:
-    """Run a blocking ``exec_command`` on a thread, and end its command when the turn stops.
+async def run_command_call(work: Callable[[], _T]) -> _T:
+    """Run a blocking command tool on a thread, and end its command when the turn stops.
 
     A command that already returned a session ID to the agent is not this
     call's any more, so a later stop of the turn leaves it running.
@@ -672,7 +708,7 @@ async def run_command_call(work: Callable[[], str]) -> str:
         work: Starts the command and waits for its first output.
 
     Returns:
-        The result text for the model.
+        The result for the model.
     """
     call = CommandCall()
     token = _command_call.set(call)
@@ -899,28 +935,78 @@ class LocalCommandRunner(SessionTable):
         session = self.open()
         session.cmd = cmd
         try:
-            session.process = subprocess.Popen(
-                self._argv(cmd),
-                cwd=cwd,
-                env=self.command_env(),
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
+            process = self.spawn(session, self._argv(cmd), cwd, subprocess.PIPE, subprocess.PIPE, subprocess.STDOUT)
         except OSError as exc:
             session.finish(127)
             session.append(f"Could not start the command: {exc}")
         else:
-            remember(session.process.pid)
-            _running[session.process.pid] = partial(self.stop, session)
-            threading.Thread(target=self._pump, args=(session,), daemon=True).start()
-            # A stop that came before the process had a pid could not end it.
-            if session.reason is not None:
-                self._end(session)
-            elif _quitting.is_set():
-                self.stop(session, LOST_APP_CLOSED)
+            if process is None:
+                session.append("The command was stopped before it started.")
+                session.finish(_STOPPED_EXIT_CODE)
+            else:
+                threading.Thread(target=self._pump, args=(session,), daemon=True).start()
         return session
+
+    def spawn(
+        self,
+        session: CommandSession,
+        argv: list[str],
+        cwd: Path,
+        stdin: int,
+        stdout: int,
+        stderr: int,
+        pass_fds: tuple[int, ...] = (),
+    ) -> subprocess.Popen[bytes] | None:
+        """Start the process of an open session, so that every stop of the session ends it.
+
+        The caller calls :meth:`end_process` once the process ended.
+
+        Args:
+            session: The open session.
+            argv: The command line.
+            cwd: The directory to run in.
+            stdin: The process's input, as ``Popen`` takes it.
+            stdout: The process's output.
+            stderr: The process's error output.
+            pass_fds: The other open files that the process gets.
+
+        Returns:
+            The process, or None when the session was stopped before it.
+        """
+        if _quitting.is_set():
+            self.stop(session, LOST_APP_CLOSED)
+        if session.reason is not None:
+            return None
+        process = session.process = subprocess.Popen(
+            argv,
+            cwd=cwd,
+            env=self.command_env(),
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
+            start_new_session=True,
+            pass_fds=pass_fds,
+        )
+        remember(process.pid)
+        _running[process.pid] = partial(self.stop, session)
+        # A stop that came before the process had a pid could not end it.
+        if session.reason is not None:
+            self._end(session)
+        elif _quitting.is_set():
+            self.stop(session, LOST_APP_CLOSED)
+        return process
+
+    def end_process(self, session: CommandSession, exit_code: int) -> None:
+        """Mark a session as ended once no process of it is left.
+
+        Args:
+            session: The session.
+            exit_code: The command's exit code.
+        """
+        if session.process is not None:
+            _running.pop(session.process.pid, None)
+            forget(session.process.pid)
+        session.finish(exit_code)
 
     def write_stdin(
         self,
@@ -980,9 +1066,7 @@ class LocalCommandRunner(SessionTable):
             session.shell_ended(exit_code)
             while session_lives(process.pid):
                 time.sleep(_LEFT_POLL_SECONDS)
-        _running.pop(process.pid, None)
-        forget(process.pid)
-        session.finish(exit_code)
+        self.end_process(session, exit_code)
 
     def _end(self, session: CommandSession) -> None:
         """Stop a session's command and every process it started.

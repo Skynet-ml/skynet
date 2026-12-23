@@ -34,6 +34,7 @@ import re
 import shutil
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -55,7 +56,7 @@ from ...local.folder_tree import (
 from ...local.picked_folders import is_picked
 from ...models.blackbox import DRAFT_FILE_BYTES, clean_draft_path
 from .apply_patch import apply_patch, remove_inside, write_inside
-from .local_command_runner import LOST_CHAT_CLOSED, LocalCommandRunner
+from .local_command_runner import LOST_CHAT_CLOSED, LocalCommandRunner, chat_deleted, clamp_yield_ms
 from .local_egress_proxy import LocalEgressProxy, SetupSecret
 from .repo_browser import LOCAL_FOLDER_READ_BYTES
 
@@ -295,6 +296,8 @@ class FolderWorkspace:
         self.folder = session / COPY_DIR
         self._lock = threading.Lock()
         self._stops: list[threading.Thread] = []
+        # Not ``_lock``: a patch or a file load holds that one too long for the event loop.
+        self._stops_lock = threading.Lock()
         self.closed = False
         self._attachments = attachments
         self._held: set[str] = set()
@@ -533,20 +536,36 @@ class FolderWorkspace:
             return "The file is not UTF-8 text."
         return ""
 
-    def exec_command(self, *args: Any) -> str:
+    def exec_command(
+        self,
+        cmd: str,
+        workdir: str | None = None,
+        yield_time_ms: int | None = None,
+        max_output_tokens: int | None = None,
+    ) -> str:
         """Run a command in the copy.
 
         Args:
-            args: The :meth:`.LocalCommandRunner.exec_command` arguments.
+            cmd: The shell command.
+            workdir: The directory to run in, relative to the copy.
+            yield_time_ms: The longest wait for output.
+            max_output_tokens: The token budget of the output.
 
         Returns:
             The result text for the model.
         """
+        started = time.monotonic()
+        # The lock holds until the process starts, so a close() that waits on it then ends that process too.
         with self._lock:
             if self.closed:
                 return CLOSED
             self._sync_attachments()
-        return self.runner.exec_command(*args)
+            session = self.runner.start(cmd, workdir)
+        if isinstance(session, str):
+            return session
+        return self.runner.collect(
+            session, started=started, yield_ms=clamp_yield_ms(yield_time_ms), max_output_tokens=max_output_tokens
+        )
 
     def _sync_attachments(self) -> None:
         """Write the chat's new attached files next to the copy, and remove the ones that left the chat."""
@@ -608,8 +627,6 @@ class FolderWorkspace:
 
         :meth:`wait_stops` waits for it.
         """
-        # Taken out here, not on the thread, so a command that the next turn starts is never one of them.
-        sessions = self.runner.all()
 
         def end() -> None:
             """End the commands."""
@@ -618,19 +635,26 @@ class FolderWorkspace:
 
         # Each kill lists the processes, which must not hold the event loop.
         thread = threading.Thread(target=end, name="folder-stop", daemon=True)
-        thread.start()
-        self._stops = [*(stop for stop in self._stops if stop.is_alive()), thread]
+        # One step for wait_stops: the commands are in the table, or their thread is in the list.
+        with self._stops_lock:
+            # Taken out here, not on the thread, so a command that the next turn starts is never one of them.
+            sessions = self.runner.all()
+            thread.start()
+            self._stops = [*(stop for stop in self._stops if stop.is_alive()), thread]
 
     def wait_stops(self) -> None:
         """Wait until the commands of every earlier :meth:`stop_commands` got their kill."""
-        for stop in self._stops:
+        with self._stops_lock:
+            stops = self._stops
+        for stop in stops:
             stop.join()
 
     def close(self) -> None:
         """End the commands, stop the proxy and delete the copy."""
         with self._lock:
             self.closed = True
-        self.runner.close()
+        # Not runner.close(): a second close at the same time must find these kills to wait for them.
+        self.stop_commands()
         self.wait_stops()
         self._egress.stop()
         shutil.rmtree(self.session, ignore_errors=True)
@@ -638,10 +662,11 @@ class FolderWorkspace:
 
 _WORKSPACES: dict[str, FolderWorkspace] = {}
 _LOCK = threading.Lock()
-# One lock for each chat, so a slow copy of one folder never holds up another chat.
+# One lock for each chat, so a slow copy of one folder never holds up another chat. An open and a close
+# both hold it, because every copy of a chat uses the same folder.
 _KEY_LOCKS: dict[str, threading.Lock] = {}
-# Chats closed while their copy was made; that copy is thrown away, not kept.
-_ABORTED: set[str] = set()
+# Chats whose copy is made now, and whether the chat closed since; that copy is thrown away, not kept.
+_COPYING: dict[str, bool] = {}
 
 
 def _state_root() -> Path:
@@ -704,7 +729,7 @@ def open_workspace(
         FolderTreeError: When ``source`` is not a folder, or the user did not
             pick it (or a folder above it) in the app.
         ValueError: For a chat id that is not a safe folder name, or a chat
-            that closed while its copy was made.
+            that is deleted, or that closed while its copy was made.
     """
     session = session_folder(key)
     folder = Path(source)
@@ -713,24 +738,30 @@ def open_workspace(
     with _LOCK:
         key_lock = _KEY_LOCKS.setdefault(key, threading.Lock())
     with key_lock:
+        # A delete marks the chat before it closes the copy, so a delete after this check still finds this copy.
+        if chat_deleted(key):
+            raise ValueError("The chat is deleted.")
         with _LOCK:
-            _ABORTED.discard(key)
             found = _WORKSPACES.get(key)
         if found is not None and not found.closed and found.source == folder and not found.source_changed():
             # A stopped command of the last turn must not write into the copy that this turn reads.
             found.wait_stops()
             return found, False
-        if found is not None:
-            with _LOCK:
-                if _WORKSPACES.get(key) is found:
-                    del _WORKSPACES[key]
-            found.close()
-        workspace = FolderWorkspace(
-            folder, session, _state_root() / EGRESS_DIR, secrets() if secrets else (), attachments
-        )
         with _LOCK:
-            aborted = key in _ABORTED
-            _ABORTED.discard(key)
+            _WORKSPACES.pop(key, None)
+            _COPYING[key] = False
+        try:
+            if found is not None:
+                found.close()
+            workspace = FolderWorkspace(
+                folder, session, _state_root() / EGRESS_DIR, secrets() if secrets else (), attachments
+            )
+        except BaseException:
+            with _LOCK:
+                del _COPYING[key]
+            raise
+        with _LOCK:
+            aborted = _COPYING.pop(key)
             if not aborted:
                 _WORKSPACES[key] = workspace
         if aborted:
@@ -755,23 +786,31 @@ def live_workspace(key: str) -> FolderWorkspace | None:
 def close_workspace(key: str) -> None:
     """Delete a chat's folder copy, when the chat is deleted or its run is submitted.
 
+    This waits for the end of the chat's commands, so never call it on the event loop.
+
     Args:
         key: The chat id.
     """
     with _LOCK:
-        workspace = _WORKSPACES.pop(key, None)
-        key_lock = _KEY_LOCKS.get(key)
-        copying = key_lock is not None and key_lock.locked()
-        if copying:
-            _ABORTED.add(key)
-    try:
-        if workspace is not None:
-            workspace.close()
-        elif settings.local_mode and not copying:
-            # A copy in progress deletes its own folder when it sees the abort.
-            shutil.rmtree(session_folder(key), ignore_errors=True)
-    except Exception:
-        logger.exception("A setup folder copy failed to close")
+        if key in _COPYING:
+            # The copy in progress deletes its own folder when it sees this, so a slow copy holds up no close.
+            _COPYING[key] = True
+            return
+        if key not in _KEY_LOCKS and key not in _WORKSPACES and not settings.local_mode:
+            # The web server never makes a copy, so its chats leave no lock behind.
+            return
+        key_lock = _KEY_LOCKS.setdefault(key, threading.Lock())
+    # Held until the folder is gone, so a new turn cannot make its copy in a folder that this deletes.
+    with key_lock:
+        with _LOCK:
+            workspace = _WORKSPACES.pop(key, None)
+        try:
+            if workspace is not None:
+                workspace.close()
+            elif settings.local_mode:
+                shutil.rmtree(session_folder(key), ignore_errors=True)
+        except Exception:
+            logger.exception("A setup folder copy failed to close")
 
 
 def saved_setup_secrets(engine: Any, username: str) -> list[SetupSecret]:
