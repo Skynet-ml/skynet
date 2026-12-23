@@ -232,6 +232,7 @@ async function finish() {
     rejections: [],
   };
   if (returned.error && !returned.stopped) report.error = describe(returned.error);
+  // Null when it is too large to keep, and undefined when there is none.
   let state = null;
   Atomics.store(stopFlag, 0, 0);
   // The two short calls below must not run into the used-up time of the script.
@@ -256,7 +257,7 @@ async function finish() {
     report.console = false;
     report.unset = [];
     report.reset = script.reset ? "stop" : "memory";
-    state = saved ?? null;
+    state = saved;
   }
   script = undefined;
   parentPort.postMessage({
@@ -264,7 +265,7 @@ async function finish() {
     run,
     report,
     computeMs: Math.round(used),
-    state: state && state.length <= stateBytes ? state : null,
+    state: state?.length > stateBytes ? null : state,
   });
 }
 

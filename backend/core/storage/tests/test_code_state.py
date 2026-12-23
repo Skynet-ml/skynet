@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from .. import code_state as code_state_module
-from ..code_state import OUTPUTS_MAX, CodeState, SavedMachine, fold_calls, restore_lost_calls
+from ..code_state import OUTPUTS_MAX, CodeState, LoadedMachine, SavedMachine, fold_calls, restore_lost_calls
 from ..models import (
     AgentCodeCallModel,
     AgentCodeStateModel,
@@ -73,16 +73,42 @@ def _make_old(engine: Engine, chat: str) -> None:
         session.commit()
 
 
+def _save(state: CodeState, machine: SavedMachine) -> None:
+    """Run a turn that leaves a machine.
+
+    Args:
+        state: The chat's store.
+        machine: The machine.
+    """
+    state.begin("turn")
+    assert state.mark_unsaved("turn")
+    state.save("turn", machine)
+
+
+def _load(state: CodeState) -> SavedMachine | None:
+    """Read the machine as the next turn does.
+
+    Args:
+        state: The chat's store.
+
+    Returns:
+        The machine.
+    """
+    loaded = state.begin("next", ran_before=True)
+    assert not loaded.unsaved
+    return loaded.machine
+
+
 def test_the_machine_belongs_to_one_chat(engine: Engine) -> None:
     """A chat reads its own last machine, and never the machine of another chat.
 
     Args:
         engine: The database.
     """
-    CodeState(engine, "a", "alice").save(SavedMachine("k1", b"one"))
-    CodeState(engine, "a", "alice").save(SavedMachine("k2", b"two"))
-    assert CodeState(engine, "a", "alice").load() == SavedMachine("k2", b"two")
-    assert CodeState(engine, "b", "alice").load() is None
+    _save(CodeState(engine, "a", "alice"), SavedMachine("k1", b"one"))
+    _save(CodeState(engine, "a", "alice"), SavedMachine("k2", b"two"))
+    assert _load(CodeState(engine, "a", "alice")) == SavedMachine("k2", b"two")
+    assert _load(CodeState(engine, "b", "alice")) is None
 
 
 def test_a_machine_past_the_size_limit_is_not_stored(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -93,9 +119,9 @@ def test_a_machine_past_the_size_limit_is_not_stored(engine: Engine, monkeypatch
         monkeypatch: Lowers the limit.
     """
     monkeypatch.setattr(code_state_module, "MAX_STATE_BYTES", 3)
-    CodeState(engine, "a", "alice").save(SavedMachine("k", b"one"))
-    CodeState(engine, "a", "alice").save(SavedMachine("k", b"four"))
-    assert CodeState(engine, "a", "alice").load() == SavedMachine("k", None)
+    _save(CodeState(engine, "a", "alice"), SavedMachine("k", b"one"))
+    _save(CodeState(engine, "a", "alice"), SavedMachine("k", b"four"))
+    assert _load(CodeState(engine, "a", "alice")) == SavedMachine("k", None)
 
 
 def test_old_state_ends(engine: Engine) -> None:
@@ -104,13 +130,97 @@ def test_old_state_ends(engine: Engine) -> None:
     Args:
         engine: The database.
     """
-    CodeState(engine, "a", "alice").save(SavedMachine("k", b"one"))
+    _save(CodeState(engine, "a", "alice"), SavedMachine("k", b"one"))
     CodeState(engine, "a", "alice").write_output("code-output/1.txt", "text")
     _make_old(engine, "a")
-    assert CodeState(engine, "a", "alice").load() == SavedMachine("k", None)
-    CodeState(engine, "b", "alice").save(SavedMachine("k", b"two"))
+    assert _load(CodeState(engine, "a", "alice")) == SavedMachine("k", None)
+    _save(CodeState(engine, "b", "alice"), SavedMachine("k", b"two"))
+    with Session(engine) as session:
+        assert session.scalars(select(AgentCodeStateModel.conversation_id)).all() == ["a", "b"]
+        # The turn that read the machine still runs, so its row stays.
+        assert session.scalars(select(AgentCodeStateModel.name)).all() == ["", ""]
+    _make_old(engine, "a")
+    _save(CodeState(engine, "b", "alice"), SavedMachine("k", b"two"))
     with Session(engine) as session:
         assert session.scalars(select(AgentCodeStateModel.conversation_id)).all() == ["b"]
+
+
+def test_only_the_newest_turn_writes(engine: Engine) -> None:
+    """Each write names its turn, so an older turn on another worker never changes the machine.
+
+    What it lost stays marked until a turn told the model.
+
+    Args:
+        engine: The database.
+    """
+    old, new = CodeState(engine, "a", "alice"), CodeState(engine, "a", "alice")
+    _save(old, SavedMachine("k", b"one"))
+    old.begin("old")
+    assert old.mark_unsaved("old")
+    loaded = new.begin("new")
+    assert (loaded.machine, len(loaded.unsaved)) == (SavedMachine("k", b"one"), 1)
+    old.save("old", SavedMachine("k", b"two"))
+    assert not old.mark_unsaved("old")
+    assert new.mark_unsaved("new")
+    new.save("new", SavedMachine("k", b"three"), told=loaded.unsaved)
+    old.save("old", SavedMachine("k", b"two"))
+    old.save("old", None, unsaved=True)
+    loaded = new.begin("last")
+    # The second mark came after the load of the newer turn, so that turn told nothing of it.
+    assert (loaded.machine, len(loaded.unsaved)) == (SavedMachine("k", b"three"), 1)
+    new.save("last", None, told=loaded.unsaved)
+    assert _load(new) == SavedMachine("k", b"three")
+
+
+def test_a_mark_stays_until_the_model_knows_it(engine: Engine) -> None:
+    """Texts, time and the clean-up of another chat delete no mark, and nobody reads a mark as a text.
+
+    Args:
+        engine: The database.
+    """
+    state = CodeState(engine, "a", "alice")
+    state.begin("lost")
+    state.mark_unsaved("lost")
+    _make_old(engine, "a")
+    _save(CodeState(engine, "b", "alice"), SavedMachine("k", b"x"))
+    for number in range(OUTPUTS_MAX + 2):
+        state.write_output(f"code-output/{number}.txt", "text")
+    [mark] = state.begin("next").unsaved
+    assert state.read_output(mark) is None
+    state.save("next", None)
+    assert state.begin("told").unsaved == (mark,)
+    state.save("told", None, told=(mark,))
+    assert state.begin("clean").unsaved == ()
+
+
+def test_a_first_script_that_was_never_saved_leaves_only_the_note(engine: Engine) -> None:
+    """There is no machine, and that is not a machine that was too old or too large.
+
+    Args:
+        engine: The database.
+    """
+    state = CodeState(engine, "a", "alice")
+    empty = SavedMachine("", b"")
+    assert state.begin("one") == LoadedMachine(empty)
+    assert state.mark_unsaved("one")
+    loaded = state.begin("two")
+    assert (loaded.machine, len(loaded.unsaved)) == (empty, 1)
+    state.save("two", None, told=loaded.unsaved)
+    assert state.begin("three") == LoadedMachine(empty)
+
+
+def test_the_store_keeps_apart_no_variables_and_lost_ones(engine: Engine) -> None:
+    """Time never turns "there were none" into "they are gone", also after the clean-up by another chat.
+
+    Args:
+        engine: The database.
+    """
+    none, unknown = CodeState(engine, "a", "alice"), CodeState(engine, "b", "alice")
+    none.begin("one")
+    assert unknown.begin("one", ran_before=True) == LoadedMachine()
+    _make_old(engine, "a")
+    _save(unknown, SavedMachine("k", b"two"))
+    assert none.begin("two", ran_before=True) == LoadedMachine(SavedMachine("", b""))
 
 
 def test_a_chat_keeps_its_last_outputs(engine: Engine) -> None:
@@ -120,7 +230,7 @@ def test_a_chat_keeps_its_last_outputs(engine: Engine) -> None:
         engine: The database.
     """
     state = CodeState(engine, "a", "alice")
-    state.save(SavedMachine("k", b"one"))
+    _save(state, SavedMachine("k", b"one"))
     for number in range(OUTPUTS_MAX + 2):
         state.write_output(f"code-output/{number}.txt", f"שלום {number}")
     assert state.read_output("code-output/0.txt") is None
@@ -128,7 +238,7 @@ def test_a_chat_keeps_its_last_outputs(engine: Engine) -> None:
     assert state.read_output(f"code-output/{OUTPUTS_MAX + 1}.txt") == f"שלום {OUTPUTS_MAX + 1}"
     assert CodeState(engine, "b", "alice").read_output("code-output/2.txt") is None
     assert state.read_output("") is None
-    assert state.load() == SavedMachine("k", b"one")
+    assert _load(state) == SavedMachine("k", b"one")
 
 
 def test_a_repeated_text_cannot_grow_past_the_limit(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -162,7 +272,7 @@ def test_a_script_that_ends_after_its_chat_left_the_user_writes_nothing(engine: 
         change: What happened to the chat while the script ran.
     """
     state = CodeState(engine, "a", "alice")
-    state.save(SavedMachine("k", b"one"))
+    _save(state, SavedMachine("k", b"one"))
     state.write_output("1", "secret")
     with Session(engine) as session:
         if change == "transfer":
@@ -172,17 +282,16 @@ def test_a_script_that_ends_after_its_chat_left_the_user_writes_nothing(engine: 
         else:
             session.execute(delete(AgentConversationModel).where(AgentConversationModel.id == "a"))
         session.commit()
-    assert state.load() is None
+    assert _load(state) is None
     assert state.read_output("1") is None
     with Session(engine) as session:
         session.execute(delete(AgentCodeStateModel))
         session.commit()
-    state.mark_unsaved()
-    state.save(SavedMachine("k", b"two"))
+    _save(state, SavedMachine("k", b"two"))
     assert not state.write_output("2", "secret")
-    assert CodeState(engine, "a", "bob").load() is None
     with Session(engine) as session:
         assert session.scalars(select(AgentCodeStateModel.name)).all() == []
+    assert _load(CodeState(engine, "a", "bob")) is None
 
 
 def test_half_a_character_is_kept_as_a_question_mark(engine: Engine) -> None:

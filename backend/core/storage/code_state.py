@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import logging
 import zlib
+from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
+from uuid import uuid4
 
-from sqlalchemy import Table, bindparam, delete, func, select, tuple_, update
+from sqlalchemy import CursorResult, Table, bindparam, delete, func, select, tuple_, update
 from sqlalchemy.orm import Session
 
 from ..service_gateway.agents.code_mode import (
@@ -22,7 +24,7 @@ from ..service_gateway.agents.code_mode import (
     MAX_STATE_BYTES,
     RUN_CODE_TOOL,
     STATE_DAYS,
-    UNSAVED,
+    LoadedMachine,
     SavedMachine,
 )
 from ..service_gateway.agents.code_mode_text import REPORTED_CALLS, counted, json_line
@@ -36,7 +38,7 @@ OUTPUTS_MAX = 10
 STARTED = "started"
 # The rows that a chat shows of a script whose turn was lost.
 LOST_ROWS = 100
-# The row of the machine; every other row is the text of one result.
+# The row of the machine; every other row is a mark (``unsaved``) or the text of one result.
 _MACHINE = ""
 _STATE_TEXT = {"unsure": "may have taken effect", "skipped": "did not run", "ok": "done", "error": "failed"}
 _CUT = "\n[The rest was not kept: the text is too long.]"
@@ -57,38 +59,106 @@ class CodeState:
         self.conversation_id = conversation_id
         self.username = username
 
-    def load(self) -> SavedMachine | None:
-        """Read the machine of the chat's last script.
-
-        Returns:
-            The machine, without its data when it is too old or was never saved, or ``None`` when the chat has none.
-        """
-        with Session(self.engine) as session:
-            row = self._get(session, _MACHINE)
-            if row is None:
-                return None
-            saved = row.updated_at
-            # SQLite returns the time without its zone.
-            saved = saved if saved.tzinfo else saved.replace(tzinfo=UTC)
-            fresh = datetime.now(UTC) - saved < timedelta(days=STATE_DAYS)
-            return SavedMachine(key=str(row.key), data=row.data if fresh else None)
-
-    def save(self, machine: SavedMachine) -> None:
-        """Keep a machine for the chat's next turn, and delete what is too old in any chat.
+    def begin(self, turn: str, *, ran_before: bool = False) -> LoadedMachine:
+        """Make a turn the only one that may write the machine, and read the machine of the turns before it.
 
         Args:
-            machine: The machine. Data past the size limit is dropped, and the next turn says so.
+            turn: The id of the turn that starts.
+            ran_before: Whether the chat's history has a script. A chat with no row then lost its machine,
+                for example with a new owner; else it has no variables yet.
+
+        Returns:
+            What the earlier turns left. A machine that is too old comes without its data.
         """
-        data = machine.data if machine.data is not None and len(machine.data) <= MAX_STATE_BYTES else None
+        now = datetime.now(UTC)
+        with Session(self.engine) as session:
+            if not self._lock_chat(session):
+                return LoadedMachine()
+            # The write comes first: SQLite has no row lock, and its write lock keeps other turns out until the commit.
+            if not self._write_machine(session, turn=turn):
+                data = None if ran_before else b""
+                session.add(
+                    AgentCodeStateModel(
+                        conversation_id=self.conversation_id, name=_MACHINE, data=data, turn=turn, updated_at=now
+                    )
+                )
+                session.flush()
+            row = session.get_one(AgentCodeStateModel, (self.conversation_id, _MACHINE))
+            # SQLite returns the time without its zone.
+            saved = row.updated_at if row.updated_at.tzinfo else row.updated_at.replace(tzinfo=UTC)
+            if now - saved >= timedelta(days=STATE_DAYS):
+                # A new time, so that the clean-up of another chat does not delete the row under this turn.
+                row.updated_at = now
+                if row.data:
+                    row.data = None
+            machine = None if row.key is None and row.data is None else SavedMachine(key=row.key or "", data=row.data)
+            marks = session.scalars(
+                select(AgentCodeStateModel.name)
+                .where(AgentCodeStateModel.conversation_id == self.conversation_id)
+                .where(AgentCodeStateModel.unsaved)
+            )
+            loaded = LoadedMachine(machine, unsaved=tuple(marks))
+            session.commit()
+            return loaded
+
+    def mark_unsaved(self, turn: str) -> bool:
+        """Mark that a script of the turn is about to change the variables, also when a newer turn started.
+
+        Whoever loads the mark never needs to know whether its turn still runs: that load took the machine
+        from the turn, so the turn cannot save its change any more.
+
+        Args:
+            turn: The turn's id.
+
+        Returns:
+            ``False`` when a newer turn started, so that this one cannot save. A chat that left the user
+            keeps nothing for any turn, and its next script says so.
+        """
+        with Session(self.engine) as session:
+            if not self._lock_chat(session):
+                return True
+            now = datetime.now(UTC)
+            can_save = self._write_machine(session, turn, updated_at=now)
+            session.add(_new_mark(self.conversation_id, turn))
+            session.commit()
+            return can_save
+
+    def save(
+        self, turn: str, machine: SavedMachine | None, *, unsaved: bool = False, told: Collection[str] = ()
+    ) -> None:
+        """End a turn: keep its machine, unless a newer turn started, and delete what is too old in any chat.
+
+        Args:
+            turn: The turn's id. The caller writes no mark of the turn after this.
+            machine: The machine, or ``None`` when the turn has no change that the model still counts on. Data
+                past the size limit is dropped, and the next turn says so.
+            unsaved: Whether the next turn must tell the model that variables can be missing or old.
+            told: The marks of earlier scripts and history cuts that the model knows of now.
+        """
+        values: dict[str, Any] = {"turn": None}
+        if machine is not None:
+            data = machine.data if machine.data is not None and len(machine.data) <= MAX_STATE_BYTES else None
+            values |= {"key": machine.key, "data": data, "updated_at": datetime.now(UTC)}
         with Session(self.engine) as session:
             if not self._lock_chat(session):
                 return
-            self._put(session, _MACHINE, machine.key, data)
+            saved = self._write_machine(session, turn, **values)
+            done = AgentCodeStateModel.name.in_(told)
+            if not unsaved and (saved or machine is None):
+                done |= AgentCodeStateModel.turn == turn
+            session.execute(
+                delete(AgentCodeStateModel)
+                .where(AgentCodeStateModel.conversation_id == self.conversation_id)
+                .where(AgentCodeStateModel.unsaved)
+                .where(done)
+            )
             session.commit()
             # Apart from the write above, and only rows that no other save holds, so two saves cannot block each other.
+            # A row with empty data stays: without it, the next turn says that variables are gone.
             old = (
                 select(AgentCodeStateModel.conversation_id, AgentCodeStateModel.name)
                 .where(AgentCodeStateModel.updated_at < datetime.now(UTC) - timedelta(days=STATE_DAYS))
+                .where(AgentCodeStateModel.data.is_distinct_from(b""))
                 .with_for_update(skip_locked=True)
             )
             session.execute(
@@ -98,12 +168,25 @@ class CodeState:
             )
             session.commit()
 
-    def mark_unsaved(self) -> None:
-        """Replace the chat's machine with a mark, until the turn saves the new one."""
-        with Session(self.engine) as session:
-            if self._lock_chat(session):
-                self._put(session, _MACHINE, UNSAVED, None)
-                session.commit()
+    def _write_machine(self, session: Session, owner: str | None = None, /, **values: Any) -> bool:
+        """Change the machine's row in one statement, so that no other turn can come between the check and the write.
+
+        Args:
+            session: The open session.
+            owner: The turn that must still be the newest one, or ``None`` for any.
+            **values: The new values of the row's columns.
+
+        Returns:
+            Whether the row was there, and was the owner's.
+        """
+        write = (
+            update(AgentCodeStateModel)
+            .where(AgentCodeStateModel.conversation_id == self.conversation_id)
+            .where(AgentCodeStateModel.name == _MACHINE)
+        )
+        if owner is not None:
+            write = write.where(AgentCodeStateModel.turn == owner)
+        return cast(CursorResult[Any], session.execute(write.values(**values))).rowcount == 1
 
     def write_output(self, name: str, text: str) -> bool:
         """Keep the full text of a result, and drop the oldest ones.
@@ -129,6 +212,7 @@ class CodeState:
                 select(AgentCodeStateModel.name)
                 .where(AgentCodeStateModel.conversation_id == self.conversation_id)
                 .where(AgentCodeStateModel.name != _MACHINE)
+                .where(~AgentCodeStateModel.unsaved)
                 .order_by(AgentCodeStateModel.updated_at.desc())
                 .offset(OUTPUTS_MAX)
             ).all()
@@ -154,7 +238,7 @@ class CodeState:
             return None
         with Session(self.engine) as session:
             row = self._get(session, name)
-            if row is None or row.data is None:
+            if row is None or row.data is None or row.unsaved:
                 return None
             data = row.data
         try:
@@ -264,7 +348,7 @@ class CodeState:
         Args:
             session: The open session.
             name: The row's name.
-            key: The build of the machine that wrote the data.
+            key: The row's key; a text has an empty one.
             data: The data.
         """
         # Locked first, so that the clean-up of another save cannot delete the row under this write.
@@ -274,6 +358,42 @@ class CodeState:
                 conversation_id=self.conversation_id, name=name, key=key, data=data, updated_at=datetime.now(UTC)
             )
         )
+
+
+def _new_mark(conversation_id: str, turn: str | None) -> AgentCodeStateModel:
+    """Make the row that says that the variables can be missing or old.
+
+    Args:
+        conversation_id: The chat's id.
+        turn: The turn whose script changes them, or ``None`` when no save can make them right.
+
+    Returns:
+        The row.
+    """
+    # Empty data, so that the clean-up of old rows leaves the mark.
+    return AgentCodeStateModel(
+        conversation_id=conversation_id, name=f"unsaved/{uuid4().hex}", data=b"", turn=turn, unsaved=True
+    )
+
+
+def mark_rewound(session: Session, conversation_id: str) -> None:
+    """Mark that the chat's history was cut, while the variables stay as the deleted turns left them.
+
+    A deleted turn can also be the one that read an earlier note. The mark is stored with the cut, so it
+    stays until a script's result tells the model, also when the turn that cuts stops first.
+
+    Args:
+        session: The open session, which holds the chat's row. The caller commits.
+        conversation_id: The chat's id.
+    """
+    # Only the name: the machine's data can be large.
+    machine = (
+        select(AgentCodeStateModel.name)
+        .where(AgentCodeStateModel.conversation_id == conversation_id)
+        .where(AgentCodeStateModel.name == _MACHINE)
+    )
+    if session.scalar(machine) is not None:
+        session.add(_new_mark(conversation_id, None))
 
 
 def _take_calls(
@@ -476,4 +596,4 @@ def restore_lost_calls(session: Session, conversation_id: str) -> bool:
     return bool(rows)
 
 
-__all__ = ["OUTPUTS_MAX", "CodeState", "fold_calls", "restore_lost_calls"]
+__all__ = ["OUTPUTS_MAX", "CodeState", "fold_calls", "mark_rewound", "restore_lost_calls"]

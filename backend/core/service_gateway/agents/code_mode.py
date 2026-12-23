@@ -36,6 +36,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Protocol
+from uuid import uuid4
 
 from .approval_choices import approval_comments
 from .code_mode_text import (
@@ -43,7 +44,9 @@ from .code_mode_text import (
     MAX_PART_CHARS,
     NOT_STARTED,
     NOT_STORED,
+    OLD_VARIABLES,
     OUTPUT_FOLDER,
+    REPLY_NOT_KEPT,
     REPORTED_CALLS,
     STATE_NOT_KEPT,
     EndedCall,
@@ -95,8 +98,6 @@ _HOSTED_MEMORY = 256 * 1024 * 1024
 _LOCAL_MEMORY = 1024 * 1024 * 1024
 MAX_STATE_BYTES = 8 * 1024 * 1024
 STATE_DAYS = 7
-# The ``key`` of a chat's machine from the start of a turn's first script until the turn saves the new one.
-UNSAVED = "unsaved"
 MAX_IMAGES = 8
 # Past these, a row waits: the chat and its history show the first and the last calls and a count.
 SHOWN_CALLS = 100
@@ -109,6 +110,8 @@ _DESCRIBE_CHARS = 4_000
 _DESCRIBE_CONNECTOR_CHARS = 20_000
 _TICK_SECONDS = 0.25
 _CANCEL_WAIT_SECONDS = 12.0
+# How long the end of a turn waits for the store. A later write is still right: it changes nothing after a newer turn.
+_SAVE_WAIT_SECONDS = 2.0
 
 # What :class:`CodeMode`'s ``resource`` names for a call that no other call may overlap.
 EVERYTHING = "*"
@@ -134,31 +137,63 @@ class SavedMachine:
 
     # Names the build of the machine that wrote ``data``; another build cannot read it.
     key: str
-    # ``None`` when it was too large to keep, too old or never saved (:data:`UNSAVED`).
+    # ``None`` when it was too large to keep or too old, and empty when there were no variables to keep.
     data: bytes | None
+
+
+_NO_VARIABLES = SavedMachine(key="", data=b"")
+
+
+@dataclass(frozen=True)
+class LoadedMachine:
+    """What the earlier turns of a chat left."""
+
+    # The last machine that was saved, or ``None`` when the store does not have the machine of an earlier script.
+    machine: SavedMachine | None = None
+    # The marks of earlier scripts whose changes are not in ``machine``, and of cuts of the chat's history,
+    # until a result told the model.
+    unsaved: tuple[str, ...] = ()
 
 
 class StateStore(Protocol):
     """Where a chat keeps its machine; :class:`core.storage.code_state.CodeState` is the real one."""
 
-    def load(self) -> SavedMachine | None:
-        """Read the machine of the chat's last script.
-
-        Returns:
-            The machine, or ``None`` when the chat ran no script.
-        """
-        ...
-
-    def save(self, machine: SavedMachine) -> None:
-        """Keep a machine for the chat's next turn.
+    def begin(self, turn: str, *, ran_before: bool = False) -> LoadedMachine:
+        """Make a turn the only one that may write the machine, and read what the earlier turns left.
 
         Args:
-            machine: The machine.
+            turn: The id of the turn that starts.
+            ran_before: Whether the chat's history has a script, for a chat that the store does not know.
+
+        Returns:
+            What the earlier turns left.
         """
         ...
 
-    def mark_unsaved(self) -> None:
-        """Replace the kept machine with :data:`UNSAVED`, because a script is about to change it."""
+    def mark_unsaved(self, turn: str) -> bool:
+        """Mark that a script of the turn is about to change the variables, also when a newer turn started.
+
+        Args:
+            turn: The turn's id.
+
+        Returns:
+            ``False`` when a newer turn started, so that this one cannot save.
+        """
+        ...
+
+    def save(
+        self, turn: str, machine: SavedMachine | None, *, unsaved: bool = False, told: Collection[str] = ()
+    ) -> None:
+        """End a turn, and keep its machine unless a newer turn started.
+
+        The turn's own marks go, unless its changes are lost.
+
+        Args:
+            turn: The turn's id.
+            machine: The machine, or ``None`` when the turn has no change that the model still counts on.
+            unsaved: Whether the next turn must tell the model that variables can be missing or old.
+            told: The marks of earlier scripts and history cuts that the model knows of now.
+        """
         ...
 
     def write_output(self, name: str, text: str) -> bool:
@@ -216,23 +251,40 @@ class _TurnStore:
         """Start empty."""
         self._outputs: dict[str, str] = {}
 
-    def load(self) -> SavedMachine | None:
+    def begin(self, turn: str, *, ran_before: bool = False) -> LoadedMachine:
         """Say that no script ran.
 
-        Returns:
-            ``None``.
-        """
-        return None
+        Args:
+            turn: The turn's id.
+            ran_before: Whether the chat's history has a script.
 
-    def save(self, machine: SavedMachine) -> None:
+        Returns:
+            Nothing from an earlier turn.
+        """
+        return LoadedMachine()
+
+    def mark_unsaved(self, turn: str) -> bool:
+        """Do nothing, because no later turn can read an old machine.
+
+        Args:
+            turn: The turn's id.
+
+        Returns:
+            ``True``.
+        """
+        return True
+
+    def save(
+        self, turn: str, machine: SavedMachine | None, *, unsaved: bool = False, told: Collection[str] = ()
+    ) -> None:
         """Drop the machine, because no later turn can read it.
 
         Args:
+            turn: The turn's id.
             machine: The machine.
+            unsaved: Whether the machine misses changes.
+            told: The marks that the model knows of.
         """
-
-    def mark_unsaved(self) -> None:
-        """Do nothing, because no later turn can read an old machine."""
 
     def write_output(self, name: str, text: str) -> bool:
         """Keep a full text until the turn ends.
@@ -410,6 +462,8 @@ class _Script:
     # All calls that got no row when they ran, by whether they only read.
     held_back: Counter[bool] = field(default_factory=Counter)
     title: str = ""
+    # Whether it may have changed variables that :class:`CodeMode` does not have, until the model reads its result.
+    unsaved: bool = False
     # The ends that the journal does not have yet.
     ends: dict[int, str] = field(default_factory=dict)
     # One write at a time, so a call's end never comes before its start.
@@ -660,10 +714,16 @@ class CodeMode:
         self._offer: Callable[[dict[str, Any], frozenset[str]], None] | None = None
         self._images = False
         self._ran_before = False
-        self._loaded: SavedMachine | None = None
+        # The id that the store knows this turn by; empty before the start and after the end.
+        self._turn = ""
+        self._loaded = LoadedMachine()
         self._machine: SavedMachine | None = None
-        # Whether the store has no machine until this turn saves one.
-        self._unsaved = False
+        # Whether a mark was sent to the store, also one whose answer never came.
+        self._mark_sent = False
+        # Whether the store takes this turn's machine, as far as the last mark knows.
+        self._can_save = True
+        # One write of a mark or of the turn's end at a time, so that no mark comes after the end.
+        self._writes = threading.Lock()
         self._notice = ""
         # A stop or a refusal also covers the other scripts of the same reply.
         self._refused_reply: list[tuple[str, str]] = []
@@ -713,7 +773,7 @@ class CodeMode:
         if name == "failed":
             logger.warning("Code mode is not available: %s", body.get("error"))
             # The panel words this notice from its kind, in the viewer's language.
-            message = "Code mode is not available for this reply, because the script machine did not start."
+            message = "Code mode is not available for this reply, because it could not start."
             notice = {"level": "warning", "kind": CODE_ROW_KIND, "message": message}
             self._emit({"event": "provider_notice", "data": notice})
             return {"ok": True}
@@ -741,34 +801,68 @@ class CodeMode:
 
     async def close(self) -> None:
         """End the rows of scripts that a stopped turn left open, and keep the machine for the next turn."""
+        # The next turn tells the model what no result of this one did.
+        unsaved = bool(self._notice)
         for script in list(self._scripts.values()):
+            unsaved = unsaved or script.unsaved
             script.cancel_open()
             self._finish(script, "stopped", "", {"state": "stopped"})
             await self._store_ends(script)
-        # A script that gave no end leaves the machine of the one before it.
-        machine, self._machine = self._machine or self._loaded, None
-        if self._unsaved and machine is not None:
-            self._unsaved = False
-            try:
-                await asyncio.to_thread(self._store.save, machine)
-            except Exception:
-                # The store still says UNSAVED, so the next script says that the variables are gone.
-                logger.exception("Could not keep the state of the scripts")
+        turn, self._turn = self._turn, ""
+        machine, self._machine = self._machine, None
+        if machine == self._loaded.machine or not (self._can_save or self._notice):
+            # Nothing changed, or the model read that this reply cannot keep its variables.
+            machine = None
+        if turn and self._mark_sent:
+            await asyncio.wait({asyncio.ensure_future(self._save(turn, machine, unsaved))}, timeout=_SAVE_WAIT_SECONDS)
+
+    async def _save(self, turn: str, machine: SavedMachine | None, unsaved: bool) -> None:
+        """End the turn in the store.
+
+        Args:
+            turn: The turn's id.
+            machine: The machine of the last script that ended, if the model counts on its changes.
+            unsaved: Whether the next turn must tell the model that variables can be missing or old.
+        """
+        told = () if self._notice else self._loaded.unsaved
+
+        def save() -> None:
+            """Write after a mark that still waits, so that the mark of a script that never ran goes."""
+            with self._writes:
+                self._store.save(turn, machine, unsaved=unsaved, told=told)
+
+        try:
+            await asyncio.to_thread(save)
+        except Exception:
+            # The marks of the turn's scripts stay, so the next script says that variables can be old.
+            logger.exception("Could not keep the state of the scripts")
 
     async def _offer_tools(self) -> dict[str, Any]:
         """Give the extension the tools and the machine of the last turn.
 
+        Without a store, no later turn could learn that a script changed a variable. So the model then
+        keeps its normal tools.
+
         Returns:
-            ``{ok, tools, machine}``.
+            ``{ok, tools, machine}``, or why the turn has no scripts.
         """
-        self._loaded = None
+        self._turn, self._loaded, self._mark_sent, self._can_save = "", LoadedMachine(), False, True
+        turn = uuid4().hex
+        begin = partial(self._store.begin, turn, ran_before=self._ran_before)
         try:
-            self._loaded = await asyncio.to_thread(self._store.load)
+            try:
+                self._loaded = await asyncio.to_thread(begin)
+            except Exception:
+                logger.warning("Could not load the state of the scripts, so try once more", exc_info=True)
+                self._loaded = await asyncio.to_thread(begin)
         except Exception:
             logger.exception("Could not load the state of the scripts")
+            return {"ok": False, "error": "Skynet could not load the variables of the scripts."}
+        self._turn = turn
         state = None
-        if self._loaded is not None and self._loaded.data is not None:
-            state = {"key": self._loaded.key, "data": base64.b64encode(self._loaded.data).decode()}
+        saved = self._loaded.machine
+        if saved is not None and saved.data:
+            state = {"key": saved.key, "data": base64.b64encode(saved.data).decode()}
         machine = {"memory_bytes": self._memory, "state_bytes": MAX_STATE_BYTES, "state": state}
         return {"ok": True, "tools": list(self._specs.values()), "machine": machine}
 
@@ -787,14 +881,14 @@ class CodeMode:
         if not known or self._offer is None:
             return {"ok": False, "error": "No tool can run in a script."}
         self._tools = {tool["name"]: tool for tool in known}
-        if not restored and (self._loaded is not None or self._ran_before):
+        saved = self._loaded.machine
+        lost = not restored and (self._ran_before if saved is None else saved.data != b"")
+        if self._loaded.unsaved and not lost:
+            self._notice = OLD_VARIABLES
+        elif lost:
             why = "the machine is new"
-            if self._loaded is not None and self._loaded.data is None:
-                why = (
-                    "Skynet did not store them when an earlier reply ended"
-                    if self._loaded.key == UNSAVED
-                    else "they were too old or too large to keep"
-                )
+            if saved is not None and saved.data is None:
+                why = "they were too old or too large to keep"
             self._notice = _LOST.replace("{why}", why)
         shown = [tool["text"] for tool in known if tool["name"] not in self._connectors]
         numbers = {
@@ -969,9 +1063,11 @@ class CodeMode:
         return await self._mark_unsaved(script)
 
     async def _mark_unsaved(self, script: _Script) -> dict[str, Any]:
-        """Take the old machine out of the store before the turn's first script runs.
+        """Mark in the store that the script can change variables, before it runs.
 
-        A save that fails at the turn's end can write no mark, so the mark is there first.
+        The mark goes only when the change is saved or the model knows that it is not. So a stop, a crash,
+        a failed save and a newer turn all leave it for the next turn. Each script has its own mark, because
+        a newer turn can already have told the model about the earlier ones.
 
         Args:
             script: The script that is about to run.
@@ -979,14 +1075,29 @@ class CodeMode:
         Returns:
             ``{"ok": True}``, or why the script may not run.
         """
-        if not self._unsaved:
-            try:
-                await asyncio.to_thread(self._store.mark_unsaved)
-            except Exception:
-                logger.exception("Could not mark the state of the scripts")
-                self._finish(script, "error", NOT_STARTED, row_outcome("error", [], NOT_STARTED))
-                return {"ok": False, "error": marked([("note", NOT_STARTED)])}
-            self._unsaved = True
+        turn = self._turn
+
+        def mark() -> bool:
+            """Write the mark, unless the turn ended while this waited.
+
+            Returns:
+                Whether the turn can still save.
+            """
+            with self._writes:
+                return turn == self._turn and self._store.mark_unsaved(turn)
+
+        # Before the wait: a stop ends the wait, and the write still happens.
+        self._mark_sent = True
+        try:
+            can_save = await asyncio.to_thread(mark)
+        except Exception:
+            logger.exception("Could not mark the state of the scripts")
+            self._finish(script, "error", NOT_STARTED, row_outcome("error", [], NOT_STARTED))
+            return {"ok": False, "error": marked([("note", NOT_STARTED)])}
+        if self._can_save and not can_save:
+            self._can_save = False
+            self._notice = f"{self._notice} {REPLY_NOT_KEPT}".strip()
+        script.unsaved = True
         return {"ok": True}
 
     async def _watch(self, script: _Script) -> dict[str, Any]:
@@ -1235,13 +1346,13 @@ class CodeMode:
         await self._settle(script, stopped=bool(script.reason or report.get("stopped")))
         # The calls ran, so from here no failure may take the report from the model.
         kept = self._keep_state(body.get("state"))
+        script.unsaved = not kept or bool(report.get("reset"))
         printed = [part for part in body.get("output") or [] if isinstance(part, dict)]
         error = "" if report.get("error") is None else str(report["error"])
         if report.get("stopped") == "compute":
             error = f"The script computed too long by itself. Give a longer `timeout` (up to {COMPUTE_MAX_MS} ms) or do less."
         failed = bool(script.reason or error or report.get("stopped"))
         notes: list[str] = [self._notice] if self._notice else []
-        self._notice = ""
         if not kept:
             notes.append(STATE_NOT_KEPT)
         if awaited and not failed:
@@ -1301,6 +1412,7 @@ class CodeMode:
         if not failed:
             text = text or "The script ended and showed nothing. End with a value or use log()."
             self._finish(script, "ok", text, row_outcome("ok", parts))
+            self._notice = ""
             images = [{"mimeType": mime, "data": data} for mime, data in script.images]
             return {"ok": True, "text": text, "images": images}
         state = script.stopped_as or (
@@ -1316,6 +1428,7 @@ class CodeMode:
             self._refused_reply = [("note", f"This script did not run. {script.reason}")]
         row = row_outcome(state, parts, error if state == "error" else "")
         self._finish(script, "stopped" if state in ("declined", "stopped") else "error", text, row)
+        self._notice = ""
         return {"ok": False, "error": text}
 
     async def _settle(self, script: _Script, *, stopped: bool) -> None:
@@ -1360,18 +1473,20 @@ class CodeMode:
         """Remember the machine that a script left, for the next turn.
 
         Args:
-            state: ``{key, data}``, or ``None`` when there is nothing that can be kept.
+            state: ``{key, data}``, without the data when it is too large, or ``None`` when no script left variables.
 
         Returns:
             ``False`` when the state cannot be read.
         """
-        self._machine = SavedMachine(key="", data=None)
-        if isinstance(state, dict):
-            try:
-                self._machine = SavedMachine(key=str(state["key"]), data=base64.b64decode(state["data"]))
-            except (KeyError, TypeError, ValueError):
-                logger.exception("Could not read the state of a script")
-                return False
+        if state is None:
+            self._machine = _NO_VARIABLES
+            return True
+        try:
+            data = None if state["data"] is None else base64.b64decode(state["data"])
+            self._machine = SavedMachine(key=str(state["key"]), data=data)
+        except (KeyError, TypeError, ValueError):
+            logger.exception("Could not read the state of a script")
+            return False
         return True
 
     def _finish(self, script: _Script, status: str, result: str, outcome: dict[str, Any]) -> None:
