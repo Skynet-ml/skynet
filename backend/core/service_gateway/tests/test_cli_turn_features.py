@@ -1309,7 +1309,7 @@ async def test_a_failed_interrupt_of_a_deleted_chats_cli_is_logged_once(
         raise BrokenPipeError
 
     provider: Any = SimpleNamespace(interrupt=interrupt)
-    running = cli_turn._RunningCli(asyncio.get_running_loop(), provider, False, background_work=False)
+    running = cli_turn._RunningCli(asyncio.get_running_loop(), provider, background_work=False)
     monkeypatch.setattr(cli_turn, "_RUNNING_PROVIDERS", {"c-1": [running]})
     monkeypatch.setattr(cli_turn, "local_workspace", lambda _chat: tmp_path)
     async with quiet_background(caplog) as errors:
@@ -1317,17 +1317,19 @@ async def test_a_failed_interrupt_of_a_deleted_chats_cli_is_logged_once(
         errors.append("A task that nobody waits for any more failed")
 
 
+@pytest.mark.parametrize("owner", [0, 1], ids=["helper", "turn"])
 @pytest.mark.parametrize(("provider_id", "outcome"), [("claude-code", "cancelled"), ("pi", None)])
-async def test_a_row_stop_reaches_the_cli_whose_turn_runs(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider_id: str, outcome: str | None
+async def test_a_row_stop_reaches_the_cli_that_runs_the_work(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider_id: str, outcome: str | None, owner: int
 ) -> None:
-    """Work of an earlier turn stops while the next turn runs with a helper; a CLI with no such work gives no end.
+    """A Stop finds the work of the chat's CLI and of a helper's; a CLI with no such work gives no end.
 
     Args:
         monkeypatch: Installs the fake provider.
         tmp_path: The chat's folder.
         provider_id: The CLI.
         outcome: The expected end.
+        owner: The session that runs the work.
     """
     started, stopped = asyncio.Semaphore(0), asyncio.Event()
 
@@ -1345,18 +1347,17 @@ async def test_a_row_stop_reaches_the_cli_whose_turn_runs(
         await stopped.wait()
         yield TurnCompleted(resume_id="s-1")
 
-    async def stop_subagent(session: _Provider, call_id: str) -> str:
-        """Confirm the stop of the earlier call, which only the turn's own CLI knows.
+    async def stop_subagent(session: _Provider, call_id: str) -> str | None:
+        """Confirm the stop of the call, which only one CLI knows.
 
         Args:
             session: The asked session.
             call_id: The call.
 
         Returns:
-            The end.
+            The end, or ``None`` for a call that the session does not know.
         """
-        assert (session, call_id) == (factory.sessions[1], "call-old")
-        return "cancelled"
+        return "cancelled" if (session, call_id) == (factory.sessions[owner], "call-old") else None
 
     monkeypatch.setattr(_Provider, "provider_id", provider_id)
     monkeypatch.setattr(_Provider, "stop_subagent", stop_subagent, raising=False)
@@ -1607,7 +1608,12 @@ async def test_a_turn_the_cli_began_leaves_no_count_so_an_edit_and_a_fork_replay
     await _turn(chat, events, history=_HISTORY, settings=cli_turn.CliTurnSettings(wake=wake))
     assert factory.sessions[0].configs[0].resume_id == "s-1"
     assert "cli_session" not in [event["event"] for event in events]
-    assert json.loads(state_file.read_text()) == {"provider": "fake", "cwd": str(chat), "resume_id": "s-1"}
+    assert json.loads(state_file.read_text()) == {
+        "provider": "fake",
+        "account": "default",
+        "cwd": str(chat),
+        "resume_id": "s-1",
+    }
 
     fork = tmp_path / "fork"
     fork.mkdir()
@@ -1668,7 +1674,7 @@ async def test_a_rewind_drops_the_session_turns_after_the_kept_index_not_one_per
 @pytest.mark.parametrize(
     ("settings", "kept"),
     [
-        (cli_turn.CliTurnSettings(), {"provider": "fake", "resume_id": "s-1"}),
+        (cli_turn.CliTurnSettings(), {"provider": "fake", "account": "default", "resume_id": "s-1"}),
         (cli_turn.CliTurnSettings(rewind=True, keep=("k", 1)), None),
     ],
     ids=["plain-resume", "rollback"],
@@ -1735,7 +1741,7 @@ async def test_a_session_with_no_count_reports_no_index(monkeypatch: pytest.Monk
     await _turn(tmp_path, events)
     assert factory.sessions[0].configs[0].resume_id == "s-1"
     assert [e for e in events if e["event"] == "cli_session"] == []
-    assert json.loads((tmp_path / "cli-session.json").read_text()) == state
+    assert json.loads((tmp_path / "cli-session.json").read_text()) == {**state, "account": "default"}
 
 
 async def test_a_failed_resume_runs_the_turn_again_in_a_new_session_with_the_history(
@@ -1795,7 +1801,7 @@ async def test_a_wake_turn_whose_cli_is_gone_starts_no_new_session(
     assert len(factory.sessions) == 1
     stored = json.loads((tmp_path / "cli-session.json").read_text())
     # The CLI may have written its own turn before it ended, so the old count is gone.
-    assert stored == {"provider": "fake", "cwd": str(tmp_path), "resume_id": "s-1"}
+    assert stored == {"provider": "fake", "account": "default", "cwd": str(tmp_path), "resume_id": "s-1"}
 
 
 async def test_a_failed_resume_sends_no_context_usage_and_the_retry_sends_one(

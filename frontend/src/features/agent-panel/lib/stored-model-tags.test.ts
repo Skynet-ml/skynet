@@ -1,0 +1,20 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { parseStoredModelTags } from "./stored-model-tags.ts";
+
+test("parseStoredModelTags reads the models of a stored user turn", () => {
+  assert.deepEqual(
+    parseStoredModelTags([{ value: "codex-cli/gpt", label: "GPT-6 · Codex", extra: 1 }]),
+    [{ value: "codex-cli/gpt", label: "GPT-6 · Codex" }],
+  );
+});
+
+test("parseStoredModelTags drops bad entries and returns undefined when nothing is left", () => {
+  assert.equal(parseStoredModelTags(null), undefined);
+  assert.equal(parseStoredModelTags("x"), undefined);
+  assert.equal(
+    parseStoredModelTags([null, { value: "", label: "a" }, { value: "a" }, { value: 1, label: "a" }]),
+    undefined,
+  );
+});

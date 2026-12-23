@@ -11,6 +11,7 @@ import textwrap
 from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -31,6 +32,7 @@ from core.local.chat_providers.base import (
     ProviderModel,
     ReasoningDelta,
     SessionConfig,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolOutputDelta,
@@ -370,6 +372,108 @@ async def test_text_turn_maps_parts_and_sends_the_t3_requests(fake_opencode: Pat
     }
 
 
+async def test_a_command_note_never_reaches_the_command_template(fake_opencode: Path, tmp_path: Path) -> None:
+    """OpenCode fills a template in and then runs its shell spans, so the note goes in a message of its own.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
+    note = "Use the `subagent` tool. First task: !`touch a` $(touch b); $1"
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    try:
+        events = await _collect(session, _config(tmp_path, "text", command_note=note), "/review main")
+    finally:
+        await session.close()
+    assert events[-1] == TurnCompleted("ses_new", "end_turn")
+    command = _request(tmp_path, "POST", "/session/ses_new/command")["body"]
+    template = "!`git diff $ARGUMENTS`"
+    assert template.replace("$ARGUMENTS", command["arguments"]) == "!`git diff main`"
+    assert "touch" not in json.dumps(command)
+    message = _request(tmp_path, "POST", "/session/ses_new/message")["body"]
+    assert message["noReply"] is True
+    [part] = message["parts"]
+    # A synthetic text is no turn of the user, so a rewind does not count it.
+    assert part["synthetic"] is True
+    assert "/review" in part["text"]
+    assert note in part["text"]
+    paths = [entry.get("path") for entry in _log(tmp_path) if entry.get("method") == "POST"]
+    assert paths.index("/session/ses_new/message") < paths.index("/session/ses_new/command")
+
+
+async def test_a_stop_before_the_command_leaves_no_note(fake_opencode: Path, tmp_path: Path) -> None:
+    """A note with no command after it would give its tags to the next turn.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's folder.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    find_command = session._find_command
+
+    async def find_then_stop(prompt: str) -> tuple[str, str] | None:
+        """Take the user's Stop while the setup looks for the command.
+
+        Args:
+            prompt: The user's message.
+
+        Returns:
+            The command.
+        """
+        found = await find_command(prompt)
+        await session.interrupt()
+        return found
+
+    session._find_command = find_then_stop  # type: ignore[method-assign]
+    try:
+        events = await asyncio.wait_for(
+            _collect(session, _config(tmp_path, "text", command_note="ask GPT"), "/review main"), 10
+        )
+    finally:
+        await session.close()
+    assert [event.stop_reason for event in events] == ["interrupted"]
+    assert not [
+        e
+        for e in _log(tmp_path)
+        if str(e.get("path", "")).endswith(("/message", "/command")) and e.get("method") == "POST"
+    ]
+
+
+async def test_a_rewind_drops_the_note_of_the_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A note that stayed would give the tags to the next turn.
+
+    Args:
+        monkeypatch: Pytest's patch helper.
+    """
+    calls: list[Any] = []
+    note = {"type": "text", "text": f"{opencode._NOTE_HEAD}/review.", "synthetic": True}
+    history = [
+        {"info": {"id": "a1", "role": "assistant"}, "parts": [{"type": "text", "text": "hi"}]},
+        {"info": {"id": "note", "role": "user"}, "parts": [note]},
+        {"info": {"id": "u2", "role": "user"}, "parts": [{"type": "text", "text": "Review"}]},
+    ]
+
+    async def call(_self: Any, method: str, path: str, body: Any = None, **_kwargs: Any) -> Any:
+        """Answer as the OpenCode server.
+
+        Args:
+            _self: The session.
+            method: The HTTP method.
+            path: The request path.
+            body: The request body.
+            _kwargs: Unused.
+
+        Returns:
+            The answer.
+        """
+        calls.append((method, path, body))
+        return history if method == "GET" else {"id": "fork"}
+
+    monkeypatch.setattr(opencode.OpenCodeSession, "_call", call)
+    assert await opencode.OpenCodeSession("opencode")._fork("s", 1) == "fork"
+    assert calls[-1] == ("POST", "/session/s/fork", {"messageID": "note"})
+
+
 async def test_a_known_slash_command_runs_as_an_opencode_command(fake_opencode: Path, tmp_path: Path) -> None:
     """Send a known ``/name args`` through ``/command`` and an unknown one as a prompt, as T3 does.
 
@@ -662,6 +766,23 @@ async def test_list_models_uses_connected_providers(fake_opencode: Path) -> None
     """
     models = await opencode.OpenCodeSession(str(fake_opencode)).list_models()
     assert models == [ProviderModel("opencode/a", "Ant"), ProviderModel("opencode/z", "Zed")]
+
+
+@pytest.mark.parametrize(("listing", "signed_out"), [({"connected": [], "all": []}, True), ({}, False)])
+async def test_list_models_says_when_nobody_is_signed_in(
+    listing: dict[str, Any], signed_out: bool, fake_opencode: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An answer with no connected provider means no sign-in; an answer without the list says nothing.
+
+    Args:
+        listing: What ``GET /provider`` answers.
+        signed_out: Whether the models say that nobody is signed in.
+        fake_opencode: The fake ``opencode`` executable.
+        monkeypatch: Replaces the server call.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    monkeypatch.setattr(session, "_call", AsyncMock(return_value=listing))
+    assert isinstance(await session.list_models(), SignedOutModels) is signed_out
 
 
 async def test_features_map_todo_usage_compaction_subagents_and_rich_tools(fake_opencode: Path, tmp_path: Path) -> None:

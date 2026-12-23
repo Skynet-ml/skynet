@@ -470,6 +470,15 @@ test("pending_approval keeps the CLI's known options and drops an empty list", (
   ]);
 });
 
+test("a subagent's approval and question name the subagent call", () => {
+  const calls = dispatch([
+    ["pending_approval", { id: "a", tool: "Bash", parent_id: "sa-1" }],
+    ["user_input_request", { request_id: "r", questions: [{ id: "q", question: "Which?" }], parent_id: "sa-1" }],
+    ["pending_approval", { id: "b", tool: "Bash" }],
+  ]) as Array<[string, { parentId?: string }]>;
+  assert.deepEqual(calls.map(([, data]) => data.parentId), ["sa-1", "sa-1", undefined]);
+});
+
 test("user_input_request keeps a question with no text, so the panel words it", () => {
   const calls = dispatch([
     ["user_input_request", { request_id: "r9", questions: [{ id: "q1", question: "", header: "" }] }],

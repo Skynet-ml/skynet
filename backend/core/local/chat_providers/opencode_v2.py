@@ -22,6 +22,10 @@ from core.local.chat_providers.base import BackgroundEnded, BackgroundOutcome
 EVENTS_PATH = "/api/event"
 _POLL_SECONDS = 0.3
 _POLL_TRIES = 30
+# The most messages that the server gives in one page.
+_PAGE_SIZE = 200
+# Marks Skynet's note for a command in the stored messages; the model does not see it.
+_NOTE_KEY = "skynetCommandNote"
 # OpenCode 2 renamed these tools; a permission's action is the tool's name.
 _ACTIONS = {"bash": "shell", "task": "subagent"}
 _JOB_OUTCOMES: dict[str, BackgroundOutcome] = {
@@ -146,12 +150,44 @@ class OpenCodeV2:
         """
         body = {}
         if rollback_turns > 0:
-            query = {"type": "user", "order": "desc", "limit": rollback_turns}
-            users = (await self._call("GET", f"/api/session/{session_id}/message", query=query))["data"]
-            if len(users) < rollback_turns:
-                raise ValueError("The OpenCode fork or rewind boundary is no longer available.")
-            body["before"] = users[-1]["id"]
+            body["before"] = await self._boundary(session_id, rollback_turns)
         return str((await self._call("POST", f"/api/session/{session_id}/fork", body))["data"]["id"])
+
+    async def _boundary(self, session_id: str, rollback_turns: int) -> str:
+        """Find the message that a rewind cuts before.
+
+        Args:
+            session_id: The session.
+            rollback_turns: How many user messages to leave out.
+
+        Returns:
+            The id of the first message to leave out: the user's, or the note that belongs to it.
+
+        Raises:
+            ValueError: When the history holds fewer user messages.
+        """
+        path = f"/api/session/{session_id}/message"
+        query: dict[str, Any] = {"order": "desc", "limit": _PAGE_SIZE}
+        users = 0
+        boundary = ""
+        while True:
+            page = await self._call("GET", path, query=query)
+            for message in page["data"]:
+                if users == rollback_turns:
+                    # A command's note goes with it, or a later turn would read the tags again.
+                    if not (message.get("metadata") or {}).get(_NOTE_KEY):
+                        return boundary
+                    boundary = str(message["id"])
+                elif message.get("type") == "user":
+                    users += 1
+                    boundary = str(message["id"])
+            following = (page.get("cursor") or {}).get("next")
+            if not following or not page["data"]:
+                break
+            query = {"cursor": following, "limit": _PAGE_SIZE}
+        if users < rollback_turns:
+            raise ValueError("The OpenCode fork or rewind boundary is no longer available.")
+        return boundary
 
     async def configure(self, options: dict[str, Any]) -> None:
         """Set what OpenCode 1 takes with each prompt: the model, the agent and the system text.
@@ -184,6 +220,16 @@ class OpenCodeV2:
         self._admitted_at = self._admitted_at or time.time() * 1000
         body = {"text": text, "files": _files(parts)}
         await self._call("POST", f"/api/session/{self._session_id}/prompt", body)
+
+    async def note(self, text: str) -> None:
+        """Add a text that the model reads before the next command.
+
+        Args:
+            text: The note.
+        """
+        # Without ``resume: False`` the note starts the agent, before the command arrives.
+        body = {"text": text, "metadata": {_NOTE_KEY: True}, "resume": False}
+        await self._call("POST", f"/api/session/{self._session_id}/synthetic", body)
 
     async def commands(self) -> list[dict[str, Any]]:
         """Read the slash commands.
