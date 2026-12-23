@@ -1626,7 +1626,6 @@ def _task_end(record: dict[str, Any], call_id: str, root: Path | None, text: str
 class _Live(KeptCli):
     """A chat's ``claude`` that stays up after its turn, waiting on stdin for the next message."""
 
-    key: tuple[Any, ...]
     stderr_task: asyncio.Task[None] | None
     reader: asyncio.Future[bytes] | None
     stderr_tail: deque[str]
@@ -1738,8 +1737,7 @@ async def _watch_live(session_id: str, entry: _Live) -> None:
         entry.buffer.append(line)
         entry.woke = True
         entry.watcher = None
-        if entry.on_wake is not None:
-            entry.on_wake()
+        kept_clis.start_wake(entry)
         return
 
 
@@ -1893,7 +1891,7 @@ class ClaudeCodeSession:
         # The newest text of each subagent, by the call that started it.
         self._texts: dict[str, str] = {}
         # Starts a turn when the kept CLI begins one by itself, as after background tasks end.
-        self._on_wake: Callable[[], None] | None = None
+        self._on_wake: Callable[[], asyncio.Task[None] | None] | None = None
         self._on_background_end: Callable[[list[BackgroundEnded]], None] | None = None
         self._away = False
         # The first line of a turn that the CLI began by itself while this turn read after its result.
@@ -2332,8 +2330,10 @@ class ClaudeCodeSession:
             entry.tail_root = self._tail_root
             if self._after:
                 entry.buffer.extend(self._after)
+                # Lines that a late wake turn read ahead of its answer can hold the rest of this turn and a task's end.
+                entry.buffer.extend(self._early)
                 entry.woke = True
-                loop.call_soon(entry.on_wake)
+                loop.call_soon(kept_clis.start_wake, entry)
             else:
                 entry.watcher = loop.create_task(_watch_live(session_id, entry))
                 entry.watcher.add_done_callback(log_failure)
@@ -2593,7 +2593,8 @@ class ClaudeCodeSession:
                     with contextlib.suppress(OSError, RuntimeError):
                         proc.stdin.close()
                     deadline = time.monotonic() + _SUGGESTION_WAIT_SECONDS
-            if deadline and keep and suggested:
+            # A line in ``_early`` can be a task's end, which the kept CLI does not send again.
+            if deadline and keep and suggested and not self._early:
                 break
             waits = [
                 end

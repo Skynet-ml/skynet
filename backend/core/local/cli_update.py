@@ -835,7 +835,7 @@ async def _update_cli(provider_id: str, job: dict[str, Any]) -> dict[str, Any]:
     after = await asyncio.to_thread(_installed_version, provider_id, path) if path else None
     if after != before:
         # A kept or spare process still runs the old binary.
-        await kept_clis.stop_provider(provider_id)
+        await kept_clis.retire_provider(provider_id)
     if code is None:
         return {"status": "timeout", "version": after}
     if code != 0 or after is None:
@@ -912,13 +912,13 @@ async def start_update(provider_id: str) -> dict[str, Any]:
     Returns:
         The progress, as :func:`read_update` gives it. A call while the update runs starts
         nothing and returns that update. ``busy`` when a chat turn or a background task of
-        the CLI runs.
+        the CLI runs, or a turn that it began by itself waits for its chat.
     """
     job = _jobs.get(provider_id)
     if job is not None and job["status"] == "running":
         return dict(job)
     idle = {"bytes": None, "total": None, "version": None, "reason": None}
-    if kept_clis.open_background_calls(provider_id):
+    if kept_clis.works(provider_id):
         return {"status": "busy", **idle}
     if not cli_busy.begin_update(provider_id):
         return {"status": "busy", **idle}

@@ -456,7 +456,7 @@ async def test_a_claude_update_stops_the_kept_processes(
         """
         stopped.append((provider_id, version.read_text(encoding="utf-8")))
 
-    monkeypatch.setattr(kept_clis, "stop_provider", stop)
+    monkeypatch.setattr(kept_clis, "retire_provider", stop)
     await cli_update.start_update("claude-code")
     assert (await _finish("claude-code"))["version"] == new
     assert stopped == [("claude-code", new)] * stops
@@ -520,9 +520,7 @@ async def test_a_busy_cli_is_not_updated(home: Path, monkeypatch: pytest.MonkeyP
     _find(monkeypatch, fx=_fx(home, "touch ran"))
     with cli_busy.turn("fx"):
         assert (await cli_update.start_update("fx"))["status"] == "busy"
-    monkeypatch.setattr(
-        kept_clis, "open_background_calls", lambda provider_id: {"task"} if provider_id == "claude-code" else set()
-    )
+    monkeypatch.setattr(kept_clis, "works", lambda provider_id: provider_id == "claude-code")
     assert (await cli_update.start_update("claude-code"))["status"] == "busy"
     assert cli_update._tasks == set()
     assert cli_update.read_update("fx")["status"] == "idle"

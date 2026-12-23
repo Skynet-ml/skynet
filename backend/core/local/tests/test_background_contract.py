@@ -628,7 +628,7 @@ async def test_only_a_sign_in_that_works_ends_the_kept_cli_of_that_provider(
 
 @pytest.mark.parametrize("updated", ["claude-code", "codex-cli", "opencode"])
 @pytest.mark.parametrize("provider_id", KEPT)
-async def test_an_update_ends_the_kept_cli_of_that_provider_only(
+async def test_an_update_retires_the_kept_cli_of_that_provider_only(
     provider_id: str,
     updated: str,
     request: pytest.FixtureRequest,
@@ -636,7 +636,7 @@ async def test_an_update_ends_the_kept_cli_of_that_provider_only(
     ends: list[BackgroundEnded],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An update waits for the open work of its own CLI, then ends the idle CLI that runs the old binary.
+    """An update waits for the open work of its own CLI, then no later message runs on the old binary.
 
     Args:
         provider_id: The provider whose CLI is kept.
@@ -664,20 +664,28 @@ async def test_an_update_ends_the_kept_cli_of_that_provider_only(
     monkeypatch.setattr(cli_update, "_run_command", run_command)
     if updated == provider_id:
         assert (await cli_update.start_update(updated))["status"] == "busy"
-        assert list(kept_clis.kept.values()) == [entry]
         # The watcher of Codex ends an idle CLI by itself; without it only the update can end the CLI.
         assert entry.watcher is not None
         entry.watcher.cancel()
-        entry.open_tasks.clear()
+        # A task that names no call counts too, and so does a turn that the CLI began by itself.
         entry.task_calls.clear()
+        assert (await cli_update.start_update(updated))["status"] == "busy"
+        entry.open_tasks.clear()
+        entry.woke = True
+        assert (await cli_update.start_update(updated))["status"] == "busy"
+        entry.woke = False
+        assert list(kept_clis.kept.values()) == [entry]
+    key = entry.key
     assert (await cli_update.start_update(updated))["status"] == "running"
     await asyncio.gather(*cli_update._tasks)
     assert cli_update.read_update(updated)["status"] == "updated"
     assert not ends
-    if updated == provider_id:
+    if updated == provider_id and entry.on_wake is None:
         assert not kept_clis.kept
         assert await claude_fakes._gone(pid)
     else:
+        # A CLI that can still begin a turn by itself stays for that turn, but no message fits it.
+        assert (entry.key != key) == (updated == provider_id)
         assert list(kept_clis.kept.values()) == [entry]
         assert entry.proc.returncode is None
 

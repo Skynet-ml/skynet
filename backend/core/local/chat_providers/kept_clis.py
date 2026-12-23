@@ -18,6 +18,7 @@ from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
+from typing import Any
 
 from core.async_tasks import log_failure
 from core.local.chat_providers.base import BackgroundEnded, SubagentOutcome
@@ -50,6 +51,8 @@ class KeptCli:
     takes_turns: bool = True
     proc: asyncio.subprocess.Process
     loop: asyncio.AbstractEventLoop
+    # What a turn must share with this process to run on it, for a CLI with ``takes_turns``.
+    key: tuple[Any, ...] = ()
     tmpdir: tempfile.TemporaryDirectory[str] | None = None
     timer: asyncio.TimerHandle | None = None
     # Background tasks that run on after the turn.
@@ -60,7 +63,9 @@ class KeptCli:
     titles: dict[str, str] = field(default_factory=dict)
     # Reads stdout while the CLI is kept with open tasks.
     watcher: asyncio.Task[None] | None = None
-    on_wake: Callable[[], None] | None = None
+    on_wake: Callable[[], asyncio.Task[None] | None] | None = None
+    # The turn that ``on_wake`` started. When it is done and the CLI is still here, nobody is about to read it.
+    wake: asyncio.Task[None] | None = None
     # Called when a task ends between turns, and when the CLI ends with work in ``task_calls``, except for a
     # deleted chat or a turn that takes it.
     on_background_end: Callable[[list[BackgroundEnded]], None] | None = None
@@ -85,8 +90,8 @@ class KeptCli:
 
 # The kept CLIs by session id, oldest use first.
 kept: OrderedDict[str, KeptCli] = OrderedDict()
-# How often the user signed out of each provider. A turn that began before a sign-out keeps no CLI,
-# since that CLI may still hold the old login.
+# How often the user signed out of each provider or updated its CLI. A turn that began before that keeps no
+# CLI, since that CLI may still hold the old login or run the old binary.
 sign_outs: Counter[str] = Counter()
 # How a provider ends what it holds besides its kept CLIs, such as a prewarmed spare, by provider id.
 spare_stops: dict[str, Callable[[], Awaitable[None]]] = {}
@@ -296,9 +301,6 @@ atexit.register(kill_all)
 async def stop_provider(provider_id: str) -> None:
     """Kill every kept CLI of one provider and its spare, so none keeps a login that the user ended or replaced.
 
-    An update of the CLI calls it too, so none keeps the old binary. An update starts only while no turn
-    and no background work of the CLI runs, so it loses no work.
-
     A turn that runs now stops its CLI at its end, and a prewarm that runs now parks no spare.
 
     Args:
@@ -314,6 +316,39 @@ async def stop_provider(provider_id: str) -> None:
         await spare_stops[provider_id]()
 
 
+async def retire_provider(provider_id: str) -> None:
+    """Let no later message run on a CLI of one provider that started before an update.
+
+    An idle CLI stops now. One that had background work can begin a turn by itself at any moment, also while
+    the update runs, so it stays until a turn streamed that reply. A prewarm that runs now parks no spare.
+
+    Args:
+        provider_id: The provider.
+    """
+    sign_outs[provider_id] += 1
+    if provider_id in spare_stops:
+        await spare_stops[provider_id]()
+    for session_id, entry in list(kept.items()):
+        if entry.provider_id != provider_id:
+            continue
+        if entry.on_wake is not None:
+            # No message's key equals this one, so the chat's next message starts a new CLI.
+            entry.key = (*entry.key, "retired")
+        else:
+            del kept[session_id]
+            kill(entry)
+
+
+def start_wake(entry: KeptCli) -> None:
+    """Call a kept CLI's ``on_wake`` and keep the turn that it starts.
+
+    Args:
+        entry: The kept CLI that began a turn by itself.
+    """
+    if entry.on_wake is not None:
+        entry.wake = entry.on_wake()
+
+
 def woken(session_id: str) -> bool:
     """Tell whether a chat's kept CLI began a turn by itself that no turn streams yet.
 
@@ -327,21 +362,32 @@ def woken(session_id: str) -> bool:
     return entry is not None and entry.woke
 
 
-def open_background_calls(provider_id: str | None = None) -> set[str]:
+def open_background_calls() -> set[str]:
     """Return the tool calls whose background work still runs in a kept CLI.
-
-    Args:
-        provider_id: The provider whose CLIs count, or ``None`` for all.
 
     Returns:
         The call ids. A call whose end no turn streamed yet counts as open.
     """
-    return {
-        call
+    return {call for entry in list(kept.values()) for call in list(entry.task_calls.values())}
+
+
+def works(provider_id: str) -> bool:
+    """Tell whether a kept CLI runs background work or a turn of its own that a chat still waits for.
+
+    It leaves out a CLI whose wake turn ended and did not take it. Nobody reads that CLI, so its state
+    cannot change before the chat's next message, and it would count as work until its time limit.
+
+    Args:
+        provider_id: The provider whose CLIs count.
+
+    Returns:
+        Whether one does.
+    """
+    return any(
+        (entry.open_tasks or entry.woke) and not (entry.wake is not None and entry.wake.done())
         for entry in list(kept.values())
-        if provider_id in (None, entry.provider_id)
-        for call in list(entry.task_calls.values())
-    }
+        if entry.provider_id == provider_id
+    )
 
 
 def running_background_calls(session_id: str) -> set[str]:
