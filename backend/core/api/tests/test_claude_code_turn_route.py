@@ -912,7 +912,8 @@ async def test_a_kept_cli_that_ends_with_background_work_marks_its_chat_changed(
             session.query(AgentMessageModel).filter_by(role="assistant").order_by(AgentMessageModel.id.desc()).first()
         )
         assert reply is not None
-        assert reply.tool_calls[0]["payload"]["backgroundReason"] == "cli_closed"  # type: ignore[index]
+        assert reply.tool_calls is not None
+        assert reply.tool_calls[0]["payload"]["backgroundReason"] == "cli_closed"
         session.delete(row)
         session.commit()
     chat.lost([BackgroundEnded(call_id="nobody", outcome="lost", reason="cli_closed")])

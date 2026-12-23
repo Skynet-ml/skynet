@@ -1261,6 +1261,60 @@ async def test_a_deleted_chat_interrupts_its_running_turn(monkeypatch: pytest.Mo
     assert not cli_turn._RUNNING_PROVIDERS
 
 
+@pytest.mark.parametrize(("provider_id", "outcome"), [("claude-code", "cancelled"), ("pi", None)])
+async def test_a_row_stop_reaches_the_cli_whose_turn_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider_id: str, outcome: str | None
+) -> None:
+    """Work of an earlier turn stops while the next turn runs; a CLI with no such work gives no end.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        provider_id: The CLI.
+        outcome: The expected end.
+    """
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    async def script(config: SessionConfig, provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Run until the test ends the turn.
+
+        Args:
+            config: Unused.
+            provider: Unused.
+
+        Yields:
+            The turn's end.
+        """
+        started.set()
+        await stopped.wait()
+        yield TurnCompleted(resume_id="s-1")
+
+    async def stop_subagent(_session: _Provider, call_id: str) -> str:
+        """Confirm the stop of the earlier call.
+
+        Args:
+            _session: Unused.
+            call_id: The call.
+
+        Returns:
+            The end.
+        """
+        assert call_id == "call-old"
+        return "cancelled"
+
+    monkeypatch.setattr(_Provider, "provider_id", provider_id)
+    monkeypatch.setattr(_Provider, "stop_subagent", stop_subagent, raising=False)
+    monkeypatch.setattr(cli_turn, "local_workspace", lambda _chat: tmp_path)
+    _install(monkeypatch, script)
+    turn = asyncio.create_task(_turn(tmp_path, []))
+    await asyncio.wait_for(started.wait(), 5)
+    try:
+        assert await cli_turn.stop_cli_background_call("c-1", "call-old") == outcome
+    finally:
+        stopped.set()
+    await asyncio.wait_for(turn, 5)
+
+
 async def test_a_chat_deleted_during_its_turns_setup_runs_no_prompt(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -11,7 +11,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import create_engine
@@ -110,7 +110,7 @@ def web_runner(box: Box) -> SandboxCommandRunner:
     Returns:
         The runner.
     """
-    return SandboxCommandRunner("chat", lambda _held: (set(), []), environment_factory=lambda _name: box)  # type: ignore[arg-type,return-value]
+    return SandboxCommandRunner("chat", lambda _held: (set(), []), environment_factory=lambda _name: cast(Any, box))
 
 
 def wait(check: Callable[[], bool], seconds: float = 10.0) -> None:
@@ -594,7 +594,7 @@ def _stored_end(engine: Any) -> dict[str, Any]:
     """
     with Session(engine) as session:
         reply = session.query(AgentMessageModel).first()
-        return dict(reply.tool_calls[0]["payload"]) if reply is not None else {}
+        return dict(reply.tool_calls[0]["payload"]) if reply is not None and reply.tool_calls else {}
 
 
 @pytest.mark.parametrize("reply_first", [True, False])
@@ -616,13 +616,12 @@ def test_an_end_is_stored_and_sent_and_reaches_the_next_turn_once(
     engine, runner = chat
     sent: list[dict[str, Any]] = []
     runner.save_end = background_calls.command_end_saver(engine, "c-1", sent.append)
-    results: list[str] = []
-    called(runner, "call-1", lambda: results.append(runner.exec_command(command, yield_time_ms=10)))
+    result = called(runner, "call-1", lambda: runner.exec_command(command, yield_time_ms=10))
     if reply_first:
-        _store_reply(engine, "call-1", results[0])
+        _store_reply(engine, "call-1", result)
     wait(lambda: runner.held()[0].done and bool(sent))
     if not reply_first:
-        _store_reply(engine, "call-1", results[0])
+        _store_reply(engine, "call-1", result)
         background_calls.save_command_ends("c-1")
     wait(lambda: "backgroundEnd" in _stored_end(engine))
     stored = _stored_end(engine)

@@ -109,6 +109,7 @@ from ...local.chat_providers.claude import (
     running_background_calls,
     stop_background_call,
 )
+from ...local.chat_providers.claude import PROVIDER_ID as CLAUDE_PROVIDER_ID
 from ...local.cli_login_folders import claude_login_token
 from ...local.cli_token_pricing import RateTable, estimate_cost_usd, rate_table
 from .agent_program import SUBMIT_TOOL, AgentProgram
@@ -573,7 +574,8 @@ async def stop_cli_background_call(conversation_id: str, call_id: str) -> Subage
     state_file = local_workspace(conversation_id) / CLI_SESSION_FILE
     with _RUNNING_LOCK:
         running = _RUNNING_PROVIDERS.get(str(state_file))
-    if running is not None and "stop_subagent" in running[1].capabilities:
+    # Only Claude Code runs work past a turn; Pi answers "completed" for a call that it does not know.
+    if running is not None and running[1].provider_id == CLAUDE_PROVIDER_ID:
         loop, provider = running
         future = asyncio.run_coroutine_threadsafe(cast(SubagentStopper, provider).stop_subagent(call_id), loop)
         outcome = await asyncio.wrap_future(future)

@@ -1564,7 +1564,8 @@ def _task_end(record: dict[str, Any], call_id: str, root: Path | None, text: str
     """
     # T3's ``claudeTaskOutcome``: any other status is a failure.
     outcome = _TASK_OUTCOMES.get(str(record.get("status")), "failed")
-    summary = record.get("summary") if isinstance(record.get("summary"), str) else ""
+    raw = record.get("summary")
+    summary = raw if isinstance(raw, str) else ""
     if record.get("summary_is_report") is True or not summary.startswith(_SHELL_SUMMARY):
         return BackgroundEnded(
             call_id=call_id,

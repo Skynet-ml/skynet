@@ -257,7 +257,7 @@ def _row_to_summary(row: AgentConversationModel, preview: str | None) -> Convers
         preview=preview,
         workspace=row_workspace(row),
         activity=row_activity(row),
-        background_running=running_background_count(cast(str, row.id)),
+        background_running=running_background_count(row.id),
         last_seen_at=row.last_seen_at,
     )
 
