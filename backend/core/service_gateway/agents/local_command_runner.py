@@ -898,6 +898,7 @@ class LocalCommandRunner(SessionTable):
         workdir: str | None = None,
         yield_time_ms: int | None = None,
         max_output_tokens: int | None = None,
+        wrap: Callable[[list[str]], list[str]] | None = None,
     ) -> str:
         """Start a command and wait a short time for its output.
 
@@ -906,24 +907,28 @@ class LocalCommandRunner(SessionTable):
             workdir: The directory to run in, relative to the workspace.
             yield_time_ms: The longest wait for output.
             max_output_tokens: The token budget of the output.
+            wrap: Changes the command line before it starts, for example to put it in a sandbox.
 
         Returns:
             The result text for the model.
         """
         started = time.monotonic()
-        session = self.start(cmd, workdir)
+        session = self.start(cmd, workdir, wrap)
         if isinstance(session, str):
             return session
         return self.collect(
             session, started=started, yield_ms=clamp_yield_ms(yield_time_ms), max_output_tokens=max_output_tokens
         )
 
-    def start(self, cmd: str, workdir: str | None = None) -> CommandSession | str:
+    def start(
+        self, cmd: str, workdir: str | None = None, wrap: Callable[[list[str]], list[str]] | None = None
+    ) -> CommandSession | str:
         """Start a command in its own sandbox, and do not wait for it.
 
         Args:
             cmd: The shell command.
             workdir: The directory to run in, relative to the workspace.
+            wrap: Changes the command line before it starts, for example to put it in a sandbox.
 
         Returns:
             The command's session, or the error text when it cannot start.
@@ -936,7 +941,10 @@ class LocalCommandRunner(SessionTable):
         session = self.open()
         session.cmd = cmd
         try:
-            process = self.spawn(session, self._argv(cmd), cwd, subprocess.PIPE, subprocess.PIPE, subprocess.STDOUT)
+            argv = self._argv(cmd)
+            if wrap is not None:
+                argv = wrap(argv)
+            process = self.spawn(session, argv, cwd, subprocess.PIPE, subprocess.PIPE, subprocess.STDOUT)
         except OSError as exc:
             session.finish(127)
             session.append(f"Could not start the command: {exc}")

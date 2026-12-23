@@ -367,6 +367,13 @@ class GeneralistAgentRequest(BaseModel):
             "how. A setup screen ignores it."
         ),
     )
+    command_sandbox: bool = Field(
+        default=False,
+        description=(
+            "Whether the commands that a managed or own-key model runs on the user's Mac run in the OS sandbox. "
+            "A host CLI uses its own sandbox settings instead. A hosted chat ignores it."
+        ),
+    )
     chat_allowed_tools: list[Annotated[str, Field(max_length=128)]] = Field(
         default_factory=list,
         max_length=CHAT_RULES_MAX_TOOLS,
@@ -4858,6 +4865,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 turn_context=turn_context,
                 subagents=subagents,
                 code_mode=req.code_mode,
+                command_sandbox=req.command_sandbox,
                 # An editor's turn is stored in the owner's chat too, so its changes have the same record.
                 code_journal=CodeState(engine, conversation_id, owner)
                 if engine is not None and conversation_id and user_message_id is not None
