@@ -1601,6 +1601,39 @@ test("a turn sends its tagged models, and an edit and a retry send them again", 
   }
 });
 
+test("an edit with its own tags, files and settings sends those in place of the old ones", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const old = [{ value: "codex-cli/gpt", label: "GPT-6 · Codex" }];
+  const next = [{ value: "claude-cli/opus", label: "Opus · Claude" }];
+  const shot = { id: "m-1", name: "a.png", kind: "image" as const, url: "" };
+  const other = { ...shot, id: "m-2", name: "b.png" };
+  try {
+    await act(() => agent().send("first", undefined, { modelTags: old, media: [shot] }));
+    await act(() => {
+      calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "first" });
+      calls[0]!.handlers.onDone!(done);
+    });
+    await act(() =>
+      agent().editAndResend(0, "second", {
+        modelTags: next,
+        media: [other],
+        override: { job_name: "from the edit" },
+      }),
+    );
+    assert.deepEqual(calls[1]!.req.model_tags, next);
+    assert.deepEqual(calls[1]!.req.media_ids, ["m-2"]);
+    assert.equal(calls[1]!.req.wizard_state?.job_name, "from the edit");
+    await act(() => calls[1]!.handlers.onDone!(done));
+    // The user removed the tag and the text, and kept a file.
+    await act(() => agent().editAndResend(0, "", { media: [other] }));
+    assert.equal(calls.length, 3);
+    assert.equal("model_tags" in calls[2]!.req, false);
+    assert.deepEqual(calls[2]!.req.media_ids, ["m-2"]);
+  } finally {
+    await unmount();
+  }
+});
+
 test("a turn with no tagged models sends none, whatever its text says", async () => {
   const { agent, calls, act, unmount } = await mount();
   try {
