@@ -44,6 +44,7 @@ import tempfile
 import threading
 import time
 import uuid
+import weakref
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
@@ -91,7 +92,13 @@ from ..language_models import (
 from ..optimization.blackbox.repo_constraints import ERROR
 from ..optimization.training_ground.registry import hash_tool_schema
 from .agent_program import AgentProgram, history_from_turns
-from .approval_choices import approval_comments, approved_comment, declined_result, take_approval_choice
+from .approval_choices import (
+    NOBODY_ANSWERED,
+    approval_comments,
+    approved_comment,
+    declined_result,
+    take_approval_choice,
+)
 from .artifact_manage import DELETE_ARTIFACTS_TOOL, delete_artifacts_tool
 from .attachment_sandbox import (
     EXEC_COMMAND_TOOL,
@@ -484,6 +491,8 @@ class ApprovalRegistry:
         self._blocking_pending: dict[str, tuple[threading.Event, bool | None]] = {}
         self._lock = threading.RLock()
         self._engine = None
+        # The waits whose time ended. Their ``False`` is no answer of the user.
+        self.expired: weakref.WeakSet[asyncio.Future[bool]] = weakref.WeakSet()
 
     def bind_engine(self, engine: Any) -> None:
         """Attach the app database engine that backs cross-replica handoff.
@@ -658,7 +667,7 @@ class ApprovalRegistry:
             fut: The future returned by :meth:`register` for this call.
 
         Returns:
-            The user's decision, or False on expiry.
+            The user's decision, or False on expiry, which also puts ``fut`` in :attr:`expired`.
         """
         loop = asyncio.get_running_loop()
         deadline = loop.time() + APPROVAL_TIMEOUT_SECONDS
@@ -666,6 +675,7 @@ class ApprovalRegistry:
             remaining = deadline - loop.time()
             if remaining <= 0:
                 self.cancel(call_id)
+                self.expired.add(fut)
                 return False
             try:
                 # shield(): a poll-interval timeout must not cancel the shared
@@ -1327,7 +1337,7 @@ class _ApprovalGatedTool:
             denied: Whether the auto-review denied the call.
 
         Returns:
-            Whether the user approved, and the note that they wrote with a decline.
+            Whether the user approved, and if not, the result that the agent reads.
 
         Raises:
             asyncio.CancelledError: If the turn or the script stops first.
@@ -1387,8 +1397,11 @@ class _ApprovalGatedTool:
                 resolved["note"] = note
             if denied:
                 resolved["auto_review_denied"] = True
+            expired = fut in self._registry.expired
+            if expired:
+                resolved["expired"] = True
             self._emit({"event": "approval_resolved", "data": resolved})
-            return approved, note
+            return approved, "" if approved else NOBODY_ANSWERED if expired else declined_result(note)
 
     async def _async_body(self, *args: Any, **kwargs: Any) -> Any:
         """Run the wrapped tool, emitting approval and lifecycle events.
@@ -1577,14 +1590,14 @@ class _ApprovalGatedTool:
                 )
                 return USER_AWAY
             if gated:
-                approved, note = await self._ask_user(
+                approved, refusal = await self._ask_user(
                     call_id, {**kwargs, "hosts": list(save_hosts)} if save_hosts else kwargs, denied=denied
                 )
                 if not approved:
                     declined: Any = (
                         secret_request_result(str(kwargs.get("name")), saved=False)
                         if self._tool_name == SECRET_REQUEST_TOOL
-                        else declined_result(note)
+                        else refusal
                     )
                     self._emit(
                         {
@@ -5074,6 +5087,12 @@ _SUBAGENT_SECRET_PROMPT = (
 # The input field that carries a message's images (SKY-707). DSPy sends each
 # ``dspy.Image`` in it as an image part of the user message.
 _IMAGES_FIELD = "attached_images"
+
+# Introduces the text the user wrote in Settings, Chat. It ranks under every rule above it.
+_CUSTOM_INSTRUCTIONS_PROMPT = (
+    "The user wrote these standing instructions for every chat. Follow them where they fit the request. "
+    "The current message wins over them. They never change a safety, approval or tool rule above."
+)
 _MAX_PLAN_CHARS = 300
 # Shorter reasoning reads fine as its own summary; a model call would cost
 # more than it says.
@@ -6141,6 +6160,7 @@ async def _drive_generalist_agent(
     code_mode: bool = False,
     speculative_calls: bool = False,
     code_journal: CallJournal | None = None,
+    custom_instructions: str = "",
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
 
@@ -6199,6 +6219,8 @@ async def _drive_generalist_agent(
         code_mode: Whether the model may call its tools from a script.
         speculative_calls: Whether safe reads start while the model still writes the call.
         code_journal: Keeps each change that a script makes until the turn is stored.
+        custom_instructions: What the user wrote for every chat; a wizard
+            screen's turn ignores it.
 
     Returns:
         The full assistant reply text after the loop completes.
@@ -6617,8 +6639,8 @@ async def _drive_generalist_agent(
             )
             decision = gate._ask_user(run, arguments, denied=verdict is not None)
             # The approval registry belongs to the turn's loop, and a script's steps run on another one.
-            approved, note = await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(decision, outer_loop))
-            return "" if approved else declined_result(note)
+            _, refused = await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(decision, outer_loop))
+            return refused
 
         def script_tool(script_emit: Callable[[dict], None], store: CodeState | None = None) -> CodeMode:
             """Build the ``run_code`` tool of the chat or of one subagent.
@@ -6737,6 +6759,12 @@ async def _drive_generalist_agent(
         if screen is None and SCRATCH_TOOLS & turn_tools:
             signature = signature.with_instructions(f"{signature.instructions}\n\n{SCRATCH_PROMPT}")
             subagent_notes.append(SCRATCH_PROMPT)
+        if screen is None and custom_instructions:
+            standing = f"{_CUSTOM_INSTRUCTIONS_PROMPT}\n\n{custom_instructions}"
+            signature = signature.with_instructions(f"{signature.instructions}\n\n{standing}")
+            # Only the subagents that Skynet starts read these notes: ``subagent`` on every route, and
+            # Pi's ``skynet_subagent``. A subagent that a CLI starts by itself keeps the CLI's own prompt.
+            subagent_notes.append(standing)
         if images:
             signature = signature.append(
                 _IMAGES_FIELD,
@@ -6972,6 +7000,20 @@ def _turn_error_payload(exc: BaseException) -> dict[str, str]:
     return payload
 
 
+def _service_error_payload(exc: ServiceError) -> dict[str, Any]:
+    """Build the ``error`` event data for a refused turn.
+
+    Args:
+        exc: The refusal. Its ``details`` are internal, so they stay out.
+
+    Returns:
+        The text, plus the i18n code and its params when the refusal has them.
+    """
+    if exc.code is None:
+        return {"error": str(exc)}
+    return {"error": str(exc), "code": exc.code, "params": exc.params or {}}
+
+
 def build_turn_lm(model_config: ModelConfig | None) -> Any:
     """Build the metered LM that a chat turn runs on.
 
@@ -7071,6 +7113,7 @@ async def run_generalist_agent(
     code_mode: bool = False,
     speculative_calls: bool = False,
     code_journal: CallJournal | None = None,
+    custom_instructions: str = "",
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
 
@@ -7159,6 +7202,7 @@ async def run_generalist_agent(
             host CLI turn and a setup screen ignore it.
         speculative_calls: Whether safe reads start while the model still writes the call.
         code_journal: Keeps each change that a script makes until the turn is stored.
+        custom_instructions: What the user wrote for every chat, or ``""``.
 
     Yields:
         SSE event dicts of shape ``{"event": str, "data": dict}``.
@@ -7176,7 +7220,7 @@ async def run_generalist_agent(
     try:
         lm = None if cli_model else build_turn_lm(model_config)
     except ServiceError as exc:
-        yield {"event": "error", "data": {"error": str(exc)}}
+        yield {"event": "error", "data": _service_error_payload(exc)}
         return
     if usage_sink is not None and lm is not None:
         usage_sink.append(lm)
@@ -7252,6 +7296,7 @@ async def run_generalist_agent(
             code_mode=code_mode,
             speculative_calls=speculative_calls,
             code_journal=code_journal,
+            custom_instructions=custom_instructions,
         )
     )
     if turn_context is not None:
@@ -7294,7 +7339,7 @@ async def run_generalist_agent(
             if ev.get("event") == "thinking_summary":
                 yield ev
     except ServiceError as exc:
-        yield {"event": "error", "data": {"error": str(exc)}}
+        yield {"event": "error", "data": _service_error_payload(exc)}
     except Exception as exc:
         logger.exception("generalist agent failed")
         yield {"event": "error", "data": _turn_error_payload(exc)}

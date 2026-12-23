@@ -46,6 +46,7 @@ import { ArrowsSplit as ArrowsSplitBase } from "@phosphor-icons/react/dist/ssr/A
 import { Asterisk as AsteriskBase } from "@phosphor-icons/react/dist/ssr/Asterisk";
 import { At as AtBase } from "@phosphor-icons/react/dist/ssr/At";
 import { Bell as BellBase } from "@phosphor-icons/react/dist/ssr/Bell";
+import { BellSlash as BellSlashBase } from "@phosphor-icons/react/dist/ssr/BellSlash";
 import { Binary as BinaryBase } from "@phosphor-icons/react/dist/ssr/Binary";
 import { BookOpen as BookOpenBase } from "@phosphor-icons/react/dist/ssr/BookOpen";
 import { BookOpenText as BookOpenTextBase } from "@phosphor-icons/react/dist/ssr/BookOpenText";
@@ -304,6 +305,7 @@ export const ArrowsSplit = /* @__PURE__ */ bold(ArrowsSplitBase);
 export const Asterisk = /* @__PURE__ */ bold(AsteriskBase);
 export const At = /* @__PURE__ */ bold(AtBase);
 export const Bell = /* @__PURE__ */ bold(BellBase);
+export const BellSlash = /* @__PURE__ */ bold(BellSlashBase);
 export const Binary = /* @__PURE__ */ bold(BinaryBase);
 export const BookOpen = /* @__PURE__ */ bold(BookOpenBase);
 export const BookOpenText = /* @__PURE__ */ bold(BookOpenTextBase);

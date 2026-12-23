@@ -16,25 +16,57 @@ const hasResult = (c: AgentToolCall) => {
   return result !== undefined && result !== null && result !== "";
 };
 
-// A call that a stop cut off. The model must not read it as done, nor as a call that did nothing.
-const CUT_OFF = "The turn stopped before this call ended. It may have taken effect: check first.";
+// The row does not say what cut a call off: the user stopped the turn or one subagent, or the
+// connection was lost. The words are true for each of them. The model must not read such a call
+// as done, nor as a call that did nothing.
+const CUT_OFF = "This call was cut off before it ended. It may have taken effect: check first.";
+
+// Only a script's first calls of each kind have a row.
+const cutOffScript = (c: AgentToolCall) =>
+  `This script${c.payload?.parentId ? " of a subagent" : ""} was cut off before it ended. ` +
+  "It can have made more calls than the ones listed before it. " +
+  "Check what it changed before you repeat a change.";
+
+/** The rows in order, but each cut-off script directly after the last call that ran inside it. */
+function cutScriptsAfterTheirCalls(
+  rows: readonly AgentToolCall[],
+  cutScript: (c: AgentToolCall) => boolean,
+): AgentToolCall[] {
+  const index = new Map<unknown, number>(rows.map((c, i) => [c.id, i]));
+  const last = rows.map((_, i) => i);
+  // A row comes after its parent, so from the end each row already knows its own last call.
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const parent = index.get(rows[i]!.payload?.parentId);
+    if (parent !== undefined) last[parent] = Math.max(last[parent]!, last[i]!);
+  }
+  return rows
+    .map((c, i) => ({ c, i, at: cutScript(c) ? last[i]! : i }))
+    .sort((a, b) => a.at - b.at || b.i - a.i)
+    .map(({ c }) => c);
+}
 
 function historyToolCalls(m: AgentMessage): ChatTurn["tool_calls"] {
   // The model saw only a script's output, never the results of the calls inside it. A script
-  // that a stop cut off gave no output, so its own calls tell what it did.
+  // that a stop cut off gave no output, so its own calls tell what it did, as far as they have rows.
   const scripts = new Set<unknown>(
     (m.toolCalls ?? []).filter((c) => isCodeRun(c) && hasResult(c)).map((c) => c.id),
   );
-  const calls = (m.toolCalls ?? []).filter(
+  const cutScript = (c: AgentToolCall) => isCodeRun(c) && !hasResult(c);
+  // The text of a cut-off script stands after its calls, because the backend clears the oldest
+  // results first in a long chat. Calls that ran later stay after it.
+  const calls = cutScriptsAfterTheirCalls(m.toolCalls ?? [], cutScript).filter(
     (c) =>
       c.tool !== "submit" &&
       c.status !== "running" &&
-      !scripts.has(c.payload?.parentId) &&
-      !(isCodeRun(c) && !hasResult(c)),
+      !scripts.has(c.payload?.parentId),
   );
   if (m.role !== "assistant" || calls.length === 0) return undefined;
   return calls.map((c) => {
-    // Only a stop ends a failed call, or a script's call, with no result at all.
+    // One status for each way it was cut off, as the saved row has it.
+    if (cutScript(c)) {
+      return { tool: c.tool, status: "done", result: JSON.stringify(cutOffScript(c)) };
+    }
+    // Only a stop ends a failed call, or a call inside a script, with no result at all.
     const cutOff =
       c.payload?.result === undefined && (c.status === "error" || c.payload?.stopped === true);
     const result = cutOff ? CUT_OFF : c.payload?.result;

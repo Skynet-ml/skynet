@@ -13,6 +13,7 @@ import {
 import { composerSeed, readPref, rememberComposerPick } from "@/features/settings";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { I18N_KEY } from "@/shared/lib/i18n";
+import { knownErrorCodeMessage } from "@/shared/lib/user-error";
 import { getActiveLocale } from "@/shared/lib/runtime-locale";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { webPicked } from "@/shared/lib/api";
@@ -28,6 +29,7 @@ import {
   type ThinkingSegment,
 } from "@/shared/lib/thinking-segments";
 import { appendNarration } from "@/shared/lib/narration";
+import { isTodoTool } from "@/shared/lib/todo-tools";
 
 import type { AgentMessage, AgentStatus, AgentToolCall } from "@/shared/ui/agent/types";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
@@ -1345,9 +1347,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                     return prev.slice(0, -1);
                   }
                 }
+                // The chat does not draw a to-do list call, so a turn with only that would look empty.
+                // A reply above a steer already answers.
+                const answered =
+                  replyBeforeSteer || last.toolCalls?.some((call) => !isTodoTool(call.tool));
                 const fallback =
                   last.content ||
-                  (last.toolCalls?.length
+                  (answered
                     ? ""
                     : msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.5"));
                 const next = prev.slice();
@@ -1377,7 +1383,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 return next;
               });
             },
-            onError: (message, code) => {
+            onError: (message, code, params) => {
               if (ended()) return;
               // The server can still hold the stream open for the title.
               settled = true;
@@ -1401,7 +1407,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                         : code === "model_tools_unsupported"
                           ? // The host's own words name the real cause.
                             `${msg("agent.error.model_tools_unsupported")} ${message}`
-                          : message),
+                          : ((params && knownErrorCodeMessage(code, params)) ?? message)),
                 errorCode: code ?? null,
                 capacityFailures:
                   code === CAPACITY_ERROR_CODE && !ranTools
@@ -1421,7 +1427,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                   // Nothing rendered yet — drop the empty assistant placeholder.
                   return prev.slice(0, -1);
                 }
-                // Mark any in-flight tool pills as errored so they stop
+                // Mark any in-flight tool pills as errored (a script and its calls as
+                // stopped, as the saved row has them) so they stop
                 // spinning forever when the SSE socket dies mid-tool (e.g.
                 // backend restart, network drop). Without this the chip
                 // sits at "פועל כעת" indefinitely with no recovery path.
@@ -1430,9 +1437,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 const next = prev.slice();
                 next[next.length - 1] = {
                   ...last,
-                  toolCalls: last.toolCalls?.map((t) =>
-                    t.status === "running" ? { ...t, status: "error", endedAt: Date.now() } : t,
-                  ),
+                  toolCalls: stopToolCalls(last.toolCalls ?? [], Date.now()),
                 };
                 return next;
               });

@@ -8,6 +8,7 @@ import { getStatusLabel } from "@/shared/constants/job-status";
 import { ascentTomlDiagnosticText } from "@/shared/lib/api";
 import { runHref } from "@/shared/lib/api-route";
 import { formatImprovement, formatLogTimestamp, formatPercent } from "@/shared/lib/formatters";
+import { openInApp } from "@/shared/lib/in-app-links";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { modelDisplayName } from "@/shared/lib/model-provider";
 import { TERMS } from "@/shared/lib/terms";
@@ -208,6 +209,7 @@ function OutLink({
     <a
       href={safe}
       {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
+      onClick={(e) => openInApp(e, safe)}
       className={cn(
         "underline-offset-2 transition-colors hover:text-foreground hover:underline",
         className,

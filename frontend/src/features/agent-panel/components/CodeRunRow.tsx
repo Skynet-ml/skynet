@@ -9,9 +9,10 @@ import { StepRow } from "@/shared/ui/agent/activity-steps";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 import { cn } from "@/shared/lib/utils";
 
-import { codeOf, codeRunOutcome, isCodeRun, openCalls } from "../lib/code-run";
+import { SHOWN_CALLS, codeOf, codeRunOutcome, isCodeRun, openCalls } from "../lib/code-run";
 import { getCallLabel, getToolMeta } from "../lib/tool-meta";
-import { ResultBody, Section, ToolCallRow, formatElapsed, useElapsedMs } from "./ToolCallRow";
+import { ResultBody, ToolCallRow, formatElapsed, useElapsedMs } from "./ToolCallRow";
+import { Section } from "./ToolProse";
 
 // The feature barrel sits in the app shell's static graph, so the markdown
 // parser loads only once a script's code is opened.
@@ -22,6 +23,7 @@ const MessageMarkdown = dynamic(
 
 /** What the row says of a script that did not finish by itself. */
 const STATE_TEXT = {
+  refused: "agent.code_run.refused",
   declined: "agent.code_run.declined",
   time: "agent.code_run.time",
   limit: "agent.code_run.limit",
@@ -42,6 +44,8 @@ interface CallRowProps {
   renderScriptCall?: (call: AgentToolCall) => React.ReactNode;
   /** Whether a script's call stays below its line after the script ends. */
   stands?: (call: AgentToolCall) => boolean;
+  /** Whether a script's call draws a card, which never folds away. */
+  isCard?: (call: AgentToolCall) => boolean;
 }
 
 /** One call's row, with the calls inside it as rows of the same kind. */
@@ -56,6 +60,7 @@ export function CallRow({ call, ...rest }: CallRowProps) {
         calls={own ?? []}
         renderCall={rest.renderScriptCall ?? row}
         stands={rest.stands}
+        isCard={rest.isCard}
       />
     );
   }
@@ -76,9 +81,10 @@ interface CodeRunRowProps {
   call: AgentToolCall;
   /** The calls that the script made, in the order they started. */
   calls: readonly AgentToolCall[];
-  /** Draws one of those calls as its normal row. */
+  /** Draws one of those calls as its normal row, or returns null when the chat shows nothing for it. */
   renderCall: (call: AgentToolCall) => React.ReactNode;
   stands?: (call: AgentToolCall) => boolean;
+  isCard?: (call: AgentToolCall) => boolean;
 }
 
 /**
@@ -87,14 +93,22 @@ interface CodeRunRowProps {
  * changes and cards stay there after it ends. The open row has the code behind
  * its own control, the other calls and the result.
  */
-export function CodeRunRow({ call, calls, renderCall, stands }: CodeRunRowProps) {
+export function CodeRunRow({ call, calls, renderCall, stands, isCard }: CodeRunRowProps) {
   const running = call.status === "running";
   const elapsed = useElapsedMs(call);
-  const open = openCalls(calls, running, stands);
-  const folded = calls.filter((c) => !open.includes(c));
+  // The chat draws nothing for some calls, such as a write that a later one replaced.
+  const rows = new Map(calls.map((c) => [c.id, renderCall(c)]));
+  const drawn = calls.filter((c) => rows.get(c.id) !== null);
+  const open = openCalls(drawn, running, stands, isCard);
+  const folded = drawn.filter((c) => !open.includes(c));
   const code = codeOf(call.payload?.arguments);
   const outcome = running ? null : codeRunOutcome(call);
-  const total = Math.max(outcome?.calls ?? 0, calls.length);
+  // The count is the rows here plus the hidden calls that `more` names, so the reader can add it up.
+  // It shows only when no other call is hidden: after the end the script's own report says so, and
+  // while it runs the backend hides none below the limit.
+  const exact = outcome ? outcome.calls !== null : calls.length < SHOWN_CALLS;
+  const hidden = outcome ? outcome.more.changes + outcome.more.reads : 0;
+  const total = exact ? drawn.length + hidden : 0;
   const more = [
     outcome?.more.changes && formatMsg("agent.code_run.more_changes", { count: outcome.more.changes }),
     outcome?.more.reads && formatMsg("agent.code_run.more_reads", { count: outcome.more.reads }),
@@ -108,7 +122,9 @@ export function CodeRunRow({ call, calls, renderCall, stands }: CodeRunRowProps)
       aria-label={msg("agent.code_run.calls_label")}
       className="flex min-w-0 flex-col gap-0.5"
     >
-      {shown.map(renderCall)}
+      {shown.map((c) => (
+        <React.Fragment key={c.id}>{rows.get(c.id)}</React.Fragment>
+      ))}
     </div>
   );
   return (

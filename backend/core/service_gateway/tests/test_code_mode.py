@@ -14,9 +14,11 @@ import re
 import shutil
 import threading
 import time
+from collections import Counter
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import dspy
@@ -25,14 +27,19 @@ from sqlalchemy import Engine, create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from ...api.routers._helpers import sse_from_events
+from ...api.routers.generalist_agent import _wrap_with_persistence
+from ...models import ModelConfig
 from ...storage.code_state import CodeState, fold_calls, restore_lost_calls
 from ...storage.models import AgentCodeCallModel, AgentConversationModel, AgentMessageModel, Base
 from ..agents import code_mode as code_mode_module
 from ..agents import deferred_tools
 from ..agents import generalist as generalist_module
+from ..agents import pi_react as pi_react_module
 from ..agents.agent_program import AgentProgram
 from ..agents.approval_choices import post_approval_choice
 from ..agents.auto_review import AutoReviewVerdict
+from ..agents.browser_tools import BROWSER_TOOLS
 from ..agents.code_mode import (
     EVERYTHING,
     MAX_CONCURRENT_CALLS,
@@ -42,15 +49,18 @@ from ..agents.code_mode import (
     observe_calls,
 )
 from ..agents.code_mode_text import MAX_OUTPUT_CHARS, MAX_PART_CHARS, ROW_CHARS
+from ..agents.computer_tools import COMPUTER_TOOLS
 from ..agents.generalist import (
     _NO_SCRIPT_TOOLS,
     ApprovalRegistry,
     _needs_approval,
+    _TurnAuthoringFlag,
     _wrap_tool_with_approval,
     approval_key,
 )
 from ..agents.pi_react import run_react_turn_on_pi
 from ..agents.read_only_tools import READ_ONLY_TOOLS
+from ..agents.subagents import SubagentRouting, build_catalog, get_subagent_stops, subagent_tool
 from .test_generalist_agent import _FakeSession, _make_fake_tool
 from .test_pi_react import _handlers, _ScriptedLM
 
@@ -312,9 +322,17 @@ async def test_a_script_finds_and_reads_about_tools() -> None:
     assert (await driver.handlers.code_step({"step": "describe", "run": "code-1", "name": "nothing"}))["throws"]
 
 
-@pytest.mark.parametrize("name", ["ask_user", "request_user_dataset_from_library", "use_folder", "read_page"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "ask_user",
+        "request_user_dataset_from_library",
+        "use_folder",
+        *sorted(BROWSER_TOOLS | COMPUTER_TOOLS),
+    ],
+)
 async def test_some_tools_stay_direct(name: str) -> None:
-    """A script cannot reach a tool that ends the turn or drives a browser, and the model keeps it in its list.
+    """A script cannot reach a tool that ends the turn or drives a browser or the computer, and the model keeps it in its list.
 
     Args:
         name: The tool.
@@ -413,7 +431,8 @@ async def test_a_call_that_changes_everything_runs_alone() -> None:
 
 async def test_the_model_gets_only_the_output() -> None:
     """The nested results stay out of the reply; the chat row gets the same text."""
-    driver = _Driver(_tools(_Log()))
+    events: list[dict[str, Any]] = []
+    driver = _Driver(_gated(_Log(), ApprovalRegistry(), observe_calls(events.append)), events)
     await driver.start()
     await driver.call(0, _READ, "a")
     reply = await driver.end("seen", value={"n": 1})
@@ -516,6 +535,599 @@ async def test_the_chat_shows_the_first_and_the_last_rows_of_many_calls(monkeypa
     assert events[-1]["data"]["outcome"]["more"] == {"reads": 15}
 
 
+def _server_find(query: str) -> str:
+    """Find a thing on a server.
+
+    Args:
+        query: What to find.
+
+    Returns:
+        The thing.
+    """
+    return query
+
+
+class _LostJournal:
+    """A journal whose database is away."""
+
+    def record(self, *_: Any) -> None:
+        """Fail.
+
+        Raises:
+            OSError: Always.
+        """
+        raise OSError("away")
+
+
+@pytest.mark.parametrize(
+    ("kind", "total"),
+    [
+        ("read", 6),
+        ("write", 6),
+        ("search", 6),
+        ("describe", 6),
+        ("output", 0),
+        ("a tool that no script can use", 0),
+        ("an unknown argument", 0),
+        ("a change with no record", 0),
+        ("a tool that opens no row", 0),
+        ("a call that the stop reached before its tool", 0),
+    ],
+)
+async def test_the_count_is_the_rows_and_the_named_hidden_calls(
+    monkeypatch: pytest.MonkeyPatch, kind: str, total: int
+) -> None:
+    """The reader can add the count up, whatever the script called and also past every limit.
+
+    Args:
+        monkeypatch: Lowers the limits.
+        kind: What the script calls eight times.
+        total: The count that the chat shows.
+    """
+    monkeypatch.setattr(code_mode_module, "SHOWN_CALLS", 2)
+    monkeypatch.setattr(code_mode_module, "LAST_CALLS", 1)
+    monkeypatch.setattr(code_mode_module, "_HOSTED_CALLS", 6)
+    events: list[dict[str, Any]] = []
+    log = _Log(seconds=0)
+    tools = _gated(log, ApprovalRegistry(), observe_calls(events.append), asks=False)
+    if kind == "a tool that opens no row":
+        tools = _tools(log)
+    journal = cast(Any, _LostJournal()) if kind == "a change with no record" else None
+    server = dspy.Tool(_server_find, name="server_find")
+    driver = _Driver([*tools, server], events, connectors={"server_find"}, journal=journal)
+    await driver.start()
+    if kind == "a call that the stop reached before its tool":
+        driver.code_mode._scripts["code-1"].stop.set()
+    names = {
+        "write": _WRITE,
+        "a change with no record": _WRITE,
+        "a tool that no script can use": "nothing",
+        "an unknown argument": "server_find",
+    }
+    for seq in range(8):
+        if kind in ("search", "describe", "output"):
+            body = {"step": kind, "run": "code-1", "query": _READ, "name": _READ, "path": "code-output/x.txt"}
+            await driver.handlers.code_step(body)
+        else:
+            await driver.call(seq, names.get(kind, _READ), "a")
+    await driver.end(value=1)
+    outcome = events[-1]["data"]["outcome"]
+    rows = [e for e in events if e["event"] == "tool_start" and e["data"].get("parent_id") == "code-1"]
+    assert outcome["calls"] == len(rows) + sum(outcome.get("more", {}).values()) == total
+
+
+def _script_rows(events: list[dict[str, Any]], kind: str = "tool_start") -> list[str]:
+    """List the ids of the rows that the chat has below the script.
+
+    Args:
+        events: The stream events.
+        kind: The event that a row must have.
+
+    Returns:
+        The ids, in the order of the events.
+    """
+    return [e["data"]["id"] for e in events if e["event"] == kind and e["data"].get("parent_id") == "code-1"]
+
+
+def _sending(name: str, emit: Callable[[dict[str, Any]], None], *sent: tuple[str, dict[str, Any]]) -> dspy.Tool:
+    """Build a tool that sends the given events while it runs.
+
+    Args:
+        name: The tool.
+        emit: The turn's emitter.
+        *sent: ``(event, data)`` pairs. ``{path}`` in an id becomes the call's argument.
+
+    Returns:
+        The tool.
+    """
+
+    def run(path: str) -> str:
+        """Send the events.
+
+        Args:
+            path: The call's argument.
+
+        Returns:
+            A short note.
+        """
+        for event, data in sent:
+            filled = {k: v.replace("{path}", path) if isinstance(v, str) else v for k, v in data.items()}
+            emit({"event": event, "data": filled})
+        return "done"
+
+    return dspy.Tool(run, name=name)
+
+
+@pytest.mark.parametrize(
+    ("steps", "live", "more"),
+    [
+        # The last call inside the limit still has its row.
+        (["search"] * 3, 3, None),
+        (["describe"] * 3, 3, None),
+        ([_READ] * 3, 3, None),
+        ([_WRITE] * 3, 3, None),
+        # The first call past it has none.
+        (["search"] * 4, 3, {"reads": 1}),
+        (["describe"] * 4, 3, {"reads": 1}),
+        # A read of an old output takes no row from a search.
+        (["output"] * 3 + ["search"] * 3, 3, None),
+        # Searches, reads and changes each have their own rows, so many of one kind never hide another.
+        (["search"] * 4 + [_READ] * 3 + [_WRITE] * 3, 9, {"reads": 1}),
+        ([_READ] * 3 + [_WRITE] * 3 + ["search"] * 3, 9, None),
+    ],
+)
+async def test_each_kind_of_call_has_its_own_rows_while_the_script_runs(
+    monkeypatch: pytest.MonkeyPatch, steps: list[str], live: int, more: dict[str, int] | None
+) -> None:
+    """The running script shows the first calls of each kind, and the chat counts them before the end.
+
+    Args:
+        monkeypatch: Lowers the limit.
+        steps: What the script does.
+        live: How many rows the chat has before the script ends.
+        more: The hidden calls that the end names.
+    """
+    monkeypatch.setattr(code_mode_module, "SHOWN_CALLS", 3)
+    events: list[dict[str, Any]] = []
+    tools = _gated(_Log(seconds=0), ApprovalRegistry(), observe_calls(events.append), asks=False)
+    driver = _Driver(tools, events)
+    await driver.start()
+    seq = 0
+    for step in steps:
+        if step in (_READ, _WRITE):
+            await driver.call(seq, step, "a")
+            seq += 1
+        else:
+            body = {"step": step, "run": "code-1", "query": _READ, "name": _READ, "path": "code-output/x.txt"}
+            await driver.handlers.code_step(body)
+    assert len(_script_rows(events)) == live
+    assert _script_rows(events, "tool_end") == _script_rows(events)
+    await driver.end(value=1)
+    outcome = events[-1]["data"]["outcome"]
+    assert outcome.get("more") == more
+    assert outcome["calls"] == live + sum((more or {}).values())
+
+
+async def test_a_subagent_past_the_limit_keeps_its_row_and_its_own_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The user can always see and stop a subagent, and its calls and decisions are not the script's.
+
+    Args:
+        monkeypatch: Lowers the limit.
+    """
+    monkeypatch.setattr(code_mode_module, "SHOWN_CALLS", 1)
+    events: list[dict[str, Any]] = []
+    own, inner = {"id": "{path}", "tool": "subagent"}, {"id": "{path}-read", "parent_id": "{path}"}
+    asked = {"id": "{path}-write"}
+    tool = _sending(
+        "subagent",
+        observe_calls(events.append),
+        ("tool_start", own),
+        ("tool_start", inner),
+        ("tool_end", inner),
+        ("pending_approval", asked),
+        ("approval_resolved", {**asked, "approved": False}),
+        ("tool_end", own),
+    )
+    driver = _Driver([tool], events)
+    await driver.start()
+    for seq, name in enumerate(("s1", "s2", "s3")):
+        assert (await driver.call(seq, "subagent", name))["ok"]
+    assert _script_rows(events) == _script_rows(events, "tool_end") == ["s1", "s2", "s3"]
+    nested = [e["data"]["parent_id"] for e in events if str(e["data"].get("id")).endswith("-read")]
+    assert nested == ["s1", "s1", "s2", "s2", "s3", "s3"]
+    await driver.end(value=1)
+    assert events[-1]["data"]["outcome"] == {"state": "ok", "output": [1], "calls": 3}
+
+
+async def test_a_row_of_a_nested_call_is_never_the_row_of_the_script_call() -> None:
+    """A nested row can arrive first. It keeps its parent, and the count has only the call's own row."""
+    events: list[dict[str, Any]] = []
+    own, inner = {"id": "own", "tool": _READ}, {"id": "inner", "parent_id": "elsewhere"}
+    sent = [("tool_start", inner), ("tool_end", inner), ("tool_start", own), ("tool_end", own)]
+    driver = _Driver([_sending(_READ, observe_calls(events.append), *sent)], events)
+    await driver.start()
+    await driver.call(0, _READ, "a")
+    assert _script_rows(events) == _script_rows(events, "tool_end") == ["own"]
+    await driver.end(value=1)
+    assert events[-1]["data"]["outcome"]["calls"] == 1
+
+
+async def test_only_an_approval_brings_a_hidden_row_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The approval card of a call past the limit has its row, once, and the call is then not hidden.
+
+    Args:
+        monkeypatch: Lowers the limits.
+    """
+    monkeypatch.setattr(code_mode_module, "SHOWN_CALLS", 0)
+    events: list[dict[str, Any]] = []
+    own = {"id": "{path}", "tool": _READ}
+    asks = [("pending_approval", {"id": "{path}"}), ("approval_resolved", {"id": "{path}", "approved": True})]
+    observed = observe_calls(events.append)
+    reads = _sending(_READ, observed, ("tool_start", own), ("tool_note", {"id": "{path}"}), ("tool_end", own))
+    writes = _sending(_WRITE, observed, ("tool_start", own), *asks, ("tool_end", own))
+    driver = _Driver([reads, writes], events)
+    await driver.start()
+    await driver.call(0, _READ, "r")
+    assert _script_rows(events) == []
+    await driver.call(1, _WRITE, "w")
+    kinds = [e["event"] for e in events if e["data"].get("id") == "w"]
+    assert kinds == ["tool_start", "pending_approval", "approval_resolved", "tool_end"]
+    assert _script_rows(events) == _script_rows(events, "tool_end") == ["w"]
+    monkeypatch.setattr(code_mode_module, "LAST_CALLS", 20)
+    await driver.end(value=1)
+    assert _script_rows(events) == ["w", "r"]
+    outcome = events[-1]["data"]["outcome"]
+    assert outcome["calls"] == 2
+    assert "more" not in outcome
+
+
+async def test_a_hidden_call_that_still_runs_at_the_end_is_in_the_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stop cannot wait for each tool. The chat gets such a call's row, and later also the row's end.
+
+    Args:
+        monkeypatch: Lowers the limits.
+    """
+    monkeypatch.setattr(code_mode_module, "SHOWN_CALLS", 0)
+    monkeypatch.setattr(code_mode_module, "LAST_CALLS", 1)
+    events: list[dict[str, Any]] = []
+    observed = observe_calls(events.append)
+    begun: list[str] = []
+    go_on = threading.Event()
+
+    def slow(path: str) -> str:
+        """Open a row, and close it only after the script's end.
+
+        Args:
+            path: The row's id.
+
+        Returns:
+            A short note.
+        """
+        observed({"event": "tool_start", "data": {"id": path, "tool": _WRITE}})
+        begun.append(path)
+        go_on.wait(10)
+        observed({"event": "tool_end", "data": {"id": path, "tool": _WRITE, "status": "ok"}})
+        return "done"
+
+    driver = _Driver([dspy.Tool(slow, name=_WRITE)], events)
+    await driver.start()
+    calls = []
+    for seq in range(2):
+        calls.append(asyncio.create_task(driver.call(seq, _WRITE, f"w{seq}")))
+        await _until(lambda: len(begun) == len(calls))
+    await driver.code_mode.close()
+    outcome = events[-1]["data"]["outcome"]
+    assert _script_rows(events) == ["w1"]
+    assert outcome["more"] == {"changes": 1}
+    assert outcome["calls"] == 2
+    go_on.set()
+    await asyncio.gather(*calls)
+    await _until(lambda: _script_rows(events, "tool_end") == ["w1"])
+
+
+class _PausedEvents(list[dict[str, Any]]):
+    """Hidden events that stop a thread just before it adds one more."""
+
+    def __init__(self, events: list[dict[str, Any]], reached: threading.Event, go_on: threading.Event) -> None:
+        """Take over the events so far.
+
+        Args:
+            events: The events.
+            reached: Set when a thread is about to add an event.
+            go_on: Lets that thread go on.
+        """
+        super().__init__(events)
+        self.reached = reached
+        self.go_on = go_on
+
+    def append(self, event: dict[str, Any]) -> None:
+        """Add an event when the test lets the thread go on.
+
+        Args:
+            event: The event.
+        """
+        self.reached.set()
+        assert self.go_on.wait(10)
+        super().append(event)
+
+
+class _WatchedLock:
+    """A lock that tells when a second thread has to wait for it."""
+
+    def __init__(self, wanted: threading.Event) -> None:
+        """Start open.
+
+        Args:
+            wanted: Set when a thread finds the lock taken.
+        """
+        self.lock = threading.Lock()
+        self.wanted = wanted
+
+    def __enter__(self) -> None:
+        """Take the lock."""
+        if not self.lock.acquire(blocking=False):
+            self.wanted.set()
+            assert self.lock.acquire(timeout=10)
+
+    def __exit__(self, *_: object) -> None:
+        """Open the lock."""
+        self.lock.release()
+
+
+async def test_a_row_that_ends_at_the_same_moment_as_the_script_keeps_its_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The script's end shows a hidden row while the tool's thread adds the row's end, and the chat gets both.
+
+    Args:
+        monkeypatch: Lowers the limit, so the row starts hidden.
+    """
+    monkeypatch.setattr(code_mode_module, "SHOWN_CALLS", 0)
+    events: list[dict[str, Any]] = []
+    observed = observe_calls(events.append)
+    begun, end_row, reached, go_on = (threading.Event() for _ in range(4))
+
+    def slow(path: str) -> str:
+        """Open a row, and end it when the test says so.
+
+        Args:
+            path: The row's id.
+
+        Returns:
+            A short note.
+        """
+        observed({"event": "tool_start", "data": {"id": path, "tool": _WRITE}})
+        begun.set()
+        assert end_row.wait(10)
+        observed({"event": "tool_end", "data": {"id": path, "tool": _WRITE, "status": "ok"}})
+        return "done"
+
+    driver = _Driver([dspy.Tool(slow, name=_WRITE)], events)
+    await driver.start()
+    script = driver.code_mode._scripts["code-1"]
+    work = asyncio.create_task(driver.call(0, _WRITE, "w"))
+    assert await asyncio.to_thread(begun.wait, 10)
+    [call] = script.calls.values()
+    call.hidden = _PausedEvents(call.hidden or [], reached, go_on)
+    script.rows_lock = cast(threading.Lock, _WatchedLock(go_on))
+    end_row.set()
+    assert await asyncio.to_thread(reached.wait, 10)
+    await driver.code_mode.close()
+    go_on.set()
+    await work
+    assert [e["event"] for e in events if e["data"].get("id") == "w"] == ["tool_start", "tool_end"]
+    [end] = [e for e in events if e["event"] == "tool_end" and e["data"]["id"] == "code-1"]
+    assert end["data"]["outcome"]["calls"] == 1
+
+
+@pytest.mark.parametrize("last_calls", [20, 0])
+async def test_an_approval_and_the_end_of_the_script_show_a_hidden_row_once(
+    monkeypatch: pytest.MonkeyPatch, last_calls: int
+) -> None:
+    """The script ends while an approval shows a hidden row. No lock is held then, and the row comes once.
+
+    Args:
+        monkeypatch: Lowers the limits, so the row starts hidden.
+        last_calls: How many of the last hidden calls the script's end shows. With none, only the
+            approval shows the row, and the end must not count the call as hidden.
+    """
+    monkeypatch.setattr(code_mode_module, "SHOWN_CALLS", 0)
+    monkeypatch.setattr(code_mode_module, "LAST_CALLS", last_calls)
+    events: list[dict[str, Any]] = []
+    sending, go_on = threading.Event(), threading.Event()
+
+    def emit(event: dict[str, Any]) -> None:
+        """Take an event, and stop the tool's thread at the row's start.
+
+        Args:
+            event: The event.
+        """
+        if event["event"] == "tool_start":
+            sending.set()
+            assert go_on.wait(10)
+        events.append(event)
+
+    own = {"id": "{path}", "tool": _WRITE}
+    sent = [("tool_start", own), ("pending_approval", {"id": "{path}"}), ("tool_end", own)]
+    driver = _Driver([_sending(_WRITE, observe_calls(emit), *sent)], events)
+    await driver.start()
+    work = asyncio.create_task(driver.call(0, _WRITE, "w"))
+    assert await asyncio.to_thread(sending.wait, 10)
+    await driver.code_mode.close()
+    outcome = events[-1]["data"]["outcome"]
+    go_on.set()
+    await work
+    assert [e["event"] for e in events if e["data"].get("id") == "w"] == ["tool_start", "pending_approval", "tool_end"]
+    assert outcome["calls"] == 1
+    assert "more" not in outcome
+
+
+@pytest.mark.parametrize(
+    "late",
+    [
+        # The approval shows the row a second time.
+        ["pending_approval"],
+        # The decision is an event that no hidden row keeps back by itself.
+        ["pending_approval", "approval_resolved", "tool_end"],
+    ],
+)
+async def test_events_that_come_while_a_hidden_row_is_sent_wait_behind_it(
+    monkeypatch: pytest.MonkeyPatch, late: list[str]
+) -> None:
+    """The script's end sends a hidden row while its tool still runs. The tool's new events come after the row's start.
+
+    Args:
+        monkeypatch: Lowers the limit, so the row starts hidden.
+        late: The events that the tool sends during that send.
+    """
+    monkeypatch.setattr(code_mode_module, "SHOWN_CALLS", 0)
+    events: list[dict[str, Any]] = []
+    begun, sending, arrived = (threading.Event() for _ in range(3))
+
+    def emit(event: dict[str, Any]) -> None:
+        """Take an event, and stop at the row's start until the tool sent its late events.
+
+        Args:
+            event: The event.
+        """
+        if event["event"] == "tool_start" and event["data"]["id"] == "w":
+            sending.set()
+            assert arrived.wait(10)
+        events.append(event)
+
+    observed = observe_calls(emit)
+
+    def asks(path: str) -> str:
+        """Open a row, and send the late events while the script's end sends it.
+
+        Args:
+            path: The row's id.
+
+        Returns:
+            A short note.
+        """
+        observed({"event": "tool_start", "data": {"id": path, "tool": _WRITE}})
+        begun.set()
+        assert sending.wait(10)
+        for kind in late:
+            observed({"event": kind, "data": {"id": path, "tool": _WRITE}})
+        arrived.set()
+        return "done"
+
+    driver = _Driver([dspy.Tool(asks, name=_WRITE)], events)
+    driver.code_mode._emit = emit
+    await driver.start()
+    work = asyncio.create_task(driver.call(0, _WRITE, "w"))
+    assert await asyncio.to_thread(begun.wait, 10)
+    await driver.code_mode.close()
+    await work
+    assert [e["event"] for e in events if e["data"].get("id") == "w"] == ["tool_start", *late]
+
+
+async def test_a_hidden_call_that_asks_twice_sends_all_its_events(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first approval shows the row, and the second one and the row's end still come.
+
+    Args:
+        monkeypatch: Lowers the limit, so the row starts hidden.
+    """
+    monkeypatch.setattr(code_mode_module, "SHOWN_CALLS", 0)
+    events: list[dict[str, Any]] = []
+    own = {"id": "{path}", "tool": _WRITE}
+    ask = [("pending_approval", {"id": "{path}"}), ("approval_resolved", {"id": "{path}", "approved": True})]
+    sent = [("tool_start", own), *ask, *ask, ("tool_end", own)]
+    driver = _Driver([_sending(_WRITE, observe_calls(events.append), *sent)], events)
+    await driver.start()
+    await driver.call(0, _WRITE, "w")
+    await driver.end(value=1)
+    assert [e["event"] for e in events if e["data"].get("id") == "w"] == [kind for kind, _ in sent]
+
+
+async def test_a_cancelled_call_that_still_runs_gets_its_row_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stop gives up on a tool whose thread goes on. The script's end shows the row, and later its end comes.
+
+    Args:
+        monkeypatch: Lowers the limit, so the row starts hidden, and gives up on the thread at once.
+    """
+    monkeypatch.setattr(pi_react_module, "_TOOL_STOP_WAIT_SECONDS", 0)
+    monkeypatch.setattr(code_mode_module, "SHOWN_CALLS", 0)
+    events: list[dict[str, Any]] = []
+    observed = observe_calls(events.append)
+    begun, end_row, ended = (threading.Event() for _ in range(3))
+
+    def slow(path: str) -> str:
+        """Open a row, and end it when the test says so.
+
+        Args:
+            path: The row's id.
+
+        Returns:
+            A short note.
+        """
+        observed({"event": "tool_start", "data": {"id": path, "tool": _WRITE}})
+        begun.set()
+        assert end_row.wait(10)
+        observed({"event": "tool_end", "data": {"id": path, "tool": _WRITE, "status": "ok"}})
+        ended.set()
+        return "done"
+
+    driver = _Driver([dspy.Tool(slow, name=_WRITE)], events)
+    await driver.start()
+    script = driver.code_mode._scripts["code-1"]
+    work = asyncio.create_task(driver.call(0, _WRITE, "w"))
+    assert await asyncio.to_thread(begun.wait, 10)
+    [call] = script.calls.values()
+    assert call.work is not None
+    call.work.cancel()
+    await work
+    assert script.calls == {}
+    await driver.code_mode.close()
+    assert _script_rows(events) == ["w"]
+    end_row.set()
+    assert await asyncio.to_thread(ended.wait, 10)
+    assert _script_rows(events, "tool_end") == ["w"]
+
+
+async def _until(done: Callable[[], bool]) -> None:
+    """Wait for something that another thread does.
+
+    Args:
+        done: Whether it happened.
+    """
+    for _ in range(400):
+        if done():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("it did not happen")
+
+
+class _SlowCounter(Counter[bool]):
+    """A counter that lets another thread in between its read and its write."""
+
+    def __getitem__(self, key: bool) -> int:
+        """Read a number slowly.
+
+        Args:
+            key: Its name.
+
+        Returns:
+            The number.
+        """
+        value = super().__getitem__(key)
+        time.sleep(0.05)
+        return value
+
+
+async def test_calls_that_open_their_rows_together_are_all_counted() -> None:
+    """Tools open their rows in their own threads, and no thread may lose the count of another."""
+    events: list[dict[str, Any]] = []
+    own = {"id": "{path}", "tool": _READ}
+    driver = _Driver([_sending(_READ, observe_calls(events.append), ("tool_start", own), ("tool_end", own))], events)
+    await driver.start()
+    driver.code_mode._scripts["code-1"].rows = _SlowCounter()
+    await asyncio.gather(*(driver.call(seq, _READ, f"r{seq}") for seq in range(4)))
+    await driver.end(value=1)
+    assert len(_script_rows(events)) == 4
+    assert events[-1]["data"]["outcome"]["calls"] == 4
+
+
 def _chat_db() -> Engine:
     """Build an in-memory database with one chat.
 
@@ -603,20 +1215,8 @@ async def test_a_change_is_stored_before_it_runs_and_survives_a_killed_app() -> 
 
 async def test_a_change_that_cannot_be_recorded_does_not_run() -> None:
     """The script gets an error, and the tool never starts."""
-
-    class _Broken:
-        """A journal whose database is away."""
-
-        def record(self, *_: Any) -> None:
-            """Fail.
-
-            Raises:
-                OSError: Always.
-            """
-            raise OSError("away")
-
     log = _Log(seconds=0)
-    driver = _Driver(_tools(log), journal=cast(Any, _Broken()))
+    driver = _Driver(_tools(log), journal=cast(Any, _LostJournal()))
     await driver.start()
     assert "could not record it" in (await driver.call(0, _WRITE, "a.txt"))["error"]
     assert (await driver.call(1, _READ, "b.txt"))["ok"]
@@ -767,7 +1367,8 @@ async def test_a_script_is_reviewed_before_it_runs(refusal: str) -> None:
         return
     assert refusal in reply["error"]
     assert not (await driver.call(0, _READ, "a"))["ok"]
-    assert driver.events[-1]["data"]["outcome"]["state"] == "declined"
+    # The user can also be away, so the row does not say that they declined.
+    assert driver.events[-1]["data"]["outcome"]["state"] == "refused"
     second = await driver.handlers.code_step({"step": "start", "run": "code-2", "code": "2"})
     assert not second["ok"]
     assert len(seen) == 1
@@ -993,6 +1594,20 @@ async def test_searches_have_the_same_limit(monkeypatch: pytest.MonkeyPatch) -> 
     assert [(await driver.handlers.code_step(body))["ok"] for _ in range(3)] == [True, True, False]
 
 
+async def test_a_read_of_an_old_output_uses_up_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The chat does not count these reads, but a loop of them still stops.
+
+    Args:
+        monkeypatch: Lowers the limit.
+    """
+    monkeypatch.setattr(code_mode_module, "_HOSTED_CALLS", 2)
+    driver = _Driver(_tools(_Log()))
+    await driver.start()
+    body = {"step": "output", "run": "code-1", "path": "code-output/x.txt"}
+    errors = [str((await driver.handlers.code_step(body)).get("error")) for _ in range(3)]
+    assert ["limit of 2 calls" in error for error in errors] == [False, False, True]
+
+
 async def test_the_row_gets_a_state_and_the_parts_of_the_output() -> None:
     """The chat words the end itself, so the row's data has no text that is meant for the model."""
     driver = _Driver(_tools(_Log()))
@@ -1029,7 +1644,12 @@ async def test_close_ends_the_row_of_a_stopped_turn(monkeypatch: pytest.MonkeyPa
 
 
 def _gated(
-    log: _Log, registry: ApprovalRegistry, emit: Callable[[dict[str, Any]], None], *, asks: bool = True
+    log: _Log,
+    registry: ApprovalRegistry,
+    emit: Callable[[dict[str, Any]], None],
+    *,
+    asks: bool = True,
+    away: bool = False,
 ) -> list[dspy.Tool]:
     """Wrap the tools with the chat's real approval gate.
 
@@ -1038,10 +1658,14 @@ def _gated(
         registry: The approvals.
         emit: The turn's emitter.
         asks: Whether a write waits for the user.
+        away: Whether the turn began by itself, with no user there.
 
     Returns:
         The gated tools.
     """
+
+    flag = _TurnAuthoringFlag()
+    flag.away = away
 
     def as_async(tool: dspy.Tool) -> dspy.Tool:
         """Make the tool awaitable, as the tools of an MCP session are.
@@ -1075,6 +1699,7 @@ def _gated(
             outer_loop=asyncio.get_running_loop(),
             needs_approval=lambda name, _mode: asks and name == _WRITE,
             approval_owner="user",
+            authoring_flag=flag,
         )
         for tool in _tools(log)
     ]
@@ -1139,6 +1764,41 @@ async def test_an_approval_holds_a_nested_write(approved: bool, note: str | None
         assert events[-1]["data"]["status"] == "stopped"
         assert events[-1]["data"]["outcome"]["state"] == "declined"
         assert not (await driver.start("code-2"))["ok"]
+
+
+async def test_an_approval_that_nobody_answers_is_no_decline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The time of the card ends while the user is away: the script stops, and no text says that they declined.
+
+    Args:
+        monkeypatch: Shortens the time of the card.
+    """
+    monkeypatch.setattr(generalist_module, "APPROVAL_TIMEOUT_SECONDS", 0.05)
+    log = _Log()
+    events: list[dict[str, Any]] = []
+    driver = _Driver(_gated(log, ApprovalRegistry(), observe_calls(events.append)), events)
+    await driver.start()
+    watch = asyncio.create_task(driver.handlers.code_step({"step": "watch", "run": "code-1"}))
+    assert not (await driver.call(0, _WRITE, "a"))["ok"]
+    reason = (await watch)["reason"]
+    assert "Nobody answered" in reason
+    assert "declined" not in reason
+    text = (await driver.end(stopped="stopped"))["error"]
+    assert "declined" not in text
+    assert events[-1]["data"]["outcome"]["state"] == "stopped"
+    assert log.steps == []
+    # The next script would wait for the same absent user.
+    assert not (await driver.start("code-2"))["ok"]
+
+
+async def test_a_call_that_needs_an_absent_user_is_no_decline() -> None:
+    """In a turn that began by itself, the script reads that the user is not here, and goes on."""
+    events: list[dict[str, Any]] = []
+    driver = _Driver(_gated(_Log(), ApprovalRegistry(), observe_calls(events.append), away=True), events)
+    await driver.start()
+    assert "not here now" in json.dumps(await driver.call(0, _WRITE, "a"))
+    assert (await driver.call(1, _READ, "b"))["ok"]
+    await driver.end(value=1)
+    assert events[-1]["data"]["outcome"]["state"] == "ok"
 
 
 async def test_a_wait_for_the_user_stops_the_clock(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1709,6 +2369,82 @@ async def test_real_pi_stop_ends_the_script_and_its_calls() -> None:
 
 
 @_needs_pi
+async def test_real_pi_a_stopped_subagent_stores_the_exact_count_of_its_script() -> None:
+    """The user stops one subagent while its script runs, and the turn goes on.
+
+    The script itself still ends its row, so its count holds each call, also those that have no row.
+    """
+    engine = _chat_db()
+    events: list[dict[str, Any]] = []
+    log = _Log(seconds=0)
+    code = f"""
+        for (let i = 0; i < 150; i++) await {_READ}({{ path: "r" + i }});
+        await {_WRITE}({{ path: "w" }});
+        await new Promise((done) => setTimeout(done, 60_000));
+    """
+    lm = _ScriptedLM([(RUN_CODE_TOOL, {"description": "t", "code": code})])
+
+    async def route(model: str, _effort: str | None) -> ModelConfig:
+        """Route each pick to its own model.
+
+        Args:
+            model: The model.
+            _effort: Not used.
+
+        Returns:
+            The model's configuration.
+        """
+        return ModelConfig(name=model)
+
+    subagent = subagent_tool(
+        routing=SubagentRouting(catalog=build_catalog([], "openai/scripted", None), route=route),
+        tools=_gated(log, ApprovalRegistry(), observe_calls(events.append), asks=False),
+        build_lm=lambda _config: cast(Any, lm),
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        binary=str(_REAL_PI),
+        code_mode=lambda emit: CodeMode(emit, _NO_SCRIPT_TOOLS, journal=CodeState(engine, "a", "alice")),
+        owner="alice",
+    )
+    running = asyncio.create_task(asyncio.to_thread(subagent, task="x"))
+    for _ in range(2_000):
+        if "-w" in log.steps:
+            break
+        await asyncio.sleep(0.01)
+    assert get_subagent_stops().stop(events[0]["data"]["id"], "alice") == "stopped"
+    await running
+    for _ in range(500):
+        if any(e["event"] == "tool_end" and e["data"].get("tool") == RUN_CODE_TOOL for e in events):
+            break
+        await asyncio.sleep(0.01)
+
+    async def turn() -> AsyncGenerator[dict[str, Any]]:
+        """Replay the events, then go on with a call and a reply of the main agent.
+
+        Yields:
+            Each event.
+        """
+        for event in events:
+            yield event
+        yield {"event": "tool_start", "data": {"id": "later", "tool": _READ, "reason": "", "arguments": {}}}
+        yield {"event": "tool_end", "data": {"id": "later", "tool": _READ, "status": "ok", "result": "text"}}
+        yield {"event": "done", "data": {"assistant_message": "done", "model": "m"}}
+
+    stored = _wrap_with_persistence(turn(), job_store=SimpleNamespace(engine=engine), conversation_id="a", title="t")
+    assert [event async for event in stored]
+    with Session(engine) as session:
+        [message] = session.scalars(select(AgentMessageModel)).all()
+    rows = message.tool_calls or []
+    [script] = [row for row in rows if row["tool"] == RUN_CODE_TOOL]
+    assert script["payload"]["parentId"] == events[0]["data"]["id"]
+    assert (script["payload"]["stopped"], script["payload"]["result"]) == (True, "")
+    assert (script["payload"]["outcome"]["state"], script["payload"]["outcome"]["calls"]) == ("stopped", 151)
+    # The browser puts the script's text after its own calls, and this later call after the text.
+    assert rows[-1]["id"] == "later"
+    assert sum(row["payload"].get("parentId") == script["id"] for row in rows) < 151
+
+
+@_needs_pi
 async def test_real_pi_without_the_machine_keeps_the_normal_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     """When no tool can run in a script, the turn works as if code mode were off.
 
@@ -1869,3 +2605,79 @@ async def test_real_pi_gives_each_script_its_own_row() -> None:
     sent = [call["id"] for message in lm.requests[-1]["messages"] for call in message.get("tool_calls") or []]
     assert sent == ["call_0", "call_0"]
     assert len({event["data"]["id"] for event in events if event["event"] == "tool_start"}) == 2
+
+
+@_needs_pi
+@pytest.mark.parametrize(
+    "argument",
+    ["{toJSON(){return undefined}}", "{toJSON(){return () => 1}}", "{toJSON(){return ['a']}}", "new Date(0)"],
+)
+async def test_arguments_that_are_no_object_as_json_are_an_error(argument: str) -> None:
+    """A value can turn into anything as JSON; the script gets an error, and no tool runs.
+
+    Args:
+        argument: What the script gives to the tool.
+    """
+    log = _Log()
+    code = f"let r; try {{ r = await {_READ}({argument}) }} catch (e) {{ r = `${{e.name}}:${{e.message}}` }} r"
+    (text,), _ = await _pi_turn(code, _tools(log))
+    assert _part(text).startswith("TypeError:args is")
+    assert log.steps == []
+
+
+@_needs_pi
+async def test_half_a_character_ends_no_turn() -> None:
+    """A script can cut an emoji in two: in its value, in an argument, and so in a tool's result."""
+    scripts = [
+        "'hello 😀'.slice(0, 7)",
+        f"const r = await {_WRITE}({{ path: 'hello 😀'.slice(0, 7) }}); [r.length, r.endsWith('\\ud83d')]",
+    ]
+    events: list[dict[str, Any]] = []
+    texts, _ = await _pi_turn(scripts, _tools(_Log(seconds=0)), events=events)
+    assert _part(texts[0]).startswith("hello ")
+    assert json.loads(_part(texts[1])) == [13, True]
+
+    async def turn() -> AsyncGenerator[dict[str, Any]]:
+        """Replay the turn's events.
+
+        Yields:
+            Each event.
+        """
+        for event in events:
+            yield event
+
+    stored = _wrap_with_persistence(
+        turn(), job_store=SimpleNamespace(engine=_chat_db()), conversation_id="a", title="t"
+    )
+    sent = b"".join([chunk.encode() async for chunk in sse_from_events(stored)]).decode()
+    assert "hello ?" in sent
+
+
+@_needs_pi
+async def test_half_a_character_in_a_direct_result_reaches_the_model() -> None:
+    """A tool of a turn without code mode can give the same text, and its call does not fail."""
+
+    def read(path: str) -> str:
+        """Give a cut text.
+
+        Args:
+            path: The file.
+
+        Returns:
+            The text.
+        """
+        return f"cut {path} \ud83d"
+
+    lm = _ScriptedLM([(_READ, {"path": "p"}), ("submit", {_REPLY: "done"})])
+    await run_react_turn_on_pi(
+        _program([dspy.Tool(read, name=_READ)]),
+        {"user_message": "go"},
+        cast(Any, lm),
+        emit=lambda _event: None,
+        output_field=_REPLY,
+        input_field="user_message",
+        binary=str(_REAL_PI),
+        pending_skip=frozenset(),
+    )
+    [result] = [message["content"] for message in lm.requests[-1]["messages"] if message["role"] == "tool"]
+    assert "cut p" in str(result)

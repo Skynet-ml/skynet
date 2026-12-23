@@ -24,6 +24,8 @@ const stubs: Record<string, string> = {
     "export const rememberComposerPick = () => {};",
   "@/shared/lib/messages": "export const msg = (k) => k; export const formatMsg = (k) => k;",
   "@/shared/lib/i18n": "export const I18N_KEY = { BILLING_INSUFFICIENT_FUNDS: 'funds' };",
+  "@/shared/lib/user-error":
+    "export const knownErrorCodeMessage = (c, p) => (c === 'agent.cli.updating' ? `${c}:${p?.cli}` : undefined);",
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
   "@/shared/lib/runtime-env": "export const isLocalMode = () => true;",
   "@/shared/lib/api":
@@ -112,6 +114,25 @@ async function mount() {
 
 const done = { assistant_message: "hi", model: null, served_model: null, stats: null };
 
+test("a refusal shows the translation of its code, or the server's text", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    for (const [args, shown] of [
+      [["Codex is updating now.", "agent.cli.updating", { cli: "Codex" }], "agent.cli.updating:Codex"],
+      // A refusal of the request itself has no params, so its template would show an empty placeholder.
+      [["Codex is updating now.", "agent.cli.updating"], "Codex is updating now."],
+      [["Something else.", "agent.cli.unknown", {}], "Something else."],
+      [["No credit.", "funds", {}], "agent.error.insufficient_funds"],
+    ] as const) {
+      await act(() => agent().send("go"));
+      await act(() => calls.at(-1)!.handlers.onError!(...args));
+      assert.equal(agent().error, shown);
+    }
+  } finally {
+    await unmount();
+  }
+});
+
 test("an error after done leaves the next turn untouched", async () => {
   const { agent, calls, act, unmount } = await mount();
   try {
@@ -165,6 +186,26 @@ test("a turn asks for early calls only while that setting is on, also with code 
     Object.assign(globalThis, { earlyCalls: false });
     await unmount();
   }
+});
+
+test("a turn that only updates the to-do list says that no reply came, as its call is not drawn", async () => {
+  const reply = async (tool: string) => {
+    const { agent, calls, act, unmount } = await mount();
+    try {
+      await act(() => agent().send("go"));
+      const h = calls[0]!.handlers;
+      await act(() => h.onToolStart!({ id: "t1", tool, arguments: { todos: [] } }));
+      await act(() => h.onToolEnd!({ id: "t1", tool, status: "ok", result: "ok" }));
+      await act(() => h.onDone!({ ...done, assistant_message: "" }));
+      const last = agent().messages[agent().messages.length - 1];
+      assert.equal(last?.toolCalls?.length, 1, "the call stays in the message");
+      return last?.content;
+    } finally {
+      await unmount();
+    }
+  };
+  assert.equal(await reply("TodoWrite"), "auto.features.agent.panel.hooks.use.generalist.agent.literal.5");
+  assert.equal(await reply("Bash"), "");
 });
 
 test("live command output grows on the running call, and tool_end replaces it with the result (SKY-1006)", async () => {
@@ -1568,6 +1609,45 @@ test("a reload leaves a failed turn on view with its error", async () => {
     assert.equal(taken, false);
     assert.ok(agent().error);
     assert.deepEqual(texts(agent()).slice(0, 3), ["one", "hi", "two"]);
+  } finally {
+    await unmount();
+  }
+});
+
+test("the outcome of a script reaches its row before a reload", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("go"));
+    const h = calls[0]!.handlers;
+    const outcome = { state: "time", calls: 3, output: ["one"] };
+    await act(() => h.onToolStart!({ id: "r1", tool: "run_code", arguments: { code: "1" } } as never));
+    await act(() => h.onToolEnd!({ id: "r1", tool: "run_code", status: "error", result: "x", outcome } as never));
+    const row = agent().messages.at(-1)!.toolCalls!.find((call) => call.id === "r1")!;
+    assert.deepEqual(row.payload!.outcome, outcome);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a lost connection ends a script and its calls as stopped, and another call as failed", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("go"));
+    const h = calls[0]!.handlers;
+    await act(() => h.onToolStart!({ id: "direct", tool: "read_file", arguments: {} } as never));
+    await act(() => h.onToolStart!({ id: "code", tool: "run_code", arguments: {}, kind: "code" } as never));
+    await act(() =>
+      h.onToolStart!({ id: "nested", tool: "send_mail", arguments: {}, parentId: "code" } as never),
+    );
+    await act(() => h.onError!("socket closed"));
+    assert.deepEqual(
+      agent().messages.at(-1)!.toolCalls!.map((c) => [c.id, c.status, c.payload?.stopped === true]),
+      [
+        ["direct", "error", false],
+        ["code", "done", true],
+        ["nested", "done", true],
+      ],
+    );
   } finally {
     await unmount();
   }

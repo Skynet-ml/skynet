@@ -154,7 +154,9 @@ void test("a long running script keeps each running call and only the latest fin
 
 void test("a finished script is one line that opens to its calls, its result and its folded code", async () => {
   const { container, unmount } = await mount(
-    row(script({}, { result: "a+b" }), [nested("f1", "done")]),
+    row(script({}, { outcome: { state: "ok", calls: 1, output: ["a+b"] } }), [
+      nested("f1", "done"),
+    ]),
   );
   assert.match(container.textContent!, /Ran code/);
   assert.match(container.textContent!, /Read three files/);
@@ -304,13 +306,86 @@ void test("the panel draws a script's call as it draws the same call outside a s
 });
 
 void test("a script with very many calls shows the exact total and one line for the rest", async () => {
-  const outcome = { state: "ok", calls: 1_250, more: { changes: 1_000, reads: 1 } };
+  const outcome = { state: "ok", calls: 1_002, more: { changes: 1_000, reads: 1 } };
   const { container, unmount } = await mount(
     row(script({}, { outcome }), [nested("f1", "done")]),
   );
-  assert.match(container.textContent!, /1250 tool calls/);
+  assert.match(container.textContent!, /1002 tool calls/);
   assert.doesNotMatch(container.textContent!, /more/);
   await click(buttons(container)[0]!);
   assert.match(container.textContent!, /and 1000 more changes · and 1 more call that only read(?!s)/);
+  await unmount();
+});
+
+void test("a script with no report shows no call count, because it can have made more calls", async () => {
+  const calls = [script({ status: "running", endedAt: null }), nested("done1", "done")];
+  const lost = [script({ status: "error" }), calls[1]!];
+  for (const ended of [stopToolCalls(calls, 5_000), lost]) {
+    const { container, unmount } = await mount(panelRow(ended));
+    assert.doesNotMatch(container.textContent!, /tool call/);
+    await click(buttons(container)[0]!);
+    assert.match(container.textContent!, /done1/);
+    await unmount();
+  }
+  // `close()` knows the exact count of a stopped subagent's script.
+  const closed = script({}, { stopped: true, result: "", outcome: { state: "stopped", calls: 150, more: { reads: 149 } } });
+  const { container, unmount } = await mount(panelRow([closed, calls[1]!]));
+  assert.match(container.textContent!, /150 tool calls/);
+  await unmount();
+});
+
+void test("a saved script with no exact count shows none, and still names its hidden changes", async () => {
+  const outcome = { state: "stopped", more: { changes: 50 } };
+  const text = "This script was cut off before it ended. The script made 150 calls that can change something.";
+  const saved = [
+    script({}, { stopped: true, result: text, outcome }),
+    script({}, { stopped: true, outcome: { state: "stopped" } }),
+    // A turn that finished without the end of the script.
+    script(),
+  ];
+  for (const [i, call] of saved.entries()) {
+    const { container, unmount } = await mount(row(call, [nested("r1", "done")]));
+    assert.doesNotMatch(container.textContent!, /tool call/);
+    await click(buttons(container)[0]!);
+    assert.equal(/and 50 more changes/.test(container.textContent!), i === 0);
+    await unmount();
+  }
+});
+
+void test("a running script counts its rows only while each call has one", async () => {
+  const calls = Array.from({ length: 100 }, (_, i) => nested(`f${i}`, "done"));
+  const running = script({ status: "running", endedAt: null });
+  for (const [n, shown] of [[99, true], [100, false]] as const) {
+    const { container, unmount } = await mount(row(running, calls.slice(0, n)));
+    assert.equal(/99 tool calls/.test(container.textContent!), shown);
+    assert.equal(/tool calls/.test(container.textContent!), shown);
+    await unmount();
+  }
+});
+
+void test("a script that did not run says so, and not that the user declined it", async () => {
+  const { container, unmount } = await mount(
+    row(script({ status: "error" }, { outcome: { state: "refused", calls: 0 } })),
+  );
+  await click(buttons(container)[0]!);
+  assert.match(container.textContent!, /The code did not run\./);
+  assert.doesNotMatch(container.textContent!, /declined/i);
+  await unmount();
+});
+
+void test("code with a fence in it stays in one block", async () => {
+  const code = "/*\n```\n*/\nreturn 1;";
+  const { container, unmount } = await mount(
+    row(script({}, { arguments: { code } })),
+  );
+  await click(buttons(container)[0]!);
+  await click(buttons(container).find((b) => b.textContent === "Code")!);
+  // The markdown parser loads with the first opened code.
+  for (let i = 0; i < 100 && !container.querySelector("pre"); i++) {
+    await React.act(async () => new Promise((done) => setTimeout(done, 20)));
+  }
+  const blocks = container.querySelectorAll("pre");
+  assert.equal(blocks.length, 1, container.innerHTML);
+  assert.ok(blocks[0]!.textContent!.includes(code), blocks[0]!.textContent!);
   await unmount();
 });

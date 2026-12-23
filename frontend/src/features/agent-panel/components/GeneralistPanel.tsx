@@ -72,6 +72,7 @@ import {
   type SlashCommand,
 } from "@/shared/ui/agent/slash-commands";
 import { downloadChatMarkdown } from "@/shared/lib/chat-export";
+import { SubagentItemsContext } from "./AgentToolBody";
 import { ChatHeader } from "./ChatHeader";
 import { ChatShareDialog } from "./ChatShareDialog";
 import { cliEffort, liveEffort } from "@/shared/lib/effort-slider";
@@ -225,7 +226,7 @@ import { getActiveDir } from "@/shared/lib/runtime-locale";
 
 import { ApprovalCard } from "./ApprovalCard";
 import { ComputerAccessCards, ComputerUseBar, useChatComputer } from "./ComputerUse";
-import { planState, TodoProgressPanel, withoutDockedTodos } from "./TodoProgressPanel";
+import { TodoProgressPanel } from "./TodoProgressPanel";
 import {
   CliTurnParts,
   hasCliTurnParts,
@@ -249,6 +250,7 @@ import { ToolCallRow, formatElapsed } from "./ToolCallRow";
 import { ChatSourceContext } from "./JobSummaryCard";
 import { ChatModeControl } from "./ChatModeControl";
 import { getToolKind, getToolRenderer } from "./tool-renderers";
+import { noteText } from "./WizardNoteCard";
 import { AGENT_PROMPT_EVENT, takeQueuedAgentPrompt } from "../lib/prompt-queue";
 import {
   parseAgentNavigation,
@@ -267,6 +269,7 @@ const PLAN_IMPLEMENTATION_PROMPT_PREFIX = "PLEASE IMPLEMENT THIS PLAN:\n";
 
 const REQUEST_DATASET_TOOL = "request_user_dataset_datasets_request_upload_post";
 const REQUEST_LIBRARY_TOOL = "request_user_dataset_from_library";
+const NOTE_TOOL = "remember_for_later";
 
 // Tools that keep their own interactive card instead of folding into the
 // turn's activity line as a plain step.
@@ -1617,6 +1620,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       if (call.tool === ASK_USER_TOOL) return null;
       // A finished setup write with nothing to show renders nothing, so the turn drops it.
       if (isWizardWrite(call.tool) && !isWizardWriteStep(call, writeBefore?.[call.id])) return null;
+      // The same for a finished note, so a script does not count a row that nobody sees.
+      if (call.tool === NOTE_TOOL && call.status !== "running" && !noteText(call)) return null;
       const renderer = getToolRenderer(call.tool);
       if (renderer?.card && (call.status !== "running" || renderer.live)) {
         return renderer.card(call);
@@ -1631,7 +1636,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           onStopOf={(c) => (subagentStoppable(c) ? () => void agentStopSubagent(c.id) : undefined)}
           onOpenOf={(c) => (c.payload?.kind === "subagent" ? () => openSubagents(c.id) : undefined)}
           renderScriptCall={draw}
-          stands={(c) => isScriptCard(c) || ["edit", "run"].includes(getToolKind(c.tool))}
+          stands={(c) => !["read", "search", "check"].includes(getToolKind(c.tool))}
+          isCard={isScriptCard}
         />
       );
     },
@@ -1703,15 +1709,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     },
     [inSetup, renderEditedFiles, lastMessage, activeBusy, agentSend],
   );
-  const dockedTodos = planState(agent.messages, streaming)?.todos;
   const renderBeforeAnswer = React.useCallback(
-    (message: AgentMessage) => {
-      const shown = withoutDockedTodos(message, dockedTodos);
-      return hasCliTurnParts(shown) ? (
-        <CliTurnParts message={shown} streaming={message === lastMessage && activeBusy} />
-      ) : null;
-    },
-    [dockedTodos, lastMessage, activeBusy],
+    (message: AgentMessage) =>
+      hasCliTurnParts(message) ? (
+        <CliTurnParts message={message} streaming={message === lastMessage && activeBusy} />
+      ) : null,
+    [lastMessage, activeBusy],
   );
   const rollbackBlocked = rollbackRefused(cliCaps);
 
@@ -2508,7 +2511,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     <>
       {panelDock &&
         createPortal(
-          <SubagentDefaultsContext.Provider value={subagentDefaults}>{chatBody}</SubagentDefaultsContext.Provider>,
+          <SubagentDefaultsContext.Provider value={subagentDefaults}>
+            <SubagentItemsContext.Provider value={subagentItems}>{chatBody}</SubagentItemsContext.Provider>
+          </SubagentDefaultsContext.Provider>,
           panelDock,
         )}
 

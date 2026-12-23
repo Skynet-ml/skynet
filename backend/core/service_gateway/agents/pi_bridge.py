@@ -494,7 +494,8 @@ class _BridgeApp:
                 done, _ = await asyncio.wait({task}, timeout=_KEEPALIVE_SECONDS)
                 if not done:
                     yield b" "
-            yield json.dumps(task.result(), ensure_ascii=False).encode()
+            # ASCII, because a script or a tool can give a lone surrogate, which UTF-8 cannot encode.
+            yield json.dumps(task.result()).encode()
 
         return StreamingResponse(stream(), media_type="application/json")
 

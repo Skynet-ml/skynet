@@ -10,6 +10,7 @@ import {
   answersMessage,
   arrowStep,
   askedQuestions,
+  endedQuestions,
   emptyAnswers,
   moveStep,
   nextUnanswered,
@@ -260,4 +261,26 @@ test("answeredQuestion splits an answer fast when many labels share a start", { 
   const [item] = answeredQuestion(chat, 1)?.answers ?? [];
   assert.equal(item?.other, "y");
   assert.equal(item?.picks.join(", "), Array(40).fill("x").join(", "));
+});
+
+test("endedQuestions reads the answers in each host's shape and never invents one", () => {
+  const args = {
+    questions: [
+      { id: "db", question: "Which database?", options: [{ label: "Postgres" }, { label: "SQLite" }] },
+      { id: "name", question: "Which name?", options: ["core", "base"] },
+    ],
+  };
+  const answers = (result: unknown) => endedQuestions(args, result)?.items.map((item) => item.answer);
+  assert.deepEqual(
+    answers('User has answered your questions: "Which database?"="SQLite", "Which name?"="a, b". You can now continue.'),
+    ["SQLite", "a, b"],
+  );
+  assert.deepEqual(answers({ answers: { db: { answers: ["Postgres"] }, name: { answers: ["core"] } } }), ["Postgres", "core"]);
+  assert.deepEqual(answers({ answers: { "Which database?": "Postgres" } }), ["Postgres", ""]);
+  assert.deepEqual(answers(undefined), ["", ""]);
+  const lost = endedQuestions(args, "The dialog closed.");
+  assert.deepEqual(lost?.items.map((item) => item.answer), ["", ""]);
+  assert.equal(lost?.note, "The dialog closed.");
+  assert.equal(endedQuestions(args, DECLINED_ANSWER)?.declined, true);
+  assert.equal(endedQuestions({ path: "a" }, "x"), null);
 });

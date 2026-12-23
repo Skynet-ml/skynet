@@ -7,6 +7,7 @@ the Postgres cascade.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -56,6 +57,7 @@ from ..artifacts import (
     claim_runtime_build,
     delete_artifact_rows,
     find_runtime_job,
+    make_storable,
     release_conversation_artifacts,
     save_runtime_job,
 )
@@ -1921,3 +1923,22 @@ def test_a_change_to_a_deleted_row_is_kept_out(engine: Engine) -> None:
         is None
     )
     assert _count(engine, ArtifactJobModel) == 0
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "plain", "שלום עולם", "emoji 😀 é", "tab\t line\n \x1b[0m", {"k": ["ü", 1, 2.5, None, True, {"n": "日本"}]}],
+)
+def test_make_storable_keeps_normal_text(value: Any) -> None:
+    """Normal text of any language stays the same, byte for byte.
+
+    Args:
+        value: A JSON value.
+    """
+    assert json.dumps(make_storable(value)) == json.dumps(value)
+
+
+def test_make_storable_cleans_only_what_no_store_can_hold() -> None:
+    """A NUL goes and half a character becomes a question mark, in keys and at any depth."""
+    dirty = {"a\x00": ["שלום\ud83d", {"\udc00": "x\x00y 😀"}], "n": 1}
+    assert make_storable(dirty) == {"a": ["שלום?", {"?": "xy 😀"}], "n": 1}

@@ -14,7 +14,7 @@ import zlib
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import Table, bindparam, delete, func, select, update
+from sqlalchemy import Table, bindparam, delete, func, select, tuple_, update
 from sqlalchemy.orm import Session
 
 from ..service_gateway.agents.code_mode import (
@@ -25,6 +25,7 @@ from ..service_gateway.agents.code_mode import (
     STATE_DAYS,
     SavedMachine,
 )
+from .artifacts import make_storable
 from .models import AgentCodeCallModel, AgentCodeStateModel, AgentConversationModel, AgentMessageModel
 
 logger = logging.getLogger(__name__)
@@ -82,9 +83,16 @@ class CodeState:
             if not self._lock_chat(session):
                 return
             self._put(session, _MACHINE, machine.key, data)
+            session.commit()
+            # Apart from the write above, and only rows that no other save holds, so two saves cannot block each other.
+            old = (
+                select(AgentCodeStateModel.conversation_id, AgentCodeStateModel.name)
+                .where(AgentCodeStateModel.updated_at < datetime.now(UTC) - timedelta(days=STATE_DAYS))
+                .with_for_update(skip_locked=True)
+            )
             session.execute(
                 delete(AgentCodeStateModel).where(
-                    AgentCodeStateModel.updated_at < datetime.now(UTC) - timedelta(days=STATE_DAYS)
+                    tuple_(AgentCodeStateModel.conversation_id, AgentCodeStateModel.name).in_(old)
                 )
             )
             session.commit()
@@ -97,7 +105,7 @@ class CodeState:
             text: The text. A text past the size limit keeps its first part.
         """
         # The limit counts the text itself: compressed, a huge text of one repeated letter is tiny.
-        raw = text.encode()
+        raw = text.encode(errors="replace")
         if len(raw) > MAX_STATE_BYTES:
             raw = raw[: MAX_STATE_BYTES - len(_CUT)].decode(errors="ignore").encode() + _CUT.encode()
         data = zlib.compress(raw, 6)
@@ -154,6 +162,8 @@ class CodeState:
             ended: The end state of earlier calls, by their place.
         """
         seq, tool, arguments = started
+        # The turn's row copies these to JSONB, which refuses a NUL and a lone surrogate.
+        title, tool, arguments = make_storable([title, tool, arguments])
         with Session(self.engine) as session:
             if not self._lock_chat(session):
                 return
@@ -245,6 +255,8 @@ class CodeState:
             key: The build of the machine that wrote the data.
             data: The data.
         """
+        # Locked first, so that the clean-up of another save cannot delete the row under this write.
+        session.get(AgentCodeStateModel, (self.conversation_id, name), with_for_update=True)
         session.merge(
             AgentCodeStateModel(
                 conversation_id=self.conversation_id, name=name, key=key, data=data, updated_at=datetime.now(UTC)
@@ -294,11 +306,38 @@ def _record(calls: list[AgentCodeCallModel]) -> list[list[Any]]:
     return [[call.tool, call.arguments, "unsure" if call.status == STARTED else call.status] for call in calls]
 
 
+def _lost_text(record: list[list[Any]], *, of_subagent: bool = False) -> str:
+    """Tell the model what a script changed that gave no output.
+
+    The words do not say what cut the script off, because no caller knows it:
+    a stop, a lost connection or the end of the app.
+
+    Args:
+        record: The script's changes, as :func:`_record` makes them.
+        of_subagent: Whether the script is known to belong to a subagent.
+
+    Returns:
+        The text, with the last changes.
+    """
+    lines = [
+        f"{tool} {arguments}: {_STATE_TEXT.get(state, state)}" for tool, arguments, state in record[-REPORTED_CALLS:]
+    ]
+    return (
+        f"This script{' of a subagent' if of_subagent else ''} was cut off before it ended. "
+        "Check these changes before you repeat one. "
+        f"The script made {len(record)} calls that can change something. The last ones:\n" + "\n".join(lines)
+    )
+
+
 def fold_calls(session: Session, conversation_id: str, tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Move the recorded calls of a turn into the turn's stored rows.
 
     A script whose changes all have a row needs no record. The others get
     ``outcome.record`` with every change, also those that have a row.
+
+    Only the script itself knows how many calls it made, because a read
+    without a row leaves no trace. So a script that gave no outcome gets no
+    ``outcome.calls``, here and in :func:`_lost_rows`.
 
     Args:
         session: The session that stores the turn.
@@ -318,8 +357,20 @@ def fold_calls(session: Session, conversation_id: str, tool_calls: list[dict[str
         calls = runs.pop(str(row.get("id")), None)
         payload = row.get("payload") or {}
         outcome = payload.get("outcome") or {}
-        # A script that the turn's end cut off has no count, so it always gets the record.
+        # A script that the turn's end cut off gave no outcome, so it always gets the record.
         if calls and (not outcome or (outcome.get("more") or {}).get("changes")):
+            if not outcome:
+                # The record holds only changes, so its tool names tell the change rows from the read rows.
+                changes = {call.tool for call in calls}
+                shown = sum(
+                    r.get("tool") in changes and (r.get("payload") or {}).get("parentId") == row.get("id")
+                    for r in tool_calls
+                )
+                hidden = max(0, len(calls) - shown)
+                outcome = {"more": {"changes": hidden}} if hidden else {}
+                if hidden and payload.get("result") is None:
+                    text = _lost_text(_record(calls), of_subagent=bool(payload.get("parentId")))
+                    payload = {**payload, "result": text}
             outcome = {"state": "stopped", **outcome, "record": _record(calls)}
             row = {**row, "payload": {**payload, "outcome": outcome}}
         rows.append(row)
@@ -343,10 +394,7 @@ def _lost_rows(run: str, calls: list[AgentCodeCallModel]) -> list[dict[str, Any]
         int((c.created_at if c.created_at.tzinfo else c.created_at.replace(tzinfo=UTC)).timestamp() * 1000)
         for c in shown
     ]
-    lines = [
-        f"{tool} {arguments}: {_STATE_TEXT.get(state, state)}" for tool, arguments, state in record[-REPORTED_CALLS:]
-    ]
-    outcome: dict[str, Any] = {"state": "stopped", "calls": len(calls)}
+    outcome: dict[str, Any] = {"state": "stopped"}
     if len(calls) > len(shown):
         outcome |= {"more": {"changes": len(calls) - len(shown)}, "record": record}
     rows = [
@@ -361,8 +409,7 @@ def _lost_rows(run: str, calls: list[AgentCodeCallModel]) -> list[dict[str, Any]
                 "arguments": {"description": calls[0].title},
                 "kind": CODE_ROW_KIND,
                 "stopped": True,
-                "result": "The app stopped while this script ran. Check these changes before you repeat one. "
-                f"The script made {len(calls)} calls that can change something. The last ones:\n" + "\n".join(lines),
+                "result": _lost_text(record),
                 "outcome": outcome,
             },
         }

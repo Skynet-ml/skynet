@@ -6,6 +6,7 @@ import { Brain, CaretRight } from "@/shared/ui/icons";
 
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
+import { useDevicePrefs } from "@/shared/lib/device-prefs";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { thoughtSeconds } from "@/shared/lib/thinking-segments";
 
@@ -48,8 +49,8 @@ interface ThinkingSectionProps {
 // "Thought for Ns" after. The summary stays off the row. While the model
 // thinks, the row stands open on one line, the newest heading of its
 // reasoning or else its newest line, and closes by itself when the stretch
-// ends; after that the full text opens only on request. A click by the
-// reader wins over both (SKY-1338).
+// ends; after that the full text opens only on request, or by itself when
+// Settings > Chat says so. A click by the reader wins over all (SKY-1338).
 export function ThinkingSection({ thinking, compact = false, open: openProp, onOpenChange }: ThinkingSectionProps) {
   const { reasoning, startedAt, endedAt, streaming } = thinking;
   const isThinking = streaming && !endedAt && Boolean(startedAt);
@@ -60,6 +61,7 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const stickToBottomRef = React.useRef(true);
   const reduce = useReducedMotion();
+  const { showThinking } = useDevicePrefs();
   const [Markdown, setMarkdown] = React.useState(() => loadedMarkdown);
   const hasReasoning = Boolean(reasoning);
   // Empty when no line has text yet (only a fence or bare markup): the row
@@ -69,7 +71,7 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
   // The whole line decides, not its cut tail, so a long line does not flip
   // direction when the tail starts inside a word in another script.
   const liveRtl = rtlText(line);
-  const open = choice ?? Boolean(live);
+  const open = choice ?? (Boolean(live) || showThinking);
   // A live row with no line to show stays shut, also when the reader opened it.
   const expanded = open && (isThinking ? Boolean(live) : Boolean(reasoning));
 

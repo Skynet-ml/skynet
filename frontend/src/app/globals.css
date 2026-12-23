@@ -3117,3 +3117,17 @@ html[data-desktop-titlebar="inset"]:not([dir="rtl"]) {
     opacity: 0;
   }
 }
+/* Settings > Account > Reduce motion. The media rules above follow only the OS, so this rule
+   gives the same calm page to a user who asks for it in the app. */
+html[data-reduce-motion] *,
+html[data-reduce-motion] *::before,
+html[data-reduce-motion] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+/* The band shows only with motion. Without it, it would stand still on the slider. */
+html[data-reduce-motion] .effort-sweep {
+  display: none;
+}

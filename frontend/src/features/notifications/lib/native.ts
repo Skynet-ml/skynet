@@ -6,6 +6,7 @@
  */
 
 import type { NativeNotification } from "@/shared/lib/api";
+import { readDevicePrefs } from "@/shared/lib/device-prefs";
 
 import type { PushPermission } from "./push-state";
 
@@ -32,7 +33,11 @@ export async function requestNativePermission(): Promise<PushPermission> {
  */
 export function showNative(item: NativeNotification, open: (url: string) => void): boolean {
   if (nativePermission() !== "granted") return false;
-  const notification = new Notification(item.title, { body: item.body, tag: item.tag });
+  const notification = new Notification(item.title, {
+    body: item.body,
+    tag: item.tag,
+    silent: !readDevicePrefs().notifySound,
+  });
   notification.onclick = () => {
     window.focus();
     open(item.url);

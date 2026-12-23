@@ -83,6 +83,7 @@ Object.assign(globalThis, {
     unobserve() {}
     disconnect() {}
   },
+  localStorage: dom.window.localStorage,
   // The pane host and the views it loads read these.
   customElements: dom.window.customElements,
   matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
@@ -131,7 +132,9 @@ const STATE = {
 
 interface Fake {
   calls: Array<[string, ...unknown[]]>;
+  /** What the user's actions sent: all commands but `home`, which each mount sends. */
   commands: BrowserCommand[];
+  sent: BrowserCommand[];
   bounds: Array<BrowserBounds | null>;
   emit: (state: unknown) => void;
   listeners: number;
@@ -153,14 +156,15 @@ function installBridge(
   info: Partial<typeof IMPORT_INFO> = {},
   more: Record<string, unknown> = {},
 ): Fake {
-  const fake: Fake = { calls: [], commands: [], bounds: [], emit: () => {}, listeners: 0 };
+  const fake: Fake = { calls: [], commands: [], sent: [], bounds: [], emit: () => {}, listeners: 0 };
   const listeners = new Set<(state: unknown) => void>();
   fake.emit = (state) => listeners.forEach((l) => l(state));
   (dom.window as unknown as { skynetDesktop?: unknown }).skynetDesktop = {
     browser: {
       state: async () => state,
       command: async (command: BrowserCommand) => {
-        fake.commands.push(command);
+        fake.sent.push(command);
+        if (command.type !== "home") fake.commands.push(command);
         return { ok: true };
       },
       setBounds: async (bounds: BrowserBounds | null) => {
@@ -1072,7 +1076,7 @@ void it("a tab that the user just opened asks for a new page and leaves the open
   assert.deepEqual(refs, ["tab_new"]);
 });
 
-void it("the New tab page offers no Browser while each page the desktop app keeps has a tab", async () => {
+void it("the Overview tab offers no Browser while each page the desktop app keeps has a tab", async () => {
   const w = await renderSynced();
   const newTab = () => act(async () => button(document.body, msg("artifacts.new_tab")).click());
   const offered = () => {
@@ -1086,9 +1090,77 @@ void it("the New tab page offers no Browser while each page the desktop app keep
   await w.click(0);
   await w.command({ type: "new" });
   await assert.rejects(w.command({ type: "new" }), /12 tabs/);
-  assert.equal(w.pane.chips().length, 12);
+  // The Overview tab is in the strip too.
+  assert.equal(w.pane.chips().length, 13);
   await newTab();
   assert.equal(offered(), false);
   await w.menu(0, "close");
   assert.equal(offered(), true);
+});
+
+void it("tells the Mac app the home page that Settings names, also an empty one", async () => {
+  const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
+  const homes = (fake: Fake) => fake.sent.filter((c) => c.type === "home");
+  try {
+    const usual = installBridge();
+    await render();
+    assert.deepEqual(homes(usual), [{ type: "home", url: "" }]);
+    await act(async () => setDevicePrefs({ browserHome: "https://start.test/" }));
+    assert.deepEqual(homes(usual).at(-1), { type: "home", url: "https://start.test/" });
+
+    const empty = installBridge({ ...STATE, tabs: [] });
+    markFreshBrowserTab("t");
+    await render();
+    const order = empty.sent.map((c) => c.type);
+    assert.ok(order.includes("new"), order.join());
+    assert.ok(order.indexOf("home") < order.indexOf("new"), "the first tab has the home page too");
+    await act(async () => setDevicePrefs({ browserHome: "" }));
+    assert.deepEqual(homes(empty).at(-1), { type: "home", url: "" });
+
+    // The desktop app keeps the last page. It can be old when the user cleared it with no browser open.
+    const later = installBridge();
+    await render();
+    assert.deepEqual(homes(later), [{ type: "home", url: "" }]);
+  } finally {
+    setDevicePrefs(DEFAULT_DEVICE_PREFS);
+  }
+});
+
+void it("a chat link opens in the pane when Settings says so, else outside", async () => {
+  const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
+  const { openInApp } = await import("@/shared/lib/in-app-links");
+  const click = async () => {
+    let stopped = false;
+    const event = { defaultPrevented: false, preventDefault: () => (stopped = true) };
+    await act(async () => openInApp(event as never, "https://docs.test/link"));
+    await settle();
+    return stopped;
+  };
+  const outside: string[] = [];
+  const realOpen = dom.window.open;
+  dom.window.open = ((url: string) => outside.push(url)) as never;
+  let answer: { ok?: boolean; error?: string } = { ok: true };
+  const commands: BrowserCommand[] = [];
+  installBridge(STATE, {}, {
+    command: async (command: BrowserCommand) => {
+      commands.push(command);
+      return answer;
+    },
+  });
+  try {
+    await renderPane();
+    const links = () => commands.filter((c) => c.type === "new" && c.url).length;
+    assert.equal(await click(), false, "default: the system browser");
+    assert.equal(links(), 0);
+    setDevicePrefs({ linkTarget: "app" });
+    assert.equal(await click(), true);
+    assert.equal(links(), 1);
+    assert.deepEqual(outside, []);
+    answer = { error: "too many tabs" };
+    await click();
+    assert.deepEqual(outside, ["https://docs.test/link"], "a refused link still opens");
+  } finally {
+    dom.window.open = realOpen;
+    setDevicePrefs(DEFAULT_DEVICE_PREFS);
+  }
 });

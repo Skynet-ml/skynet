@@ -1,11 +1,8 @@
 import type { TodoStep } from "@/shared/ui/agent/types";
 
-// The view rules of Claude's to-do list (TodoWrite), kept apart from the card
-// so a node test can check them: the step a row shows, the folded leading
-// steps, the rail fill and each row's spoken status.
-
-/** Completed steps at the top that stay visible above the fold. */
-const VISIBLE_DONE = 2;
+// The view rules of Claude's to-do list (TodoWrite), kept apart from the panel
+// so a node test can check them: the step a row shows, each row's spoken
+// status and the visible window of a long plan.
 
 /** The text a row shows: the running step's `activeForm`, else its imperative text. */
 export function todoTitle(step: TodoStep): string {
@@ -20,32 +17,6 @@ export function todoCurrentIndex(steps: readonly TodoStep[]): number {
 /** Whether every step is completed. An empty list is not done. */
 export function todoAllDone(steps: readonly TodoStep[]): boolean {
   return steps.length > 0 && steps.every((s) => s.status === "completed");
-}
-
-/**
- * The counter's step number: the running step's place, else the count of
- * completed steps.
- */
-export function todoCounterStep(steps: readonly TodoStep[]): number {
-  const current = todoCurrentIndex(steps);
-  return current >= 0 ? current + 1 : steps.filter((s) => s.status === "completed").length;
-}
-
-/** How many leading completed steps fold behind "N earlier steps"; the last two stay visible. */
-export function todoFoldCount(steps: readonly TodoStep[]): number {
-  const firstOpen = steps.findIndex((s) => s.status !== "completed");
-  const leading = firstOpen < 0 ? steps.length : firstOpen;
-  return Math.max(0, leading - VISIBLE_DONE);
-}
-
-/** How much of a row's rail segment is filled: all of it, down to the knob, or none. */
-export type RailFill = "whole" | "toKnob" | "none";
-
-/** The rail fill of each row: completed rows fill whole, the running row fills to its knob. */
-export function todoRailFill(steps: readonly TodoStep[]): RailFill[] {
-  return steps.map((s) =>
-    s.status === "completed" ? "whole" : s.status === "in_progress" ? "toKnob" : "none",
-  );
 }
 
 /** A row's spoken status. A step left in progress after the turn ends reads as stopped. */

@@ -5,8 +5,11 @@ import { parseJsonText } from "./native-tool-view.ts";
 /** How many finished calls stay next to the running ones below a script's line. */
 const RECENT_CALLS = 6;
 
-/** How many changes and cards of a script stay below its line, also after it ends. */
+/** How many changes of a script stay below its line, also after it ends. */
 const STANDING_CALLS = 20;
+
+/** The backend keeps back no row of a script before it sent this many (SHOWN_CALLS in code_mode.py). */
+export const SHOWN_CALLS = 100;
 
 /** Whether a call is a script of code mode; its own calls name it as their parent. */
 export function isCodeRun(call: Pick<AgentToolCall, "payload">): boolean {
@@ -24,7 +27,7 @@ export function scriptCallIds(calls: readonly AgentToolCall[]): Set<string> {
 }
 
 /** How a script ended, as the row words it. */
-export type CodeRunState = "ok" | "declined" | "time" | "limit" | "stopped" | "error";
+export type CodeRunState = "ok" | "refused" | "declined" | "time" | "limit" | "stopped" | "error";
 
 /** What a finished script's row shows. */
 export interface CodeRunOutcome {
@@ -35,7 +38,7 @@ export interface CodeRunOutcome {
   error: string;
   /** Whether a part of the output is missing here. */
   cut: boolean;
-  /** How many tool calls the script made; null when the saved row does not say. */
+  /** The calls with a row plus those in `more`, as the backend counted them; null when the script gave no report. */
   calls: number | null;
   /** The calls that have no row, because the script made very many. */
   more: { changes: number; reads: number };
@@ -44,7 +47,7 @@ export interface CodeRunOutcome {
 const count = (value: unknown): number =>
   typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
 
-const STATES: readonly unknown[] = ["ok", "declined", "time", "limit", "stopped", "error"];
+const STATES: readonly unknown[] = ["ok", "refused", "declined", "time", "limit", "stopped", "error"];
 
 /** Split printed text into plain text and the JSON values in it, so no raw JSON shows. */
 export function printedParts(text: string): unknown[] {
@@ -59,7 +62,8 @@ export function printedParts(text: string): unknown[] {
   const lines = text.split("\n");
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
-    const at = line.search(/[[{]/);
+    // A label can stand before a value that starts with a key. Other brackets are prose or code.
+    const at = /^\s/.test(line) ? -1 : line.search(/^[[{]|\[?\{"|[[{]$/);
     let value = at < 0 ? null : parseJsonText(line.slice(at));
     let last = i;
     const opener = at < 0 ? "" : line.slice(at).trim();
@@ -69,7 +73,8 @@ export function printedParts(text: string): unknown[] {
       if (end > 0) value = parseJsonText([opener, ...lines.slice(i + 1, end + 1)].join("\n"));
       if (value) last = end;
     }
-    if (!value) {
+    if (!value || (at > 0 && Object.keys(value).length === 0)) {
+      last = i;
       plain.push(line);
       continue;
     }
@@ -121,14 +126,16 @@ export function codeOf(args: unknown): string {
 
 /**
  * The calls that show below a script's line with no click: the latest of those that `stands` keeps
- * there, such as changes and cards, and while the script runs each running call and the latest others.
+ * there, each card, and while the script runs each running call and the latest others.
  */
 export function openCalls(
   calls: readonly AgentToolCall[],
   running: boolean,
   stands: (call: AgentToolCall) => boolean = () => false,
+  isCard: (call: AgentToolCall) => boolean = () => false,
 ): AgentToolCall[] {
   const shown = new Set(calls.filter(stands).slice(-STANDING_CALLS));
+  for (const c of calls.filter(isCard)) shown.add(c);
   if (running) {
     for (const c of calls.filter((c) => c.status !== "running").slice(-RECENT_CALLS)) shown.add(c);
   }

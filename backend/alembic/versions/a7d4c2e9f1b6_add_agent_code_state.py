@@ -1,7 +1,7 @@
 """Add the code mode of a chat and its script state.
 
 Revision ID: a7d4c2e9f1b6
-Revises: c9e5a1b3d7f2
+Revises: e4b7c2d9a6f1
 Create Date: 2026-12-23 12:00:00.000000
 
 In code mode, the variables of a script stay for the chat's next scripts.
@@ -20,7 +20,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "a7d4c2e9f1b6"
-down_revision: str | Sequence[str] | None = "c9e5a1b3d7f2"
+down_revision: str | Sequence[str] | None = "e4b7c2d9a6f1"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
