@@ -1983,6 +1983,8 @@ class AgentConversationModel(Base):
     activity: Mapped[str | None] = mapped_column(String(16), nullable=True)
     activity_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Whether the chat runs in code mode. The first message fixes it, so the tools of a chat never change.
+    code_mode: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     # The chat pane's open tabs as {"tabs": [{id, kind, ref, pinned, preview}], "active": id}
     # (SKY-1148). A kind this server does not know stays, so a newer client keeps its tabs.
     pane_tabs: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)

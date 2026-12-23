@@ -1,4 +1,4 @@
-"""Add the script state of a chat.
+"""Add the code mode of a chat and its script state.
 
 Revision ID: a7d4c2e9f1b6
 Revises: c9e5a1b3d7f2
@@ -6,7 +6,8 @@ Create Date: 2026-12-23 12:00:00.000000
 
 In code mode, the variables of a script stay for the chat's next scripts.
 This table keeps the memory of the script machine between turns, and the full
-text of results that were cut. Deleting the chat deletes them.
+text of results that were cut. Deleting the chat deletes them. A chat also
+keeps whether it runs in code mode; its first message decides that.
 """
 
 from __future__ import annotations
@@ -24,7 +25,8 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    """Create the script state table, keyed by chat and name."""
+    """Create the script state table, keyed by chat and name, and the chat's mode."""
+    op.add_column("agent_conversations", sa.Column("code_mode", sa.Boolean(), nullable=True))
     op.create_table(
         "agent_code_state",
         sa.Column(
@@ -42,5 +44,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Drop the script state table."""
+    """Drop the script state table and the chat's mode."""
     op.drop_table("agent_code_state")
+    op.drop_column("agent_conversations", "code_mode")

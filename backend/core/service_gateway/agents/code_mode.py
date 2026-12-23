@@ -556,6 +556,10 @@ class CodeMode:
             return self._ready(body["tools"], bool(body.get("restored")))
         if name == "failed":
             logger.warning("Code mode is not available: %s", body.get("error"))
+            # The panel words this notice from its kind, in the viewer's language.
+            message = "Code mode is not available for this reply, because the script machine did not start."
+            notice = {"level": "warning", "kind": CODE_ROW_KIND, "message": message}
+            self._emit({"event": "provider_notice", "data": notice})
             return {"ok": True}
         if name == "start":
             return await self._start(str(body["run"]), str(body.get("description") or ""), str(body.get("code") or ""))

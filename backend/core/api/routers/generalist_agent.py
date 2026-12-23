@@ -1117,6 +1117,25 @@ def _ensure_conversation(
         return new_id, title
 
 
+def _chat_code_mode(session: Session, conversation_id: str, wanted: bool) -> bool:
+    """Return whether a chat runs in code mode, and fix it at the chat's first message.
+
+    Args:
+        session: The open session; the caller commits it.
+        conversation_id: The chat.
+        wanted: What the message asks for. It counts only for a chat with no mode yet.
+
+    Returns:
+        The chat's mode.
+    """
+    row = session.get(AgentConversationModel, conversation_id)
+    if row is None:
+        return wanted
+    if row.code_mode is None:
+        row.code_mode = wanted
+    return row.code_mode
+
+
 def _save_ai_title(job_store, conversation_id: str, cut_title: str, title: str) -> bool:
     """Replace the cut title with the model's title, unless the user renamed the chat.
 
@@ -3714,6 +3733,8 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         session=session,
                         workspace=req.workspace,
                     )
+                    if not is_host_cli_model(req.model):
+                        req.code_mode = _chat_code_mode(session, cid, req.code_mode)
                     carried = None
                     # The discard deletes the rows, so the steers are read first.
                     steers = (

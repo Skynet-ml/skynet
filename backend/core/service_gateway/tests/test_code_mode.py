@@ -249,6 +249,15 @@ def test_a_turn_without_code_mode_keeps_its_tool_list() -> None:
     assert _wire_tools(handlers) == {_READ, _WRITE, "submit"}
 
 
+async def test_a_machine_that_cannot_start_shows_a_notice() -> None:
+    """The user turned the mode on, so the chat says when a reply runs without it."""
+    events: list[dict[str, Any]] = []
+    await CodeMode(events.append, _NO_SCRIPT_TOOLS).step({"step": "failed", "error": "no worker"})
+    assert [event["event"] for event in events] == ["provider_notice"]
+    assert (events[0]["data"]["level"], events[0]["data"]["kind"]) == ("warning", "code")
+    assert "no worker" not in events[0]["data"]["message"]
+
+
 async def test_code_step_is_refused_when_code_mode_is_off() -> None:
     """The bridge route does nothing for a turn without code mode."""
     handlers, _ = _handlers(_ScriptedLM([]), program=_program(_tools(_Log())))
