@@ -76,10 +76,15 @@ const { ScheduleStrip } = await import("./ScheduleStrip");
 const { refreshSchedules } = await import("../lib/chat-schedules-api");
 const { UserBubble } = await import("@/shared/ui/agent/user-bubble");
 
-after(() => {
+const mounted = new Set<{ unmount: () => void }>();
+
+// A failed test leaves its tree mounted, and the poll of the store then keeps
+// the process open. Never call process.exit() here: it hides the failure.
+after(async () => {
+  await React.act(async () => {
+    for (const root of mounted) root.unmount();
+  });
   dom.window.close();
-  // The shared store plans its next read; nothing must keep the process open.
-  setTimeout(() => process.exit(), 50).unref();
 });
 
 const loop: ChatSchedule = {
@@ -137,9 +142,14 @@ async function mount(node: React.ReactNode) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
+  mounted.add(root);
   await React.act(async () => root.render(<TooltipProvider>{node}</TooltipProvider>));
   await tick();
-  return { container, unmount: () => React.act(async () => root.unmount()) };
+  const unmount = async () => {
+    mounted.delete(root);
+    await React.act(async () => root.unmount());
+  };
+  return { container, unmount };
 }
 
 const button = (root: ParentNode, label: string) =>
