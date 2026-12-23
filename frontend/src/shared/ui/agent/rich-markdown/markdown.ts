@@ -110,8 +110,7 @@ const serializer = new MarkdownSerializer(
     },
     text(state, node) {
       const s = state as LineState;
-      // Only the marks of `model_tag` may stay in the output, so a pasted one cannot hide a tag.
-      const text = withoutTagMarks(node.text ?? "");
+      const text = node.text ?? "";
       if ((state as unknown as { inAutolink?: boolean }).inAutolink) {
         state.text(text, false);
         return;
@@ -195,9 +194,22 @@ export function parseMarkdown(text: string, tags: readonly ModelTag[] = []): PMN
   return withoutTags(tagged).eq(plain) ? tagged : plain;
 }
 
+/** The document with no mark character of `model_tag` in any text or attribute. */
+function withoutMarkCharacters(doc: PMNode): PMNode {
+  const json = JSON.stringify(doc);
+  if (!hasTagMark(json)) return doc;
+  const clean = JSON.parse(json, (_key, value: unknown) => {
+    if (typeof value === "string") return withoutTagMarks(value);
+    // ProseMirror allows no empty text node.
+    return Array.isArray(value) ? value.filter((item) => item?.text !== "") : value;
+  });
+  return schema.nodeFromJSON(clean);
+}
+
 /** Write an editor document back to the Markdown draft and the places of its tagged models. */
 export function serializeTagged(doc: PMNode): { text: string; tags: ModelTag[] } {
-  const marked = serializer.serialize(doc, { tightLists: true });
+  // Only the marks of `model_tag` may be in the output, so a pasted one cannot hide a tag.
+  const marked = serializer.serialize(withoutMarkCharacters(doc), { tightLists: true });
   const text = withoutTagMarks(marked);
   const tags: ModelTag[] = [];
   doc.descendants((node) => {
@@ -216,7 +228,7 @@ export function serializeTagged(doc: PMNode): { text: string; tags: ModelTag[] }
     if (!opens && tags[places.length]) places.push({ start, end: at, tag: tags[places.length]! });
     start = opens ? at : -1;
   }
-  // A text that already has these characters gives no sure place.
+  // Marks that do not pair with the tags give no sure place.
   return { text, tags: clean && seen === tags.length * 2 ? tagRecords(places) : [] };
 }
 
