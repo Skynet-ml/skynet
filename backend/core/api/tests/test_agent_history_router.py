@@ -14,7 +14,12 @@ chat pane's saved tabs (``pane_tabs``).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import os
+import signal
+import sys
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -30,7 +35,7 @@ from sqlalchemy.pool import StaticPool
 from ...config import settings
 from ...constants import WAKE_MARK
 from ...local.picked_folders import PICKED_FOLDERS_FILE
-from ...service_gateway.agents import attachment_sandbox, cli_turn, host_shell
+from ...service_gateway.agents import attachment_sandbox, cli_turn, command_groups, host_shell
 from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ...service_gateway.agents.cli_turn import CLI_FORK_FILE, CLI_SESSION_FILE
 from ...service_gateway.agents.generalist import WizardState, cli_scratch_folder
@@ -741,6 +746,34 @@ def test_delete_and_bulk_delete_stop_the_chats_command_runner(monkeypatch: pytes
     assert resp.status_code == 200, resp.text
     assert stopped == ["c-1", "c-2"]
     assert closed == ["c-1", "c-2"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the local shells run in the Mac app only")
+def test_a_delete_ends_the_child_of_a_command_whose_shell_ended(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A redirected child outlives its shell, and a chat delete still ends it (B-2)."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    monkeypatch.setattr(command_groups, "_own_folder", None)
+    runner = host_shell.HostCommandRunner(tmp_path)
+    monkeypatch.setattr(host_shell, "_RUNNERS", {"c-1": runner})
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    out = runner.exec_command("nohup sleep 300 > /dev/null 2>&1 & echo $! > pid", yield_time_ms=20_000)
+    assert (tmp_path / "pid").exists(), out
+    child = int((tmp_path / "pid").read_text())
+    try:
+        os.kill(child, 0)
+        assert client.delete("/agent/conversations/c-1").status_code < 300
+        deadline = time.monotonic() + 5.0
+        with pytest.raises(ProcessLookupError):
+            while time.monotonic() < deadline:
+                os.kill(child, 0)
+                time.sleep(0.05)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(child, signal.SIGKILL)
 
 
 def test_delete_and_bulk_delete_end_the_chats_kept_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

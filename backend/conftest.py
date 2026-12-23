@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pytest
 
 from core.local import git_access
+from core.service_gateway.agents.local_command_runner import allow_commands
 
 
 @pytest.fixture(autouse=True)
@@ -29,3 +32,14 @@ def _no_mac_sign_in_probe(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(git_access, "_DETECTED", [])
     monkeypatch.setattr(git_access, "gh_signed_in", refuse)
     monkeypatch.setattr(git_access, "ssh_signed_in", refuse)
+
+
+@pytest.fixture(autouse=True)
+def _commands_start_after_a_quit() -> Iterator[None]:
+    """Let the next test run commands: a test that ends the app's lifespan stops them for the process.
+
+    Yields:
+        Nothing.
+    """
+    yield
+    allow_commands()
