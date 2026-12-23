@@ -16,6 +16,7 @@ import {
   useCodeAppearance,
 } from "@/shared/lib/code-appearance";
 import { cn } from "@/shared/lib/utils";
+import { type CommandTracker, trackCommands } from "./xterm-commands";
 
 /** One read of the shell: the output after an offset, and the offset to ask for next. */
 export interface ShellChunk {
@@ -32,6 +33,11 @@ export interface ShellIo {
   read: (since: number) => Promise<ShellChunk>;
   send: (data: string) => Promise<unknown>;
   resize: (cols: number, rows: number) => Promise<unknown>;
+}
+
+/** What a host can do with the view's terminal. */
+export interface XtermControl {
+  focus: () => void;
 }
 
 const IDLE_MS = 1000;
@@ -68,6 +74,8 @@ function terminalFont(host: HTMLElement, codeFont: string): string {
 function useDarkMode(): boolean {
   return React.useSyncExternalStore(
     (notify) => {
+      // Test DOMs and old WebViews can lack MutationObserver; the theme then reads once.
+      if (typeof MutationObserver === "undefined") return () => {};
       const observer = new MutationObserver(notify);
       observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
       return () => observer.disconnect();
@@ -77,9 +85,77 @@ function useDarkMode(): boolean {
   );
 }
 
+/** A code palette on the app's own grey, with the app's red as its accent. */
+type TerminalPalette = CodePalette & { accent: string };
+
 /**
- * The xterm.js colors for a Settings > Code theme, so the terminal reads like
- * the app's code blocks. The ANSI colors come from the theme's token colors.
+ * Read one of the app's color tokens. The canvas in `toRgb` cannot resolve `var()`.
+ *
+ * Args:
+ *   name: The CSS custom property, for example `--bg`.
+ *   fallback: The color when the token is not set.
+ *
+ * Returns:
+ *   The token's color.
+ */
+function appVar(name: string, fallback: string): string {
+  if (typeof document === "undefined") return fallback;
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+}
+
+/**
+ * The look every terminal in the app shares: Settings > Code decides its theme,
+ * font and size, as for code blocks.
+ *
+ * Returns:
+ *   The code palette, the font family and the font size in pixels.
+ */
+function useTerminalLook(): {
+  palette: TerminalPalette;
+  codeFont: string;
+  fontSize: number;
+} {
+  const appearance = useCodeAppearance();
+  const dark = useDarkMode();
+  const theme = dark ? appearance.dark : appearance.light;
+  const palette = React.useMemo(() => {
+    const code = codePalette(dark ? "dark" : "light", theme);
+    return { ...code, bg: appVar("--bg", code.bg), accent: appVar("--primary", code.fn) };
+  }, [dark, theme]);
+  return {
+    palette,
+    codeFont: safeFontFamily(appearance.font),
+    fontSize: appearance.size > 0 ? appearance.size : DEFAULT_CODE_SIZE,
+  };
+}
+
+/**
+ * The frame of a terminal outside the chat's Terminal tab (provider sign-ins, the
+ * Usage page), in the same colors, font and size as the chat's terminal.
+ *
+ * Args:
+ *   props: The section's props; `className` adds to the frame.
+ */
+export function TerminalFrame({ className, style, ...props }: React.ComponentProps<"section">) {
+  const { palette, codeFont, fontSize } = useTerminalLook();
+  return (
+    <section
+      {...props}
+      style={{
+        background: palette.bg,
+        color: palette.text,
+        fontFamily: codeFont ? `${codeFont}, var(--font-mono)` : undefined,
+        fontSize,
+        ...style,
+      }}
+      className={cn("overflow-hidden rounded-xl border border-border font-mono", className)}
+    />
+  );
+}
+
+/**
+ * The xterm.js colors: the app's grey ground, the app's red cursor and selection,
+ * and ANSI colors from the Settings > Code theme's token colors.
  *
  * Args:
  *   c: The code theme's palette.
@@ -87,14 +163,14 @@ function useDarkMode(): boolean {
  * Returns:
  *   The xterm.js theme.
  */
-function terminalTheme(c: CodePalette): ITheme {
+function terminalTheme(c: TerminalPalette): ITheme {
   const mix = (a: string, b: string) => toRgb(`color-mix(in oklab, ${a}, ${b})`);
   return {
     background: toRgb(c.bg),
     foreground: toRgb(c.text),
-    cursor: toRgb(c.text),
+    cursor: toRgb(c.accent),
     cursorAccent: toRgb(c.bg),
-    selectionBackground: mix(c.fn, "transparent 70%"),
+    selectionBackground: mix(c.accent, "transparent 72%"),
     black: toRgb(c.punct),
     red: toRgb(c.keyword),
     green: toRgb(c.string),
@@ -124,6 +200,7 @@ function terminalTheme(c: CodePalette): ITheme {
  *     (the chat's Terminal tab). Without it the view stops at the end (a sign-in).
  *   onChunk: Gets each read.
  *   onLost: A read failed and the view stopped; only without `follow`.
+ *   controlRef: Gets the view's focus call.
  *   label: The terminal's accessible name.
  *   className: The host element's classes; it must give the view a size.
  */
@@ -133,6 +210,7 @@ export function XtermView({
   follow = false,
   onChunk,
   onLost,
+  controlRef,
   label,
   className,
 }: {
@@ -141,24 +219,25 @@ export function XtermView({
   follow?: boolean;
   onChunk?: (chunk: ShellChunk) => void;
   onLost?: () => void;
+  controlRef?: React.Ref<XtermControl>;
   label: string;
   className?: string;
 }) {
   const hostRef = React.useRef<HTMLDivElement>(null);
   const termRef = React.useRef<XTerm | null>(null);
+  const trackerRef = React.useRef<CommandTracker | null>(null);
   const latest = React.useRef({ io, onChunk, onLost, follow });
   React.useEffect(() => {
     latest.current = { io, onChunk, onLost, follow };
   }, [io, onChunk, onLost, follow]);
-  // Settings > Code decides the terminal's theme, font and size, as for code blocks.
-  const appearance = useCodeAppearance();
-  const dark = useDarkMode();
-  const palette = codePalette(
-    dark ? "dark" : "light",
-    dark ? appearance.dark : appearance.light,
+  React.useImperativeHandle(
+    controlRef,
+    () => ({
+      focus: () => termRef.current?.focus(),
+    }),
+    [],
   );
-  const codeFont = safeFontFamily(appearance.font);
-  const fontSize = appearance.size > 0 ? appearance.size : DEFAULT_CODE_SIZE;
+  const { palette, codeFont, fontSize } = useTerminalLook();
   const look = React.useRef({ palette, codeFont, fontSize });
   React.useEffect(() => {
     look.current = { palette, codeFont, fontSize };
@@ -178,6 +257,11 @@ export function XtermView({
         import("@xterm/addon-fit"),
       ]);
       // xterm.js measures the font once on open, so a web font must be loaded first.
+      // The host has no text, so the browser would not fetch Geist Mono by itself.
+      const { codeFont: firstFont, fontSize: firstSize } = look.current;
+      await document.fonts
+        ?.load(`${firstSize}px ${terminalFont(host, firstFont)}`)
+        .catch(() => undefined);
       await document.fonts?.ready;
       if (!alive) return;
       const { palette, codeFont, fontSize } = look.current;
@@ -190,11 +274,14 @@ export function XtermView({
         cursorInactiveStyle: "outline",
         macOptionIsMeta: true,
         scrollback: 5000,
+        // Decorations draw the rail beside a failed command's output.
+        allowProposedApi: true,
       });
       const fit = new FitAddon();
       term.loadAddon(fit);
       term.open(host);
       termRef.current = term;
+      trackerRef.current = trackCommands(term);
       let size = "";
       const sync = () => {
         // A hidden pane has no size; fitting it would give the shell one column.
@@ -230,6 +317,7 @@ export function XtermView({
         if (out.id && shell && out.id !== shell) {
           // A new shell: its output starts at 0 on a clean screen.
           term.reset();
+          trackerRef.current?.reset();
           shell = out.id;
           offset = 0;
           // The new shell starts at the backend's default size; send ours.
@@ -252,6 +340,8 @@ export function XtermView({
       alive = false;
       fitRef.current = null;
       observer?.disconnect();
+      trackerRef.current?.dispose();
+      trackerRef.current = null;
       termRef.current?.dispose();
       termRef.current = null;
     };

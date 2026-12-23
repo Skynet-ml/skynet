@@ -167,6 +167,8 @@ def create_account_data_router(*, job_store) -> APIRouter:
         for conversation_id in chats:
             stop_chat_runner(conversation_id)
             app_terminal.close(conversation_id)
+        # A new chat's shell has no saved chat until its first message.
+        app_terminal.close_drafts(user.username)
         try:
             delete_unused_packs(job_store.engine, summary.trees)
         except TreePurgeError:

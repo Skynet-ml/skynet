@@ -13,6 +13,7 @@ import functools
 import os
 import re
 import secrets
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -97,6 +98,13 @@ def _folder() -> Path:
     (root / "bash").mkdir()
     (root / "bash" / "rc").write_text(_BASH_RC)
     return root
+
+
+def remove_folder() -> None:
+    """Delete the hook files after the last shell stopped; the next shell writes new ones."""
+    if _folder.cache_info().currsize:
+        shutil.rmtree(_folder(), ignore_errors=True)
+        _folder.cache_clear()
 
 
 def _quote(text: str) -> str:

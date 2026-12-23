@@ -8,7 +8,10 @@ background worker, the service registry) so the suite runs without any I/O.
 
 from __future__ import annotations
 
+import contextlib
+import os
 import signal
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -16,6 +19,7 @@ from fastapi.testclient import TestClient
 
 from ...config import settings as app_settings
 from ...exceptions import AppError
+from ...local import app_terminal
 from ...models.constants import HEALTH_STATUS_OK
 from ...registry.core import ServiceRegistry
 from ..app import _SCALAR_PUBLIC_PATHS, create_app
@@ -134,6 +138,37 @@ def test_lifespan_drains_judge_scores_before_it_stops_the_worker(mock_worker, mo
     ):
         pass
     assert order == ["drain", "stop"]
+
+
+def test_lifespan_shutdown_ends_every_terminal_shell(mock_worker, mock_job_store, monkeypatch, tmp_path):
+    """Shutdown ends each app terminal, and a foreground job that ignores the hangup too."""
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    pid_file = tmp_path / "pid"
+    with (
+        patch("core.api.app.get_job_store", return_value=mock_job_store),
+        patch("core.api.app.get_worker", return_value=mock_worker),
+        TestClient(create_app(registry=ServiceRegistry()), raise_server_exceptions=False),
+    ):
+        shells = [app_terminal.ensure("chat-exit"), app_terminal.ensure("draft-exit", draft_owner="u")]
+        shells[0].write(f"sh -c 'trap \"\" HUP; echo $$ > {pid_file}; exec sleep 300'\r")
+        deadline = time.monotonic() + 10.0
+        while not pid_file.exists() or not pid_file.read_text().strip():
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+    job = int(pid_file.read_text())
+    try:
+        assert all(shell.proc is not None and shell.proc.poll() is not None for shell in shells)
+        deadline = time.monotonic() + 5.0
+        with pytest.raises(ProcessLookupError):
+            while time.monotonic() < deadline:
+                os.kill(job, 0)
+                time.sleep(0.05)
+        assert app_terminal.get("chat-exit") is None
+    finally:
+        app_terminal.close("chat-exit")
+        app_terminal.close("draft-exit")
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(job, signal.SIGKILL)
 
 
 def test_lifespan_requeues_pending_jobs(mock_worker):

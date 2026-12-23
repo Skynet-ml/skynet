@@ -15,7 +15,9 @@ import {
   UserCircle,
   Wallet,
 } from "@/shared/ui/icons";
-import { LoadingState } from "@/shared/ui/loading-state";
+// The bare package, not shared/ui/skeleton: the root layout already loads the bone
+// styles and theme, and the stylesheet import would break the node tests that load this file.
+import Skeleton from "react-loading-skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { toast } from "react-toastify";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
@@ -295,6 +297,28 @@ function formatTransactionAmount(amount: number, currency: string, locale: strin
   }
 }
 
+/** The purchase list while it loads: three bones in the shape of a purchase row. */
+function TransactionsSkeleton() {
+  return (
+    <div role="status">
+      <span className="sr-only">{msg("share.loading")}</span>
+      <ul aria-hidden="true" className="divide-y divide-border/40 border-y border-border/40">
+        {Array.from({ length: 3 }, (_, row) => (
+          <li key={row} className="flex items-center gap-3 py-3">
+            <Skeleton width={16} height={16} borderRadius={4} />
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <Skeleton width="40%" height={14} />
+              <Skeleton width="25%" height={12} />
+            </div>
+            <Skeleton width={56} height={18} borderRadius={9} />
+            <Skeleton width={48} height={14} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 /** Render Stripe purchase history within the billing settings tab. */
 function TransactionHistory() {
   const { locale } = useLocale();
@@ -348,7 +372,7 @@ function TransactionHistory() {
           <RetryIconButton label={msg("billing.wallet.retry")} onClick={load} />
         </div>
       ) : data == null ? (
-        <LoadingState className="border-y border-border/40 py-6" />
+        <TransactionsSkeleton />
       ) : data.entries.length === 0 ? (
         <EmptyState
           variant="list"
@@ -397,11 +421,13 @@ function TransactionHistory() {
                       variant="ghost"
                       size="icon-sm"
                       className="text-muted-foreground hover:text-foreground"
-                      autoTooltip={false}
                       aria-label={msg("billing.transactions.receipt")}
                     >
                       <a href={transaction.document_url} target="_blank" rel="noreferrer">
-                        <ArrowSquareOut className="size-4" aria-hidden="true" />
+                        <ArrowSquareOut
+                          className="size-4 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5"
+                          aria-hidden="true"
+                        />
                       </a>
                     </Button>
                   )}
@@ -644,6 +670,38 @@ function RemovePaymentMethodDialog({
   );
 }
 
+/** The billing details while they load: bones for the profile rows and one payment method. */
+function BillingDetailsSkeleton() {
+  return (
+    <div role="status" className="border-t border-border/40 pt-5">
+      <span className="sr-only">{msg("share.loading")}</span>
+      <div aria-hidden="true" className="flex flex-col gap-6">
+        <div className="flex flex-col gap-2">
+          <Skeleton width={120} height={16} />
+          <div className="divide-y divide-border/40 border-y border-border/40">
+            {Array.from({ length: 4 }, (_, row) => (
+              <div
+                key={row}
+                className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[minmax(7rem,0.4fr)_1fr] sm:gap-4"
+              >
+                <Skeleton width="60%" height={12} />
+                <Skeleton width="45%" height={12} />
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="flex flex-col gap-2">
+          <Skeleton width={140} height={16} />
+          <div className="flex items-center gap-3 border-y border-border/40 py-3">
+            <Skeleton width={16} height={16} borderRadius={4} />
+            <Skeleton containerClassName="flex-1" width="35%" height={14} />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** Stripe-backed billing identity and masked saved payment methods. */
 function BillingDetails() {
   const [profile, setProfile] = React.useState<BillingProfileResponse | null>(null);
@@ -699,7 +757,7 @@ function BillingDetails() {
   }
 
   if (profile == null) {
-    return <LoadingState className="border-t border-border/40" />;
+    return <BillingDetailsSkeleton />;
   }
 
   const address = formatAddress(profile.address);
@@ -718,7 +776,6 @@ function BillingDetails() {
             disabled={unavailable || portalFlow !== null}
             onClick={() => void openPortal("manage")}
             className="text-muted-foreground hover:text-foreground"
-            autoTooltip={false}
             aria-label={msg("billing.profile.edit")}
           >
             {portalFlow === "manage" ? (
@@ -759,7 +816,6 @@ function BillingDetails() {
             disabled={unavailable || portalFlow !== null}
             onClick={() => void openPortal("payment_method")}
             className="text-muted-foreground hover:text-foreground"
-            autoTooltip={false}
             aria-label={msg("billing.payment_methods.add")}
           >
             {portalFlow === "payment_method" ? (
@@ -812,7 +868,6 @@ function BillingDetails() {
                     disabled={unavailable}
                     onClick={() => isLocalMode() ? openWebBilling() : setEditing(method)}
                     className="text-muted-foreground hover:text-foreground"
-                    autoTooltip={false}
                     aria-label={`${msg("billing.payment_methods.edit")} ${paymentMethodLabel(method)}`}
                   >
                     <PencilSimple className="size-4" aria-hidden="true" />
@@ -823,7 +878,6 @@ function BillingDetails() {
                     disabled={unavailable}
                     onClick={() => isLocalMode() ? openWebBilling() : setRemoving(method)}
                     className="text-muted-foreground hover:text-destructive"
-                    autoTooltip={false}
                     aria-label={`${msg("billing.payment_methods.remove")} ${paymentMethodLabel(method)}`}
                   >
                     <Trash className="size-4" aria-hidden="true" />

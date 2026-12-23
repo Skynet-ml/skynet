@@ -72,13 +72,13 @@ CUSTOM_CENTS_MAX = 100_000
 # top-up amount plus a flat 35 cents. It is a platform fee on every purchase,
 # not a card surcharge: it never varies by payment method and is never called a
 # card or processing fee, because card-network rules cap surcharges (Visa 3%,
-# Mastercard 4%) and ban them on debit. The wallet shows it before checkout so
-# the first price a buyer sees is all-in (California SB 478). Sized to
+# Mastercard 4%) and ban them on debit. Stripe checkout shows it as
+# its own line before the buyer pays. Sized to
 # absorb Stripe processing (up to 4.4% + 30c for a non-US card) and OpenRouter's
 # 5.5% fee when the platform buys the matching OpenRouter credits, leaving roughly 2%. The buyer pays base + fee;
 # the account is granted only the base amount, which is
-# already the base value in cents. Mirrored by the frontend's
-# purchaseFeeUsd. A $20 (2000-cent) top-up owes 250 + 35 = $2.85.
+# already the base value in cents. A $20 (2000-cent) top-up owes
+# 250 + 35 = $2.85.
 PURCHASE_FEE_RATE = 0.125
 PURCHASE_FEE_FIXED_CENTS = 35
 

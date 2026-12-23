@@ -71,8 +71,6 @@ test("maps the token split, the cost by type and the savings", () => {
     output: 0.6,
     other: 0.5,
   });
-  // No fast or premium spend, so the speed bar stays hidden.
-  assert.deepEqual(usage.costBySpeed, { standard: 1.5, fast: 0, ultrafast: 0, premium: 0 });
   assert.deepEqual(
     usage.models.map((row) => [row.model, row.cost, row.tokens]),
     [

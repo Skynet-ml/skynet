@@ -12,23 +12,27 @@ import { CliLogo } from "@/shared/ui/cli-logo";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { cn } from "@/shared/lib/utils";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
+import { EmptyState } from "@/shared/ui/empty-state";
 import {
   ArrowCounterClockwise,
   Check,
   Coins,
+  Gauge,
   Gift,
   SignIn,
   SignOut,
   Warning,
 } from "@/shared/ui/icons";
-import { ComposerLoader } from "@/shared/ui/agent/composer-loader";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Button } from "@/shared/ui/primitives/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { ProgressBar } from "@/shared/ui/progress-bar";
 import { RangePicker } from "@/shared/ui/range-picker";
 import { Segmented } from "@/shared/ui/segmented";
-import { LoadingState } from "@/shared/ui/loading-state";
+// The bare package, not shared/ui/skeleton: the root layout already loads the bone
+// styles and theme, and the stylesheet import would break the node tests of every
+// module that imports the local-usage feature.
+import Skeleton from "react-loading-skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { SettingsHeading } from "@/shared/ui/settings-row";
 import {
@@ -85,7 +89,7 @@ import { providerUsage, type TokenReport } from "../lib/token-usage";
 import { ink, PROVIDER_COLORS, type UsageProvider } from "../lib/usage-chart";
 import { AccountInfo } from "./AccountInfo";
 import { CliTerminal, setupStatusKey } from "./CliTerminal";
-import { TokenUsageBlocks } from "./TokenUsage";
+import { TokenUsageBlocks, TokenUsageSkeleton } from "./TokenUsage";
 
 const CLI_ORDER: readonly CliProvider[] = ["claude", "codex", "antigravity"];
 
@@ -184,6 +188,29 @@ function QuotaRow({
       <span className="text-sm tabular-nums text-muted-foreground">
         {msg("localUsage.used", { percent: formatPercent(quota.used_percent, locale) })}
       </span>
+    </div>
+  );
+}
+
+/** The quota rows' first-read placeholder: bones in the rows' own grid, so the rows take their place with no jump. */
+function QuotaSkeleton() {
+  return (
+    <div role="status" className="flex flex-col gap-4">
+      <span className="sr-only">{msg("localUsage.loading")}</span>
+      {[0, 1].map((row) => (
+        <div
+          key={row}
+          aria-hidden="true"
+          className="grid grid-cols-[minmax(0,10rem)_1fr_auto] items-center gap-x-4 gap-y-1"
+        >
+          <div className="flex min-w-0 flex-col gap-1">
+            <Skeleton width="70%" height={14} />
+            <Skeleton width="50%" height={12} />
+          </div>
+          <Skeleton height={6} borderRadius={999} />
+          <Skeleton width={56} height={14} />
+        </div>
+      ))}
     </div>
   );
 }
@@ -447,16 +474,27 @@ function CliQuota({
   return (
     <div className="flex flex-col gap-4">
       {access}
-      {quota.status === "loading" && (
-        <p className="agent-shimmer-text text-sm text-muted-foreground">{msg("localUsage.loading")}</p>
+      {quota.status === "loading" && <QuotaSkeleton />}
+      {quota.status === "unavailable" && (
+        <InlineErrorRow message={msg("localUsage.unavailable", { cli: name })} />
       )}
-      {quota.status === "unavailable" && <InlineErrorRow message={msg("localUsage.unavailable", { cli: name })} />}
       {quota.status === "unknown" && (
         <p className="text-sm text-muted-foreground">{msg("localUsage.unknown", { cli: name })}</p>
       )}
-      {quota.status === "ok" && windows.length === 0 && (
-        <p className="text-sm text-muted-foreground">{msg("localUsage.noWindows", { cli: name })}</p>
-      )}
+      {quota.status === "ok" &&
+        windows.length === 0 &&
+        (models.length === 0 && !credits ? (
+          <EmptyState
+            icon={Gauge}
+            iconWrap="tile"
+            title={msg("localUsage.noWindowsTitle")}
+            description={msg("localUsage.noWindows", { cli: name })}
+          />
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            {msg("localUsage.noWindows", { cli: name })}
+          </p>
+        ))}
       {quota.status === "ok" &&
         windows.map((item) => (
           <QuotaRow
@@ -518,10 +556,24 @@ function ProviderQuotaView({
         </div>
       )}
       {failed && <InlineErrorRow message={msg("localUsage.allowFailed")} />}
-      {quota.status === "none" && <p className="text-sm text-muted-foreground">{msg("localUsage.noData")}</p>}
-      {quota.status === "unavailable" && <InlineErrorRow message={msg("localUsage.unavailable", { cli: name })} />}
+      {quota.status === "none" && (
+        <EmptyState
+          icon={Gauge}
+          iconWrap="tile"
+          title={msg("localUsage.noData")}
+          description={msg("localUsage.noDataBody", { cli: name })}
+        />
+      )}
+      {quota.status === "unavailable" && (
+        <InlineErrorRow message={msg("localUsage.unavailable", { cli: name })} />
+      )}
       {quota.status === "ok" && windows.length === 0 && models.length === 0 && (
-        <p className="text-sm text-muted-foreground">{msg("localUsage.noWindows", { cli: name })}</p>
+        <EmptyState
+          icon={Gauge}
+          iconWrap="tile"
+          title={msg("localUsage.noWindowsTitle")}
+          description={msg("localUsage.noWindows", { cli: name })}
+        />
       )}
       {quota.status === "ok" &&
         windows.map((item) => (
@@ -667,7 +719,7 @@ function TokenParts({
       {report?.pricing.status === "unavailable" && (
         <p className="text-xs text-muted-foreground">{msg("localUsage.pricesOffline")}</p>
       )}
-      {!report && tokens.loading && <LoadingState srLabel={msg("localUsage.tokens.loading")} />}
+      {!report && tokens.loading && <TokenUsageSkeleton label={msg("localUsage.tokens.loading")} />}
       {malformed > 0 && (
         <p className="text-xs text-muted-foreground">
           {msg("localUsage.malformed", { count: malformed })}
@@ -829,58 +881,52 @@ export function LocalCliUsageView({
       {/* The switcher controls this box, so it renders for a log-only CLI too. */}
       <div id={PANEL_ID} className="flex flex-col gap-4">
         {cli && (
-          <ComposerLoader active={!report && loading} radius={8}>
-            <motion.div
-              layout={reduce ? false : "size"}
-              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-              className={cn("overflow-hidden rounded-lg", !terminal && "border border-border p-4")}
-            >
-              {failed && <InlineErrorRow message={msg("localUsage.loadFailed")} />}
-              {!report && loading && (
-                <p className="agent-shimmer-text text-sm text-muted-foreground">
-                  {msg("localUsage.loading")}
-                </p>
-              )}
-              {/* Each body fades in on its own; an exit animation would hold the next body back. */}
-              {terminal ? (
+          <motion.div
+            layout={reduce ? false : "size"}
+            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+            className="overflow-hidden"
+          >
+            {failed && <InlineErrorRow message={msg("localUsage.loadFailed")} />}
+            {!report && loading && <QuotaSkeleton />}
+            {/* Each body fades in on its own; an exit animation would hold the next body back. */}
+            {terminal ? (
+              <div
+                key={bare ? "terminal" : `terminal-${cli}`}
+                className="flex flex-col gap-3 animate-in fade-in duration-150 motion-reduce:animate-none"
+              >
+                {access.notes}
+                <CliTerminal
+                  // With the switcher on screen, the user already picked the CLI.
+                  clis={bare ? CLI_ORDER : [cli]}
+                  locked={access.pending}
+                  // Until the usage read answers, the CLI may turn out to be signed in on this Mac.
+                  autoConnect={
+                    autoConnect && entry?.quota.status !== "loading" && !entry?.quota.refreshing
+                  }
+                  reading={setups[cli].step === "done" && entry?.quota.status !== "ok"}
+                />
+              </div>
+            ) : (
+              entry && (
                 <div
-                  key={bare ? "terminal" : `terminal-${cli}`}
-                  className="flex flex-col gap-3 animate-in fade-in duration-150 motion-reduce:animate-none"
+                  key={`usage-${entry.cli}`}
+                  className="animate-in fade-in duration-150 motion-reduce:animate-none"
                 >
-                  {access.notes}
-                  <CliTerminal
-                    // With the switcher on screen, the user already picked the CLI.
-                    clis={bare ? CLI_ORDER : [cli]}
-                    locked={access.pending}
-                    // Until the usage read answers, the CLI may turn out to be signed in on this Mac.
-                    autoConnect={
-                      autoConnect && entry?.quota.status !== "loading" && !entry?.quota.refreshing
-                    }
-                    reading={setups[cli].step === "done" && entry?.quota.status !== "ok"}
+                  <CliQuota
+                    entry={entry}
+                    locale={locale}
+                    onCodexReset={onCodexReset}
+                    access={access.notes}
                   />
                 </div>
-              ) : (
-                entry && (
-                  <div
-                    key={`usage-${entry.cli}`}
-                    className="animate-in fade-in duration-150 motion-reduce:animate-none"
-                  >
-                    <CliQuota
-                      entry={entry}
-                      locale={locale}
-                      onCodexReset={onCodexReset}
-                      access={access.notes}
-                    />
-                  </div>
-                )
-              )}
-            </motion.div>
-          </ComposerLoader>
+              )
+            )}
+          </motion.div>
         )}
         {added && (
           <div
             key={`provider-${added.id}`}
-            className="rounded-lg border border-border p-4 animate-in fade-in duration-150 motion-reduce:animate-none"
+            className="animate-in fade-in duration-150 motion-reduce:animate-none"
           >
             <ProviderQuotaView entry={added} locale={locale} onAllow={onAllowUsage} />
           </div>

@@ -266,6 +266,7 @@ import { WarningOctagon as WarningOctagonBase } from "@phosphor-icons/react/dist
 import { Wrench as WrenchBase } from "@phosphor-icons/react/dist/ssr/Wrench";
 import { X as XBase } from "@phosphor-icons/react/dist/ssr/X";
 import { XCircle as XCircleBase } from "@phosphor-icons/react/dist/ssr/XCircle";
+import { XSquare as XSquareBase } from "@phosphor-icons/react/dist/ssr/XSquare";
 
 /** Bind `weight="bold"` as this icon's default; a caller's own `weight` wins. */
 function bold(Base: Icon): Icon {
@@ -556,6 +557,7 @@ export const WarningOctagon = /* @__PURE__ */ bold(WarningOctagonBase);
 export const Wrench = /* @__PURE__ */ bold(WrenchBase);
 export const X = /* @__PURE__ */ bold(XBase);
 export const XCircle = /* @__PURE__ */ bold(XCircleBase);
+export const XSquare = /* @__PURE__ */ bold(XSquareBase);
 
 // Phosphor has one robot only, so the agent and its subagents share this own drawing: a humanoid
 // bust with a visor. It is drawn at Phosphor's bold stroke, and every weight draws the same shape.

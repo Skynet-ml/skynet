@@ -12,7 +12,7 @@ export const VIEW_HEIGHT = 260;
 export const PLOT_TOP = 8;
 export const TICK_COUNT = 4;
 
-/** The CLIs whose local logs the token report reads, plus Antigravity, which has limits only. */
+/** The CLIs whose local logs the token report reads. */
 export type UsageProvider =
   | "claude"
   | "codex"

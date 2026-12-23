@@ -11,6 +11,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { JSDOM } from "jsdom";
 
 import type { CliProvider } from "@/shared/lib/cli-providers";
+import { FULL_TRANSLATION_LOCALES } from "@/shared/lib/locale";
 import { getActiveIntlLocale, setClientLocale } from "@/shared/lib/runtime-locale";
 import { clampSpan, spanBounds } from "@/shared/ui/range-picker";
 import { resetLogoutsForTests } from "../lib/logout-store";
@@ -339,6 +340,17 @@ void describe("LocalCliUsageView", () => {
     assert.notEqual(text("he"), text("en"));
   });
 
+  void it("ends no empty-state title with a full stop, in any language", () => {
+    const ui = new URL("../../../../../i18n/locales/ui/", import.meta.url);
+    for (const locale of FULL_TRANSLATION_LOCALES) {
+      const texts = JSON.parse(
+        readFileSync(new URL(`${locale}.json`, ui), "utf8"),
+      ) as Record<string, string>;
+      for (const key of ["localUsage.empty", "localUsage.noData", "localUsage.noWindowsTitle"])
+        assert.match(texts[key] ?? "", /[^.。।]$/, `${locale} ${key}`);
+    }
+  });
+
   void it("shows the CLI toggle as icons, with each CLI name for screen readers", () => {
     const html = render({ report });
     assert.match(html, /aria-label="subscription\.cli\.claude"/);
@@ -450,10 +462,26 @@ void describe("LocalCliUsageView", () => {
     assert.doesNotMatch(html, /localUsage\.reconnect/);
   });
 
+  void it("holds the place of every token block while the first read runs", () => {
+    const blocks = (state: TokenUsageState, root: string) => {
+      const page = new JSDOM(render({ report, tokens: state })).window.document;
+      return page.querySelector(root)!;
+    };
+    const loaded = blocks(tokens(), '[data-usage-tokens] [aria-busy="false"]');
+    const bones = blocks(
+      tokens({ report: null, loading: true }),
+      '[role="status"].\\@container > [aria-hidden]',
+    );
+    assert.equal(bones.childElementCount, loaded.childElementCount);
+    for (const columns of ["@md:grid-cols-2", "@2xl:grid-cols-4"])
+      for (const view of [loaded, bones])
+        assert.ok(view.innerHTML.includes(columns), `${columns} is in both views`);
+  });
+
   void it("shows loading before the first report", () => {
     const html = render({ loading: true });
     assert.match(html, /localUsage\.loading/);
-    assert.match(html, /agent-shimmer-text/);
+    assert.match(html, /react-loading-skeleton/);
   });
 
   void it("shows an error row when the load fails", () => {

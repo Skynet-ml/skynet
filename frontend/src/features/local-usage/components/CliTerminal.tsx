@@ -15,9 +15,9 @@ import {
   Check,
   Warning,
 } from "@/shared/ui/icons";
-import { Button } from "@/shared/ui/primitives/button";
 import { Spinner } from "@/shared/ui/spinner";
 import { TerminalPrompt } from "@/shared/ui/terminal-prompt";
+import { TerminalFrame } from "@/shared/ui/xterm-view";
 import {
   RUNNING_STEPS,
   SETUP_CLIS,
@@ -88,13 +88,11 @@ function useClisOnHost(): readonly string[] {
 type Tone = "run" | "ok" | "err" | "dim";
 
 /**
- * A terminal action is a bare glyph with a tooltip: no frame on hover or focus.
- * Color and a small spring in scale show hover, focus and press, so the glyph
- * answers at once without a box around it.
+ * A terminal action is a glyph with a tooltip. Like every icon button, it shows
+ * the hover tile; a small spring in the glyph's scale shows hover and press.
  */
 const ACTION_CLASS =
-  "size-6 text-muted-foreground duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] hover:scale-110 hover:bg-transparent hover:text-foreground focus-visible:scale-110 focus-visible:border-transparent focus-visible:text-primary focus-visible:ring-0 active:scale-90 active:duration-75 dark:hover:bg-transparent [&_svg]:transition-transform [&_svg]:duration-200 [&_svg]:ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:[&_svg]:transition-none";
-
+  "size-6 text-muted-foreground duration-150 ease-out hover:bg-accent hover:text-foreground focus-visible:border-transparent focus-visible:text-primary focus-visible:ring-0 active:scale-90 active:duration-75 [&_svg]:transition-transform [&_svg]:duration-200 [&_svg]:ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:[&_svg]:transition-none";
 
 /** Everything in the terminal that the arrows can stop on. */
 const STOPS = '[role="listbox"], input, [data-terminal-action]:not(:disabled)';
@@ -303,17 +301,15 @@ function SetupLog({ cli, setup, reading }: { cli: CliProvider; setup: CliSetup; 
       )}
       {step === "done" && reading && <Line tone="run">{msg("localUsage.terminal.reading", { cli: name })}</Line>}
       {step === "failed" && (
-        <>
-          <Line tone="err" title={msg(ERROR_KEYS[setup.error ?? "sign_in"], { cli: name })}>
-            <TerminalPrompt
-              data-terminal-action
-              aria-label={msg("localUsage.setup.retry")}
-              onClick={() => void setUpClis([cli])}
-            >
-              {msg(ERROR_KEYS[setup.error ?? "sign_in"], { cli: name })}
-            </TerminalPrompt>
-          </Line>
-        </>
+        <Line tone="err" title={msg(ERROR_KEYS[setup.error ?? "sign_in"], { cli: name })}>
+          <TerminalPrompt
+            data-terminal-action
+            aria-label={msg("localUsage.setup.retry")}
+            onClick={() => void setUpClis([cli])}
+          >
+            {msg(ERROR_KEYS[setup.error ?? "sign_in"], { cli: name })}
+          </TerminalPrompt>
+        </Line>
       )}
     </div>
   );
@@ -539,18 +535,17 @@ export function CliTerminal({
 
   return (
     <div className={className}>
-      <section
+      <TerminalFrame
         ref={terminalRef}
         onKeyDown={moveFocus}
         aria-label={msg("localUsage.terminal.label")}
         data-cli={single}
-        className="overflow-hidden rounded-xl border border-border bg-[color-mix(in_oklab,var(--muted)_55%,var(--background))]"
       >
         <motion.div
           layout={!reduce}
           transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
           dir="ltr"
-          className="flex flex-col gap-3 px-3.5 py-3 text-start font-mono text-[12.5px] leading-5"
+          className="flex flex-col gap-3 px-3.5 py-3 text-start leading-5"
         >
           {single === null && chosen === null && open.length > 0 && <CliMenu clis={clis} setups={setups} onHost={onHost} onPick={pick} />}
           {chosen !== null && (
@@ -574,7 +569,7 @@ export function CliTerminal({
             </div>
           ))}
         </motion.div>
-      </section>
+      </TerminalFrame>
     </div>
   );
 }

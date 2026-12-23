@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
 import threading
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from fastapi import FastAPI
@@ -76,7 +78,7 @@ def test_zsh_history_stays_in_the_users_folder(tmp_path: Path) -> None:
         text=True,
         timeout=30,
     )
-    histfile = out.stdout.split("HF=", 1)[1].split("\n", 1)[0]
+    histfile = out.stdout.rsplit("HF=", 1)[1].split("\n", 1)[0]
     assert histfile in ("", str(tmp_path / ".zsh_history"))
 
 
@@ -146,6 +148,18 @@ async def test_run_line_waits_out_a_busy_shell_and_stop_ends_it(chat: str) -> No
     terminal = app_terminal.ensure(chat, "agent")
     assert await app_terminal.run_line(terminal, "sleep 30") == "typed"
     assert await app_terminal.run_line(terminal, "echo late") == "busy"
+    assert await app_terminal.stop(terminal) == "idle"
+    assert terminal.last_exit == 130
+
+
+async def test_stop_works_when_the_server_ignores_ctrl_c(chat: str) -> None:
+    """A server started in the background ignores SIGINT; its shells must not inherit that."""
+    before = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        terminal = app_terminal.ensure(chat, "agent")
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert await app_terminal.run_line(terminal, "sleep 30") == "typed"
     assert await app_terminal.stop(terminal) == "idle"
     assert terminal.last_exit == 130
 
@@ -251,6 +265,62 @@ def test_agent_close_keeps_the_ended_shell_for_the_tab(client: TestClient) -> No
     assert output.json()["status"] != "running"
 
 
+def test_each_tab_has_its_own_shell(client: TestClient) -> None:
+    """Tab 1 gets a second shell; closing it leaves tab 0, the agent's shell, running."""
+    first = client.post("/local/terminal/chat-route").json()
+    second = client.post("/local/terminal/chat-route?tab=1").json()
+    assert first["id"] != second["id"]
+    assert client.get("/local/terminal/chat-route/output?tab=1").json()["id"] == second["id"]
+    assert client.delete("/local/terminal/chat-route?tab=1").json() == {"closed": True}
+    assert app_terminal.get(app_terminal.key("chat-route", 1)) is None
+    found = app_terminal.get("chat-route")
+    assert found is not None
+    assert found.status == "running"
+    assert client.post("/local/terminal/chat-route?tab=100").status_code == 422
+
+
+def test_closing_the_first_tab_leaves_the_other_tabs_running(client: TestClient) -> None:
+    """The route's close stops only the tab it names, tab 0 too."""
+    client.post("/local/terminal/chat-route")
+    client.post("/local/terminal/chat-route?tab=1")
+    assert client.delete("/local/terminal/chat-route").json() == {"closed": True}
+    assert app_terminal.get("chat-route") is None
+    second = app_terminal.get(app_terminal.key("chat-route", 1))
+    assert second is not None
+    assert second.status == "running"
+
+
+def test_a_draft_shell_belongs_to_the_user_who_opened_it(client: TestClient) -> None:
+    """Another local user cannot read, type into, close or take a draft's shell."""
+    draft = "draft-7c1d"
+    app = cast(FastAPI, client.app)
+    try:
+        assert client.post(f"/local/terminal/{draft}?tab=1").status_code == 200
+        assert client.post(f"/local/terminal/{draft}").status_code == 200
+        app.dependency_overrides[get_authenticated_user] = lambda: SimpleNamespace(username="other")
+        assert client.post(f"/local/terminal/{draft}").status_code == 404
+        assert client.post(f"/local/terminal/{draft}/run", json={"command": "true"}).status_code == 404
+        assert client.get(f"/local/terminal/{draft}%231/output").status_code == 404
+        assert client.get(f"/local/terminal/{draft}/output").status_code == 404
+        assert client.post(f"/local/terminal/{draft}/input", json={"data": "x"}).status_code == 404
+        assert client.delete(f"/local/terminal/{draft}").status_code == 404
+        assert client.post(f"/local/terminal/{draft}/adopt?chat=chat-route").status_code == 404
+        assert app_terminal.get(draft) is not None
+    finally:
+        app_terminal.close(draft)
+
+
+def test_calls_on_a_draft_with_no_shell_keep_no_owner(client: TestClient) -> None:
+    """Only a started shell records an owner, so made-up draft keys cannot grow the table."""
+    path = "/local/terminal/draft-none"
+    assert client.get(f"{path}/output").status_code == 404
+    assert client.post(f"{path}/input", json={"data": "x"}).status_code == 404
+    assert client.post(f"{path}/run", json={"command": "echo 'open"}).json()["outcome"] == "syntax"
+    assert client.delete(path).json() == {"closed": True}
+    assert client.post(f"{path}/adopt?chat=chat-route").json() == {"moved": {}}
+    assert app_terminal._DRAFTS == {}
+
+
 @pytest.mark.parametrize("key", ["\u0003", "\u0004", "\u001a", "\u001c", "\u0019"])
 def test_agent_write_refuses_signal_keys_in_the_users_shell(client: TestClient, key: str) -> None:
     """``terminal_write`` cannot stop a command in a shell the user opened, as ``terminal_stop`` cannot."""
@@ -316,3 +386,44 @@ def test_ensure_starts_one_shell_for_racing_callers(monkeypatch: pytest.MonkeyPa
         assert len({id(terminal) for terminal in found}) == 1
     finally:
         app_terminal.close("chat-race")
+
+
+def test_new_chat_draft_shell_opens_and_moves_to_the_saved_chat(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new chat's tab opens a draft shell with no saved chat, and keeps it after the first message."""
+    monkeypatch.setattr(local_terminal, "owns_chat", lambda _engine, _user, chat: chat == "chat-route")
+    draft = "draft-0f8e2a1c"
+    try:
+        assert client.post("/local/terminal/chat-other").status_code == 404
+        opened = client.post(f"/local/terminal/{draft}").json()
+        assert client.post(f"/local/terminal/{draft}/adopt?chat=chat-other").status_code == 404
+        assert client.post("/local/terminal/chat-route/adopt?chat=chat-route").status_code == 404
+        assert client.post(f"/local/terminal/{draft}/adopt?chat=chat-route").json() == {"moved": {}}
+        assert client.get("/local/terminal/chat-route/output").json()["id"] == opened["id"]
+        assert app_terminal.get(draft) is None
+    finally:
+        app_terminal.close(draft)
+
+
+def test_adopt_reports_the_tab_that_the_agents_shell_moved(client: TestClient) -> None:
+    """The agent opens the chat's shell before the adopt call; both shells run on, also after a retry."""
+    draft = "draft-race"
+    mine = client.post(f"/local/terminal/{draft}").json()["id"]
+    body = {"conversation_id": "chat-route", "command": "true"}
+    assert client.post("/agent/terminal/run", json=body).json()["terminal"]["outcome"]
+    for _ in range(2):
+        assert client.post(f"/local/terminal/{draft}/adopt?chat=chat-route").json() == {"moved": {"0": 1}}
+    assert client.post("/local/terminal/chat-route?tab=1").json()["id"] == mine
+    assert client.post("/local/terminal/chat-route").json()["id"] != mine
+
+
+def test_a_late_request_with_an_adopted_draft_key_starts_no_shell(client: TestClient) -> None:
+    """An open or a Run that arrives after the adopt call is refused, also when the draft had no shell yet."""
+    draft = "draft-late"
+    client.post(f"/local/terminal/{draft}/adopt?chat=chat-route")
+    assert client.post(f"/local/terminal/{draft}?tab=1").status_code == 503
+    late = client.post(f"/local/terminal/{draft}/run", json={"command": "true"}).json()
+    assert late["outcome"] == "shell_not_started"
+    assert app_terminal.get(draft) is None
+    assert app_terminal.get(app_terminal.key(draft, 1)) is None

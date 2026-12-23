@@ -1,7 +1,6 @@
 "use client";
 
 import * as React from "react";
-import { LoadingState } from "@/shared/ui/loading-state";
 import { APP_NAME } from "@/shared/lib/brand";
 import { msg } from "@/shared/lib/messages";
 import { useLocale } from "@/shared/providers";
@@ -15,6 +14,7 @@ import { clampSpan, RangePicker } from "@/shared/ui/range-picker";
 import {
   MAX_SPAN_DAYS,
   TokenUsageBlocks,
+  TokenUsageSkeleton,
   USAGE_PERIODS,
   type UsagePeriod,
 } from "@/features/local-usage";
@@ -249,7 +249,7 @@ export function UsageTab({ localPanel }: { localPanel?: React.ReactNode } = {}) 
           }
         />
       )}
-      {!shown && !failed && <LoadingState />}
+      {!shown && !failed && <TokenUsageSkeleton label={msg("share.loading")} />}
       {shown && (
         <TokenUsageBlocks
           usage={shown.usage}
