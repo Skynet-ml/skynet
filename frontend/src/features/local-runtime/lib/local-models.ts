@@ -535,6 +535,12 @@ export function menuPickState(
   return { unlisted: omitted || hidden, stale: omitted && !hidden };
 }
 
+/** A host CLI that is installed and shown, but signed out, so none of its models can run. */
+export interface SignedOutCli {
+  provider: string;
+  provider_label: string;
+}
+
 /**
  * The models the composer's "@" menu lists, from the model picker's rows. A
  * tagged model runs as a subagent. A turn on this Mac can run every row. A turn on the
@@ -546,20 +552,24 @@ export function menuPickState(
  *   pick: The chat's model.
  *   server: Whether the turn runs on the server.
  *   credits: The name of the Skynet credits group.
+ *   signedOut: The signed-out host CLIs. The model picker still lists their fixed rows.
  *
  * Returns:
- *   One entry per row that can run, in the picker's order.
+ *   One entry per row that can run, in the picker's order, then one per signed-out CLI.
  */
 export function modelMentions(
   rows: CatalogModel[],
   pick: string | null,
   server: boolean,
   credits: string,
+  signedOut: readonly SignedOutCli[] = [],
 ): ModelMention[] {
   const parent = rows.find((row) => row.value === pick);
   if (server && parent?.byok_provider) return [];
-  return rows
+  const closed = server ? [] : signedOut;
+  const models = rows
     .filter((row) => row.available !== false && !(server && row.byok_provider))
+    .filter((row) => !(cliNames.has(row) && closed.some((cli) => row.value.startsWith(`${cli.provider}/`))))
     .map((row) => {
       const cli = cliNames.get(row);
       const own = cli ?? (row.byok_provider ? ownKeyName(row) : null);
@@ -572,4 +582,14 @@ export function modelMentions(
         label: own ? `${name} · ${own}` : name,
       };
     });
+  return [
+    ...models,
+    ...closed.map((cli) => ({
+      value: `${cli.provider}/`,
+      name: cli.provider_label,
+      source: cli.provider_label,
+      label: cli.provider_label,
+      signedOut: true,
+    })),
+  ];
 }

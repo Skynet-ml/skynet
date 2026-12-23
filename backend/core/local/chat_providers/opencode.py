@@ -50,6 +50,7 @@ from core.local.chat_providers.base import (
     ProviderModel,
     ReasoningDelta,
     SessionConfig,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolKind,
@@ -1064,6 +1065,8 @@ class OpenCodeSession:
             return []
         finally:
             await self.close()
+        if listing.get("connected") == []:
+            return SignedOutModels()
         connected = set(listing.get("connected") or [])
         models = [
             ProviderModel(f"{provider['id']}/{model['id']}", str(model["name"]))

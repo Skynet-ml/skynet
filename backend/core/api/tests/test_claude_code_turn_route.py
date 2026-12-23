@@ -198,20 +198,25 @@ def test_the_host_cli_models_route_lists_the_signed_in_rows(monkeypatch: pytest.
     """
     rows = [{"value": _PICK, "label": "Haiku"}, {"value": _CODEX_PICK, "label": "GPT-6.3 Astra"}]
 
-    async def models() -> list[dict[str, str]]:
-        """Return the fixed rows.
+    signed_out = [{"provider": "codex-cli", "provider_label": "Codex"}]
+
+    async def listing() -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+        """Return the fixed listing.
 
         Returns:
-            The rows.
+            The rows and the signed-out CLIs.
         """
-        return rows
+        return rows, signed_out
 
-    monkeypatch.setattr(local_runtime.registry, "host_cli_models", models)
+    monkeypatch.setattr(local_runtime.registry, "host_cli_listing", listing)
     app = FastAPI()
     app.include_router(local_runtime.create_local_runtime_router())
     app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username=_USER, role="user", groups=())
     monkeypatch.setattr(local_runtime.settings, "local_mode", True)
-    assert TestClient(app).get("/local/host-cli/models").json() == {"models": rows}
+    assert TestClient(app).get("/local/host-cli/models").json() == {
+        "models": rows,
+        "signed_out": signed_out,
+    }
     monkeypatch.setattr(local_runtime.settings, "local_mode", False)
     assert TestClient(app).get("/local/host-cli/models").status_code == 404
 

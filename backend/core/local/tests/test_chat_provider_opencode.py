@@ -11,6 +11,7 @@ import textwrap
 from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -31,6 +32,7 @@ from core.local.chat_providers.base import (
     ProviderModel,
     ReasoningDelta,
     SessionConfig,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolOutputDelta,
@@ -637,6 +639,23 @@ async def test_list_models_uses_connected_providers(fake_opencode: Path) -> None
     """
     models = await opencode.OpenCodeSession(str(fake_opencode)).list_models()
     assert models == [ProviderModel("opencode/a", "Ant"), ProviderModel("opencode/z", "Zed")]
+
+
+@pytest.mark.parametrize(("listing", "signed_out"), [({"connected": [], "all": []}, True), ({}, False)])
+async def test_list_models_says_when_nobody_is_signed_in(
+    listing: dict[str, Any], signed_out: bool, fake_opencode: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An answer with no connected provider means no sign-in; an answer without the list says nothing.
+
+    Args:
+        listing: What ``GET /provider`` answers.
+        signed_out: Whether the models say that nobody is signed in.
+        fake_opencode: The fake ``opencode`` executable.
+        monkeypatch: Replaces the server call.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    monkeypatch.setattr(session, "_call", AsyncMock(return_value=listing))
+    assert isinstance(await session.list_models(), SignedOutModels) is signed_out
 
 
 async def test_features_map_todo_usage_compaction_subagents_and_rich_tools(fake_opencode: Path, tmp_path: Path) -> None:

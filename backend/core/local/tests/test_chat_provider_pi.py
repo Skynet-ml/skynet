@@ -33,6 +33,7 @@ from core.local.chat_providers.base import (
     ReasoningDelta,
     RequestWithdrawn,
     SessionConfig,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolOutputDelta,
@@ -371,6 +372,8 @@ _FAKE = textwrap.dedent(
             names = ["skynet-service-tier", "skynet-subagents"]
             default = [{"name": name, "source": "extension"} for name in names]
             ok(message, {"commands": json.loads(os.environ.get("FAKE_PI_COMMANDS", json.dumps(default)))})
+        elif kind == "get_available_models" and os.environ.get("FAKE_PI_NO_MODELS"):
+            ok(message, {"models": []})
         elif kind == "get_available_models":
             ok(message, {"models": [
                 {"provider": "anthropic", "id": "claude-x", "name": "Claude X", "reasoning": True,
@@ -1215,6 +1218,25 @@ async def test_list_models(fake_pi: Path, tmp_path: Path, monkeypatch: pytest.Mo
     ]
     assert _log(tmp_path)[0]["argv"] == ["--mode", "rpc", "--no-session", "--offline"]
     assert pi.PROVIDER.provider_id == "pi"
+
+
+@pytest.mark.parametrize(("empty", "signed_out"), [(True, True), (False, False)])
+async def test_list_models_says_when_nobody_is_signed_in(
+    empty: bool, signed_out: bool, fake_pi: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pi lists only models it can use, so no model means no sign-in. A Pi that fails says nothing.
+
+    Args:
+        empty: Whether the fake lists no model.
+        signed_out: Whether the models say that nobody is signed in.
+        fake_pi: The fake ``pi`` executable.
+        tmp_path: The test's temporary folder.
+        monkeypatch: Replaces ``pi._env``.
+    """
+    env = {"FAKE_PI_LOG": str(tmp_path / "log.jsonl")} | ({"FAKE_PI_NO_MODELS": "1"} if empty else {})
+    monkeypatch.setattr(pi, "_env", lambda: env)
+    assert isinstance(await pi.PiChatSession(str(fake_pi)).list_models(), SignedOutModels) is signed_out
+    assert not isinstance(await pi.PiChatSession(str(tmp_path / "none")).list_models(), SignedOutModels)
 
 
 async def test_stream_items_restart_and_end_replace_their_text(tmp_path: Path, fake_pi: Path) -> None:

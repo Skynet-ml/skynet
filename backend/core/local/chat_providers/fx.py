@@ -47,6 +47,7 @@ from core.local.chat_providers.base import (
     ProviderModel,
     ReasoningDelta,
     SessionConfig,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolKind,
@@ -1550,10 +1551,13 @@ class FxChatSession:
                 ProviderModel(DEFAULT_MODEL, f"Default ({saved})" if saved and saved != DEFAULT_MODEL else "Default")
             ]
             seen = {DEFAULT_MODEL}
+            answers = {status.get("auth")}
             for backend, backend_name in _BACKENDS:
                 # FX_MODEL=default lets fx answer for a backend with no saved model.
                 env = {**_env(), "FX_PROVIDER": backend, "FX_MODEL": DEFAULT_MODEL}
-                if (await self._probe(["status", "--json"], env, folder)).get("auth") in (None, "", "missing"):
+                auth = (await self._probe(["status", "--json"], env, folder)).get("auth")
+                answers.add(auth)
+                if auth in (None, "", "missing"):
                     continue
                 listed = await self._probe(["models", "--json"], env, folder)
                 names = {
@@ -1564,7 +1568,7 @@ class FxChatSession:
                     if model_id and slug not in seen:
                         seen.add(slug)
                         models.append(ProviderModel(slug, f"{names.get(model_id) or model_id} ({backend_name})"))
-        return models
+        return SignedOutModels(models) if answers == {"missing"} else models
 
 
 class _FxFactory:

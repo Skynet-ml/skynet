@@ -32,6 +32,7 @@ from core.local.chat_providers.base import (
     ProposedPlan,
     ReasoningDelta,
     SessionConfig,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolOutputDelta,
@@ -60,7 +61,7 @@ _FAKE = textwrap.dedent(
         child.wait()
     if sys.argv[1:] == ["status", "--json"]:
         backend = os.environ.get("FX_PROVIDER")
-        auth = "missing" if backend in ("google", "codex", "grok") else "oauth"
+        auth = "missing" if backend in ("google", "codex", "grok") else os.environ.get("FAKE_FX_AUTH", "oauth")
         print(json.dumps({"kind": "status", "model": "anthropic/claude-sonnet-5.5", "auth": auth}))
         sys.exit(0)
     if sys.argv[1:] == ["models", "--json"]:
@@ -846,6 +847,24 @@ async def test_list_models(fake_fx: Path, tmp_path: Path, monkeypatch: pytest.Mo
     assert (["models", "--json"], "gateway") in probes
     assert all(provider != "google" for argv, provider in probes if argv == ["models", "--json"])
     assert fx.PROVIDER.provider_id == "fx"
+
+
+@pytest.mark.parametrize(("auth", "signed_out"), [("missing", True), ("", False), ("oauth", False)])
+async def test_list_models_says_when_nobody_is_signed_in(
+    auth: str, signed_out: bool, fake_fx: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """fx is signed out only when each backend says that its sign-in is missing.
+
+    Args:
+        auth: The sign-in that the fake's other backends report.
+        signed_out: Whether the models say that nobody is signed in.
+        fake_fx: The fake ``fx`` executable.
+        tmp_path: The test's temporary folder.
+        monkeypatch: Replaces ``fx._env``.
+    """
+    env = {"FAKE_FX_LOG": str(tmp_path / "log.jsonl"), "PATH": os.environ["PATH"], "FAKE_FX_AUTH": auth}
+    monkeypatch.setattr(fx, "_env", lambda: env)
+    assert isinstance(await fx.FxChatSession(str(fake_fx)).list_models(), SignedOutModels) is signed_out
 
 
 async def test_plan_usage_tools_compaction_and_notices(tmp_path: Path, fake_fx: Path) -> None:

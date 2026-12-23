@@ -51,6 +51,7 @@ from core.local.chat_providers.base import (
     ProviderModel,
     ReasoningDelta,
     SessionConfig,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolKind,
@@ -68,6 +69,7 @@ _REQUEST_TIMEOUT_SECONDS = 60.0
 # T3: "Initialize normally answers in under a second; leave room for a slow first launch."
 _INITIALIZE_TIMEOUT_SECONDS = 30.0
 _STOP_GRACE_SECONDS = 3.0
+_ACCOUNT_READ_SECONDS = 5.0
 _STDOUT_LIMIT = 16 * 1024 * 1024
 _STDERR_TAIL = 4000
 # T3's CODEX_T3_MCP_TOOL_TIMEOUT_SEC.
@@ -1763,6 +1765,7 @@ class CodexChatSession:
             The models, or ``[]`` when the CLI is missing or fails.
         """
         models: list[ProviderModel] = []
+        signed_out = False
         try:
             with tempfile.TemporaryDirectory(prefix="skynet-codex-") as folder:
                 await self._start(Path(folder), codex_env())
@@ -1780,11 +1783,15 @@ class CodexChatSession:
                     cursor = result.get("nextCursor")
                     if not cursor:
                         break
+                # An older codex answers with an error, which must not lose the models.
+                with contextlib.suppress(CodexRpcError):
+                    read = await self._request("account/read", {}, _ACCOUNT_READ_SECONDS)
+                    signed_out = read.get("account") is None and read.get("requiresOpenaiAuth") is True
         except (CodexRpcError, OSError, KeyError, TypeError, AttributeError):
             return []
         finally:
             await self.close()
-        return models
+        return SignedOutModels(models) if signed_out else models
 
 
 class _CodexFactory:

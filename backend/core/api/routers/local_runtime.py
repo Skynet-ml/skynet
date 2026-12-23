@@ -124,8 +124,10 @@ def create_local_runtime_router() -> APIRouter:
             ``{models: [{value, label, provider, provider_label, reasoning_efforts, capabilities}, ...]}``,
             grouped by provider; a CLI that is not installed or fails adds no rows. ``capabilities``
             is the sorted list of the provider's optional features (``steer``, ``user_input`` and so on).
+            ``signed_out`` is ``[{provider, provider_label}, ...]``, the CLIs that nobody is signed in to.
         """
-        return {"models": await registry.host_cli_models()}
+        models, signed_out = await registry.host_cli_listing()
+        return {"models": models, "signed_out": signed_out}
 
     @router.get("/local/host-cli/providers", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     async def host_cli_providers(user: AuthenticatedUserDep) -> dict[str, Any]:

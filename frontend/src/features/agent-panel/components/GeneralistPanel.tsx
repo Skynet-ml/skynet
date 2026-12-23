@@ -1836,11 +1836,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
             slashPick,
             localMenu.side !== "local",
             msg(MENU_GROUP_LABELS.credits),
+            localMenu.signedOut,
           ).map((m) => ({
             ...m,
             icon: <ProviderLogo slug={modelLogoSlug(m.value)} size={16} />,
           })),
-    [setupChat, localMenu.allModels, localMenu.models, localMenu.side, catalogModels, slashPick],
+    [setupChat, localMenu.allModels, localMenu.models, localMenu.side, localMenu.signedOut, catalogModels, slashPick],
   );
   // Named from the list the composer's model chip names it from.
   const turnModels = React.useMemo(() => subagentTurnModels(agent.messages), [agent.messages]);

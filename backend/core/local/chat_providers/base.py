@@ -504,6 +504,14 @@ class ProviderModel:
     efforts: tuple[str, ...] = ()
 
 
+class SignedOutModels(list[ProviderModel]):
+    """The models of a CLI that itself said that nobody is signed in to it.
+
+    ``list_models`` returns this type only on that clear answer. A CLI that failed, gave no answer
+    or has no such answer returns a plain list.
+    """
+
+
 class ChatProvider(Protocol):
     """One CLI chat session. An instance serves one turn; the caller closes it after ``TurnCompleted``.
 

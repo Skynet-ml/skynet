@@ -731,6 +731,26 @@ test("the @ menu lists every local row with its source, under the id a request s
   ]);
 });
 
+test("the @ menu gives a signed-out CLI one row of its own in place of its models", () => {
+  const rows = hostCliCatalog([
+    { value: "claude-code/claude-opus-5-5", label: "Opus 5.5", provider: "claude-code", reasoning_efforts: [] },
+    { value: "codex-cli/gpt-6", label: "GPT-6", provider: "codex-cli", reasoning_efforts: [] },
+  ]);
+  const out = [
+    { provider: "claude-code", provider_label: "Work Claude" },
+    { provider: "opencode", provider_label: "OpenCode" },
+  ];
+  assert.deepEqual(
+    modelMentions(rows, null, false, "Credits", out).map((m) => [m.value, m.name, m.signedOut ?? false]),
+    [
+      ["codex-cli/gpt-6", "GPT-6", false],
+      ["claude-code/", "Work Claude", true],
+      ["opencode/", "OpenCode", true],
+    ],
+  );
+  assert.deepEqual(modelMentions([], null, true, "Credits", out), []);
+});
+
 test("the @ menu of a chat on the server lists credit rows only, and none for a chat on a key", () => {
   const managed = { value: "vendor/one", label: "One", provider: "vendor", available: true };
   const key = { value: "vendor/two", label: "Two", provider: "vendor", byok_provider: "vendor", available: true };

@@ -57,6 +57,7 @@ from core.local.chat_providers.base import (
     ProviderModel,
     ReasoningDelta,
     SessionConfig,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolKind,
@@ -81,6 +82,8 @@ _INITIALIZE_TIMEOUT_SECONDS = 60.0
 _CANCEL_GRACE_SECONDS = 10.0
 _LATE_MODEL_OPTION_SECONDS = 5.0
 _STOP_GRACE_SECONDS = 3.0
+# The error code of the ACP specification for "sign in first".
+_AUTH_REQUIRED = -32000
 _STDOUT_LIMIT = 16 * 1024 * 1024
 _STDERR_TAIL = 4000
 _METHOD_NOT_FOUND = -32601
@@ -2391,7 +2394,9 @@ class AcpChatProvider:
                     with contextlib.suppress(TimeoutError):
                         await asyncio.wait_for(self._options_changed.wait(), _LATE_MODEL_OPTION_SECONDS)
                 return session_models(self._config_options, self._models)
-        except (AcpError, OSError, KeyError, TypeError):
+        except AcpError as exc:
+            return SignedOutModels() if exc.code == _AUTH_REQUIRED else []
+        except (OSError, KeyError, TypeError):
             return []
         finally:
             await self.close()

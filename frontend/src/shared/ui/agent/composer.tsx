@@ -227,6 +227,14 @@ function SlashRow({
   );
 }
 
+function MentionHeading({ kind }: { kind: keyof typeof MENTION_HEADINGS }) {
+  return (
+    <p aria-hidden className="px-2.5 pb-0.5 pt-1.5 text-xs font-medium text-muted-foreground">
+      {msg(MENTION_HEADINGS[kind])}
+    </p>
+  );
+}
+
 /** The cursor's block: its text, the cursor offset in it, and the block's start position. */
 interface CursorBlock {
   text: string;
@@ -451,9 +459,10 @@ export function Composer({
     mentionDismissed !== cursor.base + mentionTyped.start
       ? mentionTyped
       : null;
+  const ready = models?.filter((model) => !model.signedOut);
   const mentionItems: MentionItem[] = mention
     ? [
-        ...(models ? matchModels(models, mention.query) : []).map(
+        ...(ready ? matchModels(ready, mention.query) : []).map(
           (model): MentionItem => ({ kind: "model", model }),
         ),
         ...(skills ? matchSkills(skills, mention.query) : []).map(
@@ -464,6 +473,15 @@ export function Composer({
         ),
       ]
     : [];
+  // These rows are no items: the keys and the pointer pick only what can run.
+  const signedOut =
+    mention && models
+      ? matchModels(
+          models.filter((model) => model.signedOut),
+          mention.query,
+        )
+      : [];
+  const mentionModels = mentionItems.filter((item) => item.kind === "model").length;
   const mentionLabel = models?.length
     ? "agent.mention.menu_models"
     : skills?.length
@@ -474,6 +492,26 @@ export function Composer({
     : skills?.length
       ? "agent.mention.no_match_all"
       : "agent.mention.no_match";
+  const signedOutRows = signedOut.length > 0 && (
+    <>
+      {mentionModels === 0 && <MentionHeading kind="model" />}
+      {signedOut.map((cli) => (
+        <div
+          key={`signed-out:${cli.value}`}
+          role="option"
+          aria-selected={false}
+          aria-disabled
+          className="flex min-h-8 w-full min-w-0 select-none items-center gap-2.5 px-2.5 py-1 text-[0.8125rem] text-muted-foreground any-pointer-coarse:min-h-11"
+        >
+          <span className="flex size-4 shrink-0 items-center justify-center" aria-hidden>
+            {cli.icon}
+          </span>
+          <bdi className="min-w-0 truncate">{cli.name}</bdi>
+          <span className="shrink-0 text-xs">{msg("localUsage.setup.status.signed_out")}</span>
+        </div>
+      ))}
+    </>
+  );
   const mentionRow = Math.min(mentionIndex, Math.max(0, mentionItems.length - 1));
   const listId = mention ? mentionListId : slashListId;
   const slashRow = menu ? Math.min(slashIndex, menu.items.length - 1) : 0;
@@ -1046,12 +1084,10 @@ export function Composer({
                 {mentionItems.map((item, i) => {
                   const heading =
                     i === 0 || item.kind !== mentionItems[i - 1]!.kind ? (
-                      <p
-                        aria-hidden
-                        className="px-2.5 pb-0.5 pt-1.5 text-xs font-medium text-muted-foreground"
-                      >
-                        {msg(MENTION_HEADINGS[item.kind])}
-                      </p>
+                      <>
+                        {i === mentionModels && signedOutRows}
+                        <MentionHeading kind={item.kind} />
+                      </>
                     ) : null;
                   if (item.kind === "model") {
                     return (
@@ -1133,7 +1169,8 @@ export function Composer({
                     </React.Fragment>
                   );
                 })}
-                {!mentionItems.length && (
+                {mentionModels === mentionItems.length && signedOutRows}
+                {!mentionItems.length && !signedOut.length && (
                   <p aria-hidden className="px-2.5 py-1.5 text-xs text-muted-foreground">
                     {msg(mentionNoMatch)}
                   </p>
@@ -1147,7 +1184,9 @@ export function Composer({
             {menu && !menu.items.length
               ? msg("agent.slash.no_option_match")
               : mention && !mentionItems.length
-                ? msg(mentionNoMatch)
+                ? signedOut
+                    .map((cli) => `${cli.name}: ${msg("localUsage.setup.status.signed_out")}`)
+                    .join(", ") || msg(mentionNoMatch)
                 : ""}
           </p>
           {/* The voice strip mounts with its text, so its state is read from here. */}

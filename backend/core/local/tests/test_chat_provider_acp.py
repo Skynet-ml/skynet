@@ -55,6 +55,7 @@ from core.local.chat_providers.base import (
     ProviderModel,
     ReasoningDelta,
     SessionConfig,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolOutputDelta,
@@ -133,6 +134,8 @@ for line in sys.stdin:
         send({"id": rpc_id, "result": result})
     elif method == "authenticate":
         send({"id": rpc_id, "result": {}})
+    elif method == "session/new" and "FAKE_NEW_ERROR" in os.environ:
+        send({"id": rpc_id, "error": {"code": int(os.environ["FAKE_NEW_ERROR"]), "message": "no session"}})
     elif method == "session/new":
         result = {"sessionId": "s1", "configOptions": options}
         if models is not None:
@@ -949,6 +952,25 @@ async def test_list_models_reads_model_option_then_available_models(
     assert provider._proc is None
     available = {"availableModels": [{"modelId": "x", "name": "X"}]}
     assert [(m.id, m.label) for m in session_models([], available)] == [("x", "X")]
+
+
+@pytest.mark.parametrize(("code", "signed_out"), [("-32000", True), ("-32603", False)])
+async def test_list_models_says_when_nobody_is_signed_in(
+    code: str, signed_out: bool, agent: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ACP error for "sign in first" tells it; another error says nothing.
+
+    Args:
+        code: The error code of the fake's ``session/new``.
+        signed_out: Whether the models say that nobody is signed in.
+        agent: The fake ACP agent executable.
+        monkeypatch: Sets the fake's error and the provider's launch environment.
+    """
+    provider = _PlainChatProvider(str(agent))
+    monkeypatch.setenv("FAKE_NEW_ERROR", code)
+    monkeypatch.setattr(provider, "launch_env", lambda: dict(os.environ))
+    models = await provider.list_models()
+    assert (list(models), isinstance(models, SignedOutModels)) == ([], signed_out)
 
 
 def test_every_acp_agent_rolls_back_by_replay() -> None:

@@ -33,6 +33,7 @@ from core.local.chat_providers.base import (
     ProposedPlan,
     ReasoningDelta,
     SessionConfig,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolOutputDelta,
@@ -221,6 +222,10 @@ _FAKE = textwrap.dedent(
         method, rpc_id = message.get("method"), message.get("id")
         if method == "initialize":
             send({"id": rpc_id, "result": {"userAgent": "fake/0.177.4", "platformOs": "macos"}})
+        elif method == "account/read" and "FAKE_CODEX_ACCOUNT" in os.environ:
+            send({"id": rpc_id, "result": json.loads(os.environ["FAKE_CODEX_ACCOUNT"])})
+        elif method == "account/read":
+            send({"id": rpc_id, "error": {"code": -32601, "message": "unknown method"}})
         elif method == "model/list":
             if message["params"].get("cursor"):
                 send({"id": rpc_id, "result": {"data": [
@@ -739,6 +744,36 @@ async def test_list_models_pages(fake_codex: Path, tmp_path: Path, monkeypatch: 
     assert [(model.id, model.label) for model in models] == [("gpt-a", "GPT A"), ("gpt-b", "GPT B")]
     assert [model.efforts for model in models] == [("low", "high"), ()]
     assert codex.PROVIDER.provider_id == "codex-cli"
+
+
+@pytest.mark.parametrize(
+    ("account", "signed_out"),
+    [
+        ({"account": None, "requiresOpenaiAuth": True}, True),
+        ({"account": None, "requiresOpenaiAuth": False}, False),
+        ({"account": {"type": "apiKey"}, "requiresOpenaiAuth": True}, False),
+        (None, False),
+    ],
+)
+async def test_list_models_says_when_nobody_is_signed_in(
+    account: dict[str, Any] | None, signed_out: bool, fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``account/read`` tells it; a CLI too old for that request keeps its models and is not called signed out.
+
+    Args:
+        account: The fake's answer, or ``None`` for an error.
+        signed_out: Whether the models say that nobody is signed in.
+        fake_codex: The fake ``codex`` executable.
+        tmp_path: The test's temporary folder.
+        monkeypatch: Replaces ``codex_env``.
+    """
+    env = {"FAKE_CODEX_LOG": str(tmp_path / "log.jsonl")}
+    if account is not None:
+        env["FAKE_CODEX_ACCOUNT"] = json.dumps(account)
+    monkeypatch.setattr(codex, "codex_env", lambda: env)
+    models = await codex.CodexChatSession(str(fake_codex)).list_models()
+    assert isinstance(models, SignedOutModels) is signed_out
+    assert len(models) == 2
 
 
 def test_capabilities() -> None:

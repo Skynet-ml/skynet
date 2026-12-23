@@ -951,6 +951,31 @@ void test("a model picked in the @ menu goes to onPickModel and leaves its plain
   await composer.unmount();
 });
 
+void test("a signed-out CLI has one row in the @ menu that no click and no key picks", async () => {
+  const picked: string[] = [];
+  const cli = { value: "kiro/", name: "Kiro", source: "Kiro", label: "Kiro", signedOut: true };
+  const composer = await mount("", false, undefined, ["src/kirov.py"], {
+    models: [...TAG_MODELS, cli],
+    onPickModel: (model) => picked.push(model.value),
+  });
+  await React.act(async () => composer.editor.focus());
+  const options = () => [...(listbox()?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])];
+  await composer.type("ask @kiro");
+  assert.equal(options().length, 2, "the CLI and the file both match");
+  const row = options()[0]!;
+  assert.match(row.textContent ?? "", /^Kiro.+/, "the row says why it is closed");
+  assert.equal(row.getAttribute("aria-disabled"), "true");
+  await React.act(async () => {
+    row.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    row.click();
+  });
+  assert.equal(composer.value(), "ask @kiro");
+  await composer.press("Enter");
+  assert.match(composer.value(), /src\/kirov\.py/, "Enter picks the file, the first row that can be picked");
+  assert.deepEqual(picked, []);
+  await composer.unmount();
+});
+
 void test("Escape keeps the @ menu closed while the same @query grows", async () => {
   const composer = await mount("", false, undefined, undefined, { models: TAG_MODELS });
   await React.act(async () => composer.editor.focus());
