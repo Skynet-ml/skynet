@@ -39,6 +39,7 @@ import inspect
 import json
 import logging
 import re
+import shutil
 import tempfile
 import threading
 import time
@@ -132,6 +133,7 @@ from .host_shell import (
     scratch_host_runner,
     use_folder_tool,
 )
+from .local_command_runner import chat_deleted
 from .mcp_connector_tools import ConnectorToolset, account_connector_tools
 from .pi_bridge import PI_CONTEXT_WINDOW, turn_stopped
 from .pi_react import run_react_turn_on_pi
@@ -1049,6 +1051,9 @@ def _cli_folder(wizard_state: WizardState, target: FeedbackTarget | None) -> tup
     Returns:
         The picked folder, else the chat's scratch folder (``None`` for a chat that
         is not stored), and the session file (``None`` for a chat that is not stored).
+
+    Raises:
+        TurnInterruptedError: When the chat was deleted.
     """
     folder = (
         str(wizard_state.get("repo_path") or "") if wizard_state.get("repo_provider") == LOCAL_REPO_PROVIDER else ""
@@ -1060,6 +1065,10 @@ def _cli_folder(wizard_state: WizardState, target: FeedbackTarget | None) -> tup
     if picked is None:
         picked = cli_scratch_folder(target.conversation_id)
         picked.mkdir(parents=True, exist_ok=True)
+    if chat_deleted(target.conversation_id):
+        # Checked after the folder is made: a delete that ran in between removed it too early.
+        shutil.rmtree(local_workspace(target.conversation_id), ignore_errors=True)
+        raise TurnInterruptedError("")
     return picked, local_workspace(target.conversation_id) / CLI_SESSION_FILE
 
 
@@ -6470,8 +6479,8 @@ async def _drive_generalist_agent(
             Returns:
                 The CLI's reply, or the reply so far when the user cancels an approval.
             """
-            cwd, _ = await cli_folder()
             try:
+                cwd, _ = await cli_folder()
                 return await run_host_cli_turn(
                     program,
                     model=model,
@@ -6485,6 +6494,8 @@ async def _drive_generalist_agent(
                     fields={"task": task},
                     # No session file: a subagent's CLI session never resumes, and never takes the chat's lock.
                     state_file=None,
+                    # So a delete of the chat ends this helper, or refuses it.
+                    conversation_id=feedback_target.conversation_id if feedback_target else None,
                     emit=child_emit,
                     approve=cli_approve,
                     owner=approval_owner,
@@ -6646,6 +6657,7 @@ async def _drive_generalist_agent(
                     history=chat_history,
                     fields={k: inputs[k] for k in ("wizard_state", "reply_language", "user_message")},
                     state_file=state_file,
+                    conversation_id=feedback_target.conversation_id if feedback_target else None,
                     emit=emit,
                     approve=cli_approve,
                     owner=approval_owner,

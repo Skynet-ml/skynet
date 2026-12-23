@@ -26,7 +26,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -40,7 +40,7 @@ from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, Valid
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
-from starlette.types import Receive, Scope, Send
+from starlette.types import Message, Receive, Scope, Send
 
 from ...billing import ProviderKeyVault
 from ...billing.metering import estimate_run_cents, meter_llm_run
@@ -72,6 +72,7 @@ from ...service_gateway.agents.background_calls import (
     left_work_running,
     save_command_ends,
 )
+from ...service_gateway.agents.chat_stop import stop_deleted_chat, stopped_on_delete
 from ...service_gateway.agents.chat_title import with_title_event, write_chat_title
 from ...service_gateway.agents.cli_turn import (
     CLI_SESSION_FILE,
@@ -1012,36 +1013,102 @@ def _cli_began_a_turn(conversation_id: str) -> bool:
     return isinstance(session_id, str) and woken(session_id)
 
 
-class _TurnStreamingResponse(StreamingResponse):
-    """A turn's SSE response that runs ``on_close`` when it ends, also when the send fails."""
+class _ChatStreamingResponse(StreamingResponse):
+    """An SSE response of a chat's paid work, which a delete of the chat stops."""
 
-    def __init__(self, content: AsyncIterator[str], on_close: Callable[[], Awaitable[None]], **kwargs: Any) -> None:
+    def __init__(
+        self,
+        content: AsyncIterator[str],
+        conversation_id: str | None,
+        stages: Sequence[AsyncIterator[dict[str, Any]]],
+        **kwargs: Any,
+    ) -> None:
         """Build the response.
 
         Args:
             content: The SSE body.
-            on_close: Runs once the response ends or fails.
+            conversation_id: The chat, or ``None`` when it is not stored.
+            stages: The generators under the body that save, stop or charge the work, in the order to close them.
             **kwargs: The :class:`StreamingResponse` options.
         """
         super().__init__(content, **kwargs)
-        self._on_close = on_close
-        self._last_steps: list[Callable[[], None]] = []
+        self._conversation_id = conversation_id
+        self._stages: list[AsyncIterator[Any]] = [content, *stages]
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Send the response, then run ``on_close``.
-
-        A disconnect before the first body read, or a header send that fails,
-        never starts the body, so the body's own ``finally`` never runs.
+        """Send the response until it ends, the client leaves or the chat is deleted, then close it.
 
         Args:
             scope: The ASGI scope.
             receive: The ASGI receive channel.
             send: The ASGI send channel.
         """
+        started = ended = False
+
+        async def tracked(message: Message) -> None:
+            """Send one message, and note how far the response is.
+
+            Args:
+                message: The ASGI message.
+            """
+            nonlocal started, ended
+            started = True
+            ended = message["type"] == "http.response.body" and not message.get("more_body", False)
+            await send(message)
+
         try:
-            await super().__call__(scope, receive, send)
+            with stopped_on_delete(self._conversation_id) as stop:
+                await super().__call__(scope, receive, tracked)
+            if stop.cancelled_caught and not ended:
+                # The client did not leave, so its stream gets a normal end and not a broken connection.
+                with contextlib.suppress(OSError):
+                    if not started:
+                        await send(
+                            {"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers}
+                        )
+                    await send({"type": "http.response.body", "body": b"", "more_body": False})
         finally:
             await self.close()
+
+    async def close(self) -> None:
+        """Close the stages that the stop left open.
+
+        A stop that lands in an outer stage never reaches the inner ones. Python then closes
+        them only when it collects them, so the charge would come late or not at all.
+        """
+        with anyio.CancelScope(shield=True):
+            for stage in self._stages:
+                if not isinstance(stage, AsyncGenerator):
+                    continue
+                try:
+                    await stage.aclose()
+                except Exception:
+                    logger.exception("Failed to close a stage of the chat's stream")
+
+
+class _TurnStreamingResponse(_ChatStreamingResponse):
+    """A turn's SSE response that runs ``on_close`` when it ends, also when the send fails."""
+
+    def __init__(
+        self,
+        content: AsyncIterator[str],
+        conversation_id: str | None,
+        stages: Sequence[AsyncIterator[dict[str, Any]]],
+        on_close: Callable[[], Awaitable[None]],
+        **kwargs: Any,
+    ) -> None:
+        """Build the response.
+
+        Args:
+            content: The SSE body.
+            conversation_id: The chat, or ``None`` when it is not stored.
+            stages: As in :class:`_ChatStreamingResponse`.
+            on_close: Runs once the response ends or fails.
+            **kwargs: The :class:`StreamingResponse` options.
+        """
+        super().__init__(content, conversation_id, stages, **kwargs)
+        self._on_close = on_close
+        self._last_steps: list[Callable[[], None]] = []
 
     def then(self, step: Callable[[], None]) -> None:
         """Run one more step when the response ends, after ``on_close``.
@@ -1052,8 +1119,13 @@ class _TurnStreamingResponse(StreamingResponse):
         self._last_steps.append(step)
 
     async def close(self) -> None:
-        """Run ``on_close`` and the last steps."""
+        """Close the stages, then run ``on_close`` and the last steps.
+
+        A disconnect before the first body read, or a header send that fails,
+        never starts the body, so the body's own ``finally`` never runs.
+        """
         try:
+            await super().close()
             await self._on_close()
         finally:
             while self._last_steps:
@@ -1523,7 +1595,7 @@ def _persist_assistant_turn(
     allowed_tools: list[str] | None = None,
     tool_schema_hashes: dict[str, str] | None = None,
     router_metadata: dict[str, Any] | None = None,
-) -> int:
+) -> int | None:
     """Insert the assistant's completed turn (with tool-call payloads).
 
     Called once, from the SSE wrapper, when the upstream ``done`` event fires.
@@ -1545,10 +1617,14 @@ def _persist_assistant_turn(
             ``None`` until the runtime captures it (see spec §4).
 
     Returns:
-        The new message's id.
+        The new message's id, or ``None`` when the chat was deleted and nothing is stored.
     """
     now = datetime.now(UTC)
     with Session(job_store.engine) as session:
+        # Locked, so a delete that runs now either finds this message or is seen here.
+        row = session.get(AgentConversationModel, conversation_id, with_for_update={"key_share": True})
+        if row is None:
+            return None
         message = AgentMessageModel(
             conversation_id=conversation_id,
             role="assistant",
@@ -1563,9 +1639,7 @@ def _persist_assistant_turn(
             created_at=now,
         )
         session.add(message)
-        row = session.get(AgentConversationModel, conversation_id)
-        if row is not None:
-            row.updated_at = cast(Any, now)
+        row.updated_at = cast(Any, now)
         session.commit()
         message_id = message.id
     # Refresh the haystack embedding so the next search hit reflects the
@@ -1740,6 +1814,9 @@ def _write_activity(
             .with_for_update(key_share=True)
         ).first()
         if row is None:
+            if not ending:
+                # Another server process can delete the chat, and only this one can stop the turn.
+                stop_deleted_chat(conversation_id)
             return overlaps
         stored = row.activity_at.replace(tzinfo=row.activity_at.tzinfo or UTC) if row.activity_at else None
         foreign = stored is not None and stored not in own
@@ -3620,8 +3697,9 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                             await _finish_in_thread(_delete_unanswered_wake, job_store, conversation_id)
                             raise
                         try:
-                            async for _ in response.body_iterator:
-                                pass
+                            with stopped_on_delete(conversation_id):
+                                async for _ in response.body_iterator:
+                                    pass
                         finally:
                             await response.close()
                 except Exception:
@@ -4270,8 +4348,9 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             return {**state, **sent_state} if state else None
 
         stream_started = threading.Event()
+        source = _turn_source()
         metered = stream_with_llm_metering(
-            _turn_source(),
+            source,
             job_store=job_store,
             username=current_user.username,
             description="Agent chat",
@@ -4279,8 +4358,9 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             token_source=metering_token_source(model_config),
             cli_turn=cli_turn,
         )
-        wrapped = _wrap_with_persistence(
-            _with_compaction_cents(_with_sandbox_charge(metered)),
+        charged = _with_sandbox_charge(metered)
+        wrapped = persisted = _wrap_with_persistence(
+            _with_compaction_cents(charged),
             job_store=job_store,
             conversation_id=conversation_id,
             title=title,
@@ -4308,6 +4388,9 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
 
         return _TurnStreamingResponse(
             sse_from_events(wrapped),
+            conversation_id,
+            # The reply is saved first, and the agent stops before the metering reads its usage.
+            (persisted, source, metered, charged),
             _release_unstarted,
             media_type="text/event-stream",
             headers={
@@ -4426,16 +4509,19 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 await _save_side_cents_safely(req.conversation_id, result, current_user.username)
             yield {"event": "done", "data": {}}
 
+        source = _source()
         metered = stream_with_llm_metering(
-            _source(),
+            source,
             job_store=job_store,
             username=current_user.username,
             description="Agent chat compaction",
             usage_sink=usage_sink,
             token_source=metering_token_source(model_config),
         )
-        return StreamingResponse(
+        return _ChatStreamingResponse(
             sse_from_events(metered),
+            req.conversation_id,
+            (source, metered),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
         )

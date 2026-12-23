@@ -506,6 +506,21 @@ def test_a_turn_after_a_mac_chat_delete_leaves_no_workspace(monkeypatch: pytest.
     assert module._RUNNERS == {}
 
 
+def test_a_turn_after_a_web_chat_delete_opens_no_box(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that a turn that runs on after its chat's delete cannot open a new paid box (BG-j-1)."""
+    monkeypatch.setattr(module.settings, "local_mode", False)
+    monkeypatch.setattr(module, "_RUNNERS", {})
+    boxes: list[FakeBox] = []
+    monkeypatch.setattr(module, "SandboxCommandRunner", lambda *_args: make_runner([], boxes, Clock()))
+    module.chat_runner(None, "alice@example.com", "chat-1").exec_command("true")
+    assert len(boxes) == 1
+    _stop_and_wait("chat-1")
+    result = module.chat_runner(None, "alice@example.com", "chat-1").exec_command("true")
+    assert "this chat was deleted" in result
+    assert len(boxes) == 1
+    assert module._RUNNERS == {}
+
+
 def test_web_runner_unused_for_a_lifetime_is_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     """Check that a web chat's runner leaves memory and stops its box after a whole idle lifetime."""
     monkeypatch.setattr(module.settings, "local_mode", False)

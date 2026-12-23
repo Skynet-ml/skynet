@@ -1226,8 +1226,8 @@ def chat_runner(engine: Any, username: str, conversation_id: str) -> CommandRunn
         conversation_id: The chat.
 
     Returns:
-        The Mac runner in the Mac app, else the chat's sandbox runner. A chat
-        deleted in the Mac app gets a closed runner, which leaves no folder.
+        The Mac runner in the Mac app, else the chat's sandbox runner. A deleted
+        chat gets a closed runner, which leaves no folder and starts no box.
     """
     now = time.monotonic()
     with _RUNNERS_LOCK:
@@ -1341,8 +1341,8 @@ def stop_chat_runner(conversation_id: str, owner: str | None = None) -> threadin
         The started thread that closes the runner, or None when the cached
         runner is another owner's.
     """
-    if owner is None and settings.local_mode:
-        # The Storage page can delete a chat whose turn still runs, and that turn must make nothing new.
+    if owner is None:
+        # A turn that still ends after the delete must make nothing new: no folder on the Mac, no paid box on the web.
         mark_chat_deleted(conversation_id)
     with _RUNNERS_LOCK:
         if owner is not None and conversation_id in _RUNNERS and _RUNNER_OWNERS.get(conversation_id) != owner:
