@@ -841,6 +841,30 @@ void test("a Markdown link to a file and a line opens it, also with no folder in
   }
 });
 
+void test("a Markdown link with an encoded # or ? opens the file with that name", async () => {
+  const hebrew = "%D7%A7%D7%95%D7%91%D7%A5%23.py";
+  const hebrewName = decodeURIComponent(hebrew);
+  const files = ["docs/C#.md", "a.md", "a.md#x.md", "a?.py", "50%.py", hebrewName];
+  const root: RepoSource = {
+    ...hosted,
+    tree: Promise.resolve({ children: new Map(), files: new Set(files) }),
+    read: async () => ({ text: TEXT["src/a.py"]! }),
+  };
+  for (const [href, path] of [
+    ["docs/C%23.md", "docs/C#.md"],
+    ["docs/C%23.md#L2", "docs/C#.md"],
+    ["a.md%23x.md", "a.md#x.md"],
+    ["a%3F.py:3", "a?.py"],
+    ["50%.py:3", "50%.py"],
+    [`${hebrew}:3`, hebrewName],
+  ] as const) {
+    const page = await chat(`See [the file](${href}).`, root);
+    await click(page.link("the file"));
+    assert.ok(paneTab(page.container, path), href);
+    await page.unmount();
+  }
+});
+
 void test("a link with a URL scheme stays blocked", async () => {
   for (const href of [
     "javascript:1",

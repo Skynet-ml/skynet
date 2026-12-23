@@ -89,15 +89,17 @@ export function resolveFileLink(raw: string, base: FileLinkBase): FileLinkPath {
 export function parseFileHref(href: string): { path: string; line: number | null } | null {
   if (!href || href.startsWith("#") || href.startsWith("//") || /^[a-z][a-z\d+.-]*:\D/i.test(href))
     return null;
-  let text: string;
+  const m =
+    /^([^?#]+?)(?::(\d+)(?:[-:]\d+)?)?(?:#(?:L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?|.*))?$/.exec(href);
+  if (!m?.[1]) return null;
+  let path: string;
   try {
-    text = decodeURIComponent(href);
+    // Decoded after the split: an encoded `#` or `?` is part of the name.
+    path = decodeURIComponent(m[1]);
   } catch {
     return null;
   }
-  const m =
-    /^([^?#]+?)(?::(\d+)(?:[-:]\d+)?)?(?:#(?:L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?|.*))?$/.exec(text);
-  if (!m?.[1] || !/[^/]\.\w+$/.test(m[1])) return null;
+  if (!/[^/]\.\w+$/.test(path)) return null;
   const line = m[2] ?? m[3];
-  return { path: m[1], line: line ? Number(line) : null };
+  return { path, line: line ? Number(line) : null };
 }

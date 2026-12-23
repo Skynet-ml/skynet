@@ -74,3 +74,24 @@ test("a Markdown link target is a file only when it is a path", () => {
   ])
     assert.equal(parseFileHref(href), null, href);
 });
+
+test("an encoded # or ? belongs to the file name, not to an anchor or a query", () => {
+  for (const [href, path, line] of [
+    ["docs/C%23.md", "docs/C#.md", null],
+    ["docs/C%23.md:3", "docs/C#.md", 3],
+    ["docs/C%23.md#L2", "docs/C#.md", 2],
+    ["a.md%23x.md", "a.md#x.md", null],
+    ["a.md%23L2.md:5", "a.md#L2.md", 5],
+    ["src/a.ts%3Fb.ts", "src/a.ts?b.ts", null],
+    ["src/a%3F.ts:4-9", "src/a?.ts", 4],
+    ["src/50%25.md:4", "src/50%.md", 4],
+    // Only one decode: the name itself holds "%23".
+    ["src/a%2523.md", "src/a%23.md", null],
+    ["%D7%A7%D7%95%D7%91%D7%A5%23.md:2", "קובץ#.md", 2],
+    ["תיקייה/קובץ.md#L5", "תיקייה/קובץ.md", 5],
+    ["docs/plan.md:3#100%", "docs/plan.md", 3],
+  ] as const)
+    assert.deepEqual(parseFileHref(href), { path, line }, href);
+  for (const href of ["src/a.ts?raw=1", "src/50%offer.md", "src/%E0%A4%A.md:2"])
+    assert.equal(parseFileHref(href), null, href);
+});
