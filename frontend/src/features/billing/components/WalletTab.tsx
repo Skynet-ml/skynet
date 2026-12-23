@@ -64,8 +64,6 @@ import {
   CUSTOM_CENTS_MIN,
   formatCentsUsd,
   formatResetDate,
-  formatUsd,
-  purchaseTotalUsd,
   type TopUpPack,
 } from "../lib/wallet";
 
@@ -81,7 +79,7 @@ const TRANSACTION_STATUS_LABEL: Record<BillingTransaction["status"], MessageKey>
   disputed: "billing.transactions.status.disputed",
 };
 
-/** Whole-dollar USD (no cents) for the buy button — "$20", not "$20.00". */
+/** Whole-dollar USD (no cents) for the pack prices — "$20", not "$20.00". */
 function formatUsdWhole(usd: number, locale: string): string {
   return new Intl.NumberFormat(locale, {
     style: "currency",
@@ -141,12 +139,6 @@ function AddFundsControls() {
   // in cents.
   const customCents = Number(customDraft || "0") * 100;
   const customValid = customCents >= CUSTOM_CENTS_MIN && customCents <= CUSTOM_CENTS_MAX;
-  // The buy button quotes what the buyer is charged: top-up amount plus the
-  // backend's platform fee, itemized as its own line on Stripe checkout. The
-  // row description names the fee up front, so the first price shown is all-in.
-  const cents = pack ? pack.cents : customCents;
-  const usd = purchaseTotalUsd(cents, wallet.pricing);
-  const priceLabel = Number.isInteger(usd) ? formatUsdWhole(usd, locale) : formatUsd(usd, locale);
 
   const onBuy = async () => {
     setBuying(true);
@@ -266,12 +258,8 @@ function AddFundsControls() {
           disabled={buying || (!pack && !customValid)}
           className="h-[44px] rounded-full px-2.5 text-[0.6875rem] font-semibold sm:h-6 [@media(hover:none)_and_(pointer:coarse)]:h-[44px] [&_svg:not([class*='size-'])]:size-3"
         >
-          {buying ? (
-            <Spinner />
-          ) : (
-            <Coins aria-hidden="true" />
-          )}
-          {formatMsg("billing.upgrade.buy", { p1: priceLabel })}
+          {buying ? <Spinner /> : <Coins aria-hidden="true" />}
+          {msg("billing.upgrade.buy")}
         </Button>
       </div>
       {dialog}
