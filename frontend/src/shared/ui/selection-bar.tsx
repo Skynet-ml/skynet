@@ -64,14 +64,16 @@ export function SelectionBar({ count, onClear, onDelete, children }: SelectionBa
               {formatMsg("shared.selection.count", { count })}
             </span>
             <div aria-hidden="true" className="mx-1 h-5 w-px bg-border/70" />
-            <button
-              type="button"
-              onClick={onClear}
-              className="close-button [--close-btn-size:32px] [--close-btn-radius:9999px] [--close-btn-icon:16px]"
-              aria-label={msg("shared.selection.clear")}
-            >
-              <X />
-            </button>
+            <TooltipButton tooltip={msg("shared.selection.clear")} side="top">
+              <button
+                type="button"
+                onClick={onClear}
+                className="close-button [--close-btn-size:32px] [--close-btn-radius:9999px] [--close-btn-icon:16px]"
+                aria-label={msg("shared.selection.clear")}
+              >
+                <X />
+              </button>
+            </TooltipButton>
             {/* Actions that only fit some selections (a single dataset's
                 label/edit/share/rename) slide open and shut as one group, so
                 crossing between one and two selected grows or shrinks the
@@ -91,14 +93,16 @@ export function SelectionBar({ count, onClear, onDelete, children }: SelectionBa
                 </motion.div>
               )}
             </AnimatePresence>
-            <button
-              type="button"
-              onClick={onDelete}
-              className="size-8 flex items-center justify-center rounded-full text-muted-foreground transition-all hover:bg-destructive/10 hover:text-destructive active:scale-95 cursor-pointer"
-              aria-label={msg("shared.selection.delete")}
-            >
-              <Trash className="size-4" />
-            </button>
+            <TooltipButton tooltip={msg("shared.selection.delete")} side="top">
+              <button
+                type="button"
+                onClick={onDelete}
+                className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 size-8 flex items-center justify-center rounded-full text-muted-foreground transition-[background-color,color,transform] duration-150 ease-out motion-reduce:transition-none hover:bg-destructive/10 hover:text-destructive active:scale-95 cursor-pointer"
+                aria-label={msg("shared.selection.delete")}
+              >
+                <Trash className="size-4 group-hover/btn:-rotate-12" />
+              </button>
+            </TooltipButton>
           </div>
         </motion.div>
       )}

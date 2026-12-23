@@ -2,13 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, screen, session, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
 import { appScheme, appUrlFromArgv, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, parseConnectorsCallback, parseLinkCallback, hostedDocsUrl, useAppScheme } from "./app-url";
-import { createFolderIn, isAppPageSender, openPickedFile, rememberPickedFolder } from "./folders";
+import { createFolderIn, isAppPageSender, openPickedFile, rememberPickedFolder, revealPickedFolder } from "./folders";
 import { setupUsercontent } from "./usercontent";
+import { setupAgentBrowser } from "./agent-browser-electron";
+import { setupAgentComputer } from "./agent-computer-electron";
 import { type EmailResult, HostedLinkClient, type SignInProvider, type LinkCheck, parseEmailVerify, watchLink } from "./hosted-link";
 import { isOpenAppUrl, parseTheme, pickTheme, type Theme } from "./theme";
 import { childPath, containerBin, probeDocker, searchDirs, type DockerStatus } from "./cli-detect";
 import { bundledContainerBin, ensureRuntime, removeSandboxes, type RuntimeCtx } from "./container-runtime";
-import { allocatePorts, type PortPlan } from "./ports";
+import { allocatePorts, canBind, type PortPlan } from "./ports";
 import { installPiLauncher, piEnv } from "./pi";
 import { buildLogReport } from "./log-report";
 import { holdQuitUntilStopped, stopServices } from "./quit";
@@ -49,6 +51,7 @@ import {
   removeUpdateDownload,
   startUpdater,
 } from "./updater";
+import { closeAbout, readBuildInfo, showAbout } from "./about";
 
 const dataDir = process.env.SKYNET_DESKTOP_DATA_DIR || app.getPath("userData");
 const logsDir = path.join(dataDir, "logs");
@@ -99,6 +102,7 @@ let dockerStatus: DockerStatus = { path: null, running: false, error: null };
 const copyChoice = new OneTryChoice();
 let api: ManagedProcess | null = null;
 let frontend: ManagedProcess | null = null;
+let usercontentHost: ManagedProcess | null = null;
 let postgresStarted = false;
 let frontendUrl: string | null = null;
 // The hosted app for this build; replaced from the stamp when the stack starts.
@@ -234,7 +238,7 @@ let reportedTheme: Theme | null = null;
 const currentTheme = () => pickTheme(reportedTheme, nativeTheme.shouldUseDarkColors);
 
 // Matches --bg in onboarding.css and the web app, so no light flash shows in dark mode.
-const windowBackground = () => (currentTheme() === "dark" ? "#1c1814" : "#f5f0ea");
+const windowBackground = () => (currentTheme() === "dark" ? "#1d1b1b" : "#ffffff");
 
 /**
  * The Helper binary runs Node without a Dock icon (its bundle sets LSUIElement);
@@ -416,6 +420,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
 
   const feOrigin = `http://127.0.0.1:${ports.frontend}`;
   const apiOrigin = `http://127.0.0.1:${ports.api}`;
+  agentBrowserBlocked = [feOrigin, apiOrigin];
   const secretsFile = writeStackSecrets(dataDir, {
     REMOTE_DB_URL: databaseUrl(secrets.pgPassword, socketDir),
     BACKEND_AUTH_SECRET: secrets.backendAuthSecret,
@@ -511,6 +516,18 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   });
   frontend.start();
   recordStarted("frontend", frontend.pid);
+  // Charts load from the sandbox host page. A packaged build uses the hosted
+  // domain; dev mode has no NEXT_PUBLIC_USERCONTENT_BASE, so the web app points
+  // at the local host page server, which nothing else starts.
+  if (sourceMode && (await canBind(3100, "127.0.0.1"))) {
+    usercontentHost = new ManagedProcess("usercontent", nodeBinary(), [path.join(repoRoot, "usercontent", "serve.mjs"), "3100"], {
+      env: buildChildEnv(process.env, { PATH: loginPath, ELECTRON_RUN_AS_NODE: "1" }),
+      cwd: repoRoot,
+      logFile: path.join(logsDir, "usercontent.log"),
+    });
+    usercontentHost.start();
+    recordStarted("usercontent", usercontentHost.pid);
+  }
   const feProc = frontend;
   await waitFor("The web app", async () => (await httpStatus(`${feOrigin}/api/auth/session`)) === 200, {
     timeoutMs: 120_000,
@@ -804,12 +821,16 @@ async function stopStack(): Promise<void> {
   signInUrl = null;
   const fe = frontend;
   const be = api;
+  const host = usercontentHost;
+  usercontentHost = null;
   const ctx = postgresStarted ? runtimeCtx : null;
   frontend = null;
   api = null;
   frontendUrl = null;
   await stopServices({
-    frontend: async () => fe?.stop(FRONTEND_STOP_GRACE_MS),
+    frontend: async () => {
+      await Promise.all([fe?.stop(FRONTEND_STOP_GRACE_MS), host?.stop(FRONTEND_STOP_GRACE_MS)]);
+    },
     api: async () => be?.stop(),
     postgres: async () => {
       if (ctx) await stopPostgres(ctx);
@@ -827,7 +848,10 @@ async function stopStack(): Promise<void> {
  * ends its open requests, so the web server does not wait for them to stop.
  */
 function hideForQuit(): void {
-  for (const w of BrowserWindow.getAllWindows()) w.destroy();
+  for (const w of BrowserWindow.getAllWindows()) {
+    // The main window takes the About window with it, and a second destroy() throws.
+    if (!w.isDestroyed()) w.destroy();
+  }
   win = null;
   app.dock?.hide();
 }
@@ -865,6 +889,11 @@ async function loadAppUrl(url: string): Promise<void> {
     if ((err as { code?: string }).code !== "ERR_ABORTED") throw err;
   }
 }
+
+// The agent browser may not open the app's own web app or API.
+let agentBrowserBlocked: string[] = [];
+let stopAgentBrowser: (() => Promise<void>) | null = null;
+let stopAgentComputer: (() => Promise<void>) | null = null;
 
 function createWindow(): void {
   win = new BrowserWindow({
@@ -916,6 +945,8 @@ function createWindow(): void {
   });
   win.on("closed", () => {
     win = null;
+    // An open About window would keep the app running without its main window.
+    closeAbout();
   });
   showOnboarding();
 }
@@ -1054,6 +1085,11 @@ ipcMain.handle("files:open", (event, folder: unknown, file: unknown, reveal: unk
   if (!fromAppPage(event)) return false;
   return openPickedFile(localStateDir, folder, file, reveal, shell);
 });
+// A chat's "Open in > Finder": only a folder the user picked opens.
+ipcMain.handle("folders:reveal", (event, folder: unknown) => {
+  if (!fromAppPage(event)) return false;
+  return revealPickedFolder(localStateDir, folder, shell);
+});
 
 /**
  * Make this app the handler of its URL scheme (skynet://, or skynet-staging://
@@ -1102,6 +1138,20 @@ if (!app.requestSingleInstanceLock()) {
       preload: path.join(__dirname, "..", "preload", "usercontent.js"),
       dev: !app.isPackaged,
     });
+    setupAgentBrowser({
+      appWindow: () => win,
+      isAppSender: fromAppPage,
+      localStateDir,
+      blockedOrigins: () => agentBrowserBlocked,
+      log,
+    }).then(
+      (stop) => (stopAgentBrowser = stop),
+      (err: Error) => log(`agent browser did not start: ${err.message}`),
+    );
+    setupAgentComputer({ appWindow: () => win, isAppSender: fromAppPage, localStateDir, log }).then(
+      (stop) => (stopAgentComputer = stop),
+      (err: Error) => log(`computer use did not start: ${err.message}`),
+    );
     if (process.platform === "darwin") {
       const access = {
         status: () => systemPreferences.getMediaAccessStatus("microphone"),
@@ -1114,7 +1164,8 @@ if (!app.requestSingleInstanceLock()) {
     nativeTheme.on("updated", applyTheme);
     if (process.env.SKYNET_DESKTOP_DEV === "1" && !app.isPackaged) watchOwnBuild();
     win?.webContents.once("did-finish-load", () => void check());
-    void startUpdater(log, resourcesDir);
+    const build = readBuildInfo(path.join(resourcesDir, "bundle-id.txt"), app.getVersion());
+    void startUpdater(log, resourcesDir, () => showAbout(build, `${hostedAppOrigin(buildStamp)}/docs`));
   });
   app.on("window-all-closed", () => app.quit());
   app.on(
@@ -1123,6 +1174,8 @@ if (!app.requestSingleInstanceLock()) {
       () => {
         quitting = true;
         setShuttingDown(true);
+        void stopAgentBrowser?.().catch((err: Error) => log(`agent browser stop error: ${err.message}`));
+        void stopAgentComputer?.().catch((err: Error) => log(`computer use stop error: ${err.message}`));
         removeUpdateDownload();
         const started = Date.now();
         stopStack()

@@ -321,10 +321,6 @@ class SkynetCi:
             # ImageMath advisory with no fixed release; Pillow comes in only
             # through the render extra, and Skynet never calls ImageMath.
             # --ignore-until-fixed ends each ignore once a fix ships.
-            # GHSA-p9cj-vqc4-6qf6 is the `transformers serve` advisory. Its fix
-            # needs huggingface-hub 2.x; transformers installs only with the
-            # training extra, which never runs `transformers serve`. SKY-1375
-            # removes this --ignore with the hub 2.x move.
             .with_exec(
                 [
                     "uv",
@@ -340,8 +336,6 @@ class SkynetCi:
                     "PYSEC-2026-4406",
                     "--ignore-until-fixed",
                     "GHSA-rr9w-vmjp-9cg9",
-                    "--ignore",
-                    "GHSA-p9cj-vqc4-6qf6",
                 ]
             )
             .with_service_binding("postgres", postgres)

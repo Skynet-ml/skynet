@@ -11,6 +11,7 @@ import {
   type MemberRole,
   type ShareRole,
 } from "@/shared/lib/api";
+import type { ApiSource } from "@/shared/lib/api-route";
 import type { ObjectSharingState } from "@/shared/ui/share-dialog";
 
 import type { BridgeApi } from "./bridge-host";
@@ -48,8 +49,8 @@ export class ArtifactApiError extends Error {
   }
 }
 
-async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const res = await fetchWithAuthRetry(apiUrl(path), init).catch(() => null);
+async function call<T>(path: string, init: RequestInit = {}, source?: ApiSource): Promise<T> {
+  const res = await fetchWithAuthRetry(apiUrl(path, source), init).catch(() => null);
   if (!res) throw new ArtifactApiError(0);
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as { code?: unknown; params?: unknown } | null;
@@ -187,9 +188,9 @@ export function listChatJobs(conversationId: string): Promise<ArtifactJob[]> {
   return call(`/artifact-jobs?${chatQuery(conversationId)}`);
 }
 
-/** List the caller's optimization runs that one chat started, newest first. */
-export function listChatRuns(conversationId: string): Promise<ChatRun[]> {
-  return call(`/artifact-jobs/runs?${chatQuery(conversationId)}`);
+/** List the caller's optimization runs that one chat started, newest first; `hosted` reads a hosted chat's runs. */
+export function listChatRuns(conversationId: string, source?: ApiSource): Promise<ChatRun[]> {
+  return call(`/artifact-jobs/runs?${chatQuery(conversationId)}`, {}, source);
 }
 
 /** Read a job's output from `offset`. */

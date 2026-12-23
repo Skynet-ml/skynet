@@ -410,7 +410,7 @@ export function useCandidateReplay(
 }
 
 const TRANSPORT_BUTTON =
-  "flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:pointer-events-none disabled:opacity-40";
+  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:pointer-events-none disabled:opacity-40 motion-reduce:transition-none";
 
 /**
  * The agent work that made one candidate: its steps in the chat's step style,
@@ -561,7 +561,7 @@ export function CandidateImplementation({
             {playing ? (
               <Pause className="size-4" weight="fill" aria-hidden />
             ) : (
-              <Play className="size-4 rtl:-scale-x-100" weight="fill" aria-hidden />
+              <Play className="size-4 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 rtl:group-hover/btn:-translate-x-0.5" weight="fill" aria-hidden />
             )}
           </button>
         </HoverTooltip>
@@ -573,7 +573,7 @@ export function CandidateImplementation({
             aria-label={msg("replay.back")}
             className={TRANSPORT_BUTTON}
           >
-            <CaretLeft className="size-3.5 rtl:-scale-x-100" aria-hidden />
+            <CaretLeft className="size-3.5 rtl:-scale-x-100 group-hover/btn:-translate-x-0.5 rtl:group-hover/btn:translate-x-0.5" aria-hidden />
           </button>
         </HoverTooltip>
         <HoverTooltip label={msg("replay.forward")}>
@@ -584,7 +584,7 @@ export function CandidateImplementation({
             aria-label={msg("replay.forward")}
             className={TRANSPORT_BUTTON}
           >
-            <CaretRight className="size-3.5 rtl:-scale-x-100" aria-hidden />
+            <CaretRight className="size-3.5 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 rtl:group-hover/btn:-translate-x-0.5" aria-hidden />
           </button>
         </HoverTooltip>
         <input

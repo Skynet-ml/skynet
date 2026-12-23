@@ -97,18 +97,18 @@ export function Reel() {
     <section ref={sectionRef} className="px-[var(--pad)] pt-10">
       <div data-landing-ink className={cn("dark relative h-[min(70vh,700px)] min-h-[380px] overflow-hidden rounded-[22px] text-foreground", INK_BG)}>
         <svg viewBox="0 0 1200 600" preserveAspectRatio="xMidYMid slice" aria-hidden="true" className="absolute inset-0 size-full">
-          <path d="M80 120H1120M80 240H1120M80 360H1120M80 480H1120" className="stroke-[#3a312a]" strokeWidth={1} />
-          <g className="fill-[#6b5d50]">
+          <path d="M80 120H1120M80 240H1120M80 360H1120M80 480H1120" className="stroke-[#3a3535]" strokeWidth={1} />
+          <g className="fill-[#6b6565]">
             {REEL_DOTS.map((d, i) => (
               <circle key={i} cx={d.cx} cy={d.cy} r={d.r} />
             ))}
           </g>
-          <path ref={lineRef} d={REEL_LINE} fill="none" className="stroke-[#e0935a]" strokeWidth={2.5} strokeLinejoin="round" />
+          <path ref={lineRef} d={REEL_LINE} fill="none" className="stroke-[#f2634d]" strokeWidth={2.5} strokeLinejoin="round" />
           <circle cx={1120} cy={160} r={9} className="fill-primary-fill" />
         </svg>
         <div
           className={cn(
-            "absolute inset-0 flex items-center justify-center gap-[clamp(14px,2.4vw,36px)] whitespace-nowrap text-[clamp(56px,10vw,150px)] font-medium leading-none tracking-[-.045em] text-[#f3ede6] max-[860px]:flex-col max-[860px]:gap-3.5 max-[860px]:text-[64px]",
+            "absolute inset-0 flex items-center justify-center gap-[clamp(14px,2.4vw,36px)] whitespace-nowrap text-[clamp(56px,10vw,150px)] font-medium leading-none tracking-[-.045em] text-[#f5ecea] max-[860px]:flex-col max-[860px]:gap-3.5 max-[860px]:text-[64px]",
             DISPLAY,
           )}
         >
@@ -119,7 +119,7 @@ export function Reel() {
             href={HOW_A_RUN_WORKS}
             aria-label={msg("landing.reel_play")}
             className={cn(
-              "grid h-[clamp(52px,5.4vw,76px)] w-[clamp(84px,9vw,128px)] flex-none place-items-center rounded-xl bg-[#f3ede6] text-[#1c1612] transition-[transform,background-color] duration-[400ms] hover:scale-[1.06] hover:bg-white active:scale-[0.97] focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
+              "grid h-[clamp(52px,5.4vw,76px)] w-[clamp(84px,9vw,128px)] flex-none place-items-center rounded-xl bg-[#f5ecea] text-[#1d1b1b] transition-[transform,background-color] duration-[400ms] hover:scale-[1.06] hover:bg-white active:scale-[0.97] focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
               EASE,
             )}
           >
@@ -165,8 +165,8 @@ const GOAL_CARDS: Array<{ title: MessageKey; tag: MessageKey; goal: MessageKey; 
     goal: "landing.card_eval_goal",
     art: (
       <>
-        <rect width="320" height="200" className="fill-[#1c1612] [.dark_&]:fill-[#161210]" />
-        <g className="fill-[#6b5d50]">
+        <rect width="320" height="200" className="fill-[#1d1b1b] [.dark_&]:fill-[#171515]" />
+        <g className="fill-[#6b6565]">
           {[[50, 150], [72, 136], [90, 158], [112, 120], [130, 140], [152, 104], [170, 126], [196, 92], [214, 110], [240, 78]].map(([cx, cy]) => (
             <circle key={cx} cx={cx} cy={cy} r={3} />
           ))}
@@ -226,12 +226,12 @@ export function WorkCards({ onPickGoal }: { onPickGoal: (goal: string) => void }
         >
           <span className={cn(CARD_ART, "block", EASE)}>
             <svg viewBox="0 0 320 200" preserveAspectRatio="xMidYMid slice" aria-hidden="true" className={cn(CARD_SVG, EASE)}>
-              <rect width="320" height="200" fill="#b4521f" />
+              <rect width="320" height="200" fill="#ec4d36" />
               {/* Anchored from the left in every locale, so a Hebrew word stays inside the art. */}
-              <text x="28" y="120" direction="ltr" fontSize="64" fontWeight="500" fill="#fcfaf7" letterSpacing="-2" style={{ fontFamily: "var(--font-display)" }}>
+              <text x="28" y="120" direction="ltr" fontSize="64" fontWeight="500" fill="#ffffff" letterSpacing="-2" style={{ fontFamily: "var(--font-display)" }}>
                 {msg("landing.card_essay_art")}
               </text>
-              <path d="M28 140h120" stroke="#fcfaf7" strokeWidth={2} />
+              <path d="M28 140h120" stroke="#ffffff" strokeWidth={2} />
             </svg>
           </span>
           <RollText text={msg("landing.card_essay_title")} className={CARD_TITLE} />
@@ -283,7 +283,7 @@ export function SecondStatement() {
         {msg("landing.second_title")}
       </h2>
       <div className="mt-16 grid grid-cols-[1.15fr_1fr] items-center gap-[clamp(32px,6vw,96px)] max-[860px]:mt-10 max-[860px]:grid-cols-1">
-        <div className="relative z-[1] aspect-[4/3] rounded-[30px] bg-[#1c1612] p-3.5 shadow-[0_2px_6px_rgba(28,22,18,.12),0_40px_70px_-30px_rgba(28,22,18,.45)] dark:bg-[#0f0c0a] dark:shadow-[0_0_0_1px_var(--border),0_40px_70px_-30px_rgba(0,0,0,.7)]">
+        <div className="relative z-[1] aspect-[4/3] rounded-[30px] bg-[#1d1b1b] p-3.5 shadow-[0_2px_6px_rgba(29,27,27,.12),0_40px_70px_-30px_rgba(29,27,27,.45)] dark:bg-[#121010] dark:shadow-[0_0_0_1px_var(--border),0_40px_70px_-30px_rgba(0,0,0,.7)]">
           <div className="size-full overflow-hidden rounded-[18px] bg-background">
             <svg viewBox="0 0 480 360" aria-hidden="true" className="block size-full">
               <rect width="480" height="44" className="fill-secondary" />

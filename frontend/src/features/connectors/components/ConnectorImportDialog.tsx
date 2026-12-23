@@ -52,6 +52,7 @@ import { BROWSE_CARET_CLASS, BROWSE_LIST_CLASS, BROWSE_ROW_CLASS } from "./brows
 import { providerMeta } from "./providers";
 import { SearchInput } from "@/shared/ui/search-input";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 /** Props for {@link ConnectorImportDialog}. */
 export interface ConnectorImportDialogProps {
@@ -445,7 +446,6 @@ export function ConnectorImportDialog({
                 size="icon-sm"
                 onClick={goUp}
                 disabled={path.length === 0}
-                autoTooltip={false}
                 aria-label={msg("connector_import.up")}
                 className="shrink-0 text-muted-foreground hover:text-foreground"
               >
@@ -468,15 +468,17 @@ export function ConnectorImportDialog({
                   <>
                     <CaretRight className="size-3 shrink-0 rtl:-scale-x-100" />
                     <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <button
-                          type="button"
-                          aria-label={msg("connector_import.more_folders")}
-                          className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-accent hover:text-foreground"
-                        >
-                          <DotsThree className="size-4" />
-                        </button>
-                      </DropdownMenuTrigger>
+                      <TooltipButton tooltip={msg("connector_import.more_folders")}>
+                        <DropdownMenuTrigger asChild>
+                          <button
+                            type="button"
+                            aria-label={msg("connector_import.more_folders")}
+                            className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground motion-reduce:transition-none"
+                          >
+                            <DotsThree className="size-4" />
+                          </button>
+                        </DropdownMenuTrigger>
+                      </TooltipButton>
                       <DropdownMenuContent align="start" className="max-w-[18rem]">
                         {hiddenCrumbs.map((crumb, index) => (
                           <DropdownMenuItem
@@ -520,14 +522,13 @@ export function ConnectorImportDialog({
                   asChild
                   variant="ghost"
                   size="icon-sm"
-                  autoTooltip={false}
                   aria-label={formatMsg("connector_import.open_location", {
                     provider: meta.name,
                   })}
                   className="shrink-0 text-muted-foreground hover:text-foreground"
                 >
                   <a href={locationUrl} target="_blank" rel="noopener noreferrer">
-                    <ArrowSquareOut className="size-4" />
+                    <ArrowSquareOut className="size-4 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5" />
                   </a>
                 </Button>
               )}

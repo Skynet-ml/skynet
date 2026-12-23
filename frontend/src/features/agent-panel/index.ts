@@ -45,3 +45,4 @@ export { newChatHref } from "./hooks/use-chat-deep-links";
 export { queueAgentPrompt } from "./lib/prompt-queue";
 export { dispatchGeneralistEvent } from "./lib/stream-events";
 export type { GeneralistAgentHandlers } from "./lib/stream";
+export { ClippedTitle } from "./components/RevealTitle";

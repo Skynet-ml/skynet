@@ -7,7 +7,12 @@ import { formatMsg } from "@/shared/lib/messages";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { cn } from "@/shared/lib/utils";
 
-import { CHAT_MODES, CHAT_MODE_DESCRIPTION, CHAT_MODE_HUE, CHAT_MODE_LABEL } from "@/shared/lib/chat-mode";
+import {
+  CHAT_MODES,
+  CHAT_MODE_DESCRIPTION,
+  CHAT_MODE_HUE,
+  CHAT_MODE_LABEL,
+} from "@/shared/lib/chat-mode";
 import type { ChatMode } from "../lib/types";
 
 interface ChatModeControlProps {
@@ -47,8 +52,8 @@ export function ChatModeControl({ mode, onChange, className }: ChatModeControlPr
             }}
             aria-label={formatMsg("agent.mode.trigger", { mode: label })}
             className={cn(
-              "inline-flex size-9 shrink-0 items-center justify-center rounded-lg",
-              "min-h-[44px] transition-all duration-150 hover:bg-accent/60 active:scale-[0.97] cursor-pointer md:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]",
+              "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-7 shrink-0 items-center justify-center rounded-lg",
+              "transition-[background-color,transform] duration-150 ease-out motion-reduce:transition-none hover:bg-accent/60 active:scale-[0.97] cursor-pointer [@media(hover:none)_and_(pointer:coarse)]:size-11",
               className,
             )}
             style={{ color: CHAT_MODE_HUE[mode] }}

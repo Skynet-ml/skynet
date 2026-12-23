@@ -60,7 +60,6 @@ dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
 
 const { createRoot } = await import("react-dom/client");
 const { Composer } = await import("./composer");
-const { msg } = await import("@/shared/lib/messages");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { UserPrefsProvider } = await import("@/features/settings/hooks/use-user-prefs");
 const { ToastContainer } = await import("react-toastify");
@@ -241,14 +240,14 @@ void test("Enter during a reply queues a normal message", async () => {
   });
 });
 
-void test("Enter during a reply refuses a message while files wait, and says why", async () => {
+void test("Enter during a reply quietly refuses a message while files wait", async () => {
   for (const draft of ["see this", ""]) {
     const composer = await mount(draft, true, undefined, undefined, { mediaWaiting: true });
     await composer.press("Enter");
     await composer.press("Tab");
     await React.act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
     assert.deepEqual({ sent: composer.sent, drafts: composer.drafts }, { sent: [], drafts: [] });
-    assert.ok(document.body.textContent?.includes(msg("agent.media.wait_reply")), draft);
+    assert.equal(document.querySelector(".Toastify__toast"), null, draft);
     await composer.unmount();
   }
 });
@@ -388,12 +387,12 @@ void test("a completed command shows as a token, and plain text shows no token",
   const composer = await mount("", false);
   await React.act(async () => composer.editor.focus());
   await composer.type("/na");
-  assert.equal(document.querySelector(".text-primary"), null);
+  assert.equal(document.querySelector(".bg-primary\\/15"), null);
   await composer.press("Tab");
-  const token = document.querySelector(".text-primary");
+  const token = document.querySelector(".bg-primary\\/15");
   assert.equal(token?.textContent, "/name");
   // The same tinted token as a picked skill.
-  assert.match(token?.className ?? "", /rounded-\[4px\] bg-primary\/15 text-primary/);
+  assert.match(token?.className ?? "", /rounded-\[4px\] bg-primary\/15 text-foreground/);
   await composer.type("/usr/bin is a path");
 
   await composer.unmount();
@@ -415,11 +414,11 @@ void test("an @word shows as a token only in a chat with file mentions", async (
   // The side chat has no file mentions, so "@alice" stays plain text.
   const plain = await mount("", false);
   await plain.type("ask @alice");
-  assert.equal(document.querySelector(".text-primary"), null);
+  assert.equal(document.querySelector(".bg-primary\\/15"), null);
   // A slash token paints the draft, and the @word after it stays plain.
   await plain.type("/name @alice");
   assert.deepEqual(
-    [...document.querySelectorAll(".text-primary")].map((el) => el.textContent),
+    [...document.querySelectorAll(".bg-primary\\/15")].map((el) => el.textContent),
     ["/name"],
   );
   await plain.unmount();
@@ -475,7 +474,7 @@ void test("a reply without mid-turn input locks the draft, so the token does not
       </LocaleProvider>,
     );
   });
-  const shown = document.querySelector(".text-primary");
+  const shown = document.querySelector(".bg-primary\\/15");
   await React.act(async () => root.unmount());
   container.remove();
   assert.equal(shown, null);
@@ -540,7 +539,7 @@ void test("a command typed as a picker's filter gets no token", async () => {
   await React.act(async () => composer.editor.focus());
   await composer.press("Enter");
   await composer.type("/new");
-  const token = !!document.querySelector(".text-primary");
+  const token = !!document.querySelector(".bg-primary\\/15");
   await composer.unmount();
   assert.equal(token, false);
 });

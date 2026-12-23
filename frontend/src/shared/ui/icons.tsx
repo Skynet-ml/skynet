@@ -24,6 +24,7 @@ import type { Icon, IconProps, IconWeight } from "@phosphor-icons/react";
 import SSRBase from "@phosphor-icons/react/dist/lib/SSRBase";
 
 import { AppleLogo as AppleLogoBase } from "@phosphor-icons/react/dist/ssr/AppleLogo";
+import { Archive as ArchiveBase } from "@phosphor-icons/react/dist/ssr/Archive";
 import { ArrowBendDownRight as ArrowBendDownRightBase } from "@phosphor-icons/react/dist/ssr/ArrowBendDownRight";
 import { ArrowClockwise as ArrowClockwiseBase } from "@phosphor-icons/react/dist/ssr/ArrowClockwise";
 import { ArrowCounterClockwise as ArrowCounterClockwiseBase } from "@phosphor-icons/react/dist/ssr/ArrowCounterClockwise";
@@ -38,8 +39,11 @@ import { ArrowsClockwise as ArrowsClockwiseBase } from "@phosphor-icons/react/di
 import { ArrowsDownUp as ArrowsDownUpBase } from "@phosphor-icons/react/dist/ssr/ArrowsDownUp";
 import { ArrowsIn as ArrowsInBase } from "@phosphor-icons/react/dist/ssr/ArrowsIn";
 import { ArrowsInLineVertical as ArrowsInLineVerticalBase } from "@phosphor-icons/react/dist/ssr/ArrowsInLineVertical";
+import { ArrowsInSimple as ArrowsInSimpleBase } from "@phosphor-icons/react/dist/ssr/ArrowsInSimple";
 import { ArrowsOut as ArrowsOutBase } from "@phosphor-icons/react/dist/ssr/ArrowsOut";
+import { ArrowsOutLineVertical as ArrowsOutLineVerticalBase } from "@phosphor-icons/react/dist/ssr/ArrowsOutLineVertical";
 import { ArrowsSplit as ArrowsSplitBase } from "@phosphor-icons/react/dist/ssr/ArrowsSplit";
+import { Asterisk as AsteriskBase } from "@phosphor-icons/react/dist/ssr/Asterisk";
 import { At as AtBase } from "@phosphor-icons/react/dist/ssr/At";
 import { Bell as BellBase } from "@phosphor-icons/react/dist/ssr/Bell";
 import { Binary as BinaryBase } from "@phosphor-icons/react/dist/ssr/Binary";
@@ -65,12 +69,15 @@ import { CircleNotch as CircleNotchBase } from "@phosphor-icons/react/dist/ssr/C
 import { CheckCircle as CheckCircleBase } from "@phosphor-icons/react/dist/ssr/CheckCircle";
 import { Checks as ChecksBase } from "@phosphor-icons/react/dist/ssr/Checks";
 import { Clock as ClockBase } from "@phosphor-icons/react/dist/ssr/Clock";
+import { ClockCountdown as ClockCountdownBase } from "@phosphor-icons/react/dist/ssr/ClockCountdown";
 import { ClockCounterClockwise as ClockCounterClockwiseBase } from "@phosphor-icons/react/dist/ssr/ClockCounterClockwise";
 import { Code as CodeBase } from "@phosphor-icons/react/dist/ssr/Code";
 import { Coins as CoinsBase } from "@phosphor-icons/react/dist/ssr/Coins";
 import { Columns as ColumnsBase } from "@phosphor-icons/react/dist/ssr/Columns";
 import { Compass as CompassBase } from "@phosphor-icons/react/dist/ssr/Compass";
 import { Copy as CopyBase } from "@phosphor-icons/react/dist/ssr/Copy";
+import { CopySimple as CopySimpleBase } from "@phosphor-icons/react/dist/ssr/CopySimple";
+import { Power as PowerBase } from "@phosphor-icons/react/dist/ssr/Power";
 import { Cpu as CpuBase } from "@phosphor-icons/react/dist/ssr/Cpu";
 import { CreditCard as CreditCardBase } from "@phosphor-icons/react/dist/ssr/CreditCard";
 import { Crosshair as CrosshairBase } from "@phosphor-icons/react/dist/ssr/Crosshair";
@@ -80,6 +87,7 @@ import { CubeTransparent as CubeTransparentBase } from "@phosphor-icons/react/di
 import { CursorText as CursorTextBase } from "@phosphor-icons/react/dist/ssr/CursorText";
 import { Database as DatabaseBase } from "@phosphor-icons/react/dist/ssr/Database";
 import { Cloud as CloudBase } from "@phosphor-icons/react/dist/ssr/Cloud";
+import { CloudArrowDown as CloudArrowDownBase } from "@phosphor-icons/react/dist/ssr/CloudArrowDown";
 import { Desktop as DesktopBase } from "@phosphor-icons/react/dist/ssr/Desktop";
 import { DeviceMobile as DeviceMobileBase } from "@phosphor-icons/react/dist/ssr/DeviceMobile";
 import { Devices as DevicesBase } from "@phosphor-icons/react/dist/ssr/Devices";
@@ -89,9 +97,11 @@ import { DotsThree as DotsThreeBase } from "@phosphor-icons/react/dist/ssr/DotsT
 import { DownloadSimple as DownloadSimpleBase } from "@phosphor-icons/react/dist/ssr/DownloadSimple";
 import { Engine as EngineBase } from "@phosphor-icons/react/dist/ssr/Engine";
 import { Envelope as EnvelopeBase } from "@phosphor-icons/react/dist/ssr/Envelope";
+import { EnvelopeOpen as EnvelopeOpenBase } from "@phosphor-icons/react/dist/ssr/EnvelopeOpen";
 import { Eraser as EraserBase } from "@phosphor-icons/react/dist/ssr/Eraser";
 import { Export as ExportBase } from "@phosphor-icons/react/dist/ssr/Export";
 import { Eye as EyeBase } from "@phosphor-icons/react/dist/ssr/Eye";
+import { EyeSlash as EyeSlashBase } from "@phosphor-icons/react/dist/ssr/EyeSlash";
 import { FadersHorizontal as FadersHorizontalBase } from "@phosphor-icons/react/dist/ssr/FadersHorizontal";
 import { FastForward as FastForwardBase } from "@phosphor-icons/react/dist/ssr/FastForward";
 import { Feather as FeatherBase } from "@phosphor-icons/react/dist/ssr/Feather";
@@ -131,7 +141,6 @@ import { Folders as FoldersBase } from "@phosphor-icons/react/dist/ssr/Folders";
 import { GoogleChromeLogo as GoogleChromeLogoBase } from "@phosphor-icons/react/dist/ssr/GoogleChromeLogo";
 import { GraduationCap as GraduationCapBase } from "@phosphor-icons/react/dist/ssr/GraduationCap";
 import { Highlighter as HighlighterBase } from "@phosphor-icons/react/dist/ssr/Highlighter";
-import { Kanban as KanbanBase } from "@phosphor-icons/react/dist/ssr/Kanban";
 import { ListBullets as ListBulletsBase } from "@phosphor-icons/react/dist/ssr/ListBullets";
 import { FolderPlus as FolderPlusBase } from "@phosphor-icons/react/dist/ssr/FolderPlus";
 import { Funnel as FunnelBase } from "@phosphor-icons/react/dist/ssr/Funnel";
@@ -151,6 +160,9 @@ import { GitPullRequest as GitPullRequestBase } from "@phosphor-icons/react/dist
 import { LinkSimple as LinkSimpleBase } from "@phosphor-icons/react/dist/ssr/LinkSimple";
 import { Palette as PaletteBase } from "@phosphor-icons/react/dist/ssr/Palette";
 import { TextB as TextBBase } from "@phosphor-icons/react/dist/ssr/TextB";
+import { TextHOne as TextHOneBase } from "@phosphor-icons/react/dist/ssr/TextHOne";
+import { TextHTwo as TextHTwoBase } from "@phosphor-icons/react/dist/ssr/TextHTwo";
+import { TextHThree as TextHThreeBase } from "@phosphor-icons/react/dist/ssr/TextHThree";
 import { TextItalic as TextItalicBase } from "@phosphor-icons/react/dist/ssr/TextItalic";
 import { LinkBreak as LinkBreakBase } from "@phosphor-icons/react/dist/ssr/LinkBreak";
 import { ListNumbers as ListNumbersBase } from "@phosphor-icons/react/dist/ssr/ListNumbers";
@@ -158,6 +170,7 @@ import { Globe as GlobeBase } from "@phosphor-icons/react/dist/ssr/Globe";
 import { GridFour as GridFourBase } from "@phosphor-icons/react/dist/ssr/GridFour";
 import { HardDrive as HardDriveBase } from "@phosphor-icons/react/dist/ssr/HardDrive";
 import { HardDrives as HardDrivesBase } from "@phosphor-icons/react/dist/ssr/HardDrives";
+import { HandPointing as HandPointingBase } from "@phosphor-icons/react/dist/ssr/HandPointing";
 import { Hash as HashBase } from "@phosphor-icons/react/dist/ssr/Hash";
 import { Headphones as HeadphonesBase } from "@phosphor-icons/react/dist/ssr/Headphones";
 import { Hourglass as HourglassBase } from "@phosphor-icons/react/dist/ssr/Hourglass";
@@ -171,6 +184,7 @@ import { Lightning as LightningBase } from "@phosphor-icons/react/dist/ssr/Light
 import { List as ListBase } from "@phosphor-icons/react/dist/ssr/List";
 import { ListChecks as ListChecksBase } from "@phosphor-icons/react/dist/ssr/ListChecks";
 import { Lock as LockBase } from "@phosphor-icons/react/dist/ssr/Lock";
+import { LockKey as LockKeyBase } from "@phosphor-icons/react/dist/ssr/LockKey";
 import { MagicWand as MagicWandBase } from "@phosphor-icons/react/dist/ssr/MagicWand";
 import { MagnifyingGlass as MagnifyingGlassBase } from "@phosphor-icons/react/dist/ssr/MagnifyingGlass";
 import { MagnifyingGlassMinus as MagnifyingGlassMinusBase } from "@phosphor-icons/react/dist/ssr/MagnifyingGlassMinus";
@@ -184,7 +198,6 @@ import { Package as PackageBase } from "@phosphor-icons/react/dist/ssr/Package";
 import { PaperPlaneTilt as PaperPlaneTiltBase } from "@phosphor-icons/react/dist/ssr/PaperPlaneTilt";
 import { Paragraph as ParagraphBase } from "@phosphor-icons/react/dist/ssr/Paragraph";
 import { Pause as PauseBase } from "@phosphor-icons/react/dist/ssr/Pause";
-import { NotePencil as NotePencilBase } from "@phosphor-icons/react/dist/ssr/NotePencil";
 import { PencilSimple as PencilSimpleBase } from "@phosphor-icons/react/dist/ssr/PencilSimple";
 import { PencilSimpleLine as PencilSimpleLineBase } from "@phosphor-icons/react/dist/ssr/PencilSimpleLine";
 import { Play as PlayBase } from "@phosphor-icons/react/dist/ssr/Play";
@@ -199,6 +212,8 @@ import { Repeat as RepeatBase } from "@phosphor-icons/react/dist/ssr/Repeat";
 import { Robot as RobotBase } from "@phosphor-icons/react/dist/ssr/Robot";
 import { RocketLaunch as RocketLaunchBase } from "@phosphor-icons/react/dist/ssr/RocketLaunch";
 import { Rows as RowsBase } from "@phosphor-icons/react/dist/ssr/Rows";
+import { RowsPlusBottom as RowsPlusBottomBase } from "@phosphor-icons/react/dist/ssr/RowsPlusBottom";
+import { RowsPlusTop as RowsPlusTopBase } from "@phosphor-icons/react/dist/ssr/RowsPlusTop";
 import { Scroll as ScrollBase } from "@phosphor-icons/react/dist/ssr/Scroll";
 import { SealCheck as SealCheckBase } from "@phosphor-icons/react/dist/ssr/SealCheck";
 import { Shapes as ShapesBase } from "@phosphor-icons/react/dist/ssr/Shapes";
@@ -213,12 +228,15 @@ import { SignOut as SignOutBase } from "@phosphor-icons/react/dist/ssr/SignOut";
 import { SkipBack as SkipBackBase } from "@phosphor-icons/react/dist/ssr/SkipBack";
 import { SlackLogo as SlackLogoBase } from "@phosphor-icons/react/dist/ssr/SlackLogo";
 import { SlidersHorizontal as SlidersHorizontalBase } from "@phosphor-icons/react/dist/ssr/SlidersHorizontal";
+import { SortAscending as SortAscendingBase } from "@phosphor-icons/react/dist/ssr/SortAscending";
+import { SortDescending as SortDescendingBase } from "@phosphor-icons/react/dist/ssr/SortDescending";
 import { Sparkle as SparkleBase } from "@phosphor-icons/react/dist/ssr/Sparkle";
 import { SpeakerHigh as SpeakerHighBase } from "@phosphor-icons/react/dist/ssr/SpeakerHigh";
 import { SpeakerSlash as SpeakerSlashBase } from "@phosphor-icons/react/dist/ssr/SpeakerSlash";
 import { Square as SquareBase } from "@phosphor-icons/react/dist/ssr/Square";
 import { SquaresFour as SquaresFourBase } from "@phosphor-icons/react/dist/ssr/SquaresFour";
 import { Stack as StackBase } from "@phosphor-icons/react/dist/ssr/Stack";
+import { Star as StarBase } from "@phosphor-icons/react/dist/ssr/Star";
 import { Storefront as StorefrontBase } from "@phosphor-icons/react/dist/ssr/Storefront";
 import { Sun as SunBase } from "@phosphor-icons/react/dist/ssr/Sun";
 import { Table as TableBase } from "@phosphor-icons/react/dist/ssr/Table";
@@ -227,6 +245,7 @@ import { Target as TargetBase } from "@phosphor-icons/react/dist/ssr/Target";
 import { Terminal as TerminalBase } from "@phosphor-icons/react/dist/ssr/Terminal";
 import { TerminalWindow as TerminalWindowBase } from "@phosphor-icons/react/dist/ssr/TerminalWindow";
 import { TextAlignLeft as TextAlignLeftBase } from "@phosphor-icons/react/dist/ssr/TextAlignLeft";
+import { TextAa as TextAaBase } from "@phosphor-icons/react/dist/ssr/TextAa";
 import { TextT as TextTBase } from "@phosphor-icons/react/dist/ssr/TextT";
 import { Thermometer as ThermometerBase } from "@phosphor-icons/react/dist/ssr/Thermometer";
 import { Timer as TimerBase } from "@phosphor-icons/react/dist/ssr/Timer";
@@ -239,6 +258,7 @@ import { TrendUp as TrendUpBase } from "@phosphor-icons/react/dist/ssr/TrendUp";
 import { Trophy as TrophyBase } from "@phosphor-icons/react/dist/ssr/Trophy";
 import { UploadSimple as UploadSimpleBase } from "@phosphor-icons/react/dist/ssr/UploadSimple";
 import { User as UserBase } from "@phosphor-icons/react/dist/ssr/User";
+import { UserMinus as UserMinusBase } from "@phosphor-icons/react/dist/ssr/UserMinus";
 import { UserCircle as UserCircleBase } from "@phosphor-icons/react/dist/ssr/UserCircle";
 import { UserPlus as UserPlusBase } from "@phosphor-icons/react/dist/ssr/UserPlus";
 import { Users as UsersBase } from "@phosphor-icons/react/dist/ssr/Users";
@@ -249,6 +269,7 @@ import { WarningOctagon as WarningOctagonBase } from "@phosphor-icons/react/dist
 import { Wrench as WrenchBase } from "@phosphor-icons/react/dist/ssr/Wrench";
 import { X as XBase } from "@phosphor-icons/react/dist/ssr/X";
 import { XCircle as XCircleBase } from "@phosphor-icons/react/dist/ssr/XCircle";
+import { XSquare as XSquareBase } from "@phosphor-icons/react/dist/ssr/XSquare";
 
 /** Bind `weight="bold"` as this icon's default; a caller's own `weight` wins. */
 function bold(Base: Icon): Icon {
@@ -260,6 +281,7 @@ function bold(Base: Icon): Icon {
 }
 
 export const AppleLogo = /* @__PURE__ */ bold(AppleLogoBase);
+export const Archive = /* @__PURE__ */ bold(ArchiveBase);
 export const ArrowBendDownRight = /* @__PURE__ */ bold(ArrowBendDownRightBase);
 export const ArrowClockwise = /* @__PURE__ */ bold(ArrowClockwiseBase);
 export const ArrowCounterClockwise = /* @__PURE__ */ bold(ArrowCounterClockwiseBase);
@@ -274,8 +296,11 @@ export const ArrowsClockwise = /* @__PURE__ */ bold(ArrowsClockwiseBase);
 export const ArrowsDownUp = /* @__PURE__ */ bold(ArrowsDownUpBase);
 export const ArrowsIn = /* @__PURE__ */ bold(ArrowsInBase);
 export const ArrowsInLineVertical = /* @__PURE__ */ bold(ArrowsInLineVerticalBase);
+export const ArrowsInSimple = /* @__PURE__ */ bold(ArrowsInSimpleBase);
 export const ArrowsOut = /* @__PURE__ */ bold(ArrowsOutBase);
+export const ArrowsOutLineVertical = /* @__PURE__ */ bold(ArrowsOutLineVerticalBase);
 export const ArrowsSplit = /* @__PURE__ */ bold(ArrowsSplitBase);
+export const Asterisk = /* @__PURE__ */ bold(AsteriskBase);
 export const At = /* @__PURE__ */ bold(AtBase);
 export const Bell = /* @__PURE__ */ bold(BellBase);
 export const Binary = /* @__PURE__ */ bold(BinaryBase);
@@ -300,7 +325,14 @@ export const ChatsCircle = /* @__PURE__ */ bold(ChatsCircleBase);
 export const CircleNotch = /* @__PURE__ */ bold(CircleNotchBase);
 // The Hairline check, Skynet's own mark for "done": one thin stroke. The Mac app's startup timeline keeps the older Feather check.
 export const Check: Icon = /* @__PURE__ */ forwardRef<SVGSVGElement, IconProps>(function Check(
-  { size = "1em", color = "currentColor", weight: _weight, mirrored: _mirrored, alt: _alt, ...props },
+  {
+    size = "1em",
+    color = "currentColor",
+    weight: _weight,
+    mirrored: _mirrored,
+    alt: _alt,
+    ...props
+  },
   ref,
 ) {
   return createElement(
@@ -323,12 +355,15 @@ export const Check: Icon = /* @__PURE__ */ forwardRef<SVGSVGElement, IconProps>(
 export const CheckCircle = /* @__PURE__ */ bold(CheckCircleBase);
 export const Checks = /* @__PURE__ */ bold(ChecksBase);
 export const Clock = /* @__PURE__ */ bold(ClockBase);
+export const ClockCountdown = /* @__PURE__ */ bold(ClockCountdownBase);
 export const ClockCounterClockwise = /* @__PURE__ */ bold(ClockCounterClockwiseBase);
 export const Code = /* @__PURE__ */ bold(CodeBase);
 export const Coins = /* @__PURE__ */ bold(CoinsBase);
 export const Columns = /* @__PURE__ */ bold(ColumnsBase);
 export const Compass = /* @__PURE__ */ bold(CompassBase);
 export const Copy = /* @__PURE__ */ bold(CopyBase);
+export const CopySimple = /* @__PURE__ */ bold(CopySimpleBase);
+export const Power = /* @__PURE__ */ bold(PowerBase);
 export const Cpu = /* @__PURE__ */ bold(CpuBase);
 export const CreditCard = /* @__PURE__ */ bold(CreditCardBase);
 export const Crosshair = /* @__PURE__ */ bold(CrosshairBase);
@@ -338,6 +373,7 @@ export const CubeTransparent = /* @__PURE__ */ bold(CubeTransparentBase);
 export const CursorText = /* @__PURE__ */ bold(CursorTextBase);
 export const Database = /* @__PURE__ */ bold(DatabaseBase);
 export const Cloud = /* @__PURE__ */ bold(CloudBase);
+export const CloudArrowDown = /* @__PURE__ */ bold(CloudArrowDownBase);
 export const Desktop = /* @__PURE__ */ bold(DesktopBase);
 export const DeviceMobile = /* @__PURE__ */ bold(DeviceMobileBase);
 export const Devices = /* @__PURE__ */ bold(DevicesBase);
@@ -347,9 +383,11 @@ export const DotsThree = /* @__PURE__ */ bold(DotsThreeBase);
 export const DownloadSimple = /* @__PURE__ */ bold(DownloadSimpleBase);
 export const Engine = /* @__PURE__ */ bold(EngineBase);
 export const Envelope = /* @__PURE__ */ bold(EnvelopeBase);
+export const EnvelopeOpen = /* @__PURE__ */ bold(EnvelopeOpenBase);
 export const Eraser = /* @__PURE__ */ bold(EraserBase);
 export const Export = /* @__PURE__ */ bold(ExportBase);
 export const Eye = /* @__PURE__ */ bold(EyeBase);
+export const EyeSlash = /* @__PURE__ */ bold(EyeSlashBase);
 export const FadersHorizontal = /* @__PURE__ */ bold(FadersHorizontalBase);
 export const FastForward = /* @__PURE__ */ bold(FastForwardBase);
 export const Feather = /* @__PURE__ */ bold(FeatherBase);
@@ -389,7 +427,6 @@ export const Folders = /* @__PURE__ */ bold(FoldersBase);
 export const GoogleChromeLogo = /* @__PURE__ */ bold(GoogleChromeLogoBase);
 export const GraduationCap = /* @__PURE__ */ bold(GraduationCapBase);
 export const Highlighter = /* @__PURE__ */ bold(HighlighterBase);
-export const Kanban = /* @__PURE__ */ bold(KanbanBase);
 export const ListBullets = /* @__PURE__ */ bold(ListBulletsBase);
 export const FolderPlus = /* @__PURE__ */ bold(FolderPlusBase);
 export const Funnel = /* @__PURE__ */ bold(FunnelBase);
@@ -404,14 +441,31 @@ export const GitCommit = /* @__PURE__ */ bold(GitCommitBase);
 // The fork action draws one line that curves into two arrows, not the git fork
 // glyph. Phosphor has no such icon, so it uses the bold weight's 256 grid and stroke.
 export const GitFork: Icon = /* @__PURE__ */ (() => {
-  const Fork = forwardRef<SVGSVGElement, IconProps>(({ size = "1em", color = "currentColor", weight: _weight, mirrored, children, ...props }, ref) =>
-    createElement(
-      "svg",
-      { ref, xmlns: "http://www.w3.org/2000/svg", width: size, height: size, viewBox: "0 0 256 256", fill: "none", stroke: color, strokeWidth: 24, strokeLinecap: "round", strokeLinejoin: "round", transform: mirrored ? "scale(-1, 1)" : undefined, ...props },
-      children,
-      createElement("path", { d: "M32 128h48c48 0 56-64 128-64M80 128c48 0 56 64 128 64" }),
-      createElement("path", { d: "M184 32l32 32-32 32M184 160l32 32-32 32" }),
-    ),
+  const Fork = forwardRef<SVGSVGElement, IconProps>(
+    (
+      { size = "1em", color = "currentColor", weight: _weight, mirrored, children, ...props },
+      ref,
+    ) =>
+      createElement(
+        "svg",
+        {
+          ref,
+          xmlns: "http://www.w3.org/2000/svg",
+          width: size,
+          height: size,
+          viewBox: "0 0 256 256",
+          fill: "none",
+          stroke: color,
+          strokeWidth: 24,
+          strokeLinecap: "round",
+          strokeLinejoin: "round",
+          transform: mirrored ? "scale(-1, 1)" : undefined,
+          ...props,
+        },
+        children,
+        createElement("path", { d: "M32 128h48c48 0 56-64 128-64M80 128c48 0 56 64 128 64" }),
+        createElement("path", { d: "M184 32l32 32-32 32M184 160l32 32-32 32" }),
+      ),
   );
   Fork.displayName = "GitFork";
   return Fork as Icon;
@@ -424,6 +478,9 @@ export const GitPullRequest = /* @__PURE__ */ bold(GitPullRequestBase);
 export const LinkSimple = /* @__PURE__ */ bold(LinkSimpleBase);
 export const Palette = /* @__PURE__ */ bold(PaletteBase);
 export const TextB = /* @__PURE__ */ bold(TextBBase);
+export const TextHOne = /* @__PURE__ */ bold(TextHOneBase);
+export const TextHTwo = /* @__PURE__ */ bold(TextHTwoBase);
+export const TextHThree = /* @__PURE__ */ bold(TextHThreeBase);
 export const TextItalic = /* @__PURE__ */ bold(TextItalicBase);
 export const LinkBreak = /* @__PURE__ */ bold(LinkBreakBase);
 export const ListNumbers = /* @__PURE__ */ bold(ListNumbersBase);
@@ -431,6 +488,7 @@ export const Globe = /* @__PURE__ */ bold(GlobeBase);
 export const GridFour = /* @__PURE__ */ bold(GridFourBase);
 export const HardDrive = /* @__PURE__ */ bold(HardDriveBase);
 export const HardDrives = /* @__PURE__ */ bold(HardDrivesBase);
+export const HandPointing = /* @__PURE__ */ bold(HandPointingBase);
 export const Hash = /* @__PURE__ */ bold(HashBase);
 export const Headphones = /* @__PURE__ */ bold(HeadphonesBase);
 export const Hourglass = /* @__PURE__ */ bold(HourglassBase);
@@ -444,6 +502,7 @@ export const Lightning = /* @__PURE__ */ bold(LightningBase);
 export const List = /* @__PURE__ */ bold(ListBase);
 export const ListChecks = /* @__PURE__ */ bold(ListChecksBase);
 export const Lock = /* @__PURE__ */ bold(LockBase);
+export const LockKey = /* @__PURE__ */ bold(LockKeyBase);
 export const MagicWand = /* @__PURE__ */ bold(MagicWandBase);
 export const MagnifyingGlass = /* @__PURE__ */ bold(MagnifyingGlassBase);
 export const MagnifyingGlassMinus = /* @__PURE__ */ bold(MagnifyingGlassMinusBase);
@@ -457,7 +516,6 @@ export const Package = /* @__PURE__ */ bold(PackageBase);
 export const PaperPlaneTilt = /* @__PURE__ */ bold(PaperPlaneTiltBase);
 export const Paragraph = /* @__PURE__ */ bold(ParagraphBase);
 export const Pause = /* @__PURE__ */ bold(PauseBase);
-export const NotePencil = /* @__PURE__ */ bold(NotePencilBase);
 export const PencilSimple = /* @__PURE__ */ bold(PencilSimpleBase);
 export const PencilSimpleLine = /* @__PURE__ */ bold(PencilSimpleLineBase);
 export const Play = /* @__PURE__ */ bold(PlayBase);
@@ -472,6 +530,8 @@ export const Repeat = /* @__PURE__ */ bold(RepeatBase);
 export const Robot = /* @__PURE__ */ bold(RobotBase);
 export const RocketLaunch = /* @__PURE__ */ bold(RocketLaunchBase);
 export const Rows = /* @__PURE__ */ bold(RowsBase);
+export const RowsPlusBottom = /* @__PURE__ */ bold(RowsPlusBottomBase);
+export const RowsPlusTop = /* @__PURE__ */ bold(RowsPlusTopBase);
 export const Scroll = /* @__PURE__ */ bold(ScrollBase);
 export const SealCheck = /* @__PURE__ */ bold(SealCheckBase);
 export const Shapes = /* @__PURE__ */ bold(ShapesBase);
@@ -486,12 +546,15 @@ export const SignOut = /* @__PURE__ */ bold(SignOutBase);
 export const SkipBack = /* @__PURE__ */ bold(SkipBackBase);
 export const SlackLogo = /* @__PURE__ */ bold(SlackLogoBase);
 export const SlidersHorizontal = /* @__PURE__ */ bold(SlidersHorizontalBase);
+export const SortAscending = /* @__PURE__ */ bold(SortAscendingBase);
+export const SortDescending = /* @__PURE__ */ bold(SortDescendingBase);
 export const Sparkle = /* @__PURE__ */ bold(SparkleBase);
 export const SpeakerHigh = /* @__PURE__ */ bold(SpeakerHighBase);
 export const SpeakerSlash = /* @__PURE__ */ bold(SpeakerSlashBase);
 export const Square = /* @__PURE__ */ bold(SquareBase);
 export const SquaresFour = /* @__PURE__ */ bold(SquaresFourBase);
 export const Stack = /* @__PURE__ */ bold(StackBase);
+export const Star = /* @__PURE__ */ bold(StarBase);
 export const Storefront = /* @__PURE__ */ bold(StorefrontBase);
 export const Sun = /* @__PURE__ */ bold(SunBase);
 export const Table = /* @__PURE__ */ bold(TableBase);
@@ -500,6 +563,7 @@ export const Target = /* @__PURE__ */ bold(TargetBase);
 export const Terminal = /* @__PURE__ */ bold(TerminalBase);
 export const TerminalWindow = /* @__PURE__ */ bold(TerminalWindowBase);
 export const TextAlignLeft = /* @__PURE__ */ bold(TextAlignLeftBase);
+export const TextAa = /* @__PURE__ */ bold(TextAaBase);
 export const TextT = /* @__PURE__ */ bold(TextTBase);
 export const Thermometer = /* @__PURE__ */ bold(ThermometerBase);
 export const Timer = /* @__PURE__ */ bold(TimerBase);
@@ -512,6 +576,7 @@ export const TrendUp = /* @__PURE__ */ bold(TrendUpBase);
 export const Trophy = /* @__PURE__ */ bold(TrophyBase);
 export const UploadSimple = /* @__PURE__ */ bold(UploadSimpleBase);
 export const User = /* @__PURE__ */ bold(UserBase);
+export const UserMinus = /* @__PURE__ */ bold(UserMinusBase);
 export const UserCircle = /* @__PURE__ */ bold(UserCircleBase);
 export const UserPlus = /* @__PURE__ */ bold(UserPlusBase);
 export const Users = /* @__PURE__ */ bold(UsersBase);
@@ -522,18 +587,28 @@ export const WarningOctagon = /* @__PURE__ */ bold(WarningOctagonBase);
 export const Wrench = /* @__PURE__ */ bold(WrenchBase);
 export const X = /* @__PURE__ */ bold(XBase);
 export const XCircle = /* @__PURE__ */ bold(XCircleBase);
+export const XSquare = /* @__PURE__ */ bold(XSquareBase);
 
 // Phosphor has one robot only, so the agent and its subagents share this own drawing: a humanoid
 // bust with a visor. It is drawn at Phosphor's bold stroke, and every weight draws the same shape.
 const agentRobotShape = createElement(
   "g",
-  { fill: "none", stroke: "currentColor", strokeWidth: 22, strokeLinecap: "round", strokeLinejoin: "round" },
+  {
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 22,
+    strokeLinecap: "round",
+    strokeLinejoin: "round",
+  },
   createElement("circle", { cx: 128, cy: 88, r: 54 }),
   createElement("line", { x1: 100, y1: 88, x2: 156, y2: 88, strokeWidth: 26 }),
   createElement("path", { d: "M40 232a88 72 0 0 1 176 0" }),
 );
 const agentRobotWeights = new Map<IconWeight, ReturnType<typeof createElement>>(
-  (["thin", "light", "regular", "bold", "fill", "duotone"] as const).map((w) => [w, agentRobotShape]),
+  (["thin", "light", "regular", "bold", "fill", "duotone"] as const).map((w) => [
+    w,
+    agentRobotShape,
+  ]),
 );
 /** The agent and subagents icon. */
 export const AgentRobot: Icon = forwardRef<SVGSVGElement, IconProps>((props, ref) =>

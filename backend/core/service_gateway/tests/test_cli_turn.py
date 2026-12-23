@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -37,7 +38,7 @@ from core.local.chat_providers.base import (
     TurnCompleted,
 )
 from core.models import ModelConfig
-from core.service_gateway.agents import cli_turn, generalist
+from core.service_gateway.agents import cli_turn, deferred_tools, generalist
 from core.service_gateway.agents.agent_program import SUBMIT_TOOL
 from core.service_gateway.agents.approval_choices import ApprovalChoice
 from core.service_gateway.agents.generalist import (
@@ -321,6 +322,7 @@ async def test_a_turn_maps_the_provider_events_to_chat_events(monkeypatch: pytes
         {"event": "reasoning_patch", "data": {"chunk": "hm"}},
         {"event": "message_patch", "data": {"chunk": "Let me look."}},
         {"event": "message_reset", "data": {}},
+        {"event": "message_patch", "data": {"chunk": "Let me look.", "phase": "commentary"}},
         {
             "event": "tool_start",
             "data": {
@@ -1287,3 +1289,183 @@ async def test_a_turn_that_crashes_forgets_the_chats_cli_session(
     with pytest.raises(BaseException, match=r"stream broke|unhandled errors"):
         await _turn(_program(), tmp_path, [])
     assert not state.exists() or json.loads(state.read_text()).get("resume_id") is None
+
+
+async def _serve_large_list(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capabilities: frozenset[str], use: Callable[..., Awaitable[None]]
+) -> None:
+    """Run a turn whose tool list is over the limit, and use its MCP server as a CLI does.
+
+    Args:
+        monkeypatch: Installs the fake provider and lowers the size limit.
+        tmp_path: The chat's folder.
+        capabilities: The fake CLI's capabilities.
+        use: Gets a client session of the parent and one of a subagent.
+    """
+
+    @asynccontextmanager
+    async def connect(url: str, token: str) -> AsyncGenerator[ClientSession]:
+        """Open an MCP session.
+
+        Args:
+            url: The MCP endpoint.
+            token: The bearer token.
+
+        Yields:
+            The session.
+        """
+        async with (
+            httpx.AsyncClient(headers={"Authorization": f"Bearer {token}"}, timeout=60) as client,
+            streamable_http_client(url, http_client=client) as (read, write, _),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            yield session
+
+    async def script(config: SessionConfig, _provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Use both endpoints, then end the turn.
+
+        Args:
+            config: Holds the MCP endpoint.
+            _provider: Unused.
+
+        Yields:
+            The end of the turn.
+        """
+        assert config.mcp is not None
+        child_url = subagent_mcp_url(config.mcp.url, "call|sub/1")
+        async with connect(config.mcp.url, config.mcp.token) as parent, connect(child_url, config.mcp.token) as child:
+            await use(parent, child)
+        yield TextDelta("Done.")
+        yield TurnCompleted(resume_id=None, stop_reason="end_turn")
+
+    def async_tool(name: str) -> dspy.Tool:
+        """Build an async tool that returns its name, as the approval wrapper expects.
+
+        Args:
+            name: The tool name.
+
+        Returns:
+            The tool.
+        """
+
+        async def run() -> str:
+            """Return the tool name.
+
+            Returns:
+                The name.
+            """
+            return name
+
+        return dspy.Tool(func=run, name=name, desc="d", args={}, arg_types={}, arg_desc={})
+
+    monkeypatch.setattr(deferred_tools, "_LIMIT_CHARS", 0)
+    factory = _install(monkeypatch, script)
+    monkeypatch.setattr(factory, "capabilities", capabilities)
+    emit = tag_parent(lambda _event: None)
+    wrapped = [
+        _wrap_tool_with_approval(
+            async_tool(name),
+            trust_mode="full_access",
+            registry=ApprovalRegistry(),
+            emit=emit,
+            outer_loop=asyncio.get_running_loop(),
+            authoring_flag=_TurnAuthoringFlag(),
+            approval_owner="alice",
+        )
+        for name in ("share_plan", "request_secret", "list_jobs")
+    ]
+    reply = await cli_turn.run_host_cli_turn(
+        _program(*wrapped),
+        model="fake/m1",
+        cwd=tmp_path,
+        mode=ChatMode.FULL_ACCESS,
+        system_prompt="Be brief.",
+        history=[],
+        fields={"user_message": "hi"},
+        state_file=tmp_path / "cli-session.json",
+        emit=emit,
+        approve=_never,
+        subagent_excluded=SUBAGENT_EXCLUDED_TOOLS,
+        subagent_prompt="Help.",
+    )
+    assert reply == "Done."
+
+
+async def test_a_cli_with_its_own_search_gets_marked_tools(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A CLI that defers tools itself lists all tools, and the mark tells it which ones can wait.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    marks: dict[str, Any] = {}
+
+    async def use(parent: ClientSession, _child: ClientSession) -> None:
+        """Read the marks.
+
+        Args:
+            parent: The parent's session.
+            _child: Unused.
+        """
+        marks.update({tool.name: tool.meta for tool in (await parent.list_tools()).tools})
+
+    await _serve_large_list(monkeypatch, tmp_path, frozenset({"tool_search"}), use)
+
+    waits = {"anthropic/alwaysLoad": False}
+    assert marks == {"share_plan": None, "request_secret": waits, "list_jobs": waits}
+
+
+async def test_a_cli_without_a_search_finds_and_calls_tools_by_proxy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Such a CLI lists the core tools and two proxies; a subagent cannot reach an excluded tool through them.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    seen: dict[str, Any] = {}
+
+    async def text(session: ClientSession, name: str, args: dict[str, Any]) -> str:
+        """Call a tool and read its text.
+
+        Args:
+            session: The MCP session.
+            name: The tool.
+            args: Its arguments.
+
+        Returns:
+            The result text.
+        """
+        content = (await session.call_tool(name, args)).content[0]
+        assert isinstance(content, types.TextContent)
+        return content.text
+
+    async def use(parent: ClientSession, child: ClientSession) -> None:
+        """Search and call from both sessions.
+
+        Args:
+            parent: The parent's session.
+            child: The subagent's session.
+        """
+        seen["parent"] = {tool.name for tool in (await parent.list_tools()).tools}
+        listed = {tool.name: tool.description or "" for tool in (await child.list_tools()).tools}
+        seen["child"] = set(listed)
+        seen["child_search"] = listed["tool_search"]
+        seen["found"] = await text(parent, "tool_search", {"query": "jobs"})
+        seen["called"] = await text(parent, "call_tool", {"name": "list_jobs", "arguments": {}})
+        seen["child_found"] = await text(child, "tool_search", {"query": "select:request_secret"})
+        seen["child_refused"] = await text(child, "call_tool", {"name": "request_secret", "arguments": {}})
+        seen["child_called"] = await text(child, "call_tool", {"name": "list_jobs", "arguments": {}})
+
+    await _serve_large_list(monkeypatch, tmp_path, frozenset(), use)
+
+    assert seen["parent"] == {"share_plan", "tool_search", "call_tool"}
+    assert seen["child"] == {"tool_search", "call_tool"}
+    assert "request_secret" not in seen["child_search"]
+    assert '"name": "list_jobs"' in seen["found"]
+    assert seen["called"] == "list_jobs"
+    assert seen["child_found"].startswith("No tool matches.")
+    assert seen["child_refused"].startswith("Unknown tool: request_secret.")
+    assert seen["child_called"] == "list_jobs"

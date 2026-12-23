@@ -22,6 +22,11 @@ export interface SlashOption {
 export interface SlashCommand {
   /** The name after the slash, as Pi spells it. */
   name: string;
+  /**
+   * Other names a typed call matches, e.g. Pi's "/session" for "/chat". The
+   * menu lists only `name`, so one command never shows twice.
+   */
+  aliases?: readonly string[];
   description: string;
   /** Shown after the name in the menu, e.g. "<model>"; absent when the command takes no argument. */
   argHint?: string;
@@ -73,11 +78,15 @@ export function parseSlashCommand(
 ): { command: SlashCommand; arg: string } | null {
   const match = CALL.exec(text.trim());
   if (!match) return null;
-  const name = match[1]!.toLowerCase();
-  const command = commands.find((c) => c.name === name);
+  const command = findCommand(commands, match[1]!.toLowerCase());
   if (!command) return null;
   const arg = (match[2] ?? "").trim();
   return arg && !command.argHint ? null : { command, arg };
+}
+
+/** The command a typed name calls, by its name or one of its aliases. */
+function findCommand(commands: readonly SlashCommand[], name: string): SlashCommand | undefined {
+  return commands.find((c) => c.name === name || c.aliases?.includes(name));
 }
 
 /**
@@ -108,7 +117,7 @@ export function slashMenu(text: string, commands: readonly SlashCommand[]): Slas
     const items = commands.filter((c) => !c.hidden && c.name.startsWith(typed));
     return items.length ? { kind: "commands", items } : null;
   }
-  const command = commands.find((c) => c.name === text.slice(1, space).toLowerCase());
+  const command = findCommand(commands, text.slice(1, space).toLowerCase());
   if (!command?.options?.length || command.hidden) return null;
   const menu = optionsMenu(command, text.slice(space));
   // An empty labelsOnly menu stays open, so its no-match line shows that the

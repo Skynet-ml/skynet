@@ -56,6 +56,8 @@ function copyStatic() {
   fs.mkdirSync(rendererOut, { recursive: true });
   fs.copyFileSync(path.join(desktopDir, "src/renderer/index.html"), path.join(rendererOut, "index.html"));
   fs.copyFileSync(path.join(desktopDir, "src/renderer/onboarding.css"), path.join(rendererOut, "onboarding.css"));
+  fs.copyFileSync(path.join(desktopDir, "src/renderer/about.html"), path.join(rendererOut, "about.html"));
+  fs.copyFileSync(path.join(desktopDir, "src/renderer/about.css"), path.join(rendererOut, "about.css"));
   // The web app's font files are the source of truth; copy them instead of committing a second set.
   fs.mkdirSync(path.join(rendererOut, "fonts"), { recursive: true });
   for (const file of FONT_FILES) {
@@ -101,6 +103,13 @@ function appBuilds() {
       platform: "browser",
       format: "iife",
     },
+    {
+      ...common,
+      entryPoints: [path.join(desktopDir, "src/renderer/about.ts")],
+      outfile: path.join(outDir, "renderer/about.js"),
+      platform: "browser",
+      format: "iife",
+    },
   ];
 }
 
@@ -119,7 +128,7 @@ async function buildApp() {
 async function dev() {
   await buildApp();
   for (const options of appBuilds()) await (await esbuild.context(options)).watch();
-  for (const file of ["index.html", "onboarding.css"]) {
+  for (const file of ["index.html", "onboarding.css", "about.html", "about.css"]) {
     fs.watch(path.join(desktopDir, "src/renderer", file), () => copyStatic());
   }
   spawn(electronBinary(), ["."], { cwd: desktopDir, stdio: "inherit", env: { ...process.env, SKYNET_DESKTOP_DEV: "1" } });

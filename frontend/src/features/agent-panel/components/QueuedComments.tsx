@@ -37,7 +37,7 @@ function IconAction({
         onClick={onClick}
         aria-label={label}
         className={cn(
-          "grid size-5 shrink-0 cursor-pointer place-items-center rounded text-muted-foreground transition-colors duration-150 hover:bg-accent",
+          "grid size-5 shrink-0 cursor-pointer place-items-center rounded text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent motion-reduce:transition-none",
           danger ? "hover:text-destructive" : "hover:text-foreground",
         )}
       >

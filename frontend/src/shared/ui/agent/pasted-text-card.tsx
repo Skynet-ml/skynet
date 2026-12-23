@@ -10,6 +10,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogFooter, DialogTitle } from "@/shared/ui/primitives/dialog";
 
 import { countLines } from "./pasted-text";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 const MessageMarkdown = dynamic(() => import("./message-markdown").then((m) => m.MessageMarkdown), {
   ssr: false,
@@ -59,14 +60,16 @@ export function PastedTextCard({
           </span>
         </button>
         {onRemove && (
-          <button
-            type="button"
-            onClick={onRemove}
-            aria-label={msg("shared.agent.pasted_text_remove")}
-            className="absolute -top-1.5 -end-1.5 flex size-5 items-center justify-center rounded-full border border-border bg-background text-muted-foreground shadow-sm transition-opacity hover:text-foreground cursor-pointer opacity-0 group-hover/paste:opacity-100 focus-visible:opacity-100 any-pointer-coarse:opacity-100"
-          >
-            <X className="size-3" />
-          </button>
+          <TooltipButton tooltip={msg("shared.agent.pasted_text_remove")} side="top">
+            <button
+              type="button"
+              onClick={onRemove}
+              aria-label={msg("shared.agent.pasted_text_remove")}
+              className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 absolute -top-1.5 -end-1.5 flex size-5 items-center justify-center rounded-full border border-border bg-background text-muted-foreground shadow-sm transition-[opacity,background-color,color] duration-150 ease-out hover:bg-accent hover:text-foreground motion-reduce:transition-none cursor-pointer opacity-0 group-hover/paste:opacity-100 focus-visible:opacity-100 any-pointer-coarse:opacity-100"
+            >
+              <X className="size-3 group-hover/btn:rotate-90" />
+            </button>
+          </TooltipButton>
         )}
       </div>
       <TextPreviewDialog

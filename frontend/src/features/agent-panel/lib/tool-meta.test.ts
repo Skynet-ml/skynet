@@ -9,24 +9,33 @@ const iconNames = [...toolMetaSource.matchAll(/^ {2}(\w+),$/gm)].map((m) => m[1]
 const stubs: Record<string, string> = {
   "@/shared/lib/messages": "export const msg = (k) => k; export const formatMsg = (k) => k;",
   "@/shared/lib/terms": "export const TERMS = new Proxy({}, { get: (_, k) => String(k) });",
-  "@/shared/ui/icons": iconNames.map((name) => `export const ${name} = ${JSON.stringify(name)};`).join(""),
+  "@/shared/ui/icons": iconNames
+    .map((name) => `export const ${name} = ${JSON.stringify(name)};`)
+    .join(""),
   "@/shared/ui/hook-icon": 'export const HookIcon = "HookIcon";',
 };
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (stubs[specifier]) {
-      return { shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(stubs[specifier])}` };
+      return {
+        shortCircuit: true,
+        url: `data:text/javascript,${encodeURIComponent(stubs[specifier])}`,
+      };
     }
     return nextResolve(specifier, context);
   },
 });
 
-const { TOOL_META, getToolLabel, getToolMeta, getToolTitle, kindIcon } = await import("./tool-meta.ts");
+const { TOOL_META, getToolLabel, getToolMeta, getToolTitle, kindIcon, nativeToolVerb } =
+  await import("./tool-meta.ts");
 
 const catalogs = ["en", "he"].map(
   (locale) =>
     JSON.parse(
-      readFileSync(new URL(`../../../../../i18n/locales/ui/${locale}.json`, import.meta.url), "utf8"),
+      readFileSync(
+        new URL(`../../../../../i18n/locales/ui/${locale}.json`, import.meta.url),
+        "utf8",
+      ),
     ) as Record<string, string>,
 );
 
@@ -43,7 +52,8 @@ test("the screen moves' approval cards name the move, not the generic tool actio
     assert.equal(meta.severity, "info");
     assert.equal(meta.icon, icon);
     for (const key of [meta.title, meta.description, meta.confirmLabel]) {
-      for (const catalog of catalogs) assert.ok(catalog[key], `${key} is missing from a UI catalog`);
+      for (const catalog of catalogs)
+        assert.ok(catalog[key], `${key} is missing from a UI catalog`);
     }
   }
 });
@@ -64,7 +74,8 @@ test("the chat's launch asks with its own card, and open_tab and start have titl
     assert.equal(meta.severity, severity);
     assert.equal(meta.icon, icon);
     for (const key of [meta.title, meta.description, meta.confirmLabel]) {
-      for (const catalog of catalogs) assert.ok(catalog[key], `${key} is missing from a UI catalog`);
+      for (const catalog of catalogs)
+        assert.ok(catalog[key], `${key} is missing from a UI catalog`);
     }
   }
   assert.equal(getToolTitle("open_tab"), "agent.tool.open_tab.title");
@@ -100,7 +111,10 @@ test("the local CLIs' own tools get their verb and icon, in any case (SKY-1293)"
   }
   assert.equal(getToolLabel("Bash", "done"), "agent_run.transcript.verb.ran");
   // A step with no verb keeps its own name and gets an icon.
-  assert.equal(getToolLabel("TodoWrite", "running"), "TodoWrite");
+  assert.equal(getToolLabel("update_plan", "running"), "update plan");
+  assert.equal(getToolMeta("update_plan").icon, "ListChecks");
+  // The to-do list's row, from a CLI or the agent's own TodoWrite, says it was updated.
+  assert.equal(getToolLabel("TodoWrite", "done"), "agent.tool.todo_write.title");
   assert.equal(getToolMeta("TodoWrite").icon, "ListChecks");
   assert.equal(getToolMeta("Task").icon, "AgentRobot");
 });
@@ -136,4 +150,57 @@ test("Codex's item names get a verb and icon, and a call's kind picks T3 Code's 
   assert.equal(kindIcon("other", "made_up"), "Wrench");
   assert.equal(kindIcon(undefined), undefined);
   assert.equal(kindIcon("toString"), undefined);
+});
+
+test("each built-in browser tool has its own row title and icon", () => {
+  const tools = [
+    "navigate",
+    "read_page",
+    "find",
+    "get_page_text",
+    "form_input",
+    "computer",
+    "javascript_tool",
+    "read_console_messages",
+    "read_network_requests",
+    "resize_window",
+    "browser_batch",
+    "tabs_context",
+    "tabs_create",
+    "tabs_select",
+    "tabs_close",
+  ];
+  for (const tool of tools) {
+    assert.equal(getToolTitle(tool), `agent.tool.browser.${tool}.title`, tool);
+    assert.notEqual(getToolMeta(tool).icon, "Check", tool);
+  }
+  assert.equal(getToolMeta("navigate").icon, "Compass");
+});
+
+test("each computer-use tool has its own row title and icon", () => {
+  // The backend's own list, so a new tool there fails here until it has a title and an icon.
+  const source = readFileSync(
+    new URL(
+      "../../../../../backend/core/service_gateway/agents/computer_tools.py",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const specs = source.slice(source.indexOf("_SPECS: "), source.indexOf("COMPUTER_TOOLS = "));
+  const tools = [...specs.matchAll(/^ {4}"(\w+)": \(/gm)].map((match) => match[1]!);
+  assert.equal(tools.length, 26);
+  for (const tool of tools) {
+    assert.equal(getToolTitle(tool), `agent.tool.computer.${tool}.title`, tool);
+    assert.notEqual(getToolMeta(tool).icon, "Check", tool);
+  }
+  assert.equal(getToolMeta("app_click").icon, "HandPointing");
+});
+
+test("a local CLI's tool gives the verb its step is counted under", () => {
+  assert.equal(nativeToolVerb("Bash"), "run");
+  assert.equal(nativeToolVerb("Edit"), "edit");
+  assert.equal(nativeToolVerb("mcp__files__Read"), "read");
+  assert.equal(nativeToolVerb("WebSearch"), "web");
+  assert.equal(nativeToolVerb("TodoWrite"), undefined);
+  assert.equal(nativeToolVerb("start_optimization"), undefined);
 });

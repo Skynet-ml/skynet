@@ -1439,6 +1439,57 @@ export function updateModelPrivacy(settings: ModelPrivacySettings) {
   });
 }
 
+/**
+ * Read the account's custom color theme. The backend that serves the app
+ * answers; a linked Mac app's backend reads the hosted account's theme.
+ * The value is unchecked: pass it through `parseCustomTheme`.
+ */
+export function getAppTheme() {
+  return request<{ custom_theme: unknown }>("/account/app-theme");
+}
+
+/** Remove the account's custom color theme (Settings → Appearance → Remove colors). */
+export function deleteAppTheme() {
+  return request<{ custom_theme: null }>("/account/app-theme", { method: "DELETE" });
+}
+
+/** One saved look mod, as Settings → Mods lists it. */
+export interface LookMod {
+  name: string;
+  version: string;
+  description: string;
+  label: string | null;
+  on: boolean;
+  updated_at: string | null;
+}
+
+/** A mod change; `client_patch.custom_theme` comes back when the app's colors change. */
+export interface LookModResult {
+  ok: boolean;
+  client_patch?: { custom_theme: unknown };
+}
+
+/** List the account's look mods. A mod is on while the app's colors come from it. */
+export function listMods() {
+  return request<{ mods: LookMod[]; limit: number }>("/agent/mods");
+}
+
+/** Turn a look mod on (apply its colors) or off (clear them when it is on). */
+export function setModEnabled(name: string, enabled: boolean) {
+  return request<LookModResult>("/agent/mods/enabled", {
+    method: "POST",
+    body: JSON.stringify({ name, enabled }),
+  });
+}
+
+/** Delete a look mod; deleting the mod that is on also clears the colors. */
+export function deleteMod(name: string) {
+  return request<LookModResult>("/agent/mods/delete", {
+    method: "POST",
+    body: JSON.stringify({ name }),
+  });
+}
+
 /** How one BYOK key routes a run (SKY-959, SKY-960). */
 export type ByokKeyMode = "prefer" | "required" | "exclusive";
 
@@ -2910,8 +2961,8 @@ export function transferOwnership(optimizationId: string, username: string) {
 }
 
 /** Autocomplete distinct known usernames by prefix (any authed caller). */
-export function searchUsers(q: string) {
-  return request<UserSearchResponse>(`/users/search?q=${encodeURIComponent(q)}`);
+export function searchUsers(q: string, source?: ApiSource) {
+  return request<UserSearchResponse>(`/users/search?q=${encodeURIComponent(q)}`, undefined, source);
 }
 
 // ── Personal dataset library ────────────────────────────────────────────────
@@ -3184,46 +3235,69 @@ function chatSharingPath(conversationId: string, suffix = ""): string {
   return `/agent/conversations/${encodeURIComponent(conversationId)}/sharing${suffix}`;
 }
 
-export function getChatSharing(conversationId: string) {
-  return request<ChatSharingState>(chatSharingPath(conversationId));
+export function getChatSharing(conversationId: string, source?: ApiSource) {
+  return request<ChatSharingState>(chatSharingPath(conversationId), undefined, source);
 }
 
 export function putChatSharing(
   conversationId: string,
   body: { general_access: GeneralAccess; general_role?: LinkRole },
+  source?: ApiSource,
 ) {
-  return request<ChatSharingState>(chatSharingPath(conversationId), {
-    method: "PUT",
-    body: JSON.stringify(body),
-  });
+  return request<ChatSharingState>(
+    chatSharingPath(conversationId),
+    { method: "PUT", body: JSON.stringify(body) },
+    source,
+  );
 }
 
-export function addChatShareMember(conversationId: string, body: { username: string; role: MemberRole }) {
-  return request<ChatSharingState>(chatSharingPath(conversationId, "/members"), {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
+export function addChatShareMember(
+  conversationId: string,
+  body: { username: string; role: MemberRole },
+  source?: ApiSource,
+) {
+  return request<ChatSharingState>(
+    chatSharingPath(conversationId, "/members"),
+    { method: "POST", body: JSON.stringify(body) },
+    source,
+  );
 }
 
-export function updateChatShareMember(conversationId: string, username: string, body: { role: MemberRole }) {
+export function updateChatShareMember(
+  conversationId: string,
+  username: string,
+  body: { role: MemberRole },
+  source?: ApiSource,
+) {
   return request<ChatSharingState>(
     chatSharingPath(conversationId, `/members/${encodeURIComponent(username)}`),
     { method: "PATCH", body: JSON.stringify(body) },
+    source,
   );
 }
 
-export function removeChatShareMember(conversationId: string, username: string) {
+export function removeChatShareMember(
+  conversationId: string,
+  username: string,
+  source?: ApiSource,
+) {
   return request<ChatSharingState>(
     chatSharingPath(conversationId, `/members/${encodeURIComponent(username)}`),
     { method: "DELETE" },
+    source,
   );
 }
 
-export function transferChatOwnership(conversationId: string, username: string) {
-  return request<ChatSharingState>(chatSharingPath(conversationId, "/transfer"), {
-    method: "POST",
-    body: JSON.stringify({ username }),
-  });
+export function transferChatOwnership(
+  conversationId: string,
+  username: string,
+  source?: ApiSource,
+) {
+  return request<ChatSharingState>(
+    chatSharingPath(conversationId, "/transfer"),
+    { method: "POST", body: JSON.stringify({ username }) },
+    source,
+  );
 }
 
 /** Result of redeeming a dataset share link — the target id and granted tier. */

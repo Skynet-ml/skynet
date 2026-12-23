@@ -14,6 +14,7 @@ import {
   type DraftFiles,
 } from "@/features/agent-panel";
 import {
+  newPaneChat,
   PaneHost,
   parsePaneTabs,
   type FilePickerProps,
@@ -63,6 +64,8 @@ type NewChatPane = {
   open: boolean;
   autoOpened: boolean;
   tabs: PaneTabsSnapshot | null;
+  /** The number that keys the new chat's shells. */
+  paneChat: number;
 };
 let newChatPane: NewChatPane | null = null;
 
@@ -245,6 +248,7 @@ export function AgenticIde({
       ? newChatPane
       : null,
   );
+  const [firstPaneChat] = React.useState(() => kept?.paneChat ?? newPaneChat());
   // Each user open of the pane shows its Overview page.
   const [overviewAsk, setOverviewAsk] = React.useState(0);
   const [paneOpen, setPaneOpen] = React.useState(() =>
@@ -266,11 +270,12 @@ export function AgenticIde({
       open: false,
       autoOpened: kept?.autoOpened ?? false,
       tabs: kept?.tabs ?? null,
+      paneChat: firstPaneChat,
     };
     return () => {
       if (newChatPane?.owner === self) newChatPane = null;
     };
-  }, [newChat, self, phone, account, kept]);
+  }, [newChat, self, phone, account, kept, firstPaneChat]);
   React.useEffect(() => {
     if (chatKey) paneOpenByChat.set(chatKey, paneOpen);
     else if (newChatPane?.owner === self) newChatPane.open = paneOpen;
@@ -636,6 +641,11 @@ export function AgenticIde({
   // A chat switch or an unmount saves the last change at once.
   React.useEffect(() => flushSave, [chatKey, flushSave]);
   const chatTab = React.useRef<HTMLButtonElement>(null);
+  // The pane's last tab closed: the panel closes, or a narrow window shows the chat.
+  const hidePane = React.useCallback(() => {
+    if (tabs) setTab("chat");
+    else setPaneOpen(false);
+  }, [tabs, setTab]);
   const showChat = React.useCallback(() => {
     // A minimized floating chat hides its messages, so the card or the sent message shows only when it opens.
     setChatExpanded(true);
@@ -676,9 +686,11 @@ export function AgenticIde({
       onOpen={revealArtifact}
       onSendError={queueAgentPrompt}
       onShowChat={showChat}
+      onEmpty={hidePane}
       overviewAsk={overviewAsk}
       conversationId={conversationId}
       chatKey={chatKey}
+      firstPaneChat={firstPaneChat}
       adoptedChatKey={paneStore.adopted}
       onAdopted={takeAdopted}
       saved={saved?.tabs ?? null}
@@ -743,15 +755,15 @@ export function AgenticIde({
   // while the composer stays.
   React.useEffect(() => {
     setChatFloat?.(
-      floating
-        ? { expanded: chatExpanded, onExpand: setChatExpanded, onDock: leaveFull }
-        : null,
+      floating ? { expanded: chatExpanded, onExpand: setChatExpanded, onDock: leaveFull } : null,
     );
   }, [setChatFloat, floating, chatExpanded, leaveFull]);
   React.useEffect(() => () => setChatFloat?.(null), [setChatFloat]);
   // The chat's width in percent; null when the tabs or the full view set it.
   const pctAt = (s: number) =>
-    tabs || floating ? null : !showPane || snap === "end"
+    tabs || floating
+      ? null
+      : !showPane || snap === "end"
         ? 100
         : snap === "start" || fullMove === "enter" || fullMove === "leave"
           ? 0

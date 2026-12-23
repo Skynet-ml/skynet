@@ -550,6 +550,19 @@ def scratch_host_runner(conversation_id: str, folder: Path) -> HostCommandRunner
     return _bind_runner(conversation_id, folder.resolve(), scratch=True)
 
 
+def held_host_runner(conversation_id: str) -> HostCommandRunner | None:
+    """Return the chat's host runner when one exists, and make none.
+
+    Args:
+        conversation_id: The chat.
+
+    Returns:
+        The runner, or None.
+    """
+    with _RUNNERS_LOCK:
+        return _RUNNERS.get(conversation_id)
+
+
 def stop_host_runner(conversation_id: str) -> None:
     """Stop a deleted or transferred chat's commands in its folder; the folder itself stays.
 

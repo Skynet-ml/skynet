@@ -31,7 +31,12 @@ import { toast } from "react-toastify";
 import { startOpenRouterOAuth } from "@/shared/lib/api";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { Spinner } from "@/shared/ui/spinner";
-import { cachedCatalog, getModelCatalog, getModelFastMode, type ModelFastMode } from "@/shared/lib/model-catalog";
+import {
+  cachedCatalog,
+  getModelCatalog,
+  getModelFastMode,
+  type ModelFastMode,
+} from "@/shared/lib/model-catalog";
 import { liveEffort } from "@/shared/lib/effort-slider";
 import { effortLabel, effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
 import { msg } from "@/shared/lib/messages";
@@ -208,7 +213,8 @@ export function ComposerModelMenu({
   }, []);
 
   const available = React.useMemo(
-    () => (allModels ?? models)?.filter((m) => m.available !== false) ??
+    () =>
+      (allModels ?? models)?.filter((m) => m.available !== false) ??
       (catalog?.models ?? []).filter((m) => m.available),
     [allModels, models, catalog],
   );
@@ -262,9 +268,9 @@ export function ComposerModelMenu({
     efforts,
   );
   const shownEffort = effortStale ? null : effort;
-  const [fastCheck, setFastCheck] = React.useState<
-    ({ model: string } & ModelFastMode) | null
-  >(null);
+  const [fastCheck, setFastCheck] = React.useState<({ model: string } & ModelFastMode) | null>(
+    null,
+  );
   const hasFastControl = !!onFastChange || !!onUltrafastChange;
   React.useEffect(() => {
     if (!hasFastControl || !effective?.startsWith("openrouter/")) return;
@@ -275,7 +281,13 @@ export function ComposerModelMenu({
       })
       .catch(() => {
         if (!cancelled)
-          setFastCheck({ model: effective, fast: false, ultrafast: false, fastPrice: null, ultrafastPrice: null });
+          setFastCheck({
+            model: effective,
+            fast: false,
+            ultrafast: false,
+            fastPrice: null,
+            ultrafastPrice: null,
+          });
       });
     return () => {
       cancelled = true;
@@ -340,10 +352,8 @@ export function ComposerModelMenu({
     ) {
       onEffortChange(null);
     }
-    const keepsFast =
-      isHostCliModelId(target) && targetRow?.supports_fast === true;
-    if (fast && !target?.startsWith("openrouter/") && !keepsFast)
-      onFastChange?.(false);
+    const keepsFast = isHostCliModelId(target) && targetRow?.supports_fast === true;
+    if (fast && !target?.startsWith("openrouter/") && !keepsFast) onFastChange?.(false);
     if (ultrafast && !target?.startsWith("openrouter/")) onUltrafastChange?.(false);
   };
 
@@ -354,10 +364,11 @@ export function ComposerModelMenu({
   };
 
   const searchableModels = React.useMemo(
-    () => available.map((model) => ({
-      model,
-      text: `${modelDisplayName(model.value, available)} ${model.value} ${model.provider}`.toLocaleLowerCase(),
-    })),
+    () =>
+      available.map((model) => ({
+        model,
+        text: `${modelDisplayName(model.value, available)} ${model.value} ${model.provider}`.toLocaleLowerCase(),
+      })),
     [available],
   );
   const query = search.trim().toLocaleLowerCase();
@@ -402,7 +413,9 @@ export function ComposerModelMenu({
     [section, pickSection].find((key) => key && sectionKeys.includes(key)) ?? sectionKeys[0];
   // Search always covers every model.
   const visibleModels = query
-    ? searchableModels.filter(({ text }) => terms.every((term) => text.includes(term))).map(({ model }) => model)
+    ? searchableModels
+        .filter(({ text }) => terms.every((term) => text.includes(term)))
+        .map(({ model }) => model)
     : (activeSection && sectionRows[activeSection]) || [];
   // Own-key rows group under one header per key, the other rows per lab.
   const sections = modelSections(visibleModels);
@@ -421,11 +434,16 @@ export function ComposerModelMenu({
   };
   const pickSectionKey = (next: ModelSection) => {
     if (activeSection && next !== activeSection) {
-      setSlide(sectionKeys.indexOf(next) > sectionKeys.indexOf(activeSection) ? "all" : "suggested");
+      setSlide(
+        sectionKeys.indexOf(next) > sectionKeys.indexOf(activeSection) ? "all" : "suggested",
+      );
     }
     setSection(next);
   };
-  const sectionOptions: Record<ModelSection, { label: string; icon: React.ReactNode; tip: string }> = {
+  const sectionOptions: Record<
+    ModelSection,
+    { label: string; icon: React.ReactNode; tip: string }
+  > = {
     suggested: {
       label: msg("agent.model_menu.tab_suggested"),
       icon: <SealCheck aria-hidden className="size-4 shrink-0" />,
@@ -464,10 +482,12 @@ export function ComposerModelMenu({
       onPointerMoveCapture={(e) => {
         // Hovering a result must not steal focus while the user types. A row's info tips still get
         // the move, since their tooltips open on it; the tip wrapper stops it before the row.
-        if (document.activeElement === searchRef.current && !isRowTip(e.target)) e.stopPropagation();
+        if (document.activeElement === searchRef.current && !isRowTip(e.target))
+          e.stopPropagation();
       }}
       onPointerOutCapture={(e) => {
-        if (document.activeElement === searchRef.current && !isRowTip(e.target)) e.stopPropagation();
+        if (document.activeElement === searchRef.current && !isRowTip(e.target))
+          e.stopPropagation();
       }}
       onKeyDownCapture={(e) => {
         const first = listRef.current?.querySelector('[role="menuitem"]');
@@ -521,16 +541,23 @@ export function ComposerModelMenu({
               aria-hidden={!search}
               tabIndex={search ? 0 : -1}
               onClick={clearSearch}
-              onKeyDown={(e) => { if (e.key === "Tab") e.stopPropagation(); }}
-              className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-[opacity,background-color] duration-150 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-0 motion-reduce:transition-none"
+              onKeyDown={(e) => {
+                if (e.key === "Tab") e.stopPropagation();
+              }}
+              className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-[opacity,background-color] duration-150 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-0 motion-reduce:transition-none"
             >
-              <X aria-hidden className="size-3.5" />
+              <X aria-hidden className="size-3.5 group-hover/btn:rotate-90" />
             </button>
           </TooltipButton>
         </div>
         {sectionKeys.length > 1 && !query && (
           // Radix menus trap Tab; the switch passes it on like the search field does.
-          <div className="model-view-toggle mt-2" onKeyDown={(e) => { if (e.key === "Tab") e.stopPropagation(); }}>
+          <div
+            className="model-view-toggle mt-2"
+            onKeyDown={(e) => {
+              if (e.key === "Tab") e.stopPropagation();
+            }}
+          >
             <Segmented
               size="sm"
               iconOnly
@@ -552,73 +579,88 @@ export function ComposerModelMenu({
           </div>
         )}
       </div>
-      <div ref={resultsRef} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain pb-1">
-        <div key={query ? "" : activeSection} className="model-view" data-slide={slide ?? undefined}>
-        <div key={query} className="model-search-results">
-          {visibleExtra && (
-            <MenuItem
-              selected
-              label={modelDisplayName(visibleExtra.value, available)}
-              icon={<ProviderLogo slug={modelLogoSlug(visibleExtra.value)} size={24} />}
-              keepOpen
-              onSelect={() => choose(visibleExtra.value)}
-            />
-          )}
-          {freeConnect && (
-            <div className="mx-2 mb-1 flex items-center gap-2 rounded-lg bg-accent/40 px-3 py-2 text-xs text-muted-foreground">
-              <span className="min-w-0 flex-1">{msg("agent.model_menu.free_connect_hint")}</span>
-              <button
-                type="button"
-                disabled={connecting}
-                aria-busy={connecting}
-                onClick={() => void connectOpenRouter()}
-                onKeyDown={(e) => { if (e.key === "Tab") e.stopPropagation(); }}
-                className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 font-medium text-primary transition-colors duration-150 hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60 motion-reduce:transition-none"
-              >
-                {connecting ? <Spinner className="size-3.5" /> : <SignIn aria-hidden className="size-3.5" />}
-                {msg("agent.model_menu.free_connect")}
-              </button>
-            </div>
-          )}
-          {sections.map(({ key, rows }) => {
-            const ownKey = modelSource(rows[0]!) === "byok";
-            // A key's header names the key, so it shows even alone.
-            const header = sections.length > 1 || ownKey ? sectionHeader(rows[0]!) : null;
-            const items = rows.map((m) => (
+      <div
+        ref={resultsRef}
+        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain pb-1"
+      >
+        <div
+          key={query ? "" : activeSection}
+          className="model-view"
+          data-slide={slide ?? undefined}
+        >
+          <div key={query} className="model-search-results">
+            {visibleExtra && (
               <MenuItem
-                key={m.value}
-                selected={effective === m.value}
-                label={modelDisplayName(m.value, available)}
-                icon={
-                  // Own-key sections group by key, so each row also shows its model's lab.
-                  header && !ownKey ? undefined : (
-                    <ProviderLogo slug={modelLogoSlug(m.value)} size={24} />
-                  )
-                }
-                // Only a managed row has catalog stats and an Artificial Analysis page.
-                details={modelSource(m) === "managed" ? m : undefined}
+                selected
+                label={modelDisplayName(visibleExtra.value, available)}
+                icon={<ProviderLogo slug={modelLogoSlug(visibleExtra.value)} size={24} />}
                 keepOpen
-                onSelect={() => (freeConnect ? void connectOpenRouter() : choose(m.value))}
+                onSelect={() => choose(visibleExtra.value)}
               />
-            ));
-            if (!header) return <React.Fragment key={key}>{items}</React.Fragment>;
-            return (
-              <div key={key} role="group" aria-label={header.label} className="model-section">
-                <DropdownMenuLabel className="sticky top-0 z-10 flex items-center gap-2 bg-card px-3 pb-1.5 pt-3 text-base font-semibold text-foreground">
-                  <ProviderLogo slug={header.slug} size={24} />
-                  <span dir="ltr">{header.label}</span>
-                </DropdownMenuLabel>
-                {items}
+            )}
+            {freeConnect && (
+              <div className="mx-2 mb-1 flex items-center gap-2 rounded-lg bg-accent/40 px-3 py-2 text-xs text-muted-foreground">
+                <span className="min-w-0 flex-1">{msg("agent.model_menu.free_connect_hint")}</span>
+                <button
+                  type="button"
+                  disabled={connecting}
+                  aria-busy={connecting}
+                  onClick={() => void connectOpenRouter()}
+                  onKeyDown={(e) => {
+                    if (e.key === "Tab") e.stopPropagation();
+                  }}
+                  className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 font-medium text-primary transition-colors duration-150 hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60 motion-reduce:transition-none"
+                >
+                  {connecting ? (
+                    <Spinner className="size-3.5" />
+                  ) : (
+                    <SignIn aria-hidden className="size-3.5" />
+                  )}
+                  {msg("agent.model_menu.free_connect")}
+                </button>
               </div>
-            );
-          })}
-          {!visibleExtra && visibleModels.length === 0 && (
-            <div role="status" className="px-3 py-6 text-center text-sm">
-              <p className="text-foreground">{msg("agent.model_menu.no_results")}</p>
-              <p className="mt-1 text-xs text-muted-foreground">{msg("agent.model_menu.no_results_hint")}</p>
-            </div>
-          )}
-        </div>
+            )}
+            {sections.map(({ key, rows }) => {
+              const ownKey = modelSource(rows[0]!) === "byok";
+              // A key's header names the key, so it shows even alone.
+              const header = sections.length > 1 || ownKey ? sectionHeader(rows[0]!) : null;
+              const items = rows.map((m) => (
+                <MenuItem
+                  key={m.value}
+                  selected={effective === m.value}
+                  label={modelDisplayName(m.value, available)}
+                  icon={
+                    // Own-key sections group by key, so each row also shows its model's lab.
+                    header && !ownKey ? undefined : (
+                      <ProviderLogo slug={modelLogoSlug(m.value)} size={24} />
+                    )
+                  }
+                  // Only a managed row has catalog stats and an Artificial Analysis page.
+                  details={modelSource(m) === "managed" ? m : undefined}
+                  keepOpen
+                  onSelect={() => (freeConnect ? void connectOpenRouter() : choose(m.value))}
+                />
+              ));
+              if (!header) return <React.Fragment key={key}>{items}</React.Fragment>;
+              return (
+                <div key={key} role="group" aria-label={header.label} className="model-section">
+                  <DropdownMenuLabel className="sticky top-0 z-10 flex items-center gap-2 bg-card px-3 pb-1.5 pt-3 text-base font-semibold text-foreground">
+                    <ProviderLogo slug={header.slug} size={24} />
+                    <span dir="ltr">{header.label}</span>
+                  </DropdownMenuLabel>
+                  {items}
+                </div>
+              );
+            })}
+            {!visibleExtra && visibleModels.length === 0 && (
+              <div role="status" className="px-3 py-6 text-center text-sm">
+                <p className="text-foreground">{msg("agent.model_menu.no_results")}</p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {msg("agent.model_menu.no_results_hint")}
+                </p>
+              </div>
+            )}
+          </div>
         </div>
       </div>
       {onAddProvider && (
@@ -707,14 +749,14 @@ export function ComposerModelMenu({
           disabled={blocked}
           aria-label={msg("agent.model_menu.label")}
           className={cn(
-            "flex h-[44px] max-w-[110px] min-w-0 items-center gap-1.5 rounded-lg px-3 text-xs text-foreground sm:h-9 sm:max-w-none [@media(hover:none)_and_(pointer:coarse)]:h-[44px]",
+            "flex h-7 max-w-[110px] min-w-0 items-center gap-1 rounded-lg px-2 text-xs text-foreground sm:max-w-none [@media(hover:none)_and_(pointer:coarse)]:h-11",
             "cursor-pointer transition-colors hover:bg-accent/60",
             "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
             "disabled:pointer-events-none disabled:opacity-50",
             open && "bg-accent/60",
           )}
         >
-          {effective && <ProviderLogo slug={modelLogoSlug(effective)} size={16} />}
+          {effective && <ProviderLogo slug={modelLogoSlug(effective)} size={14} />}
           <span className="min-w-0 max-w-20 truncate font-medium sm:max-w-40" dir="ltr">
             {displayName}
           </span>
@@ -728,7 +770,9 @@ export function ComposerModelMenu({
           {((ultrafastShown && ultrafast) || (fastShown && fast)) && (
             <span
               role="img"
-              aria-label={msg(ultrafast ? "agent.model_menu.ultrafast_on" : "agent.model_menu.fast_on")}
+              aria-label={msg(
+                ultrafast ? "agent.model_menu.ultrafast_on" : "agent.model_menu.fast_on",
+              )}
               className="shrink-0 text-primary"
             >
               <SpeedBolts ultrafast={ultrafastShown && ultrafast} filled />
@@ -782,7 +826,9 @@ export function ComposerModelMenu({
  * own-key rows, one per lab for the rest. The order keeps the default
  * model's section first.
  */
-export function modelSections(rows: readonly CatalogModel[]): Array<{ key: string; rows: CatalogModel[] }> {
+export function modelSections(
+  rows: readonly CatalogModel[],
+): Array<{ key: string; rows: CatalogModel[] }> {
   const sections = new Map<string, CatalogModel[]>();
   for (const row of rows) {
     const key =

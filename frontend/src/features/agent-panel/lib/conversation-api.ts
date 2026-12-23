@@ -9,6 +9,7 @@
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 import { parseMessageTime } from "@/shared/ui/agent/message-time";
 import { parseTurnStats } from "@/shared/ui/agent/turn-stats";
+import type { NarrationPart } from "@/shared/lib/narration";
 import { parseThinkingRows } from "@/shared/lib/thinking-segments";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { msg } from "@/shared/lib/messages";
@@ -17,7 +18,9 @@ import { parseSourceKey, sourceKey } from "@/shared/lib/api-route";
 import type { ApiSource } from "@/shared/lib/api-route";
 import { parseWorkspace, rawWorkspace, type ChatWorkspace } from "./chat-workspace";
 import { parseCompaction } from "./compaction";
+import { endComputerChat } from "./computer-state";
 import { beginPaneTabsSave, notePaneTabs, paneTabsLoadMark } from "./pane-tabs-api";
+import { hideKickoffs } from "./screen-agent";
 import { parseStoredMedia } from "./stored-media";
 import { storedNotices, storedTodos } from "./stream-events";
 
@@ -77,6 +80,7 @@ interface RawMessage {
   thinking?: unknown;
   notices?: unknown;
   commentary?: string | null;
+  narration?: unknown;
   todos?: unknown;
   compaction?: unknown;
   side_cents?: number | null;
@@ -117,6 +121,12 @@ function toMessage(raw: RawMessage): AgentMessage {
   const media = role === "user" ? parseStoredMedia(raw.media) : undefined;
   const notices = storedNotices(raw.notices, msg("agent.cli.compacted"));
   const todos = storedTodos(raw.todos);
+  const narration = Array.isArray(raw.narration)
+    ? raw.narration.filter(
+        (p): p is NarrationPart =>
+          typeof p?.text === "string" && Number.isInteger(p?.toolsBefore) && p.toolsBefore >= 0,
+      )
+    : [];
   return {
     role,
     content: raw.content,
@@ -129,12 +139,15 @@ function toMessage(raw: RawMessage): AgentMessage {
     thinkingSegments: parseThinkingRows(raw.thinking),
     ...(notices ? { notices } : {}),
     ...(typeof raw.commentary === "string" && raw.commentary ? { commentary: raw.commentary } : {}),
+    ...(narration.length ? { narration } : {}),
     ...(todos ? { todos } : {}),
     createdAt: parseMessageTime(raw.created_at),
     ...(compaction ? { compaction } : {}),
     ...(media ? { media } : {}),
     ...(typeof raw.id === "number" ? { id: raw.id } : {}),
-    ...(typeof raw.side_cents === "number" && raw.side_cents > 0 ? { sideCents: raw.side_cents } : {}),
+    ...(typeof raw.side_cents === "number" && raw.side_cents > 0
+      ? { sideCents: raw.side_cents }
+      : {}),
   };
 }
 
@@ -280,7 +293,9 @@ export async function patchConversation(
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(
-        patch.workspace === undefined ? patch : { ...patch, workspace: rawWorkspace(patch.workspace) },
+        patch.workspace === undefined
+          ? patch
+          : { ...patch, workspace: rawWorkspace(patch.workspace) },
       ),
     });
     if (!res.ok) return null;
@@ -313,7 +328,22 @@ export async function savePaneTabs(conversationId: string, paneTabs: unknown): P
 export async function markConversationSeen(conversationId: string): Promise<boolean> {
   if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return false;
   try {
-    const res = await fetchWithAuthRetry(conversationUrl(conversationId, "/seen"), { method: "POST" });
+    const res = await fetchWithAuthRetry(conversationUrl(conversationId, "/seen"), {
+      method: "POST",
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/** Clear the read mark, so the chat shows unread on every tab and device. */
+export async function markConversationUnseen(conversationId: string): Promise<boolean> {
+  if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return false;
+  try {
+    const res = await fetchWithAuthRetry(conversationUrl(conversationId, "/seen"), {
+      method: "DELETE",
+    });
     return res.ok;
   } catch {
     return false;
@@ -324,6 +354,7 @@ export async function deleteConversation(conversationId: string): Promise<boolea
   if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return false;
   try {
     const res = await fetchWithAuthRetry(conversationUrl(conversationId), { method: "DELETE" });
+    if (res.ok) endComputerChat(conversationId);
     return res.ok;
   } catch {
     return false;
@@ -388,7 +419,7 @@ export async function getSharedChat(token: string): Promise<SharedChat | null> {
       owner: raw.owner,
       conversation: {
         ...toSummary(raw.conversation),
-        messages: raw.conversation.messages.map(toMessage),
+        messages: hideKickoffs(raw.conversation.messages.map(toMessage)),
       },
     };
   } catch {

@@ -56,11 +56,13 @@ import anyio
 import dspy
 import litellm
 from dspy.adapters.base import _tool_result_content
+from dspy.adapters.types.tool import ToolCalls
 from dspy.utils.exceptions import format_error_for_lm
 
 from ...billing.model_dispatch import mark_lm_prompt_cache
 from .agent_program import SUBMIT_TOOL, AgentProgram, AppendOnlyChatAdapter
 from .code import ModelToolsUnsupportedError, _extract_reasoning_token
+from .deferred_tools import CORE_TOOLS, SEARCH_TOOL, DeferredTools, search_text
 from .pi_bridge import (
     ARGS_PATCH_INTERVAL,
     STREAMED_CONTENT_TOOLS,
@@ -70,6 +72,7 @@ from .pi_bridge import (
     turn_stopped,
 )
 from .steering import STEER_APPLIED_EVENT, SteerInbox, claim_delivery
+from .tool_images import model_takes_images, result_images
 
 logger = logging.getLogger(__name__)
 
@@ -724,6 +727,24 @@ def _single_call_kwargs(model: str) -> dict[str, Any]:
     return {"parallel_tool_calls": False} if "parallel_tool_calls" in supported else {}
 
 
+def _used_tools(history: Any) -> set[str]:
+    """Collect the tools that the earlier turns called.
+
+    Args:
+        history: The program's ``history`` input.
+
+    Returns:
+        The tool names in its traces.
+    """
+    messages = getattr(history, "messages", history) or []
+    return {
+        call.name
+        for message in messages
+        if isinstance(message.get("tool_calls"), ToolCalls)
+        for call in message["tool_calls"].tool_calls
+    }
+
+
 class _ToolCallingLM:
     """Show the turn's LM to DSPy as one that takes native tool calls.
 
@@ -784,6 +805,7 @@ class ReactOnPi:
         """
         self._react = react
         self._lm = lm
+        self.image_input = model_takes_images(str(getattr(lm, "model", "")))
         self._translator = translator
         self._output_field = output_field
         self._inbox = steer_inbox
@@ -798,6 +820,16 @@ class ReactOnPi:
             cast(dspy.BaseLM, _ToolCallingLM(lm)), self._lm_kwargs, signature, call_inputs
         )
         self._prefix = self._adapter.format(self._signature, [], call_inputs)
+        self._deferred = DeferredTools(
+            (spec["function"] for spec in self._lm_kwargs.get("tools") or []), CORE_TOOLS | {SUBMIT_TOOL}
+        )
+        if self._deferred:
+            self._lm_kwargs["tools"] = [
+                *self._lm_kwargs["tools"],
+                {"type": "function", "function": self._deferred.search_spec()},
+            ]
+            # A tool an earlier turn used stays loaded, so a follow-up needs no second search.
+            self._deferred.load(_used_tools(inputs.get("history")))
         self._steers: list[tuple[int, dict[str, Any]]] = []
         self._calls = 0
         self._forcing = False
@@ -844,6 +876,8 @@ class ReactOnPi:
         Returns:
             The result text for Pi.
         """
+        if self._deferred and name == SEARCH_TOOL:
+            return ToolOutcome(search_text(self._deferred.search(args), schemas=False))
         tool = self._react.tools.get(name)
         if name in CONCURRENT_TOOLS and tool is not None:
             # Not under the lock: the calls of one reply run at the same time, each on its own.
@@ -876,7 +910,8 @@ class ReactOnPi:
             return ToolOutcome(
                 f"Execution error in {name}: {format_error_for_lm(error, traceback_frames=5)}", is_error=True
             )
-        return ToolOutcome(_tool_result_content(value))
+        # A model that reads no images gets the text only, which names the saved file.
+        return ToolOutcome(_tool_result_content(value), images=result_images(value) if self.image_input else ())
 
     async def _submit(self, args: dict[str, Any]) -> ToolOutcome:
         """Run the guarded ``submit`` and end the turn when it is accepted.
@@ -979,6 +1014,8 @@ class ReactOnPi:
             The kwargs.
         """
         kwargs = dict(self._lm_kwargs)
+        if self._deferred:
+            kwargs["tools"] = [spec for spec in kwargs["tools"] if not self._deferred.waiting(spec["function"]["name"])]
         if self._forcing:
             kwargs["tool_choice"] = "auto"
         return kwargs
@@ -1333,7 +1370,11 @@ async def _run_program(
     translator = PiEventTranslator(emit, reply_tool=SUBMIT_TOOL, reply_arg=output_field, pending_skip=pending_skip)
     handlers = ReactOnPi(react, inputs, lm, translator=translator, output_field=output_field, steer_inbox=steer_inbox)
     await run_pi_turn(
-        binary=binary, handlers=handlers, translator=translator, prompt=str(inputs.get(input_field) or "")
+        binary=binary,
+        handlers=handlers,
+        translator=translator,
+        prompt=str(inputs.get(input_field) or ""),
+        image_input=handlers.image_input,
     )
     # A single output is the final text itself; with several, plain text would
     # leave the other fields empty. A turn that ends with no text has no reply

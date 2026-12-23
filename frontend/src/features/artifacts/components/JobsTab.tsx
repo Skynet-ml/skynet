@@ -17,14 +17,18 @@ import {
   ChatText,
   Check,
   CheckCircle,
+  Coins,
   DotsThree,
   Globe,
   Hourglass,
   Info,
   Pulse,
   ChartLineUp,
+  SortAscending,
+  SortDescending,
   Square,
   Warning,
+  type Icon,
 } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { TaskProgress } from "@/shared/ui/task-progress";
@@ -128,7 +132,7 @@ function RowMenu({ label, children }: { label: string; children: React.ReactNode
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon-xs" aria-label={label} autoTooltip={false}>
+        <Button variant="ghost" size="icon-xs" aria-label={label}>
           <DotsThree aria-hidden />
         </Button>
       </DropdownMenuTrigger>
@@ -237,18 +241,21 @@ function JobRow({
         )}
         <RowMenu label={formatMsg("artifacts.jobs_tab.actions", { title })}>
           <DropdownMenuItem onSelect={() => onDetail(job.id)}>
-            <Info aria-hidden />
+            <Info className="size-4 shrink-0 text-muted-foreground" aria-hidden />
             {msg("artifacts.jobs_tab.details")}
           </DropdownMenuItem>
           {active && (
-            <DropdownMenuItem onSelect={stop}>
-              <Square aria-hidden />
+            <DropdownMenuItem
+              onSelect={stop}
+              className="text-destructive data-[highlighted]:bg-destructive/10"
+            >
+              <Square className="size-4 shrink-0" aria-hidden />
               {msg("artifacts.job.stop")}
             </DropdownMenuItem>
           )}
           {canMessage && (
             <DropdownMenuItem onSelect={() => setMessaging(true)}>
-              <ChatText aria-hidden />
+              <ChatText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
               {msg("artifacts.jobs_tab.message")}
             </DropdownMenuItem>
           )}
@@ -319,13 +326,16 @@ function RunRow({ run, onChanged }: { run: ChatRun; onChanged: () => void }) {
         <RowMenu label={formatMsg("artifacts.jobs_tab.actions", { title: name })}>
           <DropdownMenuItem asChild>
             <a href={runHref(run.id)}>
-              <ArrowSquareOut aria-hidden />
+              <ArrowSquareOut className="size-4 shrink-0 text-muted-foreground" aria-hidden />
               {msg("artifacts.jobs_tab.open_run")}
             </a>
           </DropdownMenuItem>
           {isActiveRun(run) && (
-            <DropdownMenuItem onSelect={stop}>
-              <Square aria-hidden />
+            <DropdownMenuItem
+              onSelect={stop}
+              className="text-destructive data-[highlighted]:bg-destructive/10"
+            >
+              <Square className="size-4 shrink-0" aria-hidden />
               {msg("artifacts.jobs_tab.stop_run")}
             </DropdownMenuItem>
           )}
@@ -492,6 +502,12 @@ const SORT_LABELS: Record<TaskSort, () => string> = {
   oldest: () => msg("artifacts.jobs_tab.sort.oldest"),
   cost: () => msg("artifacts.jobs_tab.sort.cost"),
 };
+const SORT_ICONS: Record<TaskSort, Icon> = {
+  active: Pulse,
+  newest: SortDescending,
+  oldest: SortAscending,
+  cost: Coins,
+};
 
 function TasksHeader({ sort, onSort }: { sort: TaskSort; onSort: (sort: TaskSort) => void }) {
   return (
@@ -505,18 +521,25 @@ function TasksHeader({ sort, onSort }: { sort: TaskSort; onSort: (sort: TaskSort
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          {TASK_SORTS.map((s) => (
-            <DropdownMenuItem
-              key={s}
-              data-sort={s}
-              role="menuitemradio"
-              aria-checked={s === sort}
-              onSelect={() => onSort(s)}
-            >
-              <Check className={s === sort ? undefined : "invisible"} aria-hidden />
-              {SORT_LABELS[s]()}
-            </DropdownMenuItem>
-          ))}
+          {TASK_SORTS.map((s) => {
+            const SortIcon = SORT_ICONS[s];
+            return (
+              <DropdownMenuItem
+                key={s}
+                data-sort={s}
+                role="menuitemradio"
+                aria-checked={s === sort}
+                onSelect={() => onSort(s)}
+              >
+                <SortIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                <span className="flex-1">{SORT_LABELS[s]()}</span>
+                <Check
+                  className={cn("size-4 shrink-0 text-primary", s !== sort && "invisible")}
+                  aria-hidden
+                />
+              </DropdownMenuItem>
+            );
+          })}
         </DropdownMenuContent>
       </DropdownMenu>
     </div>

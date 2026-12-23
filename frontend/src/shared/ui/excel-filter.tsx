@@ -19,6 +19,7 @@ import { SearchInput } from "@/shared/ui/search-input";
 
 import type { SortDir } from "@/shared/lib/table-sort";
 import type { TableCollapse } from "@/shared/ui/primitives/table";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 // A free-text column can hold thousands of distinct values; mounting one
 // checkbox each froze the dropdown, and search reaches the rest.
@@ -189,18 +190,20 @@ export function ColumnHeader<K extends string>({
           )}
         </button>
         {hasFilter ? (
-          <button
-            type="button"
-            ref={filterIconRef}
-            className={`rounded-full p-1 hover:bg-accent/60 hover:text-foreground cursor-pointer ${filterActive ? "text-primary" : "text-muted-foreground"}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              setOpenFilter(isOpen ? null : filterCol);
-            }}
-            aria-label={formatMsg("shared.excel_filter.filter_column", { label })}
-          >
-            <FunnelSimple className="size-3" />
-          </button>
+          <TooltipButton tooltip={formatMsg("shared.excel_filter.filter_column", { label })}>
+            <button
+              type="button"
+              ref={filterIconRef}
+              className={`group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 rounded-full p-1 transition-colors duration-150 ease-out hover:bg-accent/60 hover:text-foreground motion-reduce:transition-none cursor-pointer ${filterActive ? "text-primary" : "text-muted-foreground"}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpenFilter(isOpen ? null : filterCol);
+              }}
+              aria-label={formatMsg("shared.excel_filter.filter_column", { label })}
+            >
+              <FunnelSimple className="size-3" />
+            </button>
+          </TooltipButton>
         ) : null}
       </div>
       {isOpen ? (

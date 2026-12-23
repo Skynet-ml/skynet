@@ -17,29 +17,45 @@ import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, update
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from ...config import settings
+from ...constants import WAKE_MARK
 from ...local.picked_folders import PICKED_FOLDERS_FILE
+from ...service_gateway.agents import attachment_sandbox, cli_turn, host_shell
 from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ...service_gateway.agents.cli_turn import CLI_FORK_FILE, CLI_SESSION_FILE
 from ...service_gateway.agents.generalist import WizardState, cli_scratch_folder
+from ...service_gateway.agents.local_command_runner import SessionTable
 from ...service_gateway.agents.scratch_tools import scratch_tools
-from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatMediaModel, SetupDraftModel
+from ...service_gateway.embedding_pipeline.conversations import _load_conversation_text
+from ...storage.models import (
+    AgentConversationModel,
+    AgentMessageModel,
+    Base,
+    ChatMediaModel,
+    ChatShareGrantModel,
+    SetupDraftModel,
+)
 from ...storage.remote import RemoteDBJobStore
 from ...storage.scratch_files import ScratchFiles
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import agent_history
-from ..routers.agent_history import _fork_metadata, create_agent_history_router, ends_on_question, row_workspace
+from ..routers.agent_history import (
+    _fork_metadata,
+    create_agent_history_router,
+    ends_on_question,
+    row_workspace,
+)
 from ..routers.generalist_agent import _change_chat_environment, _chat_environment, _plain_chat_state
 
 _ALICE = AuthenticatedUser(username="alice", role="user", groups=())
@@ -727,6 +743,148 @@ def test_delete_and_bulk_delete_stop_the_chats_command_runner(monkeypatch: pytes
     assert closed == ["c-1", "c-2"]
 
 
+def test_delete_and_bulk_delete_end_the_chats_kept_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Deleting a Mac app chat ends the CLI that its session file names, before the folder goes."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    ended: list[str] = []
+    monkeypatch.setattr(cli_turn, "end_session", ended.append)
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"), ("c-2", "alice"), ("c-3", "alice"), ("c-4", "bob"))
+    for chat in ("c-1", "c-2", "c-4"):
+        file = local_workspace(chat) / CLI_SESSION_FILE
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(json.dumps({"resume_id": f"s-{chat}"}), encoding="utf-8")
+    assert client.delete("/agent/conversations/c-1").status_code < 300
+    client.post("/agent/conversations/bulk-delete", json={"ids": ["c-2", "c-3", "c-4"]})
+    assert ended == ["s-c-1", "s-c-2"]
+
+
+def test_a_reload_shows_background_work_as_stopped_when_its_cli_is_gone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Only work that no kept CLI runs, that has no end and that no running turn holds, reads as stopped."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(agent_history, "open_background_calls", lambda: {"open"})
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    shell = {"arguments": {"run_in_background": True}}
+    calls = [
+        {"id": "open", "tool": "Bash", "status": "done", "payload": shell},
+        {"id": "lost", "tool": "Bash", "status": "done", "payload": shell},
+        {"id": "agent", "tool": "Agent", "status": "done", "payload": {"background": True}},
+        {"id": "ended", "tool": "Bash", "status": "done", "payload": {**shell, "backgroundEnd": "completed"}},
+        {"id": "failed", "tool": "Bash", "status": "error", "payload": shell},
+        {"id": "plain", "tool": "Bash", "status": "done", "payload": {"arguments": {}}},
+    ]
+    with store._session_factory() as session:
+        session.add(AgentMessageModel(conversation_id="c-1", role="assistant", content="ok", tool_calls=calls))
+        session.commit()
+
+    def ends() -> dict[str, Any]:
+        """Read each call's end from the route."""
+        read = client.get("/agent/conversations/c-1").json()["messages"][0]["tool_calls"]
+        return {call["id"]: call["payload"].get("backgroundEnd") for call in read}
+
+    unknown = {"open": None, "failed": None, "plain": None, "ended": "completed"}
+    assert ends() == {**unknown, "lost": "cancelled", "agent": "cancelled"}
+    monkeypatch.setattr(agent_history, "cli_turn_running", lambda _file: True)
+    assert ends() == {**unknown, "lost": None, "agent": None}
+
+
+def _shell_ends(monkeypatch: pytest.MonkeyPatch, *tables: SessionTable, age: timedelta) -> dict[str, Any]:
+    """Read the ends of a chat's ``exec_command`` rows: ids 1, 2 and 3, then id 1 again after a restart.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+        tables: The chat's live command tables: the file runner, then the host runner.
+        age: How long ago the turn was saved.
+
+    Returns:
+        Each row's ``backgroundEnd`` by call id.
+    """
+    for module, table in zip((attachment_sandbox, host_shell), tables, strict=False):
+        monkeypatch.setitem(cast(Any, module._RUNNERS), "c-1", table)
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    calls = [
+        {
+            "id": call_id,
+            "tool": "exec_command",
+            "status": "done",
+            "payload": {"result": f"Wall time: 1.000 seconds\nProcess running with session ID {number}\nOutput:\n"},
+        }
+        for call_id, number in (("old", 1), ("two", 2), ("three", 3), ("new", 1))
+    ]
+    calls.append(
+        {"id": "quick", "tool": "exec_command", "status": "done", "payload": {"result": "Process exited with code 0"}}
+    )
+    with store._session_factory() as session:
+        session.add(
+            AgentMessageModel(
+                conversation_id="c-1",
+                role="assistant",
+                content="ok",
+                tool_calls=calls,
+                created_at=datetime.now(UTC) - age,
+            )
+        )
+        session.commit()
+    read = client.get("/agent/conversations/c-1").json()["messages"][0]["tool_calls"]
+    return {call["id"]: call["payload"].get("backgroundEnd") for call in read}
+
+
+def _shells(*exits: int | None) -> SessionTable:
+    """Make a command table with one session per item.
+
+    Args:
+        exits: Each session's exit code, or ``None`` while it runs.
+
+    Returns:
+        The table.
+    """
+    table = SessionTable()
+    for code in exits:
+        session = table.open()
+        if code is not None:
+            session.finish(code)
+    return table
+
+
+def test_a_reload_ends_the_shells_that_the_chats_runner_no_longer_holds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """On the Mac a shell row stays open only while the runner has that command, also when an id repeats."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    # A CLI that runs a turn holds its own shells only.
+    monkeypatch.setattr(agent_history, "cli_turn_running", lambda _file: True)
+    now = timedelta()
+    gone = dict.fromkeys(("old", "two", "three", "new"), "cancelled")
+    assert _shell_ends(monkeypatch, age=now) == {**gone, "quick": None}
+    assert _shell_ends(monkeypatch, _shells(None, 0, 2), age=now) == {
+        "old": "cancelled",
+        "two": "completed",
+        "three": "failed",
+        "new": None,
+        "quick": None,
+    }
+    both = _shell_ends(monkeypatch, _shells(None), _shells(None), age=now)
+    assert (both["old"], both["new"], both["two"]) == (None, None, "cancelled")
+
+
+def test_a_reload_on_the_web_ends_a_shell_only_when_its_box_is_surely_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another web process can hold the runner, so an unknown shell ends only after a whole box lifetime."""
+    monkeypatch.setattr(settings, "local_mode", False)
+    lifetime = timedelta(seconds=attachment_sandbox.sandbox_lifetime_seconds())
+    young = _shell_ends(monkeypatch, age=lifetime / 2)
+    assert set(young.values()) == {None}
+    late = _shell_ends(monkeypatch, age=lifetime * 2)
+    assert late == {**dict.fromkeys(("old", "two", "three", "new"), "cancelled"), "quick": None}
+    assert _shell_ends(monkeypatch, _shells(None, 0), age=lifetime / 2)["two"] == "completed"
+
+
 def test_fork_points_file_paths_at_its_own_copies() -> None:
     """A forked turn names the path of the fork's copy of a file, not the source chat's file."""
     client, store = _client(_ALICE)
@@ -1041,6 +1199,45 @@ def test_seen_route_stores_the_read_time_for_the_owner_only() -> None:
     assert client.post("/agent/conversations/nope/seen").status_code == 404
 
 
+def test_unseen_route_clears_the_read_time_for_the_owner_only() -> None:
+    """``DELETE /seen`` clears ``last_seen_at`` on an owned chat and refuses other users' chats."""
+    client, store = _client(_ALICE)
+    _seed(store, ("mine", "alice"), ("theirs", "bob"))
+    assert client.post("/agent/conversations/mine/seen").status_code == 204
+
+    res = client.delete("/agent/conversations/mine/seen")
+
+    assert res.status_code == 204
+    assert _listed(client)["mine"]["last_seen_at"] is None
+    assert client.delete("/agent/conversations/theirs/seen").status_code == 403
+    assert client.delete("/agent/conversations/nope/seen").status_code == 404
+
+
+@pytest.mark.parametrize("method", ["POST", "DELETE"])
+def test_an_editor_leaves_the_owners_read_mark(method: str) -> None:
+    """An editor may call ``/seen``, but the owner's ``last_seen_at`` stays.
+
+    Args:
+        method: The HTTP method: POST marks read, DELETE marks unread.
+    """
+    client, store = _client(_ALICE)
+    _seed(store, ("theirs", "bob"))
+    seen = datetime(2026, 1, 1)
+    _set_row(store, "theirs", last_seen_at=seen)
+    with store._session_factory() as session:
+        session.add(
+            ChatShareGrantModel(conversation_id="theirs", grantee_username="alice", role="editor", created_by="bob")
+        )
+        session.commit()
+
+    assert client.request(method, "/agent/conversations/theirs/seen").status_code == 204
+
+    with store._session_factory() as session:
+        row = session.get(AgentConversationModel, "theirs")
+        assert row is not None
+        assert row.last_seen_at == seen
+
+
 def test_patch_keeps_a_read_chat_read_and_an_unread_chat_unread() -> None:
     """A rename moves ``last_seen_at`` up only when the chat was read before it."""
     client, store = _client(_ALICE)
@@ -1295,3 +1492,22 @@ def test_a_turn_on_a_retired_host_gets_no_repository() -> None:
     assert _chat_environment(store, "c-gh") == {"repo_provider": "github", "repository": "octo/app"}
     assert _chat_environment(store, "c-gl") == {"repo_provider": "gitlab", "repository": "group/app"}
     assert _chat_environment(store, "c-lo") == {"repo_provider": "local", "repo_path": "/tmp/app"}
+
+
+def test_search_skips_the_hidden_wake_row() -> None:
+    """A search finds the user's words, not the text of a turn that the app started."""
+    client, store = _client(_ALICE)
+    _seed(store, ("woken", _ALICE.username), ("typed", _ALICE.username))
+    _seed_turns(store, "woken", [("user", "hi"), ("assistant", "ok"), ("user", WAKE_MARK), ("assistant", "done")])
+    _seed_turns(store, "typed", [("user", "is the background work finished?")])
+    res = client.get("/agent/conversations", params={"q": "background work"})
+    assert [row["id"] for row in res.json()] == ["typed"]
+
+
+def test_the_search_embedding_skips_the_hidden_wake_row() -> None:
+    """A meaning search reads the chat's words, not the text of a turn that the app started."""
+    _, store = _client(_ALICE)
+    _seed(store, ("woken", _ALICE.username))
+    _seed_turns(store, "woken", [("user", "hi"), ("assistant", "ok"), ("user", WAKE_MARK), ("assistant", "done")])
+    with Session(store.engine) as session:
+        assert _load_conversation_text(session, "woken") == ("alice", "user: hi\nassistant: ok\nassistant: done")

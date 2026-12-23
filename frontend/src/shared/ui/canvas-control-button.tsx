@@ -49,7 +49,7 @@ export function CanvasControlButton({
         aria-label={label}
         aria-pressed={pressed}
         className={cn(
-          "inline-flex size-8 cursor-pointer items-center justify-center transition-colors disabled:pointer-events-none disabled:opacity-50",
+          "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-8 cursor-pointer items-center justify-center transition-colors duration-150 ease-out motion-reduce:transition-none disabled:pointer-events-none disabled:opacity-50",
           CANVAS_FOCUS_RING,
           pressed
             ? "bg-foreground text-background hover:bg-foreground/90"

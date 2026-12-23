@@ -40,13 +40,13 @@ function AnsweredOptions({ item }: { item: AnsweredItem }) {
             data-picked={picked ? "" : undefined}
             className={cn(
               "flex items-start gap-2 rounded-md border px-2.5 py-1.5",
-              picked ? "on-primary" : "border-border/50 text-muted-foreground",
+              picked ? "on-primary on-ink-fill" : "border-border/50 text-muted-foreground",
             )}
           >
             <span
               className={cn(
                 "mt-px flex size-4 shrink-0 items-center justify-center rounded-sm",
-                picked ? "border on-primary" : "border border-border/70",
+                picked ? "border on-primary on-ink-fill" : "border border-border/70",
               )}
             >
               {picked && <Check aria-hidden className="size-3" />}

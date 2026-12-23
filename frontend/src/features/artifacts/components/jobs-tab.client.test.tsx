@@ -221,6 +221,9 @@ async function closeMenu() {
   await act(async () => {
     document.activeElement?.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   });
+  // The closed menu gives focus back to its button in a timer. If that timer runs while the next
+  // menu is open, the next Escape does not close that menu.
+  await flush();
 }
 
 async function chooseItem(label: string) {
@@ -368,6 +371,11 @@ void it("sorts from the header menu and saves the sort for this browser", async 
     ["menuitemradio", "false"],
     ["menuitemradio", "false"],
   ]);
+  // Each sort shows its own icon at the start, and the chosen one a check at the end.
+  const icons = [...document.querySelectorAll<HTMLElement>("[data-sort]")].map(
+    (i) => i.querySelectorAll("svg").length,
+  );
+  assert.deepEqual(icons, [2, 2, 2, 2]);
   await chooseItem(msg("artifacts.jobs_tab.sort.oldest"));
   assert.deepEqual(rowIds(view.host), ["job:j-old", "job:j-new"]);
   assert.equal(window.localStorage.getItem(TASK_SORT_KEY), "oldest");

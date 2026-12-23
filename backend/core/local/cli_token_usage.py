@@ -11,11 +11,12 @@ anywhere:
 * Muse: ``<MUSE_HOME or ~/.muse>/sessions/**/session.jsonl``.
 * Grok: ``<GROK_HOME or ~/.grok>/sessions/**/updates.jsonl``.
 * OpenCode: its SQLite database, opened read-only, plus legacy JSON messages.
+* Antigravity: ``~/.gemini/{antigravity,antigravity-cli}/conversations/*.db``,
+  opened read-only. The token counts are in an undocumented protobuf blob.
 
-Antigravity keeps its token counts in an undocumented protobuf blob, and
-Cursor keeps them on its servers, so neither is read here. Zstandard
-compressed Claude transcripts (``*.jsonl.zst``) need a codec that the standard
-library lacks, so they are skipped.
+Cursor keeps its token counts on its servers, so they are not read here.
+Zstandard compressed Claude transcripts (``*.jsonl.zst``) need a codec that the
+standard library lacks, so they are skipped.
 
 Records merge into buckets by (day or hour, provider, model). A call that
 appears in more than one file counts once. Parsed files stay in memory, keyed
@@ -51,7 +52,7 @@ from . import cli_token_pricing as pricing
 
 logger = logging.getLogger(__name__)
 
-PROVIDERS: tuple[str, ...] = ("claude", "codex", "pi", "opencode", "muse", "grok")
+PROVIDERS: tuple[str, ...] = ("claude", "codex", "antigravity", "pi", "opencode", "muse", "grok")
 ALLOWED_DAYS: tuple[int, ...] = (1, 7, 30, 90)
 # A picked from/to range may span at most this many days, so one read stays bounded.
 MAX_SPAN_DAYS = 366
@@ -1078,6 +1079,166 @@ def _read_opencode_db(path: Path, since_ms: int) -> _FileScan:
     return scan
 
 
+def _protobuf_fields(data: bytes) -> list[tuple[int, int | bytes]]:
+    """Split one protobuf message into its top-level fields.
+
+    Antigravity stores its records as protobuf with no published schema, so only
+    varints and length-delimited fields are kept; fixed-width ones are skipped.
+
+    Args:
+        data: The encoded message.
+
+    Returns:
+        ``(field number, value)`` pairs: an int for a varint, bytes for a length-delimited field.
+
+    Raises:
+        ValueError: When the bytes are not a well-formed message.
+    """
+
+    def varint(at: int) -> tuple[int, int]:
+        """Read one varint.
+
+        Args:
+            at: Its first byte's offset.
+
+        Returns:
+            The value and the offset after it.
+        """
+        value = shift = 0
+        while True:
+            if at >= len(data) or shift > 63:
+                raise ValueError("truncated varint")
+            byte = data[at]
+            at += 1
+            value |= (byte & 0x7F) << shift
+            shift += 7
+            if byte < 0x80:
+                return value, at
+
+    fields: list[tuple[int, int | bytes]] = []
+    at = 0
+    while at < len(data):
+        key, at = varint(at)
+        number, kind = key >> 3, key & 7
+        if kind == 0:
+            value, at = varint(at)
+            fields.append((number, value))
+        elif kind == 1:
+            at += 8
+        elif kind == 5:
+            at += 4
+        elif kind == 2:
+            size, at = varint(at)
+            if at + size > len(data):
+                raise ValueError("truncated field")
+            fields.append((number, data[at : at + size]))
+            at += size
+        else:
+            raise ValueError("unsupported wire type")
+    return fields
+
+
+def _antigravity_model(connection: sqlite3.Connection) -> str:
+    """Return the model name an Antigravity conversation last recorded.
+
+    The tables hold no column that links a step to its ``gen_metadata`` row, and the
+    blobs have no published schema. So every step of a conversation gets this one
+    name. After a model switch, the earlier steps show the wrong model and price;
+    their token counts stay correct.
+
+    Args:
+        connection: The open conversation database.
+
+    Returns:
+        The model name, or ``"antigravity"`` when none is recorded.
+    """
+    model = "antigravity"
+    for (data,) in connection.execute("SELECT data FROM gen_metadata ORDER BY idx"):
+        try:
+            outer = dict(_protobuf_fields(data or b""))
+            inner = outer.get(1)
+            name = dict(_protobuf_fields(inner)).get(19) if isinstance(inner, bytes) else None
+        except ValueError:
+            continue
+        if isinstance(name, bytes) and 0 < len(name) <= 64:
+            model = name.decode("utf-8", "replace")
+    return model
+
+
+def _parse_antigravity_step(metadata: bytes, model: str, session: str, step: int) -> UsageRecord | None:
+    """Read one Antigravity step's usage.
+
+    A model-call step's metadata holds its start time in field 1 (seconds and
+    nanoseconds) and its token counts in field 9: 2 is new input, 3 is output
+    (thinking included), and 5 is input read from the cache.
+
+    Args:
+        metadata: The step's metadata blob.
+        model: The conversation's last recorded model name (see ``_antigravity_model``).
+        session: The conversation id.
+        step: The step's index.
+
+    Returns:
+        The record, or ``None`` when the step made no model call.
+    """
+    outer = dict(_protobuf_fields(metadata))
+    started, usage = outer.get(1), outer.get(9)
+    if not isinstance(started, bytes) or not isinstance(usage, bytes):
+        return None
+    clock = dict(_protobuf_fields(started))
+    counts = dict(_protobuf_fields(usage))
+    seconds = clock.get(1)
+    if not isinstance(seconds, int) or seconds <= 0:
+        return None
+    nanos = clock.get(2)
+    record = UsageRecord(
+        provider="antigravity",
+        timestamp_ms=seconds * 1000 + (nanos // 1_000_000 if isinstance(nanos, int) else 0),
+        model=model,
+        session_id=session,
+        uncached=_tokens(counts.get(2)),
+        cached=_tokens(counts.get(5)),
+        cache_creation=0,
+        output=_tokens(counts.get(3)),
+        reasoning=0,
+        dedupe_key=f"antigravity:{session}:{step}",
+    )
+    return record if record.total > 0 else None
+
+
+def _read_antigravity_db(path: Path) -> _FileScan:
+    """Read the model-call steps of one Antigravity conversation database, read-only.
+
+    Args:
+        path: The database file.
+
+    Returns:
+        The parsed records; ``malformed`` counts steps that did not decode.
+    """
+    scan = _FileScan([])
+    try:
+        connection = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=0.1)
+    except sqlite3.Error:
+        return _FileScan([], 1, failed=True)
+    try:
+        connection.execute("PRAGMA busy_timeout = 100")
+        model = _antigravity_model(connection)
+        for step, metadata in connection.execute("SELECT idx, metadata FROM steps"):
+            try:
+                record = _parse_antigravity_step(metadata or b"", model, path.stem, int(step))
+            except ValueError:
+                scan.malformed += 1
+                continue
+            if record is not None:
+                scan.records.append(record)
+    except sqlite3.Error:
+        scan.malformed += 1
+        scan.failed = True
+    finally:
+        connection.close()
+    return scan
+
+
 _cache_lock = threading.Lock()
 # Entries are never changed in place after they are stored, so a saver may pickle a shallow copy.
 _file_cache: dict[str, tuple[tuple[Any, ...], _FileScan, _JsonlCursor | None]] = {}
@@ -1625,6 +1786,50 @@ def _scan_opencode(env: Mapping[str, str], home: Path, since_ms: int) -> _Source
     return source
 
 
+def _scan_antigravity(home: Path, since_ms: int) -> _SourceScan:
+    """Scan the Antigravity app's and CLI's conversation databases.
+
+    Args:
+        home: The user's home folder.
+        since_ms: Skip databases not written since this time.
+
+    Returns:
+        The provider's scan.
+    """
+    source = _SourceScan("antigravity")
+    for root in (
+        home / ".gemini" / "antigravity" / "conversations",
+        home / ".gemini" / "antigravity-cli" / "conversations",
+    ):
+        if not _is_dir(root):
+            continue
+        source.found = True
+        try:
+            names = sorted(child.name for child in root.iterdir() if child.name.endswith(".db"))
+        except OSError:
+            source.malformed += 1
+            continue
+        for name in names:
+            path = root / name
+            stamps: list[tuple[int, int] | None] = []
+            for suffix in ("", "-wal"):
+                try:
+                    stat = Path(f"{path}{suffix}").stat()
+                    stamps.append((stat.st_size, stat.st_mtime_ns))
+                except OSError:
+                    stamps.append(None)
+            newest = max((stamp[1] for stamp in stamps if stamp), default=0) // 1_000_000
+            if not stamps[0] or newest < since_ms:
+                continue
+            scan = _cached_scan(path, tuple(stamps), lambda path=path: _read_antigravity_db(path))
+            if not scan.failed:
+                source.stamps.append((str(path), tuple(stamps)))
+            source.files += 1
+            source.malformed += scan.malformed
+            source.records.extend(scan.records)
+    return source
+
+
 def _merge(provider: str, first: UsageRecord, other: UsageRecord) -> UsageRecord:
     """Merge two copies of one call.
 
@@ -2106,6 +2311,8 @@ def read_token_usage(
         scans = [
             _scan_opencode(environ, user_home, since_ms)
             if provider == "opencode"
+            else _scan_antigravity(user_home, since_ms)
+            if provider == "antigravity"
             else _scan_jsonl_provider(provider, environ, user_home, since_ms)
             for provider in PROVIDERS
         ]

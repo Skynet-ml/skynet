@@ -752,6 +752,7 @@ def test_capabilities() -> None:
         "plan_mode",
         "rollback",
         "steer",
+        "tool_search",
         "user_input",
     }
     assert codex.PROVIDER.capabilities <= PROVIDER_CAPABILITIES

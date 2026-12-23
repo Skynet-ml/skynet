@@ -13,6 +13,7 @@ import {
   recordPickedFolder,
   rememberPickedFolder,
   resolvePickedFile,
+  revealPickedFolder,
   type FolderSender,
 } from "../src/main/folders";
 
@@ -310,5 +311,44 @@ describe("openPickedFile", () => {
     expect(await openPickedFile(state, path.dirname(root), "notes.md", false, shell)).toBe(false);
     expect(calls).toEqual([]);
     expect(await openPickedFile(state, root, "broken.md", false, shell)).toBe(false);
+  });
+});
+
+describe("revealPickedFolder", () => {
+  let state: string;
+  let root: string;
+  const shown: string[] = [];
+  const shell = {
+    // A bundle that is opened starts its app, so the call must never be openPath.
+    openPath: async () => {
+      throw new Error("opened");
+    },
+    showItemInFolder: (dir: string) => void shown.push(dir),
+  };
+  beforeEach(() => {
+    shown.length = 0;
+    state = fs.mkdtempSync(path.join(os.tmpdir(), "state-"));
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "repo-")));
+    fs.mkdirSync(path.join(root, "sub"));
+    fs.mkdirSync(path.join(root, "Foo.app"));
+    fs.writeFileSync(path.join(root, "notes.md"), "x");
+    recordPickedFolder(state, root);
+  });
+  afterEach(() => {
+    fs.rmSync(state, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("shows a picked folder, a folder below it or an app bundle, and opens none", async () => {
+    const folders = [root, path.join(root, "sub"), path.join(root, "Foo.app")];
+    for (const folder of folders) expect(await revealPickedFolder(state, folder, shell)).toBe(true);
+    expect(shown).toEqual(folders);
+  });
+
+  it("refuses a folder that is not picked, a file, a missing path and other values", async () => {
+    for (const folder of [path.dirname(root), path.join(root, "notes.md"), path.join(root, "gone"), "relative", 1, null]) {
+      expect(await revealPickedFolder(state, folder, shell)).toBe(false);
+    }
+    expect(shown).toEqual([]);
   });
 });

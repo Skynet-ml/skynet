@@ -15,12 +15,14 @@ import * as React from "react";
  *   busy: Whether the chat on view has a turn running or queued.
  *   shown: Whether the chat shows at all (a surface docks it).
  *   markSeen: Marks one chat seen.
+ *   keepUnread: Whether the user marked a chat unread, so leaving it keeps it unread.
  */
 export function useSeenOnLeave(
   shownId: string | null,
   busy: boolean,
   shown: boolean,
   markSeen: (id: string) => void,
+  keepUnread: (id: string) => boolean = () => false,
 ): void {
   const prev = React.useRef({ id: shownId, busy, shown });
   React.useEffect(() => {
@@ -29,11 +31,13 @@ export function useSeenOnLeave(
     if (!was.id) return;
     // A chat that does not show was not seen: its reply must stay unread.
     if (!was.shown) return;
+    // The user marked it unread while it showed: leaving keeps it unread.
+    if (keepUnread(was.id)) return;
     const switched = was.id !== shownId;
     const turnEnded = was.busy && !busy;
     const hidden = !shown;
     if (switched || turnEnded || hidden) markSeen(was.id);
-  }, [shownId, busy, shown, markSeen]);
+  }, [shownId, busy, shown, markSeen, keepUnread]);
 }
 
 /**
@@ -59,4 +63,52 @@ export function useResyncOnTurnEnd(busyIds: ReadonlySet<string>, resync: () => v
       }
     }
   }, [busyIds, resync]);
+}
+
+/**
+ * Read the chat on view again when the server saves a turn that this tab did
+ * not run. The server starts such a turn by itself when the chat's background
+ * agents end, and only the saved chat holds its reply.
+ *
+ * A list read can miss a short turn, so a later saved time counts too. The
+ * first list read after this tab's own turn only sets the time to compare with.
+ *
+ * Args:
+ *   shownId: The chat on view, or null for a new chat with no id yet.
+ *   busy: Whether this tab runs or queues a turn on the chat on view.
+ *   serverBusy: The chats with a turn running on the server.
+ *   rows: The listed chats.
+ *   reload: Reads the chat again and shows it.
+ */
+export function useReloadOnServerTurn(
+  shownId: string | null,
+  busy: boolean,
+  serverBusy: ReadonlySet<string>,
+  rows: ReadonlyArray<{ id: string; updatedAt: string }>,
+  reload: (id: string) => void,
+): void {
+  const prevBusy = React.useRef(serverBusy);
+  const seen = React.useRef<{ id: string | null; rows: typeof rows; at: string | null }>({
+    id: null,
+    rows,
+    at: null,
+  });
+  React.useEffect(() => {
+    const wasBusy = prevBusy.current;
+    prevBusy.current = serverBusy;
+    if (!shownId || busy) {
+      seen.current = { id: shownId, rows, at: null };
+      return;
+    }
+    const was = seen.current;
+    const switched = was.id !== shownId;
+    const row = rows.find((r) => r.id === shownId);
+    const fresh = switched || was.rows !== rows;
+    const at = fresh ? (row?.updatedAt ?? null) : was.at;
+    seen.current = { id: shownId, rows, at };
+    const ended = wasBusy.has(shownId) && !serverBusy.has(shownId);
+    const saved = !switched && was.at !== null && at !== null && at !== was.at;
+    // A running turn saves too; its end brings the read.
+    if (ended || (saved && !serverBusy.has(shownId))) reload(shownId);
+  }, [shownId, busy, serverBusy, rows, reload]);
 }

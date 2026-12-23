@@ -232,7 +232,10 @@ async function renderTests() {
       view.all("[role=checkbox]").map((box) => box.getAttribute("aria-checked")),
       ["true", "true"],
     );
-    assert.equal(view.all("button").filter((b) => /Submit|Next/.test(b.textContent!)).length, 0);
+    // Only a touch device shows the control that does what Enter does.
+    const touch = view.all("button").filter((b) => /Submit|Next/.test(b.textContent!));
+    assert.equal(touch.length, 1);
+    assert.match(touch[0]!.className, /(^|\s)hidden(\s|$)/);
     // A check does not move on; Enter does.
     assert.equal(view.all("[role=tab]")[0]!.getAttribute("aria-selected"), "true");
     await view.key(view.all("[role=checkbox]")[0]!, "Enter");
@@ -254,6 +257,31 @@ async function renderTests() {
     await view.click(view.all("[role=checkbox]")[1]!);
     await view.key(view.all("[role=checkbox]")[1]!, "Enter");
     assert.deepEqual(view.sent, [[{ picks: ["B"], other: "" }]]);
+    await view.unmount();
+  });
+
+  test("a touch device moves a multi-select question on, then sends, with its own control", async () => {
+    const view = await mount([
+      question("Which ones?", { multiSelect: true }),
+      question("And then?", { multiSelect: true }),
+    ]);
+    const control = (text: string) => view.byText("button", text) as HTMLButtonElement;
+    assert.equal(control("Next question").disabled, true);
+    await view.click(view.all("[role=checkbox]")[0]!);
+    assert.match(
+      control("Next question").className,
+      /\[@media\(hover:none\)_and_\(pointer:coarse\)\]:inline-flex/,
+    );
+    await view.click(control("Next question"));
+    assert.equal(view.all("[role=tab]")[1]!.getAttribute("aria-selected"), "true");
+    await view.click(view.all("[role=checkbox]")[1]!);
+    await view.click(control("Submit answers"));
+    assert.deepEqual(view.sent, [
+      [
+        { picks: ["A"], other: "" },
+        { picks: ["B"], other: "" },
+      ],
+    ]);
     await view.unmount();
   });
 

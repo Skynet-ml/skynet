@@ -59,6 +59,8 @@ export function SlidingHighlight() {
     const observer = new MutationObserver(place);
     observer.observe(host, {
       subtree: true,
+      // A search field adds and removes rows, which moves or drops the lit one.
+      childList: true,
       attributes: true,
       attributeFilter: ["data-highlighted", "aria-selected"],
     });

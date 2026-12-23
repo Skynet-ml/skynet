@@ -6,7 +6,7 @@ import * as React from "react";
 import { JSDOM } from "jsdom";
 
 const stubs: Record<string, string> = {
-  "react-toastify": "export const toast = { info() {}, error() {} };",
+  "react-toastify": "export const toast = { info(text) { globalThis.infoTestToasts?.push(text); }, error() {} };",
   "@/features/local-runtime":
     "export const localAgentEffort = () => null;" +
     "export const localAgentModel = async () => null;" +
@@ -724,6 +724,95 @@ test("after a /compact, the next context report shows as usual", async () => {
     };
     await act(() => calls[next]!.handlers.onContextUsage!(report));
     assert.deepEqual(agent().contextUsage, report);
+  } finally {
+    await unmount();
+  }
+});
+
+for (const end of ["onCliCompaction", "onCompactionError"] as const) {
+  test(`a CLI's own compaction shows while it runs and clears on ${end}`, async () => {
+    const { agent, calls, act, unmount } = await mountChat();
+    try {
+      await act(() => agent().send("three"));
+      const { handlers } = calls[2]!;
+      await act(() => handlers.onCompactionStart!({ reason: "threshold", summarizedTurns: null }));
+      assert.equal(agent().compacting?.reason, "threshold");
+      await act(() => handlers[end]!({ cents: null }));
+      assert.equal(agent().compacting, null);
+    } finally {
+      await unmount();
+    }
+  });
+}
+
+/** Start a third reply and type /compact while it streams. */
+async function compactDuringReply(chat: Awaited<ReturnType<typeof mountChat>>) {
+  const { agent, compacts, act } = chat;
+  await act(() => agent().send("three"));
+  await act(settle);
+  await act(() => agent().compact("keep names"));
+  await act(settle);
+  assert.equal(compacts.length, 0, "the reply still runs");
+}
+const reply = { assistant_message: "re three", model: null, served_model: null, stats: null };
+
+test("a /compact during a reply says that it waits, and runs when the reply ends", async () => {
+  const chat = await mountChat();
+  const { agent, calls, compacts, act, unmount } = chat;
+  const toasts: string[] = [];
+  Object.assign(globalThis, { infoTestToasts: toasts });
+  try {
+    await compactDuringReply(chat);
+    assert.deepEqual(toasts, ["agent.pending.queued"]);
+    assert.equal(calls[2]!.handlers.signal.aborted, false);
+    await act(() => {
+      calls[2]!.handlers.onDone!(reply);
+      calls[2]!.close();
+    });
+    await act(settle);
+    assert.equal(compacts.length, 1);
+    assert.equal(compacts[0]!.req.instructions, "keep names");
+    await act(() => compacts[0]!.close());
+    await act(settle);
+    assert.equal(compacts.length, 1, "it runs once");
+    assert.equal(agent().compacting, null);
+  } finally {
+    Object.assign(globalThis, { infoTestToasts: undefined });
+    await unmount();
+  }
+});
+
+test("a message queued with a /compact during a reply runs too, after it", async () => {
+  const chat = await mountChat();
+  const { agent, calls, compacts, act, unmount } = chat;
+  try {
+    await compactDuringReply(chat);
+    await act(() => agent().midTurn.queue("four"));
+    await act(() => {
+      calls[2]!.handlers.onDone!(reply);
+      calls[2]!.close();
+    });
+    await act(settle);
+    assert.equal(compacts.length, 1);
+    assert.equal(compacts[0]!.handlers.signal.aborted, false);
+    assert.equal(calls.length, 3);
+    await act(() => compacts[0]!.close());
+    await act(settle);
+    await act(settle);
+    assert.equal(calls[3]?.req.user_message, "four");
+  } finally {
+    await unmount();
+  }
+});
+
+test("a stop drops a /compact that waits for the reply", async () => {
+  const chat = await mountChat();
+  const { agent, compacts, act, unmount } = chat;
+  try {
+    await compactDuringReply(chat);
+    await act(() => agent().stop());
+    await act(settle);
+    assert.equal(compacts.length, 0);
   } finally {
     await unmount();
   }

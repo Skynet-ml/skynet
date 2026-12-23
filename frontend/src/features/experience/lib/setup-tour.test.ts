@@ -97,11 +97,8 @@ test("the New chat anchor does not depend on the agent flag", () => {
   );
   const sidebar = readFileSync(join(SRC, "features/sidebar/components/Sidebar.tsx"), "utf8");
   assert.ok(actions.includes('data-setup="new-chat"'));
-  // The optimizations heading renders it with no flag guard.
-  assert.match(
-    sidebar,
-    /<SidebarFilterMenu view=\{view\} onChange=\{updateView\} \/>\s*<NewChatButton \/>/,
-  );
+  // The nav renders it first, with no flag guard.
+  assert.match(sidebar, /aria-label=\{msg\([^)]*\)\}\s*>\s*<NewChatNavItem /);
 });
 
 test("every stop's anchor is on a real part of the app", () => {

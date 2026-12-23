@@ -7,19 +7,27 @@ import { JSDOM } from "jsdom";
 const stubs: Record<string, string> = {
   "../lib/conversation-api":
     "export const listConversations = (...a) => globalThis.storeTestList(...a);" +
-    "export const deleteConversation = async () => true;" +
+    "export const deleteConversation = async (...a) => globalThis.storeTestDelete ? globalThis.storeTestDelete(...a) : true;" +
     "export const getConversation = (...a) => globalThis.storeTestGet(...a);" +
     "export const patchConversation = (...a) => globalThis.storeTestPatch ? globalThis.storeTestPatch(...a) : Promise.resolve(null);" +
-    "export const markConversationSeen = async (id) => { (globalThis.storeTestSeen ??= []).push(id); return true; };",
-  "@/shared/ui/resource-mode-switch": "export const useResourceMode = () => ({ web: globalThis.storeTestWeb });",
+    "export const markConversationSeen = async (id) => { (globalThis.storeTestSeen ??= []).push(id); return true; };" +
+    "export const markConversationUnseen = async (...a) => globalThis.storeTestUnseen ? globalThis.storeTestUnseen(...a) : true;",
+  "@/shared/ui/resource-mode-switch":
+    "export const useResourceMode = () => ({ web: globalThis.storeTestWeb });",
 };
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === "@/shared/hooks/use-source-swap") {
-      return { shortCircuit: true, url: new URL("../../../shared/hooks/use-source-swap.ts", import.meta.url).href };
+      return {
+        shortCircuit: true,
+        url: new URL("../../../shared/hooks/use-source-swap.ts", import.meta.url).href,
+      };
     }
     if (stubs[specifier]) {
-      return { shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(stubs[specifier])}` };
+      return {
+        shortCircuit: true,
+        url: `data:text/javascript,${encodeURIComponent(stubs[specifier])}`,
+      };
     }
     return nextResolve(specifier, context);
   },
@@ -54,7 +62,10 @@ test("a chat list reply from the side the user left does not replace the current
 
     await React.act(async () => pending[1]!([{ id: "web-chat" }]));
     await React.act(async () => pending[0]!([{ id: "local-chat" }]));
-    assert.deepEqual(current!.conversations.map((row) => row.id), ["web-chat"]);
+    assert.deepEqual(
+      current!.conversations.map((row) => row.id),
+      ["web-chat"],
+    );
     assert.equal(current!.loading, false);
   } finally {
     await React.act(async () => root.unmount());
@@ -80,7 +91,11 @@ test("a model title renames only a listed row that still shows the cut title", a
   let finishPatch: (value: ReturnType<typeof row>) => void = () => {};
   Object.assign(globalThis, {
     storeTestWeb: true,
-    storeTestList: async () => [row("kept", "cut a"), row("renamed", "cut b"), row("gone", "cut c")],
+    storeTestList: async () => [
+      row("kept", "cut a"),
+      row("renamed", "cut b"),
+      row("gone", "cut c"),
+    ],
     storeTestPatch: () => new Promise((resolve) => (finishPatch = resolve)),
   });
   let current: ReturnType<typeof useConversationStore>;
@@ -284,7 +299,11 @@ test("two stores share one seen map, so a chat one store marks seen is not lost 
     updatedAt: "2026-01-01T00:00:00Z",
     preview: null,
   });
-  Object.assign(globalThis, { storeTestWeb: true, storeTestList: async () => [row("x"), row("y")], storeTestSeen: [] });
+  Object.assign(globalThis, {
+    storeTestWeb: true,
+    storeTestList: async () => [row("x"), row("y")],
+    storeTestSeen: [],
+  });
   const stores: Record<string, ReturnType<typeof useConversationStore>> = {};
   function Probe({ name }: { name: string }) {
     stores[name] = useConversationStore({ enabled: true });
@@ -388,7 +407,15 @@ test("a resync after a saved reply reads every store's list again, so the sideba
     storeTestList: async () => {
       asked.push("list");
       return [
-        { id: "b", title: "b", pinned: false, archivedAt: null, createdAt: updatedAt, updatedAt, preview: null },
+        {
+          id: "b",
+          title: "b",
+          pinned: false,
+          archivedAt: null,
+          createdAt: updatedAt,
+          updatedAt,
+          preview: null,
+        },
       ];
     },
   });
@@ -492,5 +519,151 @@ test("a polling store reads the list again when the tab comes back into view", a
     assert.equal(asked, 2);
   } finally {
     await React.act(async () => root.unmount());
+  }
+});
+
+/** Mount one store on a fresh page and return a reader of its state. */
+async function mountStore() {
+  const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    IS_REACT_ACT_ENVIRONMENT: true,
+    storeTestWeb: true,
+  });
+  let current: ReturnType<typeof useConversationStore>;
+  function Probe() {
+    current = useConversationStore({ enabled: true });
+    return null;
+  }
+  const root = createRoot(document.getElementById("root")!);
+  await React.act(async () => root.render(React.createElement(Probe)));
+  return { store: () => current!, unmount: () => React.act(async () => root.unmount()) };
+}
+
+const listRow = (id: string, lastSeenAt: string | null = null) => ({
+  id,
+  title: id,
+  pinned: false,
+  archivedAt: null,
+  createdAt: "2026-01-01T00:00:00Z",
+  updatedAt: "2026-01-02T00:00:00Z",
+  preview: null,
+  lastSeenAt,
+  activity: "idle",
+});
+
+test("a chat marked unread here shows read after another device reads it, not before", async () => {
+  // The other device read the chat long ago by this device's clock.
+  const readElsewhere = "2026-01-04T00:00:00Z";
+  let lastSeenAt: string | null = "2026-01-03T00:00:00Z";
+  let endSave = (_ok: boolean) => {};
+  Object.assign(globalThis, {
+    storeTestList: async () => [listRow("m-1", lastSeenAt)],
+    storeTestUnseen: () => new Promise((resolve) => (endSave = resolve)),
+  });
+  const { store, unmount } = await mountStore();
+  try {
+    assert.equal(store().unreadIds.has("m-1"), false);
+    await React.act(async () => store().markUnread("m-1"));
+    // The save is not done, so the list still carries the old read time.
+    await React.act(async () => store().refresh());
+    assert.equal(store().unreadIds.has("m-1"), true);
+    lastSeenAt = null;
+    await React.act(async () => endSave(true));
+    await React.act(async () => store().refresh());
+    assert.equal(store().unreadIds.has("m-1"), true);
+    lastSeenAt = readElsewhere;
+    await React.act(async () => store().refresh());
+    assert.equal(store().unreadIds.has("m-1"), false);
+    // A second mark is a new one.
+    await React.act(async () => store().markUnread("m-1"));
+    assert.equal(store().unreadIds.has("m-1"), true);
+    // A mark the server refuses goes back to read.
+    await React.act(async () => endSave(false));
+    assert.equal(store().unreadIds.has("m-1"), false);
+  } finally {
+    await unmount();
+    Object.assign(globalThis, { storeTestUnseen: undefined });
+  }
+});
+
+test("seen and unread writes of one chat reach the server in the user's order", async () => {
+  const order: string[] = [];
+  let endUnseen = () => {};
+  Object.assign(globalThis, {
+    storeTestList: async () => [listRow("o-1", "2026-01-03T00:00:00Z")],
+    storeTestSeen: { push: (id: string) => order.push(`seen ${id}`) },
+    storeTestUnseen: (id: string) =>
+      new Promise((resolve) => {
+        endUnseen = () => {
+          order.push(`unseen ${id}`);
+          resolve(true);
+        };
+      }),
+  });
+  const { store, unmount } = await mountStore();
+  try {
+    await React.act(async () => store().markUnread("o-1"));
+    await React.act(async () => store().markSeen("o-1"));
+    assert.deepEqual(order, []);
+    await React.act(async () => endUnseen());
+    assert.deepEqual(order, ["unseen o-1", "seen o-1"]);
+    assert.equal(store().unreadIds.has("o-1"), false);
+  } finally {
+    await unmount();
+    Object.assign(globalThis, { storeTestUnseen: undefined, storeTestSeen: undefined });
+  }
+});
+
+test("a failed delete puts back only its own row, in its place", async () => {
+  const ends = new Map<string, (ok: boolean) => void>();
+  Object.assign(globalThis, {
+    storeTestList: async () => ["d-1", "d-2", "d-3"].map((id) => listRow(id)),
+    storeTestDelete: (id: string) => new Promise((resolve) => ends.set(id, resolve)),
+  });
+  const { store, unmount } = await mountStore();
+  try {
+    // One render's store runs both deletes, as "Delete all chats" does.
+    const { remove } = store();
+    await React.act(async () => {
+      void remove("d-1");
+      void remove("d-2");
+    });
+    // The list read after d-1's delete is still open when d-2's delete fails.
+    Object.assign(globalThis, { storeTestList: () => new Promise(() => {}) });
+    await React.act(async () => ends.get("d-1")!(true));
+    await React.act(async () => ends.get("d-2")!(false));
+    assert.deepEqual(
+      store().conversations.map((row) => row.id),
+      ["d-2", "d-3"],
+    );
+  } finally {
+    await unmount();
+    Object.assign(globalThis, { storeTestDelete: undefined });
+  }
+});
+
+test("a failed pin or repository change puts back only that value", async () => {
+  Object.assign(globalThis, {
+    storeTestList: async () => [listRow("p-1"), listRow("p-2")],
+    storeTestPatch: undefined,
+  });
+  const { store, unmount } = await mountStore();
+  try {
+    const { togglePin, setWorkspace, remove } = store();
+    await React.act(async () => {
+      await Promise.all([
+        remove("p-2"),
+        togglePin("p-1", true),
+        setWorkspace("p-1", { repoProvider: "github", repository: "acme/widgets", repoPath: null }),
+      ]);
+    });
+    assert.deepEqual(
+      store().conversations.map((row) => [row.id, row.pinned, row.workspace ?? null]),
+      [["p-1", false, null]],
+    );
+  } finally {
+    await unmount();
   }
 });

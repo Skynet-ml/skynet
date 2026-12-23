@@ -27,6 +27,7 @@ import {
   summarizeThinking,
   type ThinkingSegment,
 } from "@/shared/lib/thinking-segments";
+import { appendNarration } from "@/shared/lib/narration";
 
 import type { AgentMessage, AgentStatus, AgentToolCall } from "@/shared/ui/agent/types";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
@@ -56,6 +57,7 @@ import {
   withSideCents,
 } from "../lib/compaction";
 import { deleteChatMedia } from "../lib/chat-media";
+import { endComputerChat, endComputerTurn, startComputerTurn } from "../lib/computer-state";
 import { loadConversation } from "../lib/conversation-api";
 import { rawWorkspace, type ChatWorkspace } from "../lib/chat-workspace";
 import {
@@ -63,10 +65,12 @@ import {
   pendingToolCall,
   placeToolCall,
   shiftPastDropped,
+  settleToolCalls,
   stopToolCalls,
 } from "../lib/pending-tool-calls";
 import { editMode, retryMode, rollbackRefused } from "../lib/edit-turn";
 import { askedQuestions } from "../lib/ask-user";
+import { BACKGROUND_WAKE } from "../lib/screen-agent";
 import type {
   ApprovalChoice,
   ChatMode,
@@ -174,6 +178,12 @@ export interface GeneralistAgentState {
    * the server has no copy of: the next turn saves a new conversation.
    */
   openConversation: (id: string | null, messages: AgentMessage[], options?: { moveQueue?: boolean }) => void;
+  /**
+   * Show the saved messages that `read` returns in the live session of this conversation, which
+   * keeps its goal, queue, context use and Stop state. Resolves false when the chat did not
+   * take them: the read failed, a turn runs, or a failed turn or an unsaved edit waits for the user.
+   */
+  reloadConversation: (id: string, read: () => Promise<AgentMessage[] | null>) => Promise<boolean>;
   /** Drop a conversation's session (aborting its stream) after deletion. */
   discardConversation: (id: string) => void;
   /** Drop the displayed session (aborting its stream), even one with no server id yet. */
@@ -209,6 +219,8 @@ export interface UseGeneralistAgentArgs {
   onToolStart?: (ev: ToolStartPayload, ctx: SessionEventContext) => void;
   onToolEnd?: (ev: ToolEndPayload, ctx: SessionEventContext) => void;
   onConversationMeta?: (id: string, title: string, ctx: SessionEventContext) => void;
+  /** The server ran a turn of this chat by itself just before this one. */
+  onAfterWake?: (id: string) => void;
   /** A model title for a new chat. It never settles the turn. */
   onConversationTitle?: (id: string, title: string, cutTitle: string) => void;
   /** A new chat's stream closed before its model title came; the server may still save one. */
@@ -299,6 +311,8 @@ interface PendingRun {
 /** Per-session mutable machinery that must never trigger a render. */
 interface SessionRuntime {
   controller: AbortController | null;
+  /** The server started the running turn: its conversation meta arrived. */
+  started: boolean;
   replyBuf: string;
   // Sticky overlay of wizard fields derived synchronously this session
   // (e.g. ``staged_dataset_id`` from an in-panel upload). The panel-only
@@ -315,6 +329,8 @@ interface SessionRuntime {
   source: ApiSource;
   /** A hidden send that came during a manual /compact; it runs when the compaction ends. */
   afterCompact?: { message: string; override?: WizardState } | null;
+  /** Instructions of a `/compact` typed during a reply; it runs when the reply ends. */
+  compactAfterTurn?: string | null;
   /** An edit cancelled a /compact the server may still save; read its cost when the turn ends. */
   syncCostAfterTurn?: "due" | "reading";
   /** Tools the user allowed for this chat; each turn sends them, the backend filters them. */
@@ -368,6 +384,17 @@ function turnFastMode(fast: boolean, sent: string | null): boolean {
   return sentFastMode(fast, sent) || (fast && !!hostCliCapabilities(sent)?.has("fast_mode"));
 }
 
+/**
+ * The saved messages, plus the chat's last user turn when the user stopped it before the server
+ * saved it. Only such a turn has no reply text and is one user turn more than the saved chat has.
+ */
+function withUnsentTurn(shown: AgentMessage[], saved: AgentMessage[]): AgentMessage[] {
+  const at = shown.findLastIndex((m) => m.role === "user" && !m.hidden);
+  if (at < 0 || shown.slice(at + 1).some((m) => m.content || m.toolCalls?.length)) return saved;
+  const turns = (list: AgentMessage[]) => list.filter((m) => m.role === "user" && !m.hidden).length;
+  return turns(shown) > turns(saved) ? [...saved, ...shown.slice(at)] : saved;
+}
+
 function blankSession(key: string): SessionView {
   return {
     key,
@@ -393,6 +420,7 @@ function blankSession(key: string): SessionView {
 function blankRuntime(): SessionRuntime {
   return {
     controller: null,
+    started: false,
     replyBuf: "",
     persistentExtras: {},
     pendingRun: null,
@@ -509,6 +537,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
 
   // Controllers of streams past ``done`` that stay open for the chat title.
   const openTailsRef = React.useRef(new Set<AbortController>());
+  // The ids of the chats with a session, to see which of them close.
+  const openChatsRef = React.useRef<ReadonlySet<string>>(new Set());
   // Streams that unmount aborts must not ask the gone panel to read titles.
   const unmountedRef = React.useRef(false);
   React.useEffect(() => {
@@ -522,12 +552,14 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     onToolStart: UseGeneralistAgentArgs["onToolStart"];
     onToolEnd: UseGeneralistAgentArgs["onToolEnd"];
     onConversationMeta: UseGeneralistAgentArgs["onConversationMeta"];
+    onAfterWake: UseGeneralistAgentArgs["onAfterWake"];
     onConversationTitle: UseGeneralistAgentArgs["onConversationTitle"];
     onConversationTitleMissed: UseGeneralistAgentArgs["onConversationTitleMissed"];
   }>({
     onToolStart: args.onToolStart,
     onToolEnd: args.onToolEnd,
     onConversationMeta: args.onConversationMeta,
+    onAfterWake: args.onAfterWake,
     onConversationTitle: args.onConversationTitle,
     onConversationTitleMissed: args.onConversationTitleMissed,
   });
@@ -536,6 +568,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       onToolStart: args.onToolStart,
       onToolEnd: args.onToolEnd,
       onConversationMeta: args.onConversationMeta,
+      onAfterWake: args.onAfterWake,
       onConversationTitle: args.onConversationTitle,
       onConversationTitleMissed: args.onConversationTitleMissed,
     };
@@ -543,6 +576,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     args.onToolStart,
     args.onToolEnd,
     args.onConversationMeta,
+    args.onAfterWake,
     args.onConversationTitle,
     args.onConversationTitleMissed,
   ]);
@@ -788,6 +822,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const rt = getRuntime(key);
       const controller = new AbortController();
       rt.controller = controller;
+      rt.started = false;
       rt.replyBuf = "";
       rt.turnStart = Math.max(0, (sessionsRef.current.get(key)?.messages.length ?? 1) - 1);
       // Labels can land after `done`, when the next turn may have moved rt on.
@@ -816,6 +851,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             toolCalls: kept,
             ...(last.thinkingSegments
               ? { thinkingSegments: shiftPastDropped(last.toolCalls, last.thinkingSegments) }
+              : {}),
+            ...(last.narration
+              ? { narration: shiftPastDropped(last.toolCalls, last.narration) }
               : {}),
           };
           return next;
@@ -861,6 +899,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
 
       const releaseSlot = () => {
         rt.controller = null;
+        endComputerTurn(sessionsRef.current.get(key)?.conversationId, rt.started);
         if (streamingKeysRef.current.delete(key)) requestPump();
       };
 
@@ -995,6 +1034,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               if (!ev.conversation_id) return;
               rt.unsavedEdit = null;
               const id = sourceKey(source, ev.conversation_id);
+              rt.started = true;
+              startComputerTurn(id);
               // The server starts a title only for a new chat with a cut title.
               if (savedId === null && ev.title && !titleWait) titleWait = { id, cutTitle: ev.title };
               patchSession(key, { conversationId: id });
@@ -1010,6 +1051,22 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 id,
                 ev.title,
                 eventContext(key),
+              );
+              if (ev.after_wake) callbacksRef.current.onAfterWake?.(id);
+            },
+            onBackgroundEnd: ({ id, ...end }) => {
+              if (ended()) return;
+              patchMessages(key, (prev) =>
+                prev.map((m) =>
+                  m.toolCalls?.some((c) => c.id === id)
+                    ? {
+                        ...m,
+                        toolCalls: m.toolCalls.map((c) =>
+                          c.id === id ? { ...c, payload: { ...c.payload, ...end } } : c,
+                        ),
+                      }
+                    : m,
+                ),
               );
             },
             // The title can land after ``done``, while the next turn runs, so
@@ -1070,6 +1127,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             },
             onCliCompaction: () => {
               if (ended()) return;
+              patchSession(key, { compacting: null });
               pushNotice({
                 level: "info",
                 kind: "compaction",
@@ -1152,6 +1210,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               finishToolCall(key, ev.id, ev.status === "ok" || stopped ? "done" : "error", ev.result, {
                 ...(ev.changes ? { changes: ev.changes } : {}),
                 ...(ev.exitCode !== undefined ? { exitCode: ev.exitCode } : {}),
+                ...(ev.background ? { background: true } : {}),
                 ...(stopped ? { stopped: true } : {}),
               });
               // A call that ends can no longer be approved: a stopped subagent ends its waiting call with no
@@ -1215,6 +1274,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 patchLast((last) => ({
                   ...last,
                   commentary: cutTail(last.commentary ?? "", replace) + chunk,
+                  narration: appendNarration(
+                    last.narration ?? [],
+                    chunk,
+                    last.toolCalls?.length ?? 0,
+                    replace,
+                  ),
                 }));
                 return;
               }
@@ -1247,6 +1312,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               openTailsRef.current.add(controller);
               rt.unsavedEdit = null;
               dropPendingRows();
+              patchMessages(key, (prev) =>
+                prev.map((message) =>
+                  message.toolCalls?.some((row) => row.status === "running")
+                    ? { ...message, toolCalls: settleToolCalls(message.toolCalls, Date.now()) }
+                    : message,
+                ),
+              );
               patchSession(key, {
                 status: "done",
                 statusLabel: "",
@@ -1414,10 +1486,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     (key: string) => {
       const rt = runtimesRef.current.get(key);
       if (rt) {
+        if (rt.controller)
+          endComputerTurn(sessionsRef.current.get(key)?.conversationId, rt.started);
         rt.controller?.abort();
         rt.controller = null;
         rt.pendingRun = null;
         rt.afterCompact = null;
+        rt.compactAfterTurn = null;
       }
       // An aborted turn sends no tool_end, so its stopped subagents leave the set here.
       for (const call of sessionsRef.current.get(key)?.messages.at(-1)?.toolCalls ?? []) {
@@ -1443,9 +1518,20 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       openTailsRef.current.clear();
       queueRef.current = [];
       streamingKeysRef.current.clear();
+      // The panel is gone, and Stop with it, so no chat keeps its computer access.
+      for (const chat of openChatsRef.current) endComputerChat(chat);
+      openChatsRef.current = new Set();
     },
     [],
   );
+
+  // A chat closes when its session goes: the user deletes it, or leaves it while it is idle.
+  React.useEffect(() => {
+    const open = new Set<string>();
+    for (const { conversationId } of sessions.values()) if (conversationId) open.add(conversationId);
+    for (const chat of openChatsRef.current) if (!open.has(chat)) endComputerChat(chat);
+    openChatsRef.current = open;
+  }, [sessions]);
 
   const requestRun = React.useCallback(
     (
@@ -1604,24 +1690,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     [getRuntime, requestRun, steerQueueFor],
   );
 
-  // A follow-up runs in the chat it was sent from, displayed or not. Ending
-  // a turn (done, error, stop) settles its unread steers and lets the chat's
-  // queue run its next follow-up.
-  React.useEffect(() => {
-    for (const [key, queue] of steerQueues) {
-      queue.setSend((text) => {
-        const session = sessionsRef.current.get(key);
-        if (!session) return false;
-        requestRun(key, text, session.messages);
-        return true;
-      });
-      const session = sessions.get(key);
-      // isBusy holds the queue during a manual /compact too; its end sends the next message.
-      const busy = session ? isBusy(session) : false;
-      queue.setBusy(busy, session?.status === "error");
-    }
-  }, [sessions, steerQueues, requestRun, activeKey]);
-
   const editAndResend = React.useCallback(
     (messageIndex: number, content: string) => {
       const trimmed = content.trim();
@@ -1675,7 +1743,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     const current = sessionsRef.current.get(key)?.messages ?? [];
     let lastUserIndex = -1;
     for (let i = current.length - 1; i >= 0; i--) {
-      if (current[i]?.role === "user") {
+      // The server's own wake turn holds no words of the user, and the server keeps it out too.
+      if (current[i]?.role === "user" && current[i]?.content.trim() !== BACKGROUND_WAKE) {
         lastUserIndex = i;
         break;
       }
@@ -1720,6 +1789,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         ...(last.thinkingSegments
           ? { thinkingSegments: shiftPastDropped(last.toolCalls, last.thinkingSegments) }
           : {}),
+        ...(last.narration ? { narration: shiftPastDropped(last.toolCalls, last.narration) } : {}),
       };
       return next;
     });
@@ -1742,23 +1812,26 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // in the chat's queue (see `send`). An edit still cancels it: the edit
   // rewrites the history that the summary is being written from.
   const compact = React.useCallback(
-    (instructions: string) => {
-      const key = activeKeyRef.current;
+    (instructions: string, key: string = activeKeyRef.current) => {
       const session = sessionsRef.current.get(key);
-      if (!session || session.compacting) return;
-      if (isBusy(session)) {
-        toast.info(msg("agent.compact.wait_reply"));
+      if (!session) return;
+      const rt = getRuntime(key);
+      // As a message sent during a reply does, a compact waits for the reply to end.
+      if (session.status === "streaming" || session.status === "queued") {
+        rt.compactAfterTurn = instructions;
+        toast.info(msg("agent.pending.queued"));
         return;
       }
+      if (session.compacting) return;
       const sent = chatWindow(session.messages);
       if (!sent.turns.some((t, i) => i > 0 && t.role === "user")) {
         toast.info(msg("agent.compact.nothing"));
         return;
       }
-      const rt = getRuntime(key);
       rt.controller?.abort();
       const controller = new AbortController();
       rt.controller = controller;
+      rt.started = false;
       // Known limit: this stream is not counted against MAX_PARALLEL_STREAMS.
       // It cannot go into `openTailsRef`, because `startStream` aborts the
       // oldest entry there to free a connection, and that would cancel the
@@ -1889,6 +1962,38 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     }
   }, [sessions, requestRun]);
 
+  // A /compact typed during a reply runs when the reply ends, before the messages that wait
+  // in the queue. A stop or a new run drops it (`abortSession`).
+  React.useEffect(() => {
+    for (const key of sessions.keys()) {
+      const rt = runtimesRef.current.get(key);
+      const session = sessionsRef.current.get(key);
+      if (rt?.compactAfterTurn == null || !session || isBusy(session) || session.status === "error") continue;
+      const instructions = rt.compactAfterTurn;
+      rt.compactAfterTurn = null;
+      compact(instructions, key);
+    }
+  }, [sessions, compact]);
+
+  // A follow-up runs in the chat it was sent from, displayed or not. Ending
+  // a turn (done, error, stop) settles its unread steers and lets the chat's
+  // queue run its next follow-up.
+  React.useEffect(() => {
+    for (const [key, queue] of steerQueues) {
+      queue.setSend((text) => {
+        const session = sessionsRef.current.get(key);
+        if (!session) return false;
+        requestRun(key, text, session.messages);
+        return true;
+      });
+      // Read from the ref: a /compact that the effect above just started holds the queue.
+      const session = sessionsRef.current.get(key);
+      // isBusy holds the queue during a manual /compact too; its end sends the next message.
+      const busy = session ? isBusy(session) : false;
+      queue.setBusy(busy, session?.status === "error");
+    }
+  }, [sessions, steerQueues, requestRun, activeKey]);
+
   /**
    * Drop background sessions that are safely re-openable: idle/done ones whose
    * transcript lives on the server (or that are empty). Busy and errored
@@ -1964,6 +2069,28 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       queue.pause();
     },
     [commit, nextKey, pruneInactive, setActive, steerQueues, steerQueueFor],
+  );
+
+  const reloadConversation = React.useCallback(
+    async (id: string, read: () => Promise<AgentMessage[] | null>): Promise<boolean> => {
+      const settled = () => {
+        const session = [...sessionsRef.current.values()].find((s) => s.conversationId === id);
+        if (!session || isBusy(session) || session.status === "error") return null;
+        return runtimesRef.current.get(session.key)?.unsavedEdit ? null : session;
+      };
+      for (let before = settled(); before; before = settled()) {
+        const loaded = await read();
+        if (!loaded) return false;
+        const now = settled();
+        if (!now) return false;
+        // A turn that began and ended during the read is not in this answer, so read again.
+        if (now.messages !== before.messages) continue;
+        patchMessages(now.key, (prev) => withUnsentTurn(prev, loaded));
+        return true;
+      }
+      return false;
+    },
+    [patchMessages],
   );
 
   const discardSession = React.useCallback(
@@ -2227,6 +2354,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     newSession,
     activateConversation,
     openConversation,
+    reloadConversation,
     discardConversation,
     discardActive,
     busyConversationIds,

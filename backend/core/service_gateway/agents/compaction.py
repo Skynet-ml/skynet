@@ -62,8 +62,9 @@ KEEP_RECENT_TOKENS = 20000
 DEFAULT_CONTEXT_WINDOW = 128000
 # The system prompt and tool schemas of a chat with no measured split yet. The
 # router runs before the prompt and tools are built, so it cannot count them;
-# 0 would let an old chat near the limit skip a needed compaction.
-UNMEASURED_OVERHEAD_TOKENS = 12000
+# 0 would let an old chat near the limit skip a needed compaction. The Mac
+# app's rules are about 13K tokens and its first tools about 9K.
+UNMEASURED_OVERHEAD_TOKENS = 22_000
 # The tokens one image adds to a measured call. The replay sends only a note
 # for each image, so a turn's measure drops them. A low guess keeps more of the
 # measure, so the check compacts late only for an image that costs less. 85 is

@@ -5,7 +5,9 @@
  * `http://127.0.0.1:<port>` with a port that changes on each start, and its
  * single-user backend is not reachable by anyone else, so a link from there
  * can never work for another person. In local mode this returns no URL, and
- * the share dialogs show the hosted-account notice instead.
+ * the share dialogs show the hosted-account notice for an item on this Mac
+ * (a run keeps only its Explore row).
+ * An item of the hosted account gets its link from `hostedAppUrl`.
  */
 
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";

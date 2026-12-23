@@ -79,6 +79,7 @@ if (window.location.protocol === "file:") {
       clisOnHost: (): Promise<string[]> => ipcRenderer.invoke("clis:on-host"),
       openFile: (folder: string, file: string, reveal: boolean): Promise<boolean> =>
         ipcRenderer.invoke("files:open", folder, file, reveal),
+      revealFolder: (folder: string): Promise<boolean> => ipcRenderer.invoke("folders:reveal", folder),
       onConnectorsChanged: (listener: (change: ConnectorsChange) => void): (() => void) => {
         connectorsListeners.add(listener);
         // A result from before the page subscribed (a cold start) goes to the first listener.
@@ -90,6 +91,52 @@ if (window.location.protocol === "file:") {
         return () => {
           connectorsListeners.delete(listener);
         };
+      },
+      // The agent's browser: the main process owns its pages, the web app shows
+      // the active one in its Browser tab at the bounds it sends.
+      browser: {
+        state: (): Promise<unknown> => ipcRenderer.invoke("browser:state"),
+        command: (command: { type: string; url?: string; tabId?: string }): Promise<{ ok?: true; error?: string }> =>
+          ipcRenderer.invoke("browser:command", command),
+        setBounds: (bounds: { x: number; y: number; width: number; height: number } | null): Promise<void> =>
+          ipcRenderer.invoke("browser:bounds", bounds),
+        // Cookie import (macOS). The site list carries no cookie values; the import needs its ticket.
+        importInfo: (): Promise<unknown> => ipcRenderer.invoke("browser:import-info"),
+        importSites: (source: string, texts: unknown): Promise<unknown> => ipcRenderer.invoke("browser:import-sites", { source, texts }),
+        importRun: (ticket: string, sites: string[]): Promise<unknown> => ipcRenderer.invoke("browser:import-run", { ticket, sites }),
+        importRemove: (sites: string[] | null): Promise<unknown> => ipcRenderer.invoke("browser:import-remove", sites),
+        importPrompt: (action: "snooze" | "dismiss"): Promise<unknown> => ipcRenderer.invoke("browser:import-prompt", action),
+        clearData: (): Promise<unknown> => ipcRenderer.invoke("browser:clear-data"),
+        openPrivacySettings: (): Promise<unknown> => ipcRenderer.invoke("browser:open-privacy-settings"),
+        onChanged: (listener: (state: unknown) => void): (() => void) => {
+          const handler = (_event: IpcRendererEvent, state: unknown) => listener(state);
+          ipcRenderer.on("browser:changed", handler);
+          return () => {
+            ipcRenderer.removeListener("browser:changed", handler);
+          };
+        },
+      },
+      // Computer use: the access cards and the "using" bar. The main process owns the grants.
+      computer: {
+        state: (): Promise<unknown> => ipcRenderer.invoke("computer:state"),
+        respond: (id: string, allow: boolean): Promise<boolean> => ipcRenderer.invoke("computer:respond", { id, allow }),
+        stop: (): Promise<boolean> => ipcRenderer.invoke("computer:stop"),
+        // The user's next turn ends an old stop of the agent browser. The computer access does not change.
+        turnStarted: (chat: string): Promise<unknown> => ipcRenderer.invoke("browser:turn-ended", chat),
+        // The end of a turn also ends the user's stop of the agent browser, but not when the server never started
+        // the turn: then the stopped turn can still run. An old web app does not send `started`.
+        turnEnded: (chat: string, started?: boolean): Promise<boolean> => {
+          if (started !== false) ipcRenderer.invoke("browser:turn-ended", chat).catch(() => {});
+          return ipcRenderer.invoke("computer:turn-ended", chat);
+        },
+        chatEnded: (chat: string): Promise<boolean> => ipcRenderer.invoke("computer:chat-ended", chat),
+        onChanged: (listener: (state: unknown) => void): (() => void) => {
+          const handler = (_event: IpcRendererEvent, state: unknown) => listener(state);
+          ipcRenderer.on("computer:changed", handler);
+          return () => {
+            ipcRenderer.removeListener("computer:changed", handler);
+          };
+        },
       },
     });
   }

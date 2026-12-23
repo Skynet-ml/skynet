@@ -18,7 +18,14 @@ void it("SavedSecretsSection client tests pass", () => {
         ...process.env,
         NODE_TEST_CONTEXT: undefined,
         JITI_JSX: "1",
-        JITI_ALIAS: JSON.stringify({ "@/": `${path.join(frontend, "src")}/` }),
+        JITI_ALIAS: JSON.stringify({
+          "@/": `${path.join(frontend, "src")}/`,
+          // The loading skeleton pulls in a stylesheet that node cannot load.
+          "react-loading-skeleton/dist/skeleton.css": path.join(
+            frontend,
+            "src/features/optimizations/components/__fixtures__/style-stub.ts",
+          ),
+        }),
       },
     },
   );

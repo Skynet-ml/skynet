@@ -296,7 +296,7 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
                 aria-label={msg(speed === "ultrafast" ? "agent.model_menu.ultrafast" : "agent.model_menu.fast")}
                 onClick={(e) => pickSpeed(e.detail)}
                 className={cn(
-                  "flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full px-0.5 transition-colors",
+                  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full px-0.5 transition-colors duration-150 ease-out motion-reduce:transition-none",
                   "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
                   speed !== "off"
                     ? "text-primary hover:bg-primary/10"

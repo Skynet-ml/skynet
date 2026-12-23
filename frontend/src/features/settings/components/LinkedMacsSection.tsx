@@ -7,6 +7,7 @@ import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
+import { prefetchResource, useCachedResource } from "@/shared/hooks/use-cached-resource";
 import { msg, formatMsg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { listDesktopLinks, removeDesktopLink, type DesktopLinkInfo } from "@/shared/lib/api";
@@ -66,21 +67,22 @@ export function LinkedMacsList({
   );
 }
 
+const LINKED_MACS_KEY = "settings:linked-macs";
+
+/** Start the linked Macs read before the Security tab opens, so the list shows at once. */
+export function prefetchLinkedMacs(): void {
+  void prefetchResource(LINKED_MACS_KEY, listDesktopLinks).catch(() => undefined);
+}
+
 /**
  * Settings > Security: the Macs linked to this account. The link notice
  * email sends the user here to remove a Mac they do not know.
  */
 export function LinkedMacsSection({ formatDate }: { formatDate: (iso: string) => string }) {
-  const [links, setLinks] = React.useState<DesktopLinkInfo[] | null>(null);
+  const { data, set: setLinks } = useCachedResource(LINKED_MACS_KEY, listDesktopLinks);
+  const links = data ?? null;
   const [confirm, setConfirm] = React.useState<DesktopLinkInfo | null>(null);
   const [removing, setRemoving] = React.useState<string | null>(null);
-
-  const refresh = React.useCallback(() => {
-    listDesktopLinks()
-      .then(setLinks)
-      .catch(() => setLinks(null));
-  }, []);
-  React.useEffect(refresh, [refresh]);
 
   async function remove(link: DesktopLinkInfo) {
     setRemoving(link.link_id);
@@ -88,7 +90,7 @@ export function LinkedMacsSection({ formatDate }: { formatDate: (iso: string) =>
       await removeDesktopLink(link.link_id);
       toast.success(msg("settings.security.macs.removed"));
       setConfirm(null);
-      refresh();
+      setLinks(links?.filter((l) => l.link_id !== link.link_id) ?? []);
     } catch (err) {
       toast.error(userErrorMessage(err, msg("settings.security.error")));
     } finally {
@@ -96,7 +98,7 @@ export function LinkedMacsSection({ formatDate }: { formatDate: (iso: string) =>
     }
   }
 
-  // A failed load hides the section; the rest of the Security tab still works.
+  // A first load that fails hides the section; the rest of the Security tab still works.
   if (links === null) return null;
 
   return (

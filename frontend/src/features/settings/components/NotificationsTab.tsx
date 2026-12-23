@@ -49,6 +49,11 @@ import {
   type NotificationPreferences,
   type NotificationPreferencesPatch,
 } from "@/shared/lib/api";
+import {
+  forgetResource,
+  prefetchResource,
+  useCachedResource,
+} from "@/shared/hooks/use-cached-resource";
 import { onLinkChange } from "@/shared/hooks/use-linked-account";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { RESOURCE_MODE_EVENT } from "@/shared/lib/resource-mode";
@@ -195,21 +200,25 @@ function IconCell({ event, channel, checked, disabled, slackReady, local, onChan
   const locked = !cellEditable(event, channel, slackReady, local);
   const label = `${msg(EVENT_KEYS[event].label)}: ${msg(CHANNEL_KEYS[channel])}`;
   return (
-    <button
-      type="button"
-      aria-pressed={checked}
-      aria-label={label}
-      disabled={disabled || locked}
-      onClick={() => onChange(!checked)}
-      className={cn(
-        "flex size-11 items-center justify-center rounded-lg border transition-colors cursor-pointer",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
-        "disabled:cursor-not-allowed disabled:opacity-45",
-        checked ? "on-primary" : "border-border/60 text-muted-foreground",
-      )}
-    >
-      <ChannelIcon className="size-4" weight={checked ? "fill" : "bold"} aria-hidden="true" />
-    </button>
+    <TooltipButton tooltip={label}>
+      <button
+        type="button"
+        aria-pressed={checked}
+        aria-label={label}
+        disabled={disabled || locked}
+        onClick={() => onChange(!checked)}
+        className={cn(
+          "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-11 items-center justify-center rounded-lg border transition-colors duration-150 ease-out cursor-pointer motion-reduce:transition-none",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
+          "disabled:cursor-not-allowed disabled:opacity-45",
+          checked
+            ? "on-primary"
+            : "border-border/60 text-muted-foreground hover:bg-accent hover:text-foreground",
+        )}
+      >
+        <ChannelIcon className="size-4" weight={checked ? "fill" : "bold"} aria-hidden="true" />
+      </button>
+    </TooltipButton>
   );
 }
 
@@ -308,6 +317,31 @@ function GridSkeleton({ columns }: { columns: readonly GridChannel[] }) {
   );
 }
 
+interface NotificationsRead {
+  prefs: NotificationPreferences;
+  slack: SlackConnection | null;
+}
+
+const NOTIFICATIONS_KEY = "settings:notifications";
+// A signed-out tab reads nothing, under its own key.
+const SIGNED_OUT_KEY = "settings:notifications:signed-out";
+
+/** Read the notification preferences and the Slack connection; a failed Slack read shows none. */
+async function readNotifications(): Promise<NotificationsRead> {
+  const [prefs, slack] = await Promise.all([
+    getNotificationPreferences(),
+    getSlackConnection().catch(() => null),
+  ]);
+  return { prefs, slack };
+}
+
+const readNothing = () => Promise.resolve(null);
+
+/** Start the notification settings read before the tab opens, so the tab shows them at once. */
+export function prefetchNotifications(): void {
+  void prefetchResource(NOTIFICATIONS_KEY, readNotifications).catch(() => undefined);
+}
+
 /**
  * Notification routing: a grid of update kinds by the places they reach the
  * user, the Slack connection, and how long non-urgent updates wait and on
@@ -316,16 +350,24 @@ function GridSkeleton({ columns }: { columns: readonly GridChannel[] }) {
 export function NotificationsTab() {
   const { data: session } = useSession();
   const signedOut = !session?.user;
-  const [prefs, setPrefs] = React.useState<NotificationPreferences | null>(null);
-  const [loading, setLoading] = React.useState(false);
-  const [loadError, setLoadError] = React.useState(false);
-  const [hold, setHold] = React.useState<number | "">("");
+  const key = signedOut ? SIGNED_OUT_KEY : NOTIFICATIONS_KEY;
+  const {
+    data: read,
+    failed: loadError,
+    loading,
+    reload: load,
+    set: setRead,
+    stale,
+  } = useCachedResource<NotificationsRead | null>(key, signedOut ? readNothing : readNotifications);
+  const [prefs, setPrefs] = React.useState<NotificationPreferences | null>(read?.prefs ?? null);
+  const [hold, setHold] = React.useState<number | "">(read?.prefs.hold_minutes ?? "");
   const holdTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   // Whether this browser holds a push subscription; Chrome cells need one to deliver here.
   const [pushSubscribed, setPushSubscribed] = React.useState(false);
   const [chromeBlocked, setChromeBlocked] = React.useState(false);
   const [subscribing, setSubscribing] = React.useState(false);
-  const [slack, setSlack] = React.useState<SlackConnection | null>(null);
+  // While the grid waits for a new read, the kept answer can be another account's.
+  const slack = prefs ? (read?.slack ?? null) : null;
   const [slackConnecting, setSlackConnecting] = React.useState(false);
   // Native macOS delivery stays local; account channels use the hosted service.
   const [local, setLocal] = useLocalNotificationChannels(!signedOut);
@@ -343,52 +385,59 @@ export function NotificationsTab() {
     };
   }, []);
 
+  // A reload after a link or mode change bumps this, so a save that started before it shows nothing stale.
   const loadVersion = React.useRef(0);
-  const load = React.useCallback(async () => {
-    const version = ++loadVersion.current;
-    if (signedOut) return;
-    setLoading(true);
-    setLoadError(false);
-    try {
-      const [next, connection] = await Promise.all([
-        getNotificationPreferences(),
-        getSlackConnection().catch(() => null),
-      ]);
-      if (version !== loadVersion.current) return;
-      setPrefs(next);
-      setHold(next.hold_minutes);
-      setSlack(connection);
-    } catch {
-      if (version === loadVersion.current) setLoadError(true);
-    } finally {
-      if (version === loadVersion.current) setLoading(false);
-    }
-  }, [signedOut]);
+  // The newest picks, so a fast second pick builds on the first before the next render.
+  const latest = React.useRef(prefs);
+  // The server's last answer, which a failed save goes back to.
+  const confirmed = React.useRef(read ?? null);
+  // Saves go out one by one, so the server ends with the newest pick.
+  const saving = React.useRef(0);
+  const saveQueue = React.useRef<Promise<void>>(Promise.resolve());
 
-  const reloadCurrent = React.useRef<(() => Promise<void>) | null>(null);
+  const show = React.useCallback((next: NotificationPreferences | null) => {
+    latest.current = next;
+    setPrefs(next);
+  }, []);
+  const showConfirmed = React.useCallback(() => {
+    // An answer that comes while a newer pick still saves is older than that pick.
+    if (!confirmed.current || saving.current > 0) return;
+    show(confirmed.current.prefs);
+    if (!holdTimer.current) setHold(confirmed.current.prefs.hold_minutes);
+  }, [show]);
+
   React.useEffect(() => {
-    reloadCurrent.current = load;
+    if (!read) return;
+    confirmed.current = read;
+    showConfirmed();
+  }, [read, showConfirmed]);
+
+  React.useEffect(() => {
+    // A link or mode change makes the kept answer wrong, so the grid waits for the new read.
     const refresh = () => {
-      setPrefs(null);
-      setSlack(null);
+      ++loadVersion.current;
+      forgetResource(key);
+      saving.current = 0;
+      confirmed.current = null;
+      show(null);
       if (holdTimer.current) clearTimeout(holdTimer.current);
-      void load();
+      holdTimer.current = null;
+      load();
     };
-    refresh();
     const unsubscribe = onLinkChange(refresh);
     window.addEventListener(RESOURCE_MODE_EVENT, refresh);
     const onFocus = () => {
-      if (isLocalMode()) void load();
+      // No change here, so a failed read keeps the grid and shows no error.
+      if (isLocalMode() && !signedOut)
+        void prefetchResource(key, readNotifications).catch(() => undefined);
     };
     window.addEventListener("focus", onFocus);
     return () => {
-      ++loadVersion.current;
-      reloadCurrent.current = null;
       unsubscribe();
       window.removeEventListener(RESOURCE_MODE_EVENT, refresh);
       window.removeEventListener("focus", onFocus);
     };
-  }, [load, session?.user?.email]);
+  }, [key, load, show, signedOut]);
 
   // The Slack OAuth callback lands back here with ?slack=connected|error; say so once.
   React.useEffect(() => {
@@ -430,30 +479,39 @@ export function NotificationsTab() {
 
   // The change shows at once; a failed save puts back what the server holds.
   const save = React.useCallback(
-    async (patch: NotificationPreferencesPatch, optimistic: NotificationPreferences) => {
-      const before = prefs;
+    (patch: NotificationPreferencesPatch, optimistic: NotificationPreferences) => {
       const version = loadVersion.current;
-      setPrefs(optimistic);
-      try {
-        const saved = await updateNotificationPreferences(patch);
+      show(optimistic);
+      saving.current += 1;
+      saveQueue.current = saveQueue.current.then(async () => {
+        // The account changed while this pick waited, so it is not for the account now shown.
+        if (stale() || version !== loadVersion.current) return;
+        const saved = await updateNotificationPreferences(patch).catch(() => null);
+        if (stale()) return;
         if (version !== loadVersion.current) {
-          void reloadCurrent.current?.();
+          load();
           return;
         }
-        setPrefs(saved);
+        saving.current -= 1;
+        if (!saved) {
+          showConfirmed();
+          toast.error(msg("settings.notifications.prefs_save_error"));
+          return;
+        }
+        // The answer is the new kept value, so the tab does not read again.
+        confirmed.current = { prefs: saved, slack: confirmed.current?.slack ?? null };
+        setRead(confirmed.current);
         toast.success(msg("settings.notifications.prefs_saved"));
-      } catch {
-        if (version !== loadVersion.current) {
-          void reloadCurrent.current?.();
-          return;
-        }
-        setPrefs(before);
-        if (before) setHold(before.hold_minutes);
-        toast.error(msg("settings.notifications.prefs_save_error"));
-      }
+      });
     },
-    [prefs],
+    [load, setRead, show, showConfirmed, stale],
   );
+
+  const slackChanged = (next: SlackConnection) => {
+    // Another read or link replaced the connection that this change started from, so ask the server.
+    if (!confirmed.current || confirmed.current.slack !== slack) return load();
+    setRead({ ...confirmed.current, slack: next });
+  };
 
   // The macOS column lives on its own local route; same optimistic save as the grid.
   const writeMacosCell = async (event: NotificationEventType, on: boolean) => {
@@ -473,9 +531,10 @@ export function NotificationsTab() {
   const turnOnMacos = async () => (await requestNativePermission()) === "granted";
 
   const writeCell = (event: NotificationEventType, channel: NotificationChannel, on: boolean) => {
-    if (!prefs) return;
-    const grid = { ...prefs.grid, [event]: { ...prefs.grid[event], [channel]: on } };
-    void save({ grid: { [event]: { [channel]: on } } }, { ...prefs, grid });
+    const now = latest.current;
+    if (!now) return;
+    const grid = { ...now.grid, [event]: { ...now.grid[event], [channel]: on } };
+    save({ grid: { [event]: { [channel]: on } } }, { ...now, grid });
   };
 
   // Turning a Chrome cell on in a browser that can't receive pushes yet asks for
@@ -509,8 +568,10 @@ export function NotificationsTab() {
     setHold(minutes);
     if (holdTimer.current) clearTimeout(holdTimer.current);
     holdTimer.current = setTimeout(() => {
-      if (!prefs || minutes === prefs.hold_minutes) return;
-      void save({ hold_minutes: minutes }, { ...prefs, hold_minutes: minutes });
+      holdTimer.current = null;
+      const now = latest.current;
+      if (!now || minutes === now.hold_minutes) return;
+      save({ hold_minutes: minutes }, { ...now, hold_minutes: minutes });
     }, HOLD_SAVE_DELAY_MS);
   };
 
@@ -530,11 +591,12 @@ export function NotificationsTab() {
 
   const toggleHeld = (channel: GridChannel) => {
     if (channel === "macos") return void toggleMacosHeld();
-    if (!prefs || channel === "inbox") return;
-    const held = prefs.held_channels.includes(channel)
-      ? prefs.held_channels.filter((c) => c !== channel)
-      : HELD_CHANNELS.filter((c) => c === channel || prefs.held_channels.includes(c));
-    void save({ held_channels: held }, { ...prefs, held_channels: held });
+    const now = latest.current;
+    if (!now || channel === "inbox") return;
+    const held = now.held_channels.includes(channel)
+      ? now.held_channels.filter((c) => c !== channel)
+      : HELD_CHANNELS.filter((c) => c === channel || now.held_channels.includes(c));
+    save({ held_channels: held }, { ...now, held_channels: held });
   };
 
   const disabled = signedOut || prefs === null;
@@ -571,8 +633,8 @@ export function NotificationsTab() {
           action={
             <RetryIconButton
               label={msg("settings.notifications.retry")}
+              onClick={load}
               loading={loading}
-              onClick={() => void load()}
             />
           }
         />
@@ -666,7 +728,7 @@ export function NotificationsTab() {
             connection={slack}
             onConnect={() => void connectSlack()}
             connecting={slackConnecting}
-            onChange={setSlack}
+            onChange={slackChanged}
           />
         </section>
       )}
@@ -748,7 +810,10 @@ export function NotificationsTab() {
                       toggleHeld(channel);
                     }}
                   >
-                    <ChannelIcon className="size-4 text-muted-foreground" aria-hidden="true" />
+                    <ChannelIcon
+                      className="size-4 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
                     <span className="flex min-w-0 flex-1 flex-col">
                       {msg(CHANNEL_KEYS[channel])}
                       {slackLocked && (

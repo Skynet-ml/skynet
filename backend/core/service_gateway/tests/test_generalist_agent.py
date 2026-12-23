@@ -53,10 +53,12 @@ from core.service_gateway.agents.code import (
     ModelToolsUnsupportedError,
     _agent_error_payload,
 )
+from core.service_gateway.agents.computer_tools import COMPUTER_TOOLS
 from core.service_gateway.agents.docs_retrieval import DocsCorpus
 from core.service_gateway.agents.feedback import FeedbackTarget
 from core.service_gateway.agents.generalist import (
     _ASK_FOR_BUDGET,
+    _ASKS_USER_TOOLS,
     _BRIEF_MEASURE_SAVED,
     _SCREEN_ORDER,
     _WIZARD_NO_CHANGE,
@@ -109,6 +111,7 @@ from core.service_gateway.agents.pi_bridge import PiEventTranslator
 from core.service_gateway.agents.pi_react import ReactOnPi
 from core.service_gateway.agents.secret_import import checked_save_hosts
 from core.service_gateway.agents.secret_manage import checked_secret_hosts
+from core.service_gateway.agents.skills import Skill
 from core.service_gateway.agents.subagents import SUBAGENT_TOOL, SubagentCatalog, SubagentRouting, build_catalog
 from core.service_gateway.agents.tool_output import FLUSH_SECONDS, TOOL_OUTPUT_EVENT, ToolOutputStream, tool_stream
 from core.service_gateway.agents.workspace_tools import FOLDER_SHELL_TOOLS
@@ -2839,6 +2842,231 @@ async def test_a_cli_turn_offers_the_subagent_tool_and_the_clis_own_subagents_do
     assert SUBAGENT_TOOL in seen["excluded"]
 
 
+@pytest.mark.parametrize(("cli_model", "listed"), [("claude-code/sonnet", False), ("codex-cli/gpt-5", True)])
+async def test_a_cli_that_loads_the_users_skills_gets_no_second_listing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cli_model: str, listed: bool
+) -> None:
+    """Claude Code lists the user's skills itself; every other CLI gets the listing from Skynet.
+
+    Args:
+        monkeypatch: Replaces the MCP session, the skills and the CLI turn.
+        tmp_path: The CLI turn's folder.
+        cli_model: The chat's model.
+        listed: Whether Skynet's prompts list the skills.
+    """
+    seen: dict[str, str] = {}
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield the fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession(["list_models_for_agent"])
+
+    async def cli_turn(react: Any, **kwargs: Any) -> str:
+        """Record the prompts.
+
+        Args:
+            react: The turn's program.
+            **kwargs: The turn's options.
+
+        Returns:
+            The CLI's reply.
+        """
+        seen.update(parent=kwargs["system_prompt"], subagent=kwargs["subagent_prompt"])
+        return "Done."
+
+    skill = Skill(name="tidy-desk", description="Tidies the desk.", path=tmp_path / "SKILL.md", body="Tidy.")
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(generalist_module, "discover_skills", lambda _folder: [skill])
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name)))
+    monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, None))
+    monkeypatch.setattr(generalist_module, "run_host_cli_turn", cli_turn)
+
+    await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=WizardState(),
+        chat_history=[],
+        user_message="hi",
+        trust_mode="supervised",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        lm=None,
+        reply_language="English",
+        cli_model=cli_model,
+    )
+
+    assert ("tidy-desk" in seen["parent"]) is listed
+    assert ("tidy-desk" in seen["subagent"]) is listed
+
+
+_REPO_ROOT = Path(__file__).parents[4]
+
+
+def _desktop_card_tools() -> set[str]:
+    """Read from the desktop app's source which computer-use tools can show a card.
+
+    Returns:
+        The tools whose handler calls ``this.ask``, directly or through other methods.
+    """
+    source = (_REPO_ROOT / "desktop/src/main/agent-computer.ts").read_text()
+    # One entry per class method: the name, then the source up to the next method.
+    parts = re.split(r"^  (?:private |public )?(?:async )?(\w+)\([^\n]*\{$", source, flags=re.MULTILINE)
+    bodies = dict(zip(parts[1::2], parts[2::2], strict=True))
+    # ``app_batch`` goes through ``dispatch`` too, but only for the tools that it names itself.
+    dispatch = bodies.pop("dispatch")
+    calls = {name: set(re.findall(r"this\.(\w+)\(", body)) for name, body in bodies.items()}
+    asking = {"ask"}
+    while more := {name for name, called in calls.items() if called & asking} - asking:
+        asking |= more
+    cases = re.findall(r'case "(\w+)":\s+return ([^\n]+);', dispatch)
+    tools = {tool for tool, handler in cases if set(re.findall(r"this\.(\w+)\(", handler)) & asking}
+    batched = set(re.findall(r'"(app_\w+)"', bodies["batch"]))
+    assert "app_click" in batched
+    return tools | ({"app_batch"} if batched & tools else set())
+
+
+def _chat_card_tools() -> set[str]:
+    """Read from the chat panel's source which ungated tools show a card that the user must answer.
+
+    Returns:
+        The tool names in ``RICH_CARD_TOOLS``.
+    """
+    source = (_REPO_ROOT / "frontend/src/features/agent-panel/components/GeneralistPanel.tsx").read_text()
+    listed = source[source.index("const RICH_CARD_TOOLS") :].split("]);", 1)[0]
+    constants = dict(re.findall(r'^const (REQUEST_\w+) = "(\w+)";', source, flags=re.MULTILINE))
+    return {constants[name] for name in re.findall(r"^  (REQUEST_\w+),", listed, flags=re.MULTILINE)} | set(
+        re.findall(r'^  "(\w+)",', listed, flags=re.MULTILINE)
+    )
+
+
+def test_the_away_check_knows_every_tool_that_shows_a_card() -> None:
+    """A tool that shows a card with no approval gate cannot be left out of the away check."""
+    desktop, chat = _desktop_card_tools(), _chat_card_tools()
+    assert desktop >= {"request_access", "read_clipboard"}
+    assert "request_folder" in chat
+    assert desktop <= COMPUTER_TOOLS
+    assert desktop | chat | {"ask_user"} == _ASKS_USER_TOOLS
+
+
+@pytest.mark.parametrize("name", sorted(_ASKS_USER_TOOLS))
+async def test_a_wake_turn_runs_no_tool_that_waits_for_the_desktop_app(name: str) -> None:
+    """These tools have no approval gate: they ask in the desktop app, for minutes, or show a card in the chat.
+
+    Args:
+        name: The tool.
+    """
+    events: list[dict[str, Any]] = []
+    flag = _TurnAuthoringFlag()
+    flag.away = True
+
+    async def ask() -> str:
+        """Fail: the tool must not run.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("asked the user")
+
+    tool = _wrap_tool_with_approval(
+        dspy.Tool(ask, name=name),
+        trust_mode="full_access",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        authoring_flag=flag,
+        needs_approval=_never_ask,
+    )
+    assert "not here now" in await cast(Any, tool.func)._async_body()
+    assert [(e["event"], e["data"].get("status")) for e in events] == [("tool_start", None), ("tool_end", "error")]
+
+
+async def test_a_wake_turn_declines_at_once_all_that_waits_for_the_user(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """In a turn that began by itself, nobody may answer: no card opens, no call waits, and the agent reads why.
+
+    Args:
+        monkeypatch: Replaces the MCP session and the CLI turn.
+        tmp_path: The CLI turn's folder.
+    """
+    got: dict[str, Any] = {}
+    events: list[dict[str, Any]] = []
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield the fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession(["delete_job_optimizations"])
+
+    async def cli_turn(react: Any, **kwargs: Any) -> str:
+        """Ask the user in each way that a CLI turn has.
+
+        Args:
+            react: The turn's program.
+            **kwargs: The turn's options.
+
+        Returns:
+            The CLI's reply.
+        """
+        if "task" in kwargs["fields"]:
+            got["subagent_native"] = await kwargs["approve"]({"id": "b", "tool": "command"})
+            got["subagent_prompt"] = kwargs["system_prompt"]
+            return "child report"
+        got["native"] = await kwargs["approve"]({"id": "a", "tool": "command"})
+        got["ask_input"] = kwargs["ask_input"]
+        got["gated"] = await react.tools["delete_job_optimizations"].func._async_body()
+        got["ask_user"] = await react.tools["ask_user"].func._async_body(questions_json="{}")
+        await asyncio.to_thread(react.tools[SUBAGENT_TOOL], task="look", model="codex-cli/gpt-5")
+        return "done"
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name)))
+    monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, None))
+    monkeypatch.setattr(generalist_module, "run_host_cli_turn", cli_turn)
+    cli_models = frozenset({"claude-code/sonnet", "codex-cli/gpt-5"})
+    catalog = SubagentCatalog(dict.fromkeys(cli_models, ()), "claude-code/sonnet", None, cli_models=cli_models)
+
+    reply = await asyncio.wait_for(
+        generalist_module._drive_generalist_agent(
+            mcp_url="http://unused/mcp/",
+            wizard_state=WizardState(),
+            chat_history=[],
+            user_message="",
+            trust_mode="supervised",
+            registry=ApprovalRegistry(),
+            emit=events.append,
+            lm=None,
+            reply_language="English",
+            cli_model="claude-code/sonnet",
+            cli_settings=cli_turn_module.CliTurnSettings(wake=True),
+            subagents=SubagentRouting(catalog, route=cast(Any, None), hold=cast(Any, None)),
+            subagent_lm=lambda config: None,
+        ),
+        20,
+    )
+
+    assert reply == "done"
+    assert got["native"] == got["subagent_native"] == (False, "once")
+    assert "not here now" in got["subagent_prompt"]
+    assert got["ask_input"] is None
+    for name in ("gated", "ask_user"):
+        assert "not here now" in got[name], name
+        assert "say in your reply what you need" in got[name], name
+    assert not [e for e in events if e["event"] in ("pending_approval", "user_input_request")]
+    ends = {e["data"]["tool"]: e["data"]["status"] for e in events if e["event"] == "tool_end"}
+    assert ends["delete_job_optimizations"] == ends["ask_user"] == "error"
+
+
 async def _run_cli_subagent(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -4202,12 +4430,14 @@ async def test_turn_replays_history_natively_and_streams_the_submit(monkeypatch:
         "request_secret",
         "ask_user",
         "share_plan",
+        "TodoWrite",
         "submit",
     ]
     # The second request only appends to the first: the cacheable prefix holds.
     assert lm.requests[1]["messages"][: len(first) - 1] == first[:-1]
     assert events[0]["event"] == "turn_metadata"
     assert events[0]["data"]["allowed_tools"] == [
+        "TodoWrite",
         "ask_user",
         "list_models_for_agent",
         "request_secret",

@@ -102,6 +102,7 @@ async def stream_with_llm_metering(
     description: str,
     usage_sink: list,
     token_source: str = TOKEN_SOURCE_MANAGED,
+    cli_turn: bool = False,
 ) -> AsyncIterator[dict[str, Any]]:
     """Mirror SSE events and meter the turn's LLM usage when the stream ends.
 
@@ -121,6 +122,9 @@ async def stream_with_llm_metering(
         description: Ledger-row label for the charge (e.g. ``"Agent chat"``).
         usage_sink: List the run function appends its ``MeteredLM``(s) to.
         token_source: Billing source for this interactive model call.
+        cli_turn: Whether the turn's own model calls run on a host CLI, so
+            ``usage_sink`` holds only its subagents. The shown cost then adds
+            the CLI's own estimate; the debit never does.
 
     Yields:
         The upstream events; a ``done`` event gains a ``stats`` block with the
@@ -137,6 +141,7 @@ async def stream_with_llm_metering(
     final_answer_at: int | None = None
     answer_open = False
     done_stats: dict[str, Any] | None = None
+    cli_cost_usd: float | None = None
     try:
         async for event in source:
             name = event.get("event")
@@ -152,13 +157,20 @@ async def stream_with_llm_metering(
             elif name in ("tool_start", "tool_end", "message_reset"):
                 # Text that a tool call follows, or that the agent takes back, is not the final answer.
                 answer_open = False
+            elif name == "context_usage" and isinstance(data, dict) and not nested:
+                cost = data.get("cost_usd")
+                cli_cost_usd = cost if isinstance(cost, (int, float)) else cli_cost_usd
             elif name == "done" and isinstance(event.get("data"), dict):
                 done_stats = _turn_stats(usage_sink, token_source, started, first_token_at)
+                if cli_cost_usd is not None and (cli_turn or done_stats["cents"] is None):
+                    done_stats["cents"] = (done_stats["cents"] or 0) + cli_cost_usd * 100
                 done_stats["final_answer_at"] = final_answer_at
                 event = {**event, "data": {**event["data"], "stats": done_stats}}
             yield event
         if done_stats is not None:
             final = _turn_stats(usage_sink, token_source, started, first_token_at)
+            if cli_cost_usd is not None and (cli_turn or final["cents"] is None):
+                final["cents"] = (final["cents"] or 0) + cli_cost_usd * 100
             usage = ("input_tokens", "output_tokens", "cents")
             if any(final[key] != done_stats[key] for key in usage):
                 # Timings stay as of ``done``: the reply was over by then.

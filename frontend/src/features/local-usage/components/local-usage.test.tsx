@@ -39,7 +39,13 @@ delete (globalThis as { document?: unknown }).document;
 
 setClientLocale("en");
 
-const zero: CliUsageTotals = { calls: 0, failed_calls: 0, runs: 0, input_tokens: 0, output_tokens: 0 };
+const zero: CliUsageTotals = {
+  calls: 0,
+  failed_calls: 0,
+  runs: 0,
+  input_tokens: 0,
+  output_tokens: 0,
+};
 
 const report: CliUsageReport = {
   generated_at: "2026-11-06T12:00:00+00:00",
@@ -69,7 +75,10 @@ const report: CliUsageReport = {
   ],
 };
 
-const withQuota = (cli: "claude" | "codex", quota: CliUsageReport["clis"][number]["quota"]): CliUsageReport => ({
+const withQuota = (
+  cli: "claude" | "codex",
+  quota: CliUsageReport["clis"][number]["quota"],
+): CliUsageReport => ({
   ...report,
   clis: report.clis.map((entry) => (entry.cli === cli ? { ...entry, quota } : entry)),
 });
@@ -323,7 +332,10 @@ void describe("LocalCliUsageView", () => {
   });
 
   void it("says so when the CLI reports no window", () => {
-    assert.match(render({ report: withQuota("claude", { status: "ok", windows: [] }) }), /localUsage\.noWindows/);
+    assert.match(
+      render({ report: withQuota("claude", { status: "ok", windows: [] }) }),
+      /localUsage\.noWindows/,
+    );
   });
 
   void it("gives the sign-in line without a Refresh step in the UI catalogs", () => {
@@ -391,7 +403,11 @@ void describe("LocalCliUsageView", () => {
       report: withQuota("codex", {
         status: "ok",
         windows: [{ window: "7d", used_percent: 40, resets_at: null }],
-        credits: { balance: 12.5, resets_available: 2, resets_expire_at: "2026-12-01T00:00:00+00:00" },
+        credits: {
+          balance: 12.5,
+          resets_available: 2,
+          resets_expire_at: "2026-12-01T00:00:00+00:00",
+        },
       }),
     });
     assert.match(codex, /localUsage\.extras/);
@@ -415,7 +431,10 @@ void describe("LocalCliUsageView", () => {
       }),
       onCodexReset,
     });
-    assert.match(html, /data-size="icon-sm"[^>]*aria-label="localUsage\.reset\.use"|aria-label="localUsage\.reset\.use"[^>]*data-size="icon-sm"/);
+    assert.match(
+      html,
+      /data-size="icon-sm"[^>]*aria-label="localUsage\.reset\.use"|aria-label="localUsage\.reset\.use"[^>]*data-size="icon-sm"/,
+    );
     assert.match(html, /localUsage\.reset\.note/);
     const none = render({
       defaultCli: "codex",
@@ -450,10 +469,26 @@ void describe("LocalCliUsageView", () => {
     assert.doesNotMatch(html, /localUsage\.reconnect/);
   });
 
+  void it("holds the place of every token block while the first read runs", () => {
+    const blocks = (state: TokenUsageState, root: string) => {
+      const page = new JSDOM(render({ report, tokens: state })).window.document;
+      return page.querySelector(root)!;
+    };
+    const loaded = blocks(tokens(), '[data-usage-tokens] [aria-busy="false"]');
+    const bones = blocks(
+      tokens({ report: null, loading: true }),
+      '[role="status"].\\@container > [aria-hidden]',
+    );
+    assert.equal(bones.childElementCount, loaded.childElementCount);
+    for (const columns of ["@md:grid-cols-2", "@2xl:grid-cols-4"])
+      for (const view of [loaded, bones])
+        assert.ok(view.innerHTML.includes(columns), `${columns} is in both views`);
+  });
+
   void it("shows loading before the first report", () => {
     const html = render({ loading: true });
     assert.match(html, /localUsage\.loading/);
-    assert.match(html, /agent-shimmer-text/);
+    assert.match(html, /react-loading-skeleton/);
   });
 
   void it("shows an error row when the load fails", () => {
@@ -504,7 +539,10 @@ void describe("signInPollActive", () => {
   });
 
   void it("stops when the status becomes ok", () => {
-    assert.equal(signInPollActive(withQuota("claude", { status: "ok", windows: [] }), signIn, 1_000), false);
+    assert.equal(
+      signInPollActive(withQuota("claude", { status: "ok", windows: [] }), signIn, 1_000),
+      false,
+    );
   });
 
   void it("stops when the backend stops the sign-in", () => {
@@ -520,12 +558,19 @@ void describe("signInPollActive", () => {
   void it("polls with no report yet, and not for another CLI's sign-in", () => {
     assert.equal(signInPollActive(null, signIn, 1_000), true);
     // Claude reports signed out, but the sign-in is Codex's, and Codex reports ok.
-    const codexOk = { ...signedOut.clis[0]!, cli: "codex" as const, quota: { status: "ok" as const, windows: [] } };
+    const codexOk = {
+      ...signedOut.clis[0]!,
+      cli: "codex" as const,
+      quota: { status: "ok" as const, windows: [] },
+    };
     const mixed: CliUsageReport = {
       ...signedOut,
       clis: [...signedOut.clis.filter((entry) => entry.cli !== "codex"), codexOk],
     };
-    assert.equal(signInPollActive(mixed, signInFrom("codex", { seconds_left: 600 }, 1_000), 1_000), false);
+    assert.equal(
+      signInPollActive(mixed, signInFrom("codex", { seconds_left: 600 }, 1_000), 1_000),
+      false,
+    );
   });
 });
 
@@ -577,7 +622,8 @@ const inDom = async (
   const realFetch = globalThis.fetch;
   const ownFake = realFetch !== nativeFetch;
   if (!ownFake) {
-    globalThis.fetch = () => Promise.resolve(new Response(JSON.stringify({ status: "signed_out" }), { status: 200 }));
+    globalThis.fetch = () =>
+      Promise.resolve(new Response(JSON.stringify({ status: "signed_out" }), { status: 200 }));
   }
   const { createRoot } = await import("react-dom/client");
   const { act } = await import("react");
@@ -732,7 +778,11 @@ void describe("useCliTokenUsage after a custom range", () => {
 void describe("providerUsage", () => {
   void it("gives the share of tokens with no price, not of records", () => {
     const priced = bucket("claude", "claude-opus", "2026-11-03", 1, 90);
-    const free = { ...bucket("claude", "new-model", "2026-11-03", 0, 290), unpriced_records: 1, unpriced_tokens: 300 };
+    const free = {
+      ...bucket("claude", "new-model", "2026-11-03", 0, 290),
+      unpriced_records: 1,
+      unpriced_tokens: 300,
+    };
     const usage = providerUsage({ ...tokenReport, buckets: [priced, free] }, "claude");
     assert.equal(usage?.unpricedShare, 0.75);
   });
@@ -831,7 +881,9 @@ void describe("Sign out", () => {
 
 void describe("useLocalCliUsage", () => {
   void it("shows the last report at once, not loading, when the panel mounts again", async () => {
-    const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
+    const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+      url: "https://example.test/",
+    });
     Object.assign(dom.window, {
       __APP_ENV__: { apiUrl: "https://api.example.test", localMode: true },
     });
@@ -1060,7 +1112,9 @@ void describe("LocalCliUsagePanel sign-out", () => {
       await remount();
       assert.match(container.innerHTML, /localUsage\.signedOut/);
       const signInButton = () =>
-        [...container.querySelectorAll("button")].find((item) => item.getAttribute("aria-label") === "localUsage.terminal.connect");
+        [...container.querySelectorAll("button")].find(
+          (item) => item.getAttribute("aria-label") === "localUsage.terminal.connect",
+        );
       assert.equal(signInButton()?.disabled, true, "no sign-in may start while the logout runs");
       await readNow();
       assert.match(container.innerHTML, /localUsage\.signedOut/);
@@ -1081,7 +1135,11 @@ void describe("LocalCliUsagePanel sign-out", () => {
       await answerLogout("error");
       assert.match(container.innerHTML, /localUsage\.signOutFailed(?!Tui)/);
       await click("localUsage.signOut");
-      assert.doesNotMatch(container.innerHTML, /localUsage\.signOutFailed/, "a new sign-out clears the old note");
+      assert.doesNotMatch(
+        container.innerHTML,
+        /localUsage\.signOutFailed/,
+        "a new sign-out clears the old note",
+      );
       await answerLogout("signed_out");
       assert.doesNotMatch(container.innerHTML, /localUsage\.signOutFailed/);
     });
@@ -1147,9 +1205,15 @@ void describe("LocalCliUsageView review fixes", () => {
       await show({ tokens: tokens() });
       await click("Pi");
       assert.ok(container.querySelector('[data-usage-tokens="pi"]'));
-      const noPi = { ...tokenReport, buckets: tokenReport.buckets.filter((each) => each.provider !== "pi") };
+      const noPi = {
+        ...tokenReport,
+        buckets: tokenReport.buckets.filter((each) => each.provider !== "pi"),
+      };
       await show({ tokens: tokens({ report: noPi }) });
-      assert.ok(container.querySelector('[data-usage-tokens="claude"]'), "the screen shows nothing");
+      assert.ok(
+        container.querySelector('[data-usage-tokens="claude"]'),
+        "the screen shows nothing",
+      );
     });
   });
 
@@ -1168,7 +1232,9 @@ void describe("LocalCliUsageView review fixes", () => {
 
   void it("orders log-only CLIs the same way in every period", () => {
     const order = (providers: string[]) => {
-      const buckets = providers.map((provider) => bucket(provider, `${provider}-model`, "2026-11-03", 1, 10));
+      const buckets = providers.map((provider) =>
+        bucket(provider, `${provider}-model`, "2026-11-03", 1, 10),
+      );
       const html = render({ tokens: tokens({ report: { ...tokenReport, buckets } }) });
       const panel = 'aria-controls="local-cli-usage-panel"';
       return [...html.matchAll(/<button[^>]*>/g)]
@@ -1178,7 +1244,10 @@ void describe("LocalCliUsageView review fixes", () => {
     };
     const first = order(["zeta", "grok", "muse", "pi", "opencode"]);
     assert.deepEqual(order(["opencode", "pi", "zeta", "muse", "grok"]), first);
-    assert.deepEqual(first.slice(-5).map((label) => label.toLowerCase()), ["pi", "opencode", "muse", "grok", "zeta"]);
+    assert.deepEqual(
+      first.slice(-5).map((label) => label.toLowerCase()),
+      ["pi", "opencode", "muse", "grok", "zeta"],
+    );
   });
 
   void it("makes the token blocks a size container, so the @sm, @md and @2xl columns can match", () => {
@@ -1192,8 +1261,11 @@ void describe("LocalCliUsageView review fixes", () => {
     const day = (back: number) => {
       const date = new Date();
       date.setDate(date.getDate() - back);
-      return new Intl.DateTimeFormat(getActiveIntlLocale(), { day: "2-digit", month: "2-digit", year: "numeric" })
-        .format(new Date(date.getFullYear(), date.getMonth(), date.getDate()));
+      return new Intl.DateTimeFormat(getActiveIntlLocale(), {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+      }).format(new Date(date.getFullYear(), date.getMonth(), date.getDate()));
     };
     assert.ok(html.includes(day(6)), "no first day 6 days back");
     assert.ok(!html.includes(day(7)), "the first day is 7 days back");
@@ -1215,7 +1287,10 @@ void describe("range span limit", () => {
       fromMin: "2024-06-01",
       toMax: "2026-01-01",
     });
-    assert.deepEqual(spanBounds("2026-06-01", null, "2026-12-19", 366), { fromMin: null, toMax: "2026-12-19" });
+    assert.deepEqual(spanBounds("2026-06-01", null, "2026-12-19", 366), {
+      fromMin: null,
+      toMax: "2026-12-19",
+    });
   });
 
   void it("moves the first day of a too long range up, and keeps a range that fits", () => {

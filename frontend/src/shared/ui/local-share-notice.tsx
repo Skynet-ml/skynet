@@ -1,9 +1,10 @@
 "use client";
 
+import type { LinkState } from "@/shared/hooks/use-linked-account";
 import { msg } from "@/shared/lib/messages";
 import { hostedSignInUrl } from "@/shared/lib/share-link";
 import { EmptyState } from "@/shared/ui/empty-state";
-import { SignIn } from "@/shared/ui/icons";
+import { Desktop, SignIn } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 
@@ -11,19 +12,24 @@ import { Button } from "@/shared/ui/primitives/button";
  * Share-dialog body in the Mac app. Its UI and single-user backend live on
  * this computer only, so no link from there can work for another person. The
  * share dialogs show this notice in local mode in place of the link and people
- * controls (see shareDialogPlan); hosted mode never renders it. Its sign-in
- * link opens the hosted sign-in page in the browser; linking that account to
- * the Mac app is SKY-140.
+ * controls (see shareDialogPlan); hosted mode never renders it. A Mac that
+ * is not linked gets a sign-in link to the hosted app. A linked Mac is already
+ * signed in, so it only learns that Web items are the ones that share. While
+ * the link loads it shows nothing, so a linked Mac never sees "sign in" flash.
+ * A failed load gets the linked copy: it is true either way and claims no
+ * sign-in state.
  */
-export function LocalShareNotice() {
-  const signInUrl = hostedSignInUrl();
+export function LocalShareNotice({ link }: { link: LinkState }) {
+  if (link === "loading") return null;
+  const linked = link !== "unlinked";
+  const signInUrl = linked ? null : hostedSignInUrl();
   return (
     <EmptyState
       variant="compact"
-      icon={SignIn}
+      icon={linked ? Desktop : SignIn}
       iconWrap="tile"
-      title={msg("share.local.title")}
-      description={msg("share.local.body")}
+      title={msg(linked ? "share.local.linked_title" : "share.local.title")}
+      description={msg(linked ? "share.local.linked_body" : "share.local.body")}
       className="px-6 py-10"
     >
       {signInUrl && (

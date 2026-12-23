@@ -176,13 +176,13 @@ export const BADGE =
 function RemoveButton({ name, onRemove }: { name: string; onRemove: () => void }) {
   const Remove = React.useContext(MediaIconsContext).remove;
   return (
+    <TooltipButton tooltip={msg("shared.agent.media_remove", { name })} side="top">
     <button
       type="button"
       onClick={onRemove}
       aria-label={msg("shared.agent.media_remove", { name })}
-      title={msg("shared.agent.media_remove", { name })}
       className={cn(
-        "absolute -end-2 -top-2 z-[2] flex size-5 cursor-pointer items-center justify-center rounded-full border border-border bg-background text-muted-foreground transition-[opacity,color] duration-150 hover:text-foreground",
+        "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 absolute -end-2 -top-2 z-[2] flex size-5 cursor-pointer items-center justify-center rounded-full border border-border bg-background text-muted-foreground transition-[opacity,color,background-color] duration-150 hover:bg-accent hover:text-foreground",
         // A ring in the surface tone keeps a gap round the X, so it reads on any image.
         "ring-2 ring-background",
         // The hit area reaches a little past the 20px circle.
@@ -191,8 +191,9 @@ function RemoveButton({ name, onRemove }: { name: string; onRemove: () => void }
         "opacity-0 group-hover/tile:opacity-100 group-focus-within/tile:opacity-100 any-pointer-coarse:opacity-100 [@media(hover:none)]:opacity-100",
       )}
     >
-      <Remove className="size-3" aria-hidden />
+      <Remove className="size-3 group-hover/btn:rotate-90" aria-hidden />
     </button>
+    </TooltipButton>
   );
 }
 
@@ -425,7 +426,7 @@ function AudioButton({
 }) {
   const icons = React.useContext(MediaIconsContext);
   const box = cn(
-    "flex shrink-0 cursor-pointer items-center justify-center rounded-full transition-[transform,background-color] duration-75 active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2",
+    "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex shrink-0 cursor-pointer items-center justify-center rounded-full transition-[transform,background-color] duration-75 active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2",
     className,
   );
   if (audio.broken) {
@@ -1015,7 +1016,7 @@ function VideoPlayer({ src, name, onError }: { src: string; name: string; onErro
   const Center = ended ? ArrowCounterClockwise : icons.play;
   const centerLabel = ended ? msg("shared.agent.media_replay", { name }) : playLabel;
   const tool =
-    "flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/85 transition-colors hover:bg-white/15 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60";
+    "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/85 transition-colors hover:bg-white/15 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60";
   const label =
     "w-10 shrink-0 text-center text-xs tabular-nums text-white/80 opacity-0 transition-opacity duration-150 group-hover/bar:opacity-100 group-focus-within/bar:opacity-100";
   const hidden = playing && (idle || holding);
@@ -1081,14 +1082,16 @@ function VideoPlayer({ src, name, onError }: { src: string; name: string; onErro
         </span>
       )}
       {!playing && (
-        <button
-          type="button"
-          onClick={toggle}
-          aria-label={centerLabel}
-          className="absolute left-1/2 top-1/2 flex size-16 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-black/55 text-white transition-[transform,background-color] duration-150 hover:bg-black/70 active:scale-[0.97] motion-safe:animate-in motion-safe:fade-in-0 motion-safe:zoom-in-90 motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
-        >
-          <Center className={cn("size-7", !ended && "translate-x-px")} aria-hidden />
-        </button>
+        <TooltipButton tooltip={centerLabel} side="top">
+          <button
+            type="button"
+            onClick={toggle}
+            aria-label={centerLabel}
+            className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 absolute left-1/2 top-1/2 flex size-16 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-black/55 text-white transition-[transform,background-color] duration-150 ease-out hover:bg-black/70 active:scale-[0.97] motion-safe:animate-in motion-safe:fade-in-0 motion-safe:zoom-in-90 motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+          >
+            <Center className={cn("size-7", !ended && "translate-x-px")} aria-hidden />
+          </button>
+        </TooltipButton>
       )}
       <div
         className={cn(
@@ -1403,10 +1406,10 @@ export function MediaViewer({
   const Download = icons.download;
   const Close = icons.close;
   const tool =
-    "pointer-events-auto flex size-8 cursor-pointer items-center justify-center rounded-full text-white/70 transition-colors duration-150 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60";
+    "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 pointer-events-auto flex size-8 cursor-pointer items-center justify-center rounded-full text-white/70 transition-colors duration-150 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60";
   const arrow = (enabled: boolean) =>
     cn(
-      "absolute top-1/2 z-20 flex size-10 -translate-y-1/2 items-center justify-center rounded-full bg-white/10 transition-[opacity,background-color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60",
+      "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 absolute top-1/2 z-20 flex size-10 -translate-y-1/2 items-center justify-center rounded-full bg-white/10 transition-[opacity,background-color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60",
       enabled
         ? "cursor-pointer text-white hover:bg-white/20"
         : "cursor-default text-white/30 opacity-0 focus-visible:opacity-100",
@@ -1565,13 +1568,13 @@ export function MediaViewer({
                       aria-label={msg("shared.agent.media_download_name", { name: item.name })}
                       className={tool}
                     >
-                      <Download className="size-4" aria-hidden />
+                      <Download className="size-4 group-hover/btn:translate-y-0.5" aria-hidden />
                     </a>
                   </TooltipButton>
                 )}
                 <TooltipButton tooltip={msg("shared.dialog.close")} side="bottom">
                   <DialogPrimitive.Close aria-label={msg("shared.dialog.close")} className={tool}>
-                    <Close className="size-4" aria-hidden />
+                    <Close className="size-4 group-hover/btn:rotate-90" aria-hidden />
                   </DialogPrimitive.Close>
                 </TooltipButton>
               </div>
@@ -1589,7 +1592,7 @@ export function MediaViewer({
                       aria-label={msg("shared.agent.media_previous")}
                       className={cn(arrow(index > 0), "start-2 sm:start-5")}
                     >
-                      <Previous className="size-5 rtl:-scale-x-100" aria-hidden />
+                      <Previous className="size-5 rtl:-scale-x-100 group-hover/btn:-translate-x-0.5 rtl:group-hover/btn:translate-x-0.5" aria-hidden />
                     </button>
                   </TooltipButton>
                   <TooltipButton
@@ -1604,7 +1607,7 @@ export function MediaViewer({
                       aria-label={msg("shared.agent.media_next")}
                       className={cn(arrow(index < last), "end-2 sm:end-5")}
                     >
-                      <Next className="size-5 rtl:-scale-x-100" aria-hidden />
+                      <Next className="size-5 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 rtl:group-hover/btn:-translate-x-0.5" aria-hidden />
                     </button>
                   </TooltipButton>
                   <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-center bg-linear-to-t from-black/80 to-transparent pt-6 pb-4">

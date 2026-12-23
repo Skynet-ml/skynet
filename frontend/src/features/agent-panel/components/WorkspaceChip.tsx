@@ -76,7 +76,7 @@ function recentWorkspaces(
 
 /** One labeled chip in the new chat's bar. */
 const CHIP_CLASS =
-  "inline-flex h-9 min-h-[44px] min-w-0 shrink cursor-pointer items-center gap-1.5 rounded-lg px-2 text-xs text-muted-foreground transition-all duration-150 hover:bg-accent/60 hover:text-foreground active:scale-[0.97] md:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]";
+  "inline-flex h-7 min-w-0 shrink cursor-pointer items-center gap-1.5 rounded-lg px-2 text-xs text-muted-foreground transition-all duration-150 hover:bg-accent/60 hover:text-foreground active:scale-[0.97] [@media(hover:none)_and_(pointer:coarse)]:h-11";
 
 /**
  * The composer's environment picker: it binds a chat to a local folder or a GitHub repository.
@@ -218,8 +218,12 @@ export function WorkspaceChip({
                 className={COMPACT_POPOVER_ITEM_CLASS}
               >
                 <NO_WORKSPACE_ICON className={COMPACT_POPOVER_ICON_CLASS} />
-                <span className="min-w-0 flex-1 truncate">{msg("agent.workspace.no_environment")}</span>
-                {!value && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
+                <span className="min-w-0 flex-1 truncate">
+                  {msg("agent.workspace.no_environment")}
+                </span>
+                {!value && (
+                  <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
+                )}
               </button>
               <div role="separator" className="mx-3.5 my-1 border-t border-border/40" />
               {folders && (

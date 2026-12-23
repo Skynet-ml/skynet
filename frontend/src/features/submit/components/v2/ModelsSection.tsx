@@ -4,8 +4,10 @@ import * as React from "react";
 import type { BlackboxHarness, BlackboxProposer, ModelConfig } from "@/shared/types/api";
 import type { OptimizerChoice } from "@/shared/types/unified-run";
 import { resolveOptimizer } from "@/shared/types/unified-run";
+import { CliLogo } from "@/shared/ui/cli-logo";
 import { HarnessLogo } from "@/shared/ui/harness-logo";
 import { HelpTip } from "@/shared/ui/help-tip";
+import { Cpu, Power } from "@/shared/ui/icons";
 import { AddModelButton, ModelChip } from "@/shared/ui/model-chip";
 import {
   Select,
@@ -14,6 +16,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/shared/ui/primitives/select";
+import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
 import {
   BLACKBOX_HARNESSES,
@@ -30,6 +33,7 @@ import {
   showsSandboxPicker,
   type SandboxProviders,
 } from "@/shared/lib/sandbox-provider";
+import { modelLogoSlug } from "@/shared/lib/model-provider";
 import { tip } from "@/shared/lib/tooltips";
 import { cn } from "@/shared/lib/utils";
 import { defaultOpen, useExperienceLevel } from "@/features/experience";
@@ -41,6 +45,7 @@ import {
   SUBSCRIPTION_CLIS,
   SUBSCRIPTION_OFF,
   type SubscriptionCli,
+  subscriptionFromPick,
   subscriptionModels,
   subscriptionPick,
   subscriptionProposer,
@@ -421,26 +426,34 @@ export function ModelsSection({
                 <SelectTrigger id="v2-proposer-harness" className={cn("w-full", TOUCH_FIELD)}>
                   {/* The h-9 trigger shows one line; the command line stays in the open list. */}
                   <SelectValue placeholder={t("submit.v2.optimizer.proposer.harness_default")}>
-                    {fileCommand ? t("submit.v2.optimizer.proposer.from_file") : undefined}
+                    {fileCommand ? (
+                      <span className="flex items-center gap-2">
+                        <Cpu className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                        {t("submit.v2.optimizer.proposer.from_file")}
+                      </span>
+                    ) : undefined}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   {/* With a [proposer] entry, the first item is the file's command (SKY-771). */}
                   {picker.defaultItem && (
                     <SelectItem value={HARNESS_DEFAULT_PICK}>
-                      {offeredCommand ? (
-                        <span className="flex min-w-0 flex-col items-start">
-                          <span>{t("submit.v2.optimizer.proposer.from_file")}</span>
-                          <bdi
-                            dir="ltr"
-                            className="max-w-full truncate font-mono text-xs text-muted-foreground"
-                          >
-                            {metricCommandText(offeredCommand)}
-                          </bdi>
-                        </span>
-                      ) : (
-                        t("submit.v2.optimizer.proposer.harness_default")
-                      )}
+                      <span className="flex min-w-0 items-center gap-2">
+                        <Cpu className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                        {offeredCommand ? (
+                          <span className="flex min-w-0 flex-col items-start">
+                            <span>{t("submit.v2.optimizer.proposer.from_file")}</span>
+                            <bdi
+                              dir="ltr"
+                              className="max-w-full truncate font-mono text-xs text-muted-foreground"
+                            >
+                              {metricCommandText(offeredCommand)}
+                            </bdi>
+                          </span>
+                        ) : (
+                          t("submit.v2.optimizer.proposer.harness_default")
+                        )}
+                      </span>
                     </SelectItem>
                   )}
                   {BLACKBOX_HARNESSES.map((h) => (
@@ -474,18 +487,25 @@ export function ModelsSection({
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value={SUBSCRIPTION_OFF}>
-                      {msg("subscription.proposer.off")}
+                      <span className="flex items-center gap-2">
+                        <Power className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                        {msg("subscription.proposer.off")}
+                      </span>
                     </SelectItem>
-                    {subscriptionModels(withSaved(proposer.subscription_cli)).map((model) => (
-                      <SelectItem key={model.value} value={model.value}>
-                        <span className="flex items-center gap-2">
-                          <span>{model.label}</span>
-                          <span className="text-xs text-muted-foreground">
-                            {msg("agent.model_menu.group_subscriptions")}
+                    {subscriptionModels(withSaved(proposer.subscription_cli)).map((model) => {
+                      const cli = subscriptionFromPick(model.value);
+                      return (
+                        <SelectItem key={model.value} value={model.value}>
+                          <span className="flex items-center gap-2">
+                            {cli && <CliLogo cli={cli} size={16} />}
+                            <span>{model.label}</span>
+                            <span className="text-xs text-muted-foreground">
+                              {msg("agent.model_menu.group_subscriptions")}
+                            </span>
                           </span>
-                        </span>
-                      </SelectItem>
-                    ))}
+                        </SelectItem>
+                      );
+                    })}
                   </SelectContent>
                 </Select>
               </Field>
@@ -506,11 +526,17 @@ export function ModelsSection({
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value={CLI_MODEL_DEFAULT}>
-                      {msg("subscription.proposer.model_default")}
+                      <span className="flex items-center gap-2">
+                        <Cpu className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                        {msg("subscription.proposer.model_default")}
+                      </span>
                     </SelectItem>
                     {cliModelOptions(cliModels, proposer.subscription_model).map((model) => (
                       <SelectItem key={model.id} value={model.id}>
-                        <bdi dir="ltr">{model.label}</bdi>
+                        <span className="flex items-center gap-2">
+                          <ProviderLogo slug={modelLogoSlug(model.id)} size={16} />
+                          <bdi dir="ltr">{model.label}</bdi>
+                        </span>
                       </SelectItem>
                     ))}
                   </SelectContent>

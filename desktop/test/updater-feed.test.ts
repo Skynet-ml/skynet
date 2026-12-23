@@ -64,7 +64,7 @@ async function downloadToSquirrel(): Promise<{ feed: string; dir: string }> {
   const mkdtemp = vi.spyOn(fs, "mkdtempSync");
   vi.stubEnv("SKYNET_DESKTOP_NO_UPDATE", "");
   serveUpdate(() => new Response(new Uint8Array(1000), { headers: { "content-length": "1000" } }));
-  await startUpdater(() => {}, "/nonexistent-resources");
+  await startUpdater(() => {}, "/nonexistent-resources", () => {});
   await vi.waitFor(() => expect(checkForUpdates).toHaveBeenCalledTimes(1));
   const dir = String(mkdtemp.mock.results[0].value);
   mkdtemp.mockRestore();
@@ -95,7 +95,7 @@ describe("startUpdater", () => {
   it("reads the hosted feed itself, and HTTP 204 means no update", async () => {
     vi.stubEnv("SKYNET_DESKTOP_NO_UPDATE", "");
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
-    await startUpdater(() => {}, "/nonexistent-resources");
+    await startUpdater(() => {}, "/nonexistent-resources", () => {});
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     expect(fetchMock.mock.calls[0][0]).toContain(hostedFeed);
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -111,7 +111,7 @@ describe("startUpdater", () => {
         ? Response.json({ url: "https://updates.example.test/Skynet-1.2.4.zip", name: "1.2.4" })
         : new Response(zip, { headers: { "content-length": String(zip.length) } }),
     );
-    await startUpdater(() => {}, "/nonexistent-resources");
+    await startUpdater(() => {}, "/nonexistent-resources", () => {});
     await vi.waitFor(() => expect(checkForUpdates).toHaveBeenCalledTimes(1));
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       expect.stringContaining(hostedFeed),
@@ -128,7 +128,7 @@ describe("startUpdater", () => {
     const sent = vi.fn();
     onUpdateProgress(sent);
     serveUpdate(() => new Response(chunkedBody(5), { headers: { "content-length": "500" } }));
-    await startUpdater(() => {}, "/nonexistent-resources");
+    await startUpdater(() => {}, "/nonexistent-resources", () => {});
     await vi.waitFor(() => expect(checkForUpdates).toHaveBeenCalledTimes(1));
     expect(sent.mock.calls.length).toBeLessThan(6);
     expect(sent).toHaveBeenLastCalledWith({ received: 500, total: 500, secondsLeft: null });
@@ -139,7 +139,7 @@ describe("startUpdater", () => {
     vi.stubEnv("SKYNET_DESKTOP_NO_UPDATE", "");
     const mkdtemp = vi.spyOn(fs, "mkdtempSync");
     serveUpdate(() => new Response(null, { status: 500 }));
-    await startUpdater(() => {}, "/nonexistent-resources");
+    await startUpdater(() => {}, "/nonexistent-resources", () => {});
     await vi.waitFor(() => expect(mkdtemp).toHaveBeenCalledTimes(1));
     const dir = String(mkdtemp.mock.results[0].value);
     mkdtemp.mockRestore();

@@ -10,7 +10,14 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
 type ToolSpec = { name: string; description: string; parameters: Record<string, unknown>; concurrent?: boolean };
-type CallReply = { ok: boolean; text?: string; error?: string; terminate?: boolean };
+type CallReply = {
+  ok: boolean;
+  text?: string;
+  error?: string;
+  terminate?: boolean;
+  // Only for a model that takes images; Pi sends them after the text.
+  images?: { data: string; mimeType: string }[];
+};
 
 export default async function (pi: ExtensionAPI) {
   const base = process.env.SKYNET_BRIDGE_URL;
@@ -40,7 +47,10 @@ export default async function (pi: ExtensionAPI) {
         const reply = JSON.parse(await response.text()) as CallReply;
         if (!reply.ok) throw new Error(reply.error ?? `${spec.name} failed`);
         return {
-          content: [{ type: "text", text: reply.text ?? "" }],
+          content: [
+            { type: "text" as const, text: reply.text ?? "" },
+            ...(reply.images ?? []).map((image) => ({ type: "image" as const, data: image.data, mimeType: image.mimeType })),
+          ],
           details: undefined,
           terminate: reply.terminate === true,
         };

@@ -13,7 +13,7 @@ import {
   DownloadSimple,
   Eraser,
   Feather,
-  FileText,
+  FileCsv,
   Globe,
   Lock,
   Package,
@@ -22,9 +22,11 @@ import {
   Table,
   Trash,
   User,
+  type Icon,
 } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 
+import { prefetchResource, useCachedResource } from "@/shared/hooks/use-cached-resource";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import {
@@ -124,15 +126,25 @@ const ACCOUNT_EXPORT_FORMATS: ReadonlyArray<{
   format: AccountExportFormat;
   label: string;
   ext: string;
-  Icon: typeof FileText;
+  Icon: Icon;
 }> = [
   { format: "json", label: "JSON", ext: ".json", Icon: BracketsCurly },
-  { format: "csv", label: "CSV", ext: ".zip", Icon: FileText },
+  { format: "csv", label: "CSV", ext: ".zip", Icon: FileCsv },
   { format: "xlsx", label: "Excel", ext: ".xlsx", Icon: Table },
   { format: "pkl", label: "Pickle", ext: ".pkl", Icon: Package },
   { format: "parquet", label: "Parquet", ext: ".zip", Icon: Stack },
   { format: "feather", label: "Feather", ext: ".zip", Icon: Feather },
 ];
+
+const MODEL_PRIVACY_KEY = "settings:model-privacy";
+// A signed-out tab reads nothing, under its own key, so it never shows an account's policy.
+const SIGNED_OUT_KEY = "settings:model-privacy:signed-out";
+const readNothing = () => Promise.resolve(null);
+
+/** Start the model policy read before the tab opens, so the tab shows it at once. */
+export function prefetchModelPrivacy(): void {
+  void prefetchResource(MODEL_PRIVACY_KEY, getModelPrivacy).catch(() => undefined);
+}
 
 /** Privacy & data settings: telemetry opt-out, cache clearing, data export, and account deletion. */
 export function PrivacyTab() {
@@ -143,12 +155,25 @@ export function PrivacyTab() {
   const [deleteOpen, setDeleteOpen] = React.useState(false);
   const [confirmation, setConfirmation] = React.useState("");
   const [deleting, setDeleting] = React.useState(false);
-  const [modelPolicy, setModelPolicy] = React.useState<ModelDataPolicy | null>(null);
-  const [modelPolicyLoading, setModelPolicyLoading] = React.useState(false);
-  const [modelPolicySaving, setModelPolicySaving] = React.useState(false);
-  const [modelPolicyLoadError, setModelPolicyLoadError] = React.useState(false);
-
   const signedOut = !session?.user;
+  const {
+    data: modelPolicyRead,
+    failed: modelPolicyLoadError,
+    loading: modelPolicyLoading,
+    reload: loadModelPolicy,
+    set: setModelPolicyRead,
+  } = useCachedResource<{ data_policy: ModelDataPolicy } | null>(
+    signedOut ? SIGNED_OUT_KEY : MODEL_PRIVACY_KEY,
+    signedOut ? readNothing : getModelPrivacy,
+  );
+  const [modelPolicy, setModelPolicy] = React.useState<ModelDataPolicy | null>(
+    modelPolicyRead?.data_policy ?? null,
+  );
+  const [modelPolicySaving, setModelPolicySaving] = React.useState(false);
+  React.useEffect(() => {
+    if (modelPolicyRead !== undefined) setModelPolicy(modelPolicyRead?.data_policy ?? null);
+  }, [modelPolicyRead]);
+
   const email = session?.user?.email ?? "";
   // The Mac app's local user is a placeholder, so the copy rows show the linked hosted account.
   const local = isLocalMode();
@@ -158,36 +183,21 @@ export function PrivacyTab() {
   const copyEmail = local ? (linked?.email ?? "") : email;
   const copySignedOut = local ? !linked : signedOut;
 
-  const loadModelPolicy = React.useCallback(async () => {
-    if (signedOut) return;
-    setModelPolicyLoading(true);
-    setModelPolicyLoadError(false);
-    try {
-      setModelPolicy((await getModelPrivacy()).data_policy);
-    } catch {
-      setModelPolicyLoadError(true);
-    } finally {
-      setModelPolicyLoading(false);
-    }
-  }, [signedOut]);
-
-  React.useEffect(() => {
-    void loadModelPolicy();
-  }, [loadModelPolicy]);
-
-  const saveModelPolicy = React.useCallback(async (policy: ModelDataPolicy) => {
-    setModelPolicySaving(true);
-    try {
-      const updated = await updateModelPrivacy({ data_policy: policy });
-      setModelPolicy(updated.data_policy);
-      setModelPolicyLoadError(false);
-      toast.success(msg("settings.model_privacy.saved"));
-    } catch (err) {
-      toast.error(describeError(err, msg("settings.model_privacy.save_error")));
-    } finally {
-      setModelPolicySaving(false);
-    }
-  }, []);
+  const saveModelPolicy = React.useCallback(
+    async (policy: ModelDataPolicy) => {
+      setModelPolicySaving(true);
+      try {
+        const updated = await updateModelPrivacy({ data_policy: policy });
+        setModelPolicyRead(updated);
+        toast.success(msg("settings.model_privacy.saved"));
+      } catch (err) {
+        toast.error(describeError(err, msg("settings.model_privacy.save_error")));
+      } finally {
+        setModelPolicySaving(false);
+      }
+    },
+    [setModelPolicyRead],
+  );
 
   // The first-login setup asks the model policy from its own card while this
   // tab is open behind it; its answer lands here and saves at once, since the
@@ -285,8 +295,8 @@ export function PrivacyTab() {
             action={
               <RetryIconButton
                 label={msg("settings.model_privacy.retry")}
+                onClick={loadModelPolicy}
                 loading={modelPolicyLoading}
-                onClick={() => void loadModelPolicy()}
               />
             }
           />
@@ -333,7 +343,6 @@ export function PrivacyTab() {
             variant="outline"
             size="icon-sm"
             onClick={handleClearCache}
-            autoTooltip={false}
             aria-label={msg("settings.privacy.clear_cache.action")}
           >
             <Eraser className="size-3.5" aria-hidden="true" />
@@ -373,7 +382,6 @@ export function PrivacyTab() {
                 variant="outline"
                 size="icon-sm"
                 disabled={signedOut || exporting}
-                autoTooltip={false}
                 aria-label={msg("settings.privacy.export.action")}
               >
                 {exporting ? (

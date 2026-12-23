@@ -9,6 +9,7 @@ import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import type { ActivityKind } from "@/shared/lib/activity-summary";
+import { groupByNarration, type NarrationPart } from "@/shared/lib/narration";
 import {
   interleaveThinking,
   joinExploration,
@@ -49,6 +50,7 @@ export interface EarlierTurn {
   thinking: readonly TurnThinking[];
   steps: Step[];
   plan?: string;
+  narration?: readonly NarrationPart[];
   answer: React.ReactNode;
   /** Backend-measured duration of that turn. */
   durationMs?: number | null;
@@ -69,7 +71,11 @@ interface TurnActivityProps {
   answering?: boolean;
   /** What the agent said it will do, the first line of the history. */
   plan?: string;
+  /** What the agent said between its calls; each part heads the steps after it. */
+  narration?: readonly NarrationPart[];
   renderStep: (call: AgentToolCall, ctx: { isRetry: boolean }) => React.ReactNode;
+  /** Draws narration as the chat draws an answer; without it the text shows as written. */
+  renderNarration?: (text: string) => React.ReactNode;
   /** What kind of step a call is, for the burst's summary line. */
   stepKind?: (call: AgentToolCall) => ActivityKind;
   /** The running step's line for its group's header, as Codex shows "Running npm test". */
@@ -98,7 +104,9 @@ export function TurnActivity({
   streaming,
   answering = false,
   plan,
+  narration = [],
   renderStep,
+  renderNarration,
   stepKind,
   stepLabel,
   durationMs,
@@ -143,7 +151,7 @@ export function TurnActivity({
   // and segment, follows the row the reader opened. As in Codex, a turn lays
   // out the same while it runs and after it ends, so nothing moves at the end.
   // Only the row that just finished stays apart while it folds shut.
-  const layOut = (rows: Row[], list: Step[], turn: number) => {
+  const layOut = (rows: Row[], list: Step[], turn: number, parts: readonly NarrationPart[]) => {
     const laidOut = interleaveThinking(rows, shown(list));
     const apart = (segment: Row) => `${turn}:${segment.order}` === settling;
     const joined = new Map<number, number[]>();
@@ -163,7 +171,10 @@ export function TurnActivity({
     }
     const explore = (step: Step) => isExplore(stepKind?.(step.call) ?? "tool");
     return {
-      pieces: joinExploration(mergeAdjacentThinking(laidOut, apart), explore, apart),
+      pieces: groupByNarration(
+        joinExploration(mergeAdjacentThinking(laidOut, apart), explore, apart),
+        parts,
+      ),
       joined,
     };
   };
@@ -190,13 +201,15 @@ export function TurnActivity({
     return () => clearTimeout(id);
   }, [settling]);
   const thinkingRows = finishedThinking(thinking);
-  const current = layOut(thinkingRows, steps, earlier.length);
+  const current = layOut(thinkingRows, steps, earlier.length, narration);
   // The live row goes last, where the stretch ends: it keeps its node (and
   // its fold motion) when it finishes and the next tool lands after it.
   const pieces = liveRow
     ? [...current.pieces, { kind: "thinking" as const, segment: liveRow }]
     : current.pieces;
-  const earlierLaidOut = earlier.map((t, i) => layOut(finishedThinking(t.thinking), t.steps, i));
+  const earlierLaidOut = earlier.map((t, i) =>
+    layOut(finishedThinking(t.thinking), t.steps, i, t.narration ?? []),
+  );
   // The reader's open or closed choice per row, by turn and segment. A steer
   // moves this turn into ``earlier`` under the same index, so an opened row
   // stays open there and the new turn's rows start folded.
@@ -210,6 +223,7 @@ export function TurnActivity({
   // message_reset) and take its row away again (SKY-773).
   const hasHistory =
     Boolean(plan) ||
+    narration.some((p) => p.text.trim()) ||
     steps.length > 0 ||
     earlier.length > 0 ||
     (!isLive && thinkingRows.length > 0);
@@ -268,6 +282,9 @@ export function TurnActivity({
             {renderStep(call, { isRetry })}
           </React.Fragment>
         ))}
+        {inner
+          .filter((t) => t.before >= group.length)
+          .map((t) => renderRow(t.segment, turn, joined))}
       </ActivityGroup>
     );
   };
@@ -322,6 +339,24 @@ export function TurnActivity({
             joined,
           ),
       )
+    ) : piece.kind === "narrated" ? (
+      // One step as Codex shows it: what the agent said, then one group for
+      // all the calls it led to, with no exploration split, so a long turn
+      // reads as a few steps.
+      <div key={`narrated-${piece.toolsBefore}`} className="flex flex-col">
+        {renderNarration ? (
+          <div className="pt-3.5 pb-1">{renderNarration(piece.text)}</div>
+        ) : (
+          <RevealText
+            text={piece.text}
+            animate={false}
+            className="block pt-3.5 pb-1 text-sm leading-relaxed whitespace-pre-wrap text-foreground"
+          />
+        )}
+        {piece.steps.length > 0
+          ? renderBurst(piece.steps, piece.thinking, turn, joined)
+          : piece.thinking.map((t) => renderRow(t.segment, turn, joined))}
+      </div>
     ) : null;
 
   const renderPlan = (text: string | undefined, key: string) =>
@@ -359,8 +394,14 @@ export function TurnActivity({
       )
     ) : piece.kind === "card" ? (
       renderPiece(piece, turn, joined)
-    ) : piece.kind === "steps" ? (
-      <React.Fragment key={`steps-${piece.steps[0]?.call.id}`}>
+    ) : piece.kind === "steps" || piece.kind === "narrated" ? (
+      <React.Fragment
+        key={
+          piece.kind === "steps"
+            ? `steps-${piece.steps[0]?.call.id}`
+            : `narrated-${piece.toolsBefore}`
+        }
+      >
         {fold("steps", renderPiece(piece, turn, joined))}
         {!historyOpen &&
           piece.steps

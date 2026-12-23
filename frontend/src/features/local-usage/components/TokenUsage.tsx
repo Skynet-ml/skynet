@@ -11,10 +11,14 @@
 
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { useReducedMotion } from "motion/react";
+// The bare package, not shared/ui/skeleton: the root layout already loads the bone styles and
+// theme, and the stylesheet import would break the node tests that load this file.
+import Skeleton from "react-loading-skeleton";
 
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { modelLogoSlug } from "@/shared/lib/model-provider";
+import { EmptyState } from "@/shared/ui/empty-state";
 import { ChartBar, ChartLineUp, type Icon } from "@/shared/ui/icons";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { Segmented } from "@/shared/ui/segmented";
@@ -348,13 +352,11 @@ interface Segment {
 /** One bar split into parts, with a legend; it shows nothing when the whole is zero. */
 function ShareBar({
   title,
-  aside,
   segments,
   metric,
   locale,
 }: {
   title: string;
-  aside?: string;
   segments: Segment[];
   metric: Metric;
   locale: string;
@@ -364,12 +366,9 @@ function ShareBar({
   if (total <= 0) return null;
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <div className="flex items-baseline justify-between gap-3">
-        <p role="heading" aria-level={3} className={SETTINGS_TITLE_CLASS}>
-          {title}
-        </p>
-        {aside && <span className="text-xs text-muted-foreground tabular-nums">{aside}</span>}
-      </div>
+      <p role="heading" aria-level={3} className={SETTINGS_TITLE_CLASS}>
+        {title}
+      </p>
       <div className="flex h-2 gap-0.5">
         {shown.map((segment) => (
           <span
@@ -493,8 +492,92 @@ function ModelTable({
 }
 
 /**
+ * The first-read placeholder of `TokenUsageBlocks`: the same blocks, gaps, columns and line
+ * heights, so the page does not jump when the figures arrive. Three models stand for the list.
+ */
+export function TokenUsageSkeleton({ label }: { label: string }) {
+  return (
+    <div role="status" className="@container">
+      <span className="sr-only">{label}</span>
+      <div aria-hidden="true" className="flex flex-col gap-10">
+        <div className="grid gap-x-8 gap-y-3 @md:grid-cols-2">
+          {[0, 1].map((figure) => (
+            <div
+              key={figure}
+              className="flex items-center justify-between gap-4 border-b border-border/40 pb-3"
+            >
+              <div className="h-5">
+                <Skeleton width={96} height={14} />
+              </div>
+              <Skeleton width={56} height={14} />
+            </div>
+          ))}
+        </div>
+        <div className="flex flex-col gap-3">
+          {/* The height of the Cost and Tokens switch: a touch target below lg. */}
+          <div className="flex h-12 items-center justify-between gap-4 lg:h-7">
+            <Skeleton width={112} height={14} />
+            <Skeleton width={144} height={28} />
+          </div>
+          {/* The plot (h-52), its gap and the line of dates under it (h-4). */}
+          <div className="h-[14.375rem]">
+            <Skeleton height="100%" />
+          </div>
+        </div>
+        <div className="flex flex-col gap-2">
+          <div className="h-5">
+            <Skeleton width={112} height={14} />
+          </div>
+          <div className="h-2">
+            <Skeleton height={8} borderRadius={999} />
+          </div>
+          <div className="flex h-4 justify-center">
+            <Skeleton width={240} height={12} />
+          </div>
+        </div>
+        <div>
+          <div className="mb-2 h-5">
+            <Skeleton width={64} height={14} />
+          </div>
+          <div className="h-[29px] border-b border-border/60 py-1.5">
+            <Skeleton height={12} />
+          </div>
+          {[0, 1, 2].map((row) => (
+            <div key={row} className="h-[37px] border-b border-border/40 py-2 last:border-0">
+              <Skeleton height={16} />
+            </div>
+          ))}
+        </div>
+        <div className="flex flex-col gap-3">
+          <div className="h-5">
+            <Skeleton width={64} height={14} />
+          </div>
+          <div className="grid grid-cols-2 gap-3 @2xl:grid-cols-4">
+            {[0, 1, 2, 3].map((tile) => (
+              <div key={tile} className="flex min-w-0 flex-col gap-1.5">
+                <div className="h-4">
+                  <Skeleton width="50%" height={12} />
+                </div>
+                <div className="flex flex-col gap-3">
+                  <div className="h-7">
+                    <Skeleton width="70%" height={24} />
+                  </div>
+                  <div className="h-4">
+                    <Skeleton height={4} borderRadius={999} />
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
  * The cost and token parts of one CLI's section: the two totals, the timeline, the split by
- * type for the timeline's metric, the split by speed, the models and the cache totals. With no record in the period it says so;
+ * type for the timeline's metric, the models and the cache totals. With no record in the period it says so;
  * the CLI may still have limits above.
  */
 export function TokenUsageBlocks({
@@ -513,7 +596,15 @@ export function TokenUsageBlocks({
   loading: boolean;
 }) {
   const [metric, setMetric] = useState<Metric>("cost");
-  if (!usage) return <p className="text-sm text-muted-foreground">{msg("localUsage.empty")}</p>;
+  if (!usage)
+    return (
+      <EmptyState
+        icon={ChartBar}
+        iconWrap="tile"
+        title={msg("localUsage.empty")}
+        description={msg("localUsage.emptyBody", { cli: name })}
+      />
+    );
   const usd = (value: number) => formatUsd(value, locale);
   const tokens = (value: number) => formatTokens(value, locale);
   // The same icons as the chart's Cost and Tokens switch.
@@ -563,7 +654,6 @@ export function TokenUsageBlocks({
     },
   ];
   const types = tokenTypes(usage);
-  const speed = usage.costBySpeed;
   return (
     // The old period dims while the new one loads; then its figures roll to the new values.
     // The panel is narrower than the window, so the @sm/@md/@2xl columns follow this box.
@@ -608,7 +698,7 @@ export function TokenUsageBlocks({
         metric={metric}
         setMetric={setMetric}
       />
-      <div className="grid gap-x-8 gap-y-6 @2xl:grid-cols-2">
+      <div>
         {/* The timeline's switch also picks this split; the key remounts it so it swaps in. */}
         {metric === "cost" ? (
           <ShareBar
@@ -656,19 +746,6 @@ export function TokenUsageBlocks({
             ]}
           />
         )}
-        {speed.fast + speed.ultrafast > 0 && (
-          <ShareBar
-            title={msg("localUsage.share.costBySpeed")}
-            aside={msg("localUsage.premium", { usd: formatUsd(speed.premium, locale) })}
-            metric="cost"
-            locale={locale}
-            segments={[
-              { key: "localUsage.speed.standard", value: speed.standard, color: ink(34) },
-              { key: "localUsage.speed.fast", value: speed.fast, color: ink(66) },
-              { key: "localUsage.speed.ultrafast", value: speed.ultrafast, color: ink(100) },
-            ]}
-          />
-        )}
       </div>
       <ModelTable usage={usage} color={color} locale={locale} />
       <section className="flex flex-col gap-3">
@@ -679,7 +756,7 @@ export function TokenUsageBlocks({
             // percent close it, so the bar's share is readable, not only seen.
             <div
               key={key}
-              className="usage-swap flex min-w-0 flex-col gap-1.5 rounded-xl border border-border/60 p-3 transition-colors duration-150 hover:border-border"
+              className="usage-swap flex min-w-0 flex-col gap-1.5"
               style={{ animationDelay: `${index * 40}ms` }}
             >
               <dt className="truncate text-xs font-medium text-muted-foreground">{msg(key)}</dt>
