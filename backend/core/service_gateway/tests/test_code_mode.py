@@ -1592,6 +1592,48 @@ async def test_real_pi_refuses_a_call_with_huge_arguments() -> None:
 
 
 @_needs_pi
+async def test_real_pi_edit_needs_no_read_and_shows_the_closest_text() -> None:
+    """A script edits a file that it did not read, and a wrong old text fails with the text that is there."""
+    files = {"a.txt": "first line\nthe second line\n"}
+
+    def read_scratch_file(path: str) -> dict[str, str]:
+        """Read a file.
+
+        Args:
+            path: The file.
+
+        Returns:
+            Its text.
+        """
+        return {"text": files[path]}
+
+    def edit_scratch_file(path: str, old_text: str, new_text: str) -> dict[str, str]:
+        """Replace a part of a file.
+
+        Args:
+            path: The file.
+            old_text: The part.
+            new_text: The new part.
+
+        Returns:
+            The path, or an error.
+        """
+        if old_text not in files[path]:
+            return {"error": "old_text is not in the file."}
+        files[path] = files[path].replace(old_text, new_text)
+        return {"path": path}
+
+    code = """
+await edit("a.txt", "first", "1st");
+await edit("a.txt", "the second lime", "x").catch((error) => error.message)
+"""
+    (text,), _ = await _pi_turn(code, [dspy.Tool(read_scratch_file), dspy.Tool(edit_scratch_file)])
+    assert files == {"a.txt": "1st line\nthe second line\n"}
+    assert "starts at line 2" in text
+    assert "the second line" in text
+
+
+@_needs_pi
 async def test_real_pi_timers_wait_without_computing() -> None:
     """A script can wait and use timers, and the wait is not computing time."""
     code = """
