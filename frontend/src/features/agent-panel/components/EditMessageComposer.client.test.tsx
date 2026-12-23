@@ -421,6 +421,41 @@ void test("an edit opens with each stored tag as a chip, and its place moves wit
   await chat.unmount();
 });
 
+// Each text is as the composer writes it, so an edit sends it back unchanged.
+const formatted: Record<string, string> = {
+  "bold beside the tag": `**ask** ${GPT_HIGH} **to check** @src/__init__.py`,
+  "bold over the tag": `**ask ${GPT_HIGH} now** and read @src/app.ts`,
+  "code, a link and a mention with a star": `run \`a*b\` ${GPT_HIGH} with @src/a\\*b.ts and [docs](https://a.test/x_y)`,
+  "a list and a strike": `- first *thing*\n- ~~old~~ ${GPT_HIGH} reads @src/__init__.py`,
+};
+for (const [kind, content] of Object.entries(formatted)) {
+  void test(`an edit keeps ${kind} through two edits`, async () => {
+    const at = content.indexOf(GPT_HIGH);
+    let message: Partial<AgentMessage> = {
+      content,
+      modelTags: [{ ...gptHigh, at: [[at, at + GPT_HIGH.length]] }],
+    };
+    for (const typed of ["", " again"]) {
+      const chat = await mountChat(message);
+      assert.match(chat.chips(), /GPT.*High/s);
+      if (typed) {
+        await chat.caret();
+        await chat.keys(typed);
+      }
+      // Enter makes a list item in a list and picks a file in an open menu, so the button sends.
+      await React.act(async () =>
+        chat.form()!.querySelector<HTMLElement>('button[type="submit"]')!.click(),
+      );
+      const { content: sent, options } = chat.saved[0]!;
+      if (typed) assert.match(sent, / again/);
+      assert.equal(sent.replace(typed, ""), content);
+      assert.deepEqual(options.modelTags, message.modelTags);
+      message = { content: sent, modelTags: options.modelTags };
+      await chat.unmount();
+    }
+  });
+}
+
 void test("a message from an older version, with no places for its tags, opens as plain text and sends", async () => {
   for (const content of [`ask ${GPT_HIGH}`, "ask"]) {
     const chat = await mountChat({ content, modelTags: [gptHigh] });
