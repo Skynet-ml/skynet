@@ -8,6 +8,7 @@ extension sends. The second group runs scripts in the pinned Pi, and needs
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import re
@@ -48,6 +49,7 @@ from ..agents.code_mode import (
     MAX_CONCURRENT_CALLS,
     RUN_CODE_TOOL,
     CodeMode,
+    LoadedMachine,
     SavedMachine,
     observe_calls,
 )
@@ -1283,27 +1285,47 @@ class _Store:
             machine: What the last turn left.
         """
         self.machine = machine
+        self.turn = ""
+        self.unsaved = False
         self.outputs: dict[str, str] = {}
 
-    def load(self) -> SavedMachine | None:
-        """Read the machine.
-
-        Returns:
-            The machine.
-        """
-        return self.machine
-
-    def save(self, machine: SavedMachine) -> None:
-        """Keep a machine.
+    def begin(self, turn: str) -> LoadedMachine:
+        """Take the turn as the newest one.
 
         Args:
-            machine: The machine.
-        """
-        self.machine = machine
+            turn: The turn's id.
 
-    def mark_unsaved(self) -> None:
-        """Replace the machine with the mark."""
-        self.machine = SavedMachine("unsaved", None)
+        Returns:
+            What the earlier turns left.
+        """
+        self.turn = turn
+        return LoadedMachine(self.machine, self.unsaved)
+
+    def mark_unsaved(self, turn: str) -> bool:
+        """Note that the machine gets old.
+
+        Args:
+            turn: The turn's id.
+
+        Returns:
+            Whether the turn is the newest one.
+        """
+        if turn != self.turn:
+            return False
+        self.unsaved = True
+        return True
+
+    def save(self, turn: str, machine: SavedMachine | None, *, unsaved: bool = False) -> None:
+        """Keep the machine of the newest turn, and end the turn.
+
+        Args:
+            turn: The turn's id.
+            machine: The machine, or ``None`` to leave the old one.
+            unsaved: Whether the machine misses changes.
+        """
+        if turn == self.turn:
+            self.turn, self.unsaved = "", unsaved
+            self.machine = machine or self.machine
 
     def write_output(self, name: str, text: str) -> bool:
         """Keep a text.
@@ -1405,52 +1427,235 @@ async def test_a_cut_names_no_file_when_the_chat_left_the_user(change: str) -> N
     assert _part(text, "note").endswith(code_mode_text_module.NOT_STORED)
 
 
-async def test_variables_of_an_earlier_reply_never_come_back_after_a_failed_save(
+async def _script(driver: _Driver, state: bytes | None = None, run: str = "code-1") -> str:
+    """Run one script in a turn that is ready.
+
+    Args:
+        driver: The turn.
+        state: The machine that the script leaves, or ``None`` for a script that gives no end.
+        run: The script's id.
+
+    Returns:
+        What the model reads.
+    """
+    assert (await driver.handlers.code_step({"step": "start", "run": run, "code": "1"}))["ok"]
+    if state is None:
+        return ""
+    driver.state = {"key": "k", "data": base64.b64encode(state).decode()}
+    return (await driver.end(run=run, value=1))["text"]
+
+
+def _turns(engine: Engine, count: int) -> list[_Driver]:
+    """Build the turns of one chat, each with its own store as on another worker.
+
+    Args:
+        engine: The database.
+        count: How many.
+
+    Returns:
+        The turns.
+    """
+    return [_Driver(_tools(_Log()), store=CodeState(engine, "a", "alice"), ran_before=n > 0) for n in range(count)]
+
+
+def _sent_state(offered: dict[str, Any]) -> bytes | None:
+    """Read the machine that a turn starts with.
+
+    Args:
+        offered: What the extension gets.
+
+    Returns:
+        The machine's data.
+    """
+    state = offered["machine"]["state"]
+    return base64.b64decode(state["data"]) if state else None
+
+
+async def test_a_stopped_turn_never_writes_over_the_next_one() -> None:
+    """The user stops a turn and writes at once: the next turn starts before the stopped one saves."""
+    first, stopped, quick, last, clean = _turns(_chat_db(), 5)
+    await first.ready()
+    await _script(first, b"one")
+    await first.code_mode.close()
+    await stopped.ready(restored=True)
+    await _script(stopped, b"two")
+    await _script(stopped, run="code-2")
+    assert _sent_state(await quick.ready(restored=True)) == b"one"
+    await stopped.code_mode.close()
+    texts = [await _script(quick, b"three", run) for run in ("code-1", "code-2")]
+    assert [code_mode_text_module.OLD_VARIABLES in text for text in texts] == [True, False]
+    assert "are gone" not in "".join(texts)
+    await quick.code_mode.close()
+    await stopped.code_mode.close()
+    assert _sent_state(await last.ready(restored=True)) == b"three"
+    assert "<note" not in await _script(last, b"four")
+    await last.code_mode.close()
+    assert _sent_state(await clean.ready(restored=True)) == b"four"
+
+
+async def test_a_stopped_turn_never_saves_after_the_next_one_saved() -> None:
+    """The stopped turn can end last, and then its save finds that it is not the newest turn."""
+    stopped, quick, last = _turns(_chat_db(), 3)
+    await stopped.ready()
+    await _script(stopped, b"old")
+    await quick.ready()
+    await _script(quick, b"new")
+    await quick.code_mode.close()
+    await stopped.code_mode.close()
+    assert _sent_state(await last.ready(restored=True)) == b"new"
+    assert "<note" not in await _script(last, b"new")
+
+
+async def test_a_script_of_an_overtaken_turn_says_that_its_variables_do_not_stay() -> None:
+    """The newer turn started before this script, so only this turn can tell the model."""
+    old, new, last = _turns(_chat_db(), 3)
+    await old.ready()
+    await new.ready()
+    texts = [await _script(old, b"old", run) for run in ("code-1", "code-2")]
+    assert [code_mode_text_module.REPLY_NOT_KEPT in text for text in texts] == [True, False]
+    await _script(new, b"new")
+    await new.code_mode.close()
+    await old.code_mode.close()
+    assert _sent_state(await last.ready(restored=True)) == b"new"
+    assert "<note" not in await _script(last, b"new")
+
+
+@pytest.mark.parametrize("slow", [0.3, 1.0])
+async def test_a_stop_before_a_script_ran_keeps_the_variables(monkeypatch: pytest.MonkeyPatch, slow: float) -> None:
+    """The mark can wait for a lock and be written after the turn ended. The turn ends soon, and nothing is lost.
+
+    Args:
+        monkeypatch: Makes the mark slow, and lowers the time that the turn's end waits.
+        slow: How long the mark takes.
+    """
+    monkeypatch.setattr(code_mode_module, "_SAVE_WAIT_SECONDS", 0.5)
+    store = _Store(SavedMachine("k", b"good"))
+    lock, mark, save = threading.Lock(), store.mark_unsaved, store.save
+    marking = threading.Event()
+
+    def slow_mark(turn: str) -> bool:
+        """Hold the row as a slow write does.
+
+        Args:
+            turn: The turn's id.
+
+        Returns:
+            The answer of the store.
+        """
+        with lock:
+            marking.set()
+            time.sleep(slow)
+            return mark(turn)
+
+    def locked_save(*args: Any, **options: Any) -> None:
+        """Wait for the row.
+
+        Args:
+            *args: The turn and its machine.
+            **options: Whether the machine misses changes.
+        """
+        with lock:
+            save(*args, **options)
+
+    store.mark_unsaved, store.save = slow_mark, locked_save  # type: ignore[method-assign]
+    driver = _Driver(_tools(_Log()), store=store)
+    await driver.ready(restored=True)
+    start = asyncio.create_task(driver.handlers.code_step({"step": "start", "run": "code-1", "code": "1"}))
+    assert await asyncio.to_thread(marking.wait, 5)
+    start.cancel()
+    await asyncio.gather(start, return_exceptions=True)
+    begun = time.monotonic()
+    await driver.code_mode.close()
+    assert time.monotonic() - begun < 0.8
+    await asyncio.sleep(slow)
+    following = _Driver(_tools(_Log()), store=store, ran_before=True)
+    assert _sent_state(await following.ready(restored=True)) == b"good"
+    assert "<note" not in await _script(following, b"good")
+
+
+async def test_a_mark_that_comes_after_the_end_of_its_turn_changes_nothing() -> None:
+    """The write of a stopped turn can be the last one, and no script ran."""
+    engine = _chat_db()
+    store = CodeState(engine, "a", "alice")
+    store.begin("one")
+    store.save("one", SavedMachine("k", b"good"))
+    assert not store.mark_unsaved("one")
+    assert store.begin("two") == LoadedMachine(SavedMachine("k", b"good"))
+
+
+async def test_a_save_that_fails_gives_one_note_and_keeps_the_last_good_variables(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The next script gets no old values, and one note says why.
+    """The next turn that runs a script says it, also when a turn with no script comes first.
 
     Args:
         monkeypatch: Loses the database at the end of the second turn.
     """
-    engine = _chat_db()
-    turns = [_Driver(_tools(_Log()), store=CodeState(engine, "a", "alice"), ran_before=n > 0) for n in range(3)]
-    for number, driver in enumerate(turns[:2]):
-        await driver.ready(restored=number > 0)
-        await driver.handlers.code_step({"step": "start", "run": "code-1", "code": "1"})
-        driver.state = {"key": "k", "data": "AAE=" if number else "AAEC"}
-        await driver.end(value=1)
-        if number:
-            monkeypatch.setattr(CodeState, "save", Mock(side_effect=RuntimeError("no connection")))
-        await driver.code_mode.close()
-    offered = await turns[2].ready()
-    assert offered["machine"]["state"] is None
-    await turns[2].handlers.code_step({"step": "start", "run": "code-1", "code": "1"})
-    text = (await turns[2].end(value=1))["text"]
-    assert "are gone, because Skynet did not store them when an earlier reply ended." in _part(text, "note")
+    first, lost, silent, told, clean = _turns(_chat_db(), 5)
+    await first.ready()
+    await _script(first, b"one")
+    await first.code_mode.close()
+    await lost.ready(restored=True)
+    await _script(lost, b"two")
+    with monkeypatch.context() as broken:
+        broken.setattr(CodeState, "save", Mock(side_effect=RuntimeError("no connection")))
+        await lost.code_mode.close()
+    await silent.ready(restored=True)
+    await silent.code_mode.close()
+    assert _sent_state(await told.ready(restored=True)) == b"one"
+    assert _part(await _script(told, b"three"), "note") == code_mode_text_module.OLD_VARIABLES
+    await told.code_mode.close()
+    await clean.ready(restored=True)
+    assert "<note" not in await _script(clean, b"four")
+
+
+async def test_a_store_that_cannot_be_read_keeps_the_variables_for_a_later_reply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The scripts still run, say that nothing from before or for later is there, and write over nothing.
+
+    Args:
+        monkeypatch: Loses the database at the start of the second turn.
+    """
+    first, blind, last = _turns(_chat_db(), 3)
+    await first.ready()
+    await _script(first, b"one")
+    await first.code_mode.close()
+    with monkeypatch.context() as broken:
+        broken.setattr(CodeState, "begin", Mock(side_effect=RuntimeError("no connection")))
+        await blind.ready()
+    note = _part(await _script(blind, b"two"), "note")
+    assert "are gone, because Skynet could not load them." in note
+    assert note.endswith(code_mode_text_module.REPLY_NOT_KEPT)
+    await blind.code_mode.close()
+    assert _sent_state(await last.ready(restored=True)) == b"one"
 
 
 async def test_a_script_does_not_run_when_the_old_variables_cannot_be_marked() -> None:
-    """A lost database could also lose the save, and then the old values would come back. The next try works."""
+    """A lost database could also lose the save, and then no note would say that the values are old.
+
+    The next script of the same turn tries again.
+    """
     store = _Store(SavedMachine("k", b"x"))
     driver = _Driver(_tools(_Log()), store=store)
     mark, store.mark_unsaved = store.mark_unsaved, Mock(side_effect=RuntimeError("no connection"))  # type: ignore[method-assign]
-    refused = await driver.start()
+    await driver.ready(restored=True)
+    refused = await driver.handlers.code_step({"step": "start", "run": "code-1", "code": "1"})
     assert _part(refused["error"], "note").endswith(code_mode_text_module.NOT_STARTED)
     assert driver.events[-1]["data"]["status"] == "error"
-    await driver.code_mode.close()
-    assert store.machine == SavedMachine("k", b"x")
     store.mark_unsaved = mark  # type: ignore[method-assign]
-    assert (await driver.start("code-2"))["ok"]
+    assert "<note" not in await _script(driver, b"y", "code-2")
+    await driver.code_mode.close()
+    assert (store.machine, store.unsaved) == (SavedMachine("k", b"y"), False)
 
 
 async def test_a_script_that_gave_no_end_keeps_the_earlier_variables() -> None:
-    """A stop can end the machine before it reports, and the variables from before are still right."""
+    """A stop can end the machine before it reports. The next turn gets the variables from before, and a note."""
     store = _Store(SavedMachine("k", b"x"))
     driver = _Driver(_tools(_Log()), store=store)
     await driver.start()
     await driver.code_mode.close()
-    assert store.machine == SavedMachine("k", b"x")
+    assert (store.machine, store.unsaved) == (SavedMachine("k", b"x"), True)
 
 
 async def test_a_state_that_cannot_be_kept_keeps_the_report() -> None:
@@ -1495,8 +1700,9 @@ async def test_the_machine_goes_to_the_next_turn() -> None:
     await driver.start()
     driver.state = {"key": "k", "data": "AAEC"}
     await driver.end(value=1)
-    assert store.machine == SavedMachine("unsaved", None)
+    assert (store.machine, store.unsaved) == (None, True)
     await driver.code_mode.close()
+    assert not store.unsaved
     assert store.machine == SavedMachine(key="k", data=b"\x00\x01\x02")
     offered = await _Driver(_tools(_Log()), store=store).ready(restored=True)
     assert offered["machine"]["state"] == driver.state
@@ -1510,7 +1716,6 @@ async def test_the_machine_goes_to_the_next_turn() -> None:
         (SavedMachine("k", b"x"), True, False, "the machine is new"),
         (SavedMachine("k", None), True, False, "too old or too large"),
         (None, True, False, "the machine is new"),
-        (SavedMachine("unsaved", None), True, False, "did not store them"),
     ],
 )
 async def test_the_first_result_says_that_the_variables_are_gone(
@@ -2690,6 +2895,39 @@ async def test_calls_of_a_script_share_locks_by_what_they_change() -> None:
     assert resource("write_scratch_file", {"path": "a"}) != resource("write_scratch_file", {"path": "b"})
     assert resource("update_artifact", {"artifact_id": "1"}) != resource("update_artifact", {"artifact_id": "2"})
     assert resource(_READ, {"path": "a"}) is None
+
+
+@_needs_pi
+async def test_real_pi_keeps_the_variables_when_a_message_follows_a_stop_at_once() -> None:
+    """The next turn starts while Pi still stops the last one. Both have the variables of the turn before."""
+    engine = _chat_db()
+
+    async def turn(code: str, log: _Log | None = None) -> str:
+        """Run one script in its own turn.
+
+        Args:
+            code: The script.
+            log: The tools' log.
+
+        Returns:
+            What the model read.
+        """
+        results, _ = await _pi_turn(code, _tools(log or _Log(0)), store=CodeState(engine, "a", "alice"))
+        return results[0]
+
+    await turn("var total = 42; total")
+    log = _Log(3)
+    stopped = asyncio.create_task(turn(f'await tools.{_WRITE}({{path: "w"}}); 1', log))
+    await _until(lambda: bool(log.steps))
+    stopped.cancel()
+    await asyncio.sleep(0.5)
+    text = await turn("var later = 7; total")
+    assert _part(text) == "42"
+    assert code_mode_text_module.OLD_VARIABLES in _part(text, "note")
+    await asyncio.gather(stopped, return_exceptions=True)
+    text = await turn("total + later")
+    assert _part(text) == "49"
+    assert "<note" not in text
 
 
 async def _pi_turn(

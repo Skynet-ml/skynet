@@ -2059,6 +2059,7 @@ class AgentScratchFileModel(Base):
 
 # What a chat's scripts leave behind in code mode: the memory of their machine
 # (the row with an empty name) and the full text of results that were cut.
+# Only the machine's row uses ``turn`` and ``unsaved``, and its ``key`` is null until a first save.
 class AgentCodeStateModel(Base):
     __tablename__ = "agent_code_state"
 
@@ -2068,8 +2069,12 @@ class AgentCodeStateModel(Base):
         primary_key=True,
     )
     name: Mapped[str] = mapped_column(String(200), primary_key=True)
-    key: Mapped[str] = mapped_column(String(200), nullable=False)
+    key: Mapped[str | None] = mapped_column(String(200), nullable=True)
     data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    # The newest turn, the only one that may write the machine, until it ends.
+    turn: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # Whether scripts ran whose changes ``data`` does not have.
+    unsaved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC), index=True
     )

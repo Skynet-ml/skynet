@@ -14,7 +14,7 @@ import zlib
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import Table, bindparam, delete, func, select, tuple_, update
+from sqlalchemy import CursorResult, Table, bindparam, delete, func, select, tuple_, update
 from sqlalchemy.orm import Session
 
 from ..service_gateway.agents.code_mode import (
@@ -22,7 +22,7 @@ from ..service_gateway.agents.code_mode import (
     MAX_STATE_BYTES,
     RUN_CODE_TOOL,
     STATE_DAYS,
-    UNSAVED,
+    LoadedMachine,
     SavedMachine,
 )
 from ..service_gateway.agents.code_mode_text import REPORTED_CALLS, counted, json_line
@@ -57,33 +57,71 @@ class CodeState:
         self.conversation_id = conversation_id
         self.username = username
 
-    def load(self) -> SavedMachine | None:
-        """Read the machine of the chat's last script.
-
-        Returns:
-            The machine, without its data when it is too old or was never saved, or ``None`` when the chat has none.
-        """
-        with Session(self.engine) as session:
-            row = self._get(session, _MACHINE)
-            if row is None:
-                return None
-            saved = row.updated_at
-            # SQLite returns the time without its zone.
-            saved = saved if saved.tzinfo else saved.replace(tzinfo=UTC)
-            fresh = datetime.now(UTC) - saved < timedelta(days=STATE_DAYS)
-            return SavedMachine(key=str(row.key), data=row.data if fresh else None)
-
-    def save(self, machine: SavedMachine) -> None:
-        """Keep a machine for the chat's next turn, and delete what is too old in any chat.
+    def begin(self, turn: str) -> LoadedMachine:
+        """Make a turn the only one that may write the machine, and read the machine of the turns before it.
 
         Args:
-            machine: The machine. Data past the size limit is dropped, and the next turn says so.
+            turn: The id of the turn that starts.
+
+        Returns:
+            What the earlier turns left. A machine that is too old comes without its data.
         """
-        data = machine.data if machine.data is not None and len(machine.data) <= MAX_STATE_BYTES else None
+        now = datetime.now(UTC)
+        with Session(self.engine) as session:
+            if not self._lock_chat(session):
+                return LoadedMachine()
+            # The write comes first: SQLite has no row lock, and its write lock keeps other turns out until the commit.
+            if not self._write_machine(session, turn=turn):
+                session.add(
+                    AgentCodeStateModel(conversation_id=self.conversation_id, name=_MACHINE, turn=turn, updated_at=now)
+                )
+                session.commit()
+                return LoadedMachine()
+            row = session.get_one(AgentCodeStateModel, (self.conversation_id, _MACHINE))
+            # SQLite returns the time without its zone.
+            saved = row.updated_at if row.updated_at.tzinfo else row.updated_at.replace(tzinfo=UTC)
+            if now - saved >= timedelta(days=STATE_DAYS):
+                # A new time, so that the clean-up of another chat does not delete the row under this turn.
+                row.data, row.updated_at = None, now
+            machine = None if row.key is None else SavedMachine(key=row.key, data=row.data)
+            loaded = LoadedMachine(machine, unsaved=row.unsaved)
+            session.commit()
+            return loaded
+
+    def mark_unsaved(self, turn: str) -> bool:
+        """Note that a script of the turn is about to change the variables. The kept machine stays.
+
+        Args:
+            turn: The turn's id.
+
+        Returns:
+            ``False`` when a newer turn started, so that this one cannot save. A chat that left the user
+            keeps nothing for any turn, and its next script says so.
+        """
+        with Session(self.engine) as session:
+            if not self._lock_chat(session):
+                return True
+            marked = self._write_machine(session, turn, unsaved=True, updated_at=datetime.now(UTC))
+            session.commit()
+            return marked
+
+    def save(self, turn: str, machine: SavedMachine | None, *, unsaved: bool = False) -> None:
+        """End a turn: keep its machine, unless a newer turn started, and delete what is too old in any chat.
+
+        Args:
+            turn: The turn's id. After this, no late write of the turn finds it.
+            machine: The machine, or ``None`` to leave the one that is there. Data past the size limit is
+                dropped, and the next turn says so.
+            unsaved: Whether scripts ran whose changes the kept machine does not have.
+        """
+        values: dict[str, Any] = {"turn": None, "unsaved": unsaved}
+        if machine is not None:
+            data = machine.data if machine.data is not None and len(machine.data) <= MAX_STATE_BYTES else None
+            values |= {"key": machine.key, "data": data, "updated_at": datetime.now(UTC)}
         with Session(self.engine) as session:
             if not self._lock_chat(session):
                 return
-            self._put(session, _MACHINE, machine.key, data)
+            self._write_machine(session, turn, **values)
             session.commit()
             # Apart from the write above, and only rows that no other save holds, so two saves cannot block each other.
             old = (
@@ -98,12 +136,25 @@ class CodeState:
             )
             session.commit()
 
-    def mark_unsaved(self) -> None:
-        """Replace the chat's machine with a mark, until the turn saves the new one."""
-        with Session(self.engine) as session:
-            if self._lock_chat(session):
-                self._put(session, _MACHINE, UNSAVED, None)
-                session.commit()
+    def _write_machine(self, session: Session, owner: str | None = None, /, **values: Any) -> bool:
+        """Change the machine's row in one statement, so that no other turn can come between the check and the write.
+
+        Args:
+            session: The open session.
+            owner: The turn that must still be the newest one, or ``None`` for any.
+            **values: The new values of the row's columns.
+
+        Returns:
+            Whether the row was there, and was the owner's.
+        """
+        write = (
+            update(AgentCodeStateModel)
+            .where(AgentCodeStateModel.conversation_id == self.conversation_id)
+            .where(AgentCodeStateModel.name == _MACHINE)
+        )
+        if owner is not None:
+            write = write.where(AgentCodeStateModel.turn == owner)
+        return cast(CursorResult[Any], session.execute(write.values(**values))).rowcount == 1
 
     def write_output(self, name: str, text: str) -> bool:
         """Keep the full text of a result, and drop the oldest ones.
@@ -264,7 +315,7 @@ class CodeState:
         Args:
             session: The open session.
             name: The row's name.
-            key: The build of the machine that wrote the data.
+            key: The row's key; a text has an empty one.
             data: The data.
         """
         # Locked first, so that the clean-up of another save cannot delete the row under this write.
