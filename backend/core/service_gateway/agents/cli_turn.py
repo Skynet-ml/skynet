@@ -49,6 +49,7 @@ import secrets
 import socket
 import tempfile
 import threading
+import time
 import uuid
 import weakref
 from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -101,7 +102,13 @@ from ...local.chat_providers.base import (
     UsageUpdated,
     UserInputRequested,
 )
-from ...local.chat_providers.claude import end_session, login_generation
+from ...local.chat_providers.claude import (
+    LOST_CLI_CLOSED,
+    end_session,
+    login_generation,
+    running_background_calls,
+    stop_background_call,
+)
 from ...local.cli_login_folders import claude_login_token
 from ...local.cli_token_pricing import RateTable, estimate_cost_usd, rate_table
 from .agent_program import SUBMIT_TOOL, AgentProgram
@@ -163,6 +170,7 @@ _PRICE_WAIT_SECONDS = 1.0
 _STEER_POLL_SECONDS = 0.5
 # The stop route waits a little longer than the provider's own two-second wait for the outcome.
 _SUBAGENT_STOP_WAIT_SECONDS = 5.0
+_LIVE_USAGE_SECONDS = 5.0
 
 
 class TurnInterruptedError(Exception):
@@ -211,7 +219,7 @@ class CliTurnSettings:
         on_title: Saves the title the CLI wrote, or ``None`` when the turn asks no title.
         wake: The turn streams what the chat's kept CLI began by itself after its background tasks.
         on_wake: Starts a wake turn when the kept CLI begins a turn by itself, or ``None``.
-        on_lost: Tells the chat that its kept CLI ended with background work, or ``None``.
+        on_background_end: Stores the background work that ended while no turn ran, or ``None``.
     """
 
     effort: str | None = None
@@ -224,7 +232,7 @@ class CliTurnSettings:
     on_title: Callable[[str], Awaitable[None]] | None = None
     wake: bool = False
     on_wake: Callable[[], None] | None = None
-    on_lost: Callable[[], None] | None = None
+    on_background_end: Callable[[list[BackgroundEnded]], None] | None = None
 
 
 # Tools that a CLI with its own tool search also has itself, so Skynet's copies wait for a search.
@@ -552,6 +560,29 @@ def cli_turn_running(state_file: Path) -> bool:
         return str(state_file) in _RUNNING_TURNS
 
 
+async def stop_cli_background_call(conversation_id: str, call_id: str) -> SubagentOutcome | None:
+    """Stop background work of the chat's CLI, during a turn or while the CLI is kept between turns.
+
+    Args:
+        conversation_id: The chat.
+        call_id: The call that started the work.
+
+    Returns:
+        How the work ended, or ``None`` when the chat's CLI does not run it or gave no end in time.
+    """
+    state_file = local_workspace(conversation_id) / CLI_SESSION_FILE
+    with _RUNNING_LOCK:
+        running = _RUNNING_PROVIDERS.get(str(state_file))
+    if running is not None and "stop_subagent" in running[1].capabilities:
+        loop, provider = running
+        future = asyncio.run_coroutine_threadsafe(cast(SubagentStopper, provider).stop_subagent(call_id), loop)
+        outcome = await asyncio.wrap_future(future)
+        if outcome is not None:
+            return outcome
+    session_id = _own_session_id(state_file)
+    return await stop_background_call(session_id, call_id) if session_id is not None else None
+
+
 def end_chat_cli(conversation_id: str) -> None:
     """Stop the CLI of a deleted chat with its background work, also while a turn runs or starts.
 
@@ -605,6 +636,41 @@ def _own_session_id(state_file: Path) -> str | None:
         if marker is None or marker.get("resume_id") == session_id:
             return None
     return session_id if isinstance(session_id, str) else None
+
+
+def running_cli_calls(conversation_id: str) -> set[str]:
+    """Return the calls whose work still runs in the chat's CLI between turns.
+
+    Args:
+        conversation_id: The chat.
+
+    Returns:
+        The call ids; empty when no CLI is kept for the chat.
+    """
+    session_id = _own_session_id(local_workspace(conversation_id) / CLI_SESSION_FILE)
+    return running_background_calls(session_id) if session_id is not None else set()
+
+
+def background_end_data(event: BackgroundEnded) -> dict[str, Any]:
+    """Build the ``background_end`` event's data.
+
+    Args:
+        event: The end of the background work.
+
+    Returns:
+        The call's id, the outcome, and the payload keys of what else is known.
+    """
+    known = {
+        "backgroundReason": event.reason,
+        "backgroundExitCode": event.exit_code,
+        "backgroundOutput": event.output or None,
+        "backgroundReport": event.report or None,
+    }
+    return {
+        "id": event.call_id,
+        "outcome": event.outcome,
+        **{key: value for key, value in known.items() if value is not None},
+    }
 
 
 def runs_in_background(call: dict[str, Any]) -> bool:
@@ -1092,7 +1158,7 @@ def _event_payload(event: ProviderEvent) -> dict[str, Any] | None:
     if isinstance(event, PromptSuggestions):
         return {"event": "prompt_suggestions", "data": {"suggestions": list(event.suggestions)}}
     if isinstance(event, BackgroundEnded):
-        return {"event": "background_end", "data": {"id": event.call_id, "outcome": event.outcome}}
+        return {"event": "background_end", "data": background_end_data(event)}
     if isinstance(event, GoalUpdated):
         return {"event": "goal_update", "data": {"objective": event.objective, "status": event.status}}
     return None
@@ -1332,11 +1398,14 @@ async def _stream_turn(
     loose = False
     plan = ""
     names: dict[str, str] = {}
+    # The commands and subagents that got no end yet.
+    unended: dict[str, None] = {}
     skynet_calls: set[str] = set()
     helpers: set[asyncio.Task[None]] = set()
     completed: TurnCompleted | None = None
-    # The CLI can send many usage snapshots in a turn; the chat gets only the last one.
+    # The CLI can send many usage snapshots in a turn; the chat gets one every few seconds, and the last one.
     usage: UsageUpdated | None = None
+    usage_sent = time.monotonic()
     waiting: set[str] = set()
     cards: dict[str, str] = {}
     asking: dict[str, asyncio.Task[None]] = {}
@@ -1407,6 +1476,8 @@ async def _stream_turn(
                     skynet_calls.add(event.call_id)
                     continue
                 names[event.call_id] = event.name
+                if event.kind in ("command", "subagent"):
+                    unended[event.call_id] = None
                 data: dict[str, Any] = {
                     "id": event.call_id,
                     "tool": event.name,
@@ -1430,6 +1501,7 @@ async def _stream_turn(
             elif isinstance(event, ToolFinished):
                 if event.call_id in skynet_calls:
                     continue
+                unended.pop(event.call_id, None)
                 if event.call_id in subagents:
                     subagents.discard(event.call_id)
                     get_subagent_stops().discard(event.call_id)
@@ -1472,6 +1544,11 @@ async def _stream_turn(
                 usage = event
                 if event.cost_usd is not None:
                     reported = event.cost_usd
+                if time.monotonic() - usage_sent >= _LIVE_USAGE_SECONDS:
+                    usage_sent = time.monotonic()
+                    # The price table can still load, so the cost comes with the turn's last report.
+                    live = context_usage_payload(dataclasses.replace(event, cost_usd=None))
+                    emit({**live, "data": {**live["data"], "live": True}})
                 if event.input_tokens is not None and event.output_tokens is not None:
                     if calls and _same_call(calls[-1], event):
                         calls[-1] = event
@@ -1486,6 +1563,18 @@ async def _stream_turn(
                 if (payload := _event_payload(event)) is not None:
                     emit(payload)
         text.flush()
+        if not (completed is not None and completed.resume_failed):
+            # The CLI closes after its turn, so nobody will report the end of this work: it is lost, not done.
+            for call_id in unended:
+                tool = names.pop(call_id, "")
+                emit(
+                    {
+                        "event": "tool_end",
+                        "data": {"id": call_id, "tool": tool, "status": "ok", "result": "", "background": True},
+                    }
+                )
+                lost = BackgroundEnded(call_id=call_id, outcome="lost", reason=LOST_CLI_CLOSED)
+                emit({"event": "background_end", "data": background_end_data(lost)})
     except asyncio.CancelledError:
         text.flush()
         # A stopped turn sends the last report the CLI gave, as the Pi path does, before the interrupt waits.
@@ -1935,7 +2024,7 @@ async def _run_host_cli_turn(
                     login_generation=generation,
                     wake=turn.wake,
                     on_wake=turn.on_wake if state_file is not None else None,
-                    on_lost=turn.on_lost if state_file is not None else None,
+                    on_background_end=turn.on_background_end if state_file is not None else None,
                 )
                 provider = factory.create()
                 if state_file is not None:

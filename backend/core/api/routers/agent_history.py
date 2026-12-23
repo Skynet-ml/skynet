@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal, cast
 from uuid import uuid4
@@ -33,19 +32,24 @@ from sqlalchemy.orm import Session, load_only
 from ...config import settings
 from ...constants import WAKE_MARK
 from ...local import app_terminal
-from ...local.chat_providers.claude import open_background_calls
+from ...local.chat_providers.claude import LOST_CLI_CLOSED, open_background_calls
 from ...models import (
     BulkDeleteByIdsRequest,
     BulkDeleteByIdsResponse,
     BulkDeleteByIdsSkipped,
 )
 from ...service_gateway.agents.attachment_sandbox import (
-    EXEC_COMMAND_TOOL,
-    held_chat_runner,
     local_workspace,
     rewrite_paths,
     sandbox_lifetime_seconds,
     stop_chat_runner,
+)
+from ...service_gateway.agents.background_calls import (
+    as_utc,
+    command_session_id,
+    command_tables,
+    mark_changed,
+    running_background_count,
 )
 from ...service_gateway.agents.cli_turn import (
     CLI_FORK_FILE,
@@ -56,8 +60,7 @@ from ...service_gateway.agents.cli_turn import (
     runs_in_background,
 )
 from ...service_gateway.agents.generalist import ASK_USER_TOOL, cli_scratch_folder
-from ...service_gateway.agents.host_shell import held_host_runner
-from ...service_gateway.agents.local_command_runner import CommandSession, SessionTable
+from ...service_gateway.agents.local_command_runner import LOST_APP_CLOSED, LOST_TIME_LIMIT
 from ...service_gateway.embedding_pipeline.embeddings import get_embedder
 from ...storage.artifacts import release_conversation_artifacts
 from ...storage.models import (
@@ -76,9 +79,6 @@ from .chat_media import attach_media_to_chat
 from .connectors import local_folder
 
 logger = logging.getLogger(__name__)
-
-# The result line of a command that ran past its wait (``format_result``).
-_RUNNING_SHELL = re.compile(r"Process running with session ID (\d+)")
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 MAX_LIST = 100
@@ -148,6 +148,9 @@ class ConversationSummary(BaseModel):
         default="idle", description="What the chat's latest turn does now; waiting means it needs the user."
     )
     last_seen_at: datetime | None = Field(default=None, description="When the owner last read the chat.")
+    background_running: int = Field(
+        default=0, description="Commands and CLI tasks that still run after their tool call; the Mac app only."
+    )
 
 
 class PaneTab(BaseModel):
@@ -254,20 +257,9 @@ def _row_to_summary(row: AgentConversationModel, preview: str | None) -> Convers
         preview=preview,
         workspace=row_workspace(row),
         activity=row_activity(row),
+        background_running=running_background_count(cast(str, row.id)),
         last_seen_at=row.last_seen_at,
     )
-
-
-def _utc(value: datetime) -> datetime:
-    """Read a stored time as UTC; SQLite returns it without a time zone.
-
-    Args:
-        value: A time read from the database.
-
-    Returns:
-        The same time with a UTC time zone.
-    """
-    return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
 def _offers_choices(question: Any) -> bool:
@@ -331,7 +323,7 @@ def row_activity(row: AgentConversationModel) -> Literal["idle", "working", "wai
         return "waiting"
     if row.activity not in (ACTIVITY_WORKING, ACTIVITY_APPROVAL) or row.activity_at is None:
         return "idle"
-    if datetime.now(UTC) - _utc(row.activity_at) > timedelta(seconds=ACTIVITY_STALE_SECONDS):
+    if datetime.now(UTC) - as_utc(row.activity_at) > timedelta(seconds=ACTIVITY_STALE_SECONDS):
         return "idle"
     return "waiting" if row.activity == ACTIVITY_APPROVAL else "working"
 
@@ -346,7 +338,7 @@ def turn_may_run(row: AgentConversationModel) -> bool:
         True for a working or approval state with a fresh heartbeat, and
         for an end state whose ``activity_at`` is still in the future.
     """
-    if row.activity_at is not None and _utc(row.activity_at) > datetime.now(UTC):
+    if row.activity_at is not None and as_utc(row.activity_at) > datetime.now(UTC):
         return True
     return row.activity != ACTIVITY_QUESTION and row_activity(row) != "idle"
 
@@ -860,18 +852,6 @@ def create_agent_history_router(*, job_store) -> APIRouter:
     return router
 
 
-def mark_changed(row: AgentConversationModel) -> None:
-    """Move a chat's change time to now, so open tabs read it again; a read chat stays read.
-
-    Args:
-        row: The conversation.
-    """
-    now = datetime.now(UTC)
-    if row.last_seen_at is not None and _utc(row.last_seen_at) >= _utc(row.updated_at):
-        row.last_seen_at = cast(Any, now)
-    row.updated_at = cast(Any, now)
-
-
 def _stop_chat(conversation_id: str) -> None:
     """Stop everything that a deleted chat keeps running.
 
@@ -885,7 +865,7 @@ def _stop_chat(conversation_id: str) -> None:
 
 
 def _end_lost_background_calls(detail: ConversationDetail) -> None:
-    """Show background work as stopped when the CLI that ran it is gone.
+    """Show background work as lost when the CLI that ran it is gone.
 
     A CLI that ends between turns, or with the app, reports no end for its work.
 
@@ -898,7 +878,14 @@ def _end_lost_background_calls(detail: ConversationDetail) -> None:
     for message in detail.messages:
         if message.tool_calls:
             message.tool_calls = [
-                {**call, "payload": {**(call.get("payload") or {}), "backgroundEnd": "cancelled"}}
+                {
+                    **call,
+                    "payload": {
+                        **(call.get("payload") or {}),
+                        "backgroundEnd": "lost",
+                        "backgroundReason": LOST_CLI_CLOSED,
+                    },
+                }
                 if runs_in_background(call)
                 and not (call.get("payload") or {}).get("backgroundEnd")
                 and call.get("id") not in still_open
@@ -908,45 +895,34 @@ def _end_lost_background_calls(detail: ConversationDetail) -> None:
 
 
 def _end_lost_shells(detail: ConversationDetail) -> None:
-    """Show an ``exec_command`` that still ran at its reply as ended when the chat's runner says so.
+    """Fill in how a Skynet command stands when its row has no stored end.
 
-    A new runner counts its ids from 1 again, so with several rows of one id
-    the newest rows are the commands that the live tables hold. The Mac app is
-    one process, so a command that no table holds is gone. On the web another
+    A command that this process runs gets its newest output. The Mac app is
+    one process, so a command that no table holds is lost. On the web another
     process can hold the runner, so such a command counts as running until
     its box is surely gone: one box lifetime after its turn was saved.
 
     Args:
         detail: The chat, as the reader gets it. The stored rows do not change.
     """
-    tables = [
-        runner
-        for runner in (held_chat_runner(detail.id), held_host_runner(detail.id))
-        if isinstance(runner, SessionTable)
-    ]
+    sessions = {session.call_id: session for table in command_tables(detail.id) for session in table.held()}
     box_gone = datetime.now(UTC) - timedelta(seconds=sandbox_lifetime_seconds())
-    held: dict[int, list[CommandSession]] = {}
-    for message in reversed(detail.messages):
+    for message in detail.messages:
         calls = list(message.tool_calls or [])
-        for index in reversed(range(len(calls))):
-            payload = calls[index].get("payload") or {}
-            result = payload.get("result")
-            # A folder copy's commands give a dict; the chat lists no row for them.
-            started = _RUNNING_SHELL.search(result) if isinstance(result, str) else None
-            if calls[index].get("tool") != EXEC_COMMAND_TOOL or started is None:
+        for index, call in enumerate(calls):
+            payload = call.get("payload") or {}
+            if command_session_id(call) is None or payload.get("backgroundEnd"):
                 continue
-            number = int(started[1])
-            if number not in held:
-                found = [session for table in tables if (session := table.peek(number)) is not None]
-                held[number] = sorted(found, key=lambda session: session.last_used)
-            session = held[number].pop() if held[number] else None
-            if session is not None and session.done:
-                end = "failed" if session.exit_code else "completed"
-            elif session is None and (settings.local_mode or _aware(message.created_at) < box_gone):
-                end = "cancelled"
+            session = sessions.get(call.get("id"))
+            if session is not None:
+                known = session.end() if session.done else {"backgroundOutput": session.last_output()}
+            elif settings.local_mode:
+                known = {"backgroundEnd": "lost", "backgroundReason": LOST_APP_CLOSED}
+            elif _aware(message.created_at) < box_gone:
+                known = {"backgroundEnd": "lost", "backgroundReason": LOST_TIME_LIMIT}
             else:
                 continue
-            calls[index] = {**calls[index], "payload": {**payload, "backgroundEnd": end}}
+            calls[index] = {**call, "payload": {**payload, **known}}
         if calls:
             message.tool_calls = calls
 

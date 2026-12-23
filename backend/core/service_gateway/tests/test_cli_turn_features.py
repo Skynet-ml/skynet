@@ -2245,3 +2245,81 @@ async def test_a_claude_turn_and_prewarm_read_the_sign_out_count_before_the_toke
     await _turn(tmp_path, [])
     [config] = factory.sessions[0].configs
     assert (config.login_generation, config.env) == (before, {"CLAUDE_CODE_OAUTH_TOKEN": "old-token"})
+
+
+@pytest.mark.parametrize(
+    ("kind", "name", "is_error_end"),
+    [
+        ("command", "commandExecution", False),  # Codex
+        ("command", "execute", False),  # ACP: Copilot, Kiro and the other registry CLIs
+        ("command", "bash", False),  # OpenCode, Pi, fx
+        ("command", "shell", True),  # Muse, with a turn that ends in an error
+        ("subagent", "task", False),
+    ],
+)
+async def test_work_that_a_cli_leaves_without_an_end_is_lost(
+    tmp_path: Path, kind: Any, name: str, is_error_end: bool
+) -> None:
+    """A CLI that closes after its turn never reports this end, so the row says lost and never done (B-4).
+
+    Args:
+        tmp_path: The working folder.
+        kind: The kind of the call.
+        name: The CLI's name of its tool.
+        is_error_end: Whether the turn ends with an error.
+    """
+    end = TurnCompleted(resume_id="s", stop_reason="error" if is_error_end else "end_turn")
+    script = _events(
+        ToolStarted(call_id="ended", name=name, title=name, input={}, kind=kind),
+        ToolFinished(call_id="ended", output="ok", is_error=False),
+        ToolStarted(call_id="open", name=name, title=name, input={}, kind=kind),
+        end,
+    )
+    events: list[dict[str, Any]] = []
+    provider: Any = _Provider(script, True)
+    with contextlib.suppress(Exception):
+        await cli_turn._stream_turn(provider, _config(tmp_path), "hi", set(), events.append, _never)
+    lost = [event["data"] for event in events if event["event"] == "background_end"]
+    assert lost == [{"id": "open", "outcome": "lost", "backgroundReason": "cli_closed"}]
+    ends = {event["data"]["id"]: event["data"] for event in events if event["event"] == "tool_end"}
+    assert (ends["open"]["background"], ends["open"]["result"]) == (True, "")
+    assert "background" not in ends["ended"]
+
+
+async def test_work_with_an_end_leaves_no_open_call(tmp_path: Path) -> None:
+    """A CLI that reports each end, as OpenCode and Pi do for their subagents, gets no lost row.
+
+    Args:
+        tmp_path: The working folder.
+    """
+    script = _events(
+        ToolStarted(call_id="a1", name="task", title="task", input={}, kind="subagent"),
+        ToolStarted(call_id="c1", name="bash", title="ls", input={}, kind="command", parent_call_id="a1"),
+        ToolFinished(call_id="c1", output="ok", is_error=False),
+        ToolFinished(call_id="a1", output="done", is_error=False),
+        TurnCompleted(resume_id="s", stop_reason="end_turn"),
+    )
+    events: list[dict[str, Any]] = []
+    provider: Any = _Provider(script, True)
+    await cli_turn._stream_turn(provider, _config(tmp_path), "hi", set(), events.append, _never)
+    assert not [event for event in events if event["event"] == "background_end"]
+
+
+async def test_a_long_turn_reports_its_context_while_it_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A snapshot after the wait goes out at once with no cost; the turn's last report stays complete (B-13).
+
+    Args:
+        tmp_path: The working folder.
+        monkeypatch: Removes the wait between two reports.
+    """
+    monkeypatch.setattr(cli_turn, "_LIVE_USAGE_SECONDS", 0.0)
+    script = _events(
+        UsageUpdated(100, context_window=1000),
+        UsageUpdated(200, context_window=1000),
+        TurnCompleted(resume_id="s", stop_reason="end_turn"),
+    )
+    events: list[dict[str, Any]] = []
+    provider: Any = _Provider(script, True)
+    await cli_turn._stream_turn(provider, _config(tmp_path), "hi", set(), events.append, _never)
+    usage = [event["data"] for event in events if event["event"] == "context_usage"]
+    assert [(data["used_tokens"], data.get("live")) for data in usage] == [(100, True), (200, True), (200, None)]

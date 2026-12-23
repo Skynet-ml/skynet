@@ -760,10 +760,10 @@ def test_delete_and_bulk_delete_end_the_chats_kept_cli(monkeypatch: pytest.Monke
     assert ended == ["s-c-1", "s-c-2"]
 
 
-def test_a_reload_shows_background_work_as_stopped_when_its_cli_is_gone(
+def test_a_reload_shows_background_work_as_lost_when_its_cli_is_gone(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Only work that no kept CLI runs, that has no end and that no running turn holds, reads as stopped."""
+    """Only work that no kept CLI runs, that has no end and that no running turn holds, reads as lost."""
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
     monkeypatch.setattr(agent_history, "open_background_calls", lambda: {"open"})
@@ -788,7 +788,7 @@ def test_a_reload_shows_background_work_as_stopped_when_its_cli_is_gone(
         return {call["id"]: call["payload"].get("backgroundEnd") for call in read}
 
     unknown = {"open": None, "failed": None, "plain": None, "ended": "completed"}
-    assert ends() == {**unknown, "lost": "cancelled", "agent": "cancelled"}
+    assert ends() == {**unknown, "lost": "lost", "agent": "lost"}
     monkeypatch.setattr(agent_history, "cli_turn_running", lambda _file: True)
     assert ends() == {**unknown, "lost": None, "agent": None}
 
@@ -845,8 +845,9 @@ def _shells(*exits: int | None) -> SessionTable:
         The table.
     """
     table = SessionTable()
-    for code in exits:
+    for call_id, code in zip(("old", "two", "three"), exits, strict=False):
         session = table.open()
+        session.call_id = call_id
         if code is not None:
             session.finish(code)
     return table
@@ -855,23 +856,23 @@ def _shells(*exits: int | None) -> SessionTable:
 def test_a_reload_ends_the_shells_that_the_chats_runner_no_longer_holds(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """On the Mac a shell row stays open only while the runner has that command, also when an id repeats."""
+    """On the Mac a shell row stays open only while the runner has that command, also when an id repeats after a restart."""
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
     # A CLI that runs a turn holds its own shells only.
     monkeypatch.setattr(agent_history, "cli_turn_running", lambda _file: True)
     now = timedelta()
-    gone = dict.fromkeys(("old", "two", "three", "new"), "cancelled")
+    gone = dict.fromkeys(("old", "two", "three", "new"), "lost")
     assert _shell_ends(monkeypatch, age=now) == {**gone, "quick": None}
     assert _shell_ends(monkeypatch, _shells(None, 0, 2), age=now) == {
-        "old": "cancelled",
+        "old": None,
         "two": "completed",
         "three": "failed",
-        "new": None,
+        "new": "lost",
         "quick": None,
     }
     both = _shell_ends(monkeypatch, _shells(None), _shells(None), age=now)
-    assert (both["old"], both["new"], both["two"]) == (None, None, "cancelled")
+    assert (both["old"], both["new"], both["two"]) == (None, "lost", "lost")
 
 
 def test_a_reload_on_the_web_ends_a_shell_only_when_its_box_is_surely_gone(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -881,7 +882,7 @@ def test_a_reload_on_the_web_ends_a_shell_only_when_its_box_is_surely_gone(monke
     young = _shell_ends(monkeypatch, age=lifetime / 2)
     assert set(young.values()) == {None}
     late = _shell_ends(monkeypatch, age=lifetime * 2)
-    assert late == {**dict.fromkeys(("old", "two", "three", "new"), "cancelled"), "quick": None}
+    assert late == {**dict.fromkeys(("old", "two", "three", "new"), "lost"), "quick": None}
     assert _shell_ends(monkeypatch, _shells(None, 0), age=lifetime / 2)["two"] == "completed"
 
 

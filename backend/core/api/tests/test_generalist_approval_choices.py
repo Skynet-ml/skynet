@@ -58,9 +58,11 @@ from ...service_gateway.agents.generalist import (
     chat_rule_allowed,
     chat_rules,
 )
+from ...service_gateway.agents.local_command_runner import SessionTable
 from ...service_gateway.agents.steering import SteerStore
 from ...service_gateway.optimization.blackbox.classification import ClassificationError
 from ...storage.models import (
+    AgentConversationModel,
     AgentSteerMessageModel,
     AgentSteerTurnModel,
     Base,
@@ -1190,3 +1192,73 @@ def test_a_turn_without_an_openrouter_key_or_a_database_gets_no_review(monkeypat
     assert agent_mod._auto_review_sender(_MANAGED_TURN, "alice", object()) is None
     monkeypatch.setattr(settings, "openrouter_api_key", SecretStr("synthetic-platform-key"))
     assert agent_mod._auto_review_sender(_MANAGED_TURN, "alice", None) is None
+
+
+class _ChatStore:
+    """A job store whose engine holds two chats."""
+
+    def __init__(self, folder: Path) -> None:
+        """Create the chats of the caller and of another user.
+
+        Args:
+            folder: Holds the database file.
+        """
+        self.engine = create_engine(f"sqlite:///{folder / 'chats.db'}")
+        Base.metadata.create_all(self.engine, tables=[Base.metadata.tables[AgentConversationModel.__tablename__]])
+        with Session(self.engine) as session:
+            session.add(AgentConversationModel(id="mine", username=TEST_USER.username, title="mine"))
+            session.add(AgentConversationModel(id="theirs", username="somebody-else", title="theirs"))
+            session.commit()
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_the_stop_route_ends_a_command_of_the_callers_chat_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, local: bool
+) -> None:
+    """A row's Stop ends the command that a call left running, in the Mac app and on the web (B-3).
+
+    Args:
+        monkeypatch: Sets the mode and registers the commands.
+        tmp_path: Holds the database and the app's state.
+        local: Whether this is the Mac app.
+    """
+    monkeypatch.setattr(settings, "local_mode", local)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    table = SessionTable()
+    monkeypatch.setattr(agent_mod, "command_tables", lambda _chat: [table])
+    command = table.open()
+    command.call_id = "call-1"
+    killed: list[bool] = []
+
+    def kill() -> None:
+        """End the command as its process group's end does."""
+        killed.append(True)
+        command.finish(143)
+
+    monkeypatch.setattr(table, "_end", lambda _session: kill())
+    app = FastAPI()
+    app.include_router(agent_mod.create_generalist_agent_router(job_store=_ChatStore(tmp_path)))
+    bypass_auth(app)
+    client = TestClient(app)
+
+    def stop(call_id: str, chat: str) -> tuple[int, Any]:
+        """Ask for one stop.
+
+        Args:
+            call_id: The call.
+            chat: The chat.
+
+        Returns:
+            The status and the body.
+        """
+        response = client.post(
+            "/optimizations/generalist-agent/subagent-stop", json={"call_id": call_id, "conversation_id": chat}
+        )
+        return response.status_code, response.json()
+
+    assert stop("call-1", "theirs")[0] == 403
+    assert stop("call-1", "nobody")[0] == 404
+    assert stop("other", "mine")[0] == 404
+    assert not killed
+    assert stop("call-1", "mine") == (200, {"outcome": "cancelled"})
+    assert killed == [True]

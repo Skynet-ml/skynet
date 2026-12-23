@@ -26,8 +26,9 @@ from sqlalchemy.orm import Session
 
 from ...constants import TOKEN_SOURCE_BYOK
 from ...local.chat_providers import acp_registry
+from ...local.chat_providers.base import BackgroundEnded
 from ...models import ModelConfig
-from ...service_gateway.agents.cli_turn import CLI_SESSION_FILE, AttachedFile, CliTurnSettings
+from ...service_gateway.agents.cli_turn import CLI_SESSION_FILE, AttachedFile, CliTurnSettings, background_end_data
 from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatMediaModel
 from ..auth import AuthenticatedUser, _verify_hs256, get_authenticated_user
 from ..errors import DomainError
@@ -285,7 +286,7 @@ def test_a_mac_app_turn_passes_the_composer_options_to_the_cli(
     assert callable(settings.on_title)
     assert callable(settings.on_wake)
     assert dataclasses.replace(
-        settings, title_message="", on_title=None, on_wake=None, on_lost=None
+        settings, title_message="", on_title=None, on_wake=None, on_background_end=None
     ) == CliTurnSettings(effort="high", fast_mode=True, interaction_mode="plan")
 
 
@@ -712,7 +713,7 @@ class _WakingChat:
             The turn's events.
         """
         cli = kwargs["cli_settings"]
-        self.wake, self.lost = cli.on_wake, cli.on_lost
+        self.wake, self.lost = cli.on_wake, cli.on_background_end
         self.auth_headers.append(kwargs["auth_header"])
         self.ran.append("wake" if cli.wake else kwargs["user_message"])
         self.started.set()
@@ -893,18 +894,28 @@ async def test_a_kept_cli_that_ends_with_background_work_marks_its_chat_changed(
     with Session(chat.engine) as session:
         row = session.get(AgentConversationModel, chat.conversation_id)
         assert row is not None
+        reply = (
+            session.query(AgentMessageModel).filter_by(role="assistant").order_by(AgentMessageModel.id.desc()).first()
+        )
+        assert reply is not None
+        reply.tool_calls = [{"id": "agent-1", "tool": "Agent", "payload": {"background": True}}]  # type: ignore[assignment]
         row.updated_at, row.last_seen_at = old, old if read else None  # type: ignore[assignment]
         session.commit()
-    chat.lost()
+    chat.lost([BackgroundEnded(call_id="agent-1", outcome="lost", reason="cli_closed")])
     await chat.settle()
     with Session(chat.engine) as session:
         row = session.get(AgentConversationModel, chat.conversation_id)
         assert row is not None
         assert row.updated_at.replace(tzinfo=None) > old
         assert row.last_seen_at == (row.updated_at if read else None)
+        reply = (
+            session.query(AgentMessageModel).filter_by(role="assistant").order_by(AgentMessageModel.id.desc()).first()
+        )
+        assert reply is not None
+        assert reply.tool_calls[0]["payload"]["backgroundReason"] == "cli_closed"  # type: ignore[index]
         session.delete(row)
         session.commit()
-    chat.lost()
+    chat.lost([BackgroundEnded(call_id="nobody", outcome="lost", reason="cli_closed")])
     await chat.settle()
 
 
@@ -1259,6 +1270,64 @@ async def test_the_end_of_background_work_is_stored_on_the_call_that_started_it(
     )
     assert ends() == [("b1", "completed"), ("b2", "failed")]
     assert [event["data"]["id"] for event in second if event["event"] == "background_end"] == ["b2"]
+
+
+@pytest.mark.parametrize("wrote", [None, "Interim", "The report."], ids=["silent", "interim", "same-text"])
+@pytest.mark.parametrize("later", [False, True], ids=["same-turn", "later-turn"])
+async def test_a_background_agents_report_is_its_last_stored_text(
+    waking_chat: _WakingChat, later: bool, wrote: str | None
+) -> None:
+    """A reload reads the report where the panel reads a subagent's text, and never twice.
+
+    Args:
+        waking_chat: The chat.
+        later: Whether the agent ends in a later turn than the one that started it.
+        wrote: The text that the agent wrote while its turn ran.
+    """
+    chat = waking_chat
+    agent = {"tool": "Agent", "arguments": {"prompt": "look"}}
+    started = [
+        {"event": "tool_start", "data": {"id": "a1", **agent}},
+        {"event": "tool_start", "data": {"id": "c1", "tool": "Read", "arguments": {}, "parent_id": "a1"}},
+        {"event": "tool_end", "data": {"id": "c1", "tool": "Read", "status": "ok", "result": "x", "parent_id": "a1"}},
+        *([{"event": "message_patch", "data": {"chunk": wrote, "parent_id": "a1"}}] if wrote else []),
+        {"event": "tool_end", "data": {"id": "a1", "tool": "Agent", "status": "ok", "background": True}},
+    ]
+    end = background_end_data(BackgroundEnded(call_id="a1", outcome="completed", report="The report."))
+    ended = [{"event": "background_end", "data": end}]
+    done = {"event": "done", "data": {"assistant_message": "ok", "model": _PICK}}
+    sent: list[dict[str, Any]] = []
+    for events in [started, ended] if later else [[*started, *ended]]:
+
+        async def source(turn: list[dict[str, Any]] = events) -> AsyncIterator[dict[str, Any]]:
+            """Replay one turn.
+
+            Args:
+                turn: The turn's events before ``done``.
+
+            Yields:
+                Each event, then ``done``.
+            """
+            for event in [*turn, done]:
+                yield event
+
+        wrapped = agent_mod._wrap_with_persistence(
+            source(),
+            job_store=SimpleNamespace(engine=chat.engine),
+            conversation_id=chat.conversation_id,
+            title="t",
+            user_message_id=None,
+        )
+        sent += [event["data"] async for event in wrapped if event["event"] == "background_end"]
+    assert [data["backgroundReport"] for data in sent] == ["The report."]
+    with Session(chat.engine) as session:
+        rows = session.query(AgentMessageModel).order_by(AgentMessageModel.id).all()
+        payload = next(call["payload"] for row in rows for call in row.tool_calls or [] if call["id"] == "a1")
+    assert "backgroundReport" not in payload
+    texts = [entry for entry in payload["transcript"] if entry["kind"] == "text"]
+    assert [entry["text"] for entry in texts] == (["Interim"] if wrote == "Interim" else []) + ["The report."]
+    assert set(texts[-1]) == {"kind", "text", "at", "end", "tools"}
+    assert texts[-1]["tools"] == 1
 
 
 async def test_a_wake_turn_signs_a_new_session_token(waking_chat: _WakingChat, monkeypatch: pytest.MonkeyPatch) -> None:

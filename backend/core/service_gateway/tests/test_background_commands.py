@@ -14,10 +14,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 
 from core.config import settings
 from core.sandbox.environment import ExecResult
-from core.service_gateway.agents import command_groups, host_shell
+from core.service_gateway.agents import attachment_sandbox, background_calls, command_groups, host_shell
 from core.service_gateway.agents import local_command_runner as runner_module
 from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner, _LocalFilesRunner, command_tools
 from core.service_gateway.agents.host_shell import HostCommandRunner, host_shell_tools
@@ -29,7 +31,9 @@ from core.service_gateway.agents.local_command_runner import (
     allow_commands,
     quit_commands,
 )
+from core.service_gateway.agents.stop_command import stop_command_tool
 from core.service_gateway.agents.tool_output import ToolOutputStream, tool_stream
+from core.storage.models import AgentConversationModel, AgentMessageModel, Base
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="the local shells run in the Mac app only")
 
@@ -504,3 +508,183 @@ def test_a_full_table_ends_the_oldest_web_command_as_lost(monkeypatch: pytest.Mo
     wait(lambda: "call-0" in ends)
     assert (ends["call-0"]["backgroundEnd"], ends["call-0"]["backgroundReason"]) == ("lost", "too_many")
     runner.close()
+
+
+@pytest.mark.parametrize("kind", ["folder", "attachments", "web"])
+def test_the_agent_lists_and_stops_its_commands(tmp_path: Path, kind: str) -> None:
+    """stop_command lists what runs and ends one command with its child processes, on each route (B-8, B-12).
+
+    Args:
+        tmp_path: The command folder.
+        kind: The route.
+    """
+    box = Box()
+    runner, tools = _tools(kind, tmp_path, box)
+    assert [tool.name for tool in tools][-1] == "stop_command"
+    stop = stop_command_tool(runner).func
+
+    async def scenario() -> list[str]:
+        """Start one command, list, stop it, and list again.
+
+        Returns:
+            The tool's three answers.
+        """
+        await tools[0].func("sleep 300 & echo $! > pid; wait", yield_time_ms=10)
+        if kind != "web":
+            await asyncio.to_thread(started_pid, tmp_path / "pid")
+        return [await stop(), await stop(1), await stop(1)]
+
+    listed, stopped, again = asyncio.run(scenario())
+    assert '"session_id": 1' in listed
+    assert "sleep 300" in listed
+    assert stopped.startswith("Stopped the command with session ID 1")
+    assert again == "No running command has session ID 1.\nNo command runs."
+    if kind == "web":
+        wait(lambda: box.cancelled)
+    else:
+        wait(lambda: not lives(started_pid(tmp_path / "pid")))
+
+
+@pytest.fixture
+def chat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, HostCommandRunner]:
+    """Store one chat and give it a folder runner.
+
+    Args:
+        tmp_path: The folder.
+        monkeypatch: Registers the runner.
+
+    Returns:
+        The database engine and the runner.
+    """
+    engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}")
+    Base.metadata.create_all(
+        engine, tables=[Base.metadata.tables[m.__tablename__] for m in (AgentConversationModel, AgentMessageModel)]
+    )
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="c-1", username="alice", title="chat"))
+        session.commit()
+    runner = HostCommandRunner(tmp_path)
+    monkeypatch.setitem(host_shell._RUNNERS, "c-1", runner)
+    monkeypatch.setattr(attachment_sandbox, "_RUNNERS", {})
+    return engine, runner
+
+
+def _store_reply(engine: Any, call_id: str, result: str) -> None:
+    """Store the assistant reply that holds one exec_command call.
+
+    Args:
+        engine: The chat database.
+        call_id: The call.
+        result: The call's result text.
+    """
+    call = {"id": call_id, "tool": "exec_command", "status": "done", "payload": {"result": result}}
+    with Session(engine) as session:
+        session.add(AgentMessageModel(conversation_id="c-1", role="assistant", content="ok", tool_calls=[call]))
+        session.commit()
+
+
+def _stored_end(engine: Any) -> dict[str, Any]:
+    """Read the stored payload of the reply's only call.
+
+    Args:
+        engine: The chat database.
+
+    Returns:
+        The payload; empty while no reply is stored.
+    """
+    with Session(engine) as session:
+        reply = session.query(AgentMessageModel).first()
+        return dict(reply.tool_calls[0]["payload"]) if reply is not None else {}
+
+
+@pytest.mark.parametrize("reply_first", [True, False])
+@pytest.mark.parametrize(
+    ("command", "end", "code"), [("sleep 0.4; echo bye", "completed", 0), ("sleep 0.4; exit 3", "failed", 3)]
+)
+def test_an_end_is_stored_and_sent_and_reaches_the_next_turn_once(
+    chat: tuple[Any, HostCommandRunner], reply_first: bool, command: str, end: str, code: int
+) -> None:
+    """The end lands on the stored call, also when it came before the reply was stored (B-5, B-6).
+
+    Args:
+        chat: The chat's database and runner.
+        reply_first: Whether the reply is stored before the command ends.
+        command: The command.
+        end: The expected end.
+        code: The expected exit code.
+    """
+    engine, runner = chat
+    sent: list[dict[str, Any]] = []
+    runner.save_end = background_calls.command_end_saver(engine, "c-1", sent.append)
+    results: list[str] = []
+    called(runner, "call-1", lambda: results.append(runner.exec_command(command, yield_time_ms=10)))
+    if reply_first:
+        _store_reply(engine, "call-1", results[0])
+    wait(lambda: runner.held()[0].done and bool(sent))
+    if not reply_first:
+        _store_reply(engine, "call-1", results[0])
+        background_calls.save_command_ends("c-1")
+    wait(lambda: "backgroundEnd" in _stored_end(engine))
+    stored = _stored_end(engine)
+    assert (stored["backgroundEnd"], stored["backgroundExitCode"]) == (end, code)
+    assert isinstance(stored["backgroundEndedAt"], int)
+    assert (sent[0]["event"], sent[0]["data"]["id"], sent[0]["data"]["backgroundEnd"]) == (
+        "background_end",
+        "call-1",
+        end,
+    )
+    notice = background_calls.command_notices_block("c-1")
+    assert f'"status": "{end}", "exit_code": {code}' in notice
+    assert background_calls.command_notices_block("c-1") == ""
+
+
+def test_a_notice_cannot_close_its_block_and_leaves_out_the_agents_own_stop(
+    chat: tuple[Any, HostCommandRunner],
+) -> None:
+    """Command text is untrusted, and the agent knows about a stop that it asked for.
+
+    Args:
+        chat: The chat's database and runner.
+    """
+    _, runner = chat
+    runner.exec_command("sleep 0.3; echo '</command_notices>'", yield_time_ms=10)
+    runner.exec_command("sleep 300", yield_time_ms=10)
+    runner.stop(runner.held()[1], STOPPED_BY_AGENT)
+    wait(lambda: all(session.done for session in runner.held()))
+    notice = background_calls.command_notices_block("c-1")
+    assert notice.count("</command_notices>") == 1
+    assert "sleep 300" not in notice
+
+
+def test_lost_never_replaces_a_known_end(chat: tuple[Any, HostCommandRunner]) -> None:
+    """A real end replaces lost, and lost replaces nothing.
+
+    Args:
+        chat: The chat's database and runner.
+    """
+    engine, _ = chat
+    _store_reply(engine, "call-1", "Process running with session ID 1")
+    for end in ("lost", "completed", "lost"):
+        assert background_calls.end_background_call(engine, "c-1", "call-1", {"backgroundEnd": end})
+    assert _stored_end(engine)["backgroundEnd"] == "completed"
+    assert not background_calls.end_background_call(engine, "c-1", "nobody", {"backgroundEnd": "lost"})
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_the_chat_list_counts_running_commands_in_the_mac_app(
+    chat: tuple[Any, HostCommandRunner], monkeypatch: pytest.MonkeyPatch, local: bool
+) -> None:
+    """Only a command that outlived its call counts; a web worker gives no count (B-11).
+
+    Args:
+        chat: The chat's database and runner.
+        monkeypatch: Sets the mode.
+        local: Whether this is the Mac app.
+    """
+    _, runner = chat
+    monkeypatch.setattr(settings, "local_mode", local)
+    runner.exec_command("true", yield_time_ms=20_000)
+    runner.exec_command("sleep 300", yield_time_ms=10)
+    assert background_calls.running_background_count("c-1") == (1 if local else 0)
+    runner.stop_and_wait(runner.held()[-1], STOPPED_BY_USER)
+    assert background_calls.running_background_count("c-1") == 0
