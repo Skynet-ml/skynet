@@ -33,6 +33,7 @@ from ...models import ModelConfig
 from ...storage.code_state import CodeState, fold_calls, restore_lost_calls
 from ...storage.models import AgentCodeCallModel, AgentConversationModel, AgentMessageModel, Base
 from ..agents import code_mode as code_mode_module
+from ..agents import code_mode_text as code_mode_text_module
 from ..agents import deferred_tools
 from ..agents import generalist as generalist_module
 from ..agents import pi_react as pi_react_module
@@ -1579,6 +1580,111 @@ async def test_the_report_of_a_failed_script_has_a_limit() -> None:
     assert "The last 30 of 60 calls" in error
     assert error.count(f"- {_WRITE} ok: wrote aaa") == 30
     assert len(error) < 30_000
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+async def test_the_report_counts_a_call_that_waits_once(monkeypatch: pytest.MonkeyPatch, stopped: bool) -> None:
+    """Calls before and after a failed one wait for the same file. The total has each call of the script once.
+
+    Args:
+        monkeypatch: Shortens the list, so the report always names the total.
+        stopped: Whether a stop already cancelled the waiting calls when the script ends.
+    """
+    monkeypatch.setattr(code_mode_module, "REPORTED_CALLS", 2)
+    monkeypatch.setattr(code_mode_text_module, "REPORTED_CALLS", 2)
+    begun, go_on = threading.Event(), threading.Event()
+
+    def write(path: str) -> str:
+        """Run until the test lets it end.
+
+        Args:
+            path: Not used.
+
+        Returns:
+            A short note.
+        """
+        begun.set()
+        assert go_on.wait(10)
+        return "done"
+
+    def read(path: str) -> str:
+        """Fail.
+
+        Args:
+            path: Not used.
+
+        Raises:
+            OSError: Always.
+        """
+        raise OSError("away")
+
+    tools = [dspy.Tool(write, name=_WRITE), dspy.Tool(read, name=_READ)]
+    driver = _Driver(tools, resource=lambda name, _: "file" if name == _WRITE else None)
+    await driver.start()
+    script = driver.code_mode._scripts["code-1"]
+    calls = [asyncio.create_task(driver.call(seq, _WRITE, "w")) for seq in (0, 1)]
+    assert await asyncio.to_thread(begun.wait, 10)
+    assert not (await driver.call(2, _READ, "r"))["ok"]
+    calls.append(asyncio.create_task(driver.call(3, _WRITE, "w")))
+    await _until(lambda: script.next_seq == 4)
+    if stopped:
+        script.halt("Stop.", "stopped")
+        await _until(lambda: list(script.calls) == [0])
+        await driver.call(4, _WRITE, "w")
+    else:
+        calls.append(asyncio.create_task(driver.call(4, _WRITE, "w")))
+        await _until(lambda: script.next_seq == 5)
+    end = asyncio.create_task(driver.end(error="boom", unsent=[_WRITE]))
+    await _until(lambda: list(script.calls) == [0])
+    go_on.set()
+    error = (await end)["error"]
+    await asyncio.gather(*calls)
+    assert "The last 2 of 6 calls" in error
+
+
+async def test_a_call_that_ends_during_the_last_write_is_listed_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tool ignores the stop, and ends while the journal stores how the calls ended.
+
+    Args:
+        monkeypatch: Gives up on the tool at once.
+    """
+    monkeypatch.setattr(code_mode_module, "_CANCEL_WAIT_SECONDS", 0)
+    begun, go_on = threading.Event(), threading.Event()
+    storing, stored = threading.Event(), threading.Event()
+
+    def write(path: str) -> str:
+        """Run until the test lets it end.
+
+        Args:
+            path: Not used.
+
+        Returns:
+            A short note.
+        """
+        begun.set()
+        assert go_on.wait(10)
+        return "done"
+
+    def store(*_: Any) -> None:
+        """Take as long as the test says.
+
+        Args:
+            *_: Not used.
+        """
+        storing.set()
+        assert stored.wait(10)
+
+    journal = cast(Any, SimpleNamespace(record=lambda *_: None, record_ends=store))
+    driver = _Driver([dspy.Tool(write, name=_WRITE)], journal=journal)
+    await driver.start()
+    work = asyncio.create_task(driver.call(0, _WRITE, "w"))
+    assert await asyncio.to_thread(begun.wait, 10)
+    end = asyncio.create_task(driver.end(stopped="stopped"))
+    assert await asyncio.to_thread(storing.wait, 10)
+    go_on.set()
+    await work
+    stored.set()
+    assert (await end)["error"].count(f"- {_WRITE} ") == 1
 
 
 async def test_searches_have_the_same_limit(monkeypatch: pytest.MonkeyPatch) -> None:
