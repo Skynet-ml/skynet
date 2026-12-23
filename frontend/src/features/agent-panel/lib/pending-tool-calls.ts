@@ -82,13 +82,13 @@ export function stopToolCalls(calls: readonly AgentToolCall[], now: number): Age
 /**
  * End the rows of a finished turn. A row still running then lost its
  * `tool_end`, and no later event of this stream can end it. Nobody saw such a
- * subagent finish, so its row says so and never reads as done.
+ * subagent or command finish, so its row says so and never reads as done.
  */
 export function settleToolCalls(calls: readonly AgentToolCall[], now: number): AgentToolCall[] {
   return calls.map((row) => {
     if (row.status !== "running") return row;
     const ended: AgentToolCall = { ...row, status: "done", endedAt: now };
-    if (row.payload?.kind !== "subagent") return ended;
+    if (row.payload?.kind !== "subagent" && row.payload?.kind !== "command") return ended;
     const lost = { background: true, backgroundEnd: "lost", backgroundEndedAt: now, backgroundReason: "turn_ended" };
     return { ...ended, payload: { ...row.payload, ...lost } };
   });

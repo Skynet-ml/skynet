@@ -123,6 +123,7 @@ from .deferred_tools import (
     proxied_call,
     search_text,
 )
+from .local_command_runner import END_OUTPUT_CHARS
 from .pi_bridge import _TURN_STOP, _LoopbackServer
 from .pi_react import _in_thread
 from .skills import SKILL_TOOL
@@ -1400,8 +1401,8 @@ async def _stream_turn(
     loose = False
     plan = ""
     names: dict[str, str] = {}
-    # The commands and subagents that got no end yet.
-    unended: dict[str, None] = {}
+    # The commands and subagents that got no end yet, each with the last output it sent.
+    unended: dict[str, str] = {}
     skynet_calls: set[str] = set()
     helpers: set[asyncio.Task[None]] = set()
     completed: TurnCompleted | None = None
@@ -1479,7 +1480,7 @@ async def _stream_turn(
                     continue
                 names[event.call_id] = event.name
                 if event.kind in ("command", "subagent"):
-                    unended[event.call_id] = None
+                    unended[event.call_id] = ""
                 data: dict[str, Any] = {
                     "id": event.call_id,
                     "tool": event.name,
@@ -1500,6 +1501,8 @@ async def _stream_turn(
             elif isinstance(event, ToolOutputDelta):
                 if event.call_id not in skynet_calls:
                     emit({"event": "tool_output", "data": {"id": event.call_id, "chunk": event.text}})
+                    if event.call_id in unended:
+                        unended[event.call_id] = (unended[event.call_id] + event.text)[-END_OUTPUT_CHARS:]
             elif isinstance(event, ToolFinished):
                 if event.call_id in skynet_calls:
                     continue
@@ -1567,7 +1570,7 @@ async def _stream_turn(
         text.flush()
         if not (completed is not None and completed.resume_failed):
             # The CLI closes after its turn, so nobody will report the end of this work: it is lost, not done.
-            for call_id in unended:
+            for call_id, output in unended.items():
                 tool = names.pop(call_id, "")
                 emit(
                     {
@@ -1575,7 +1578,7 @@ async def _stream_turn(
                         "data": {"id": call_id, "tool": tool, "status": "ok", "result": "", "background": True},
                     }
                 )
-                lost = BackgroundEnded(call_id=call_id, outcome="lost", reason=LOST_CLI_CLOSED)
+                lost = BackgroundEnded(call_id=call_id, outcome="lost", reason=LOST_CLI_CLOSED, output=output)
                 emit({"event": "background_end", "data": background_end_data(lost)})
     except asyncio.CancelledError:
         text.flush()

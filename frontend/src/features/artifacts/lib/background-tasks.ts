@@ -136,7 +136,8 @@ export function listBackgroundShells(messages: readonly AgentMessage[]): Backgro
     for (const call of m.toolCalls ?? []) {
       const a = args(call);
       const text = result(call);
-      if (a.run_in_background === true && call.status !== "error") {
+      // A launch that still runs can wait for an approval, so no command runs yet.
+      if (a.run_in_background === true && call.status === "done") {
         // A background subagent has its own row.
         if (call.payload?.kind === "subagent") continue;
         const shell = start(call);

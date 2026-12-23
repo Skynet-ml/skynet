@@ -2367,6 +2367,8 @@ async def test_work_that_a_cli_leaves_without_an_end_is_lost(
         ToolStarted(call_id="ended", name=name, title=name, input={}, kind=kind),
         ToolFinished(call_id="ended", output="ok", is_error=False),
         ToolStarted(call_id="open", name=name, title=name, input={}, kind=kind),
+        ToolOutputDelta(call_id="open", text="x" * 5_000),
+        ToolOutputDelta(call_id="open", text="last line"),
         end,
     )
     events: list[dict[str, Any]] = []
@@ -2374,7 +2376,10 @@ async def test_work_that_a_cli_leaves_without_an_end_is_lost(
     with contextlib.suppress(Exception):
         await cli_turn._stream_turn(provider, _config(tmp_path), "hi", set(), events.append, _never)
     lost = [event["data"] for event in events if event["event"] == "background_end"]
-    assert lost == [{"id": "open", "outcome": "lost", "backgroundReason": "cli_closed"}]
+    kept = ("x" * 5_000 + "last line")[-2_000:]
+    assert lost == [
+        {"id": "open", "outcome": "lost", "backgroundReason": "cli_closed", "backgroundOutput": kept}
+    ]
     ends = {event["data"]["id"]: event["data"] for event in events if event["event"] == "tool_end"}
     assert (ends["open"]["background"], ends["open"]["result"]) == (True, "")
     assert "background" not in ends["ended"]

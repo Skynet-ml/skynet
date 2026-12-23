@@ -93,6 +93,13 @@ void describe("listBackgroundShells", () => {
     );
   });
 
+  void it("lists a background command only once its launch is done", () => {
+    const launch = (status: AgentToolCall["status"]) =>
+      listBackgroundShells(turn(call("a", "Bash", { command: "x", run_in_background: true }, "", T0, status)));
+    assert.equal(launch("running").length, 0, "it can still wait for an approval");
+    assert.equal(launch("done").length, 1);
+  });
+
   void it("does not list a background subagent, which has its own row", () => {
     const agent = call("a", "Agent", { prompt: "Look", run_in_background: true }, "Async agent launched successfully.", T0);
     agent.payload = { ...agent.payload, kind: "subagent", background: true };

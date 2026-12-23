@@ -7,6 +7,8 @@ import { CopyButton } from "@/shared/ui/copy-button";
 import { looksLikeMarkdown } from "@/shared/lib/markdown-hint";
 
 import { StepRow } from "@/shared/ui/agent/activity-steps";
+import { backgroundOf, subagentEnd, type BackgroundWork } from "@/shared/lib/subagent-transcript";
+import { BackgroundStateLabel } from "@/shared/ui/agent/background-state";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 import {
   hasSubagentModel,
@@ -57,7 +59,9 @@ interface ToolCallRowProps {
   nested?: React.ReactNode;
   /** A subagent's own calls; their presence marks the row as a subagent. */
   subagentCalls?: readonly AgentToolCall[];
-  /** Stops a running subagent; the open row shows the action. */
+  /** The background shell that this call started, as the Background tab lists it. */
+  shell?: Pick<BackgroundWork, "state" | "reason">;
+  /** Stops a running subagent; the open row shows the action. Pass it only while a stop can work. */
   onStop?: () => void;
   /** Opens the subagent's own chat in the Subagents tab; the open row shows the action. */
   onOpen?: () => void;
@@ -78,6 +82,7 @@ export function ToolCallRow({
   awaitingApproval = false,
   nested,
   subagentCalls,
+  shell,
   onStop,
   onOpen,
 }: ToolCallRowProps) {
@@ -117,7 +122,7 @@ export function ToolCallRow({
   const commandBox = command && (!hasResult || exec) && (
     <CommandBox
       command={command}
-      output={exec ? exec.output : liveOutput}
+      output={exec?.output || liveOutput || (backgroundOf(call).output ?? "")}
       exitCode={exec?.exitCode ?? cliExitCode}
       isError={isError}
     />
@@ -128,10 +133,14 @@ export function ToolCallRow({
   const isSubagent = payload.kind === "subagent" || subagentCalls !== undefined;
   // A background subagent's call ends at once; its time would read "0s" while it works on.
   const background = payload.background === true;
+  const own = isSubagent ? { ...backgroundOf(call), state: subagentEnd(call).status } : backgroundOf(call);
+  // The shell list knows more than the call: a later read or stop can tell the end of an old chat's shell.
+  const work = shell ?? (background || (isSubagent && own.state === "stopped") ? own : null);
   // A command counts only while it runs: a finished one says enough with its exit status.
   const runningCommand = Boolean(command) && call.status === "running";
   const elapsed = useElapsedMs((isSubagent && !background) || runningCommand ? call : null);
-  const canStop = isSubagent && call.status === "running" && Boolean(onStop);
+  // A background subagent's call is done while it works on, so the owner of `onStop` decides.
+  const canStop = isSubagent && Boolean(onStop);
   const canOpen = isSubagent && Boolean(onOpen);
   const changesBody = customBody === undefined && changes.length > 0 && (
     <FileChangesList changes={changes} />
@@ -210,7 +219,16 @@ export function ToolCallRow({
           {elapsed !== null && (
             <span className="shrink-0 tabular-nums opacity-70">{formatElapsed(elapsed)}</span>
           )}
-          {background && <span className="shrink-0 opacity-70">{msg("agent.subagent.background")}</span>}
+          {/* A failed launch started no work, and the line already says that it failed. */}
+          {work && !isError && (
+            <span className="inline-flex shrink-0 items-center gap-1.5 opacity-70">
+              {work.state === "running" ? (
+                <span data-state-label="running">{msg("agent.subagent.background")}</span>
+              ) : (
+                <BackgroundStateLabel state={work.state} reason={work.reason} />
+              )}
+            </span>
+          )}
         </>
       }
     >
