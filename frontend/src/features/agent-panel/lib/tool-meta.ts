@@ -515,6 +515,7 @@ const DEFAULT_META: ToolMetaDef = {
 // they need no icon/severity/description. Keeps tool rows from falling back
 // to an English-looking prettified snake_case (e.g. "list models for agent").
 const TOOL_TITLES: Record<string, LocaleString> = {
+  run_code: () => msg("agent.code_run.done"),
   list_models_for_agent: () =>
     formatMsg("auto.features.agent.panel.lib.tool.meta.template.28", {
       p1: TERMS.modelPlural,
@@ -704,6 +705,7 @@ export const TOOL_ICONS: Record<string, Icon> = {
   form_input: CursorText,
   computer: Crosshair,
   javascript_tool: BracketsCurly,
+  run_code: BracketsCurly,
   read_console_messages: TerminalWindow,
   read_network_requests: Pulse,
   resize_window: ArrowsOut,
@@ -781,7 +783,7 @@ function artifactToolTitle(tool: string): string | undefined {
 // other ACP agents send. Keys are lower case, as the CLIs differ in
 // case ("Bash", "bash"). A Skynet tool of the same name keeps its own entry.
 interface NativeTool {
-  verb?: keyof typeof VERB_KEYS;
+  verb?: Exclude<keyof typeof VERB_KEYS, "code">;
   icon: Icon;
 }
 
@@ -939,6 +941,7 @@ const VERB_KEYS = {
   web: ["agent.tool.verb.web.running", "agent.tool.verb.web.done"],
   edit: ["agent_run.transcript.verb.editing", "agent_run.transcript.verb.edited"],
   run: ["agent_run.transcript.verb.running", "agent_run.transcript.verb.ran"],
+  code: ["agent.code_run.running", "agent.code_run.done"],
 } as const;
 
 const TOOL_VERBS: Record<string, keyof typeof VERB_KEYS> = {
@@ -959,6 +962,7 @@ const TOOL_VERBS: Record<string, keyof typeof VERB_KEYS> = {
   edit_workspace_file: "edit",
   write_workspace_file: "edit",
   exec_command: "run",
+  run_code: "code",
 };
 
 /** The step's label: its verb for a known tool, in the running or done form, else its title. */

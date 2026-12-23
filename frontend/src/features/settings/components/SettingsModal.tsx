@@ -119,6 +119,7 @@ import { prefetchMods } from "../lib/mods-resource";
 import { ModsTab } from "./ModsTab";
 import { OptimizationDefaults } from "./OptimizationDefaults";
 import { SecurityTab, prefetchSecurity } from "./SecurityTab";
+import { CodeModeSetting } from "./CodeModeSetting";
 import { SetupBillingSetting } from "./SetupBillingSetting";
 import { SETTINGS_TABS, visibleSettingsTabs, type SettingsTab } from "../lib/tabs";
 import { SettingsRow } from "@/shared/ui/settings-row";
@@ -138,6 +139,9 @@ function WizardTab() {
           <SetupBillingSetting />
         </div>
       )}
+      <div className="border-t border-border/40">
+        <CodeModeSetting />
+      </div>
     </div>
   );
 }

@@ -44,6 +44,28 @@ test("a chat with no compaction sends every message with text", () => {
   assert.equal(sent.summary, null);
 });
 
+test("the history keeps a script's output and drops the results of the calls inside it", () => {
+  const call = (id: string, tool: string, payload: Record<string, unknown>) => ({
+    id,
+    tool,
+    status: "done" as const,
+    payload,
+  });
+  const sent = chatWindow([
+    agent("ok", {
+      toolCalls: [
+        call("s", "run_code", { kind: "code", result: "3 files" }),
+        call("n", "read_file", { parentId: "s", result: "a long file" }),
+        call("d", "read_file", { result: "direct" }),
+      ] as AgentMessage["toolCalls"],
+    }),
+  ]);
+  assert.deepEqual(sent.turns[0]?.tool_calls, [
+    { tool: "run_code", status: "done", result: '"3 files"' },
+    { tool: "read_file", status: "done", result: '"direct"' },
+  ]);
+});
+
 test("a user turn names its files, also a turn with files and no text", () => {
   const shot = { id: "m-1", name: "shot.png", kind: "image" as const, url: "" };
   const sent = chatWindow([

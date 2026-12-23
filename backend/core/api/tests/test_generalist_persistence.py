@@ -1390,6 +1390,42 @@ async def test_a_cli_call_keeps_its_card_fields_and_a_plan_turn_its_proposal(wra
         assert conversation_detail(session, conversation).messages[-1].proposed_plan is True
 
 
+async def test_a_script_of_code_mode_keeps_its_card_for_a_reload(wrapper_engine: Engine) -> None:
+    """A reload shows the script, its code, its own calls and that the user stopped it.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded conversation.
+    """
+    arguments = {"title": "Read two files", "code": "return 1"}
+
+    async def _turn() -> AsyncIterator[dict[str, Any]]:
+        """Run a script with one call, which ends as stopped.
+
+        Yields:
+            The turn's stream events.
+        """
+        start = {"id": "r1", "tool": "run_code", "reason": "Read two files", "arguments": arguments, "kind": "code"}
+        yield {"event": "tool_start", "data": start}
+        yield {"event": "tool_start", "data": {"id": "c1", "tool": "read_repo_file", "parent_id": "r1"}}
+        yield {"event": "tool_end", "data": {"id": "c1", "status": "ok", "result": "text"}}
+        yield {"event": "tool_end", "data": {"id": "r1", "status": "stopped", "result": "Stopped."}}
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "test-model"}}
+
+    wrapped = agent_mod._wrap_with_persistence(
+        _turn(),
+        job_store=_StubStore(wrapper_engine),
+        conversation_id=_CONV_ID,
+        title="hi",
+        wizard_state_before={},
+    )
+    _ = [event async for event in wrapped]
+
+    calls = {c["id"]: c for c in _assistant_rows(wrapper_engine)[0].tool_calls or []}
+    assert calls["r1"]["payload"] == {"arguments": arguments, "kind": "code", "result": "Stopped.", "stopped": True}
+    assert (calls["r1"]["status"], calls["r1"]["reason"]) == ("done", "Read two files")
+    assert calls["c1"]["payload"]["parentId"] == "r1"
+
+
 async def test_a_cli_turn_keeps_its_commentary_todo_list_and_compaction_for_a_reload(wrapper_engine: Engine) -> None:
     """A reload shows the CLI's progress text, its last to-do list and its context compaction, as the panel did.
 

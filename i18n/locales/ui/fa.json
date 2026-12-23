@@ -1818,7 +1818,7 @@
   "app.shell.search.kw.security": "امنیت احراز هویت دومرحله‌ای برنامه احراز هویت کدهای بازیابی کلیدهای عبور کدهای ایمیلی ورود security 2FA TOTP recovery passkey login",
   "app.shell.search.kw.storage": "فضای ذخیره‌سازی فایل‌ها فضا سهمیه مصرف حذف پاک‌سازی storage files quota",
   "app.shell.search.kw.usage": "مصرف هزینه‌ها هزینه دلار مصرف‌شده توکن‌ها اجراها بر اساس مدل فعالیت usage spend cost tokens",
-  "app.shell.search.kw.wizard": "بهینه‌سازی دستیار گام‌به‌گام تولید کد مجموعه داده تقسیم مدل‌ها optimization wizard split pip models",
+  "app.shell.search.kw.wizard": "بهینه‌سازی دستیار گام‌به‌گام تولید کد مجموعه داده تقسیم مدل‌ها optimization wizard split pip models حالت کد code mode",
   "app.submit.title": "بهینه‌سازی جدید",
   "auth.halo.agent_harnesses": "هارنس عامل‌ها",
   "auth.halo.antenna_design": "طراحی آنتن",
@@ -5205,5 +5205,11 @@
   "agent.browser.using_tab": "{term.appName} از این صفحه استفاده می‌کند.",
   "agent.browser.take_over": "در دست گرفتن کنترل",
   "agent.browser.stop_agent": "توقف",
-  "agent.terminal.name": "ترمینال {n}"
+  "agent.terminal.name": "ترمینال {n}",
+  "agent.code_run.running": "در حال اجرای کد",
+  "agent.code_run.done": "کد اجرا شد",
+  "agent.code_run.calls": "{count, plural, one {# فراخوانی ابزار} other {# فراخوانی ابزار}}",
+  "agent.code_run.calls_label": "فراخوانی‌های ابزار از درون کد",
+  "settings.agent.code_mode.label": "حالت کد",
+  "settings.agent.code_mode.description": "عامل چند ابزار را با هم از درون کد اجرا می‌کند و فقط خروجی وارد زمینهٔ گفتگو می‌شود. برای مدل‌های CLI اعمال نمی‌شود."
 }

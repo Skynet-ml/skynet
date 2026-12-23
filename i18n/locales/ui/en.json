@@ -452,7 +452,7 @@
   "app.shell.search.kw.security": "security two-factor 2FA authenticator TOTP recovery codes passkeys email codes login",
   "app.shell.search.kw.storage": "storage files space quota usage delete cleanup",
   "app.shell.search.kw.usage": "usage spend cost dollars spent tokens optimizations runs by model activity",
-  "app.shell.search.kw.wizard": "optimization wizard code generation dataset split pip models",
+  "app.shell.search.kw.wizard": "optimization wizard code generation dataset split pip models code mode",
   "app.shell.search.label": "Search everything…",
   "app.shell.search.new_optimization_description": "Start a new optimization",
   "app.shell.search.ask_agent": "Ask the agent: “{query}”",
@@ -5205,5 +5205,11 @@
   "agent.browser.using_tab": "{term.appName} is using this page.",
   "agent.browser.take_over": "Take over",
   "agent.browser.stop_agent": "Stop",
-  "agent.terminal.name": "Terminal {n}"
+  "agent.terminal.name": "Terminal {n}",
+  "agent.code_run.running": "Running code",
+  "agent.code_run.done": "Ran code",
+  "agent.code_run.calls": "{count, plural, one {# tool call} other {# tool calls}}",
+  "agent.code_run.calls_label": "Tool calls from the code",
+  "settings.agent.code_mode.label": "Code mode",
+  "settings.agent.code_mode.description": "The agent runs several tools together from code, and only the output enters the chat's context. Does not apply to CLI models."
 }

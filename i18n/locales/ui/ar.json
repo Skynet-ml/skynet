@@ -1818,7 +1818,7 @@
   "app.shell.search.kw.security": "الأمان المصادقة الثنائية تطبيق المصادقة رموز الاسترداد مفاتيح المرور رموز البريد تسجيل الدخول security 2FA TOTP recovery passkey login",
   "app.shell.search.kw.storage": "التخزين الملفات المساحة الحصة الاستخدام حذف تنظيف storage files quota",
   "app.shell.search.kw.usage": "الاستخدام الإنفاق التكلفة الدولارات الأرصدة المستهلكة الرموز التشغيلات حسب النموذج النشاط usage spend cost tokens",
-  "app.shell.search.kw.wizard": "تحسين معالج إنشاء الكود مجموعة البيانات تقسيم النماذج optimization wizard split pip models",
+  "app.shell.search.kw.wizard": "تحسين معالج إنشاء الكود مجموعة البيانات تقسيم النماذج optimization wizard split pip models وضع الكود code mode",
   "app.submit.title": "تحسين جديد",
   "auth.halo.agent_harnesses": "أطر تشغيل الوكلاء",
   "auth.halo.antenna_design": "تصميم الهوائيات",
@@ -5205,5 +5205,11 @@
   "agent.browser.using_tab": "{term.appName} يستخدم هذه الصفحة.",
   "agent.browser.take_over": "تولَّ التحكم",
   "agent.browser.stop_agent": "إيقاف",
-  "agent.terminal.name": "الطرفية {n}"
+  "agent.terminal.name": "الطرفية {n}",
+  "agent.code_run.running": "يشغّل الكود",
+  "agent.code_run.done": "شغّل الكود",
+  "agent.code_run.calls": "{count, plural, zero {# استدعاءات أدوات} one {استدعاء أداة واحد} two {استدعاءا أدوات} few {# استدعاءات أدوات} many {# استدعاء أدوات} other {# استدعاء أدوات}}",
+  "agent.code_run.calls_label": "استدعاءات الأدوات من الكود",
+  "settings.agent.code_mode.label": "وضع الكود",
+  "settings.agent.code_mode.description": "يشغّل الوكيل عدة أدوات معًا من الكود، ولا يدخل سياق المحادثة سوى الناتج. لا ينطبق على نماذج CLI."
 }

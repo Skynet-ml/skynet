@@ -1818,7 +1818,7 @@
   "app.shell.search.kw.security": "безпека двофакторна автентифікація автентифікатор коди відновлення ключі доступу коди поштою вхід security 2FA TOTP recovery passkey login",
   "app.shell.search.kw.storage": "сховище файли місце квота використання видалити очищення storage files quota",
   "app.shell.search.kw.usage": "використання витрати вартість долари витрачено токени запуски за моделлю активність usage spend cost tokens",
-  "app.shell.search.kw.wizard": "оптимізація майстер генерація коду набір даних розподіл моделі optimization wizard split pip models",
+  "app.shell.search.kw.wizard": "оптимізація майстер генерація коду набір даних розподіл моделі optimization wizard split pip models режим коду code mode",
   "app.submit.title": "Нова оптимізація",
   "auth.halo.agent_harnesses": "Обв’язки агентів",
   "auth.halo.antenna_design": "Проєктування антен",
@@ -5205,5 +5205,11 @@
   "agent.browser.using_tab": "{term.appName} використовує цю сторінку.",
   "agent.browser.take_over": "Взяти керування",
   "agent.browser.stop_agent": "Зупинити",
-  "agent.terminal.name": "Термінал {n}"
+  "agent.terminal.name": "Термінал {n}",
+  "agent.code_run.running": "Виконує код",
+  "agent.code_run.done": "Код виконано",
+  "agent.code_run.calls": "{count, plural, one {# виклик інструмента} few {# виклики інструментів} many {# викликів інструментів} other {# виклику інструментів}}",
+  "agent.code_run.calls_label": "Виклики інструментів із коду",
+  "settings.agent.code_mode.label": "Режим коду",
+  "settings.agent.code_mode.description": "Агент запускає кілька інструментів разом із коду, і до контексту чату потрапляє лише вивід. Не діє для моделей CLI."
 }

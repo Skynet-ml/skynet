@@ -34,7 +34,7 @@ import shutil
 import socket
 import tempfile
 import threading
-from collections.abc import AsyncIterator, Callable, Generator, Iterable, Mapping
+from collections.abc import AsyncIterator, Callable, Coroutine, Generator, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -53,10 +53,13 @@ from .tool_pending import TOOL_PENDING_CLEAR_EVENT, TOOL_PENDING_EVENT
 logger = logging.getLogger(__name__)
 
 TOOL_BRIDGE_EXTENSION = "skynet-tool-bridge"
+CODE_MODE_EXTENSION = "skynet-code-mode"
 _EXTENSION_DIR = Path(__file__).with_name("pi_extensions")
 # Pi loads only what these maps name. ``-ne`` and ``-ns`` turn off Pi's own
 # discovery, so an extension or skill reaches a turn only through this list.
-ALLOWED_EXTENSIONS: Mapping[str, Path] = {TOOL_BRIDGE_EXTENSION: _EXTENSION_DIR / f"{TOOL_BRIDGE_EXTENSION}.ts"}
+ALLOWED_EXTENSIONS: Mapping[str, Path] = {
+    name: _EXTENSION_DIR / f"{name}.ts" for name in (TOOL_BRIDGE_EXTENSION, CODE_MODE_EXTENSION)
+}
 ALLOWED_SKILLS: Mapping[str, Path] = {}
 
 PI_PROVIDER = "skynet"
@@ -338,11 +341,12 @@ class _BridgeApp:
         self.failed = asyncio.Event()
         self.stop = threading.Event()
         self._stops = (*_TURN_STOP.get(), self.stop)
-        self._tool_tasks: set[asyncio.Future[ToolOutcome]] = set()
+        self._tool_tasks: set[asyncio.Future[Any]] = set()
         self.app = Starlette(
             routes=[
                 Route("/tools", self._tools, methods=["GET"]),
                 Route("/call", self._call, methods=["POST"]),
+                Route("/code", self._code, methods=["POST"]),
                 Route("/v1/chat/completions", self._complete, methods=["POST"]),
             ]
         )
@@ -399,12 +403,76 @@ class _BridgeApp:
         body = await request.json()
         name = str(body.get("tool") or "")
         args = body.get("args") if isinstance(body.get("args"), dict) else {}
-        task = asyncio.ensure_future(self._run_tool(name, args))
+
+        async def reply() -> dict[str, Any]:
+            """Run the call and shape its reply.
+
+            Returns:
+                The JSON body.
+            """
+            try:
+                outcome = await self._run_tool(name, args)
+            except Exception as error:
+                self._fail(error)
+                return {"ok": False, "error": f"Execution error in {name}: {error}"}
+            if outcome.is_error:
+                return {"ok": False, "error": outcome.text}
+            body: dict[str, Any] = {"ok": True, "text": outcome.text, "terminate": outcome.terminate}
+            if outcome.images:
+                body["images"] = [{"mimeType": mime, "data": data} for mime, data in outcome.images]
+            return body
+
+        return self._answer(reply())
+
+    async def _code(self, request: Request) -> Response:
+        """Run one step of a code-mode script (:mod:`.code_mode`).
+
+        A failed step is the script's error and never ends the turn: the
+        model can go on with its normal tools.
+
+        Args:
+            request: The incoming request with ``{step, ...}``.
+
+        Returns:
+            A streamed JSON body with ``ok``, 404 when the turn has no code mode, or 401.
+        """
+        if not self._authorized(request):
+            return Response(status_code=401)
+        code_step = getattr(self._handlers, "code_step", None)
+        if code_step is None:
+            return Response(status_code=404)
+        body = await request.json()
+
+        async def reply() -> dict[str, Any]:
+            """Run the step.
+
+            Returns:
+                The JSON body.
+            """
+            self._enter_turn()
+            try:
+                return await code_step(body)
+            except Exception as error:
+                logger.warning("A code-mode step failed", exc_info=True)
+                return {"ok": False, "error": f"The step failed: {error}"}
+
+        return self._answer(reply())
+
+    def _answer(self, work: Coroutine[Any, Any, dict[str, Any]]) -> Response:
+        """Run a handler's work, sending whitespace while it runs.
+
+        Args:
+            work: Makes the JSON body.
+
+        Returns:
+            The streamed JSON body.
+        """
+        task = asyncio.ensure_future(work)
         self._tool_tasks.add(task)
         task.add_done_callback(self._tool_tasks.discard)
 
         async def stream() -> AsyncIterator[bytes]:
-            """Yield keepalive whitespace, then the call's JSON reply.
+            """Yield keepalive whitespace, then the JSON body.
 
             Yields:
                 Body bytes.
@@ -413,23 +481,15 @@ class _BridgeApp:
                 done, _ = await asyncio.wait({task}, timeout=_KEEPALIVE_SECONDS)
                 if not done:
                     yield b" "
-            reply: dict[str, Any]
-            try:
-                outcome = task.result()
-            except Exception as error:
-                self._fail(error)
-                reply = {"ok": False, "error": f"Execution error in {name}: {error}"}
-            else:
-                reply = (
-                    {"ok": False, "error": outcome.text}
-                    if outcome.is_error
-                    else {"ok": True, "text": outcome.text, "terminate": outcome.terminate}
-                )
-                if outcome.images and not outcome.is_error:
-                    reply["images"] = [{"mimeType": mime, "data": data} for mime, data in outcome.images]
-            yield json.dumps(reply, ensure_ascii=False).encode()
+            yield json.dumps(task.result(), ensure_ascii=False).encode()
 
         return StreamingResponse(stream(), media_type="application/json")
+
+    def _enter_turn(self) -> None:
+        """Put the turn's stop signals in the context of the task that runs a tool."""
+        _TURN_STOP.set(self._stops)
+        # A nested turn in this tool must not take this turn's window; its own caller sets one.
+        PI_CONTEXT_WINDOW.set(None)
 
     async def _run_tool(self, name: str, args: dict[str, Any]) -> ToolOutcome:
         """Run one tool call with the turn's stop signals in its context.
@@ -441,9 +501,7 @@ class _BridgeApp:
         Returns:
             The handler's outcome.
         """
-        _TURN_STOP.set(self._stops)
-        # A nested turn in this tool must not take this turn's window; its own caller sets one.
-        PI_CONTEXT_WINDOW.set(None)
+        self._enter_turn()
         return await self._handlers.call_tool(name, args)
 
     def _stopped(self) -> bool:
@@ -874,6 +932,8 @@ async def run_pi_turn(
             try:
                 await _drive(pi, app, translator, prompt)
             finally:
+                # Pi gets a grace period to exit, and a script must not call more tools in it.
+                app.stop.set()
                 await pi.stop()
     if app.failure is not None:
         raise app.failure
@@ -923,6 +983,7 @@ async def _drive(pi: _PiProcess, app: _BridgeApp, translator: PiEventTranslator,
 __all__ = [
     "ALLOWED_EXTENSIONS",
     "ALLOWED_SKILLS",
+    "CODE_MODE_EXTENSION",
     "TOOL_BRIDGE_EXTENSION",
     "PiBridgeError",
     "PiEventTranslator",

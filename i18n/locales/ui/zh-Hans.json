@@ -1818,7 +1818,7 @@
   "app.shell.search.kw.security": "安全 双重验证 身份验证器 恢复码 通行密钥 邮件验证码 登录 security 2FA TOTP recovery passkey login",
   "app.shell.search.kw.storage": "存储 文件 空间 配额 用量 删除 清理 storage files quota",
   "app.shell.search.kw.usage": "用量 支出 费用 美元 已用金额 令牌 按模型运行 活动 usage spend cost tokens",
-  "app.shell.search.kw.wizard": "优化 向导 代码生成 数据集 拆分 模型 optimization wizard split pip models",
+  "app.shell.search.kw.wizard": "优化 向导 代码生成 数据集 拆分 模型 optimization wizard split pip models 代码模式 code mode",
   "app.submit.title": "新建优化",
   "auth.halo.agent_harnesses": "智能体框架",
   "auth.halo.antenna_design": "天线设计",
@@ -5205,5 +5205,11 @@
   "agent.browser.using_tab": "{term.appName} 正在使用此网页。",
   "agent.browser.take_over": "接管",
   "agent.browser.stop_agent": "停止",
-  "agent.terminal.name": "终端 {n}"
+  "agent.terminal.name": "终端 {n}",
+  "agent.code_run.running": "正在运行代码",
+  "agent.code_run.done": "已运行代码",
+  "agent.code_run.calls": "{count, plural, other {# 次工具调用}}",
+  "agent.code_run.calls_label": "代码中的工具调用",
+  "settings.agent.code_mode.label": "代码模式",
+  "settings.agent.code_mode.description": "智能体从代码中同时运行多个工具，只有输出会进入对话的上下文。不适用于 CLI 模型。"
 }

@@ -308,7 +308,7 @@
   "app.shell.search.kw.security": "אבטחה אימות דו-שלבי אפליקציית אימות קודי שחזור מפתחות גישה קוד במייל כניסה security 2FA TOTP recovery passkey login",
   "app.shell.search.kw.storage": "אחסון קבצים מקום מכסה מחיקה ניקוי storage files quota",
   "app.shell.search.kw.usage": "שימוש הוצאות עלות דולרים טוקנים אופטימיזציות ריצות לפי מודל פעילות usage spend cost tokens optimizations runs",
-  "app.shell.search.kw.wizard": "אופטימיזציה אשף כתיבת קוד חלוקת דאטאסט מודלים optimization wizard split pip models",
+  "app.shell.search.kw.wizard": "אופטימיזציה אשף כתיבת קוד חלוקת דאטאסט מודלים optimization wizard split pip models מצב קוד code mode",
   "app.shell.search.label": "חיפוש בכל המערכת…",
   "app.shell.search.new_optimization_description": "יצירת אופטימיזציה חדשה",
   "app.shell.search.ask_agent": "שאלה לסוכן: „{query}”",
@@ -5205,5 +5205,11 @@
   "agent.browser.using_tab": "{term.appName} משתמשת בדף הזה.",
   "agent.browser.take_over": "השתלטות",
   "agent.browser.stop_agent": "עצירה",
-  "agent.terminal.name": "מסוף {n}"
+  "agent.terminal.name": "מסוף {n}",
+  "agent.code_run.running": "מריץ קוד",
+  "agent.code_run.done": "הריץ קוד",
+  "agent.code_run.calls": "{count, plural, one {קריאה אחת לכלי} other {# קריאות לכלים}}",
+  "agent.code_run.calls_label": "קריאות לכלים מתוך הקוד",
+  "settings.agent.code_mode.label": "מצב קוד",
+  "settings.agent.code_mode.description": "הסוכן מפעיל כמה כלים יחד מתוך קוד, ורק הפלט נכנס להקשר של השיחה. לא חל על מודלים של CLI."
 }

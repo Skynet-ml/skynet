@@ -786,7 +786,7 @@ def workspace_tools(
     opened_for: list[tuple[Any, ...]] = []
     # Reads spent in this turn by browsers that a source change closed.
     reads_spent = [0]
-    # Pi may run tool calls at the same time; one lock keeps one repository open and the read count exact.
+    # Pi may run tool calls at the same time; one lock keeps one repository open.
     lock = asyncio.Lock()
     noun = source_noun(state.get("repo_provider"))
     # The repository's ascent.toml, read once a turn for the rules-file guard.
@@ -842,7 +842,8 @@ def workspace_tools(
             # A command may delete files during the turn, so each read hides the deletes so far.
             deleted = current.get(DRAFT_DELETED_FIELD)
             browser.hide([str(path) for path in deleted] if isinstance(deleted, list) else [])
-            return await asyncio.to_thread(read, browser)
+        # Outside the lock, so the reads of one reply overlap.
+        return await asyncio.to_thread(read, browser)
 
     async def list_repo_folder(path: str = "") -> RepoRead:
         """Show one folder of the repository; the root also shows the README and manifest.

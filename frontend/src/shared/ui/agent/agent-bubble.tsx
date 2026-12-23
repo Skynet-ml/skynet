@@ -74,7 +74,8 @@ function visibleCalls(calls: readonly AgentToolCall[] | undefined): VisibleCall[
     if (!call) continue;
     const parent = call.payload?.parentId;
     if (typeof parent === "string" && parent !== call.id && ids.has(parent)) continue;
-    if (call.status === "error") {
+    // A failed script stays: the calls inside it may have changed something.
+    if (call.status === "error" && call.payload?.kind !== "code") {
       const superseded = calls
         .slice(i + 1)
         .some(

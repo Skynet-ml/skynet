@@ -1818,7 +1818,7 @@
   "app.shell.search.kw.security": "보안 2단계 인증 인증 앱 복구 코드 패스키 이메일 코드 로그인 security 2FA TOTP recovery passkey login",
   "app.shell.search.kw.storage": "저장소 파일 공간 할당량 사용량 삭제 정리 storage files quota",
   "app.shell.search.kw.usage": "사용량 지출 비용 달러 사용 금액 토큰 모델별 실행 활동 usage spend cost tokens",
-  "app.shell.search.kw.wizard": "최적화 마법사 코드 생성 데이터셋 분할 모델 optimization wizard split pip models",
+  "app.shell.search.kw.wizard": "최적화 마법사 코드 생성 데이터셋 분할 모델 optimization wizard split pip models 코드 모드 code mode",
   "app.submit.title": "새 최적화",
   "auth.halo.agent_harnesses": "에이전트 하네스",
   "auth.halo.antenna_design": "안테나 설계",
@@ -5205,5 +5205,11 @@
   "agent.browser.using_tab": "{term.appName}이(가) 이 페이지를 사용하고 있습니다.",
   "agent.browser.take_over": "직접 제어",
   "agent.browser.stop_agent": "중지",
-  "agent.terminal.name": "터미널 {n}"
+  "agent.terminal.name": "터미널 {n}",
+  "agent.code_run.running": "코드 실행 중",
+  "agent.code_run.done": "코드 실행함",
+  "agent.code_run.calls": "{count, plural, other {도구 호출 #회}}",
+  "agent.code_run.calls_label": "코드에서 실행한 도구 호출",
+  "settings.agent.code_mode.label": "코드 모드",
+  "settings.agent.code_mode.description": "에이전트가 코드에서 여러 도구를 함께 실행하고 출력만 채팅 컨텍스트에 들어갑니다. CLI 모델에는 적용되지 않습니다."
 }

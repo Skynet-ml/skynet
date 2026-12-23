@@ -1818,7 +1818,7 @@
   "app.shell.search.kw.security": "sicurezza due fattori autenticatore codici di recupero passkey codici via email accesso security 2FA TOTP recovery passkey login",
   "app.shell.search.kw.storage": "archiviazione file spazio quota utilizzo elimina pulizia storage files quota",
   "app.shell.search.kw.usage": "utilizzo spesa costo dollari spesi token esecuzioni per modello attività usage spend cost tokens",
-  "app.shell.search.kw.wizard": "ottimizzazione procedura guidata generazione codice dataset suddivisione modelli optimization wizard split pip models",
+  "app.shell.search.kw.wizard": "ottimizzazione procedura guidata generazione codice dataset suddivisione modelli optimization wizard split pip models modalità codice code mode",
   "app.submit.title": "Nuova ottimizzazione",
   "auth.halo.agent_harnesses": "Harness per agenti",
   "auth.halo.antenna_design": "Progettazione di antenne",
@@ -5205,5 +5205,11 @@
   "agent.browser.using_tab": "{term.appName} sta usando questa pagina.",
   "agent.browser.take_over": "Prendi il controllo",
   "agent.browser.stop_agent": "Interrompi",
-  "agent.terminal.name": "Terminale {n}"
+  "agent.terminal.name": "Terminale {n}",
+  "agent.code_run.running": "Esecuzione del codice",
+  "agent.code_run.done": "Codice eseguito",
+  "agent.code_run.calls": "{count, plural, one {# chiamata a strumento} other {# chiamate a strumenti}}",
+  "agent.code_run.calls_label": "Chiamate a strumenti dal codice",
+  "settings.agent.code_mode.label": "Modalità codice",
+  "settings.agent.code_mode.description": "L’agente esegue più strumenti insieme dal codice e solo l’output entra nel contesto della chat. Non si applica ai modelli CLI."
 }

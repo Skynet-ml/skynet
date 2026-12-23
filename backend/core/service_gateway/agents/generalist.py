@@ -104,11 +104,12 @@ from .attachment_sandbox import (
     write_local_chat_files,
 )
 from .auto_review import AutoReviewer
-from .browser_tools import browser_needs_approval, browser_tools, read_control
+from .browser_tools import BROWSER_TOOLS, browser_needs_approval, browser_tools, read_control
 from .cli_turn import CLI_SESSION_FILE, CliTurnSettings, TurnInterruptedError, run_host_cli_turn
 from .code import _agent_error_payload, _format_agent_error, _reply_language, _require_answer
+from .code_mode import CodeMode, observe_calls
 from .compaction import IMAGE_TOKENS, compact_threshold, context_rows, split_system_and_tools
-from .computer_tools import computer_available, computer_needs_approval, computer_tools
+from .computer_tools import COMPUTER_TOOLS, computer_available, computer_needs_approval, computer_tools
 from .conduct import with_conduct
 from .connector_tools import DATASET_IMPORT_TOOLS
 from .docs_tools import build_docs_tools
@@ -153,6 +154,7 @@ from .secret_manage import (
 )
 from .secret_request import SECRET_REQUEST_TOOL, secret_request_problem, secret_request_result, secret_request_tool
 from .skills import (
+    SKILL_TOOL,
     discover_skills,
     listed_skills,
     mentioned_skills,
@@ -4963,6 +4965,16 @@ SUBAGENT_EXCLUDED_TOOLS = frozenset(
         SECRET_REQUEST_TOOL,
     }
 )
+# Tools that the model calls itself, never from a code-mode script. They ask the user, move the
+# chat, give the model text or images to read, or have a card of their own in the chat.
+_NO_SCRIPT_TOOLS = (
+    frozenset({"submit", SUBAGENT_TOOL, SKILL_TOOL})
+    | SUBAGENT_EXCLUDED_TOOLS
+    | _ASKS_USER_TOOLS
+    | _ALWAYS_CONFIRM_TOOLS
+    | BROWSER_TOOLS
+    | COMPUTER_TOOLS
+)
 # A subagent works in the folder its parent chose, so it reports a home folder instead of moving the chat.
 _SUBAGENT_SCRATCH_SHELL_PROMPT = SCRATCH_SHELL_PROMPT.replace(
     f"call {USE_FOLDER_TOOL} for that folder first.", "say so in your report, so your parent can pick that folder."
@@ -6040,6 +6052,7 @@ async def _drive_generalist_agent(
     subagents: SubagentRouting | None = None,
     subagent_lm: Callable[[ModelConfig], Any] | None = None,
     byok: bool = False,
+    code_mode: bool = False,
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
 
@@ -6095,6 +6108,7 @@ async def _drive_generalist_agent(
         subagent_lm: Builds a subagent's metered LM from its routed config.
         byok: Whether ``lm`` runs on the user's own key; its ``context_usage``
             then sends no cost.
+        code_mode: Whether the model may call its tools from a script.
 
     Returns:
         The full assistant reply text after the loop completes.
@@ -6654,6 +6668,8 @@ async def _drive_generalist_agent(
                         binary=settings.pi_binary,
                         pending_skip=_PENDING_SKIP,
                         steer_inbox=inbox,
+                        # A setup screen has a few tools and needs none of this.
+                        code_mode=CodeMode(emit, _NO_SCRIPT_TOOLS) if code_mode and screen is None else None,
                     )
                 finally:
                     PI_CONTEXT_WINDOW.reset(window_token)
@@ -6897,6 +6913,7 @@ async def run_generalist_agent(
     context_state: dict[str, Any] | None = None,
     turn_context: TurnContext | None = None,
     subagents: SubagentRouting | None = None,
+    code_mode: bool = False,
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
 
@@ -6981,6 +6998,8 @@ async def run_generalist_agent(
             the router can store it when the stream closes first; or ``None``.
         subagents: The chat's subagent catalogue and model routing, or
             ``None`` for no ``subagent`` tool. A host CLI turn ignores it.
+        code_mode: Whether the model may call its tools from a script. A
+            host CLI turn and a setup screen ignore it.
 
     Yields:
         SSE event dicts of shape ``{"event": str, "data": dict}``.
@@ -7008,7 +7027,7 @@ async def run_generalist_agent(
     # SSE events onto the out-queue below.
     out_queue: asyncio.Queue[dict] = asyncio.Queue()
     loop = asyncio.get_running_loop()
-    emit: Callable[[dict], None] = tag_parent(partial(_emit_to_queue_threadsafe, loop, out_queue))
+    emit: Callable[[dict], None] = observe_calls(tag_parent(partial(_emit_to_queue_threadsafe, loop, out_queue)))
     if turn_context is not None:
         emit = partial(_keep_context_state, turn_context, emit)
     reply_language = _reply_language(locale)
@@ -7069,6 +7088,7 @@ async def run_generalist_agent(
             subagents=subagents,
             subagent_lm=subagent_lm,
             byok=model_config is not None and model_config.token_source == TOKEN_SOURCE_BYOK,
+            code_mode=code_mode,
         )
     )
     if turn_context is not None:

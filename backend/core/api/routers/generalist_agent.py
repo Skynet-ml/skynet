@@ -306,6 +306,13 @@ class GeneralistAgentRequest(BaseModel):
             "'ask', 'auto_safe' and 'yolo' read as 'supervised', 'auto' and 'full_access'."
         ),
     )
+    code_mode: bool = Field(
+        default=False,
+        description=(
+            "Whether the model may call its tools from a script, so only the script's output enters "
+            "the context. A host CLI turn and a setup screen ignore it."
+        ),
+    )
     chat_allowed_tools: list[Annotated[str, Field(max_length=128)]] = Field(
         default_factory=list,
         max_length=CHAT_RULES_MAX_TOOLS,
@@ -4159,6 +4166,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 context_state=context_state,
                 turn_context=turn_context,
                 subagents=subagents,
+                code_mode=req.code_mode,
             ):
                 if event.get("event") == "context_usage":
                     reported = _ring_total(event.get("data"))

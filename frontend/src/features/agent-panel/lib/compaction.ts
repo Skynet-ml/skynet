@@ -1,5 +1,5 @@
 // The chat history a turn sends, and the compaction entries that shorten it.
-// Only type imports here, so `node --test` loads the file as it is.
+// Only type imports and `.ts` paths here, so `node --test` loads the file as it is.
 //
 // The backend condenses older messages into a summary when a chat nears the
 // model's context window (Pi's compaction rules). The summary is stored on
@@ -8,9 +8,15 @@
 
 import type { AgentMessage, ChatCompaction } from "@/shared/ui/agent/types";
 import type { ChatTurn } from "./types";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { isCodeRun } from "./code-run.ts";
 
 function historyToolCalls(m: AgentMessage): ChatTurn["tool_calls"] {
-  const calls = (m.toolCalls ?? []).filter((c) => c.tool !== "submit" && c.status !== "running");
+  // The model saw only a script's output, never the results of the calls inside it.
+  const scripts = new Set<unknown>((m.toolCalls ?? []).filter(isCodeRun).map((c) => c.id));
+  const calls = (m.toolCalls ?? []).filter(
+    (c) => c.tool !== "submit" && c.status !== "running" && !scripts.has(c.payload?.parentId),
+  );
   if (m.role !== "assistant" || calls.length === 0) return undefined;
   return calls.map((c) => {
     const result = c.payload?.result;

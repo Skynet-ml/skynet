@@ -1818,7 +1818,7 @@
   "app.shell.search.kw.security": "セキュリティ 二要素認証 認証アプリ リカバリーコード パスキー メールコード ログイン security 2FA TOTP recovery passkey login",
   "app.shell.search.kw.storage": "ストレージ ファイル 容量 割り当て 使用量 削除 クリーンアップ storage files quota",
   "app.shell.search.kw.usage": "使用量 支出 コスト ドル 使用額 トークン モデル別実行 アクティビティ usage spend cost tokens",
-  "app.shell.search.kw.wizard": "最適化 ウィザード コード生成 データセット 分割 モデル optimization wizard split pip models",
+  "app.shell.search.kw.wizard": "最適化 ウィザード コード生成 データセット 分割 モデル optimization wizard split pip models コードモード code mode",
   "app.submit.title": "新規最適化",
   "auth.halo.agent_harnesses": "エージェントハーネス",
   "auth.halo.antenna_design": "アンテナ設計",
@@ -5205,5 +5205,11 @@
   "agent.browser.using_tab": "{term.appName} がこのページを使用しています。",
   "agent.browser.take_over": "操作を引き継ぐ",
   "agent.browser.stop_agent": "停止",
-  "agent.terminal.name": "ターミナル {n}"
+  "agent.terminal.name": "ターミナル {n}",
+  "agent.code_run.running": "コードを実行中",
+  "agent.code_run.done": "コードを実行しました",
+  "agent.code_run.calls": "{count, plural, other {ツール呼び出し # 件}}",
+  "agent.code_run.calls_label": "コードからのツール呼び出し",
+  "settings.agent.code_mode.label": "コードモード",
+  "settings.agent.code_mode.description": "エージェントがコードから複数のツールをまとめて実行し、出力だけがチャットのコンテキストに入ります。CLI モデルには適用されません。"
 }

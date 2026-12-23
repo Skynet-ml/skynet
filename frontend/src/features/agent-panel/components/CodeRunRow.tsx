@@ -1,0 +1,122 @@
+"use client";
+
+import * as React from "react";
+import dynamic from "next/dynamic";
+
+import { formatMsg, msg } from "@/shared/lib/messages";
+import { CaretRight } from "@/shared/ui/icons";
+import { StepRow } from "@/shared/ui/agent/activity-steps";
+import type { AgentToolCall } from "@/shared/ui/agent/types";
+import { cn } from "@/shared/lib/utils";
+
+import { codeOf, liveCalls } from "../lib/code-run";
+import { getCallLabel, getToolMeta } from "../lib/tool-meta";
+import { ResultBody, Section, formatElapsed, useElapsedMs } from "./ToolCallRow";
+
+// The feature barrel sits in the app shell's static graph, so the markdown
+// parser loads only once a script's code is opened.
+const MessageMarkdown = dynamic(
+  () => import("@/shared/ui/agent/message-markdown").then((m) => m.MessageMarkdown),
+  { ssr: false },
+);
+
+interface CodeRunRowProps {
+  call: AgentToolCall;
+  /** The calls that the script made, in the order they started. */
+  calls: readonly AgentToolCall[];
+  /** Draws one of those calls as its normal row. */
+  renderCall: (call: AgentToolCall) => React.ReactNode;
+}
+
+/**
+ * One script of the agent as a step. While it runs, its latest calls show
+ * below the line with no click, so calls that run together are visible. The
+ * open row has the code behind its own control, the other calls and the result.
+ */
+export function CodeRunRow({ call, calls, renderCall }: CodeRunRowProps) {
+  const running = call.status === "running";
+  const elapsed = useElapsedMs(call);
+  const live = running ? liveCalls(calls) : [];
+  const folded = calls.filter((c) => !live.includes(c));
+  const code = codeOf(call);
+  const result = call.payload?.result;
+  const isError = call.status === "error";
+  const list = (shown: readonly AgentToolCall[]) => (
+    <div
+      role="group"
+      aria-label={msg("agent.code_run.calls_label")}
+      className="flex min-w-0 flex-col gap-0.5"
+    >
+      {shown.map(renderCall)}
+    </div>
+  );
+  return (
+    <>
+      <StepRow
+        icon={getToolMeta(call.tool).icon}
+        label={getCallLabel(call)}
+        detail={call.reason && <span title={call.reason}>{call.reason}</span>}
+        status={call.status}
+        errorLabel={msg("auto.features.agent.panel.components.toolcallrow.literal.7")}
+        marks={
+          <>
+            {calls.length > 0 && (
+              <span className="shrink-0 tabular-nums opacity-70">
+                {formatMsg("agent.code_run.calls", { count: calls.length })}
+              </span>
+            )}
+            {elapsed !== null && (
+              <span className="shrink-0 tabular-nums opacity-70">{formatElapsed(elapsed)}</span>
+            )}
+            {call.payload?.stopped === true && (
+              <span className="shrink-0 opacity-70">{msg("agent.subagents.status.stopped")}</span>
+            )}
+          </>
+        }
+      >
+        {code && <CodeFold code={code} />}
+        {folded.length > 0 && list(folded)}
+        {!running && result !== undefined && result !== null && result !== "" && (
+          <Section
+            label={
+              isError
+                ? msg("auto.features.agent.panel.components.toolcallrow.literal.4")
+                : msg("auto.features.agent.panel.components.toolcallrow.literal.5")
+            }
+          >
+            <ResultBody result={result} isError={isError} />
+          </Section>
+        )}
+      </StepRow>
+      {live.length > 0 && <div className="pb-2 pe-1 ps-5.5 pt-0.5">{list(live)}</div>}
+    </>
+  );
+}
+
+/** The script's code, closed until the reader asks for it. */
+function CodeFold({ code }: { code: string }) {
+  const [open, setOpen] = React.useState(false);
+  // A longer fence than any run of backticks in the code keeps the code in one block.
+  const longest = Math.max(2, ...Array.from(code.matchAll(/`+/g), (run) => run[0].length));
+  const fence = "`".repeat(longest + 1);
+  return (
+    <div className="min-w-0">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="inline-flex cursor-pointer items-center gap-1 text-[0.6875rem]/[1.55] font-medium text-muted-foreground/70 transition-colors hover:text-foreground"
+      >
+        {msg("shared.agent.code_label")}
+        <CaretRight
+          className={cn(
+            "size-3 transition-transform motion-reduce:transition-none",
+            open ? "rotate-90" : "rtl:rotate-180",
+          )}
+          aria-hidden="true"
+        />
+      </button>
+      {open && <MessageMarkdown content={`${fence}js\n${code}\n${fence}`} />}
+    </div>
+  );
+}

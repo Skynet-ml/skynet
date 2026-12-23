@@ -134,6 +134,7 @@ import { latestCompactionIndex } from "../lib/compaction";
 import { rollbackRefused } from "../lib/edit-turn";
 import { chatNeedsUser, expandOnAttention } from "../lib/float-attention";
 import { forkPoints } from "../lib/fork";
+import { isCodeRun } from "../lib/code-run";
 import { modelChanges } from "../lib/model-changes";
 import { adoptPaneTabs } from "../lib/pane-tabs-api";
 import { railItemsOf } from "../lib/rail-items";
@@ -243,6 +244,7 @@ import {
 import { EditedFilesCard } from "./EditedFilesCard";
 import { LibraryDatasetCard, type ConfirmedLibraryDataset } from "./LibraryDatasetCard";
 import { PresenceStrip } from "./PresenceStrip";
+import { CodeRunRow } from "./CodeRunRow";
 import { ToolCallRow, formatElapsed } from "./ToolCallRow";
 import { ChatSourceContext } from "./JobSummaryCard";
 import { ChatModeControl } from "./ChatModeControl";
@@ -1610,18 +1612,21 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       if (renderer?.card && (call.status !== "running" || renderer.live)) {
         return renderer.card(call);
       }
-      const row = (c: AgentToolCall): React.ReactNode => (
-        <ToolCallRow
-          key={c.id}
-          call={c}
-          summary={getToolRenderer(c.tool)?.summary?.(c) ?? null}
-          awaitingApproval={pendingApprovalIds.has(c.id)}
-          nested={subagentCalls.get(c.id)?.map((child) => row(child))}
-          subagentCalls={subagentCalls.get(c.id)}
-          onStop={subagentStoppable(c) ? () => void agentStopSubagent(c.id) : undefined}
-          onOpen={c.payload?.kind === "subagent" ? () => openSubagents(c.id) : undefined}
-        />
-      );
+      const row = (c: AgentToolCall): React.ReactNode =>
+        isCodeRun(c) ? (
+          <CodeRunRow key={c.id} call={c} calls={subagentCalls.get(c.id) ?? []} renderCall={row} />
+        ) : (
+          <ToolCallRow
+            key={c.id}
+            call={c}
+            summary={getToolRenderer(c.tool)?.summary?.(c) ?? null}
+            awaitingApproval={pendingApprovalIds.has(c.id)}
+            nested={subagentCalls.get(c.id)?.map((child) => row(child))}
+            subagentCalls={subagentCalls.get(c.id)}
+            onStop={subagentStoppable(c) ? () => void agentStopSubagent(c.id) : undefined}
+            onOpen={c.payload?.kind === "subagent" ? () => openSubagents(c.id) : undefined}
+          />
+        );
       return row(call);
     },
     [

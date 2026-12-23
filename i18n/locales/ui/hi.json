@@ -1818,7 +1818,7 @@
   "app.shell.search.kw.security": "सुरक्षा दो-चरणीय सत्यापन ऑथेंटिकेटर रिकवरी कोड पासकी ईमेल कोड लॉगिन security 2FA TOTP recovery passkey login",
   "app.shell.search.kw.storage": "स्टोरेज फ़ाइलें जगह कोटा उपयोग हटाएँ सफ़ाई storage files quota",
   "app.shell.search.kw.usage": "उपयोग खर्च लागत डॉलर खर्च किए गए टोकन मॉडल के अनुसार रन गतिविधि usage spend cost tokens",
-  "app.shell.search.kw.wizard": "ऑप्टिमाइज़ेशन विज़ार्ड कोड जनरेशन डेटासेट विभाजन मॉडल optimization wizard split pip models",
+  "app.shell.search.kw.wizard": "ऑप्टिमाइज़ेशन विज़ार्ड कोड जनरेशन डेटासेट विभाजन मॉडल optimization wizard split pip models कोड मोड code mode",
   "app.submit.title": "नया ऑप्टिमाइज़ेशन",
   "auth.halo.agent_harnesses": "एजेंट हार्नेस",
   "auth.halo.antenna_design": "एंटीना डिज़ाइन",
@@ -5205,5 +5205,11 @@
   "agent.browser.using_tab": "{term.appName} इस पेज का उपयोग कर रहा है।",
   "agent.browser.take_over": "नियंत्रण लें",
   "agent.browser.stop_agent": "रोकें",
-  "agent.terminal.name": "टर्मिनल {n}"
+  "agent.terminal.name": "टर्मिनल {n}",
+  "agent.code_run.running": "कोड चल रहा है",
+  "agent.code_run.done": "कोड चलाया",
+  "agent.code_run.calls": "{count, plural, one {# टूल कॉल} other {# टूल कॉल}}",
+  "agent.code_run.calls_label": "कोड से किए गए टूल कॉल",
+  "settings.agent.code_mode.label": "कोड मोड",
+  "settings.agent.code_mode.description": "एजेंट कोड से कई टूल एक साथ चलाता है, और केवल आउटपुट चैट के संदर्भ में जाता है। CLI मॉडल पर लागू नहीं होता।"
 }

@@ -1818,7 +1818,7 @@
   "app.shell.search.kw.security": "güvenlik iki faktörlü doğrulama kimlik doğrulayıcı kurtarma kodları geçiş anahtarları e-posta kodları giriş security 2FA TOTP recovery passkey login",
   "app.shell.search.kw.storage": "depolama dosyalar alan kota kullanım sil temizle storage files quota",
   "app.shell.search.kw.usage": "kullanım harcama maliyet harcanan dolar tokenlar modele göre çalıştırmalar etkinlik usage spend cost tokens",
-  "app.shell.search.kw.wizard": "optimizasyon sihirbaz kod oluşturma veri kümesi bölme modeller optimization wizard split pip models",
+  "app.shell.search.kw.wizard": "optimizasyon sihirbaz kod oluşturma veri kümesi bölme modeller optimization wizard split pip models kod modu code mode",
   "app.submit.title": "Yeni Optimizasyon",
   "auth.halo.agent_harnesses": "Ajan çerçeveleri",
   "auth.halo.antenna_design": "Anten tasarımı",
@@ -5205,5 +5205,11 @@
   "agent.browser.using_tab": "{term.appName} bu sayfayı kullanıyor.",
   "agent.browser.take_over": "Denetimi al",
   "agent.browser.stop_agent": "Durdur",
-  "agent.terminal.name": "Terminal {n}"
+  "agent.terminal.name": "Terminal {n}",
+  "agent.code_run.running": "Kod çalıştırılıyor",
+  "agent.code_run.done": "Kod çalıştırıldı",
+  "agent.code_run.calls": "{count, plural, one {# araç çağrısı} other {# araç çağrısı}}",
+  "agent.code_run.calls_label": "Koddan yapılan araç çağrıları",
+  "settings.agent.code_mode.label": "Kod modu",
+  "settings.agent.code_mode.description": "Ajan birden fazla aracı koddan birlikte çalıştırır ve sohbet bağlamına yalnızca çıktı girer. CLI modelleri için geçerli değildir."
 }

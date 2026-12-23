@@ -1818,7 +1818,7 @@
   "app.shell.search.kw.security": "безопасность двухфакторная аутентификация аутентификатор коды восстановления ключи доступа коды по почте вход security 2FA TOTP recovery passkey login",
   "app.shell.search.kw.storage": "хранилище файлы место квота использование удалить очистка storage files quota",
   "app.shell.search.kw.usage": "использование расходы стоимость доллары потрачено токены запуски по модели активность usage spend cost tokens",
-  "app.shell.search.kw.wizard": "оптимизация мастер генерация кода набор данных разделение модели optimization wizard split pip models",
+  "app.shell.search.kw.wizard": "оптимизация мастер генерация кода набор данных разделение модели optimization wizard split pip models режим кода code mode",
   "app.submit.title": "Новая оптимизация",
   "auth.halo.agent_harnesses": "Обвязки агентов",
   "auth.halo.antenna_design": "Проектирование антенн",
@@ -5205,5 +5205,11 @@
   "agent.browser.using_tab": "{term.appName} использует эту страницу.",
   "agent.browser.take_over": "Взять управление",
   "agent.browser.stop_agent": "Остановить",
-  "agent.terminal.name": "Терминал {n}"
+  "agent.terminal.name": "Терминал {n}",
+  "agent.code_run.running": "Выполняет код",
+  "agent.code_run.done": "Код выполнен",
+  "agent.code_run.calls": "{count, plural, one {# вызов инструмента} few {# вызова инструментов} many {# вызовов инструментов} other {# вызова инструментов}}",
+  "agent.code_run.calls_label": "Вызовы инструментов из кода",
+  "settings.agent.code_mode.label": "Режим кода",
+  "settings.agent.code_mode.description": "Агент запускает несколько инструментов вместе из кода, и в контекст чата попадает только вывод. Не действует для моделей CLI."
 }

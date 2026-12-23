@@ -9,6 +9,8 @@ export interface UserPrefs {
   wizardCodeAssist: CodeAssistDefault;
   wizardSplitMode: SplitModeDefault;
   agentTrustMode: ChatMode | LegacyTrustMode;
+  // Whether the agent may call its tools from a script (code mode).
+  agentCodeMode: boolean;
   // The Mac app's last composer pick that a message used (agent panel):
   // a model id, or null for the catalog's default. New
   // conversations start on it; see composerSeed.
@@ -70,6 +72,7 @@ export const PREF_KEYS: Record<keyof UserPrefs, string> = {
   wizardCodeAssist: "app.prefs.wizard.code-assist",
   wizardSplitMode: "app.prefs.wizard.split-mode",
   agentTrustMode: "app.prefs.agent.trust-mode",
+  agentCodeMode: "app.prefs.agent.code-mode",
   composerModel: "app.prefs.composer.model",
   composerEffort: "app.prefs.composer.effort",
   optimizerEngine: "app.prefs.optimizer.engine",
@@ -81,6 +84,7 @@ export const DEFAULT_PREFS: UserPrefs = {
   wizardCodeAssist: "auto",
   wizardSplitMode: "auto",
   agentTrustMode: "supervised",
+  agentCodeMode: false,
   // The backend runs the catalog's best-value default, which moves with
   // live prices and benchmarks.
   composerModel: null,
@@ -109,6 +113,8 @@ export function readPref<K extends keyof UserPrefs>(key: K): UserPrefs[K] {
     // A saved trust mode from before SKY-1293 reads as its new mode.
     if (key === "agentTrustMode" && typeof value === "string" && Object.hasOwn(LEGACY_CHAT_MODES, value))
       return LEGACY_CHAT_MODES[value as LegacyTrustMode] as UserPrefs[K];
+    // The turn request takes only a boolean here, so a damaged value must not reach it.
+    if (key === "agentCodeMode") return (value === true) as UserPrefs[K];
     return value as UserPrefs[K];
   } catch {
     return DEFAULT_PREFS[key];

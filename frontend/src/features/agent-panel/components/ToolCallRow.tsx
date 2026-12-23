@@ -304,7 +304,7 @@ export function formatElapsed(ms: number): string {
 }
 
 /** A call's elapsed time, ticking each second while it runs; null for no call. */
-function useElapsedMs(call: AgentToolCall | null): number | null {
+export function useElapsedMs(call: AgentToolCall | null): number | null {
   const running = call?.status === "running";
   const [now, setNow] = React.useState(() => Date.now());
   React.useEffect(() => {
@@ -317,7 +317,7 @@ function useElapsedMs(call: AgentToolCall | null): number | null {
   return end === null ? null : end - call.startedAt;
 }
 
-function Section({ label, children }: { label: string; children: React.ReactNode }) {
+export function Section({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="min-w-0">
       <div className="mb-1 text-[0.6875rem]/[1.55] font-medium text-muted-foreground/70">
@@ -328,7 +328,7 @@ function Section({ label, children }: { label: string; children: React.ReactNode
   );
 }
 
-function ResultBody({ result, isError }: { result: unknown; isError: boolean }) {
+export function ResultBody({ result, isError }: { result: unknown; isError: boolean }) {
   if (typeof result === "string") {
     const trimmed = result.trim();
     if (!trimmed) {

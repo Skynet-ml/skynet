@@ -1818,7 +1818,7 @@
   "app.shell.search.kw.security": "sécurité double authentification authentificateur codes de récupération clés d'accès codes par e-mail connexion security 2FA TOTP recovery passkey login",
   "app.shell.search.kw.storage": "stockage fichiers espace quota utilisation supprimer nettoyer storage files quota",
   "app.shell.search.kw.usage": "utilisation dépenses coût dollars dépensés jetons exécutions par modèle activité usage spend cost tokens",
-  "app.shell.search.kw.wizard": "optimisation assistant génération de code jeu de données découpage modèles optimization wizard split pip models",
+  "app.shell.search.kw.wizard": "optimisation assistant génération de code jeu de données découpage modèles optimization wizard split pip models mode code code mode",
   "app.submit.title": "Nouvelle optimisation",
   "auth.halo.agent_harnesses": "Harnais d’agents",
   "auth.halo.antenna_design": "Conception d’antennes",
@@ -5205,5 +5205,11 @@
   "agent.browser.using_tab": "{term.appName} utilise cette page.",
   "agent.browser.take_over": "Reprendre la main",
   "agent.browser.stop_agent": "Arrêter",
-  "agent.terminal.name": "Terminal {n}"
+  "agent.terminal.name": "Terminal {n}",
+  "agent.code_run.running": "Exécution du code",
+  "agent.code_run.done": "Code exécuté",
+  "agent.code_run.calls": "{count, plural, one {# appel d’outil} other {# appels d’outils}}",
+  "agent.code_run.calls_label": "Appels d’outils depuis le code",
+  "settings.agent.code_mode.label": "Mode code",
+  "settings.agent.code_mode.description": "L’agent exécute plusieurs outils ensemble depuis du code, et seule la sortie entre dans le contexte de la discussion. Ne s’applique pas aux modèles CLI."
 }
