@@ -428,12 +428,15 @@ def test_a_local_folder_file_is_read_in_parts(tmp_path: Path) -> None:
     assert browser.read_repo_file("big.py", start_line=401) == "\n".join(f" {n} line {n}" for n in range(401, 451))
 
 
-async def _early_local_read(root: Path, change: Callable[[], None]) -> tuple[Any, LocalFolderBrowser, EarlyCalls]:
-    """Read ``a.txt`` early, change the folder with no sign in the turn, then make the real call.
+async def _early_local_read(
+    root: Path, change: Callable[[], None], path: str = "a.txt"
+) -> tuple[Any, LocalFolderBrowser, EarlyCalls]:
+    """Read a file early, change the folder with no sign in the turn, then make the real call.
 
     Args:
         root: The folder.
         change: Changes the folder between the early read and its use.
+        path: The file; it holds ``old``.
 
     Returns:
         What the model reads, the folder browser and the turn's early calls.
@@ -452,7 +455,7 @@ async def _early_local_read(root: Path, change: Callable[[], None]) -> tuple[Any
         """
         return browser.read_repo_file(**args)
 
-    args = {"path": "a.txt"}
+    args = {"path": path}
     calls = EarlyCalls(run, ["read_repo_file"])
     guess = calls.guess("reply", "read_repo_file", args)
     assert guess is not None
@@ -536,6 +539,25 @@ async def test_an_early_read_is_not_used_after_another_writer(tmp_path: Path, ch
     value, browser, _ = await _early_local_read(root, lambda: change(root / "a.txt"))
     assert value == "   1 new"
     assert browser._reads == 1
+
+
+@pytest.mark.usefixtures("local_mode")
+async def test_an_early_read_is_not_used_after_its_folder_became_a_link(tmp_path: Path) -> None:
+    """The file keeps its inode, size and times when its folder moves away, but the read never follows the link.
+
+    Args:
+        tmp_path: Holds the folder, and the place outside it.
+    """
+    root = _folder(tmp_path / "project", {"src/a.txt": "old\n"})
+
+    def move() -> None:
+        """Move the parent folder out and put a link to it in its place."""
+        (root / "src").rename(tmp_path / "moved")
+        (root / "src").symlink_to(tmp_path / "moved", target_is_directory=True)
+
+    value, browser, calls = await _early_local_read(root, move, "src/a.txt")
+    assert "goes through a link" in value["error"]
+    assert (browser._reads, calls.hits) == (1, 0)
 
 
 @pytest.mark.usefixtures("local_mode")

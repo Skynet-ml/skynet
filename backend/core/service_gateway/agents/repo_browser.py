@@ -828,10 +828,12 @@ class LocalFolderBrowser(RepoBrowser):
             path: File path from the folder root.
 
         Returns:
-            The state, or ``None`` when no file is there.
+            The state, or ``None`` when the read itself could not open the file.
         """
         try:
-            stat = (self.root / path).lstat()
+            # Opened as the read opens it: a parent folder that became a link must not give the old file's state.
+            with open_no_follow(self.root, path) as handle:
+                stat = os.fstat(handle.fileno())
         except (OSError, ValueError):
             return None
         # A tool can put the size and the modified time back, but not the inode's change time.
@@ -853,7 +855,7 @@ class LocalFolderBrowser(RepoBrowser):
             before = self._file_state(clean)
             # The user, another chat or a command that still runs can change the file with no sign in this
             # turn. This check comes before the ones of the read itself, so a refused read is not counted.
-            on_use(lambda: self._file_state(clean) == before)
+            on_use(lambda: before is not None and self._file_state(clean) == before)
         return super().read_repo_file(path, start_line, limit)
 
     def _header(self) -> str:
