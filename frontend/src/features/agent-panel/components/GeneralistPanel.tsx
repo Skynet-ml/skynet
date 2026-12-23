@@ -2331,7 +2331,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                 }
                                 onClose={close}
                                 busy={activeBusy || turnFollows}
-                                compacting={compacting}
                                 webChat={webChat}
                                 stageDataset={stageDataset}
                                 wizard={wizardCtx}

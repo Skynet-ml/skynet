@@ -72,7 +72,6 @@ export function EditMessageComposer({
   onSave,
   onClose,
   busy,
-  compacting,
   webChat,
   stageDataset,
   wizard,
@@ -89,7 +88,6 @@ export function EditMessageComposer({
   onClose: () => void;
   /** A turn runs or waits, so the edit cannot go yet. */
   busy: boolean;
-  compacting: boolean;
   webChat: boolean;
   stageDataset: (dataset: ConfirmedDataset) => Promise<string | undefined>;
   wizard: ReturnType<typeof useWizardStateOptional>;
@@ -133,7 +131,8 @@ export function EditMessageComposer({
       lineComments: comments,
       modelTags,
       unclearModel,
-      compacting,
+      // The send of an edit cancels a /compact, so nothing waits for it.
+      compacting: false,
     });
     if (!turn) return;
     const override = datasetDraft.uploadOverride(draft);

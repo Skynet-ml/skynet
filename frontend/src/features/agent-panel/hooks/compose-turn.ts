@@ -37,7 +37,7 @@ export function composeTurn({
   modelTags: readonly ModelTag[];
   /** The first tag whose model or effort is not available, as written. */
   unclearModel: string | null;
-  /** Whether a manual /compact runs. */
+  /** Whether the turn would wait for a manual /compact, in the chat's text-only queue. */
   compacting: boolean;
 }): ComposedTurn | null {
   const trimmed = draft.trim();

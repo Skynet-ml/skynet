@@ -183,7 +183,6 @@ async function mountChat(
               }}
               onClose={close}
               busy={busy}
-              compacting={false}
               webChat={false}
               stageDataset={async () => "staged"}
               wizard={null}
@@ -772,7 +771,7 @@ void test("a saved edit deletes no file, also after the chat closes", async () =
 });
 
 /** An edit with a pasted dataset, and a wizard that records what the edit writes. */
-async function mountDatasetEdit() {
+async function mountDatasetEdit(over: Parameters<typeof mountChat>[1] = {}) {
   const writes: string[] = [];
   const handed: unknown[] = [];
   const onHanded = (e: Event) => handed.push((e as CustomEvent).detail);
@@ -786,6 +785,7 @@ async function mountDatasetEdit() {
         setField: (key: string) => writes.push(`set ${key}`),
         clearField: (key: string) => writes.push(`clear ${key}`),
       } as never,
+      ...over,
     },
   );
   await chat.paste([new File(["q,a\n1,2\n"], "rows.csv", { type: "text/csv" })]);
@@ -826,6 +826,50 @@ void test("an accepted Save applies the edit's dataset once", async () => {
     await chat.unmount();
   }
 });
+
+// Only the chat's own composer waits for a /compact; an edit cancels it.
+for (const compacting of [false, true]) {
+  const when = compacting ? "during a /compact" : "with no /compact";
+  // The edit has no such prop, so this fails if it takes one again.
+  const over = { compacting } as Parameters<typeof mountChat>[1];
+  const kinds: Record<string, Partial<AgentMessage>> = {
+    text: { content: "look" },
+    image: { content: "look", media: [image("old")] },
+    tag: { content: "ask @GPT\u00a0High", modelTags: [gptHigh] },
+  };
+  for (const [kind, message] of Object.entries(kinds)) {
+    void test(`an edit with ${kind} goes once ${when}`, async () => {
+      const chat = await mountChat(message, over);
+      try {
+        await chat.type(`${message.content} again`);
+        await chat.press("Enter");
+        assert.deepEqual(notes, []);
+        assert.equal(chat.saved.length, 1);
+        assert.equal(chat.saved[0]!.content, `${message.content} again`);
+        assert.deepEqual(
+          chat.saved[0]!.options.media?.map((m) => m.id),
+          message.media?.map((m) => m.id),
+        );
+        assert.deepEqual(chat.saved[0]!.options.modelTags, message.modelTags);
+        assert.equal(chat.form(), null);
+      } finally {
+        await chat.unmount();
+      }
+    });
+  }
+  void test(`an edit with a dataset goes once ${when}`, async () => {
+    const chat = await mountDatasetEdit(over);
+    try {
+      await chat.press("Enter");
+      await flush();
+      assert.equal(chat.saved.length, 1);
+      assert.deepEqual(chat.saved[0]!.options.override, stagedOverride);
+      assert.equal(chat.handed.length, 1);
+    } finally {
+      await chat.unmount();
+    }
+  });
+}
 
 void test("a Save that the send itself refuses, as after a model change, keeps the dataset for the next Save", async () => {
   const chat = await mountDatasetEdit();
