@@ -2053,6 +2053,24 @@ class AgentScratchFileModel(Base):
     )
 
 
+# What a chat's scripts leave behind in code mode: the memory of their machine
+# (the row with an empty name) and the full text of results that were cut.
+class AgentCodeStateModel(Base):
+    __tablename__ = "agent_code_state"
+
+    conversation_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("agent_conversations.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    name: Mapped[str] = mapped_column(String(200), primary_key=True)
+    key: Mapped[str] = mapped_column(String(200), nullable=False)
+    data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC), index=True
+    )
+
+
 class AgentMessageModel(Base):
     """Single turn inside an :class:`AgentConversationModel`.
 

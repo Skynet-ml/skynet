@@ -63,7 +63,7 @@ from dspy.utils.exceptions import format_error_for_lm
 from ...billing.model_dispatch import mark_lm_prompt_cache
 from .agent_program import SUBMIT_TOOL, AgentProgram, AppendOnlyChatAdapter
 from .code import ModelToolsUnsupportedError, _extract_reasoning_token
-from .code_mode import CodeMode
+from .code_mode import RUN_CODE_TOOL, CodeMode
 from .deferred_tools import CORE_TOOLS, SEARCH_TOOL, DeferredTools, search_text
 from .pi_bridge import (
     ARGS_PATCH_INTERVAL,
@@ -833,7 +833,13 @@ class ReactOnPi:
         self.code_mode = code_mode
         if code_mode is not None:
             specs = [spec["function"] for spec in self._lm_kwargs.get("tools") or []]
-            code_mode.bind([spec for spec in specs if spec["name"] in react.tools], self._run_nested, self._offer_code)
+            code_mode.bind(
+                [spec for spec in specs if spec["name"] in react.tools],
+                self._run_nested,
+                self._offer_code,
+                images=self.image_input,
+                ran_before=RUN_CODE_TOOL in self._used,
+            )
         self._steers: list[tuple[int, dict[str, Any]]] = []
         self._calls = 0
         self._forcing = False
@@ -889,11 +895,8 @@ class ReactOnPi:
         Returns:
             The tool's value.
         """
-        tool = self._react.tools[name]
-        if name in CONCURRENT_TOOLS:
-            return await _in_thread(tool, args, own_thread=True)
-        async with self._lock:
-            return await _in_thread(tool, args)
+        # No lock: code mode keeps apart the calls that change the same thing.
+        return await _in_thread(self._react.tools[name], args, own_thread=True)
 
     async def code_step(self, body: dict[str, Any]) -> dict[str, Any]:
         """Answer one request of the code-mode extension.
@@ -1090,6 +1093,8 @@ class ReactOnPi:
             OpenAI stream chunks as JSON strings.
         """
         self._calls += 1
+        if self.code_mode is not None:
+            self.code_mode.new_reply()
         raw = body.get("messages") or []
         first_user = next((i for i, message in enumerate(raw) if message.get("role") == "user"), len(raw))
         tail = []
@@ -1370,6 +1375,7 @@ async def run_react_program_on_pi(
     input_field: str,
     binary: str,
     emit: Callable[[dict[str, Any]], None] | None = None,
+    code_mode: CodeMode | None = None,
 ) -> dict[str, Any] | str:
     """Run a program with several outputs on Pi, by default with nothing streamed to the user.
 
@@ -1381,6 +1387,7 @@ async def run_react_program_on_pi(
         binary: The ``pi`` executable.
         emit: Gets the turn's stream events, as a subagent's transcript does;
             ``None`` drops them.
+        code_mode: The program's ``run_code`` tool, or ``None`` when code mode is off.
 
     Returns:
         The accepted ``submit`` outputs, from a forced ``submit`` when the
@@ -1396,6 +1403,7 @@ async def run_react_program_on_pi(
         binary=binary,
         pending_skip=frozenset(),
         steer_inbox=None,
+        code_mode=code_mode,
     )
     if handlers.outputs is not None:
         return handlers.outputs
@@ -1453,7 +1461,7 @@ async def _run_program(
         )
     finally:
         if code_mode is not None:
-            code_mode.close()
+            await code_mode.close()
     # A single output is the final text itself; with several, plain text would
     # leave the other fields empty. A turn that ends with no text has no reply
     # at all, so it also gets the forced submit: some models end a step after

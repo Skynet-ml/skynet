@@ -38,6 +38,7 @@ import hashlib
 import inspect
 import json
 import logging
+import posixpath
 import re
 import tempfile
 import threading
@@ -78,6 +79,7 @@ from ...models import ModelConfig
 from ...models.blackbox import LOCAL_REPO_PROVIDER
 from ...models.unified import MIN_PAIRS_FOR_HELD_OUT
 from ...storage.artifacts import ArtifactJobStore, ArtifactStore
+from ...storage.code_state import CodeState
 from ...storage.models import AgentApprovalModel
 from ...storage.scratch_files import ScratchFiles
 from ..language_models import (
@@ -107,7 +109,7 @@ from .auto_review import AutoReviewer
 from .browser_tools import BROWSER_TOOLS, browser_needs_approval, browser_tools, read_control
 from .cli_turn import CLI_SESSION_FILE, CliTurnSettings, TurnInterruptedError, run_host_cli_turn
 from .code import _agent_error_payload, _format_agent_error, _reply_language, _require_answer
-from .code_mode import CodeMode, observe_calls
+from .code_mode import EVERYTHING, RUN_CODE_TOOL, CodeMode, observe_calls, one_decision
 from .compaction import IMAGE_TOKENS, compact_threshold, context_rows, split_system_and_tools
 from .computer_tools import COMPUTER_TOOLS, computer_available, computer_needs_approval, computer_tools
 from .conduct import with_conduct
@@ -155,7 +157,6 @@ from .secret_manage import (
 )
 from .secret_request import SECRET_REQUEST_TOOL, secret_request_problem, secret_request_result, secret_request_tool
 from .skills import (
-    SKILL_TOOL,
     discover_skills,
     listed_skills,
     mentioned_skills,
@@ -430,6 +431,8 @@ _NO_CHAT_RULE_TOOLS: frozenset[str] = frozenset(
         "launch_optimization",
         # Each save reads a different secret, so each one asks on its own.
         SAVE_SECRET_FROM_COMMAND_TOOL,
+        # The user decides on one script; the next one can do something else.
+        RUN_CODE_TOOL,
         # Each delete or host change names a different secret, so each one asks on its own.
         DELETE_SAVED_SECRET_TOOL,
         SET_SECRET_HOSTS_TOOL,
@@ -1314,6 +1317,73 @@ class _ApprovalGatedTool:
                 future.cancel()
                 raise RuntimeError(f"The agent turn stopped before {self._tool_name} finished")
 
+    async def _ask_user(self, call_id: str, arguments: dict[str, Any], *, denied: bool) -> tuple[bool, str]:
+        """Show the approval card and wait for the user's decision.
+
+        Args:
+            call_id: The call's id.
+            arguments: What the card shows, with every host that a saved secret goes to.
+            denied: Whether the auto-review denied the call.
+
+        Returns:
+            Whether the user approved, and the note that they wrote with a decline.
+
+        Raises:
+            asyncio.CancelledError: If the turn or the script stops first.
+        """
+        async with one_decision():
+            if self._tool_name in self._authoring_flag.chat_allowed and self._rule_allowed():
+                # The user allowed the tool for this chat while this call waited for its turn to ask.
+                return True, ""
+            pending_key = approval_key(call_id, self._approval_owner)
+            fut = self._registry.register(pending_key)
+            pending: dict[str, Any] = {
+                "id": call_id,
+                "tool": self._tool_name,
+                "arguments": arguments,
+                "chat_rule": self._rule_allowed(),
+            }
+            if denied:
+                pending["auto_review"] = {"denied": True}
+            self._emit({"event": "pending_approval", "data": pending})
+            try:
+                # Bounded wait racing the local future against the durable
+                # store — see ApprovalRegistry.wait_for_decision.
+                approved = await self._registry.wait_for_decision(pending_key, fut)
+            except asyncio.CancelledError:
+                self._registry.cancel(pending_key)
+                self._emit(
+                    {
+                        "event": "tool_end",
+                        "data": {
+                            "id": call_id,
+                            "tool": self._tool_name,
+                            "status": "error",
+                            "result": "cancelled",
+                        },
+                    }
+                )
+                raise
+            choice = await asyncio.to_thread(take_approval_choice, self._approval_owner, call_id)
+            scope = "conversation" if approved and choice.scope == "conversation" else "once"
+            if scope == "conversation" and self._rule_allowed():
+                self._authoring_flag.chat_allowed.add(self._tool_name)
+            else:
+                scope = "once"
+            note = "" if approved else choice.note
+            resolved: dict[str, Any] = {
+                "id": call_id,
+                "tool": self._tool_name,
+                "approved": approved,
+                "scope": scope,
+            }
+            if note:
+                resolved["note"] = note
+            if denied:
+                resolved["auto_review_denied"] = True
+            self._emit({"event": "approval_resolved", "data": resolved})
+            return approved, note
+
     async def _async_body(self, *args: Any, **kwargs: Any) -> Any:
         """Run the wrapped tool, emitting approval and lifecycle events.
 
@@ -1439,7 +1509,6 @@ class _ApprovalGatedTool:
                     }
                 )
                 return problem
-            pending_key = approval_key(call_id, self._approval_owner)
             # An injected policy must not be able to wave a protected
             # settings action through.
             save_hosts = await self._secret_save_hosts(kwargs)
@@ -1497,53 +1566,9 @@ class _ApprovalGatedTool:
                 )
                 return USER_AWAY
             if gated:
-                fut = self._registry.register(pending_key)
-                pending: dict[str, Any] = {
-                    "id": call_id,
-                    "tool": self._tool_name,
-                    # The card shows every host that the saved value goes to, not only the new one.
-                    "arguments": {**kwargs, "hosts": list(save_hosts)} if save_hosts else kwargs,
-                    "chat_rule": self._rule_allowed(),
-                }
-                if denied:
-                    pending["auto_review"] = {"denied": True}
-                self._emit({"event": "pending_approval", "data": pending})
-                try:
-                    # Bounded wait racing the local future against the durable
-                    # store — see ApprovalRegistry.wait_for_decision.
-                    approved = await self._registry.wait_for_decision(pending_key, fut)
-                except asyncio.CancelledError:
-                    self._registry.cancel(pending_key)
-                    self._emit(
-                        {
-                            "event": "tool_end",
-                            "data": {
-                                "id": call_id,
-                                "tool": self._tool_name,
-                                "status": "error",
-                                "result": "cancelled",
-                            },
-                        }
-                    )
-                    raise
-                choice = await asyncio.to_thread(take_approval_choice, self._approval_owner, call_id)
-                scope = "conversation" if approved and choice.scope == "conversation" else "once"
-                if scope == "conversation" and self._rule_allowed():
-                    self._authoring_flag.chat_allowed.add(self._tool_name)
-                else:
-                    scope = "once"
-                note = "" if approved else choice.note
-                resolved: dict[str, Any] = {
-                    "id": call_id,
-                    "tool": self._tool_name,
-                    "approved": approved,
-                    "scope": scope,
-                }
-                if note:
-                    resolved["note"] = note
-                if denied:
-                    resolved["auto_review_denied"] = True
-                self._emit({"event": "approval_resolved", "data": resolved})
+                approved, note = await self._ask_user(
+                    call_id, {**kwargs, "hosts": list(save_hosts)} if save_hosts else kwargs, denied=denied
+                )
                 if not approved:
                     declined: Any = (
                         secret_request_result(str(kwargs.get("name")), saved=False)
@@ -4967,29 +4992,64 @@ SUBAGENT_EXCLUDED_TOOLS = frozenset(
         SECRET_REQUEST_TOOL,
     }
 )
-# These draw a card of their own in the chat (SKY-1390). A call inside a script has no card, so the
-# user would lose the artifact's pane and live draft, the job's Stop or the link to the run.
-_CARD_TOOLS = frozenset(
-    {
-        "create_artifact",
-        "rewrite_artifact",
-        "update_artifact",
-        "job_start",
-        "start_optimization",
-        "submit_unified_run_optimize_post",
-    }
-)
-# Tools that the model calls itself, never from a code-mode script. They ask the user, move the
-# chat, give the model text or images to read, or have a card of their own in the chat.
+# Tools that the model calls itself, never from a code-mode script (SKY-1390).
+# * ``ask_user`` and the dataset requests: the answer is the user's next message, after the script.
+# * ``use_folder``: the turn must end after it, because the chat moves with the next turn.
+# * The browser and the screen: the model must see each step before it picks the next.
 _NO_SCRIPT_TOOLS = (
-    frozenset({"submit", SUBAGENT_TOOL, SKILL_TOOL})
-    | SUBAGENT_EXCLUDED_TOOLS
-    | _ASKS_USER_TOOLS
-    | _ALWAYS_CONFIRM_TOOLS
-    | _CARD_TOOLS
+    frozenset(
+        {
+            "submit",
+            ASK_USER_TOOL,
+            USE_FOLDER_TOOL,
+            "request_user_dataset_datasets_request_upload_post",
+            "request_user_dataset_from_library",
+            "request_access",
+            "request_full_control",
+            "read_clipboard",
+            "write_clipboard",
+        }
+    )
     | BROWSER_TOOLS
     | COMPUTER_TOOLS
 )
+# Calls of a script overlap, so those that read and then change the same part of the turn wait for each other.
+_WIZARD_CHANGE_TOOLS = _WIZARD_PATCH_TOOLS | {
+    "update_wizard_state",
+    WRITE_FILE_TOOL,
+    EDIT_FILE_TOOL,
+    GITHUB_CREATE_REPO_TOOL,
+    "start_optimization",
+    "launch_optimization",
+    REQUEST_FOLDER_TOOL,
+    SECRET_REQUEST_TOOL,
+    SHARE_PLAN_TOOL,
+    TODO_WRITE_TOOL,
+}
+
+
+def _script_resource(name: str, args: dict[str, Any]) -> str | None:
+    """Name what a script's call changes that another call could change at the same time.
+
+    Args:
+        name: The tool.
+        args: Its arguments.
+
+    Returns:
+        A name that such calls share, ``EVERYTHING`` for a call that must run alone, or ``None``.
+    """
+    if name == SET_ENVIRONMENT_TOOL:
+        # The other tools read the folder or repository that it replaces.
+        return EVERYTHING
+    if name in _WIZARD_CHANGE_TOOLS:
+        return "wizard"
+    if name in (WRITE_SCRATCH_TOOL, EDIT_SCRATCH_TOOL):
+        return f"scratch:{posixpath.normpath(str(args.get('path')))}"
+    if name in ("update_artifact", "rewrite_artifact"):
+        return f"artifact:{args.get('artifact_id')}"
+    return None
+
+
 # A subagent works in the folder its parent chose, so it reports a home folder instead of moving the chat.
 _SUBAGENT_SCRATCH_SHELL_PROMPT = SCRATCH_SHELL_PROMPT.replace(
     f"call {USE_FOLDER_TOOL} for that folder first.", "say so in your report, so your parent can pick that folder."
@@ -6510,6 +6570,61 @@ async def _drive_generalist_agent(
             except TurnInterruptedError as stop:
                 return stop.reply
 
+        async def review_script(run: str, description: str, code: str) -> str:
+            """Let Auto check a whole script before it runs; each of its calls still gets its own check.
+
+            Args:
+                run: The id of the script's row.
+                description: What the script does.
+                code: Its code.
+
+            Returns:
+                Why the script may not run, or an empty text.
+            """
+            if authoring_flag.auto_review is None:
+                return ""
+            arguments = {"description": description, "code": code}
+            verdict = await authoring_flag.auto_review.review(RUN_CODE_TOOL, arguments)
+            if verdict is not None and verdict.allowed:
+                return ""
+            if authoring_flag.away:
+                return USER_AWAY
+            gate = _ApprovalGatedTool(
+                original=lambda: None,
+                tool_name=RUN_CODE_TOOL,
+                trust_mode=trust_mode,
+                registry=registry,
+                # The script ends its own row.
+                emit=lambda event: None if event["event"] == "tool_end" else emit(event),
+                outer_loop=outer_loop,
+                authoring_flag=authoring_flag,
+                approval_owner=approval_owner,
+            )
+            decision = gate._ask_user(run, arguments, denied=verdict is not None)
+            # The approval registry belongs to the turn's loop, and a script's steps run on another one.
+            approved, note = await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(decision, outer_loop))
+            return "" if approved else declined_result(note)
+
+        def script_tool(script_emit: Callable[[dict], None], store: CodeState | None = None) -> CodeMode:
+            """Build the ``run_code`` tool of the chat or of one subagent.
+
+            Args:
+                script_emit: Sends one stream event of its scripts.
+                store: Keeps the variables between turns, or ``None``.
+
+            Returns:
+                The tool.
+            """
+            return CodeMode(
+                script_emit,
+                _NO_SCRIPT_TOOLS,
+                connectors={tool.name for tool in account_connectors.tools if tool.name},
+                resource=_script_resource,
+                review=review_script,
+                store=store,
+                local=settings.local_mode,
+            )
+
         if subagents is not None and subagent_lm is not None and screen is None:
             dspy_tools.append(
                 subagent_tool(
@@ -6523,6 +6638,7 @@ async def _drive_generalist_agent(
                     environment=subagent_notes,
                     owner=approval_owner,
                     run_cli=run_cli_subagent if settings.local_mode else None,
+                    code_mode=script_tool if code_mode else None,
                 )
             )
         # The Mac app's built-in browser; it is there only while the desktop app serves it.
@@ -6567,7 +6683,7 @@ async def _drive_generalist_agent(
             {
                 "event": "turn_metadata",
                 "data": {
-                    "allowed_tools": sorted(t.name for t in dspy_tools),
+                    "allowed_tools": sorted(str(t.name) for t in dspy_tools),
                     "tool_schema_hashes": {tool.name: hash_tool_schema(tool) for tool in dspy_tools},
                 },
             }
@@ -6684,7 +6800,14 @@ async def _drive_generalist_agent(
                         pending_skip=_PENDING_SKIP,
                         steer_inbox=inbox,
                         # A setup screen has a few tools and needs none of this.
-                        code_mode=CodeMode(emit, _NO_SCRIPT_TOOLS) if code_mode and screen is None else None,
+                        code_mode=script_tool(
+                            emit,
+                            CodeState(feedback_target.engine, feedback_target.conversation_id)
+                            if feedback_target
+                            else None,
+                        )
+                        if code_mode and screen is None
+                        else None,
                     )
                 finally:
                     PI_CONTEXT_WINDOW.reset(window_token)
