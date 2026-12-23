@@ -20,6 +20,7 @@ import { useIsWideViewport } from "../hooks/use-wide-viewport";
 import { pickerRows } from "../lib/facet-options";
 import { DATE_PRESETS, lastDaysRange, matchingPreset } from "../lib/date-range";
 import { engineDisplayName } from "../lib/format";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 /** A field in the panel; the facet dimensions plus the date range. */
 export type DrawerField = FacetDimension | "date";
@@ -165,14 +166,16 @@ function FiltersPanel({
     <div className="flex h-full min-h-0 flex-col">
       <div className={cn("flex flex-row items-center justify-between gap-3 pt-5 pb-3", gutter)}>
         <SheetTitle>{msg("explore.filters.title")}</SheetTitle>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label={msg("explore.filters.close")}
-          className="close-button shrink-0"
-        >
-          <X aria-hidden="true" />
-        </button>
+        <TooltipButton tooltip={msg("explore.filters.close")}>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={msg("explore.filters.close")}
+            className="close-button shrink-0"
+          >
+            <X aria-hidden="true" />
+          </button>
+        </TooltipButton>
       </div>
 
       <div className={cn("flex-1 overflow-y-auto pb-4", gutter)}>
@@ -404,14 +407,16 @@ function FieldRow({
           {count > 1 && <CountPill className="shrink-0">{numberFormat.format(count)}</CountPill>}
         </button>
         {onClear && (
-          <button
-            type="button"
-            onClick={onClear}
-            aria-label={msg("explore.filters.picker.clear")}
-            className="close-button [--close-btn-size:20px] [--close-btn-radius:6px] [--close-btn-icon:12px] shrink-0"
-          >
-            <X aria-hidden="true" />
-          </button>
+          <TooltipButton tooltip={msg("explore.filters.picker.clear")}>
+            <button
+              type="button"
+              onClick={onClear}
+              aria-label={msg("explore.filters.picker.clear")}
+              className="close-button [--close-btn-size:20px] [--close-btn-radius:6px] [--close-btn-icon:12px] shrink-0"
+            >
+              <X aria-hidden="true" />
+            </button>
+          </TooltipButton>
         )}
         <button
           type="button"
@@ -584,17 +589,19 @@ function FacetField({
             className="h-full min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none placeholder:text-foreground/40"
           />
           {searching && (
-            <button
-              type="button"
-              onClick={() => {
-                onQueryChange("");
-                setHighlight(0);
-              }}
-              aria-label={msg("explore.filters.search.clear")}
-              className="size-7 inline-flex shrink-0 cursor-pointer items-center justify-center rounded-lg text-foreground/55 transition-[background-color,color] hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
-            >
-              <X className="size-3.5" aria-hidden="true" />
-            </button>
+            <TooltipButton tooltip={msg("explore.filters.search.clear")}>
+              <button
+                type="button"
+                onClick={() => {
+                  onQueryChange("");
+                  setHighlight(0);
+                }}
+                aria-label={msg("explore.filters.search.clear")}
+                className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 size-7 inline-flex shrink-0 cursor-pointer items-center justify-center rounded-lg text-foreground/55 transition-[background-color,color] duration-150 ease-out hover:bg-accent motion-reduce:transition-none hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+              >
+                <X className="size-3.5 group-hover/btn:rotate-90" aria-hidden="true" />
+              </button>
+            </TooltipButton>
           )}
         </div>
 

@@ -23,6 +23,7 @@ import {
   ResetColumnsButton,
 } from "@/shared/ui/excel-filter";
 import { ExportTableMenu } from "@/shared/ui/export-table-menu";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { FadeIn } from "@/shared/ui/motion";
 import { Segmented } from "@/shared/ui/segmented";
 import { formatMsg, msg } from "@/shared/lib/messages";
@@ -299,8 +300,9 @@ export function LogsTab({
       </FadeIn>
       {filtered.length === 0 ? (
         <EmptyState
-          variant="list"
+          variant={logs.length === 0 ? "page" : "list"}
           icon={Scroll}
+          iconWrap={logs.length === 0 ? "tile" : "none"}
           title={
             logs.length === 0
               ? msg("auto.features.optimizations.components.logstab.2")
@@ -310,6 +312,7 @@ export function LogsTab({
                 ? msg("optimizations.logs.verbosity.empty_quiet")
                 : msg("optimizations.logs.verbosity.empty_filtered")
           }
+          description={logs.length === 0 ? msg("optimizations.logs.empty_body") : undefined}
         />
       ) : (
         <Card>
@@ -657,6 +660,13 @@ export function LogsTab({
                               </div>
                               <span data-log-message>{log.message}</span>
                               {hasFields && (
+                                <TooltipButton
+                                  tooltip={
+                                    fieldsOpen
+                                      ? msg("optimizations.logs.fields.hide")
+                                      : msg("optimizations.logs.fields.show")
+                                  }
+                                >
                                 <button
                                   type="button"
                                   aria-expanded={fieldsOpen}
@@ -669,13 +679,14 @@ export function LogsTab({
                                     e.stopPropagation();
                                     toggleFields(rowKey);
                                   }}
-                                  className="ms-1.5 inline-flex size-5 cursor-pointer items-center justify-center rounded align-middle text-muted-foreground transition-colors duration-150 hover:bg-muted hover:text-foreground"
+                                  className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 ms-1.5 inline-flex size-5 cursor-pointer items-center justify-center rounded align-middle text-muted-foreground transition-colors duration-150 ease-out hover:bg-muted hover:text-foreground motion-reduce:transition-none"
                                 >
                                   <CaretRight
-                                    className={`size-3 transition-transform duration-150 rtl:-scale-x-100 ${fieldsOpen ? "rotate-90 rtl:-rotate-90" : ""}`}
+                                    className={`size-3 transition-transform duration-150 rtl:-scale-x-100 ${fieldsOpen ? "rotate-90 rtl:-rotate-90" : "group-hover/btn:translate-x-0.5 rtl:group-hover/btn:-translate-x-0.5"}`}
                                     aria-hidden="true"
                                   />
                                 </button>
+                                </TooltipButton>
                               )}
                             </TableCell>
                           </TableRow>

@@ -263,6 +263,19 @@ test("Enter and Tab queue while a turn runs, Cmd/Ctrl+Enter steers, Shift+Enter 
   assert.equal(midTurnKeyAction(key("Enter", { shiftKey: true }), ctx), null);
 });
 
+test("the Settings choices for the send key and for follow-ups change what the keys do", () => {
+  const base = { streaming: true, draft: "hi", queuedCount: 0 };
+  const enter = (command: boolean, choice: object) =>
+    midTurnKeyAction(key("Enter", { metaKey: command }), { ...base, ...choice });
+  const steers = { followUp: "steer" as const };
+  assert.deepEqual([enter(false, steers), enter(true, steers)], ["steer", "queue"]);
+  const command = { sendKey: "mod-enter" as const };
+  assert.deepEqual([enter(false, command), enter(true, command)], [null, "queue"]);
+  const both = { ...command, ...steers };
+  assert.deepEqual([enter(false, both), enter(true, both)], [null, "steer"]);
+  assert.equal(midTurnKeyAction(key("Tab"), { ...base, ...both }), "queue");
+});
+
 test("Cmd+Enter does nothing special when idle or with an empty draft", () => {
   assert.equal(midTurnKeyAction(key("Enter", { metaKey: true }), { streaming: false, draft: "hi", queuedCount: 0 }), null);
   assert.equal(midTurnKeyAction(key("Enter", { metaKey: true }), { streaming: true, draft: " ", queuedCount: 0 }), null);

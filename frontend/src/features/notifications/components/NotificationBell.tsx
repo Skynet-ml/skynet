@@ -25,7 +25,7 @@ import { itemLine, type FactFormatters } from "../lib/catalog";
 import { EVENT_ICONS } from "./icons";
 
 const ICON_BUTTON =
-  "relative inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors duration-150 cursor-pointer hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 disabled:cursor-not-allowed disabled:opacity-40 any-pointer-coarse:size-11";
+  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 relative inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors duration-150 ease-out motion-reduce:transition-none cursor-pointer hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 disabled:cursor-not-allowed disabled:opacity-40 any-pointer-coarse:size-11";
 
 const TABS: ReadonlyArray<{
   value: NotificationTab;
@@ -142,18 +142,20 @@ function ItemRow({
           )}
         </span>
       </button>
-      <button
-        type="button"
-        aria-label={msg("notifications.remove")}
-        onClick={() => onRemove(item)}
-        className={cn(
-          ICON_BUTTON,
-          "me-2 mt-2 size-7 shrink-0 opacity-0 any-pointer-coarse:size-10 any-pointer-coarse:mt-1",
-          "group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100",
-        )}
-      >
-        <X className="size-3.5" aria-hidden="true" />
-      </button>
+      <TooltipButton tooltip={msg("notifications.remove")}>
+        <button
+          type="button"
+          aria-label={msg("notifications.remove")}
+          onClick={() => onRemove(item)}
+          className={cn(
+            ICON_BUTTON,
+            "me-2 mt-2 size-7 shrink-0 opacity-0 any-pointer-coarse:size-10 any-pointer-coarse:mt-1",
+            "group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100",
+          )}
+        >
+          <X className="size-3.5 group-hover/btn:rotate-90" aria-hidden="true" />
+        </button>
+      </TooltipButton>
     </motion.li>
   );
 }
@@ -300,14 +302,16 @@ function PanelBody({
             disabled={inbox.status !== "ready" || inbox.items.length === 0}
             onClear={inbox.clearAll}
           />
-          <button
-            type="button"
-            aria-label={msg("notifications.open_settings")}
-            onClick={onOpenSettings}
-            className={ICON_BUTTON}
-          >
-            <Gear className="size-4" aria-hidden="true" />
-          </button>
+          <TooltipButton tooltip={msg("notifications.open_settings")}>
+            <button
+              type="button"
+              aria-label={msg("notifications.open_settings")}
+              onClick={onOpenSettings}
+              className={ICON_BUTTON}
+            >
+              <Gear className="size-4" aria-hidden="true" />
+            </button>
+          </TooltipButton>
         </div>
       </div>
 
@@ -455,7 +459,9 @@ export function NotificationBell({ className }: { className?: string }) {
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+      <TooltipButton tooltip={msg("notifications.bell.label")}>
+        <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+      </TooltipButton>
       <PopoverContent
         align="end"
         // Focus the panel, not its first button: that button's tooltip would

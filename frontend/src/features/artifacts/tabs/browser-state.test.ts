@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  addressText,
+  boundsOf,
+  EMPTY_BROWSER,
+  pageLabel,
+  parseBrowserState,
+  sameBounds,
+  splitAddress,
+  tabShortcut,
+} from "./browser-state.ts";
+
+test("the desktop state is read and malformed parts are dropped", () => {
+  assert.deepEqual(parseBrowserState(null), EMPTY_BROWSER);
+  assert.deepEqual(parseBrowserState("x"), EMPTY_BROWSER);
+  const state = parseBrowserState({
+    tabs: [
+      { tabId: "tab_1", url: "https://a.test/", title: "A", active: true, loading: false },
+      { tabId: "", url: "https://b.test/" },
+      { url: "https://c.test/" },
+      null,
+      { tabId: "tab_2", url: 5, title: null, active: "yes" },
+    ],
+    canGoBack: true,
+    canGoForward: "no",
+  });
+  assert.deepEqual(state, {
+    tabs: [
+      {
+        tabId: "tab_1",
+        url: "https://a.test/",
+        title: "A",
+        active: true,
+        loading: false,
+        agent: false,
+      },
+      {
+        tabId: "tab_2",
+        url: "",
+        title: "",
+        active: false,
+        loading: false,
+        agent: false,
+      },
+    ],
+    canGoBack: true,
+    canGoForward: false,
+    driving: null,
+  });
+});
+
+test("the agent's pages and the page it drives are read", () => {
+  const tabs = [
+    { tabId: "tab_1", url: "https://a.test/", agent: true },
+    { tabId: "tab_2", url: "https://b.test/", agent: "yes" },
+  ];
+  const state = parseBrowserState({ tabs, driving: "tab_1" });
+  assert.deepEqual(
+    state.tabs.map((t) => t.agent),
+    [true, false],
+  );
+  assert.equal(state.driving, "tab_1");
+  // A driven page that is gone is not shown as driven.
+  assert.equal(parseBrowserState({ tabs, driving: "tab_9" }).driving, null);
+  assert.equal(parseBrowserState({ tabs, driving: 3 }).driving, null);
+});
+
+test("an address splits into the host and the rest, like Chrome shows it", () => {
+  assert.deepEqual(splitAddress("https://docs.test/a/b?q=1#h"), {
+    host: "docs.test",
+    rest: "/a/b?q=1#h",
+  });
+  assert.deepEqual(splitAddress("http://x.test:8080/"), { host: "x.test:8080", rest: "" });
+  assert.equal(splitAddress("about:blank"), null);
+  assert.equal(splitAddress("file:///etc/hosts"), null);
+  assert.equal(splitAddress("not a url"), null);
+});
+
+test("a page label falls back from the title to the host and the address", () => {
+  const page = {
+    tabId: "t",
+    url: "https://example.test/a",
+    title: "  ",
+    active: true,
+    loading: false,
+    agent: false,
+  };
+  assert.equal(pageLabel({ ...page, title: " Docs " }), "Docs");
+  assert.equal(pageLabel(page), "example.test");
+  assert.equal(pageLabel({ ...page, url: "about:blank" }), "about:blank");
+  assert.equal(pageLabel({ ...page, url: "" }), "");
+  assert.equal(addressText("about:blank"), "");
+  assert.equal(addressText("https://x.test/"), "https://x.test/");
+});
+
+test("the page box becomes whole-pixel bounds, or null when hidden", () => {
+  assert.deepEqual(boundsOf({ left: 10.4, top: 20.6, width: 300.9, height: 200.2 }), {
+    x: 10,
+    y: 21,
+    width: 300,
+    height: 200,
+  });
+  assert.equal(boundsOf({ left: 0, top: 0, width: 0, height: 100 }), null);
+  assert.equal(boundsOf({ left: 0, top: 0, width: 100, height: 0.5 }), null);
+  const a = { x: 1, y: 2, width: 3, height: 4 };
+  assert.ok(sameBounds(a, { ...a }));
+  assert.ok(!sameBounds(a, { ...a, x: 2 }));
+  assert.ok(sameBounds(null, null));
+  assert.ok(!sameBounds(a, null));
+});
+
+test("Chrome's tab keys map to commands", () => {
+  const key = (k: string, more: Partial<Parameters<typeof tabShortcut>[0]> = {}) =>
+    tabShortcut({ key: k, primary: true, ctrlKey: false, shiftKey: false, altKey: false, ...more });
+  assert.deepEqual(key("t"), { type: "new" });
+  assert.deepEqual(key("T", { shiftKey: true }), { type: "reopen" });
+  assert.deepEqual(key("w"), { type: "close" });
+  assert.deepEqual(key("3"), { type: "select-index", index: 3 });
+  assert.deepEqual(key("Tab", { primary: false, ctrlKey: true }), { type: "select-step", step: 1 });
+  assert.deepEqual(key("Tab", { primary: false, ctrlKey: true, shiftKey: true }), {
+    type: "select-step",
+    step: -1,
+  });
+  assert.equal(key("0"), null);
+  assert.equal(key("t", { primary: false }), null);
+  assert.equal(key("t", { altKey: true }), null);
+  assert.equal(key("W", { shiftKey: true }), null);
+  assert.equal(key("a"), null);
+});

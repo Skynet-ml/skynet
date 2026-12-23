@@ -1,0 +1,192 @@
+/* Colors and fonts from onboarding.css, so the About window matches the app. Keep the two in step. */
+@font-face {
+  font-family: "Onest Variable";
+  font-style: normal;
+  font-display: block;
+  font-weight: 100 900;
+  src: url(fonts/onest-latin-wght-normal.woff2) format("woff2-variations");
+}
+
+:root {
+  color-scheme: light;
+  --bg: #ffffff;
+  --surface-1: #ffffff;
+  --surface-3: #eeecec;
+  --text-1: #1d1b1b;
+  --text-2: #4f4949;
+  --text-3: #6b6565;
+  --primary: #c33a26;
+  --primary-hover: #d4402b;
+  --primary-fill: #ec4d36;
+  --border: #e7e4e4;
+  --font-ui: "Onest Variable", system-ui, -apple-system, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #1d1b1b;
+    --surface-1: #282626;
+    --surface-3: #363131;
+    --text-1: #f5ecea;
+    --text-2: #cbc2c0;
+    --text-3: #9d9493;
+    --primary: #f3725f;
+    --primary-hover: #d4402b;
+    --primary-fill: #ec4d36;
+    --border: #3a3535;
+  }
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text-1);
+  font-family: var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+  /* The whole window drags, like a native About panel; the buttons opt out. */
+  -webkit-app-region: drag;
+}
+
+.about {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  height: 100%;
+  /* 56px clears the traffic lights; 20px sides and bottom frame the buttons evenly. */
+  padding: 56px 20px 20px;
+  text-align: center;
+}
+
+.icon img {
+  display: block;
+  width: 96px;
+  height: 96px;
+}
+
+/* Same title as the welcome step: the Skynet wordmark in the accent, then "for Mac" in Onest. */
+.name {
+  display: flex;
+  align-items: baseline;
+  gap: 0.25em;
+  margin-top: 14px;
+  font-size: 24px;
+  line-height: 32px;
+  font-weight: 550;
+  letter-spacing: -0.03em;
+}
+
+.wordmark svg {
+  color: var(--primary);
+  display: block;
+  height: 0.72em;
+  width: auto;
+  overflow: visible;
+}
+
+/* Only the outgoing variant fades, as in the web wordmark; a letter is never blank. */
+.wordmark-variant {
+  opacity: 0;
+  transition: opacity 300ms cubic-bezier(0.215, 0.61, 0.355, 1);
+}
+
+.wordmark-variant.is-on {
+  opacity: 1;
+  transition: none;
+}
+
+/* A letter that morphs also flips between the accent and the text colour, at the same speed. */
+.wordmark-letter {
+  transition: color 300ms cubic-bezier(0.215, 0.61, 0.355, 1);
+}
+
+.wordmark-letter.is-flipped {
+  color: var(--text-1);
+}
+
+.version {
+  margin-top: 4px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  -webkit-user-select: text;
+  user-select: text;
+  /* A drag region takes every mouse press, so text the user can select must leave it. */
+  -webkit-app-region: no-drag;
+}
+
+.built {
+  margin-top: 2px;
+  min-height: 20px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The free height sits above the buttons, so identity and actions read as two groups. */
+.actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  margin-top: auto;
+}
+
+/* The onboarding buttons: Help is the primary action, Get support the secondary one. */
+.btn {
+  -webkit-app-region: no-drag;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 0 16px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.btn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.btn-primary {
+  background: var(--primary-fill);
+  color: #fff;
+}
+
+.btn-primary:hover {
+  background: var(--primary-hover);
+}
+
+.btn-secondary {
+  background: var(--surface-1);
+  color: var(--text-1);
+  border-color: var(--border);
+}
+
+.btn-secondary:hover {
+  background: var(--surface-3);
+}
+
+::selection {
+  background: color-mix(in srgb, var(--primary) 30%, transparent);
+}

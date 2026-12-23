@@ -173,7 +173,7 @@ async function mount(node: React.ReactNode) {
   await act(async () => root.render(node));
   await flush();
   await flush();
-  // Tabs open on request, as in Codex: open the Tasks tab, then go back to the New tab page.
+  // Tabs open on request, as in Codex: open the Tasks tab, then open an Overview tab.
   if (openPaneTab({ kind: "tasks", ref: null, preview: false })) {
     await flush();
     await act(async () => host.querySelector<HTMLButtonElement>(`[aria-label="${msg("artifacts.new_tab")}"]`)?.click());
@@ -193,7 +193,7 @@ const tabButton = (host: HTMLElement) =>
     b.textContent?.startsWith(msg("artifacts.jobs_tab.label")),
   );
 
-// Open or focus a tab, as the New tab page or the agent does.
+// Open or focus a tab, as the Overview tab or the agent does.
 // Hidden tabs stay mounted in <Activity>, as in Codex: React hides them with display none.
 const onScreen = (host: ParentNode, selector: string) =>
   [...host.querySelectorAll<HTMLElement>(selector)].find((el) => !el.closest("[style*=\"display: none\"]")) ?? null;
@@ -221,6 +221,9 @@ async function closeMenu() {
   await act(async () => {
     document.activeElement?.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   });
+  // The closed menu gives focus back to its button in a timer. If that timer runs while the next
+  // menu is open, the next Escape does not close that menu.
+  await flush();
 }
 
 async function chooseItem(label: string) {
@@ -368,6 +371,11 @@ void it("sorts from the header menu and saves the sort for this browser", async 
     ["menuitemradio", "false"],
     ["menuitemradio", "false"],
   ]);
+  // Each sort shows its own icon at the start, and the chosen one a check at the end.
+  const icons = [...document.querySelectorAll<HTMLElement>("[data-sort]")].map(
+    (i) => i.querySelectorAll("svg").length,
+  );
+  assert.deepEqual(icons, [2, 2, 2, 2]);
   await chooseItem(msg("artifacts.jobs_tab.sort.oldest"));
   assert.deepEqual(rowIds(view.host), ["job:j-old", "job:j-new"]);
   assert.equal(window.localStorage.getItem(TASK_SORT_KEY), "oldest");

@@ -8,6 +8,6 @@ export {
   subscribeSetups,
 } from "./hooks/use-local-cli-usage";
 // The web Usage tab shows the same blocks with the web account's usage (SKY-1360).
-export { TokenUsageBlocks } from "./components/TokenUsage";
+export { TokenUsageBlocks, TokenUsageSkeleton } from "./components/TokenUsage";
 export { MAX_SPAN_DAYS, USAGE_PERIODS, type UsagePeriod } from "./hooks/use-cli-token-usage";
 export type { ProviderUsage, TokenReport } from "./lib/token-usage";

@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Copy, Trash, Plus, Info, Eye, Thermometer, Hash, Brain, Wallet } from "@/shared/ui/icons";
+import { CopySimple, Trash, Plus, Info, Eye, Thermometer, Hash, Brain, Wallet } from "@/shared/ui/icons";
 import { cn } from "@/shared/lib/utils";
 import type { CatalogModel, ModelConfig } from "@/shared/types/api";
 import { msg } from "@/shared/lib/messages";
@@ -248,7 +248,7 @@ export function ModelChip({
               }}
               className="text-muted-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-foreground"
             >
-              <Copy className="size-3.5" />
+              <CopySimple className="size-3.5" />
             </Button>
           </TooltipButton>
         )}
@@ -257,7 +257,6 @@ export function ModelChip({
             type="button"
             variant="ghost"
             size="icon-xs"
-            autoTooltip={false}
             aria-label={msg("shared.model_chip.remove")}
             onClick={(e) => {
               e.stopPropagation();

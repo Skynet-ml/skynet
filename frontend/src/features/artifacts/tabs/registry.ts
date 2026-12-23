@@ -15,6 +15,7 @@ import type { ArtifactJobsState } from "../hooks/use-artifact-jobs";
 import type { PaneTab, UiLibrary } from "../hooks/use-artifacts";
 
 export type TabKind =
+  | "overview"
   | "changes"
   | "tasks"
   | "library"
@@ -24,9 +25,11 @@ export type TabKind =
   | "file"
   | "subagents"
   | "optimizations"
-  | "terminal";
+  | "terminal"
+  | "browser";
 
 export const TAB_KINDS: readonly TabKind[] = [
+  "overview",
   "changes",
   "tasks",
   "library",
@@ -37,6 +40,7 @@ export const TAB_KINDS: readonly TabKind[] = [
   "subagents",
   "optimizations",
   "terminal",
+  "browser",
 ];
 
 /** The kinds whose selection the artifact pane holds; saves before closable tabs left them out of the row. */
@@ -75,6 +79,8 @@ export interface TabRequest {
   kind: TabKind;
   ref: string | null;
   preview: boolean;
+  /** The agent used a page of the browser: with no page left, the user closed it, and no tab opens. */
+  usedPage?: boolean;
 }
 
 /** What a tool result asks of the pane. */
@@ -104,6 +110,15 @@ const TAB_TOOLS: ReadonlySet<string> = new Set([
   "terminal_write",
   "terminal_read",
   "terminal_stop",
+]);
+
+// The built-in browser's tools that change what the page shows open the Browser tab, so the
+// user watches the agent's page. Their results are plain text, with no tab in them.
+const BROWSER_TAB_TOOLS: ReadonlySet<string> = new Set([
+  "navigate",
+  "tabs_create",
+  "tabs_select",
+  "browser_batch",
 ]);
 
 // Each connector the backend gives a `<provider>_import` chat tool (SKY-1151). The
@@ -148,15 +163,9 @@ export function tabId(kind: TabKind, ref: string | null): string {
   return kind;
 }
 
-/**
- * The kinds that the Overview page opens again as an extra tab, each with its own
- * view state. Setup shows one shared thing (the chat's draft), so a second open
- * focuses its tab.
- */
-export const MULTI_KINDS: readonly TabKind[] = ["changes", "tasks", "library", "data"];
-
 // An extra tab's id is its kind's first id with a number: `tasks#2`.
-const INSTANCE = /^(changes|tasks|library|data)#[1-9]\d*$/;
+const INSTANCE =
+  /^(overview|changes|tasks|library|data|setup|subagents|optimizations|terminal|browser)#[1-9]\d*$/;
 
 /**
  * Check that an id names an extra tab of a kind, opened beside its first tab.
@@ -176,7 +185,7 @@ export function isInstance(id: string): boolean {
  *
  * Args:
  *   state: The opened tabs and the selection.
- *   kind: One of `MULTI_KINDS`.
+ *   kind: Any kind but an artifact or a file.
  *   id: The extra tab's id, from a save; absent gives the lowest free number.
  *
  * Returns:
@@ -191,6 +200,44 @@ export function addInstance(state: PaneTabs, kind: TabKind, id?: string): PaneTa
   }
   const tab: OpenTab = { id: next, kind, ref: null, pinned: false, preview: false };
   return { ...state, tabs: [...state.tabs, tab], active: next };
+}
+
+/**
+ * Bring an Overview tab to the front: the one that is open, else a new one.
+ *
+ * Args:
+ *   state: The opened tabs and the selection.
+ *
+ * Returns:
+ *   The new state, with an Overview tab selected; the same state with no tab open,
+ *   as an empty pane shows the Overview by itself.
+ */
+export function showOverview(state: PaneTabs): PaneTabs {
+  if (state.tabs.length === 0) return state;
+  const open = state.tabs.find((t) => t.kind === "overview");
+  return open
+    ? { ...state, active: open.id }
+    : openTab(state, { kind: "overview", ref: null, preview: false });
+}
+
+/**
+ * Put a tab in the place of another, which leaves the row.
+ *
+ * Args:
+ *   state: The opened tabs and the selection.
+ *   id: The tab that leaves.
+ *   by: The open tab that takes its place.
+ *
+ * Returns:
+ *   The new state; the same state when one of the two is not open.
+ */
+export function replaceTab(state: PaneTabs, id: string, by: string): PaneTabs {
+  const tab = state.tabs.find((t) => t.id === by);
+  if (!tab || !state.tabs.some((t) => t.id === id)) return state;
+  return {
+    ...state,
+    tabs: state.tabs.filter((t) => t.id !== by).map((t) => (t.id === id ? tab : t)),
+  };
 }
 
 /**
@@ -212,7 +259,7 @@ export function openTab(state: PaneTabs, request: TabRequest): PaneTabs {
       existing.preview && !request.preview
         ? state.tabs.map((t) => (t.id === id ? { ...t, preview: false } : t))
         : state.tabs;
-    // The Subagents tab has one id, so an open of another subagent selects it in that tab.
+    // An automatic open uses the first Subagents tab, so another subagent shows in that tab.
     if (request.kind === "subagents" && existing.ref !== request.ref)
       return setTabRef({ tabs, active: id }, id, request.ref);
     return { tabs, active: id };
@@ -229,6 +276,35 @@ export function openTab(state: PaneTabs, request: TabRequest): PaneTabs {
   const tabs = [...state.tabs];
   tabs[at] = tab;
   return { tabs, active: id };
+}
+
+/**
+ * Show a page in its own tab: focus the tab that holds it, else use a tab with no
+ * page, else open one more tab.
+ *
+ * Args:
+ *   state: The opened tabs and the selection.
+ *   kind: The tab's kind; not an artifact or a file.
+ *   ref: The page's id.
+ *   live: The ids of the open pages; a tab whose page is not among them has no page.
+ *
+ * Returns:
+ *   The new state, with the page's tab selected.
+ */
+export function openPageTab(
+  state: PaneTabs,
+  kind: TabKind,
+  ref: string,
+  live?: ReadonlySet<string>,
+): PaneTabs {
+  const own = state.tabs.filter((t) => t.kind === kind);
+  const holder = own.find((t) => t.ref === ref);
+  if (holder) return { ...state, active: holder.id };
+  const empty = own.find((t) => t.ref === null || (live && !live.has(t.ref)));
+  if (empty) return setTabRef({ ...state, active: empty.id }, empty.id, ref);
+  const first = tabId(kind, null);
+  const next = addInstance(state, kind, state.tabs.some((t) => t.id === first) ? undefined : first);
+  return next.active ? setTabRef(next, next.active, ref) : next;
 }
 
 /**
@@ -389,6 +465,8 @@ export function paneTabAction(
   result: unknown,
   live: boolean,
 ): PaneTabAction | null {
+  if (live && status === "ok" && BROWSER_TAB_TOOLS.has(tool))
+    return { type: "open", tab: { kind: "browser", ref: null, preview: false, usedPage: true } };
   const connectorImport = CONNECTOR_IMPORT_TOOLS.has(tool);
   if (!live || status !== "ok" || !(TAB_TOOLS.has(tool) || connectorImport)) return null;
   const body = asRecord(result);
@@ -425,8 +503,10 @@ export function parsePaneTabs(raw: unknown): PaneTabs {
     if (!request) continue;
     const pinned = isRecord(item) && item.pinned === true;
     const id = isRecord(item) && typeof item.id === "string" ? item.id : "";
-    if (isInstance(id) && request.ref === null && id.startsWith(`${request.kind}#`)) {
-      state = addInstance(state, request.kind, id);
+    // An extra Subagents tab keeps the subagent that it shows; other extra tabs save no ref.
+    const plain = request.ref === null || request.kind === "subagents";
+    if (isInstance(id) && plain && id.startsWith(`${request.kind}#`)) {
+      state = setTabRef(addInstance(state, request.kind, id), id, request.ref);
       if (pinned) state = pinTab(state, id);
       continue;
     }
@@ -523,6 +603,12 @@ export interface TabContext {
   takeSetupLaunch: () => void;
   /** Change what an opened tab shows; the Subagents tab selects a subagent with it. */
   setTabRef?: (id: string, ref: string | null) => void;
+  /** Close an opened tab; the Browser tab closes itself when its page is gone. */
+  closeTab?: (id: string) => void;
+  /** The refs of the opened tabs of a kind; each Browser tab holds one page. */
+  tabRefs?: (kind: TabKind) => ReadonlyArray<string | null>;
+  /** Give the ref its own tab of the kind (`openPageTab`), and select it unless `behind`. */
+  openTab?: (kind: TabKind, ref: string, behind?: boolean) => void;
 }
 
 export interface TabProps {
@@ -541,4 +627,6 @@ export interface TabView {
   Label: React.ComponentType<TabProps>;
   /** What the pane shows while the tab is selected. */
   Body: React.ComponentType<TabProps>;
+  /** Frees what the tab held, when the user closes it. */
+  onClose?: (tab: OpenTab, ctx: TabContext) => void;
 }

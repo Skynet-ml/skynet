@@ -58,8 +58,8 @@ export function DocsThemeToggle({
               aria-label={label}
               onClick={() => setTheme(value)}
               className={cn(
-                "relative inline-flex size-7 cursor-pointer items-center justify-center rounded transition-colors duration-200",
-                theme === value ? "text-foreground" : "text-muted-foreground hover:text-foreground",
+                "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 relative inline-flex size-7 cursor-pointer items-center justify-center rounded transition-colors duration-200",
+                theme === value ? "text-foreground" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
               )}
             >
               <Icon className="size-3.5" aria-hidden="true" />

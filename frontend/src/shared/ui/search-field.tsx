@@ -5,6 +5,7 @@ import { MagnifyingGlass, X } from "@/shared/ui/icons";
 
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 interface SearchFieldProps {
   value: string;
@@ -50,25 +51,27 @@ export function SearchField({ value, onValueChange, placeholder, className }: Se
         className="h-full min-w-0 flex-1 bg-transparent px-1.5 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
       />
       {/* Out of the tab order: Escape does the same job from the keyboard. */}
-      <button
-        type="button"
-        tabIndex={-1}
-        aria-hidden={isEmpty || undefined}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={() => {
-          onValueChange("");
-          inputRef.current?.focus();
-        }}
-        aria-label={msg("search.clear")}
-        className={cn(
-          "inline-flex shrink-0 cursor-pointer items-center justify-center max-lg:size-[44px] lg:size-6 transition-[opacity,scale] duration-150 ease-out",
-          isEmpty ? "pointer-events-none scale-50 opacity-0" : "scale-100 opacity-100",
-        )}
-      >
-        <span className="inline-flex size-4 items-center justify-center rounded-full bg-border text-muted-foreground transition-colors hover:text-foreground">
-          <X className="size-2.5" aria-hidden="true" />
-        </span>
-      </button>
+      <TooltipButton tooltip={msg("search.clear")}>
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-hidden={isEmpty || undefined}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            onValueChange("");
+            inputRef.current?.focus();
+          }}
+          aria-label={msg("search.clear")}
+          className={cn(
+            "inline-flex shrink-0 cursor-pointer items-center justify-center max-lg:size-[44px] lg:size-6 transition-[opacity,scale] duration-150 ease-out",
+            isEmpty ? "pointer-events-none scale-50 opacity-0" : "scale-100 opacity-100",
+          )}
+        >
+          <span className="inline-flex size-4 items-center justify-center rounded-full bg-border text-muted-foreground transition-colors duration-150 ease-out hover:text-foreground motion-reduce:transition-none">
+            <X className="size-2.5" aria-hidden="true" />
+          </span>
+        </button>
+      </TooltipButton>
     </div>
   );
 }

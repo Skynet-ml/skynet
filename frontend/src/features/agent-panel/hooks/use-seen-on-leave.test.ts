@@ -3,7 +3,9 @@ import { test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 
-const { useResyncOnTurnEnd, useSeenOnLeave } = await import("./use-seen-on-leave.ts");
+const { useReloadOnServerTurn, useResyncOnTurnEnd, useSeenOnLeave } = await import(
+  "./use-seen-on-leave.ts"
+);
 const { createRoot } = await import("react-dom/client");
 
 interface Props {
@@ -84,6 +86,95 @@ test("the chat lists are read again when any chat's turn ends, also one not on v
     assert.equal(reads, 2);
     await show([]);
     assert.equal(reads, 2);
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});
+
+const NO_ROWS: { id: string; updatedAt: string }[] = [];
+
+test("the chat on view is read again when a server turn that this tab did not run ends", async () => {
+  const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  const reloads: string[] = [];
+  const reload = (id: string) => reloads.push(id);
+  function Probe({ id, busy, server }: { id: string | null; busy: boolean; server: string[] }) {
+    useReloadOnServerTurn(id, busy, new Set(server), NO_ROWS, reload);
+    return null;
+  }
+  const root = createRoot(document.getElementById("root")!);
+  const show = (id: string | null, busy: boolean, server: string[]) =>
+    React.act(async () => root.render(React.createElement(Probe, { id, busy, server })));
+  try {
+    await show("a", false, []);
+    await show("a", false, ["a"]);
+    assert.deepEqual(reloads, []);
+    await show("a", false, []);
+    assert.deepEqual(reloads, ["a"]);
+    // A turn this tab runs ends through its own stream: no read.
+    await show("a", true, ["a"]);
+    await show("a", true, []);
+    assert.deepEqual(reloads, ["a"]);
+    // A chat not on view is not read.
+    await show("a", false, ["b"]);
+    await show("a", false, []);
+    assert.deepEqual(reloads, ["a"]);
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});
+
+test("the chat on view is read again when its saved time moves with no turn in this tab", async () => {
+  const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  const reloads: string[] = [];
+  const reload = (id: string) => reloads.push(id);
+  const idle = new Set<string>();
+  const working = new Set(["a"]);
+  type Rows = { id: string; updatedAt: string }[];
+  function Probe(p: { id: string; busy: boolean; server: Set<string>; rows: Rows }) {
+    useReloadOnServerTurn(p.id, p.busy, p.server, p.rows, reload);
+    return null;
+  }
+  const root = createRoot(document.getElementById("root")!);
+  const show = (id: string, busy: boolean, rows: Rows, server = idle) =>
+    React.act(async () => root.render(React.createElement(Probe, { id, busy, rows, server })));
+  const at = (a: string, b = "1"): Rows => [
+    { id: "a", updatedAt: a },
+    { id: "b", updatedAt: b },
+  ];
+  try {
+    await show("a", false, at("1"));
+    await show("a", false, at("1"));
+    assert.deepEqual(reloads, []);
+    // A short turn that no list read saw running.
+    await show("a", false, at("2"));
+    assert.deepEqual(reloads, ["a"]);
+    // This tab's own turn: the first read after it brings the new time, not a reload.
+    const during = at("2");
+    await show("a", true, during);
+    await show("a", false, during);
+    await show("a", false, at("3"));
+    assert.deepEqual(reloads, ["a"]);
+    await show("a", false, at("4"));
+    assert.deepEqual(reloads, ["a", "a"]);
+    // A switch to another chat opens it through its own read.
+    await show("b", false, at("4", "9"));
+    assert.deepEqual(reloads, ["a", "a"]);
+    // A running server turn that saves is read once, at its end.
+    await show("a", false, at("4", "9"));
+    await show("a", false, at("5", "9"), working);
+    assert.deepEqual(reloads, ["a", "a"]);
+    await show("a", false, at("6", "9"));
+    assert.deepEqual(reloads, ["a", "a", "a"]);
   } finally {
     await React.act(async () => root.unmount());
   }

@@ -273,16 +273,16 @@ export async function serveToSquirrel(file: string, update: FeedUpdate): Promise
   return { feed: `${base}/feed`, close: () => server.close() };
 }
 
-/** The app menu: Electron's default menu, plus the update items in the app submenu. */
-function setAppMenu(updater: UpdaterState, check: () => void): void {
+/** The app menu: Electron's default menu, with the Skynet About window and the update items in the app submenu. */
+export function appMenuTemplate(downloaded: boolean, check: () => void, onAbout: () => void): MenuItemConstructorOptions[] {
   const updateItems: MenuItemConstructorOptions[] = [];
-  if (updater.downloaded) updateItems.push({ label: "Restart to Update", click: installUpdate });
+  if (downloaded) updateItems.push({ label: "Restart to Update", click: installUpdate });
   updateItems.push({ label: "Check for Updates…", click: check });
-  const template: MenuItemConstructorOptions[] = [
+  return [
     {
       label: app.name,
       submenu: [
-        { role: "about" },
+        { label: `About ${app.name}`, click: onAbout },
         { type: "separator" },
         ...updateItems,
         { type: "separator" },
@@ -300,7 +300,6 @@ function setAppMenu(updater: UpdaterState, check: () => void): void {
     { role: "viewMenu" },
     { role: "windowMenu" },
   ];
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
 function showMessage(message: string): void {
@@ -341,7 +340,7 @@ export function removeUpdateDownload(): void {
  * shows "Restart to Update", and the window shows the update button. A
  * downloaded build also installs on the next quit.
  */
-export async function startUpdater(log: (line: string) => void, resourcesDir: string): Promise<void> {
+export async function startUpdater(log: (line: string) => void, resourcesDir: string, onAbout: () => void): Promise<void> {
   const updater: UpdaterState = {
     offReason: "the update check has not started",
     downloaded: false,
@@ -407,7 +406,8 @@ export async function startUpdater(log: (line: string) => void, resourcesDir: st
         return startCheck();
     }
   };
-  setAppMenu(updater, check);
+  const setAppMenu = (): void => Menu.setApplicationMenu(Menu.buildFromTemplate(appMenuTemplate(updater.downloaded, check, onAbout)));
+  setAppMenu();
 
   const teamId = app.isPackaged ? await readTeamId() : null;
   updater.offReason = updateOffReason({ isPackaged: app.isPackaged, env: process.env, teamId });
@@ -429,7 +429,7 @@ export async function startUpdater(log: (line: string) => void, resourcesDir: st
     updater.downloading = false;
     updater.manualCheck = false;
     moveUpdateStatus("downloaded");
-    setAppMenu(updater, check);
+    setAppMenu();
   });
   log(`updater on (team ${teamId}): ${feed}`);
   startCheck();

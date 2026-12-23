@@ -5,7 +5,18 @@ import { cn } from "@/shared/lib/utils";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useSession } from "next-auth/react";
-import { Globe, Lock, ShareNetwork, User, UserPlus, X } from "@/shared/ui/icons";
+import {
+  Crown,
+  Eye,
+  Globe,
+  Lock,
+  PencilSimple,
+  ShareNetwork,
+  User,
+  UserPlus,
+  X,
+  type Icon,
+} from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { toast } from "react-toastify";
 import { Button } from "@/shared/ui/primitives/button";
@@ -28,13 +39,15 @@ import {
   type MemberRole,
   type ShareRole,
 } from "@/shared/lib/api";
+import type { ApiSource } from "@/shared/lib/api-route";
+import { linkState, useLinkedAccountLoad } from "@/shared/hooks/use-linked-account";
 import { msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { track, TelemetryEvent } from "@/shared/lib/telemetry";
 import { sessionIdentity } from "@/shared/lib/session-identity";
 import { Label } from "@/shared/ui/primitives/label";
 import { isLocalMode } from "@/shared/lib/runtime-env";
-import { shareLinkUrl } from "@/shared/lib/share-link";
+import { hostedAppUrl, shareLinkUrl } from "@/shared/lib/share-link";
 import { shareDialogPlan, type ShareDialogKind } from "@/shared/lib/share-dialog-plan";
 import { LocalShareNotice, LocalVisibilityStatus } from "@/shared/ui/local-share-notice";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
@@ -45,6 +58,18 @@ const LINK_ROLE_OPTIONS: LinkRole[] = ["viewer", "editor"];
 // Sentinel value for the per-member role dropdown's "transfer ownership" item
 // (not a real role — selecting it opens the transfer confirmation instead).
 const TRANSFER_VALUE = "__transfer__";
+
+const ROLE_ICONS: Record<MemberRole, Icon> = { viewer: Eye, editor: PencilSimple };
+
+/** A menu option's icon and text. The closed select shows the same pair. */
+function OptionLabel({ icon: OptionIcon, children }: { icon: Icon; children: ReactNode }) {
+  return (
+    <span className="flex items-center gap-2">
+      <OptionIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+      {children}
+    </span>
+  );
+}
 
 /** Localised label for a member tier role. */
 function roleLabel(role: ShareRole): string {
@@ -86,6 +111,11 @@ export interface ShareTarget<S extends ObjectSharingState> {
   linkPath: (token: string) => string;
   /** The tiers an "anyone with the link" link may grant; viewer and editor when unset. */
   linkRoles?: LinkRole[];
+  /**
+   * Where the object lives. In the Mac app, "hosted" marks an item of the
+   * linked hosted account: it shares through the hosted proxy, as on the web.
+   */
+  source?: ApiSource;
 }
 
 /**
@@ -94,8 +124,9 @@ export interface ShareTarget<S extends ObjectSharingState> {
  * of :func:`SettingsRow` rows — with a People section (invite by username +
  * per-member role) and a General-access section (Restricted vs Anyone-with-link),
  * plus a copy-link row. ``extraRow`` adds an object-only row above general
- * access (the run's Explore visibility); the Mac app shows only that row, or
- * the hosted-account notice when there is none.
+ * access (the run's Explore visibility). For an item on this Mac, the Mac app
+ * shows only that row, or the hosted-account notice when there is none; an item
+ * of the hosted account shares as on the web.
  */
 export function ObjectShareDialog<S extends ObjectSharingState>({
   target,
@@ -113,7 +144,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
   extraRow?: (state: S, setState: (next: S) => void) => ReactNode;
 }) {
   const { data: session } = useSession();
-  const me = sessionIdentity(session);
+  const hostedItem = isLocalMode() && target.source === "hosted";
   // Open state is uncontrolled by default (the built-in trigger drives it), but a
   // parent can drive it — a row menu opens this same dialog without rendering
   // the trigger (hideTrigger). Every setOpen() call also notifies that parent.
@@ -124,6 +155,14 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
     if (!isControlled) setInternalOpen(next);
     onOpenChange?.(next);
   };
+  // Each sidebar row mounts a closed dialog, so only an open one reads the link.
+  const linkLoad = useLinkedAccountLoad(0, open);
+  const linked = linkLoad.account;
+  // The Mac app session is a local placeholder, so a hosted item compares
+  // against the linked hosted account.
+  const me = hostedItem
+    ? (linked?.linked ? (linked.email ?? linked.name ?? "") : "").trim().toLowerCase()
+    : sessionIdentity(session);
   const [state, setState] = useState<S | null>(null);
   // Set when the load fails. Clearing it (the retry button, or closing the
   // dialog) runs the load effect again.
@@ -149,10 +188,11 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
   // option. ``state.owner`` is the structural owner, ``me`` the signed-in caller.
   const isOwner = !!state?.owner && state.owner.toLowerCase() === me;
 
-  const plan = shareDialogPlan(target.kind, isLocalMode());
+  const plan = shareDialogPlan(target.kind, isLocalMode(), hostedItem);
   const linkRoles = target.linkRoles ?? LINK_ROLE_OPTIONS;
 
-  const shareUrl = state?.token ? shareLinkUrl(target.linkPath(state.token)) : null;
+  const linkPath = state?.token ? target.linkPath(state.token) : null;
+  const shareUrl = linkPath ? (hostedItem ? hostedAppUrl(linkPath) : shareLinkUrl(linkPath)) : null;
 
   // Owner (if present) plus every invited member — drives the header count.
   const accessCount = state ? (state.owner ? 1 : 0) + state.members.length : 0;
@@ -289,15 +329,22 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
 
             {plan.showLocalNotice ? (
               plan.showExploreVisibility ? (
-                // The Mac app cannot share, linked or not, so a run keeps only its Explore row.
+                // An item that is only on this Mac cannot be shared, so a run keeps only its Explore row.
                 <div className="shrink-0 px-4 py-4 sm:px-6">
                   {extra || (
                     <LocalVisibilityStatus failed={loadFailed} onRetry={() => setLoadFailed(false)} />
                   )}
                 </div>
               ) : (
-                <LocalShareNotice />
+                <LocalShareNotice kind={target.kind} link={linkState(linked, linkLoad.failed)} />
               )
+            ) : state === null && loadFailed ? (
+              <div className="flex flex-col items-center gap-3 px-6 py-10 text-sm text-muted-foreground">
+                <p role="alert">{msg("share.error")}</p>
+                <Button variant="outline" size="sm" onClick={() => setLoadFailed(false)}>
+                  {msg("share.visibility.retry")}
+                </Button>
+              </div>
             ) : state === null ? (
               <div className="flex items-center justify-center gap-2 px-6 py-10 text-sm text-muted-foreground">
                 <Spinner className="size-4" />
@@ -311,6 +358,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                     onInvite={handleInvite}
                     canTransfer={isOwner}
                     onTransfer={setTransferTarget}
+                    source={target.source}
                   />
                 </div>
 
@@ -400,12 +448,16 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                           <SelectContent>
                             {ROLE_OPTIONS.map((option) => (
                               <SelectItem key={option} value={option}>
-                                {roleLabel(option)}
+                                <OptionLabel icon={ROLE_ICONS[option]}>
+                                  {roleLabel(option)}
+                                </OptionLabel>
                               </SelectItem>
                             ))}
                             {isOwner && (
                               <SelectItem value={TRANSFER_VALUE}>
-                                {msg("share.transfer.action")}
+                                <OptionLabel icon={Crown}>
+                                  {msg("share.transfer.action")}
+                                </OptionLabel>
                               </SelectItem>
                             )}
                           </SelectContent>
@@ -413,7 +465,6 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                         <Button
                           variant="ghost"
                           size="icon-sm"
-                          autoTooltip={false}
                           className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                           onClick={() => handleRemove(member.username)}
                           aria-label={msg("share.remove_member_aria")}
@@ -448,10 +499,14 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                         </SelectTrigger>
                         <SelectContent>
                           <SelectItem value="restricted">
-                            {msg("share.general_access.restricted")}
+                            <OptionLabel icon={Lock}>
+                              {msg("share.general_access.restricted")}
+                            </OptionLabel>
                           </SelectItem>
                           <SelectItem value="anyone">
-                            {msg("share.general_access.anyone")}
+                            <OptionLabel icon={Globe}>
+                              {msg("share.general_access.anyone")}
+                            </OptionLabel>
                           </SelectItem>
                         </SelectContent>
                       </Select>
@@ -472,7 +527,9 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                           <SelectContent>
                             {linkRoles.map((option) => (
                               <SelectItem key={option} value={option}>
-                                {roleLabel(option)}
+                                <OptionLabel icon={ROLE_ICONS[option]}>
+                                  {roleLabel(option)}
+                                </OptionLabel>
                               </SelectItem>
                             ))}
                           </SelectContent>
@@ -539,11 +596,13 @@ function InvitePeople({
   onInvite,
   canTransfer,
   onTransfer,
+  source,
 }: {
   ownerName: string | null;
   onInvite: (username: string, role: MemberRole) => Promise<void>;
   canTransfer: boolean;
   onTransfer: (username: string) => void;
+  source?: ApiSource;
 }) {
   const inviteId = useId();
   const [query, setQuery] = useState("");
@@ -554,26 +613,29 @@ function InvitePeople({
   const [open, setOpen] = useState(false);
   const lastQuery = useRef("");
 
-  const runSearch = useCallback((prefix: string) => {
-    lastQuery.current = prefix;
-    if (prefix.trim().length === 0) {
-      setResults([]);
-      setSearching(false);
-      return;
-    }
-    setSearching(true);
-    searchUsers(prefix)
-      .then((res) => {
-        if (lastQuery.current !== prefix) return;
-        setResults(res.usernames);
-      })
-      .catch(() => {
-        if (lastQuery.current === prefix) setResults([]);
-      })
-      .finally(() => {
-        if (lastQuery.current === prefix) setSearching(false);
-      });
-  }, []);
+  const runSearch = useCallback(
+    (prefix: string) => {
+      lastQuery.current = prefix;
+      if (prefix.trim().length === 0) {
+        setResults([]);
+        setSearching(false);
+        return;
+      }
+      setSearching(true);
+      searchUsers(prefix, source)
+        .then((res) => {
+          if (lastQuery.current !== prefix) return;
+          setResults(res.usernames);
+        })
+        .catch(() => {
+          if (lastQuery.current === prefix) setResults([]);
+        })
+        .finally(() => {
+          if (lastQuery.current === prefix) setSearching(false);
+        });
+    },
+    [source],
+  );
 
   useEffect(() => {
     const id = setTimeout(() => runSearch(query), 200);
@@ -663,18 +725,19 @@ function InvitePeople({
             <SelectContent>
               {ROLE_OPTIONS.map((option) => (
                 <SelectItem key={option} value={option}>
-                  {roleLabel(option)}
+                  <OptionLabel icon={ROLE_ICONS[option]}>{roleLabel(option)}</OptionLabel>
                 </SelectItem>
               ))}
               {canTransfer && (
-                <SelectItem value={TRANSFER_VALUE}>{msg("share.transfer.action")}</SelectItem>
+                <SelectItem value={TRANSFER_VALUE}>
+                  <OptionLabel icon={Crown}>{msg("share.transfer.action")}</OptionLabel>
+                </SelectItem>
               )}
             </SelectContent>
           </Select>
           <Button
             variant="ghost"
             size="icon-xs"
-            autoTooltip={false}
             onClick={() => void submit(query)}
             disabled={inviting || query.trim().length === 0}
             aria-label={msg("share.invite")}

@@ -36,20 +36,20 @@
 
 :root {
   color-scheme: light;
-  --bg: #f5f0ea;
+  --bg: #ffffff;
   --surface-1: #ffffff;
-  --surface-2: #faf7f3;
-  --surface-3: #f3eee8;
-  --text-1: #1c1612;
-  --text-2: #574a3f;
-  --text-3: #706356;
-  --primary: #b4521f;
-  --primary-hover: #8f4318;
-  --primary-fill: #b4521f;
-  --border: #e6ded4;
-  --border-subtle: #ece5dc;
-  --input: #d8cdc0;
-  --danger: #c4413a;
+  --surface-2: #f9f8f8;
+  --surface-3: #eeecec;
+  --text-1: #1d1b1b;
+  --text-2: #4f4949;
+  --text-3: #6b6565;
+  --primary: #c33a26;
+  --primary-hover: #d4402b;
+  --primary-fill: #ec4d36;
+  --border: #e7e4e4;
+  --border-subtle: #efeded;
+  --input: #d6d2d2;
+  --danger: #d03b3b;
   --success: #2f7565;
   --warning: #9a6510;
   --radius: 0.5rem;
@@ -61,20 +61,20 @@
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
-    --bg: #1c1814;
-    --surface-1: #2c2621;
-    --surface-2: #27211d;
-    --surface-3: #382f28;
-    --text-1: #f3ede6;
-    --text-2: #cdbfb1;
-    --text-3: #a0917f;
-    --primary: #e0935a;
-    --primary-hover: #c9622a;
-    --primary-fill: #b4521f;
-    --border: #483d34;
-    --border-subtle: #3a312a;
-    --input: #54483d;
-    --danger: #ef8a6a;
+    --bg: #1d1b1b;
+    --surface-1: #282626;
+    --surface-2: #242222;
+    --surface-3: #363131;
+    --text-1: #f5ecea;
+    --text-2: #cbc2c0;
+    --text-3: #9d9493;
+    --primary: #f3725f;
+    --primary-hover: #d4402b;
+    --primary-fill: #ec4d36;
+    --border: #3a3535;
+    --border-subtle: #2f2b2b;
+    --input: #474141;
+    --danger: #e66767;
     --success: #6cc0a8;
     --warning: #e0a84a;
     }
@@ -880,7 +880,9 @@ body[data-signin] .shell {
 }
 
 /* The letters sit on the text baseline at the cap height of "for Mac". */
+/* The whole morph takes the theme accent, as in the web wordmark. */
 .welcome-wordmark svg {
+  color: var(--primary);
   display: block;
   height: 0.72em;
   width: auto;
@@ -896,6 +898,15 @@ body[data-signin] .shell {
 .wordmark-variant.is-on {
   opacity: 1;
   transition: none;
+}
+
+/* A letter that morphs also flips between the accent and the text colour, at the same speed. */
+.wordmark-letter {
+  transition: color 300ms cubic-bezier(0.215, 0.61, 0.355, 1);
+}
+
+.wordmark-letter.is-flipped {
+  color: var(--text-1);
 }
 
 .welcome-sub {

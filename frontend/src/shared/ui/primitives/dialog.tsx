@@ -7,6 +7,7 @@ import { Dialog as DialogPrimitive } from "radix-ui";
 import { cn } from "@/shared/lib/utils";
 import { Button } from "./button";
 import { msg } from "@/shared/lib/messages";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./tooltip";
 
 function Dialog({ ...props }: React.ComponentProps<typeof DialogPrimitive.Root>) {
   return <DialogPrimitive.Root data-slot="dialog" {...props} />;
@@ -81,13 +82,27 @@ function DialogContent({
       >
         {children}
         {showCloseButton && (
-          <DialogPrimitive.Close
-            data-slot="dialog-close"
-            className="close-button absolute top-4 end-4 [@media(any-pointer:coarse)]:top-2 [@media(any-pointer:coarse)]:end-2"
-          >
-            <X />
-            <span className="sr-only">{msg("shared.dialog.close")}</span>
-          </DialogPrimitive.Close>
+          <TooltipProvider>
+            <Tooltip>
+              {/* The tooltip repeats the label, so screen readers must not read it twice. It opens
+                only on hover: the dialog can focus this button on open, and a focus tooltip
+                would then catch the first Escape. */}
+              <TooltipTrigger
+                asChild
+                aria-describedby={undefined}
+                onFocus={(event) => event.preventDefault()}
+              >
+                <DialogPrimitive.Close
+                  data-slot="dialog-close"
+                  className="close-button absolute top-4 end-4 [@media(any-pointer:coarse)]:top-2 [@media(any-pointer:coarse)]:end-2"
+                >
+                  <X />
+                  <span className="sr-only">{msg("shared.dialog.close")}</span>
+                </DialogPrimitive.Close>
+              </TooltipTrigger>
+              <TooltipContent>{msg("shared.dialog.close")}</TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
         )}
       </DialogPrimitive.Content>
     </DialogPortal>

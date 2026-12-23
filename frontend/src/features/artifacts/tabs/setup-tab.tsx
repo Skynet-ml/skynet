@@ -5,6 +5,7 @@ import * as React from "react";
 import { msg } from "@/shared/lib/messages";
 import { SlidersHorizontal } from "@/shared/ui/icons";
 
+import { EmptyState } from "./empty-state";
 import type { TabProps, TabView } from "./registry";
 
 /**
@@ -23,11 +24,7 @@ const ChatSetup = React.lazy(() =>
 function SetupBody({ ctx }: TabProps) {
   // Outside a chat no wizard loads, so the /submit wizard never nests one.
   if (!React.useContext(ChatSetupContext))
-    return (
-      <p className="flex min-h-0 flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
-        {msg("submit.setup_tab.empty")}
-      </p>
-    );
+    return <EmptyState icon={SlidersHorizontal} text={msg("submit.setup_tab.empty")} />;
   return (
     <React.Suspense fallback={null}>
       <ChatSetup launches={ctx.setupLaunch} onLaunched={ctx.takeSetupLaunch} />
@@ -36,7 +33,7 @@ function SetupBody({ ctx }: TabProps) {
 }
 
 /**
- * The Setup tab, one per chat (id `setup`): the wizard of the chat's draft.
+ * A Setup tab: the wizard of the chat's draft, which all Setup tabs of the chat share.
  * Only the selected tab's body mounts, so the pane holds the agent's queued
  * launch in `ctx.setupLaunch`. The body starts the run when the count is above
  * 0, on mount or on a change, and then calls `ctx.takeSetupLaunch`.

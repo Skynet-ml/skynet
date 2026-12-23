@@ -9,8 +9,10 @@ const jiti = createJiti(import.meta.url, {
 });
 const {
   DEFAULT_RUN_VIEW,
+  applyRunView,
   filterByOwner,
   freshPolls,
+  isDefaultRunView,
   isFiltered,
   landPages,
   mergeRunLists,
@@ -168,6 +170,7 @@ test("a stored organize choice comes back; an old view without one reads as Rece
     ...DEFAULT_RUN_VIEW,
     owner: "mine",
     sort: "name",
+    direction: "asc",
   });
   assert.equal(isFiltered({ ...DEFAULT_RUN_VIEW, organize: "workspace" }), false);
 });
@@ -178,5 +181,31 @@ test("a stored view from the folder grouping reads as the default view", () => {
   assert.deepEqual(parseRunView(JSON.stringify({ group: "none", sort: "name" })), {
     ...DEFAULT_RUN_VIEW,
     sort: "name",
+    direction: "asc",
   });
+});
+
+test("the sort direction orders names both ways; dates stay newest first", () => {
+  const runs = [
+    { optimization_id: "b", name: "Beta", status: "success", created_at: "2026-01-03T00:00:00Z" },
+    { optimization_id: "a", name: "Alpha", status: "success", created_at: "2026-01-02T00:00:00Z" },
+    { optimization_id: "c", name: "Gamma", status: "success", created_at: "2026-01-01T00:00:00Z" },
+  ];
+  const ids = (view: object) =>
+    applyRunView([...runs], { ...DEFAULT_RUN_VIEW, ...view }).map((j) => j.optimization_id);
+  assert.deepEqual(ids({}), ["b", "a", "c"]);
+  assert.deepEqual(ids({ sort: "name", direction: "asc" }), ["a", "b", "c"]);
+  assert.deepEqual(ids({ sort: "name", direction: "desc" }), ["c", "b", "a"]);
+  assert.equal(parseRunView(JSON.stringify({ sort: "name", direction: "desc" })).direction, "desc");
+  // A view stored when dates had a direction: the server order is newest first.
+  assert.equal(
+    parseRunView(JSON.stringify({ sort: "recent", direction: "asc" })).direction,
+    "desc",
+  );
+});
+
+test("only the untouched view counts as the default", () => {
+  assert.equal(isDefaultRunView(DEFAULT_RUN_VIEW), true);
+  assert.equal(isDefaultRunView({ ...DEFAULT_RUN_VIEW, direction: "asc" }), false);
+  assert.equal(isDefaultRunView({ ...DEFAULT_RUN_VIEW, owner: "shared" }), false);
 });

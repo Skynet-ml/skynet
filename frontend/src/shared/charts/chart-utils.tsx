@@ -51,8 +51,8 @@ export function ChartTooltip({
 export function ChartEmptyState({ message }: { message?: string }) {
   return (
     <EmptyState
-      variant="list"
       icon={ChartBar}
+      iconWrap="tile"
       title={message ?? msg("auto.shared.charts.chart.utils.literal.1")}
       className="h-[300px] justify-center"
     />

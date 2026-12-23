@@ -237,8 +237,11 @@ them.
   key points on the chart itself, and add a small legend that shows or
   hides a series when the user clicks it. Use the colours
   `var(--series-1)` to `var(--series-6)`, and `var(--foreground)` for
-  text. The frame is about 736px wide. Keep the top end corner (about
-  90 by 50 pixels) empty, because the chat puts its buttons there.
+  text. The frame fills the full width of the chat column, and that
+  width changes with the window. Size the root to `width: 100%`, with no
+  fixed width or max-width, so the content uses the whole frame. Keep
+  the top end corner (about 90 by 50 pixels) empty, because the chat
+  puts its buttons there.
 """
 
 

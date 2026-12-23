@@ -522,9 +522,9 @@ export function ComposerModelMenu({
               tabIndex={search ? 0 : -1}
               onClick={clearSearch}
               onKeyDown={(e) => { if (e.key === "Tab") e.stopPropagation(); }}
-              className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-[opacity,background-color] duration-150 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-0 motion-reduce:transition-none"
+              className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-[opacity,background-color] duration-150 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-0 motion-reduce:transition-none"
             >
-              <X aria-hidden className="size-3.5" />
+              <X aria-hidden className="size-3.5 group-hover/btn:rotate-90" />
             </button>
           </TooltipButton>
         </div>
@@ -707,14 +707,14 @@ export function ComposerModelMenu({
           disabled={blocked}
           aria-label={msg("agent.model_menu.label")}
           className={cn(
-            "flex h-[44px] max-w-[110px] min-w-0 items-center gap-1.5 rounded-lg px-3 text-xs text-foreground sm:h-9 sm:max-w-none [@media(hover:none)_and_(pointer:coarse)]:h-[44px]",
+            "flex h-7 max-w-[110px] min-w-0 items-center gap-1 rounded-lg px-2 text-xs text-foreground sm:max-w-none [@media(hover:none)_and_(pointer:coarse)]:h-11",
             "cursor-pointer transition-colors hover:bg-accent/60",
             "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
             "disabled:pointer-events-none disabled:opacity-50",
             open && "bg-accent/60",
           )}
         >
-          {effective && <ProviderLogo slug={modelLogoSlug(effective)} size={16} />}
+          {effective && <ProviderLogo slug={modelLogoSlug(effective)} size={14} />}
           <span className="min-w-0 max-w-20 truncate font-medium sm:max-w-40" dir="ltr">
             {displayName}
           </span>

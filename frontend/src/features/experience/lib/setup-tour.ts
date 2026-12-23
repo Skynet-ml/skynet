@@ -51,9 +51,9 @@ export interface SetupStop {
 /*
  * The setup does not ask for the level: an empty account cannot show what
  * each level changes, so new users start at the default and change it in
- * Settings. The last stop is the New chat button, which finishing then
- * opens: a new optimization starts in a chat. Without the agent the same
- * button opens the submit page, so the stop says New optimization.
+ * Settings. The last stop is the New row. Finishing opens a new
+ * chat, where a new optimization starts. Without the agent it opens the
+ * submit page, so the stop says New optimization.
  */
 export const SETUP_STOPS: readonly SetupStop[] = [
   {

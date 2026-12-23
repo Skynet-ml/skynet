@@ -249,7 +249,7 @@ export function InfoTip({ text }: { text: string }) {
         <button
           type="button"
           aria-label={text}
-          className="relative z-10 -my-1 inline-flex size-6 cursor-default items-center justify-center rounded-full text-muted-foreground/70 outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 relative z-10 -my-1 inline-flex size-6 cursor-default items-center justify-center rounded-full text-muted-foreground/70 outline-none transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 motion-reduce:transition-none"
         >
           <Info className="size-3.5" aria-hidden="true" />
         </button>

@@ -655,6 +655,7 @@ _POLICY_CASES: list[tuple[str, bool]] = [
     ("/agent/conversations", True),
     ("/billing/wallet", True),
     ("/account/experience", True),
+    ("/account/agent-instructions", True),
     ("/settings/user-preferences", True),
     ("/notifications", True),
     ("/sandbox-providers", True),
@@ -719,12 +720,14 @@ _SENSITIVE_SEGMENTS = frozenset(
 # share, claim and export the account's own items, so the Mac token may too.
 # None of them returns a stored credential. The provider key routes are open
 # for the two-way key sync (Gilad, SKY-1363); they return masked keys only.
+# The mod delete removes only a look that the account made.
 _REVIEWED_SENSITIVE_OPEN = frozenset(
     {
         "/billing/byok/keys",
         "/billing/byok/keys/reorder",
         "/billing/byok/keys/{key_id}",
         "/billing/byok/keys/{key_id}/verify",
+        "/agent/mods/delete",
         "/agent/conversations/{conversation_id}/sharing",
         "/agent/conversations/{conversation_id}/sharing/members",
         "/agent/conversations/{conversation_id}/sharing/members/{username}",

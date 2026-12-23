@@ -18,6 +18,7 @@ extraction rules.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import gc
 import logging
@@ -63,6 +64,7 @@ from ..config import LOCAL_MODE_LOOPBACK_HOSTS, settings
 from ..connectors.registry import oauth_config_problems
 from ..error_reporting import capture_exception
 from ..exceptions import AppError
+from ..local import app_terminal, cli_update
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
 from ..notifications import configure_notification_preferences, start_notification_hold_sweeper
 from ..registry import ServiceRegistry
@@ -105,10 +107,12 @@ from .routers.admin import create_admin_router
 from .routers.admin_dashboard import create_admin_dashboard_router
 from .routers.agent_history import create_agent_history_router
 from .routers.agent_ide_completion import create_agent_ide_completion_router
+from .routers.agent_instructions import create_agent_instructions_router
 from .routers.agent_settings import create_agent_settings_router
 from .routers.agent_tabs import create_agent_tabs_router
 from .routers.analytics import create_analytics_router
 from .routers.api_tokens import create_api_tokens_router
+from .routers.app_theme import create_app_theme_router
 from .routers.artifact_bridge import create_artifact_bridge_router
 from .routers.artifact_jobs import create_artifact_jobs_router
 from .routers.artifact_library import create_artifact_library_router
@@ -148,6 +152,7 @@ from .routers.mcp_probe import create_mcp_probe_router
 from .routers.mcp_proxy import create_mcp_proxy_router
 from .routers.model_privacy import create_model_privacy_router
 from .routers.models import create_models_router
+from .routers.mods import create_mods_router
 from .routers.notification_preferences import create_notification_preferences_router
 from .routers.notifications import create_notifications_router
 from .routers.optimizations import create_optimizations_router
@@ -523,6 +528,10 @@ html[data-app-sidebar="hidden"] .app-sidebar-header {
 }
 """
 
+# The Mac app kills a backend that still runs 15 s after the stop signal. Uvicorn may wait 5 s
+# (``main.run_server``), so the judge scores and the worker get this long each, in local mode only.
+_LOCAL_STOP_STEP_SECONDS = 3.0
+
 _OPENAPI_TAGS = [
     {
         "name": "Optimizations",
@@ -560,6 +569,30 @@ def _graceful_shutdown_handler(
     if worker:
         worker.stop()
     if callable(original_handler) and original_handler not in (signal.SIG_DFL, signal.SIG_IGN):
+        original_handler(signum, frame)
+
+
+def _local_stop_handler(
+    loop: asyncio.AbstractEventLoop,
+    original_handler: Any,
+    signum: int,
+    frame: FrameType | None,
+) -> None:
+    """Close the Mac app's shells on a stop signal, then chain to uvicorn's handler.
+
+    Uvicorn waits for open requests before the lifespan ends, and a request can wait on a
+    shell for longer than the Mac app waits for the backend. The worker stops in the
+    lifespan: a join here would hold that wait back.
+
+    Args:
+        loop: The app's event loop. It starts the thread, because a signal handler can
+            interrupt code that holds a lock which a thread start needs.
+        original_handler: The previously installed handler of the signal.
+        signum: The signal number forwarded by the runtime.
+        frame: The current stack frame at signal delivery, or ``None``.
+    """
+    loop.call_soon_threadsafe(lambda: threading.Thread(target=app_terminal.close_all, daemon=True).start())
+    if callable(original_handler):
         original_handler(signum, frame)
 
 
@@ -802,6 +835,7 @@ def create_app(
             continuous_sweeper, \
             tree_compactor, \
             worker
+        app_terminal.reopen()
         # Reclaim jobs whose worker lease has expired. Under multi-pod scaling
         # this only fails rows whose ``lease_expires_at`` is in the past — a
         # peer pod's in-flight job is not orphaned and is left alone. The
@@ -902,13 +936,15 @@ def create_app(
         # thread. ``threading.current_thread()`` lets us detect when the
         # lifespan is running inside a worker thread (e.g. uvicorn reload).
         can_register_signal = threading.current_thread() is threading.main_thread()
-        original_handler = signal.getsignal(signal.SIGTERM) if can_register_signal else None
-
-        if can_register_signal:
-            signal.signal(
-                signal.SIGTERM,
-                partial(_graceful_shutdown_handler, worker, original_handler),
+        stop_signals = (signal.SIGTERM, signal.SIGINT) if settings.local_mode else (signal.SIGTERM,)
+        original_handlers = {sig: signal.getsignal(sig) for sig in stop_signals} if can_register_signal else {}
+        for sig, original_handler in original_handlers.items():
+            stop_handler = (
+                partial(_local_stop_handler, asyncio.get_running_loop(), original_handler)
+                if settings.local_mode
+                else partial(_graceful_shutdown_handler, worker, original_handler)
             )
+            signal.signal(sig, stop_handler)
 
         # The worker forks a child process per optimization job, and CPython's
         # GC writes to every tracked object's header during collection —
@@ -923,12 +959,23 @@ def create_app(
         try:
             yield
         finally:
-            if can_register_signal and original_handler is not None:
-                signal.signal(signal.SIGTERM, original_handler)
+            for sig, original_handler in original_handlers.items():
+                if original_handler is not None:
+                    signal.signal(sig, original_handler)
+            # First, because the Mac app kills a backend that takes too long to stop.
+            await asyncio.to_thread(app_terminal.close_all)
+            await asyncio.to_thread(cli_update.stop_updates)
             # A background judge score needs the app's database to store its outcome, so it ends first.
-            await asyncio.to_thread(drain_judge_scores)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(
+                    asyncio.to_thread(drain_judge_scores),
+                    timeout=_LOCAL_STOP_STEP_SECONDS if settings.local_mode else None,
+                )
             if worker:
-                worker.stop()
+                if settings.local_mode:
+                    worker.stop(timeout=_LOCAL_STOP_STEP_SECONDS)
+                else:
+                    worker.stop()
                 logger.info("Background worker stopped")
             if queue_metrics_refresher:
                 queue_metrics_refresher.stop()
@@ -1441,6 +1488,7 @@ def create_app(
     app.include_router(create_notifications_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_experience_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_model_privacy_router(job_store=job_store), tags=["Settings"])
+    app.include_router(create_agent_instructions_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_setup_billing_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_scorer_dependencies_router(job_store=job_store), tags=["Wizard"])
     app.include_router(create_datasets_router(job_store=job_store), tags=["Datasets"])
@@ -1456,6 +1504,8 @@ def create_app(
     app.include_router(create_usage_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_user_preferences_router(), tags=["Settings"])
     app.include_router(create_agent_settings_router(job_store=job_store), tags=["Settings"])
+    app.include_router(create_app_theme_router(job_store=job_store), tags=["Settings"])
+    app.include_router(create_mods_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_agent_tabs_router(job_store=job_store), tags=["Wizard"])
     app.include_router(create_telemetry_router(job_store=job_store), tags=["Telemetry"])
     app.include_router(create_wizard_router(), tags=["Wizard"])

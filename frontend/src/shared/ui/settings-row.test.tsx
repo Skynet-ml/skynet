@@ -4,6 +4,7 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { describe, it } from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -13,7 +14,32 @@ import { Switch } from "@/shared/ui/primitives/switch";
 
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
+// The skeleton imports its stylesheet, which node cannot load.
+registerHooks({
+  load(url, context, nextLoad) {
+    if (url.endsWith(".css")) return { format: "module", source: "export {};", shortCircuit: true };
+    return nextLoad(url, context);
+  },
+});
 const { SettingsHeading, SettingsRow } = await import("./settings-row");
+const { SettingsRowsSkeleton } = await import("./settings-rows-skeleton");
+
+void describe("SettingsRowsSkeleton", () => {
+  void it("says that it loads, and draws its rows in the frame of a real row", () => {
+    const html = renderToStaticMarkup(<SettingsRowsSkeleton rows={2} />);
+    assert.match(html, /^<div role="status"><span class="sr-only">[^<]+<\/span><div aria-hidden="true">/);
+    const row = renderToStaticMarkup(
+      <SettingsRow label="Label" description="Help" icon={Key}>
+        {null}
+      </SettingsRow>,
+    );
+    const frame = /^<div class="([^"]+)"/.exec(row)![1]!;
+    assert.equal(html.split(`class="${frame}"`).length - 1, 2);
+    for (const part of ["mt-0.5", "gap-0.5"]) {
+      assert.ok(row.includes(part) && html.includes(part), part);
+    }
+  });
+});
 
 void describe("SettingsHeading", () => {
   // Not an <h3> (the global h3 rule would restyle it), so the role carries the level.

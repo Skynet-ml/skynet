@@ -69,5 +69,8 @@
   "action.retry": "Try again",
   "action.copied": "Copied",
   "action.copy_logs": "Copy logs",
-  "action.logs": "Open logs"
+  "action.logs": "Open logs",
+  "about.version": "Version {version}",
+  "about.help": "Help",
+  "about.support": "Get support"
 }

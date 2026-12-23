@@ -5,9 +5,10 @@ import {
   Database,
   DownloadSimple,
   Feather,
-  FileText,
+  FileCsv,
   Stack,
   Table,
+  type Icon,
 } from "@/shared/ui/icons";
 import { Popover as PopoverPrimitive } from "radix-ui";
 import { toast } from "react-toastify";
@@ -30,11 +31,8 @@ import {
   type TableExportOptions,
 } from "@/shared/lib/export-table";
 
-const FORMAT_META: Record<
-  TableExportFormat,
-  { label: string; ext: string; Icon: typeof FileText }
-> = {
-  csv: { label: "CSV", ext: ".csv", Icon: FileText },
+const FORMAT_META: Record<TableExportFormat, { label: string; ext: string; Icon: Icon }> = {
+  csv: { label: "CSV", ext: ".csv", Icon: FileCsv },
   json: { label: "JSON", ext: ".json", Icon: BracketsCurly },
   xlsx: { label: "Excel", ext: ".xlsx", Icon: Table },
   parquet: { label: "Parquet", ext: ".parquet", Icon: Stack },

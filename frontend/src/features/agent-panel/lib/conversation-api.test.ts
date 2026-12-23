@@ -28,7 +28,9 @@ registerHooks({
   },
 });
 
-const { toSummary } = await import("./conversation-api.ts");
+const { deleteConversation, getSharedChat, toSummary } = await import("./conversation-api.ts");
+
+const { BACKGROUND_WAKE } = await import("./screen-agent.ts");
 
 const ROW = {
   id: "c1",
@@ -203,4 +205,41 @@ test("an adoption holds until the pane takes it", () => {
   assert.equal(readPaneTabs().tabs.has("c-new"), true);
   takeAdopted();
   assert.equal(readPaneTabs().adopted, null);
+});
+
+test("a deleted chat ends its computer access, and a failed delete does not", async () => {
+  const ended: string[] = [];
+  const realFetch = globalThis.fetch;
+  let status = 500;
+  Object.assign(globalThis, {
+    fetch: async () => new Response(null, { status }),
+    window: { skynetDesktop: { computer: { chatEnded: async (chat: string) => ended.push(chat) } } },
+  });
+  try {
+    assert.equal(await deleteConversation("c1"), false);
+    assert.deepEqual(ended, []);
+    status = 204;
+    assert.equal(await deleteConversation("c1"), true);
+    assert.deepEqual(ended, ["c1"]);
+  } finally {
+    globalThis.fetch = realFetch;
+    Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
+test("a shared chat hides the turn that the app started when background work ended", async () => {
+  const realFetch = globalThis.fetch;
+  const turn = (role: string, content: string) => ({ role, content, created_at: ROW.created_at });
+  const messages = [turn("user", "hi"), turn("user", BACKGROUND_WAKE), turn("assistant", "done")];
+  globalThis.fetch = async () =>
+    Response.json({ role: "viewer", owner: "a", conversation: { ...ROW, messages } });
+  try {
+    const shared = await getSharedChat("t");
+    assert.deepEqual(
+      shared?.conversation.messages.map((m) => !!m.hidden),
+      [false, true, false],
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

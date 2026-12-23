@@ -18,7 +18,7 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: "bg-primary-fill text-primary-foreground hover:bg-primary-hover",
+        default: "bg-ink-fill text-on-ink-fill hover:bg-ink-fill-hover",
         destructive:
           "bg-destructive text-white dark:text-primary-foreground hover:bg-destructive/90 focus-visible:ring-destructive/20",
         outline:
@@ -45,12 +45,12 @@ const buttonVariants = cva(
       },
     },
     compoundVariants: [
-      // Every icon button shows the hover box and plays the icon motion (SKY-1330). An icon with
+      // Every icon button shows the hover box, fades it in over 150ms, and plays the icon motion (SKY-1330). An icon with
       // its own group-hover/btn motion, or a scale-x flip for RTL, keeps only its own transform.
       {
         size: ["icon", "icon-xs", "icon-sm", "icon-lg"],
         className:
-          "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110",
+          "group/btn duration-150 [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110",
       },
       { variant: "plain", size: ["icon", "icon-xs", "icon-sm", "icon-lg"], className: "hover:bg-accent" },
     ],

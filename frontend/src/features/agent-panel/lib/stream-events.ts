@@ -114,7 +114,8 @@ function todoSteps(value: unknown): TodoStep[] {
     const status = TODO_STATUSES.includes(String(item.status))
       ? (item.status as TodoStep["status"])
       : "pending";
-    return [{ step, status }];
+    const activeForm = text(item.active_form);
+    return [activeForm ? { step, status, activeForm } : { step, status }];
   });
 }
 
@@ -174,11 +175,11 @@ export function storedNotices(raw: unknown, compacted: string): ProviderNotice[]
   return notices.length ? notices : undefined;
 }
 
-/** A stored turn's last to-do list; none when it has no step. */
+/** A stored turn's last to-do list. A list with no step is one that the agent cleared, so it stays. */
 export function storedTodos(raw: unknown): TodoList | undefined {
   const data = record(raw);
-  const steps = todoSteps(data.steps);
-  return steps.length ? { explanation: String(data.explanation ?? ""), steps } : undefined;
+  if (!Array.isArray(data.steps)) return undefined;
+  return { explanation: String(data.explanation ?? ""), steps: todoSteps(data.steps) };
 }
 
 /** One text or thinking chunk of a subagent, for its own transcript (SKY-1341). */
@@ -265,6 +266,7 @@ export function dispatchGeneralistEvent(
         result: data.result,
         ...(changes.length ? { changes } : {}),
         ...(exitCode !== null ? { exitCode } : {}),
+        ...(data.background === true ? { background: true } : {}),
       });
       break;
     }
@@ -365,6 +367,15 @@ export function dispatchGeneralistEvent(
       if (typeof objective === "string") handlers.onGoalUpdate?.({ objective, status: String(data.status ?? "") });
       break;
     }
+    case "background_end":
+      if (data.id && data.backgroundEnd) {
+        handlers.onBackgroundEnd?.({
+          id: String(data.id),
+          backgroundEnd: String(data.backgroundEnd),
+          ...(typeof data.backgroundEndedAt === "number" ? { backgroundEndedAt: data.backgroundEndedAt } : {}),
+        });
+      }
+      break;
     case "message_reset":
       handlers.onMessageReset?.();
       break;
@@ -385,6 +396,7 @@ export function dispatchGeneralistEvent(
         conversation_id: String(data.conversation_id ?? ""),
         title: String(data.title ?? ""),
         ...(typeof data.user_message_id === "number" ? { user_message_id: data.user_message_id } : {}),
+        ...(data.after_wake === true ? { after_wake: true } : {}),
       });
       break;
     case "conversation_title":
@@ -431,6 +443,9 @@ export function dispatchGeneralistEvent(
       handlers.onError(
         String(data.error ?? unknownError()),
         typeof data.code === "string" ? data.code : undefined,
+        data.params && typeof data.params === "object"
+          ? (data.params as Record<string, unknown>)
+          : undefined,
       );
       break;
   }

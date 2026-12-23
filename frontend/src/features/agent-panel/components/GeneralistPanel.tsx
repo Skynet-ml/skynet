@@ -8,19 +8,27 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { AnimatePresence } from "motion/react";
 import {
+  ArrowClockwise,
   ArrowsIn,
   ArrowsInLineVertical,
   Brain,
   CaretDown,
   CaretUp,
   ChartBar,
+  ClockCounterClockwise,
   Copy,
+  CopySimple,
   Cpu,
   DownloadSimple,
   Gear,
   GitFork,
+  Keyboard,
   PencilSimple,
   Plus,
+  Power,
+  ShareNetwork,
+  SignIn,
+  SignOut,
   Wallet,
 } from "@/shared/ui/icons";
 import { msg } from "@/shared/lib/messages";
@@ -28,13 +36,12 @@ import { msg } from "@/shared/lib/messages";
 import { Button } from "@/shared/ui/primitives/button";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
-import { AgentThread } from "@/shared/ui/agent/agent-thread";
+import { AgentThread, CHAT_COLUMN } from "@/shared/ui/agent/agent-thread";
 import { CHAT_ERROR_ICON_BUTTON_CLASS, ChatErrorBanner } from "@/shared/ui/agent/chat-error-banner";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { CAPACITY_ERROR_CODE, capacityRetryDelay } from "@/shared/ui/agent/capacity-retry";
 import { ReconnectingNotice } from "@/shared/ui/agent/reconnecting-notice";
 import { ModelChangedNotice } from "@/shared/ui/agent/chat-notices";
-import { RAIL_MIN_ITEMS } from "@/shared/ui/agent/message-rail";
 import { UserMessageRail } from "@/shared/ui/agent/user-message-rail";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
 import { UiActionsContext, type UiActions } from "@/shared/ui/agent/ui-block-view";
@@ -65,7 +72,9 @@ import {
   type SlashCommand,
 } from "@/shared/ui/agent/slash-commands";
 import { downloadChatMarkdown } from "@/shared/lib/chat-export";
+import { SubagentItemsContext } from "./AgentToolBody";
 import { ChatHeader } from "./ChatHeader";
+import { ChatShareDialog } from "./ChatShareDialog";
 import { cliEffort, liveEffort } from "@/shared/lib/effort-slider";
 import { cachedCatalog, getModelCatalog } from "@/shared/lib/model-catalog";
 import { effortLabel, effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
@@ -94,6 +103,7 @@ import {
 import {
   SETTINGS_TABS,
   parseAgentPreferencePatch,
+  reloadMods,
   useSettingsModal,
   useUserPrefs,
 } from "@/features/settings";
@@ -103,6 +113,7 @@ import { openPaneTab, paneTabAction, requestSetupLaunch, runInTerminal } from "@
 import {
   openSubagents,
   publishSubagents,
+  stableShellLister,
   unpublishSubagents,
   type SubagentsSource,
 } from "@/features/artifacts/tabs/subagents-tab";
@@ -110,7 +121,7 @@ import { isLocale } from "@/shared/lib/locale";
 import { useLocale } from "@/shared/providers/locale-provider";
 import { useColorTheme } from "@/shared/providers/theme-provider";
 
-import { useConversationStore } from "../hooks/use-conversation-store";
+import { isMarkedUnread, useConversationStore } from "../hooks/use-conversation-store";
 import { useFork } from "../hooks/use-fork";
 import { useChatMedia } from "../hooks/use-chat-media";
 import { freeChatMediaUrls, resolveChatMediaUrl } from "../lib/chat-media";
@@ -137,10 +148,15 @@ import { ChatGreeting } from "./ChatGreeting";
 import { useLinkedAccount } from "@/shared/hooks/use-linked-account";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { SessionStatsCard, useSessionCard } from "./SessionStatsCard";
+import { HotkeysCard } from "./HotkeysCard";
 import { useGeneralistAgent, type SessionEventContext } from "../hooks/use-generalist-agent";
 import { useGeneralistPanelState } from "../hooks/use-panel-state";
 import { useChatDeepLinks } from "../hooks/use-chat-deep-links";
-import { useResyncOnTurnEnd, useSeenOnLeave } from "../hooks/use-seen-on-leave";
+import {
+  useReloadOnServerTurn,
+  useResyncOnTurnEnd,
+  useSeenOnLeave,
+} from "../hooks/use-seen-on-leave";
 import {
   CONVERSATION_DELETED_EVENT,
   getConversation,
@@ -208,6 +224,8 @@ import { DATASET_UPLOAD_EXTENSIONS } from "@/shared/lib/parse-dataset";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 
 import { ApprovalCard } from "./ApprovalCard";
+import { ComputerAccessCards, ComputerUseBar, useChatComputer } from "./ComputerUse";
+import { TodoProgressPanel } from "./TodoProgressPanel";
 import {
   CliTurnParts,
   hasCliTurnParts,
@@ -231,7 +249,11 @@ import { ChatSourceContext } from "./JobSummaryCard";
 import { ChatModeControl } from "./ChatModeControl";
 import { getToolKind, getToolRenderer } from "./tool-renderers";
 import { AGENT_PROMPT_EVENT, takeQueuedAgentPrompt } from "../lib/prompt-queue";
-import { parseAgentNavigation, parseAppearancePatch } from "../lib/settings-actions";
+import {
+  parseAgentNavigation,
+  parseAppearancePatch,
+  parseCustomThemePatch,
+} from "../lib/settings-actions";
 import { useTitleReloads } from "../lib/title-reload";
 
 // The plan card's Markdown parser stays out of the panel's first-load chunk.
@@ -253,10 +275,27 @@ const RICH_CARD_TOOLS = new Set<string>([
   "request_folder",
 ]);
 
+// Tools whose result may carry `client_patch.custom_theme` (the app's colors).
+const CUSTOM_THEME_TOOLS: ReadonlySet<string> = new Set([
+  "set_app_theme",
+  "write_mod",
+  "set_mod_enabled",
+  "delete_mod",
+]);
+
 // Submit tools whose success should mirror the manual wizard submit button:
 // play the splash banner, then route to the new optimization's details.
 const SUBMIT_TOOLS: ReadonlySet<string> = new Set(["submit_unified_run_optimize_post"]);
 const NO_COMMENTS: readonly LineComment[] = [];
+
+/**
+ * Cut a slash-menu row label at 80 code points, so a surrogate pair is never
+ * split. Typed text longer than the cut matches no row; the user picks it from the menu.
+ */
+function cutLabel(text: string): string {
+  const chars = Array.from(text);
+  return chars.length > 80 ? `${chars.slice(0, 80).join("")}…` : text;
+}
 
 /** Whether a composer file is read into dataset rows before it becomes a file card. */
 function isDatasetFile(file: File): boolean {
@@ -442,7 +481,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   );
 
   const { openTo: openSettingsTo, setOpen: setSettingsOpen } = useSettingsModal();
-  const { setTheme } = useColorTheme();
+  const { setTheme, setCustomTheme } = useColorTheme();
   const { locale, setLocale } = useLocale();
 
   // The form's state as of the last write, so a write's card shows what each
@@ -468,6 +507,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         if (ctx.conversationId && result && "workspace" in result) {
           environmentChangedRef.current(ctx.conversationId, parseWorkspace(result.workspace));
         }
+      }
+      // A mod saved turned off changes no color, so the open Mods tab needs its own signal.
+      // The account already holds the new colors, so a chat in the background applies them too.
+      if (ev.status === "ok" && CUSTOM_THEME_TOOLS.has(ev.tool)) {
+        reloadMods();
+        const custom = parseCustomThemePatch(ev.result);
+        if (custom !== undefined) setCustomTheme(custom);
       }
       if (!ctx.isActive) return;
       // Live events only: a history replay does not reach this handler, so it opens no tabs.
@@ -527,10 +573,19 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         wizardCtx.navigateScreen(nav);
       }
     },
-    [updatePrefs, wizardCtx, startSubmitSplash, setTheme, setLocale, openSettingsTo, router],
+    [
+      updatePrefs,
+      wizardCtx,
+      startSubmitSplash,
+      setTheme,
+      setCustomTheme,
+      setLocale,
+      openSettingsTo,
+      router,
+    ],
   );
 
-  const store = useConversationStore({ enabled: panelDock !== null });
+  const store = useConversationStore({ enabled: panelDock !== null, poll: true });
   const reloadTitleLater = useTitleReloads(store.reloadTitle);
   // A new chat keeps its repository or folder here until its first turn creates it.
   const [draftWorkspace, setDraftWorkspace] = React.useState<ChatWorkspace | null>(null);
@@ -573,12 +628,19 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [store, keepSetupChat],
   );
 
+  // Chats whose turn followed one that the server ran by itself, so the chat on view may lack its reply.
+  const missedRepliesRef = React.useRef(new Set<string>());
+  const noteMissedReply = React.useCallback((id: string) => {
+    missedRepliesRef.current.add(id);
+  }, []);
+
   const agent = useGeneralistAgent({
     wizardState: effectiveWizard,
     trustMode,
     workspace: setupChat ? null : draftWorkspace,
     onToolEnd: handleToolEnd,
     onConversationMeta: handleConversationMeta,
+    onAfterWake: noteMissedReply,
     onConversationTitle: store.applyTitle,
     onConversationTitleMissed: reloadTitleLater,
   });
@@ -602,11 +664,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     () => (askState.key === askedKey ? askState.answers : emptyAnswers(askCount)),
     [askState, askedKey, askCount],
   );
+  const computer = useChatComputer(agent.conversationId);
   // A minimized floating chat hides its thread, so a turn that ends in an
   // error, a question or an approval request opens it again.
   const needsUser = chatNeedsUser({
     error: agent.error,
-    approvals: agent.pendingApprovals.length,
+    approvals: agent.pendingApprovals.length + computer.pending.length,
     inputs: agent.pendingInputs.length,
     asked: !!asked,
     streaming,
@@ -646,11 +709,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         if (!detail) return;
         agent.openConversation(id, hideKickoffs(detail.messages));
         setWorkspaceOverride({ id, workspace: detail.workspace ?? null });
+      } else {
+        // The server may have run a turn of the kept chat while another chat showed.
+        noteMissedReply(id);
       }
       store.setActiveId(id);
       store.markSeen(id);
     },
-    [agent, store],
+    [agent, store, noteMissedReply],
   );
 
   const handleNewConversation = React.useCallback(() => {
@@ -798,6 +864,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         // new one. A restart to a new id during the load keeps the setup.
         if (run !== setupRunRef.current || setupChatRef.current === null) return;
         settleSetupLoad(saved, load);
+      } else {
+        // The server may have run a turn of the kept chat while another chat showed.
+        noteMissedReply(saved.id);
       }
       // A screen change during the load set that screen's own kickoff, and a
       // return to this screen during the load already sent its kickoff.
@@ -805,7 +874,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         setKickoffScreen(kickoff);
       }
     },
-    [keepSetupChat, newSession, openConversation, activateConversation, settleSetupLoad],
+    [keepSetupChat, newSession, openConversation, activateConversation, settleSetupLoad, noteMissedReply],
   );
   React.useEffect(() => {
     const from = shownScreenRef.current;
@@ -1116,8 +1185,33 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   React.useEffect(() => {
     reportWorkspace(shownWorkspace);
   }, [reportWorkspace, shownWorkspace]);
-  useSeenOnLeave(shownChatId, activeBusy, panelDock !== null, store.markSeen);
+  useSeenOnLeave(shownChatId, activeBusy, panelDock !== null, store.markSeen, isMarkedUnread);
   useResyncOnTurnEnd(agent.busyConversationIds, store.resync);
+  // A background-agent reply that the server ran by itself shows without a reopen.
+  const reloadLiveChat = agent.reloadConversation;
+  const reloadShownChat = React.useCallback(
+    async (id: string) => {
+      const taken = await reloadLiveChat(id, async () => {
+        const detail = await getConversation(id);
+        return detail && hideKickoffs(detail.messages);
+      });
+      if (!taken) noteMissedReply(id);
+    },
+    [reloadLiveChat, noteMissedReply],
+  );
+  useReloadOnServerTurn(
+    shownChatId,
+    activeBusy,
+    store.serverActivity.busy,
+    store.conversations,
+    reloadShownChat,
+  );
+  // An error stays on view with its Retry, so the read waits for a turn that ends well.
+  const turnFailed = Boolean(agent.error);
+  React.useEffect(() => {
+    if (!shownChatId || activeBusy || compacting || turnFailed) return;
+    if (missedRepliesRef.current.delete(shownChatId)) void reloadShownChat(shownChatId);
+  }, [shownChatId, activeBusy, compacting, turnFailed, reloadShownChat]);
 
   // The sidebar's Chats view deletes through its own store. It asks first, so the
   // stream stops before the delete request, as a running turn would save to the chat.
@@ -1137,6 +1231,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     open: sessionCardOpen,
     show: showSessionCard,
     close: closeSessionCard,
+  } = useSessionCard(chatView.key);
+  const {
+    open: hotkeysCardOpen,
+    show: showHotkeysCard,
+    close: closeHotkeysCard,
   } = useSessionCard(chatView.key);
   const chatMedia = useChatMedia();
   const { forking, handleFork } = useFork({
@@ -1448,7 +1547,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   );
   const subagentStoppable = React.useCallback(
     (call: AgentToolCall) =>
-      call.payload?.kind === "subagent" && call.payload?.stoppable === true && lastTurnCalls.has(call.id),
+      call.payload?.kind === "subagent" &&
+      call.payload?.stoppable === true &&
+      // A launch that ended left its agent in the background, where no stop reaches it.
+      call.status === "running" &&
+      lastTurnCalls.has(call.id),
     [lastTurnCalls],
   );
   const renderCall = React.useCallback(
@@ -1616,6 +1719,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     () => subagentLister(agent.messages),
     [subagentLister, agent.messages],
   );
+  const [shellLister] = React.useState(stableShellLister);
+  const shellItems = React.useMemo(
+    () => shellLister(agent.messages),
+    [shellLister, agent.messages],
+  );
   const agentStopAllSubagents = agent.stopAllSubagents;
   // The row renderers change with every token; the source calls the newest ones through this ref, so it
   // publishes again only when the subagents, the ones that offer Stop, or the calls that wait for an
@@ -1700,7 +1808,19 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       current && isHostCliModelId(current.value)
         ? cliEffort(agent.reasoningEffort, efforts)
         : liveEffort(agent.reasoningEffort);
+    const hasMessages = agent.messages.length > 0;
+    // /fork is hidden while it cannot run, so skip the split on every streamed update.
+    const forks = canFork ? forkPoints(agent.messages) : [];
+    const last = agent.messages.at(-1);
+    const others = setupChat
+      ? []
+      : store.conversations.filter((c) => c.id !== agent.conversationId);
+    const desktop = typeof window !== "undefined" && "skynetDesktop" in window;
+    // Pi's own order and names. A command the chat cannot run now is hidden,
+    // not left out: a typed call then shows an error instead of going to the
+    // agent as text.
     const commands: SlashCommand[] = [
+      { name: "settings", description: msg("agent.slash.settings"), icon: Gear },
       {
         name: "model",
         argHint: "<model>",
@@ -1714,24 +1834,33 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           icon: <ProviderLogo slug={modelProviderSlug(m.value)} size={16} />,
         })),
       },
-    ];
-    // A command the chat cannot run now is hidden, not left out: a typed
-    // call then shows an error instead of going to the agent as text.
-    commands.push({
-      name: "thinking",
-      argHint: "<level>",
-      description: msg("agent.slash.thinking"),
-      icon: Brain,
-      picker: true,
-      hidden: !efforts.length,
-      current: shownEffort ?? "default",
-      options: [
-        { value: "default", label: msg("agent.model_menu.effort_default") },
-        ...efforts.map((e) => ({ value: e, label: effortLabel(e) })),
-      ],
-    });
-    commands.push(
-      { name: "new", description: msg("agent.slash.new"), icon: Plus, hidden: setupChat },
+      {
+        name: "thinking",
+        argHint: "<level>",
+        description: msg("agent.slash.thinking"),
+        icon: Brain,
+        picker: true,
+        hidden: !efforts.length,
+        current: shownEffort ?? "default",
+        options: [
+          { value: "default", label: msg("agent.model_menu.effort_default"), icon: <Brain /> },
+          ...efforts.map((e) => ({ value: e, label: effortLabel(e), icon: <Brain /> })),
+        ],
+      },
+      {
+        name: "export",
+        description: msg("agent.slash.export"),
+        icon: DownloadSimple,
+        hidden: !hasMessages,
+      },
+      // Pi shares a GitHub gist; here it opens the chat's Share dialog, as the header's Share link does.
+      {
+        name: "share",
+        description: msg("agent.slash.share"),
+        icon: ShareNetwork,
+        hidden: setupChat || !agent.conversationId || !hasMessages,
+      },
+      { name: "copy", description: msg("agent.slash.copy"), icon: Copy, hidden: !hasMessages },
       {
         name: "name",
         argHint: "<name>",
@@ -1740,36 +1869,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         needsText: true,
         hidden: setupChat || !agent.conversationId,
       },
+      // Pi's name stays a typed alias; the menu shows one row, as the app says "chats".
       {
-        name: "copy",
-        description: msg("agent.slash.copy"),
-        icon: Copy,
-        hidden: !agent.messages.length,
-      },
-      {
-        name: "export",
-        description: msg("agent.slash.export"),
-        icon: DownloadSimple,
-        hidden: !agent.messages.length,
-      },
-    );
-    // /fork is hidden while it cannot run, so skip the split on every streamed update.
-    const forks = canFork ? forkPoints(agent.messages) : [];
-    commands.push(
-      {
-        name: "compact",
-        argHint: "<instructions>",
-        description: msg("agent.slash.compact"),
-        icon: ArrowsInLineVertical,
-        // Shown while a reply streams, so a run tells the user to wait for it.
-        hidden: !agent.messages.length,
-      },
-      {
-        name: "session",
-        description: msg("agent.slash.session"),
+        name: "chat",
+        aliases: ["session"],
+        description: msg("agent.slash.chat"),
         icon: ChartBar,
-        hidden: !agent.messages.length,
+        hidden: !hasMessages,
       },
+      { name: "hotkeys", description: msg("agent.slash.hotkeys"), icon: Keyboard },
       {
         name: "fork",
         argHint: "<message>",
@@ -1777,16 +1885,51 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         icon: GitFork,
         hidden: !canFork || !forks.length,
         labelsOnly: true,
-        options: forks.map((p) => {
-          // Cut by code points, so a surrogate pair is never split in half. Typed
-          // text longer than the cut matches no row; the user picks it from the menu.
-          const chars = Array.from(p.text);
-          const label = chars.length > 80 ? `${chars.slice(0, 80).join("")}…` : p.text;
-          return { value: String(p.index), label };
-        }),
+        options: forks.map((p) => ({ value: String(p.index), label: cutLabel(p.text) })),
       },
-    );
-    commands.push({ name: "settings", description: msg("agent.slash.settings"), icon: Gear });
+      {
+        name: "clone",
+        description: msg("agent.slash.clone"),
+        icon: CopySimple,
+        hidden: !canFork || last?.role !== "assistant",
+      },
+      {
+        name: "login",
+        description: msg("agent.slash.login"),
+        icon: SignIn,
+        hidden: setupChat,
+      },
+      {
+        name: "logout",
+        description: msg("agent.slash.logout"),
+        icon: SignOut,
+        hidden: setupChat,
+      },
+      { name: "new", description: msg("agent.slash.new"), icon: Plus, hidden: setupChat },
+      {
+        name: "compact",
+        argHint: "<instructions>",
+        description: msg("agent.slash.compact"),
+        icon: ArrowsInLineVertical,
+        // Shown while a reply streams too: a run then waits for the reply to end.
+        hidden: !hasMessages,
+      },
+      {
+        name: "resume",
+        argHint: "<chat>",
+        description: msg("agent.slash.resume"),
+        icon: ClockCounterClockwise,
+        hidden: !others.length,
+        labelsOnly: true,
+        options: others.map((c) => ({
+          value: c.id,
+          label: cutLabel(c.title || msg("agent.slash.untitled")),
+        })),
+      },
+      { name: "reload", description: msg("agent.slash.reload"), icon: ArrowClockwise },
+      // Closing the last window quits the app through its normal shutdown.
+      { name: "quit", description: msg("agent.slash.quit"), icon: Power, hidden: !desktop },
+    ];
     return commands;
   }, [
     slashPick,
@@ -1794,6 +1937,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     agent.conversationId,
     agent.messages,
     canFork,
+    store.conversations,
     localMenu.models,
     localModels,
     localAvailable,
@@ -1816,6 +1960,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       stop: (id) => void agentStopSubagent(id),
       stopAll: () => void agentStopAllSubagents(),
       defaults: subagentDefaults,
+      shells: shellItems,
     };
     publishSubagents(source);
     return () => unpublishSubagents(source);
@@ -1827,9 +1972,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     agentStopSubagent,
     agentStopAllSubagents,
     subagentDefaults,
+    shellItems,
   ]);
 
   const modelMenuRef = React.useRef<ModelMenuHandle>(null);
+  const [sharing, setSharing] = React.useState(false);
   const [addingProvider, setAddingProvider] = React.useState(false);
   const modelMenuNode = (
     <>
@@ -1920,9 +2067,39 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         case "compact":
           agent.compact(arg);
           return;
-        case "session":
+        case "share":
+          setSharing(true);
+          return;
+        case "chat":
           agent.syncCost();
           showSessionCard();
+          return;
+        case "hotkeys":
+          showHotkeysCard();
+          return;
+        case "clone":
+          void handleFork(agent.messages.length - 1);
+          return;
+        case "login":
+        case "logout":
+          openSettingsTo("providers");
+          return;
+        case "resume": {
+          const value = labelsOnlyValue(command, arg, fromMenu);
+          if (value === null) {
+            toast.error(
+              formatMsg("agent.slash.pick_value", { command: `\u2066/${command.name}\u2069` }),
+            );
+            return;
+          }
+          void handlePickConversation(value);
+          return;
+        }
+        case "reload":
+          window.location.reload();
+          return;
+        case "quit":
+          window.close();
           return;
         case "fork": {
           const value = labelsOnlyValue(command, arg, fromMenu);
@@ -1947,7 +2124,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       handleFork,
       store,
       setSettingsOpen,
+      openSettingsTo,
       showSessionCard,
+      showHotkeysCard,
+      handlePickConversation,
     ],
   );
   const slash = React.useMemo(
@@ -2006,6 +2186,19 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           workspace={wizardCtx.changesToggle}
         />
       )}
+      {agent.conversationId ? (
+        <ChatShareDialog
+          conversationId={agent.conversationId}
+          open={sharing}
+          onOpenChange={setSharing}
+        />
+      ) : null}
+
+      <ComputerUseBar
+        app={computer.using?.name}
+        access={computer.access}
+        className={cn(CHAT_COLUMN, "mt-1.5 shrink-0")}
+      />
 
       {/* Minimized, the floating chat keeps its thread mounted, so its scroll place survives and its height can ease. */}
       <div
@@ -2021,8 +2214,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         )}
       >
         <AgentThread
-          // The rail marks are 40px wide at the start edge; keep the text clear of them.
-          className={cn("overscroll-contain", railItems.length >= RAIL_MIN_ITEMS && "ps-11")}
+          className="overscroll-contain"
           streaming={shownStreaming}
           isEmpty={agent.messages.length === 0}
           emptyState={emptyState}
@@ -2115,6 +2307,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                 onClose={closeSessionCard}
                               />
                             )}
+                            {hotkeysCardOpen && <HotkeysCard onClose={closeHotkeysCard} />}
                             {asked &&
                               !isEditingAny &&
                               !streaming &&
@@ -2155,6 +2348,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                 onCancel={() => agent.cancelApproval(pa.id)}
                               />
                             ))}
+                            <ComputerAccessCards requests={computer.pending} />
                             {agent.reconnect && (
                               <ReconnectingNotice
                                 attempt={agent.reconnect.attempt}
@@ -2204,7 +2398,16 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         </AgentThread>
       </div>
 
+      <TodoProgressPanel
+        key={agent.conversationId ?? "new"}
+        messages={agent.messages}
+        streaming={streaming}
+        className={CHAT_COLUMN}
+      />
       <Composer
+        // Claude's composer dock: the chat column's box, with no rule above it.
+        className={cn(CHAT_COLUMN, "border-t-0")}
+        chatKey={chatView.key}
         value={draft}
         streamingHue={hue}
         onChange={setDraft}
@@ -2289,7 +2492,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     <>
       {panelDock &&
         createPortal(
-          <SubagentDefaultsContext.Provider value={subagentDefaults}>{chatBody}</SubagentDefaultsContext.Provider>,
+          <SubagentDefaultsContext.Provider value={subagentDefaults}>
+            <SubagentItemsContext.Provider value={subagentItems}>{chatBody}</SubagentItemsContext.Provider>
+          </SubagentDefaultsContext.Provider>,
           panelDock,
         )}
 

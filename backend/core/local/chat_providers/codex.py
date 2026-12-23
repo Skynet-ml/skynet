@@ -1794,7 +1794,18 @@ class _CodexFactory:
     label = "Codex"
     binary = "codex"
     capabilities = frozenset(
-        {"attachments", "effort", "fast_mode", "fork", "interrupt", "plan_mode", "rollback", "steer", "user_input"}
+        {
+            "attachments",
+            "effort",
+            "fast_mode",
+            "fork",
+            "interrupt",
+            "plan_mode",
+            "rollback",
+            "steer",
+            "tool_search",
+            "user_input",
+        }
     )
 
     def available(self) -> bool:

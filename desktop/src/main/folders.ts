@@ -139,6 +139,32 @@ export function resolvePickedFile(stateDir: string, folder: unknown, file: unkno
   }
 }
 
+/**
+ * Show a picked folder in Finder, for a chat's "Open in" menu. Return false
+ * when `folder` is not on the picked-folder list (or below an entry), is
+ * missing, or is not a directory. It never opens the folder: on macOS an app
+ * bundle is a directory, and opening one starts the app.
+ */
+export async function revealPickedFolder(
+  stateDir: string,
+  folder: unknown,
+  shell: Pick<FileShell, "showItemInFolder">,
+): Promise<boolean> {
+  if (typeof folder !== "string" || !path.isAbsolute(folder) || folder.includes("\0")) return false;
+  let picked: string[] = [];
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(path.join(stateDir, PICKED_FOLDERS_FILE), "utf8"));
+    if (Array.isArray(parsed)) picked = parsed.filter((entry): entry is string => typeof entry === "string");
+    const root = fs.realpathSync(folder);
+    const inside = (entry: string) => root === entry || root.startsWith(entry + path.sep);
+    if (!picked.some(inside) || !fs.statSync(root).isDirectory()) return false;
+    shell.showItemInFolder(root);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Whether a resolved file may open in its default app: a document type, not executable. */
 export function isSafeToOpen(file: string): boolean {
   const ext = path.extname(file).slice(1).toLowerCase();

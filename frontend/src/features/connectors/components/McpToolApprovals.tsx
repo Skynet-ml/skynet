@@ -17,7 +17,9 @@ import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
 import { ChatCenteredDots, Lightning, ShieldCheck } from "@/shared/ui/icons";
-import { LoadingState } from "@/shared/ui/loading-state";
+// The bare package, not shared/ui/skeleton: the root layout already loads the bone
+// styles and theme, and the stylesheet import would break the node tests that load this file.
+import Skeleton from "react-loading-skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 
@@ -184,6 +186,29 @@ function ToolText({ tool }: { tool: McpTool }) {
   );
 }
 
+/** The tool list while it loads: a totals bar and three bones in the shape of a tool row. */
+function ToolsSkeleton() {
+  return (
+    <div role="status" className="mt-2 border-t border-border/50 pt-2.5">
+      <span className="sr-only">{msg("share.loading")}</span>
+      <div aria-hidden="true" className="flex flex-col gap-1.5">
+        <Skeleton height={32} borderRadius={8} />
+        <ul className="flex flex-col divide-y divide-border/50 px-3">
+          {Array.from({ length: 3 }, (_, row) => (
+            <li key={row} className="flex items-center gap-4 py-2.5">
+              <div className="flex min-w-0 flex-1 flex-col gap-1">
+                <Skeleton width="35%" height={12} />
+                <Skeleton width="70%" height={10} />
+              </div>
+              <Skeleton width={96} height={22} borderRadius={11} />
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
 /**
  * The tools of one connected MCP server, each with how a run may call it.
  * A mode change saves at once with ``PATCH``; a failed save puts the old mode back.
@@ -252,7 +277,7 @@ export function McpToolApprovals({
       </div>
     );
   }
-  if (tools === null) return <LoadingState className="py-4" />;
+  if (tools === null) return <ToolsSkeleton />;
   if (tools.length === 0) {
     return (
       <p className="mt-2 border-t border-border/50 pt-2 text-xs text-muted-foreground">

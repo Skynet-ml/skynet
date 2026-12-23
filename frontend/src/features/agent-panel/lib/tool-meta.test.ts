@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 
@@ -21,7 +21,8 @@ registerHooks({
   },
 });
 
-const { TOOL_META, getToolLabel, getToolMeta, getToolTitle, kindIcon } = await import("./tool-meta.ts");
+const { TOOL_META, getToolLabel, getToolMeta, getToolTitle, kindIcon, nativeToolVerb } =
+  await import("./tool-meta.ts");
 
 const catalogs = ["en", "he"].map(
   (locale) =>
@@ -29,6 +30,25 @@ const catalogs = ["en", "he"].map(
       readFileSync(new URL(`../../../../../i18n/locales/ui/${locale}.json`, import.meta.url), "utf8"),
     ) as Record<string, string>,
 );
+
+test("the to-do row and the Back button of the background tasks are translated in every base catalog", () => {
+  const folder = new URL("../../../../../i18n/locales/ui/", import.meta.url);
+  const read = (file: string): Record<string, string> =>
+    JSON.parse(readFileSync(new URL(file, folder), "utf8"));
+  const english = read("en.json");
+  assert.equal(english["agent.subagents.back"], "Back to background tasks");
+  const base = readdirSync(folder).filter(
+    (file) => file.endsWith(".json") && file !== "en.json" && "agent.subagents.back" in read(file),
+  );
+  assert.equal(base.length, 16);
+  for (const file of base) {
+    const catalog = read(file);
+    for (const key of ["agent.tool.todo_write.title", "agent.subagents.back"]) {
+      assert.ok(catalog[key], `${file} ${key}`);
+      assert.notEqual(catalog[key], english[key], `${file} ${key}`);
+    }
+  }
+});
 
 test("the screen moves' approval cards name the move, not the generic tool action", () => {
   const cases = [
@@ -100,7 +120,10 @@ test("the local CLIs' own tools get their verb and icon, in any case (SKY-1293)"
   }
   assert.equal(getToolLabel("Bash", "done"), "agent_run.transcript.verb.ran");
   // A step with no verb keeps its own name and gets an icon.
-  assert.equal(getToolLabel("TodoWrite", "running"), "TodoWrite");
+  assert.equal(getToolLabel("update_plan", "running"), "update plan");
+  assert.equal(getToolMeta("update_plan").icon, "ListChecks");
+  // The to-do list's row, from a CLI or the agent's own TodoWrite, says it was updated.
+  assert.equal(getToolLabel("TodoWrite", "done"), "agent.tool.todo_write.title");
   assert.equal(getToolMeta("TodoWrite").icon, "ListChecks");
   assert.equal(getToolMeta("Task").icon, "AgentRobot");
 });
@@ -108,6 +131,10 @@ test("the local CLIs' own tools get their verb and icon, in any case (SKY-1293)"
 test("an MCP tool keeps its own name without the server prefix, and an unknown one falls back", () => {
   assert.equal(getToolTitle("mcp__github__create_issue"), "create issue");
   assert.equal(getToolTitle("tavily__tavily_search"), "tavily search");
+  assert.equal(getToolTitle("ScheduleWakeup"), "Schedule wakeup");
+  assert.equal(getToolTitle("SendMessage"), "agent.tool.send_message.title");
+  assert.equal(getToolTitle("AskUserQuestion"), "agent.tools.label.ask_user");
+  assert.equal(getToolTitle("TaskOutput"), "agent.tool.task_result.title");
   assert.equal(getToolMeta("mcp__github__create_issue").icon, "Plug");
   assert.equal(getToolMeta("mcp__fs_server__read_file").icon, "FileCode");
   assert.equal(getToolMeta("some_new_tool").icon, "Check");
@@ -136,4 +163,57 @@ test("Codex's item names get a verb and icon, and a call's kind picks T3 Code's 
   assert.equal(kindIcon("other", "made_up"), "Wrench");
   assert.equal(kindIcon(undefined), undefined);
   assert.equal(kindIcon("toString"), undefined);
+});
+
+test("each built-in browser tool has its own row title and icon", () => {
+  const tools = [
+    "navigate",
+    "read_page",
+    "find",
+    "get_page_text",
+    "form_input",
+    "computer",
+    "javascript_tool",
+    "read_console_messages",
+    "read_network_requests",
+    "resize_window",
+    "browser_batch",
+    "tabs_context",
+    "tabs_create",
+    "tabs_select",
+    "tabs_close",
+  ];
+  for (const tool of tools) {
+    assert.equal(getToolTitle(tool), `agent.tool.browser.${tool}.title`, tool);
+    assert.notEqual(getToolMeta(tool).icon, "Check", tool);
+  }
+  assert.equal(getToolMeta("navigate").icon, "Compass");
+});
+
+test("each computer-use tool has its own row title and icon", () => {
+  // The backend's own list, so a new tool there fails here until it has a title and an icon.
+  const source = readFileSync(
+    new URL(
+      "../../../../../backend/core/service_gateway/agents/computer_tools.py",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const specs = source.slice(source.indexOf("_SPECS: "), source.indexOf("COMPUTER_TOOLS = "));
+  const tools = [...specs.matchAll(/^ {4}"(\w+)": \(/gm)].map((match) => match[1]!);
+  assert.equal(tools.length, 26);
+  for (const tool of tools) {
+    assert.equal(getToolTitle(tool), `agent.tool.computer.${tool}.title`, tool);
+    assert.notEqual(getToolMeta(tool).icon, "Check", tool);
+  }
+  assert.equal(getToolMeta("app_click").icon, "HandPointing");
+});
+
+test("a local CLI's tool gives the verb its step is counted under", () => {
+  assert.equal(nativeToolVerb("Bash"), "run");
+  assert.equal(nativeToolVerb("Edit"), "edit");
+  assert.equal(nativeToolVerb("mcp__files__Read"), "read");
+  assert.equal(nativeToolVerb("WebSearch"), "web");
+  assert.equal(nativeToolVerb("TodoWrite"), undefined);
+  assert.equal(nativeToolVerb("start_optimization"), undefined);
 });

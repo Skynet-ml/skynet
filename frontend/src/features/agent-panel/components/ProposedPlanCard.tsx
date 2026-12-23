@@ -84,13 +84,13 @@ export function ProposedPlanCard({
                 void copy(contents).then((ok) => ok && toast.success(msg("agent.plan.copied")))
               }
             >
-              <Copy className="size-4" aria-hidden="true" />
+              <Copy className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               {msg("agent.plan.copy")}
             </DropdownMenuItem>
             <DropdownMenuItem
               onSelect={() => downloadPlan(proposedPlanFilename(planMarkdown), contents)}
             >
-              <DownloadSimple className="size-4" aria-hidden="true" />
+              <DownloadSimple className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               {msg("agent.plan.download")}
             </DropdownMenuItem>
           </DropdownMenuContent>

@@ -7,6 +7,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import type { ScheduleRule } from "@/shared/types/continuous";
 import { cn } from "@/shared/lib/utils";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 import {
   calendarDay,
@@ -116,16 +117,22 @@ export function ScheduleCalendar({
               disabled: false,
             },
           ].map(({ step, icon: Icon, label, disabled }) => (
+            <TooltipButton key={step} tooltip={label}>
             <button
-              key={step}
               type="button"
               aria-label={label}
               disabled={disabled}
               onClick={() => page(step)}
-              className="grid size-8 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 disabled:pointer-events-none disabled:opacity-30"
+              className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 grid size-8 place-items-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 disabled:pointer-events-none disabled:opacity-30 motion-reduce:transition-none"
             >
-              <Icon className="size-3.5 rtl:-scale-x-100" />
+              <Icon
+                className={cn(
+                  "size-3.5 rtl:-scale-x-100",
+                  step < 0 ? "group-hover/btn:-translate-x-0.5 rtl:group-hover/btn:translate-x-0.5" : "group-hover/btn:translate-x-0.5 rtl:group-hover/btn:-translate-x-0.5",
+                )}
+              />
             </button>
+            </TooltipButton>
           ))}
         </div>
       </div>

@@ -1,0 +1,163 @@
+"use client";
+
+import * as React from "react";
+import { toast } from "react-toastify";
+
+import { deleteMod, listMods, setModEnabled, type LookModResult } from "@/shared/lib/api";
+import { useCachedResource } from "@/shared/hooks/use-cached-resource";
+import { onLinkChange } from "@/shared/hooks/use-linked-account";
+import { parseCustomTheme } from "@/shared/lib/custom-theme";
+import { formatMsg, msg } from "@/shared/lib/messages";
+import { userErrorMessage } from "@/shared/lib/user-error";
+import { useColorTheme } from "@/shared/providers";
+import { EmptyState } from "@/shared/ui/empty-state";
+import { InlineErrorRow } from "@/shared/ui/inline-error-row";
+import { Skeleton } from "@/shared/ui/skeleton";
+import { RetryIconButton } from "@/shared/ui/retry-icon-button";
+import { Palette, Trash } from "@/shared/ui/icons";
+import { Button } from "@/shared/ui/primitives/button";
+import { Switch } from "@/shared/ui/primitives/switch";
+import { SettingsHeading } from "@/shared/ui/settings-row";
+import { MODS_KEY } from "../lib/mods-resource";
+
+/** The list while it loads: two bones in the shape of a row. */
+function ModsSkeleton() {
+  return (
+    <div role="status">
+      <span className="sr-only">{msg("share.loading")}</span>
+      <ul
+        aria-hidden="true"
+        className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50"
+      >
+        {Array.from({ length: 2 }, (_, row) => (
+          <li key={row} className="flex items-center justify-between gap-3 px-3 py-2">
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <Skeleton width="40%" height={14} />
+              <Skeleton width="65%" height={12} />
+            </div>
+            <Skeleton width={32} height={18} borderRadius={9} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/**
+ * Settings → Mods: the look mods the assistant saved on the account. A mod is
+ * on while the app's colors come from it, so a new theme or Remove colors turns
+ * it off. The switch applies or clears the look; Delete removes the mod.
+ */
+export function ModsTab() {
+  const { customTheme, setCustomTheme } = useColorTheme();
+  const {
+    data,
+    failed: loadFailed,
+    loading,
+    reload: load,
+    stale,
+  } = useCachedResource(MODS_KEY, listMods);
+  const mods = data?.mods;
+  // One action at a time for all rows: two at once could leave the wrong colors on screen.
+  const [busy, setBusy] = React.useState(false);
+
+  // The on state comes from the server's colors, so read again when the colors change here.
+  const shownTheme = React.useRef(customTheme);
+  React.useEffect(() => {
+    if (shownTheme.current === customTheme) return;
+    shownTheme.current = customTheme;
+    load();
+  }, [load, customTheme]);
+
+  // A linked Mac app shows the mods of the hosted account.
+  React.useEffect(() => onLinkChange(load), [load]);
+
+  const apply = (result: LookModResult) => {
+    // A late answer for the former account must not color the next one.
+    if (stale()) return;
+    const patch = result.client_patch;
+    if (!patch) return;
+    setCustomTheme(patch.custom_theme === null ? null : parseCustomTheme(patch.custom_theme));
+  };
+
+  const run = (action: () => Promise<LookModResult>) => {
+    setBusy(true);
+    action()
+      .then(apply)
+      .catch((err: unknown) => {
+        if (!stale()) toast.error(userErrorMessage(err));
+      })
+      .finally(() => {
+        setBusy(false);
+        // Also after a refusal: another device or the assistant can have deleted the mod.
+        load();
+      });
+  };
+
+  return (
+    <section className="flex flex-col gap-2.5">
+      <SettingsHeading icon={Palette}>{msg("settings.mods.title")}</SettingsHeading>
+      {loadFailed ? (
+        <InlineErrorRow
+          message={msg("settings.mods.load_failed")}
+          className="items-center py-2"
+          action={
+            <RetryIconButton label={msg("settings.retry")} onClick={load} loading={loading} />
+          }
+        />
+      ) : !mods ? (
+        <ModsSkeleton />
+      ) : mods.length === 0 ? (
+        <EmptyState
+          variant="compact"
+          icon={Palette}
+          iconWrap="tile"
+          title={msg("settings.mods.empty")}
+          description={msg("settings.mods.empty_description")}
+        />
+      ) : (
+        <ul className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50">
+          {mods.map((mod) => (
+            <li key={mod.name} className="flex items-center justify-between gap-3 px-3 py-2">
+              <div className="flex min-w-0 flex-col">
+                <span className="flex items-center gap-2">
+                  <code dir="ltr" className="truncate font-mono text-sm">
+                    {mod.name}
+                  </code>
+                  {mod.on && (
+                    <span className="rounded-full bg-primary/10 px-1.5 text-[11px] font-medium text-primary">
+                      {msg("settings.mods.on")}
+                    </span>
+                  )}
+                </span>
+                {mod.description && (
+                  <span dir="auto" className="truncate text-xs text-muted-foreground">
+                    {mod.description}
+                  </span>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <Switch
+                  checked={mod.on}
+                  disabled={busy}
+                  onCheckedChange={(on) => run(() => setModEnabled(mod.name, on))}
+                  aria-label={formatMsg("settings.mods.toggle_aria", { name: mod.name })}
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  disabled={busy}
+                  onClick={() => run(() => deleteMod(mod.name))}
+                  aria-label={formatMsg("settings.mods.delete_aria", { name: mod.name })}
+                >
+                  <Trash aria-hidden="true" />
+                </Button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}

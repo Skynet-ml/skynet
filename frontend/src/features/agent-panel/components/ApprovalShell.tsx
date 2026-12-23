@@ -105,7 +105,7 @@ export function ApprovalShell({ icon: Icon, title, entries, styles, className, c
   const headClass = cn("flex w-full items-center gap-2.5 px-4 py-2.5 border-b", styles.headerBorder);
 
   return (
-    <div data-approval-card="" className={cn("rounded-md border overflow-hidden", styles.border, styles.bg, className)}>
+    <div data-approval-card="" className={cn("app-own-colors rounded-md border overflow-hidden", styles.border, styles.bg, className)}>
       {hasArgs ? (
         <button
           type="button"

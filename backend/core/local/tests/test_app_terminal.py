@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -66,6 +67,96 @@ def test_close_stops_the_shell(chat: str) -> None:
     assert proc.wait(5) is not None
 
 
+def test_close_stops_the_shells_of_every_tab(chat: str) -> None:
+    """A deleted chat leaves no extra tab's shell behind, and a chat with a longer id keeps its own."""
+    other = f"{chat}0"
+    procs = [app_terminal.ensure(app_terminal.key(chat, tab)).proc for tab in (0, 1, 12)]
+    kept = app_terminal.ensure(other)
+    try:
+        app_terminal.close(chat)
+        assert all(app_terminal.get(app_terminal.key(chat, tab)) is None for tab in (0, 1, 12))
+        assert all(proc is not None and proc.wait(5) is not None for proc in procs)
+        assert kept.status == "running"
+    finally:
+        app_terminal.close(other)
+
+
+def _wait_until(check: Callable[[], bool], wait: float = 5.0) -> bool:
+    """Poll a check until it passes or the time runs out.
+
+    Args:
+        check: The check.
+        wait: The longest wait, in seconds.
+
+    Returns:
+        Whether the check passed.
+    """
+    deadline = time.monotonic() + wait
+    while not check():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.02)
+    return True
+
+
+def test_a_draft_no_client_uses_ends_and_is_forgotten(chat: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A draft whose chat is never saved ends with all its tabs; a call from its tab keeps it."""
+    monkeypatch.setattr(app_terminal, "_DRAFT_IDLE_SECONDS", 0.6)
+    saved = app_terminal.ensure(chat)
+    draft = "draft-idle"
+    shells = [app_terminal.ensure(app_terminal.key(draft, tab), draft_owner="u") for tab in (0, 1)]
+    for _ in range(5):
+        time.sleep(0.2)
+        assert app_terminal.use_draft(draft, "u")
+    assert [shell.status for shell in shells] == ["running", "running"]
+    assert _wait_until(lambda: all(shell.status != "running" for shell in shells))
+    assert app_terminal.get(draft) is None
+    assert app_terminal._DRAFTS == {}
+    assert saved.status == "running"
+
+
+def test_every_end_of_a_draft_forgets_its_owner(chat: str) -> None:
+    """Adopt, the last tab's close and a full close each drop the owner entry; one closed tab of two does not."""
+    app_terminal.ensure("draft-a", draft_owner="u")
+    app_terminal.adopt("draft-a", chat)
+    assert app_terminal._DRAFTS == {}
+    for tab in (0, 1):
+        app_terminal.ensure(app_terminal.key("draft-b", tab), draft_owner="u")
+    app_terminal.close_tab("draft-b", 1)
+    assert list(app_terminal._DRAFTS) == ["draft-b"]
+    app_terminal.close_tab("draft-b", 0)
+    assert app_terminal._DRAFTS == {}
+    app_terminal.ensure("draft-c", draft_owner="u")
+    app_terminal.close("draft-c")
+    assert app_terminal._DRAFTS == {}
+
+
+def test_close_drafts_ends_only_the_owners_drafts(chat: str) -> None:
+    """A deleted account's draft shells end; another account's draft and a saved chat run on."""
+    saved = app_terminal.ensure(chat)
+    mine = [app_terminal.ensure(key, draft_owner="u") for key in ("draft-1", "draft-1#1", "draft-2")]
+    other = app_terminal.ensure("draft-3", draft_owner="other")
+    try:
+        app_terminal.close_drafts("u")
+        assert all(shell.proc is not None and shell.proc.wait(5) is not None for shell in mine)
+        assert list(app_terminal._DRAFTS) == ["draft-3"]
+        assert (saved.status, other.status) == ("running", "running")
+    finally:
+        app_terminal.close("draft-3")
+
+
+def test_only_the_owner_starts_a_shell_in_a_draft(chat: str) -> None:
+    """The owner check and the start share one lock, so a second user never gets the first one's shell."""
+    app_terminal.ensure("draft-own", draft_owner="u")
+    try:
+        with pytest.raises(PermissionError):
+            app_terminal.ensure("draft-own", draft_owner="other")
+        assert not app_terminal.use_draft("draft-own", "other")
+        assert not app_terminal.use_draft("draft-own#1", "other")
+    finally:
+        app_terminal.close("draft-own")
+
+
 async def test_close_kills_a_job_that_ignores_the_hangup(chat: str, tmp_path: Path) -> None:
     """A job in its own process group that ignores SIGHUP still ends when the tab closes."""
     pid_file = tmp_path / "pid"
@@ -106,3 +197,82 @@ async def test_write_to_a_shell_that_does_not_read_returns_at_once(tmp_path: Pat
         assert out.read_text().count("x" * 19 + "\n") == 400
     finally:
         await asyncio.to_thread(session.kill)
+
+
+def test_adopt_moves_draft_shells_to_the_chat(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A new chat's draft shells keep running under the chat's id after its first message."""
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    draft = "draft-1234"
+    try:
+        first = app_terminal.ensure(draft)
+        second = app_terminal.ensure(app_terminal.key(draft, 2))
+        app_terminal.adopt(draft, "chat-9")
+        assert app_terminal.get(draft) is None
+        assert app_terminal.get("chat-9") is first
+        assert app_terminal.get(app_terminal.key("chat-9", 2)) is second
+    finally:
+        for chat in ("chat-9", draft):
+            app_terminal.close(chat)
+
+
+def test_adopt_keeps_both_shells_when_the_agent_opened_the_chats_shell_first(chat: str) -> None:
+    """The draft's shell gets a number that neither the chat nor another draft tab uses."""
+    agents = app_terminal.ensure(chat, "agent")
+    first, second = (app_terminal.ensure(app_terminal.key("draft-both", tab)) for tab in (0, 1))
+    assert app_terminal.adopt("draft-both", chat) == {0: 2}
+    assert app_terminal.get(chat) is agents
+    assert app_terminal.get(app_terminal.key(chat, 1)) is second
+    assert app_terminal.get(app_terminal.key(chat, 2)) is first
+    assert {shell.status for shell in (agents, first, second)} == {"running"}
+
+
+def test_close_all_ends_every_tab_and_refuses_new_shells(chat: str) -> None:
+    """The backend's exit ends extra and draft tabs too, and a late call starts no shell until a new start."""
+    keys = [chat, app_terminal.key(chat, 3), "draft-exit", "draft-exit#1"]
+    shells = [app_terminal.ensure(k, draft_owner="u" if k.startswith("draft") else None) for k in keys]
+    app_terminal.close_all()
+    assert all(shell.proc is not None and shell.proc.poll() is not None for shell in shells)
+    assert app_terminal._DRAFTS == {}
+    with pytest.raises(OSError, match="stops"):
+        app_terminal.ensure(chat, "agent")
+    assert app_terminal.get(chat) is None
+    app_terminal.reopen()
+    assert app_terminal.ensure(chat).status == "running"
+
+
+def test_kill_returns_only_after_a_shell_that_ignores_the_hangup_ended() -> None:
+    """The backend exits right after ``kill``, so the forced stop also waits for the shell's end."""
+    shell = terminal.TerminalSession()
+    shell.start(terminal.shell_env(), argv=["/bin/sh", "-c", "trap '' HUP; echo ready; while :; do sleep 0.1; done"])
+    deadline = time.monotonic() + 10
+    while "ready" not in shell.output and time.monotonic() < deadline:
+        time.sleep(0.02)
+    shell.kill()
+    assert shell.proc is not None
+    assert shell.proc.returncode is not None
+
+
+def test_a_second_close_all_waits_for_the_first(chat: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lifespan's close waits for the shells that the stop signal's close still ends."""
+    app_terminal.ensure(chat)
+    ended = threading.Event()
+    kill = app_terminal.AppTerminal.kill
+
+    def slow(terminal: app_terminal.AppTerminal) -> None:
+        """End the shell late.
+
+        Args:
+            terminal: The shell.
+        """
+        time.sleep(0.5)
+        kill(terminal)
+        ended.set()
+
+    monkeypatch.setattr(app_terminal.AppTerminal, "kill", slow)
+    first = threading.Thread(target=app_terminal.close_all)
+    first.start()
+    while app_terminal.get(chat) is not None:
+        time.sleep(0.01)
+    app_terminal.close_all()
+    assert ended.is_set()
+    first.join()

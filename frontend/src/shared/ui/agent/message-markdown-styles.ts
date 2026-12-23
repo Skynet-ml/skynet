@@ -190,7 +190,8 @@ export const MARKDOWN_CSS = `
     container-type: inline-size;
     margin-block: calc(var(--md-s) * 5);
     border: 1px solid var(--md-border-light);
-    border-radius: 1.25rem;
+    /* The user bubble's corners, without its tail. */
+    border-radius: 0.75rem;
     overflow: clip;
     background: var(--md-code-bg, var(--surface-2));
   }

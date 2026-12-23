@@ -6,6 +6,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 
 import { cn } from "@/shared/lib/utils";
 import type { ActivityKind } from "@/shared/lib/activity-summary";
+import { isTodoTool } from "@/shared/lib/todo-tools";
 
 import { RevealText } from "./reveal-text";
 import { ThinkingSection } from "./thinking-section";
@@ -49,12 +50,14 @@ interface AgentBubbleProps {
   /** Which links in the answer stay links; the rest render as plain text. */
   allowLink?: (href: string) => boolean;
   toolCallsBeforeContent?: boolean;
+  /** Keeps the to-do list's calls as rows: a subagent's list shows nowhere else. */
+  showTodoCalls?: boolean;
   /**
    * Shown after the turn's text: the coding tool finishes after the reply was
    * written, so its closing outcome comes last, as in Codex.
    */
   afterContent?: React.ReactNode;
-  /** Shown before the answer while the turn runs too, such as a local CLI's to-do list. */
+  /** Shown before the answer while the turn runs too, such as a local CLI's notices. */
   beforeAnswer?: React.ReactNode;
   className?: string;
 }
@@ -62,16 +65,19 @@ interface AgentBubbleProps {
 type VisibleCall = { call: AgentToolCall; isRetry: boolean; index: number };
 
 /**
- * A turn's calls minus failures a later retry replaced and a subagent's own
- * calls, which show inside the subagent's row. Each is flagged if it is a retry.
+ * A turn's calls minus to-do list updates (unless `showTodo`), failures a later retry replaced and
+ * a subagent's own calls, which show inside the subagent's row. Each is flagged if it is a retry.
  */
-function visibleCalls(calls: readonly AgentToolCall[] | undefined): VisibleCall[] {
+function visibleCalls(
+  calls: readonly AgentToolCall[] | undefined,
+  showTodo: boolean,
+): VisibleCall[] {
   if (!calls?.length) return [];
   const ids = new Set(calls.map((c) => c.id));
   const result: VisibleCall[] = [];
   for (let i = 0; i < calls.length; i++) {
     const call = calls[i];
-    if (!call) continue;
+    if (!call || (!showTodo && isTodoTool(call.tool))) continue;
     const parent = call.payload?.parentId;
     if (typeof parent === "string" && parent !== call.id && ids.has(parent)) continue;
     if (call.status === "error") {
@@ -102,12 +108,16 @@ export function AgentBubble({
   stepLabel,
   allowLink,
   toolCallsBeforeContent = false,
+  showTodoCalls = false,
   afterContent,
   beforeAnswer,
   className,
 }: AgentBubbleProps) {
   const reduce = useReducedMotion();
-  const visibleToolCalls = React.useMemo(() => visibleCalls(msg.toolCalls), [msg.toolCalls]);
+  const visibleToolCalls = React.useMemo(
+    () => visibleCalls(msg.toolCalls, showTodoCalls),
+    [msg.toolCalls, showTodoCalls],
+  );
 
   const turnStreaming = streaming ?? Boolean(liveThinking?.streaming);
   // Segments saved on the message win: they stream live and outlast the
@@ -148,7 +158,7 @@ export function AgentBubble({
   // A proposed plan shows as its own card after the turn (afterContent), as in T3 Code.
   const plan = msg.proposedPlan ? undefined : msg.plan?.trim();
   const renderAnswer = (content: string, live = false) => (
-    <div className="text-sm leading-relaxed text-foreground">
+    <div className="text-(length:--chat-font-size,0.875rem) leading-relaxed text-foreground">
       <React.Suspense fallback={<span className="whitespace-pre-wrap">{content}</span>}>
         <MessageMarkdown
           content={content}
@@ -172,15 +182,21 @@ export function AgentBubble({
         (m.thinkingSegments ?? []).map((s) => ({ ...s, streaming: false })),
         m.content,
       ),
-      steps: visibleCalls(m.toolCalls).map((v) => ({
+      steps: visibleCalls(m.toolCalls, showTodoCalls).map((v) => ({
         ...v,
         card: !isStepCall?.(v.call),
       })),
       plan: m.plan?.trim() || undefined,
+      narration: m.narration,
       answer: m.content.trim() ? renderAnswer(m.content) : null,
       durationMs: m.stats?.durationMs,
     }));
-    const hasTurn = turnStreaming || hasActivity || Boolean(plan) || earlierTurns.length > 0;
+    const hasTurn =
+      turnStreaming ||
+      hasActivity ||
+      Boolean(plan) ||
+      Boolean(msg.narration?.length) ||
+      earlierTurns.length > 0;
     if (!hasTurn && !hasText && !afterContent && !beforeAnswer) return null;
     return (
       // Codex's 16px item gap between the turn's activity and its answer.
@@ -195,7 +211,9 @@ export function AgentBubble({
             streaming={turnStreaming}
             answering={hasText}
             plan={plan}
+            narration={msg.narration}
             renderStep={renderToolCall}
+            renderNarration={renderAnswer}
             stepKind={stepKind}
             stepLabel={stepLabel}
             durationMs={msg.stats?.durationMs}
@@ -235,7 +253,7 @@ export function AgentBubble({
             <RevealText
               text={plan}
               animate={false}
-              className="block text-sm leading-relaxed text-foreground/80"
+              className="block text-(length:--chat-font-size,0.875rem) leading-relaxed text-foreground/80"
             />
           </motion.div>
         )}

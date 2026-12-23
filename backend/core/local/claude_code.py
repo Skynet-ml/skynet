@@ -90,4 +90,13 @@ def claude_env() -> dict[str, str]:
         "MCP_TOOL_TIMEOUT": _MCP_TOOL_TIMEOUT_MS,
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         "DISABLE_AUTOUPDATER": "1",
+        # Claude Code 2.1 offers no to-do tool in print mode. This pair turns on
+        # ``TodoWrite``, the tool the chat reads into its plan card; without
+        # ``ENABLE_TASKS=0`` the CLI offers ``TaskCreate`` in its place.
+        "CLAUDE_CODE_ENABLE_TODO_TOOLS": "1",
+        "CLAUDE_CODE_ENABLE_TASKS": "0",
+        # Tool search defers ``TodoWrite``, so the model planned only after a
+        # ToolSearch, or not at all. The Mac app's plan tool is in every
+        # request, as Claude Desktop's own plan tool is.
+        "CLAUDE_CODE_UPFRONT_TOOLS": "TodoWrite",
     }

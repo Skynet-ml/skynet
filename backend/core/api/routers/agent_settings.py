@@ -37,6 +37,7 @@ AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_us
 
 SettingsTab = Literal[
     "wizard",
+    "chat",
     "account",
     "notifications",
     "security",
@@ -46,6 +47,7 @@ SettingsTab = Literal[
     "providers",
     "connectors",
     "secrets",
+    "mods",
     "api",
     "admin",
 ]

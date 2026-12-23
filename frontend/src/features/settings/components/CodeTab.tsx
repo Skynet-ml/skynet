@@ -15,9 +15,33 @@ import {
   type CodeAppearance,
   type CodePalette,
 } from "@/shared/lib/code-appearance";
+import { setCodeWrap, useCodeWrap } from "@/shared/lib/code-wrap";
+import {
+  SCROLLBACK_LINES,
+  setDevicePrefs,
+  useDevicePrefs,
+  type DevicePrefs,
+} from "@/shared/lib/device-prefs";
 import { msg } from "@/shared/lib/messages";
+import { isLocalMode } from "@/shared/lib/runtime-env";
+import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
-import { GitDiff, Moon, Palette, PlusMinus, Sun, TextT } from "@/shared/ui/icons";
+import {
+  Copy,
+  CursorText,
+  GitDiff,
+  Minus,
+  Moon,
+  Palette,
+  PlusMinus,
+  Pulse,
+  Rows,
+  Square,
+  Sun,
+  Terminal,
+  TextAlignLeft,
+  TextT,
+} from "@/shared/ui/icons";
 import { NumberInput } from "@/shared/ui/number-input";
 import {
   Select,
@@ -27,8 +51,10 @@ import {
   SelectValue,
 } from "@/shared/ui/primitives/select";
 import { Segmented } from "@/shared/ui/segmented";
-import { SettingsRow } from "@/shared/ui/settings-row";
+import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
+
+import { PrefSelect, PrefSwitch } from "./PrefRows";
 
 const TRIGGER = cn(TOUCH_FIELD_SM, "w-full min-w-0 sm:w-auto sm:min-w-[180px]");
 
@@ -135,6 +161,21 @@ function Preview({
   );
 }
 
+/** A theme in one chip: its background with the keyword, string, function and type colors. */
+function CodeSwatch({ palette: c }: { palette: CodePalette }) {
+  return (
+    <span
+      aria-hidden
+      className="flex h-5 shrink-0 items-center gap-1 rounded-md px-1.5 ring-1 ring-black/10 dark:ring-white/15"
+      style={{ background: c.bg }}
+    >
+      {[c.keyword, c.string, c.fn, c.type].map((color, i) => (
+        <span key={i} className="size-2 rounded-full" style={{ background: color }} />
+      ))}
+    </span>
+  );
+}
+
 /** The theme select over its preview, as the Claude app shows it. */
 function ThemeColumn({
   mode,
@@ -167,7 +208,10 @@ function ThemeColumn({
         <SelectContent>
           {themes.map((t) => (
             <SelectItem key={t.id} value={t.id}>
-              {t.name}
+              <span className="flex min-w-0 items-center gap-2.5">
+                <CodeSwatch palette={t.palette} />
+                <span className="truncate">{t.name}</span>
+              </span>
             </SelectItem>
           ))}
         </SelectContent>
@@ -269,9 +313,60 @@ function FontField({ value }: { value: string }) {
   );
 }
 
-/** Settings > Code: the code theme, font, size and diff markers, as in the Claude and Codex apps. */
+/** The terminal's cursor, history and copying. Its font and colors are the code ones above. */
+function TerminalSection() {
+  const prefs = useDevicePrefs();
+  return (
+    <section aria-labelledby="settings-terminal" className="border-t border-border/40 pt-4">
+      <SettingsHeading icon={Terminal} id="settings-terminal">
+        {msg("settings.terminal.title")}
+      </SettingsHeading>
+      <PrefSelect<DevicePrefs["cursorStyle"]>
+        icon={CursorText}
+        label={msg("settings.terminal.cursor")}
+        description={msg("settings.terminal.cursor.description")}
+        value={prefs.cursorStyle}
+        options={[
+          { value: "block", label: msg("settings.terminal.cursor.block"), icon: Square },
+          { value: "bar", label: msg("settings.terminal.cursor.bar"), icon: CursorText },
+          { value: "underline", label: msg("settings.terminal.cursor.underline"), icon: Minus },
+        ]}
+        onChange={(cursorStyle) => setDevicePrefs({ cursorStyle })}
+      />
+      <PrefSwitch
+        icon={Pulse}
+        label={msg("settings.terminal.blink")}
+        description={msg("settings.terminal.blink.description")}
+        checked={prefs.cursorBlink}
+        onChange={(cursorBlink) => setDevicePrefs({ cursorBlink })}
+      />
+      <PrefSelect
+        icon={Rows}
+        label={msg("settings.terminal.scrollback")}
+        description={msg("settings.terminal.scrollback.description")}
+        value={String(prefs.scrollback)}
+        options={SCROLLBACK_LINES.map((lines) => ({
+          value: String(lines),
+          label: lines.toLocaleString(getActiveIntlLocale()),
+          icon: Rows,
+        }))}
+        onChange={(lines) => setDevicePrefs({ scrollback: Number(lines) })}
+      />
+      <PrefSwitch
+        icon={Copy}
+        label={msg("settings.terminal.copy")}
+        description={msg("settings.terminal.copy.description")}
+        checked={prefs.copyOnSelect}
+        onChange={(copyOnSelect) => setDevicePrefs({ copyOnSelect })}
+      />
+    </section>
+  );
+}
+
+/** Settings > Code: the code theme, font, size, diff markers and wrap, and the terminal. */
 export function CodeTab() {
   const prefs = useCodeAppearance();
+  const wrap = useCodeWrap();
   const size = prefs.size || DEFAULT_CODE_SIZE;
   const shownFont = safeFontFamily(prefs.font);
 
@@ -335,6 +430,14 @@ export function CodeTab() {
           ]}
         />
       </SettingsRow>
+      <PrefSwitch
+        icon={TextAlignLeft}
+        label={msg("settings.code.wrap")}
+        description={msg("settings.code.wrap.description")}
+        checked={wrap}
+        onChange={setCodeWrap}
+      />
+      {isLocalMode() && <TerminalSection />}
     </div>
   );
 }

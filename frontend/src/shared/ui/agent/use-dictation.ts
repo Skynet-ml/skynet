@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { ApiError, startLiveTranscription, transcribeAudio } from "@/shared/lib/api";
+import { chosenMicrophone } from "@/shared/lib/microphones";
 import { msg } from "@/shared/lib/messages";
 
 import {
@@ -51,15 +52,15 @@ export function useDictation({
   onNotice,
   language,
 }: {
-  /** Receives the finished transcript (trimmed, non-empty). */
-  onText: (text: string) => void;
+  /** Receives the finished transcript (trimmed, non-empty). `incomplete` is true
+   *  when the connection dropped, so the last words can be missing. */
+  onText: (text: string, incomplete: boolean) => void;
   /** Says why a take that has words stopped without the user. */
   onNotice?: (message: string) => void;
   /** BCP-47 UI locale forwarded as a soft STT hint. */
   language?: string;
 }) {
   const [state, setState] = React.useState<DictationState>({ kind: "idle" });
-  const [seconds, setSeconds] = React.useState(0);
   const [live, setLive] = React.useState<LiveText>(NO_WORDS);
   // The live mic stream, so the composer can draw its level while recording.
   const [stream, setStream] = React.useState<MediaStream | null>(null);
@@ -136,10 +137,10 @@ export function useDictation({
 
   // Hand over a take's words. A take that ended by itself also says why.
   const deliver = React.useCallback(
-    (text: string, notice?: string) => {
+    (text: string, notice?: string, incomplete = false) => {
       teardown();
       setState({ kind: "idle" });
-      onTextRef.current(text);
+      onTextRef.current(text, incomplete);
       if (notice) onNoticeRef.current?.(notice);
     },
     [teardown],
@@ -166,7 +167,7 @@ export function useDictation({
     setStarting(true);
     let stream: MediaStream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: await chosenMicrophone() });
     } catch {
       if (take === takeRef.current) fail(msg("agent.composer.mic_unavailable"));
       return;
@@ -216,11 +217,9 @@ export function useDictation({
       settleRef.current();
       endTakeRef.current(take, msg("agent.composer.stopped_mic"));
     };
-    setSeconds(0);
     heardAtRef.current = t0;
     tickRef.current = window.setInterval(() => {
       const now = Date.now();
-      setSeconds(Math.round((now - t0) / 1000));
       if (now - t0 >= MAX_TAKE_MS) stopTakeRef.current(msg("agent.composer.stopped_limit"));
       // Without the live stream nothing says whether the user still talks.
       else if (liveRef.current && now - heardAtRef.current >= SILENCE_MS)
@@ -258,16 +257,10 @@ export function useDictation({
         // Before the first word the recording takes over, and the user keeps talking.
         if (!words) return;
         failuresRef.current = [...failuresRef.current, Date.now()].slice(-FAILURE_LIMIT);
-        deliver(words, msg("agent.composer.stopped_connection"));
+        deliver(words, msg("agent.composer.stopped_connection"), true);
       },
     });
   }, [deliver, fail, language, show]);
-
-  const cancel = React.useCallback(() => {
-    teardown();
-    chunksRef.current = [];
-    setState({ kind: "idle" });
-  }, [teardown]);
 
   // Send the stopped take for the final transcript. The take is read before the
   // stop event, so an unmount or a failure in that gap drops the clip unsent.
@@ -320,13 +313,16 @@ export function useDictation({
         liveRef.current = null;
         const { final, partial } = wordsRef.current;
         const words = (text ?? final + partial).trim();
-        if (words)
-          deliver(words, text === null ? msg("agent.composer.stopped_connection") : notice);
+        if (words && text === null) deliver(words, msg("agent.composer.stopped_connection"), true);
+        else if (words) deliver(words, notice);
         else if (text === null) sendTake(take, notice);
-        else show(msg("agent.composer.no_speech"));
+        else {
+          teardown();
+          setState({ kind: "idle" });
+        }
       });
     },
-    [deliver, sendTake, show],
+    [deliver, sendTake, teardown],
   );
 
   // Stop the timer and show the take as busy until its transcript returns.
@@ -365,10 +361,5 @@ export function useDictation({
     [teardown],
   );
 
-  return { state, starting, seconds, live, stream, start, cancel, finish };
-}
-
-/** mm:ss for the live recording timer. */
-export function formatRecSeconds(seconds: number): string {
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  return { state, starting, live, stream, start, finish };
 }

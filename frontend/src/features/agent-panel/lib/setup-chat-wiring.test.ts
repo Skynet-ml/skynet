@@ -39,6 +39,7 @@ const {
   unansweredTurn,
   keepHiddenTurns,
   backRequest,
+  BACKGROUND_WAKE,
   opensSetup,
   handedOverSetupChat,
   reachedReturnScreen,
@@ -175,6 +176,7 @@ function setupChat(options: {
     keepSetupChat, newSetupChatId, isSavedSetupChat, openConversation, settleSetupLoad, setupChatRef,
     shownScreenRef, setupRunRef, kickedScreensRef,
     newSession: () => log.push(["new"]),
+    noteMissedReply: (id: string) => log.push(["missed", id]),
     activateConversation: (id: string) => (log.push(["activate", id]), options.active ?? false),
     setKickoffScreen: (screen: string) => log.push(["kickoff", screen]),
     loadConversation: (id: string) => (log.push(["load", id]), (options.load ?? (async () => ({ detail: null, missing: false })))(id)),
@@ -217,10 +219,10 @@ test("a reopened setup chat shows the tab copy, loads the server copy, then send
   ]);
 });
 
-test("a setup chat already open in the panel sends its kickoff at once", async () => {
+test("a setup chat kept in the panel notes a missed reply, then sends its kickoff at once", async () => {
   const chat = setupChat({ active: true });
   await chat.openSetupChat({ id: "c1", messages: tab }, "brief");
-  assert.deepEqual(chat.log, [["activate", "c1"], ["kickoff", "brief"]]);
+  assert.deepEqual(chat.log, [["activate", "c1"], ["missed", "c1"], ["kickoff", "brief"]]);
 });
 
 test("a load for a setup that closed changes nothing and sends no kickoff", async () => {
@@ -379,6 +381,14 @@ test("discardActive stops and drops the chat on view and shows a new one", () =>
   assert.equal(runtimesRef.current.has("k0"), false);
   assert.deepEqual([...draft.keys()], ["k1", "k2"]);
   assert.equal(activeKeyRef.current, "k2");
+});
+
+test("the turn the server starts after background agents end stays hidden", () => {
+  const shown = hideKickoffs([
+    { role: "user", content: BACKGROUND_WAKE },
+    { role: "assistant", content: "The agents finished." },
+  ]);
+  assert.deepEqual(shown.map((m) => m.hidden), [true, undefined]);
 });
 
 test("a Back request of only spaces stays hidden after send trims it", () => {
@@ -573,6 +583,10 @@ test("the panel starts a new setup chat through newSetupChatStart", () => {
   const text = source(panel);
   assert.ok(text.includes("const start = newSetupChatStart(shownScreen, reopenedScreenRef.current);"));
   assert.ok(text.indexOf("kickedScreensRef.current = new Set(start.kicked);") < text.indexOf("void openSetupChat(null, start.kickoff ? shownScreen : null);"));
+});
+
+test("the panel tells the composer which chat it shows, so a waiting voice send never goes to another chat", () => {
+  assert.match(source(panel), /<Composer\n(?:(?!\/>)[\s\S])*?\bchatKey=\{chatView\.key\}/);
 });
 
 test("the wizard keeps its setup on the server only, under the chat's id", () => {
@@ -836,7 +850,7 @@ function toolEnd(wizardScreen: string | null, wizardInPane = false) {
   const handle = expression(panel, "handleToolEnd", {
     parseAgentNavigation: (result: any) => result.navigate, opensSetup, setupHandoffRef,
     router: { push: (path: string) => pushed.push(path) },
-    SUBMIT_TOOLS: new Set(), wizardCtx: wizardScreen === null ? null : { wizardScreen, wizardInPane },
+    SUBMIT_TOOLS: new Set(), CUSTOM_THEME_TOOLS: new Set(), wizardCtx: wizardScreen === null ? null : { wizardScreen, wizardInPane },
     extractWizardPatch: () => ({}), parseScreenNav: () => null,
     paneTabAction: () => null, openPaneTab: () => {}, requestSetupLaunch: () => {},
   });
@@ -844,6 +858,23 @@ function toolEnd(wizardScreen: string | null, wizardInPane = false) {
 }
 
 const openSubmit = { id: "t1", tool: "open_page", status: "ok", result: { navigate: { kind: "route", path: "/submit" } } };
+
+test("a chat in the background applies the colors that the account already holds", () => {
+  const applied: unknown[] = [];
+  let reads = 0;
+  const handle = expression(panel, "handleToolEnd", {
+    CUSTOM_THEME_TOOLS: new Set(["set_theme"]),
+    reloadMods: () => (reads += 1),
+    parseCustomThemePatch: (result: any) => result.theme,
+    setCustomTheme: (theme: unknown) => applied.push(theme),
+  });
+  const background = { isActive: false, conversationId: "c1" };
+  handle({ id: "t1", tool: "set_theme", status: "ok", result: { theme: null } }, background);
+  handle({ id: "t2", tool: "set_theme", status: "ok", result: {} }, background);
+  handle({ id: "t3", tool: "set_theme", status: "error", result: { theme: null } }, background);
+  assert.deepEqual(applied, [null]);
+  assert.equal(reads, 2);
+});
 
 test("the agent's open_page to the wizard marks its chat for the setup", () => {
   const run = toolEnd(null);
@@ -1205,7 +1236,7 @@ function paneMove(options: {
     const handle = expression(panel, "handleToolEnd", {
       ...refs,
       parseAgentNavigation: () => null, opensSetup, setupHandoffRef: { current: null },
-      router: { push: () => {} }, SUBMIT_TOOLS: new Set(),
+      router: { push: () => {} }, SUBMIT_TOOLS: new Set(), CUSTOM_THEME_TOOLS: new Set(),
       wizardCtx: {
         wizardScreen: options.from, wizardInPane: true,
         navigateScreen: (nav: unknown) => options.navigated?.push(nav),
@@ -1484,7 +1515,7 @@ test("a done start with a queued Setup tab is a card; a running or refused start
     isWizardWrite: () => false,
     isWizardWriteStep: () => true,
     writeBefore: undefined,
-    SUBMIT_TOOLS: new Set(),
+    SUBMIT_TOOLS: new Set(), CUSTOM_THEME_TOOLS: new Set(),
   });
   const queued = { result: { status: "queued", tab: { kind: "setup", ref: null, preview: true } } };
   const refused = { result: { status: "error", code: "setup_in_progress" } };
@@ -1516,7 +1547,7 @@ function setupStart(options: {
   const handle = expression(panel, "handleToolEnd", {
     setupStartRef, paneMoveRef: { current: null }, screenOpeningRef: { current: null },
     parseAgentNavigation: () => null, opensSetup, setupHandoffRef: { current: null },
-    router: { push: () => {} }, SUBMIT_TOOLS: new Set(),
+    router: { push: () => {} }, SUBMIT_TOOLS: new Set(), CUSTOM_THEME_TOOLS: new Set(),
     wizardCtx: { wizardScreen: null, wizardInPane: false, noteSetupStart: () => {} },
     extractWizardPatch: () => ({}), parseScreenNav: () => null,
     paneTabAction: () => ({ type: "open", tab: "setup" }), openPaneTab: () => {}, requestSetupLaunch: () => {},

@@ -59,6 +59,7 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
 const { createRoot } = await import("react-dom/client");
 const { ToolCallRow } = await import("./ToolCallRow");
 const { EntryRow } = await import("./EntryRow");
+const { SubagentItemsContext } = await import("./AgentToolBody");
 
 after(() => dom.window.close());
 
@@ -141,7 +142,7 @@ void test("an edit opens to its diff, a search to its result list, a web search 
       result: 'Links: [{"title":"Skynet docs","url":"https://docs.example.test/a"}]\n\nThe answer is here.',
     }),
   );
-  const answer = web.container.querySelector("[data-testid=tool-native-web] pre");
+  const answer = web.container.querySelector("[data-testid=tool-native-web] p");
   assert.equal(answer?.textContent, "The answer is here.");
   assert.equal(answer?.getAttribute("dir"), "auto", "an answer follows its own language direction");
   assert.match(answer?.className ?? "", /whitespace-pre-wrap/);
@@ -181,8 +182,8 @@ void test("a to-do list opens to a checklist and a subagent to a nested card wit
     }),
   );
   const card = sub.container.querySelector("[data-testid=tool-native-subagent]");
-  assert.match(card?.textContent ?? "", /Find the bug.*Explore.*Done.*Look in src/);
-  assert.match(sub.container.textContent ?? "", /Found it in a\.ts/);
+  assert.match(card?.textContent ?? "", /^DoneTaskLook in srcResultFound it in a\.ts$/);
+  assert.doesNotMatch(sub.container.textContent ?? "", /Explore/, "the agent type does not show");
   await sub.unmount();
 
   const stopped = await open(
@@ -209,14 +210,14 @@ void test("an MCP tool and an unknown tool show nested arguments and JSON result
   );
   const text = mcp.container.textContent ?? "";
   assert.match(mcp.container.querySelector("[data-testid=tool-native-mcp]")?.textContent ?? "", /github · create_issue/);
-  assert.match(text, /labelsa, b/);
-  assert.match(text, /ownerNameo/);
-  assert.match(text, /number7stateopenYes/);
+  assert.match(text, /Labelsa, b/);
+  assert.match(text, /OwnerNameo/);
+  assert.match(text, /Number7StateOpenYes/);
   noJson(text);
   await mcp.unmount();
 
   const other = await open(call("frobnicate", { kind: "other", arguments: { deep: { a: { b: 1 } } }, result: "done" }));
-  assert.match(other.container.textContent ?? "", /deepab1/);
+  assert.match(other.container.textContent ?? "", /DeepAB1/);
   noJson(other.container.textContent ?? "");
   await other.unmount();
 });
@@ -228,9 +229,8 @@ void test("a JSON text result wraps long values, folds a long list behind Show m
   const note = [...view.container.querySelectorAll("dd")].find((dd) => dd.textContent?.startsWith("start"));
   assert.equal(note?.textContent, long, "the whole value shows");
   assert.doesNotMatch(note.className, /\btruncate\b/);
-  assert.match(note.className, /whitespace-pre-wrap/);
   assert.ok(view.container.querySelector("button[aria-label=Copy]"), "the raw text keeps a copy button");
-  const ids = () => [...view.container.querySelectorAll("dt")].filter((dt) => dt.textContent === "row").length;
+  const ids = () => [...view.container.querySelectorAll("dt")].filter((dt) => dt.textContent === "Row").length;
   assert.equal(ids(), 20);
   await click([...view.container.querySelectorAll("button")].find((b) => b.textContent === "Show more"));
   assert.equal(ids(), 25);
@@ -240,7 +240,7 @@ void test("a JSON text result wraps long values, folds a long list behind Show m
 void test("a JSON object result with many keys folds behind Show more", async () => {
   const raw = JSON.stringify(Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`key${i + 1}`, i + 1])));
   const view = await open(call("mcp__gh__issue", { kind: "mcp_tool", arguments: {}, result: raw }));
-  const keys = () => [...view.container.querySelectorAll("dt")].filter((dt) => dt.textContent?.startsWith("key")).length;
+  const keys = () => [...view.container.querySelectorAll("dt")].filter((dt) => dt.textContent?.startsWith("Key")).length;
   assert.equal(keys(), 20);
   await click([...view.container.querySelectorAll("button")].find((b) => b.textContent === "Show more"));
   assert.equal(keys(), 25);
@@ -259,4 +259,388 @@ void test("a nested value in an approval row wraps in full, never cuts", async (
   assert.doesNotMatch(dd.className, /\btruncate\b/);
   assert.match(dd.className, /break-words/);
   await view.unmount();
+});
+
+/** A Claude Code background agent: its call ends at the launch, its report is the text it wrote last. */
+const backgroundAgent = (over: Record<string, unknown> = {}): AgentToolCall => ({
+  ...call("Agent", {
+    kind: "subagent",
+    background: true,
+    backgroundEnd: "completed",
+    backgroundEndedAt: 19_000,
+    arguments: { description: "Audit the parser", prompt: "Read `parse.ts`.", subagent_type: "general-purpose" },
+    result: "Async agent launched successfully.\nagentId: a1b2c3 (internal ID)\noutput_file: /tmp/a.out",
+    transcript: [
+      { kind: "text", text: "I will read the file.", tools: 0, at: 1, end: 2 },
+      { kind: "text", text: "The parser drops the last line.", tools: 1, at: 3, end: 4 },
+    ],
+    ...over,
+  }),
+  id: "toolu_agent",
+});
+
+/** Mount a row beside the chat's subagents and open it. */
+async function openWith(c: AgentToolCall, agents: AgentToolCall[]) {
+  const view = await mount(
+    <SubagentItemsContext.Provider value={agents.map((agent) => ({ call: agent, children: [] }))}>
+      <ToolCallRow call={c} />
+    </SubagentItemsContext.Provider>,
+  );
+  await click(view.container.querySelector("button"));
+  return view;
+}
+
+void test("a background subagent shows its state, task, steps and own report, with Open at the foot", async () => {
+  let opened = 0;
+  const view = await mount(
+    <ToolCallRow call={backgroundAgent()} nested={<div>{"Read parse.ts"}</div>} onOpen={() => opened++} />,
+  );
+  await click(view.container.querySelector("button"));
+  const card = view.container.querySelector("[data-testid=tool-native-subagent]");
+  const text = card?.textContent ?? "";
+  assert.match(text, /^DoneTask.*parse\.ts.*StepsRead parse\.tsResultThe parser drops the last line\.$/);
+  assert.doesNotMatch(view.container.textContent ?? "", /general-purpose|launched successfully|output_file/);
+  const link = view.container.querySelector("button[aria-label^='Open subagent']");
+  assert.ok(link && card);
+  assert.ok(card.compareDocumentPosition(link) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING, "Open is after the body");
+  await click(link);
+  assert.equal(opened, 1);
+  await view.unmount();
+});
+
+void test("a subagent without a report says so", async () => {
+  const running = await open(backgroundAgent({ backgroundEnd: undefined, transcript: [] }));
+  assert.match(running.container.textContent ?? "", /WorkingTask.*ResultNo result yet/);
+  await running.unmount();
+  const lost = await open(backgroundAgent({ transcript: [] }));
+  assert.match(lost.container.textContent ?? "", /DoneTask.*ResultThe result did not reach this chat/);
+  await lost.unmount();
+  const data = await open(call("subagent", { kind: "subagent", arguments: { prompt: "Go" }, result: { filesRead: 3 } }));
+  assert.match(data.container.textContent ?? "", /DoneTaskGoResultFiles read3$/);
+  await data.unmount();
+});
+
+void test("a wait shows each agent's name, state and whole report", async () => {
+  const wait = call("TaskOutput", {
+    kind: "other",
+    arguments: { task_id: "a1b2c3", block: true, timeout: 50_000 },
+    result:
+      "<retrieval_status>success</retrieval_status>\n\n<task_id>a1b2c3</task_id>\n\n<task_type>local_agent</task_type>\n\n<status>completed</status>",
+  });
+  const view = await openWith(wait, [backgroundAgent()]);
+  const text = view.container.querySelector("[data-testid=tool-native-agents]")?.textContent ?? "";
+  assert.equal(text, "Audit the parserDoneThe parser drops the last line.");
+  assert.doesNotMatch(view.container.textContent ?? "", /50000|retrieval/i);
+  await view.unmount();
+
+  const skynet = await openWith(
+    call("wait_agent", { kind: "other", arguments: { timeout_seconds: 50 }, result: "" }),
+    [backgroundAgent()],
+  );
+  assert.match(skynet.container.textContent ?? "", /Audit the parserDoneThe parser drops the last line\.$/);
+  await skynet.unmount();
+
+  const shell = await open(
+    call("TaskOutput", {
+      kind: "other",
+      arguments: { task_id: "b1", block: true },
+      result: "<task_id>b1</task_id>\n<task_type>local_bash</task_type>\n<status>completed</status>\n<output>\nall good\n</output>",
+    }),
+  );
+  assert.match(shell.container.textContent ?? "", /all good/);
+  assert.doesNotMatch(shell.container.textContent ?? "", /<\w+>/, "the tags do not show");
+  await shell.unmount();
+});
+
+void test("a message shows its recipient, its text and the outcome", async () => {
+  const view = await openWith(
+    call("SendMessage", {
+      kind: "other",
+      arguments: { to: "a1b2c3", summary: "More work", message: "Check the lexer too." },
+      result: '{"success": true, "message": "Message queued for delivery"}',
+    }),
+    [backgroundAgent()],
+  );
+  assert.equal(
+    view.container.querySelector("[data-testid=tool-native-message]")?.textContent,
+    "To Audit the parserCheck the lexer too.Message queued for delivery",
+  );
+  noJson(view.container.textContent ?? "");
+  await view.unmount();
+});
+
+void test("an ended question shows its options, the picked one marked, and a typed answer", async () => {
+  const view = await open(
+    call("AskUserQuestion", {
+      kind: "other",
+      arguments: {
+        questions: [
+          {
+            question: "Which database?",
+            header: "Database",
+            multiSelect: false,
+            options: [
+              { label: "Postgres", description: "The one we run" },
+              { label: "SQLite", description: "One file" },
+            ],
+          },
+          { question: "Which name?", header: "Name", multiSelect: false, options: [{ label: "core" }, { label: "base" }] },
+        ],
+      },
+      result:
+        'User has answered your questions: "Which database?"="Postgres", "Which name?"="kernel". You can now continue with the user\'s answers in mind.',
+    }),
+  );
+  const card = view.container.querySelector("[data-testid=tool-native-questions]");
+  const picked = [...(card?.querySelectorAll("li[data-picked]") ?? [])].map((li) => li.textContent);
+  assert.equal(picked.length, 1);
+  assert.match(picked[0] ?? "", /^Postgres/);
+  assert.match(card?.textContent ?? "", /Which database\?.*SQLite.*Which name\?.*core.*base.*kernel/);
+  assert.doesNotMatch(view.container.textContent ?? "", /multiSelect|You can now continue/);
+  await view.unmount();
+});
+
+void test("an unknown tool hides empty values, names its keys in words and shows long text as prose", async () => {
+  const long = `First line.\n\n${"More words here. ".repeat(20)}`;
+  const view = await open(
+    call("frobnicate", {
+      kind: "other",
+      arguments: { ownerId: "u1", dry_run: false, retries: 0, notes: "", tags: [], extra: {}, body: long, cmd: "ls -la" },
+      result: "done",
+    }),
+  );
+  const labels = [...view.container.querySelectorAll("dt")].map((dt) => dt.textContent);
+  assert.deepEqual(labels.slice(0, 3), ["Owner ID", "Dry run", "Retries"]);
+  assert.equal(labels.length, 5, labels.join());
+  const prose = [...view.container.querySelectorAll("p")].find((p) => p.textContent?.startsWith("First line."));
+  assert.equal(prose?.getAttribute("dir"), "auto");
+  assert.ok(!prose?.closest("pre"));
+  await view.unmount();
+});
+
+void test("a long report folds behind Show more", async () => {
+  const report = Array.from({ length: 40 }, (_, i) => `Line ${i + 1}`).join("\n");
+  const view = await open(call("Task", { kind: "subagent", arguments: { prompt: "Go" }, result: report }));
+  const more = [...view.container.querySelectorAll("button")].find((b) => b.textContent === "Show more");
+  assert.equal(more?.getAttribute("aria-expanded"), "false");
+  await click(more);
+  assert.equal(more?.getAttribute("aria-expanded"), "true");
+  assert.match(view.container.textContent ?? "", /Line 40/);
+  await view.unmount();
+});
+
+void test("a failed question or wait shows its error once and no answer or report", async () => {
+  const question = await open(
+    call("ask_question", { kind: "other", arguments: { question: "Go on?", options: ["Yes", "No"] }, result: "Timed out" }, "error"),
+  );
+  const text = question.container.textContent ?? "";
+  assert.match(text, /Go on\?.*Yes.*No.*No answer/);
+  assert.equal(text.split("Timed out").length, 2);
+  assert.equal(question.container.querySelector("li[data-picked]"), null);
+  await question.unmount();
+  const wait = await open(call("TaskOutput", { kind: "other", arguments: { task_id: "x9" }, result: "No task found" }, "error"));
+  assert.equal((wait.container.textContent ?? "").split("No task found").length, 2);
+  await wait.unmount();
+});
+
+void test("a tool search whose saved result lost its names does not claim no results", async () => {
+  const view = await open(call("ToolSearch", { kind: "other", arguments: { query: "select:WebFetch" }, result: "" }));
+  assert.match(view.container.textContent ?? "", /select:WebFetch/);
+  assert.doesNotMatch(view.container.textContent ?? "", /No results/);
+  await view.unmount();
+});
+
+void test("a wait on an unknown id shows its arguments while it runs, and its error when it failed", async () => {
+  const args = { task_id: "b1", block: true };
+  const running = await open(call("TaskOutput", { kind: "other", arguments: args }, "running"));
+  assert.ok(!running.container.querySelector("[data-testid=tool-native-agents]"));
+  assert.match(running.container.textContent ?? "", /b1/);
+  assert.doesNotMatch(running.container.textContent ?? "", /did not reach/);
+  await running.unmount();
+  const failed = await open(call("TaskOutput", { kind: "other", arguments: args, result: "No task found" }, "error"));
+  assert.match(failed.container.textContent ?? "", /b1.*No task found/);
+  assert.doesNotMatch(failed.container.textContent ?? "", /did not reach/);
+  await failed.unmount();
+  const mixed = await openWith(
+    call("wait_agent", { kind: "other", arguments: { ids: ["a1b2c3", "zz"] } }, "running"),
+    [backgroundAgent()],
+  );
+  assert.match(mixed.container.textContent ?? "", /Audit the parserDoneThe parser drops the last line\..*zz/);
+  assert.doesNotMatch(mixed.container.textContent ?? "", /did not reach/);
+  await mixed.unmount();
+});
+
+void test("a JSON report, task or message shows as rows", async () => {
+  const sub = await open(
+    call("Agent", { kind: "subagent", arguments: { prompt: '{"aim": "rate"}' }, result: '{"score": 3, "why": "good"}' }),
+  );
+  assert.match(sub.container.textContent ?? "", /TaskAimrateResultScore3Whygood$/i);
+  noJson(sub.container.textContent ?? "");
+  await sub.unmount();
+  const empty = await open(call("Agent", { kind: "subagent", arguments: { prompt: "Go" }, result: '{"issues": []}' }));
+  assert.match(empty.container.textContent ?? "", /Result—$/);
+  await empty.unmount();
+  const message = await open(
+    call("SendMessage", { kind: "other", arguments: { to: "a1", message: '{"a": 1, "b": [2]}' }, result: "ok" }),
+  );
+  noJson(message.container.textContent ?? "");
+  await message.unmount();
+});
+
+void test("an ACP subagent shows its own answer, never its stop reason", async () => {
+  const acp = (result: string, transcript: unknown[]) =>
+    open(call("subagent", { kind: "subagent", arguments: { description: "Research" }, result, transcript }));
+  const answer = [{ kind: "text", text: "The real answer.", tools: 0, at: 1, end: 2 }];
+  for (const result of ["end_turn", "completed", ""]) {
+    const told = await acp(result, answer);
+    assert.match(told.container.textContent ?? "", /TaskResearchResultThe real answer\.$/);
+    await told.unmount();
+    const silent = await acp(result, []);
+    assert.match(silent.container.textContent ?? "", /DoneTaskResearch$/);
+    await silent.unmount();
+  }
+  const untold = await open(
+    call("subagent", { kind: "subagent", arguments: {}, result: "", transcript: answer }),
+  );
+  assert.match(untold.container.textContent ?? "", /DoneResultThe real answer\.$/);
+  await untold.unmount();
+});
+
+void test("a subagent call with no task keeps its state, steps and result", async () => {
+  const mountAgent = async (c: AgentToolCall) => {
+    const view = await mount(<ToolCallRow call={{ ...c, reason: "Agent 1" }} nested="Read a.ts" />);
+    await click(view.container.querySelector("button"));
+    return view;
+  };
+  const running = await mountAgent(call("agent", { kind: "subagent", arguments: {} }, "running"));
+  assert.match(running.container.textContent ?? "", /WorkingStepsRead a\.tsResultNo result yet[^]?$/);
+  await running.unmount();
+  const failed = await mountAgent(call("agent", { kind: "subagent", arguments: {}, result: "timeout" }, "error"));
+  assert.match(failed.container.textContent ?? "", /FailedStepsRead a\.ts.*timeout$/);
+  await failed.unmount();
+  const other = await open(call("agent", { kind: "subagent", arguments: { ticket: "T-1" }, result: "Fixed." }));
+  assert.match(other.container.textContent ?? "", /T-1/, "arguments that name no task still show");
+  await other.unmount();
+});
+
+void test("a report loses the host's trailer and nothing else", async () => {
+  const usage = "<usage>subagent_tokens: 5\ntool_uses: 1\nduration_ms: 9</usage>";
+  const id = "agentId: a123 (use SendMessage with to: 'a123' to continue this agent)";
+  const shown = async (result: string) => {
+    const view = await open(call("Agent", { kind: "subagent", arguments: { prompt: "Go" }, result }));
+    const text = (view.container.textContent ?? "").split("Result")[1];
+    await view.unmount();
+    return text;
+  };
+  assert.equal(await shown(`All fixed.\n${id}\n${usage}`), "All fixed.");
+  assert.equal(await shown(`All fixed.\n${id}\nworktreePath: /tmp/w\nworktreeBranch: wt-1\n${usage}`), "All fixed.");
+  const own = "worktreePath: /tmp/w is stale.\nThe log says agentId: a1 was slow";
+  assert.equal(await shown(own), own);
+});
+
+void test("a finished wait shows its raw result once, and says that it is lost only when it is empty", async () => {
+  const shown = async (ids: string[], result: unknown, agents: AgentToolCall[] = []) => {
+    const view = await openWith(call("wait_agent", { kind: "other", arguments: { ids }, result }), agents);
+    const text = view.container.querySelector("[data-testid=tool-native-agents]")?.textContent ?? "";
+    await view.unmount();
+    noJson(text);
+    return text;
+  };
+  const LOST = /did not reach this chat/;
+  for (const empty of ["", {}, "[]"]) assert.match(await shown(["a1"], empty), LOST);
+  const cases: Array<[string[], unknown, RegExp]> = [
+    [["a1"], "<findings>Two bugs</findings>", /FindingsTwo bugs$/],
+    [["a1"], { name: "Audit", status: "completed", result: "Done." }, /^NameAudit.*Done\..*a1$/],
+    [["a1"], { title: "Audit", status: "done", summary: "ok", findings: ["x", "y"] }, /ok.*Findings.*x.*y/],
+    [["a1"], [{ id: "T1", status: "completed", note: "n1" }, { id: "T2", status: "failed", note: "n2" }], /T1.*n1.*T2.*n2.*a1$/],
+    [["a1", "a2"], { audit: "clean", tests: "2 failed" }, /^Auditclean.*2 failed.*a1.*a2$/],
+    [["a1", "a2"], "Both are clean.", /^Both are clean\..*a1.*a2$/],
+    [["a1"], { status: {}, timed_out: true }, /^Timed out.*a1$/],
+    [["a1"], { message: "Wait timed out.", timed_out: true }, /Wait timed out\./],
+    [["a1", "a2"], { status: { a1: { completed: "Fine." } } }, /a1DoneFine\..*a2$/],
+    [["a1", "a2"], { status: { a1: "running" } }, /a1WorkingNo result yet.*a2$/],
+    [["a1"], { id: "a1", status: "completed" }, /a1Done$/],
+  ];
+  for (const [ids, result, want] of cases) {
+    const text = await shown(ids, result);
+    assert.match(text, want);
+    assert.doesNotMatch(text, LOST);
+  }
+  // The host's own fields never hide the report that the chat holds.
+  const known = await shown(["a1b2c3"], { agent_id: "a1b2c3", status: "completed", turns: 4 }, [backgroundAgent()]);
+  assert.match(known, /The parser drops the last line\.Turns4$/);
+});
+
+void test("a message result that is a list or has no message shows as rows", async () => {
+  for (const result of ['[{"ok":true}]', [{ ok: true }], { ok: true }]) {
+    const view = await open(call("SendMessage", { kind: "other", arguments: { to: "a1", message: "hi" }, result }));
+    const text = view.container.querySelector("[data-testid=tool-native-message]")?.textContent ?? "";
+    noJson(text);
+    assert.match(text, /hi.*Ok/);
+    await view.unmount();
+  }
+});
+
+void test("only simple field names read as words", async () => {
+  const kept = { "react-dom": "1", macOS: "2", iPhone: "3", tvOS: "4" };
+  const view = await open(
+    call("frobnicate", { kind: "other", arguments: { ownerName: "a", owner_name: "b", baseURL: "c", userID: "d", ...kept } }),
+  );
+  const labels = [...view.container.querySelectorAll("dt")].map((dt) => dt.textContent);
+  assert.deepEqual(labels, ["Owner name", "Owner name", "Base URL", "User ID", ...Object.keys(kept)]);
+  await view.unmount();
+});
+
+void test("links in tool cards and ui blocks open in the built-in browser when Settings says so", async () => {
+  const { registerLinkOpener } = await import("@/shared/lib/in-app-links");
+  const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
+  const { NativeToolBody } = await import("./NativeToolBody");
+  const { LinkResultsCard } = await import("./ToolResultCards");
+  const { UiBlock } = await import("@/shared/ui/agent/ui-block-view");
+  const url = "https://example.com/docs";
+  const call: AgentToolCall = {
+    id: "links",
+    tool: "web_search",
+    reason: "",
+    status: "done",
+    startedAt: 0,
+    endedAt: 1,
+    payload: { arguments: {}, result: [{ title: "Docs", url }] },
+  };
+  const cards: Record<string, React.ReactNode> = {
+    "web hit": (
+      <NativeToolBody
+        status="done"
+        view={{ type: "web", target: "docs", hits: [{ title: "Docs", url }], text: "" }}
+      />
+    ),
+    "tool result": <LinkResultsCard call={call} />,
+    "ui block": <UiBlock source={`<link href="${url}">Docs</link>`} open={false} />,
+  };
+  const opened: string[] = [];
+  const unregister = registerLinkOpener((href) => opened.push(href) > 0);
+  // jsdom logs an error when a link that nobody stops tries to load its page.
+  const quiet = (e: Event) => e.preventDefault();
+  window.addEventListener("click", quiet);
+  try {
+    for (const [name, card] of Object.entries(cards)) {
+      const view = await mount(card);
+      const link = () => view.container.querySelector<HTMLAnchorElement>(`a[href="${url}"]`);
+      if (!link())
+        await React.act(async () => view.container.querySelector<HTMLElement>("button")?.click());
+      assert.ok(link(), `${name}: has a link`);
+      opened.length = 0;
+      setDevicePrefs({ linkTarget: "system" });
+      await React.act(async () => link()!.click());
+      assert.deepEqual(opened, [], `${name}: default`);
+      setDevicePrefs({ linkTarget: "app" });
+      await React.act(async () => link()!.click());
+      assert.deepEqual(opened, [url], name);
+      await view.unmount();
+    }
+  } finally {
+    window.removeEventListener("click", quiet);
+    setDevicePrefs(DEFAULT_DEVICE_PREFS);
+    unregister();
+  }
 });

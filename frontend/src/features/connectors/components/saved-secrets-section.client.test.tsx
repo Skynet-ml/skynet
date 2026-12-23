@@ -35,6 +35,7 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
   buildActiveCatalog("en");
 
 let saved: SavedSecret[] = [];
+let listFails = false;
 const puts: Array<{ name: string; value: string; allowed_hosts: unknown }> = [];
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const path = new URL(String(input), "https://api.example.test").pathname;
@@ -44,7 +45,9 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });
-  if (path === "/secrets" && method === "GET") return json({ secrets: saved });
+  if (path === "/secrets" && method === "GET") {
+    return listFails ? new Response("{}", { status: 500 }) : json({ secrets: saved });
+  }
   if (path === "/secrets" && method === "PUT") {
     const body = JSON.parse(String(init?.body));
     puts.push(body);
@@ -303,6 +306,24 @@ void test("the host popover opens on mouse hover, a click pins or unpins it, a t
     await React.act(async () => info.click());
     assert.equal(shown(), true);
   } finally {
+    await unmount();
+  }
+});
+
+void test("Add stays when the read after the first save fails", async () => {
+  saved = [];
+  const { container, field, save, unmount } = await mount();
+  try {
+    await React.act(async () => {
+      type(field("saved-secret-name"), "MAPS_KEY");
+      type(field("saved-secret-value"), "test-value");
+    });
+    listFails = true;
+    await React.act(async () => save.click());
+    assert.equal(container.querySelector("form"), null);
+    button(container, "Add secret");
+  } finally {
+    listFails = false;
     await unmount();
   }
 });

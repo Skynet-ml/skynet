@@ -39,6 +39,7 @@ import {
   MagnifyingGlass,
   Megaphone,
   Package,
+  Palette,
   Pause,
   PencilSimple,
   Play,
@@ -58,10 +59,32 @@ import {
   UploadSimple,
   Wallet,
   Wrench,
+  ArrowLineRight,
+  ArrowsOut,
+  BracketsCurly,
+  Cards,
+  Compass,
+  Crosshair,
+  CursorText,
+  Plus,
+  Pulse,
+  Stack,
+  TreeView,
+  X,
+  ArrowBendDownRight,
+  ArrowsDownUp,
+  CopySimple,
+  Desktop,
+  HandPointing,
+  Image,
+  Keyboard,
+  MagnifyingGlassPlus,
+  SquaresFour,
+  XCircle,
 } from "@/shared/ui/icons";
 import { HookIcon } from "@/shared/ui/hook-icon";
 import { TERMS } from "@/shared/lib/terms";
-import { formatMsg, msg } from "@/shared/lib/messages";
+import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 
 export type ApprovalSeverity = "destructive" | "warning" | "info";
@@ -354,6 +377,34 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     severity: "warning",
     icon: Gear,
   },
+  set_app_theme: {
+    title: () => msg("agent.tool.set_app_theme.title"),
+    description: () => msg("agent.tool.set_app_theme.description"),
+    confirmLabel: () => msg("agent.tool.set_app_theme.confirm"),
+    severity: "info",
+    icon: Palette,
+  },
+  write_mod: {
+    title: () => msg("agent.tool.write_mod.title"),
+    description: () => msg("agent.tool.write_mod.description"),
+    confirmLabel: () => msg("agent.tool.write_mod.confirm"),
+    severity: "info",
+    icon: Palette,
+  },
+  set_mod_enabled: {
+    title: () => msg("agent.tool.set_mod_enabled.title"),
+    description: () => msg("agent.tool.set_mod_enabled.description"),
+    confirmLabel: () => msg("agent.tool.set_mod_enabled.confirm"),
+    severity: "info",
+    icon: Palette,
+  },
+  delete_mod: {
+    title: () => msg("agent.tool.delete_mod.title"),
+    description: () => msg("agent.tool.delete_mod.description"),
+    confirmLabel: () => msg("agent.tool.delete_mod.confirm"),
+    severity: "destructive",
+    icon: Trash,
+  },
   // Asks in every chat mode, Full access included (backend _ALWAYS_CONFIRM_TOOLS).
   change_protected_setting: {
     title: () => msg("agent.tool.change_protected_setting.title"),
@@ -536,6 +587,51 @@ const TOOL_TITLES: Record<string, LocaleString> = {
   job_output: () => msg("agent.tool.job_output.title"),
   job_message: () => msg("agent.tool.job_message.title"),
   artifact_job_notice: () => msg("artifacts.job.notice_title"),
+  // The agent's to-do list; its card shows the list, this row marks each update.
+  TodoWrite: () => msg("agent.tool.todo_write.title"),
+  // The Mac app's built-in browser (browser_tools.py).
+  navigate: () => msg("agent.tool.browser.navigate.title"),
+  read_page: () => msg("agent.tool.browser.read_page.title"),
+  find: () => msg("agent.tool.browser.find.title"),
+  get_page_text: () => msg("agent.tool.browser.get_page_text.title"),
+  form_input: () => msg("agent.tool.browser.form_input.title"),
+  computer: () => msg("agent.tool.browser.computer.title"),
+  javascript_tool: () => msg("agent.tool.browser.javascript_tool.title"),
+  read_console_messages: () => msg("agent.tool.browser.read_console_messages.title"),
+  read_network_requests: () => msg("agent.tool.browser.read_network_requests.title"),
+  resize_window: () => msg("agent.tool.browser.resize_window.title"),
+  browser_batch: () => msg("agent.tool.browser.browser_batch.title"),
+  tabs_context: () => msg("agent.tool.browser.tabs_context.title"),
+  tabs_create: () => msg("agent.tool.browser.tabs_create.title"),
+  tabs_select: () => msg("agent.tool.browser.tabs_select.title"),
+  tabs_close: () => msg("agent.tool.browser.tabs_close.title"),
+  // computer use (computer_tools.py)
+  request_access: () => msg("agent.tool.computer.request_access.title"),
+  list_apps: () => msg("agent.tool.computer.list_apps.title"),
+  list_granted_applications: () => msg("agent.tool.computer.list_granted_applications.title"),
+  open_application: () => msg("agent.tool.computer.open_application.title"),
+  app_screenshot: () => msg("agent.tool.computer.app_screenshot.title"),
+  app_click: () => msg("agent.tool.computer.app_click.title"),
+  app_type: () => msg("agent.tool.computer.app_type.title"),
+  app_key: () => msg("agent.tool.computer.app_key.title"),
+  app_scroll: () => msg("agent.tool.computer.app_scroll.title"),
+  app_drag: () => msg("agent.tool.computer.app_drag.title"),
+  app_zoom: () => msg("agent.tool.computer.app_zoom.title"),
+  app_menu: () => msg("agent.tool.computer.app_menu.title"),
+  app_ax_find: () => msg("agent.tool.computer.app_ax_find.title"),
+  app_list_windows: () => msg("agent.tool.computer.app_list_windows.title"),
+  app_batch: () => msg("agent.tool.computer.app_batch.title"),
+  app_release: () => msg("agent.tool.computer.app_release.title"),
+  request_full_control: () => msg("agent.tool.computer.request_full_control.title"),
+  release_full_control: () => msg("agent.tool.computer.release_full_control.title"),
+  screenshot: () => msg("agent.tool.computer.screenshot.title"),
+  left_click: () => msg("agent.tool.computer.left_click.title"),
+  type: () => msg("agent.tool.computer.type.title"),
+  key: () => msg("agent.tool.computer.key.title"),
+  scroll: () => msg("agent.tool.computer.scroll.title"),
+  left_click_drag: () => msg("agent.tool.computer.left_click_drag.title"),
+  read_clipboard: () => msg("agent.tool.computer.read_clipboard.title"),
+  write_clipboard: () => msg("agent.tool.computer.write_clipboard.title"),
 };
 
 // Icons for the tools that have only a title above, so every tool row and the
@@ -600,9 +696,56 @@ export const TOOL_ICONS: Record<string, Icon> = {
   job_output: Scroll,
   job_message: ChatCenteredDots,
   artifact_job_notice: Check,
+  TodoWrite: ListChecks,
+  navigate: Compass,
+  read_page: TreeView,
+  find: MagnifyingGlass,
+  get_page_text: FileText,
+  form_input: CursorText,
+  computer: Crosshair,
+  javascript_tool: BracketsCurly,
+  read_console_messages: TerminalWindow,
+  read_network_requests: Pulse,
+  resize_window: ArrowsOut,
+  browser_batch: Stack,
+  tabs_context: Cards,
+  tabs_create: Plus,
+  tabs_select: ArrowLineRight,
+  tabs_close: X,
+  // computer use (computer_tools.py)
+  request_access: ShieldCheck,
+  list_apps: SquaresFour,
+  list_granted_applications: SquaresFour,
+  open_application: ArrowSquareOut,
+  app_screenshot: Image,
+  app_click: HandPointing,
+  app_type: CursorText,
+  app_key: Keyboard,
+  app_scroll: ArrowsDownUp,
+  app_drag: ArrowBendDownRight,
+  app_zoom: MagnifyingGlassPlus,
+  app_menu: ListBullets,
+  app_ax_find: MagnifyingGlass,
+  app_list_windows: Cards,
+  app_batch: Stack,
+  app_release: XCircle,
+  request_full_control: Desktop,
+  release_full_control: XCircle,
+  screenshot: Image,
+  left_click: HandPointing,
+  type: CursorText,
+  key: Keyboard,
+  scroll: ArrowsDownUp,
+  left_click_drag: ArrowBendDownRight,
+  read_clipboard: CopySimple,
+  write_clipboard: CopySimple,
 };
 
 function prettifyToolName(tool: string): string {
+  // Claude Code names its tools in one word: "ScheduleWakeup" reads "Schedule wakeup".
+  if (/^[A-Z][a-z]+([A-Z][a-z]+)*$/.test(tool)) {
+    return tool.replace(/(?<=[a-z])[A-Z]/g, (c) => ` ${c.toLowerCase()}`);
+  }
   return tool
     .replace(/_(post|get|put|delete|patch)$/i, "")
     .replace(/_/g, " ")
@@ -643,6 +786,7 @@ function artifactToolTitle(tool: string): string | undefined {
 // case ("Bash", "bash"). A Skynet tool of the same name keeps its own entry.
 interface NativeTool {
   verb?: keyof typeof VERB_KEYS;
+  title?: MessageKey;
   icon: Icon;
 }
 
@@ -651,6 +795,11 @@ const read = (): NativeTool => ({ verb: "read", icon: FileCode });
 const edit = (): NativeTool => ({ verb: "edit", icon: PencilSimple });
 const search = (): NativeTool => ({ verb: "search", icon: MagnifyingGlass });
 const list = (): NativeTool => ({ verb: "list", icon: FolderOpen });
+const results = (): NativeTool => ({ title: "agent.tool.agent_results.title", icon: AgentRobot });
+const message = (): NativeTool => ({ title: "agent.tool.send_message.title", icon: ChatCenteredDots });
+const question = (): NativeTool => ({ title: "agent.tools.label.ask_user", icon: ChatCenteredDots });
+const plan = (): NativeTool => ({ icon: ListChecks });
+const timer = (): NativeTool => ({ icon: ClockCounterClockwise });
 const web = (): NativeTool => ({ verb: "web", icon: Globe });
 
 const NATIVE_TOOLS: Record<string, NativeTool> = {
@@ -721,6 +870,41 @@ const NATIVE_TOOLS: Record<string, NativeTool> = {
   agent: { icon: AgentRobot },
   think: { icon: Brain },
   save_memory: { icon: Brain },
+  // Claude Code's and Codex's tools for agents, questions, plans and schedules.
+  taskoutput: { title: "agent.tool.task_result.title", icon: Scroll },
+  agentoutput: results(),
+  agentoutputtool: results(),
+  wait_agent: results(),
+  wait_agents: results(),
+  wait_for_agent: results(),
+  wait_for_agents: results(),
+  get_agent_result: results(),
+  get_subagent_result: results(),
+  read_agent: results(),
+  spawn_subagent: { icon: AgentRobot },
+  spawn_agent: { icon: AgentRobot },
+  listagents: { icon: AgentRobot },
+  sendmessage: message(),
+  send_message: message(),
+  send_input: message(),
+  askuserquestion: question(),
+  request_user_input: question(),
+  taskcreate: plan(),
+  taskget: plan(),
+  tasklist: plan(),
+  taskupdate: plan(),
+  enterplanmode: plan(),
+  exitplanmode: plan(),
+  taskstop: { icon: Square },
+  toolsearch: search(),
+  skill: { icon: BookOpen },
+  monitor: { icon: Pulse },
+  schedulewakeup: timer(),
+  croncreate: timer(),
+  crondelete: timer(),
+  cronlist: timer(),
+  enterworktree: { icon: GitBranch },
+  exitworktree: { icon: GitBranch },
 };
 
 // T3 Code's icon for each canonical item kind a local CLI's call carries. An
@@ -749,6 +933,11 @@ function nativeTool(tool: string): NativeTool | undefined {
   return Object.hasOwn(NATIVE_TOOLS, name) ? NATIVE_TOOLS[name] : undefined;
 }
 
+/** The verb of a local CLI's own tool ("Bash" runs); undefined for any other tool. */
+export function nativeToolVerb(tool: string): NativeTool["verb"] {
+  return nativeTool(tool)?.verb;
+}
+
 export function getToolMeta(tool: string): ToolMeta {
   const def = TOOL_META[tool];
   if (def) return resolveMeta(def);
@@ -767,10 +956,12 @@ export function getToolMeta(tool: string): ToolMeta {
 // A row title in TOOL_TITLES wins over the approval title, so a screen move's
 // row keeps its receipt wording ("Moved to the next screen").
 export function getToolTitle(tool: string): string {
+  const native = nativeTool(tool)?.title;
   return (
     TOOL_TITLES[tool]?.() ??
     TOOL_META[tool]?.title() ??
     artifactToolTitle(tool) ??
+    (native && msg(native)) ??
     prettifyToolName(withoutRepeatedServer(tool.replace(MCP_PREFIX_RE, "")))
   );
 }

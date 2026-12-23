@@ -60,7 +60,7 @@ dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
 
 const { createRoot } = await import("react-dom/client");
 const { Composer } = await import("./composer");
-const { msg } = await import("@/shared/lib/messages");
+const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { UserPrefsProvider } = await import("@/features/settings/hooks/use-user-prefs");
 const { ToastContainer } = await import("react-toastify");
@@ -241,14 +241,14 @@ void test("Enter during a reply queues a normal message", async () => {
   });
 });
 
-void test("Enter during a reply refuses a message while files wait, and says why", async () => {
+void test("Enter during a reply quietly refuses a message while files wait", async () => {
   for (const draft of ["see this", ""]) {
     const composer = await mount(draft, true, undefined, undefined, { mediaWaiting: true });
     await composer.press("Enter");
     await composer.press("Tab");
     await React.act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
     assert.deepEqual({ sent: composer.sent, drafts: composer.drafts }, { sent: [], drafts: [] });
-    assert.ok(document.body.textContent?.includes(msg("agent.media.wait_reply")), draft);
+    assert.equal(document.querySelector(".Toastify__toast"), null, draft);
     await composer.unmount();
   }
 });
@@ -388,12 +388,12 @@ void test("a completed command shows as a token, and plain text shows no token",
   const composer = await mount("", false);
   await React.act(async () => composer.editor.focus());
   await composer.type("/na");
-  assert.equal(document.querySelector(".text-primary"), null);
+  assert.equal(document.querySelector(".bg-primary\\/15"), null);
   await composer.press("Tab");
-  const token = document.querySelector(".text-primary");
+  const token = document.querySelector(".bg-primary\\/15");
   assert.equal(token?.textContent, "/name");
   // The same tinted token as a picked skill.
-  assert.match(token?.className ?? "", /rounded-\[4px\] bg-primary\/15 text-primary/);
+  assert.match(token?.className ?? "", /rounded-\[4px\] bg-primary\/15 text-foreground/);
   await composer.type("/usr/bin is a path");
 
   await composer.unmount();
@@ -415,11 +415,11 @@ void test("an @word shows as a token only in a chat with file mentions", async (
   // The side chat has no file mentions, so "@alice" stays plain text.
   const plain = await mount("", false);
   await plain.type("ask @alice");
-  assert.equal(document.querySelector(".text-primary"), null);
+  assert.equal(document.querySelector(".bg-primary\\/15"), null);
   // A slash token paints the draft, and the @word after it stays plain.
   await plain.type("/name @alice");
   assert.deepEqual(
-    [...document.querySelectorAll(".text-primary")].map((el) => el.textContent),
+    [...document.querySelectorAll(".bg-primary\\/15")].map((el) => el.textContent),
     ["/name"],
   );
   await plain.unmount();
@@ -475,7 +475,7 @@ void test("a reply without mid-turn input locks the draft, so the token does not
       </LocaleProvider>,
     );
   });
-  const shown = document.querySelector(".text-primary");
+  const shown = document.querySelector(".bg-primary\\/15");
   await React.act(async () => root.unmount());
   container.remove();
   assert.equal(shown, null);
@@ -540,7 +540,7 @@ void test("a command typed as a picker's filter gets no token", async () => {
   await React.act(async () => composer.editor.focus());
   await composer.press("Enter");
   await composer.type("/new");
-  const token = !!document.querySelector(".text-primary");
+  const token = !!document.querySelector(".bg-primary\\/15");
   await composer.unmount();
   assert.equal(token, false);
 });
@@ -926,5 +926,118 @@ void test("each attached file's original gets the id of its own draft card (SKY-
     assert.equal(new Set(cards.map((c) => c.id)).size, 3);
   } finally {
     await composer.unmount();
+  }
+});
+
+void test("Enter sends by default; with Cmd+Enter chosen, Enter adds a line and Cmd+Enter sends", async () => {
+  const usual = await mount("hi", false);
+  await usual.press("Enter");
+  await usual.unmount();
+  assert.deepEqual(usual.sent, ["submit"]);
+
+  setDevicePrefs({ sendKey: "mod-enter" });
+  try {
+    for (const [streaming, sends] of [
+      [false, "submit"],
+      [true, "queue:hi"],
+    ] as const) {
+      const composer = await mount("hi", streaming);
+      await composer.press("Enter");
+      assert.deepEqual(composer.sent, []);
+      assert.equal(composer.editor.querySelectorAll("p").length, 2, "Enter adds a line");
+      await composer.type("hi");
+      await composer.press("Enter", { metaKey: true });
+      await composer.unmount();
+      assert.deepEqual(composer.sent, [sends]);
+    }
+  } finally {
+    setDevicePrefs(DEFAULT_DEVICE_PREFS);
+  }
+});
+
+void test("with steer chosen, Enter and the Send button steer a running reply", async () => {
+  const labels = () =>
+    [...document.querySelectorAll("button[type=submit]")].map((b) => b.getAttribute("aria-label"));
+  // Without onStop the panel's own steer runs, which this mount records.
+  const press = async (init?: KeyboardEventInit) => {
+    const composer = await mount("hi", true, undefined, undefined, { onStop: undefined });
+    const seen = labels();
+    await composer.press("Enter", init);
+    await composer.unmount();
+    return [...composer.sent, ...seen];
+  };
+  assert.deepEqual(await press(), ["queue:hi", "Add to queue"]);
+  setDevicePrefs({ followUp: "steer" });
+  try {
+    assert.deepEqual(await press(), ["steer:hi", "Steer"]);
+    assert.deepEqual(await press({ metaKey: true }), ["queue:hi", "Steer"]);
+    const composer = await mount("hi", true, undefined, undefined, { onStop: undefined });
+    await React.act(async () => {
+      document.querySelector<HTMLButtonElement>("button[type=submit]")!.click();
+    });
+    await composer.unmount();
+    assert.deepEqual(composer.sent, ["steer:hi"]);
+  } finally {
+    setDevicePrefs(DEFAULT_DEVICE_PREFS);
+  }
+});
+
+void test("with suggestions off, no suggestion shows and none is asked for", async () => {
+  const messages = [
+    { role: "user" as const, content: "hi" },
+    { role: "assistant" as const, content: "hello" },
+  ];
+  let asked = 0;
+  const { useNextPrompt } = await import("./use-next-prompt");
+  // A turn that ran here: the hook asks for a suggestion once it ends.
+  const runTurn = async (chatId: string) => {
+    function Host({ streaming }: { streaming: boolean }) {
+      useNextPrompt({
+        messages,
+        chatId,
+        draft: "",
+        streaming,
+        disabled: false,
+        fetcher: () => {
+          asked += 1;
+          return new Promise<string>(() => {});
+        },
+      });
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    const show = (streaming: boolean) =>
+      React.act(async () =>
+        root.render(
+          <LocaleProvider initialLocale="en">
+            <Host streaming={streaming} />
+          </LocaleProvider>,
+        ),
+      );
+    await show(true);
+    await show(false);
+    await React.act(() => new Promise<void>((r) => setTimeout(r, 1500)));
+    await React.act(async () => root.unmount());
+  };
+  try {
+    saveSuggestion(localStorage, "chat-on", {
+      signature: suggestSignature(messages),
+      text: "Run the tests",
+      dismissed: false,
+    });
+    const fetcher = () => new Promise<string>(() => {});
+    const composer = await mount("", false, { messages, chatId: "chat-on", fetcher });
+    assert.ok(composer.editor.hasAttribute("aria-describedby"));
+    await React.act(async () => setDevicePrefs({ suggestions: false }));
+    assert.equal(composer.editor.hasAttribute("aria-describedby"), false, "it goes at once");
+    await composer.unmount();
+    await runTurn("chat-new");
+    assert.equal(asked, 0);
+    setDevicePrefs({ suggestions: true });
+    await runTurn("chat-new");
+    assert.equal(asked, 1, "the same turn asks when the setting is on");
+  } finally {
+    setDevicePrefs(DEFAULT_DEVICE_PREFS);
+    localStorage.clear();
   }
 });

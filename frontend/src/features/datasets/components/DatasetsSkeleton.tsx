@@ -1,6 +1,6 @@
 "use client";
 
-import { CaretDown, DownloadSimple, UploadSimple } from "@/shared/ui/icons";
+import { CaretDown, CloudArrowDown, UploadSimple } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   LIST_TOOLBAR_BUTTON_CLASS,
@@ -41,7 +41,7 @@ export function DatasetsSkeleton() {
         <>
           <Ghost>
             <Button variant="outline" tabIndex={-1} className={LIST_TOOLBAR_BUTTON_CLASS}>
-              <DownloadSimple className="size-4" />
+              <CloudArrowDown className="size-4" />
               {msg("connector_import.button")}
               <CaretDown className="size-3" />
             </Button>

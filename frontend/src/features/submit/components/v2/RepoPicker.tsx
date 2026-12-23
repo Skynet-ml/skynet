@@ -136,7 +136,7 @@ function RepoLink({
           target="_blank"
           rel="noopener noreferrer"
         >
-          <ArrowSquareOut className="size-4" aria-hidden="true" />
+          <ArrowSquareOut className="size-4 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5" aria-hidden="true" />
         </a>
       </Button>
     </TooltipButton>

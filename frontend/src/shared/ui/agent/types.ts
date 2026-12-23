@@ -1,3 +1,4 @@
+import type { NarrationPart } from "@/shared/lib/narration";
 import type { ThinkingSegment } from "@/shared/lib/thinking-segments";
 import type { MediaAttachment } from "./media-attachments";
 
@@ -57,6 +58,8 @@ export interface AgentMessage {
   sideCents?: number;
   /** A local CLI's progress text in the turn; it is not the reply. */
   commentary?: string;
+  /** The same progress text cut at the tool calls, so each part heads the steps after it. */
+  narration?: readonly NarrationPart[];
   /** The local CLI's latest to-do list in the turn. */
   todos?: TodoList;
   /** The local CLI's retry, rate-limit and other notices in the turn, oldest first. */
@@ -69,6 +72,8 @@ export interface AgentMessage {
 export interface TodoStep {
   step: string;
   status: "pending" | "in_progress" | "completed";
+  /** The text shown while the step runs (Claude's `activeForm`), for example "Running tests". */
+  activeForm?: string;
 }
 
 /** A local CLI's whole to-do list; each update replaces the last one. */

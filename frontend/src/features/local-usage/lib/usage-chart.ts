@@ -12,7 +12,7 @@ export const VIEW_HEIGHT = 260;
 export const PLOT_TOP = 8;
 export const TICK_COUNT = 4;
 
-/** The CLIs whose local logs the token report reads, plus Antigravity, which has limits only. */
+/** The CLIs whose local logs the token report reads. */
 export type UsageProvider =
   | "claude"
   | "codex"
@@ -24,9 +24,9 @@ export type UsageProvider =
 
 /** One color per provider, as T3 Code uses; there are no per-model colors. */
 export const PROVIDER_COLORS: Readonly<Record<UsageProvider, string>> = {
-  codex: "var(--contrast-foreground)",
+  codex: "var(--foreground)",
   claude: "#d97757",
-  grok: "color-mix(in oklab, var(--contrast-foreground) 72%, var(--background))",
+  grok: "color-mix(in oklab, var(--foreground) 72%, var(--background))",
   opencode: "#5b9bbd",
   antigravity: "#8c7bd1",
   pi: "#4d9f8a",

@@ -2,13 +2,18 @@
 
 import { EmptyState } from "@/shared/ui/empty-state";
 import * as React from "react";
-import { Check, MagicWand, Translate } from "@/shared/ui/icons";
+import { CaretDown, Check, MagicWand, Translate } from "@/shared/ui/icons";
 import { LOCALES, LOCALE_REGISTRY, type Locale } from "@/shared/lib/locale";
 import { msg } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { useLocale } from "@/shared/providers/locale-provider";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
+import { selectTriggerClass } from "@/shared/ui/primitives/select";
+import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
+
+/** The highlight position of the "auto" row, above the languages. */
+const AUTO_ROW = -1;
 
 /** Strip combining marks + case so "francais" matches "français". */
 function normalize(value: string): string {
@@ -49,6 +54,8 @@ export function LanguageSwitcher({ className }: { className?: string }) {
     });
   }, [query]);
 
+  const showAuto = !query.trim();
+
   React.useEffect(() => {
     setHighlight(0);
   }, [query]);
@@ -71,17 +78,27 @@ export function LanguageSwitcher({ className }: { className?: string }) {
     setLocale(next);
   };
 
+  const chooseAuto = () => {
+    setOpen(false);
+    resetToAuto();
+  };
+
   const onKeyDown = (event: React.KeyboardEvent) => {
+    // Focus can be on a row after Tab; the arrows leave it, so Space cannot press another row than the lit one.
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setHighlight((i) => Math.min(i + 1, results.length - 1));
+      inputRef.current?.focus();
+      // A search with no result keeps 0, as -1 is the "auto" row.
+      setHighlight((i) => Math.max(0, Math.min(i + 1, results.length - 1)));
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      setHighlight((i) => Math.max(i - 1, 0));
+      inputRef.current?.focus();
+      setHighlight((i) => Math.max(i - 1, showAuto ? AUTO_ROW : 0));
     } else if (event.key === "Enter") {
       event.preventDefault();
       const next = results[highlight];
-      if (next) choose(next);
+      if (highlight === AUTO_ROW) chooseAuto();
+      else if (next) choose(next);
     }
   };
 
@@ -94,16 +111,30 @@ export function LanguageSwitcher({ className }: { className?: string }) {
         <button
           type="button"
           aria-label={msg("shared.language.switch_aria")}
+          // PopoverTrigger sets data-state=open, so the select's open style applies.
           className={cn(
-            "inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-border/70 px-2 py-1 text-xs font-semibold text-foreground transition-colors duration-200 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 lg:min-h-0 lg:min-w-0",
+            selectTriggerClass,
+            "h-9 min-h-[44px] min-w-[44px] gap-1.5 px-2.5 lg:min-h-0 lg:min-w-0",
             className,
           )}
         >
-          <Translate className="size-3.5 text-muted-foreground" aria-hidden="true" />
+          <Translate className="size-3.5" aria-hidden="true" />
           <span dir={current.dir}>{current.nativeName}</span>
+          <CaretDown
+            aria-hidden="true"
+            className="size-3.5 opacity-50 transition-[transform,opacity] duration-120 ease-[cubic-bezier(0.2,0.8,0.2,1)] group-hover/select-trigger:opacity-80 group-data-[state=open]/select-trigger:rotate-180 group-data-[state=open]/select-trigger:opacity-80 motion-reduce:transition-none"
+          />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-64 p-1" onKeyDown={onKeyDown}>
+      {/* The same panel as the app's menus: square card, unroll from the
+          trigger side (`.bui-menu`) and one sliding fill on the lit row. */}
+      <PopoverContent
+        align="end"
+        sideOffset={6}
+        className="bui-menu relative isolate w-64 rounded-none border-border bg-card p-1.5 backdrop-blur-none"
+        onKeyDown={onKeyDown}
+      >
+        <SlidingHighlight />
         <input
           ref={inputRef}
           value={query}
@@ -112,18 +143,18 @@ export function LanguageSwitcher({ className }: { className?: string }) {
           // An empty "auto" field puts the caret on the left in Hebrew.
           dir={query ? "auto" : getActiveDir()}
           aria-label={msg("shared.language.switch_aria")}
-          className="mb-1 w-full rounded-md border-b border-border/60 bg-transparent px-2 py-1.5 text-sm text-foreground outline-none placeholder:text-muted-foreground/90"
+          className="mb-1 w-full border-b border-border/60 bg-transparent p-2 text-sm text-foreground outline-none placeholder:text-muted-foreground/90"
         />
-        {!query.trim() && (
+        {showAuto && (
           <button
             type="button"
             role="option"
-            aria-selected={isAuto}
-            onClick={() => {
-              setOpen(false);
-              resetToAuto();
-            }}
-            className="mb-1 flex w-full items-center gap-2 rounded-md border-b border-border/40 px-2 py-1.5 text-start transition-colors cursor-pointer hover:bg-accent/60"
+            aria-selected={highlight === AUTO_ROW}
+            aria-checked={isAuto}
+            onMouseMove={() => setHighlight(AUTO_ROW)}
+            onFocus={() => setHighlight(AUTO_ROW)}
+            onClick={chooseAuto}
+            className="mb-1 flex w-full cursor-pointer items-center gap-2 p-2 text-start outline-none"
           >
             <MagicWand className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             <span className="flex min-w-0 flex-1 flex-col">
@@ -155,13 +186,14 @@ export function LanguageSwitcher({ className }: { className?: string }) {
                   key={l}
                   type="button"
                   role="option"
-                  aria-selected={selected}
+                  // aria-selected marks the lit row, as in the composer lists, so
+                  // the sliding fill follows it; aria-checked marks the language.
+                  aria-selected={i === highlight}
+                  aria-checked={selected}
                   onMouseMove={() => setHighlight(i)}
+                  onFocus={() => setHighlight(i)}
                   onClick={() => choose(l)}
-                  className={cn(
-                    "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-start transition-colors cursor-pointer",
-                    i === highlight ? "bg-accent" : "hover:bg-accent/60",
-                  )}
+                  className="flex w-full cursor-pointer items-center gap-2 p-2 text-start outline-none"
                 >
                   <span className="flex min-w-0 flex-1 flex-col">
                     <span dir={entry.dir} className="truncate text-sm text-foreground">

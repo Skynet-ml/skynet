@@ -5,6 +5,7 @@ import { Minus, Plus } from "@/shared/ui/icons";
 import { cn } from "@/shared/lib/utils";
 import { msg } from "@/shared/lib/messages";
 import { TOUCH_FIELD, TOUCH_FIELD_SM } from "@/shared/ui/touch";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 interface NumberInputProps {
   id?: string;
@@ -94,20 +95,24 @@ export function NumberInput({
       data-slot="number-input"
       className={cn(
         "flex items-center rounded-xl border border-input/90 bg-background/75 backdrop-blur-sm overflow-hidden",
+        // On touch each of the three parts is at least 44px wide; a narrower field cuts off the plus.
+        "[@media(any-pointer:coarse)]:min-w-[134px]",
         size === "sm" ? TOUCH_FIELD_SM : TOUCH_FIELD,
         disabled && "opacity-50 pointer-events-none",
         className,
       )}
     >
-      <button
-        type="button"
-        onClick={decrement}
-        disabled={disabled || (min != null && numValue <= min)}
-        className="flex items-center justify-center h-full aspect-square shrink-0 text-muted-foreground hover:text-foreground hover:bg-accent/60 transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-        aria-label={msg("shared.number_input.decrease")}
-      >
-        <Minus className="size-3" />
-      </button>
+      <TooltipButton tooltip={msg("shared.number_input.decrease")}>
+        <button
+          type="button"
+          onClick={decrement}
+          disabled={disabled || (min != null && numValue <= min)}
+          className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex items-center justify-center h-full aspect-square shrink-0 text-muted-foreground hover:text-foreground hover:bg-accent/60 transition-colors duration-150 ease-out motion-reduce:transition-none disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+          aria-label={msg("shared.number_input.decrease")}
+        >
+          <Minus className="size-3" />
+        </button>
+      </TooltipButton>
       <input
         id={id}
         aria-label={ariaLabel}
@@ -139,15 +144,17 @@ export function NumberInput({
         className="flex-1 min-w-0 h-full bg-transparent text-center text-base sm:text-sm tabular-nums outline-none"
         dir="ltr"
       />
-      <button
-        type="button"
-        onClick={increment}
-        disabled={disabled || (max != null && numValue >= max)}
-        className="flex items-center justify-center h-full aspect-square shrink-0 text-muted-foreground hover:text-foreground hover:bg-accent/60 transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-        aria-label={msg("shared.number_input.increase")}
-      >
-        <Plus className="size-3" />
-      </button>
+      <TooltipButton tooltip={msg("shared.number_input.increase")}>
+        <button
+          type="button"
+          onClick={increment}
+          disabled={disabled || (max != null && numValue >= max)}
+          className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex items-center justify-center h-full aspect-square shrink-0 text-muted-foreground hover:text-foreground hover:bg-accent/60 transition-colors duration-150 ease-out motion-reduce:transition-none disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+          aria-label={msg("shared.number_input.increase")}
+        >
+          <Plus className="size-3" />
+        </button>
+      </TooltipButton>
     </div>
   );
 }

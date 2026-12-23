@@ -75,6 +75,16 @@ interface ConversationMetaPayload {
   title: string;
   /** The saved row of the turn's user message. */
   user_message_id?: number;
+  /** The server ran a turn by itself just before this one, and this tab may not show it. */
+  after_wake?: boolean;
+}
+
+/** The end of work that a call left running, as the backend saves it on the call's payload. */
+export interface BackgroundEndPayload {
+  /** The call that started the work. */
+  id: string;
+  backgroundEnd: string;
+  backgroundEndedAt?: number;
 }
 
 export interface GeneralistAgentHandlers {
@@ -94,6 +104,8 @@ export interface GeneralistAgentHandlers {
   onToolPendingClear?: () => void;
   onToolStart?: (ev: ToolStartPayload) => void;
   onToolEnd?: (ev: ToolEndPayload) => void;
+  /** Work that a call of this or an earlier turn left in the background ended. */
+  onBackgroundEnd?: (ev: BackgroundEndPayload) => void;
   /** New output of a running shell command, for display only; `skipped` marks lost text before `chunk`. */
   onToolOutput?: (ev: { id: string; chunk: string; skipped: boolean }) => void;
   onPendingApproval?: (ev: PendingApprovalPayload) => void;
@@ -148,7 +160,8 @@ export interface GeneralistAgentHandlers {
   onCompactionError?: (ev: { cents: number | null }) => void;
   /** The turn's final `stats`, sent after `done` when later model calls changed its cost. */
   onTurnStats?: (stats: unknown) => void;
-  onError: (message: string, code?: string) => void;
+  /** `params` fill the catalog text of `code`; only a refusal inside the stream has them. */
+  onError: (message: string, code?: string, params?: Record<string, unknown>) => void;
   /** The request surely did not reach the backend and goes again; null once it connects or gives up. */
   onReconnect?: (progress: ReconnectProgress | null) => void;
   signal?: AbortSignal;

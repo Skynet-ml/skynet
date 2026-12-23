@@ -17,6 +17,8 @@ import {
   useCodeAppearance,
   type CodePalette,
 } from "@/shared/lib/code-appearance";
+import { setCodeWrap, useCodeWrap } from "@/shared/lib/code-wrap";
+import { openInApp } from "@/shared/lib/in-app-links";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { CopyButton, CopyGlyph } from "@/shared/ui/copy-button";
@@ -43,8 +45,7 @@ import {
   repairStreamingMarkdown,
   svgDataUrl,
 } from "./markdown-source";
-import { fileIconId } from "@/shared/ui/file-icons";
-import { FileTypeIcon } from "@/shared/ui/file-tree";
+import { fileIcon, fileIconId } from "@/shared/ui/file-icons";
 import {
   FileLinkCode,
   FileLinkContext,
@@ -97,39 +98,6 @@ function extractCodeText(node: React.ReactNode): string {
     return extractCodeText(props.children);
   }
   return "";
-}
-
-// One wrap setting for every code block, kept across reloads, as in Codex.
-const WRAP_KEY = "skynet:code-wrap";
-const wrapListeners = new Set<() => void>();
-let wrapCache: boolean | null = null;
-
-function readWrap(): boolean {
-  if (wrapCache === null) {
-    try {
-      wrapCache = localStorage.getItem(WRAP_KEY) === "1";
-    } catch {
-      wrapCache = false;
-    }
-  }
-  return wrapCache;
-}
-
-function setWrap(next: boolean) {
-  wrapCache = next;
-  try {
-    localStorage.setItem(WRAP_KEY, next ? "1" : "0");
-  } catch {
-    // Storage is blocked: the setting lasts for this tab only.
-  }
-  wrapListeners.forEach((l) => l());
-}
-
-function subscribeWrap(listener: () => void) {
-  wrapListeners.add(listener);
-  return () => {
-    wrapListeners.delete(listener);
-  };
 }
 
 const HIGHLIGHT_THROTTLE_MS = 120;
@@ -237,6 +205,19 @@ function codeIconName(language: string): string {
   return codeBlockFileNames(language).find((name) => fileIconId(name) !== "file") ?? "code";
 }
 
+/** The language's file icon as a one-colour shape, in the header label's grey. */
+function CodeLanguageIcon({ name }: { name: string }) {
+  const mask = `url(${JSON.stringify(fileIcon(name).src)}) center / contain no-repeat`;
+  return (
+    <span
+      aria-hidden="true"
+      data-testid="code-language-icon"
+      className="size-4 shrink-0 bg-current text-foreground/70"
+      style={{ mask, WebkitMask: mask }}
+    />
+  );
+}
+
 function CodeBlock({
   language,
   guessed,
@@ -252,7 +233,7 @@ function CodeBlock({
   /** A rendered view of the code (an image or a formula); the header toggles it with the source. */
   preview?: React.ReactNode;
 }) {
-  const wrap = React.useSyncExternalStore(subscribeWrap, readWrap, () => false);
+  const wrap = useCodeWrap();
   const root = React.useRef<HTMLDivElement>(null);
   const near = useNearViewport(root);
   const highlighted = useHighlight(language || guessed || "", code, near, open);
@@ -265,10 +246,10 @@ function CodeBlock({
   const runCommand = React.useContext(UiActionsContext)?.runCommand;
   const runLine = runCommand && !open ? runnableLine(language, code) : null;
   return (
-    <div ref={root} className="md-code">
+    <div ref={root} className="md-code app-own-colors">
       <CodeThemeStyle />
       <div className="sticky top-0 z-10 flex min-h-12 items-center gap-2 bg-[var(--md-code-bg,var(--surface-2))] ps-4 pe-1.5 text-sm font-medium">
-        <FileTypeIcon name={codeIconName(language || guessed || "")} className="size-4" />
+        <CodeLanguageIcon name={codeIconName(language || guessed || "")} />
         <span className="min-w-0 flex-1 truncate text-foreground/70">
           {language
             ? codeBlockLabel(language) || msg("shared.agent.plain_text")
@@ -300,7 +281,7 @@ function CodeBlock({
               size="icon-xs"
               aria-pressed={wrap}
               aria-label={wrapLabel}
-              onClick={() => setWrap(!wrap)}
+              onClick={() => setCodeWrap(!wrap)}
             >
               <TextAlignLeft className="size-3.5" aria-hidden="true" />
             </Button>
@@ -441,7 +422,6 @@ function TableCopyButton({
     <Button
       variant="ghost"
       size="icon-xs"
-      autoTooltip={false}
       aria-label={msg("shared.agent.copy_table")}
       onClick={async () => {
         const table = tableRef.current;
@@ -908,6 +888,7 @@ const COMPONENTS: Components = {
     <a
       {...rest}
       href={href}
+      onClick={(e) => openInApp(e, href)}
       // A footnote's `#` link moves within this message; every other link opens a new tab.
       {...(href?.startsWith("#") ? {} : { target: "_blank", rel: "noreferrer noopener" })}
     >

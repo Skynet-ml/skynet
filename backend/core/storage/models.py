@@ -311,6 +311,8 @@ class UserModel(Base):
     # rerun) the onboarding intake, so every pre-existing account sees it once.
     intake_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     intake_profile: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
+    # What the user wants the agent to know in every chat; NULL means nothing.
+    agent_instructions: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Two-factor state for password sign-ins. A non-null ``totp_secret`` means
     # TOTP is enabled; ``totp_pending_secret`` holds the secret between setup
     # and the first verified code, so an abandoned setup never locks the
@@ -555,6 +557,55 @@ class AgentEnginePreferenceModel(Base):
 
     username: Mapped[str] = mapped_column(String(255), primary_key=True)
     engine: Mapped[str] = mapped_column(String(16), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+
+class AppThemePreferenceModel(Base):
+    """The custom color theme the assistant set for one identity.
+
+    One row per identity: setting a theme replaces it, and Remove colors
+    deletes it. ``theme`` holds the derived CSS variables for each mode.
+    ``mod_name`` names the look mod that set the theme, or is null.
+    """
+
+    __tablename__ = "app_theme_preferences"
+
+    username: Mapped[str] = mapped_column(String(255), primary_key=True)
+    theme: Mapped[dict[str, Any]] = mapped_column(JSON_STORE, nullable=False)
+    mod_name: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+
+class UserModModel(Base):
+    """One look mod that the assistant saved for one identity.
+
+    A mod is on when the custom theme row names it in ``mod_name``, so there
+    is no on/off column: a new theme or Remove colors turns it off.
+    """
+
+    __tablename__ = "user_mods"
+    __table_args__ = (UniqueConstraint("username", "name", name="uq_user_mods_username_name"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(40), nullable=False)
+    version: Mapped[str] = mapped_column(String(32), nullable=False)
+    description: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSON_STORE, nullable=False)
+    derived_look: Mapped[dict[str, Any]] = mapped_column(JSON_STORE, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

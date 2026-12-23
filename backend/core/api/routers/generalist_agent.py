@@ -48,7 +48,9 @@ from ...config import settings
 from ...connectors import github, repo_hosts
 from ...connectors.vault import ConnectorVault
 from ...constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
+from ...constants import WAKE_MARK as _WAKE_MARK
 from ...local.chat_providers.base import LEGACY_TRUST_MODES
+from ...local.chat_providers.claude import woken
 from ...local.chat_providers.registry import is_host_cli_model
 from ...local.cli_catalog import RetiredEffort
 from ...models import ModelConfig
@@ -71,7 +73,9 @@ from ...service_gateway.agents.cli_turn import (
     chat_lock,
     forget_cli_session,
     get_subagent_stops,
+    read_cli_file,
     rollback_refused,
+    runs_in_background,
 )
 from ...service_gateway.agents.code import _reply_language
 from ...service_gateway.agents.feedback import FeedbackTarget
@@ -114,13 +118,14 @@ from ...service_gateway.embedding_pipeline import queue_conversation_embed
 from ...service_gateway.language_models import usage_by_model_from_history
 from ...storage.models import AgentConversationModel, AgentMessageModel, ChatMediaModel, SetupDraftModel
 from ..agent_engine import engine_agent_model
-from ..auth import AuthenticatedUser, get_authenticated_user
+from ..auth import AuthenticatedUser, get_authenticated_user, is_api_token
 from ..chat_access import may_continue
 from ..errors import DomainError
 from ..local_model_menu import local_menu_models
 from ..model_catalog import ReasoningEffort, catalog_snapshot, get_byok_catalog_cached, get_catalog_cached
 from ..model_fast_mode import with_fast_mode
 from ..model_router import effective_reasoning_effort, metering_token_source, route_agent_model, route_local_byok_model
+from ..remote_mcp_routes import session_token
 from ..suggest_model import hosted_suggest_model
 from ._helpers import enforce_llm_balance, enforce_storage_quota, sse_from_events, stream_with_llm_metering
 from .agent_history import (
@@ -135,9 +140,11 @@ from .agent_history import (
     ends_on_question,
     is_steer,
     kept_session_index,
+    mark_changed,
     row_activity,
     turn_may_run,
 )
+from .agent_instructions import load_agent_instructions
 from .billing import byok_catalog_for_user
 from .chat_media import (
     MAX_MEDIA_PER_MESSAGE,
@@ -195,6 +202,10 @@ _COMPOSER_BLOCK_RE = re.compile(
 # The kickoff holds no user words; a Back turn carries the agent's request.
 _WIZARD_KICKOFF_MARK = "[The wizard opened this screen; I typed nothing.]"
 _WIZARD_BACK_MARK = "[The wizard went back to this screen for your request; I typed nothing.]"
+# As long as the web app's own session token (``BACKEND_AUTH_TOKEN_TTL_SECONDS`` in ``shared/lib/auth.ts``).
+_WAKE_TOKEN_SECONDS = 900
+# A wake turn runs with no client, so its task needs a reference until it ends.
+_WAKE_TASKS: set[asyncio.Task[None]] = set()
 
 NEXT_PROMPT_MAX_TURNS = 100
 NEXT_PROMPT_MAX_ACTIONS = 20
@@ -906,6 +917,9 @@ def _turn_owner(
 def _newest_message_asks(session: Session, conversation_id: str) -> bool:
     """Tell whether the chat's newest stored message asks a question, as the app shows it.
 
+    The hidden row of a wake turn does not count: a wake turn whose start
+    fails frees its claim before that row is deleted.
+
     Args:
         session: The open DB session.
         conversation_id: The chat.
@@ -915,7 +929,7 @@ def _newest_message_asks(session: Session, conversation_id: str) -> bool:
     """
     last = session.execute(
         select(AgentMessageModel.role, AgentMessageModel.tool_calls)
-        .where(AgentMessageModel.conversation_id == conversation_id)
+        .where(AgentMessageModel.conversation_id == conversation_id, AgentMessageModel.content != _WAKE_MARK)
         .order_by(AgentMessageModel.created_at.desc(), AgentMessageModel.id.desc())
         .limit(1)
     ).first()
@@ -957,6 +971,34 @@ def _release_turn_claim(job_store, conversation_id: str | None, claim: TurnClaim
         logger.exception("Failed to release the turn's activity mark")
 
 
+def _turn_order_lock(conversation_id: str) -> asyncio.Lock:
+    """Return the lock that lets the turns of a Mac app chat store their rows in the order in which they run.
+
+    It is not the CLI's own ``chat_lock``: a CLI turn takes that one while this one is held.
+
+    Args:
+        conversation_id: The stored chat.
+
+    Returns:
+        The chat's lock.
+    """
+    return chat_lock(local_workspace(conversation_id) / "turn-order")
+
+
+def _cli_began_a_turn(conversation_id: str) -> bool:
+    """Tell whether the chat's kept CLI began a turn by itself that no turn streams yet.
+
+    Args:
+        conversation_id: The stored chat.
+
+    Returns:
+        Whether a wake turn has something to stream.
+    """
+    state = read_cli_file(local_workspace(conversation_id) / CLI_SESSION_FILE) or {}
+    session_id = state.get("resume_id")
+    return isinstance(session_id, str) and woken(session_id)
+
+
 class _TurnStreamingResponse(StreamingResponse):
     """A turn's SSE response that runs ``on_close`` when it ends, also when the send fails."""
 
@@ -970,6 +1012,7 @@ class _TurnStreamingResponse(StreamingResponse):
         """
         super().__init__(content, **kwargs)
         self._on_close = on_close
+        self._last_steps: list[Callable[[], None]] = []
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Send the response, then run ``on_close``.
@@ -985,7 +1028,23 @@ class _TurnStreamingResponse(StreamingResponse):
         try:
             await super().__call__(scope, receive, send)
         finally:
+            await self.close()
+
+    def then(self, step: Callable[[], None]) -> None:
+        """Run one more step when the response ends, after ``on_close``.
+
+        Args:
+            step: The step. It also runs when ``on_close`` fails.
+        """
+        self._last_steps.append(step)
+
+    async def close(self) -> None:
+        """Run ``on_close`` and the last steps."""
+        try:
             await self._on_close()
+        finally:
+            while self._last_steps:
+                self._last_steps.pop()()
 
 
 def _ensure_conversation(
@@ -1374,6 +1433,8 @@ def _discard_latest_turn(
             .filter(
                 AgentMessageModel.conversation_id == conversation_id,
                 AgentMessageModel.role == "user",
+                # A wake turn holds no user words, so it is never the turn that the user sends again.
+                AgentMessageModel.content != _WAKE_MARK,
             )
             .order_by(AgentMessageModel.id.desc())
             .first()
@@ -1520,6 +1581,93 @@ def _save_late_metadata(job_store, message_id: int, updates: dict[str, Any]) -> 
         session.commit()
 
 
+def _end_background_call(job_store, conversation_id: str, call_id: str, end: dict[str, Any]) -> bool:
+    """Store on an earlier reply's tool call that its background work ended.
+
+    Args:
+        job_store: Job-store instance whose engine backs the DB session.
+        conversation_id: The chat.
+        call_id: The call that left the work running.
+        end: The payload keys that hold the end.
+
+    Returns:
+        Whether a stored background call has this id.
+    """
+    with Session(job_store.engine) as session:
+        replies = session.scalars(
+            select(AgentMessageModel)
+            .where(AgentMessageModel.conversation_id == conversation_id, AgentMessageModel.role == "assistant")
+            .order_by(AgentMessageModel.id.desc())
+        )
+        for reply in replies:
+            calls = reply.tool_calls or []
+            if any(call.get("id") == call_id and runs_in_background(call) for call in calls):
+                # A new list, as the JSON column does not see a change inside the old one.
+                reply.tool_calls = [
+                    {**call, "payload": {**(call.get("payload") or {}), **end}} if call.get("id") == call_id else call
+                    for call in calls
+                ]
+                session.commit()
+                return True
+    return False
+
+
+def _follows_wake_turn(job_store, conversation_id: str, user_message_id: int) -> bool:
+    """Tell whether the turn before a user message is a wake turn, which the sending client may not show yet.
+
+    Args:
+        job_store: Job-store instance whose engine backs the DB session.
+        conversation_id: The chat.
+        user_message_id: The message's row.
+
+    Returns:
+        Whether the user row before it holds the wake mark.
+    """
+    with Session(job_store.engine) as session:
+        before = session.scalar(
+            select(AgentMessageModel.content)
+            .where(
+                AgentMessageModel.conversation_id == conversation_id,
+                AgentMessageModel.role == "user",
+                AgentMessageModel.id < user_message_id,
+            )
+            .order_by(AgentMessageModel.id.desc())
+            .limit(1)
+        )
+    return before == _WAKE_MARK
+
+
+def _delete_message(job_store, message_id: int) -> None:
+    """Delete one stored message.
+
+    Args:
+        job_store: Job-store instance whose engine backs the DB session.
+        message_id: The message.
+    """
+    with Session(job_store.engine) as session:
+        session.execute(delete(AgentMessageModel).where(AgentMessageModel.id == message_id))
+        session.commit()
+
+
+def _delete_unanswered_wake(job_store, conversation_id: str) -> None:
+    """Delete a chat's last message when it is the hidden row of a wake turn, which then has no reply.
+
+    Args:
+        job_store: Job-store instance whose engine backs the DB session.
+        conversation_id: The chat. The caller holds its turn order, so no wake turn of it runs.
+    """
+    with Session(job_store.engine) as session:
+        last = session.scalar(
+            select(AgentMessageModel)
+            .where(AgentMessageModel.conversation_id == conversation_id)
+            .order_by(AgentMessageModel.id.desc())
+            .limit(1)
+        )
+        if last is not None and last.role == "user" and last.content == _WAKE_MARK:
+            session.delete(last)
+            session.commit()
+
+
 def _labelled(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Give every row without a label one cut from its reasoning.
 
@@ -1619,6 +1767,7 @@ async def _wrap_with_persistence(
     proposes_plan: bool = False,
     stopped_context: Callable[[], Awaitable[dict[str, Any] | None]] | None = None,
     cli_model: str | None = None,
+    wake: bool = False,
 ) -> AsyncIterator[dict[str, Any]]:
     """Mirror upstream SSE events, accumulate state, persist on ``done``.
 
@@ -1659,6 +1808,8 @@ async def _wrap_with_persistence(
             for a reply that the stream's close salvages; or ``None``.
         cli_model: A host CLI turn's model pick, stored with the window the
             CLI reports; ``None`` for other turns.
+        wake: Whether the turn streams what a kept CLI began by itself. Such a
+            turn with no output stores no reply, because the user asked nothing.
 
     Yields:
         The same ``{event, data}`` mappings the SSE serializer expects, with
@@ -1683,6 +1834,8 @@ async def _wrap_with_persistence(
     notices: list[dict[str, Any]] = []
     # The CLI's progress text and its last to-do list, which the panel shows apart from the reply.
     commentary = ""
+    # The same text cut at the tool calls, so a reload heads each step group with its own part.
+    narration: list[dict[str, Any]] = []
     todos: dict[str, Any] | None = None
     allowed_tools: list[str] | None = None
     tool_schema_hashes: dict[str, str] | None = None
@@ -1829,6 +1982,8 @@ async def _wrap_with_persistence(
         nonlocal persisted
         if persisted or not (conversation_id and job_store is not None):
             return
+        if wake and not content.strip() and not tool_calls:
+            return
         # Set first: a cancel that lands during the write must not let the
         # salvage in ``finally`` write the turn a second time.
         persisted = True
@@ -1856,6 +2011,7 @@ async def _wrap_with_persistence(
                         ("plan", plan),
                         ("proposed_plan", proposes_plan and plan is not None),
                         ("commentary", commentary),
+                        ("narration", narration),
                         ("todos", todos),
                         ("thinking", _labelled(thinking.rows())),
                         ("notices", notices),
@@ -1876,6 +2032,10 @@ async def _wrap_with_persistence(
             meta: dict[str, Any] = {"conversation_id": conversation_id, "title": title or ""}
             if user_message_id is not None:
                 meta["user_message_id"] = user_message_id
+                if settings.local_mode and await asyncio.to_thread(
+                    _follows_wake_turn, job_store, conversation_id, user_message_id
+                ):
+                    meta["after_wake"] = True
             yield {"event": "conversation_meta", "data": meta}
         await _mark(ACTIVITY_WORKING)
         if tracking:
@@ -1913,6 +2073,7 @@ async def _wrap_with_persistence(
                 if isinstance(chunk, str) and not parent:
                     if data.get("phase") == "commentary":
                         commentary = _cut_utf16(commentary, cut) + chunk
+                        _add_narration(narration, chunk, cut, len(tool_order))
                     else:
                         if cut:
                             assistant_buf[:] = [_cut_utf16("".join(assistant_buf), cut)]
@@ -1998,6 +2159,24 @@ async def _wrap_with_persistence(
                     payload |= _card_end(data)
                     existing["payload"] = payload
                     _merge_wizard_patch(wizard_state_after, result)
+            elif name == "background_end":
+                call_id = str(data.get("id", ""))
+                end = {"backgroundEnd": data.get("outcome"), "backgroundEndedAt": int(time.time() * 1000)}
+                ended = tool_calls.get(call_id)
+                if ended is not None:
+                    if not runs_in_background(ended):
+                        continue
+                    ended["payload"] = {**(ended.get("payload") or {}), **end}
+                elif conversation_id is None or job_store is None:
+                    continue
+                else:
+                    # The call belongs to an earlier turn's reply.
+                    try:
+                        if not await asyncio.to_thread(_end_background_call, job_store, conversation_id, call_id, end):
+                            continue
+                    except Exception:
+                        logger.exception("Failed to store the end of the chat's background work")
+                event = {**event, "data": {"id": call_id, **end}}
             elif name == "done":
                 final_text = data.get("assistant_message")
                 content = final_text if isinstance(final_text, str) and final_text else "".join(assistant_buf)
@@ -2059,6 +2238,12 @@ async def _wrap_with_persistence(
                         task = asyncio.create_task(_store_stopped_context(job_store, saved_message_id, stopped_context))
                         _stopped_context_tasks.add(task)
                         task.add_done_callback(_stopped_context_tasks.discard)
+            if wake and not persisted and user_message_id is not None and job_store is not None:
+                # The hidden row has no reply, so nothing in the chat needs it.
+                try:
+                    await _finish_in_thread(_delete_message, job_store, user_message_id)
+                except Exception:
+                    logger.exception("Failed to delete the wake turn's empty row")
         finally:
             # Last, and also when a cancel stops the steps above: on a cancelled
             # stream it re-raises the cancel once it ends.
@@ -2077,6 +2262,22 @@ def _cut_utf16(text: str, count: int) -> str:
     """
     units = text.encode("utf-16-le")
     return units[: max(0, len(units) - 2 * count)].decode("utf-16-le", errors="ignore")
+
+
+def _add_narration(narration: list[dict[str, Any]], chunk: str, cut: int, tools_before: int) -> None:
+    """Add a commentary chunk to the part it belongs to, as the panel's ``appendNarration`` does.
+
+    Args:
+        narration: The turn's parts so far, each ``{text, toolsBefore}``; changed in place.
+        chunk: The commentary text.
+        cut: The UTF-16 units at the end of the last part that the chunk replaces.
+        tools_before: How many tool calls the turn started before this chunk.
+    """
+    last = narration[-1] if narration else None
+    if last is not None and (cut or last["toolsBefore"] == tools_before):
+        last["text"] = _cut_utf16(last["text"], cut) + chunk
+    else:
+        narration.append({"text": chunk, "toolsBefore": tools_before})
 
 
 # The subagents whose stop the CLI confirmed, so their stored row says "stopped" after a reload.
@@ -2219,6 +2420,8 @@ def _card_end(data: dict[str, Any]) -> dict[str, Any]:
     exit_code = data.get("exit_code")
     if isinstance(exit_code, int) and not isinstance(exit_code, bool):
         fields["exitCode"] = exit_code
+    if data.get("background") is True:
+        fields["background"] = True
     return fields
 
 
@@ -3131,6 +3334,26 @@ def _merge_wizard_patch(state: dict[str, Any], result: Any) -> None:
             state[str(key)] = value
 
 
+def _wake_authorization(username: str, authorization: str | None) -> str | None:
+    """Return a header the platform tools of a wake turn can use.
+
+    Background work can run for hours, and the web app's session token of the message
+    that started it lives for minutes, so the wake turn signs a new one for the account.
+
+    Args:
+        username: The account the chat's turn ran for.
+        authorization: The bearer header of the message that started the work.
+
+    Returns:
+        A new session header, or ``authorization`` when it is a personal access token.
+    """
+    token = (authorization or "").removeprefix("Bearer ").strip()
+    if is_api_token(token) or settings.backend_auth_secret is None:
+        return authorization
+    secret = settings.backend_auth_secret.get_secret_value()
+    return f"Bearer {session_token(username, secret, seconds=_WAKE_TOKEN_SECONDS)}"
+
+
 def create_generalist_agent_router(*, job_store=None) -> APIRouter:
     """Mount the ``/optimizations/generalist-agent`` SSE + confirm endpoints.
 
@@ -3300,6 +3523,139 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         Returns:
             A :class:`StreamingResponse` of Server-Sent Events.
         """
+        # A turn of a new chat takes its lock in _start_turn, as soon as the chat has an id.
+        held: list[asyncio.Lock] = []
+        try:
+            if settings.local_mode and req.persist and req.conversation_id:
+                order = _turn_order_lock(req.conversation_id)
+                await order.acquire()
+                held.append(order)
+                if _cli_began_a_turn(req.conversation_id):
+                    # That turn began before this message, so its wake turn stores its rows first.
+                    held.pop().release()
+                    await asyncio.sleep(0)
+                    await order.acquire()
+                    held.append(order)
+            response = await _start_turn(req, current_user, authorization, held)
+            if held and not is_host_cli_model(req.model):
+                # Only a CLI can begin a turn by itself, so only a CLI turn holds the chat until it ends.
+                # The start forgets the CLI session, so the next CLI turn waits for it.
+                held.pop().release()
+        except BaseException:
+            for lock in held:
+                lock.release()
+            raise
+        for lock in held:
+            response.then(lock.release)
+        return response
+
+    async def _start_turn(
+        req: GeneralistAgentRequest,
+        current_user: AuthenticatedUser,
+        authorization: str | None,
+        held: list[asyncio.Lock],
+    ) -> _TurnStreamingResponse:
+        """Store a turn's user row and build the response that streams the turn.
+
+        Args:
+            req: The request of :func:`generalist_agent`.
+            current_user: The authenticated caller.
+            authorization: The caller's bearer token.
+            held: The turn-order locks that the caller frees when the turn ends. A CLI turn that
+                creates its chat adds the new chat's lock.
+
+        Returns:
+            The response. The turn runs while its body is read.
+        """
+
+        def _wake_starter(conversation_id: str) -> Callable[[], None]:
+            """Bind the start of the turn that streams what the chat's kept CLI began by itself.
+
+            Claude Code ends a turn while its background subagents run, and begins a new turn by
+            itself when they end. That turn is stored as this chat's next reply, as in Claude Code.
+
+            Args:
+                conversation_id: The stored chat.
+
+            Returns:
+                The callback the kept CLI calls when it begins a turn by itself.
+            """
+            wake_req = req.model_copy(
+                update={
+                    "user_message": _WAKE_MARK,
+                    "conversation_id": conversation_id,
+                    "chat_history": [],
+                    "media_ids": [],
+                    "regenerate": False,
+                    "edit_user_text": None,
+                }
+            )
+
+            async def run() -> None:
+                """Run the wake turn and store its reply, after the chat's running turn ends.
+
+                It stores nothing when another turn already took what the CLI began.
+                """
+                try:
+                    async with _turn_order_lock(conversation_id):
+                        if not _cli_began_a_turn(conversation_id):
+                            return
+                        try:
+                            response = await _start_turn(
+                                wake_req, current_user, _wake_authorization(current_user.username, authorization), []
+                            )
+                        except BaseException:
+                            # The start can fail after it stores the hidden row, and no stream then removes it.
+                            await _finish_in_thread(_delete_unanswered_wake, job_store, conversation_id)
+                            raise
+                        try:
+                            async for _ in response.body_iterator:
+                                pass
+                        finally:
+                            await response.close()
+                except Exception:
+                    logger.exception("The background work's reply failed")
+
+            def start() -> None:
+                """Start the wake turn on the event loop."""
+                task = asyncio.get_running_loop().create_task(run())
+                _WAKE_TASKS.add(task)
+                task.add_done_callback(_WAKE_TASKS.discard)
+
+            return start
+
+        def _lost_marker(conversation_id: str) -> Callable[[], None]:
+            """Bind the note that the chat's kept CLI ended with its background work.
+
+            An open chat reads itself again when its change time moves, and that read ends the rows.
+
+            Args:
+                conversation_id: The stored chat.
+
+            Returns:
+                The callback for the end of the kept CLI.
+            """
+
+            def save() -> None:
+                """Move the chat's change time; a deleted chat has no row."""
+                if job_store is None:
+                    return
+                try:
+                    with Session(job_store.engine) as session:
+                        row = session.get(AgentConversationModel, conversation_id)
+                        if row is not None:
+                            mark_changed(row)
+                            session.commit()
+                except Exception:
+                    logger.exception("The end of the background work was not saved")
+
+            def start() -> None:
+                """Save off the event loop."""
+                task = asyncio.get_running_loop().create_task(asyncio.to_thread(save))
+                _WAKE_TASKS.add(task)
+                task.add_done_callback(_WAKE_TASKS.discard)
+
+            return start
 
         def _setup_turn() -> tuple[str | None, str | None, int | None, dict[str, str], tuple[str, int] | None]:
             """Persist the user turn off the event loop.
@@ -3457,6 +3813,12 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 # tool too: its subagents run on the picker's models, host CLIs included.
                 wizard_state.get("wizard_screen") is None,
             )
+            # An editor's turn in a shared chat keeps the editor's own instructions out of the owner's chat.
+            custom_instructions = (
+                await asyncio.to_thread(load_agent_instructions, engine, current_user.username)
+                if engine is not None and not guest
+                else ""
+            )
             usage_sink: list = []
 
             def subagent_balance(held_cents: int) -> None:
@@ -3552,13 +3914,25 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             )
             async with store_lock:
                 conversation_id, title, user_message_id, held_media, keep = await asyncio.to_thread(_setup_turn)
+            if cli_turn and conversation_id and not req.conversation_id and settings.local_mode:
+                # The kept CLI can begin a turn of its own while this first turn still ends, so the wake turn waits here.
+                order = _turn_order_lock(conversation_id)
+                await order.acquire()
+                held.append(order)
             if not cli_turn and req.persist and req.conversation_id and settings.local_mode:
                 # A resumed CLI session holds only the turns that it ran, so a turn on another
                 # model, or its edit, leaves it behind the chat; the next CLI turn replays the chat.
                 # The forget runs once the turn is stored, so a refused turn keeps the session.
                 await forget_cli_session(local_workspace(req.conversation_id) / CLI_SESSION_FILE)
             if cli_settings is not None:
-                cli_settings = dataclasses.replace(cli_settings, keep=keep)
+                wakes = bool(conversation_id) and req.persist and settings.local_mode and not guest
+                cli_settings = dataclasses.replace(
+                    cli_settings,
+                    keep=keep,
+                    wake=req.user_message == _WAKE_MARK,
+                    on_wake=_wake_starter(conversation_id) if wakes and conversation_id else None,
+                    on_lost=_lost_marker(conversation_id) if wakes and conversation_id else None,
+                )
             if "wizard_screen" not in wizard_state:
                 # A plain chat works in its stored environment; the setup screens send their own source.
                 # An editor's turn gets no environment: the stored binding is the owner's.
@@ -3792,6 +4166,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 context_state=context_state,
                 turn_context=turn_context,
                 subagents=subagents,
+                custom_instructions=custom_instructions,
             ):
                 if event.get("event") == "context_usage":
                     reported = _ring_total(event.get("data"))
@@ -3887,6 +4262,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             description="Agent chat",
             usage_sink=usage_sink,
             token_source=metering_token_source(model_config),
+            cli_turn=cli_turn,
         )
         wrapped = _wrap_with_persistence(
             _with_compaction_cents(_with_sandbox_charge(metered)),
@@ -3903,6 +4279,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             # A CLI turn emits no context_state, so a stop has nothing to wait for.
             stopped_context=None if cli_turn else _stopped_context,
             cli_model=model_config.name if cli_turn else None,
+            wake=cli_settings is not None and cli_settings.wake,
         )
         if title_task is not None and conversation_id:
             if cli_title:

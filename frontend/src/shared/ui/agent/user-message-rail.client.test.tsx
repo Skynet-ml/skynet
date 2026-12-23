@@ -49,6 +49,10 @@ Object.assign(globalThis, {
   requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
   cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
   IntersectionObserver: FakeIntersectionObserver,
+  ResizeObserver: class {
+    observe() {}
+    disconnect() {}
+  },
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
@@ -64,7 +68,8 @@ dom.window.document.elementFromPoint = () => under;
   buildActiveCatalog("en");
 
 const { createRoot } = await import("react-dom/client");
-const { UserMessageRail } = await import("./user-message-rail");
+const { UserMessageRail, replyPreview } = await import("./user-message-rail");
+const { AgentThread } = await import("./agent-thread");
 
 after(() => dom.window.close());
 
@@ -72,6 +77,8 @@ const INDEXES = [0, 2, 4, 6];
 const items = INDEXES.map((index) => ({
   index,
   label: `Turn ${index}`,
+  text: `Turn ${index}\nsecond line`,
+  reply: index === 6 ? "" : `Reply to ${index}`,
 }));
 
 const turn = (index: number) => {
@@ -175,4 +182,145 @@ void test("a press released outside the rail does not leave it scrubbing", async
   await pointer(rail.mark(3), "pointerup", 0);
   under = null;
   await rail.unmount();
+});
+
+const rect = (el: Element, top: number) =>
+  (el.getBoundingClientRect = () =>
+    ({ top, left: 0, right: 800, bottom: top + 10, width: 800, height: 10 }) as DOMRect);
+
+void test("a press shows the card with the message and its reply; leaving the rail hides it", async () => {
+  const rail = await mountRail();
+  const list = rail.mark(0).parentElement!;
+  under = rail.mark(1);
+  await pointer(rail.mark(1), "pointerdown", 1);
+  const card = () => rail.container.querySelector('[role="tooltip"]');
+  assert.match(card()?.textContent ?? "", /Turn 2\s+second line/);
+  assert.match(card()?.textContent ?? "", /Reply to 2/);
+  await pointer(rail.mark(1), "pointerup", 0);
+  // React builds pointerleave from pointerout to a node outside the rail.
+  await React.act(async () => {
+    list.dispatchEvent(
+      new dom.window.MouseEvent("pointerout", { bubbles: true, relatedTarget: document.body }),
+    );
+  });
+  assert.equal(card(), null);
+
+  // A message with no reply yet shows only its text.
+  under = rail.mark(3);
+  await pointer(rail.mark(3), "pointerdown", 1);
+  assert.equal(card()?.querySelectorAll("p").length, 1);
+  await pointer(rail.mark(3), "pointerup", 0);
+  under = null;
+  await rail.unmount();
+});
+
+void test("the card keeps the lines of a long message and ends it with an ellipsis", async () => {
+  const text = Array.from({ length: 40 }, (_, i) => `Line ${i} ${"word ".repeat(30)}`).join("\n");
+  const box = document.createElement("div");
+  INDEXES.forEach((index) => box.append(turn(index)));
+  document.body.append(box);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const long = items.map((item, i) => (i === 1 ? { ...item, text } : item));
+  await React.act(async () => root.render(<UserMessageRail items={long} scrollBox={box} />));
+  const mark = container.querySelector<HTMLElement>('[data-rail-position="1"]')!;
+  under = mark;
+  await pointer(mark, "pointerdown", 1);
+  const message = container.querySelector('[role="tooltip"] p')!;
+  assert.equal(message.textContent, text);
+  assert.match(message.className, /whitespace-pre-wrap/);
+  // The card takes no pointer, so text behind a scroll could not be reached.
+  assert.match(message.className, /line-clamp-/);
+  assert.doesNotMatch(message.className, /overflow-y-auto|truncate/);
+  await pointer(mark, "pointerup", 0);
+  under = null;
+  await React.act(async () => root.unmount());
+  container.remove();
+  box.remove();
+});
+
+void test("a click jumps smoothly to a near turn and to a far one", async () => {
+  const rail = await mountRail();
+  const behaviors: string[] = [];
+  rail.box.scrollTo = ((opts: ScrollToOptions) =>
+    void behaviors.push(String(opts.behavior))) as never;
+  Object.defineProperty(rail.box, "clientHeight", { configurable: true, value: 600 });
+  rect(rail.box, 0);
+  rect(rail.box.querySelector('[data-user-message="2"]')!, 300);
+  rect(rail.box.querySelector('[data-user-message="6"]')!, 5000);
+  await React.act(async () => rail.mark(1).click());
+  await React.act(async () => rail.mark(3).click());
+  assert.deepEqual(behaviors, ["smooth", "smooth"]);
+  await rail.unmount();
+});
+
+void test("a new token does not pull the thread back to the bottom during a jump", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const render = (token: number) =>
+    React.act(async () =>
+      root.render(
+        <AgentThread
+          scrollDeps={[token]}
+          overlay={(box) => <UserMessageRail items={items} scrollBox={box} />}
+        >
+          {INDEXES.map((index) => (
+            <div key={index} data-user-message={index} />
+          ))}
+        </AgentThread>,
+      ),
+    );
+  await render(0);
+  const box = container.querySelector<HTMLElement>(".overflow-y-auto.px-4")!;
+  Object.defineProperty(box, "scrollHeight", { configurable: true, value: 5000 });
+  Object.defineProperty(box, "clientHeight", { configurable: true, value: 600 });
+  await render(1);
+  assert.equal(box.scrollTop, 5000);
+  await React.act(async () =>
+    container.querySelector<HTMLElement>('[data-rail-position="0"]')!.click(),
+  );
+  // The first frame of the smooth scroll is still near the bottom.
+  box.scrollTop = 4390;
+  await React.act(async () => void box.dispatchEvent(new dom.window.Event("scroll")));
+  await render(2);
+  assert.equal(box.scrollTop, 4390);
+  // Once the thread rests near the bottom, it follows the reply again.
+  await React.act(async () => new Promise((resolve) => setTimeout(resolve, 200)));
+  await render(3);
+  assert.equal(box.scrollTop, 5000);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("Alt+Down and Alt+Up step through the turns, but not from a text field", async () => {
+  const rail = await mountRail();
+  const tops: number[] = [];
+  rail.box.scrollTo = ((opts: ScrollToOptions) => void tops.push(opts.top ?? NaN)) as never;
+  rect(rail.box, 0);
+  INDEXES.forEach((index, i) =>
+    rect(rail.box.querySelector(`[data-user-message="${index}"]`)!, -400 + i * 300),
+  );
+  const press = (key: string, target: EventTarget = document.body) =>
+    React.act(async () => {
+      target.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key, altKey: true, bubbles: true }),
+      );
+    });
+  await press("ArrowDown");
+  await press("ArrowUp");
+  const field = document.createElement("textarea");
+  document.body.append(field);
+  await press("ArrowDown", field);
+  field.remove();
+  // Turns sit at -400, -100, 200 and 500 against the thread top plus 16 px.
+  assert.deepEqual(tops, [200 - 16, -100 - 16]);
+  await rail.unmount();
+});
+
+void test("a long reply is cut before the card clamps it", () => {
+  assert.equal(replyPreview("  short  "), "short");
+  assert.equal(replyPreview("x".repeat(1023)).length, 1023);
+  assert.equal(replyPreview("x".repeat(1024)).length, 384);
 });

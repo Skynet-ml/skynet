@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <title>About Skynet</title>
+    <link rel="stylesheet" href="about.css" />
+  </head>
+  <body>
+    <main class="about">
+      <picture class="icon">
+        <source srcset="../icons/dock-dark.png" media="(prefers-color-scheme: dark)" />
+        <img src="../icons/dock-light.png" alt="" width="96" height="96" />
+      </picture>
+      <h1 class="name" aria-label="Skynet for Mac"><span class="wordmark" id="wordmark"></span><span aria-hidden="true">for Mac</span></h1>
+      <p class="version" id="version"></p>
+      <p class="built" id="built" dir="auto"></p>
+      <nav class="actions">
+        <a class="btn btn-primary" href="skynet-about:help" data-i18n="about.help"></a>
+        <a class="btn btn-secondary" href="skynet-about:support" data-i18n="about.support"></a>
+      </nav>
+    </main>
+    <script src="about.js"></script>
+  </body>
+</html>

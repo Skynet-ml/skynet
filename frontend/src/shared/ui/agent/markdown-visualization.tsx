@@ -234,9 +234,12 @@ function VisualizationFrame({ code, className }: { code: string; className?: str
     ref: frame,
     src,
     title: msg("shared.agent.visualization"),
+    // A webview must stay a flex box: its inner frame fills it only then
+    // (Electron docs). As a block, the inner frame keeps a small default
+    // height, so the chart scrolls inside it and the rest of the box is empty.
     className: ready
-      ? "block w-full border-0"
-      : "invisible absolute inset-x-0 top-0 w-full border-0",
+      ? `${webview ? "flex" : "block"} w-full border-0`
+      : `invisible absolute inset-x-0 top-0 w-full border-0${webview ? " flex" : ""}`,
     style: {
       height: ready ? state.height : LOADING_HEIGHT,
       colorScheme: dark ? "dark" : "light",

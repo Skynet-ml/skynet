@@ -25,6 +25,7 @@ function recorder(): { calls: Call[]; handlers: GeneralistAgentHandlers } {
       onToolStart: record("toolStart"),
       onToolEnd: record("toolEnd"),
       onToolOutput: record("toolOutput"),
+      onBackgroundEnd: record("backgroundEnd"),
       onPendingApproval: record("pendingApproval"),
       onApprovalResolved: record("approvalResolved"),
       onMessagePatch: record("message"),
@@ -181,6 +182,19 @@ test("conversation metadata passes the saved user message id", () => {
   );
 });
 
+test("conversation metadata passes that the server ran a turn just before", () => {
+  assert.deepEqual(dispatch([["conversation_meta", { conversation_id: "k", title: "T", after_wake: true }]]), [
+    ["conversationMeta", { conversation_id: "k", title: "T", after_wake: true }],
+  ]);
+});
+
+test("the end of background work reaches its handler, one with no call or outcome never", () => {
+  const end = { id: "a1", backgroundEnd: "completed", backgroundEndedAt: 5 };
+  assert.deepEqual(dispatch([["background_end", end], ["background_end", { id: "a1" }], ["background_end", {}]]), [
+    ["backgroundEnd", end],
+  ]);
+});
+
 test("a steer passes its saved row id only when the server sends a number", () => {
   assert.deepEqual(
     dispatch([
@@ -216,11 +230,13 @@ test("done reports the requested and the served model, blank ones as null", () =
 test("an error carries its code, and falls back to the generic text", () => {
   const calls = dispatch([
     ["error", { error: "no credit", code: "insufficient_funds" }],
+    ["error", { error: "busy", code: "agent.cli.updating", params: { cli: "Codex" } }],
     ["error", {}],
   ]);
   assert.deepEqual(calls, [
-    ["error", "no credit", "insufficient_funds"],
-    ["error", "unknown failure", undefined],
+    ["error", "no credit", "insufficient_funds", undefined],
+    ["error", "busy", "agent.cli.updating", { cli: "Codex" }],
+    ["error", "unknown failure", undefined, undefined],
   ]);
 });
 
@@ -476,7 +492,12 @@ test("todo_update, context_usage, notices, suggestions and goals parse", () => {
       "todo_update",
       {
         explanation: "Plan",
-        steps: [{ step: "Read", status: "completed" }, { step: "Fix", status: "odd" }, {}],
+        steps: [
+          { step: "Read", status: "completed" },
+          { step: "Fix", status: "odd" },
+          {},
+          { step: "Ship", status: "in_progress", active_form: "Shipping" },
+        ],
       },
     ],
     [
@@ -501,6 +522,7 @@ test("todo_update, context_usage, notices, suggestions and goals parse", () => {
         steps: [
           { step: "Read", status: "completed" },
           { step: "Fix", status: "pending" },
+          { step: "Ship", status: "in_progress", activeForm: "Shipping" },
         ],
       },
     ],
@@ -555,6 +577,7 @@ test("a reload words a stored CLI compaction in the viewer's language and keeps 
     explanation: "Done",
     steps: [{ step: "a", status: "completed" }],
   });
-  assert.equal(storedTodos({ steps: [] }), undefined);
+  // The agent cleared its list, so an older turn's list must not come back.
+  assert.deepEqual(storedTodos({ steps: [] }), { explanation: "", steps: [] });
   assert.equal(storedTodos(null), undefined);
 });

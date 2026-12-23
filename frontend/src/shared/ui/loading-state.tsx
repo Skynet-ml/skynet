@@ -12,13 +12,17 @@ interface LoadingStateProps {
   className?: string;
 }
 
-/** Centered loader for a page, panel or dialog body. */
+/**
+ * Centered loader for a page, panel or dialog body. It stays blank for its
+ * first 150 ms, so a fast load never flashes a spinner.
+ */
 export function LoadingState({ label, srLabel, fullPage = false, className }: LoadingStateProps) {
   return (
     <div
       role="status"
       className={cn(
         "flex flex-col items-center justify-center gap-2 py-10",
+        "animate-in fade-in duration-150 [animation-delay:150ms] [animation-fill-mode:backwards] motion-reduce:animate-none",
         fullPage && "min-h-[60dvh]",
         className,
       )}

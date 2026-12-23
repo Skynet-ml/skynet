@@ -29,7 +29,7 @@ const WORD_GLYPH = "W";
 const REGEX_GLYPH = ".*";
 
 const ICON_BUTTON_CLASS =
-  "flex shrink-0 items-center rounded p-0.5 text-[var(--text-2)] transition-[transform,background-color] duration-150 ease-out hover:bg-black/5 dark:hover:bg-white/10 enabled:active:scale-95 motion-reduce:transform-none motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#C8B8A4] disabled:cursor-not-allowed disabled:opacity-40";
+  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex shrink-0 items-center rounded p-0.5 text-[var(--text-2)] transition-[transform,background-color] duration-150 ease-out hover:bg-black/5 dark:hover:bg-white/10 enabled:active:scale-95 motion-reduce:transform-none motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#C8B8A4] disabled:cursor-not-allowed disabled:opacity-40";
 const TEXT_BUTTON_CLASS =
   "shrink-0 rounded px-1.5 py-0.5 font-medium text-[var(--text-2)] transition-[transform,background-color] duration-150 ease-out hover:bg-black/5 dark:hover:bg-white/10 enabled:active:scale-95 motion-reduce:transform-none motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#C8B8A4] disabled:cursor-not-allowed disabled:opacity-40";
 const FIELD_CLASS =
@@ -270,32 +270,38 @@ function FindPanel({ view, listeners, replaceOpen, onReplaceOpenChange }: FindPa
         >
           {countLabel}
         </span>
-        <button
-          type="button"
-          aria-label={msg("shared.code_editor.find.previous")}
-          disabled={count.total === 0}
-          onClick={() => findPrevious(view)}
-          className={ICON_BUTTON_CLASS}
-        >
-          <ArrowUp className="size-3" />
-        </button>
-        <button
-          type="button"
-          aria-label={msg("shared.code_editor.find.next")}
-          disabled={count.total === 0}
-          onClick={() => findNext(view)}
-          className={ICON_BUTTON_CLASS}
-        >
-          <ArrowDown className="size-3" />
-        </button>
-        <button
-          type="button"
-          aria-label={msg("shared.code_editor.find.close")}
-          onClick={() => closeSearchPanel(view)}
-          className={ICON_BUTTON_CLASS}
-        >
-          <X className="size-3" />
-        </button>
+        <TooltipButton tooltip={msg("shared.code_editor.find.previous")}>
+          <button
+            type="button"
+            aria-label={msg("shared.code_editor.find.previous")}
+            disabled={count.total === 0}
+            onClick={() => findPrevious(view)}
+            className={ICON_BUTTON_CLASS}
+          >
+            <ArrowUp className="size-3" />
+          </button>
+        </TooltipButton>
+        <TooltipButton tooltip={msg("shared.code_editor.find.next")}>
+          <button
+            type="button"
+            aria-label={msg("shared.code_editor.find.next")}
+            disabled={count.total === 0}
+            onClick={() => findNext(view)}
+            className={ICON_BUTTON_CLASS}
+          >
+            <ArrowDown className="size-3" />
+          </button>
+        </TooltipButton>
+        <TooltipButton tooltip={msg("shared.code_editor.find.close")}>
+          <button
+            type="button"
+            aria-label={msg("shared.code_editor.find.close")}
+            onClick={() => closeSearchPanel(view)}
+            className={ICON_BUTTON_CLASS}
+          >
+            <X className="size-3 group-hover/btn:rotate-90" />
+          </button>
+        </TooltipButton>
       </div>
 
       {showReplace && (

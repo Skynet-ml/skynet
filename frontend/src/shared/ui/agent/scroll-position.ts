@@ -14,3 +14,6 @@ interface ScrollBox {
 export function isNearBottom(box: ScrollBox, slack = STICKY_BOTTOM_SLACK_PX): boolean {
   return box.scrollHeight - box.scrollTop - box.clientHeight < slack;
 }
+
+/** Sent to the thread's scroll box before an overlay scrolls it, so the thread stops following. */
+export const THREAD_JUMP_EVENT = "threadjump";

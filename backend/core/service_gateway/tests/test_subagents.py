@@ -59,6 +59,7 @@ from core.service_gateway.agents.subagents import (
     tag_parent,
     tool_parameters,
 )
+from core.service_gateway.agents.todo_tools import todo_tool
 from core.service_gateway.tests.test_pi_react import _ScriptedLM, _simulated_pi
 from core.storage.models import AgentApprovalModel, Base
 
@@ -1318,9 +1319,9 @@ async def _bind_folder(path: str) -> dict[str, Any]:
 
 
 async def test_subagent_gets_no_ask_user_or_set_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A subagent gets no tool that asks the user or moves the parent's chat, so the parent's question still works.
+    """A subagent gets no tool that asks the user, moves the parent's chat or replaces its to-do list.
 
-    The tools are a Mac chat's with a folder binder: ``use_folder``, ``request_folder`` and ``request_secret``.
+    The parent's question still works. The tools are a Mac chat's with a folder binder: ``use_folder``, ``request_folder`` and ``request_secret``.
 
     Args:
         monkeypatch: Pytest's monkeypatch fixture.
@@ -1354,6 +1355,7 @@ async def test_subagent_gets_no_ask_user_or_set_environment(monkeypatch: pytest.
         use_folder_tool(_bind_folder),
         request_folder_tool(),
         secret_request_tool(),
+        todo_tool(emit),
     ]
     tools.append(
         subagent_tool(

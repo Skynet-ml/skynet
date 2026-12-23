@@ -19,7 +19,7 @@ import { Check, Square, Warning } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Spinner } from "@/shared/ui/spinner";
 import { TerminalPrompt } from "@/shared/ui/terminal-prompt";
-import { XtermView, type ShellIo } from "@/shared/ui/xterm-view";
+import { TerminalFrame, XtermView, type ShellIo } from "@/shared/ui/xterm-view";
 import {
   cancelHostLogin,
   readHostLoginOutput,
@@ -64,9 +64,9 @@ const ERROR_KEYS: Record<string, MessageKey> = {
   cancelled: "local_providers.login.error.cancelled",
 };
 
-/** A bare glyph action, as in the Usage tab's terminal. */
+/** A glyph action with the hover tile, as in the Usage tab's terminal. */
 const ACTION_CLASS =
-  "size-6 text-muted-foreground duration-150 hover:scale-110 hover:bg-transparent hover:text-foreground focus-visible:scale-110 focus-visible:border-transparent focus-visible:text-primary focus-visible:ring-0 active:scale-90 dark:hover:bg-transparent";
+  "size-6 text-muted-foreground duration-150 ease-out hover:bg-accent hover:text-foreground focus-visible:border-transparent focus-visible:text-primary focus-visible:ring-0 active:scale-90";
 
 type View =
   | { kind: "idle" }
@@ -139,7 +139,7 @@ function ShellView({
       onChunk={(chunk) => onState(chunk as HostLoginOutput)}
       onLost={onLost}
       label={msg("localUsage.terminal.label")}
-      className="h-72 rounded-xl border border-border/60 px-3 py-2.5"
+      className="h-72"
     />
   );
 }
@@ -245,14 +245,8 @@ export function HostLoginTerminal({
   }, [ready]);
 
   return (
-    <section
-      aria-label={msg("localUsage.terminal.label")}
-      className="overflow-hidden rounded-xl border border-border bg-[color-mix(in_oklab,var(--muted)_55%,var(--background))]"
-    >
-      <div
-        dir="ltr"
-        className="flex flex-col gap-2 px-3.5 py-3 text-start font-mono text-[12.5px] leading-5"
-      >
+    <TerminalFrame aria-label={msg("localUsage.terminal.label")}>
+      <div dir="ltr" className="flex flex-col gap-2 px-3.5 py-3 text-start leading-5">
         <Line
           tone="dim"
           actions={
@@ -354,6 +348,6 @@ export function HostLoginTerminal({
           </Line>
         )}
       </div>
-    </section>
+    </TerminalFrame>
   );
 }

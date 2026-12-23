@@ -3,11 +3,16 @@
 import { EmptyState } from "@/shared/ui/empty-state";
 import * as React from "react";
 import { Reorder, useDragControls } from "motion/react";
+import { toast } from "react-toastify";
 import {
-  CalendarBlank,
-  Copy,
+  CalendarDots,
   DotsThree,
+  Envelope,
+  EnvelopeOpen,
+  FolderOpen,
   GitFork,
+  GithubLogo,
+  GitlabLogo,
   PencilSimple,
   PushPin,
   PushPinSlash,
@@ -23,12 +28,15 @@ import {
 } from "@/shared/ui/compact-popover-menu";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import {
+  keepLongPress,
   SIDEBAR_ROW_ACTIVE_CLASS,
   SIDEBAR_ROW_CLASS,
   SIDEBAR_ROW_HIT_CLASS,
   SIDEBAR_ROW_IDLE_CLASS,
   SIDEBAR_ROW_MENU_CLASS,
   SIDEBAR_ROW_OPEN_CLASS,
+  SIDEBAR_ROW_TRAILING_CLASS,
+  SIDEBAR_ROW_TRAILING_HIDDEN_CLASS,
 } from "@/shared/ui/sidebar-row";
 import { chatRowStatus } from "@/shared/ui/sidebar-row-status";
 import { SidebarRowStatusMark } from "@/shared/ui/sidebar-row-status-mark";
@@ -40,6 +48,7 @@ import { ConversationDrawerSkeleton } from "./ConversationDrawerSkeleton";
 import { ClippedTitle, RevealTitle, TITLE_MAX_CHARS } from "./RevealTitle";
 
 import type { ConversationSummary } from "../lib/conversation-api";
+import type { ChatWorkspace } from "../lib/chat-workspace";
 import { workspaceFullName, workspaceShortName } from "../lib/chat-workspace";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 
@@ -60,10 +69,6 @@ export interface ConversationListProps {
   waitingIds?: ReadonlySet<string>;
   /** The date that orders the rows and names their day groups. */
   sortBy?: ConversationSortField;
-  /** The empty-state title; the default says that no chat exists. */
-  emptyTitle?: string;
-  /** An icon for the empty state. With one, the empty state matches the sidebar's optimizations list. */
-  emptyIcon?: React.ComponentType<{ className?: string }>;
   /**
    * Set when the user orders the rows by hand. The list then shows the rows in the given
    * order with no day groups, and a drag or Alt+Arrow moves a row inside its group.
@@ -76,8 +81,8 @@ export interface ConversationListProps {
   hideWorkspace?: boolean;
   onPick: (id: string) => void;
   onRename: (id: string, title: string) => void;
-  /** Copy the chat to the clipboard. */
-  onCopy: (row: ConversationSummary) => void;
+  /** Mark the chat read (`read` true) or unread. */
+  onToggleRead: (id: string, read: boolean) => void;
   /** Save a copy of the whole chat as a new chat. */
   onFork: (id: string) => void;
   onTogglePin: (id: string, pinned: boolean) => void;
@@ -165,14 +170,12 @@ export function ConversationList({
   busyIds,
   waitingIds,
   sortBy = "updatedAt",
-  emptyTitle,
-  emptyIcon,
   onReorder,
   flat = false,
   hideWorkspace = false,
   onPick,
   onRename,
-  onCopy,
+  onToggleRead,
   onFork,
   onTogglePin,
   onDelete,
@@ -194,14 +197,8 @@ export function ConversationList({
   if (conversations.length === 0) {
     return (
       <EmptyState
-        {...(emptyIcon
-          ? {
-              icon: emptyIcon,
-              iconWrap: "tile" as const,
-              className: "px-1 py-10 [&_p]:text-balance",
-            }
-          : { variant: "list" as const })}
-        title={emptyTitle ?? msg("auto.features.agent.panel.components.conversationdrawer.empty")}
+        variant="list"
+        title={msg("auto.features.agent.panel.components.conversationdrawer.empty")}
       />
     );
   }
@@ -239,7 +236,7 @@ export function ConversationList({
               if (title && title !== row.title) onRename(row.id, title);
               setRenaming(null);
             }}
-            onCopy={() => onCopy(row)}
+            onToggleRead={(read) => onToggleRead(row.id, read)}
             onFork={() => onFork(row.id)}
             onDelete={() => setDeleting(row)}
           />
@@ -251,7 +248,7 @@ export function ConversationList({
                 {group.key === "pinned" ? (
                   <PushPin className="size-3 shrink-0" aria-hidden="true" />
                 ) : (
-                  <CalendarBlank className="size-3 shrink-0" aria-hidden="true" />
+                  <CalendarDots className="size-3 shrink-0" aria-hidden="true" />
                 )}
                 {group.label}
               </div>
@@ -314,9 +311,39 @@ interface RowProps {
   onRenameStart: () => void;
   /** Called with the trimmed new title, or null when the user cancels. */
   onRenameEnd: (title: string | null) => void;
-  onCopy: () => void;
+  onToggleRead: (read: boolean) => void;
   onFork: () => void;
   onDelete: () => void;
+}
+
+/** Where "Open in" shows a chat's workspace, or null when it has none to show. */
+function openTarget(
+  workspace: ChatWorkspace | null | undefined,
+): { label: string; icon: React.ComponentType<{ className?: string }>; open: () => void } | null {
+  if (!workspace) return null;
+  if (workspace.provider === "local") {
+    const reveal = typeof window === "undefined" ? undefined : window.skynetDesktop?.revealFolder;
+    const folder = workspace.path;
+    if (!reveal || !folder) return null;
+    return {
+      label: msg("sidebar.chats.open_in_finder"),
+      icon: FolderOpen,
+      open: () =>
+        void reveal(folder)
+          .catch(() => false)
+          .then((ok) => {
+            if (!ok) toast.error(msg("shared.agent.open_file_failed", { path: folder }));
+          }),
+    };
+  }
+  if (!workspace.repository) return null;
+  const github = workspace.provider === "github";
+  const url = `https://${github ? "github.com" : "gitlab.com"}/${workspace.repository}`;
+  return {
+    label: msg(github ? "sidebar.chats.open_in_github" : "sidebar.chats.open_in_gitlab"),
+    icon: github ? GithubLogo : GitlabLogo,
+    open: () => void window.open(url, "_blank", "noopener,noreferrer"),
+  };
 }
 
 /**
@@ -342,7 +369,8 @@ function RenameField({ title, onEnd }: { title: string; onEnd: (title: string | 
     inputRef.current?.select();
   }, []);
   return (
-    <div className="px-2 py-1.5">
+    // Keep the browser's own menu, which has Paste: the list's menu would take its place.
+    <div className="px-2 py-1.5" onContextMenu={(e) => e.stopPropagation()}>
       <Input
         ref={inputRef}
         type="text"
@@ -378,7 +406,7 @@ function ConversationRow({
   renaming,
   onRenameStart,
   onRenameEnd,
-  onCopy,
+  onToggleRead,
   onFork,
   onDelete,
 }: RowProps) {
@@ -388,13 +416,15 @@ function ConversationRow({
   const pointer = React.useRef({ getBoundingClientRect: () => new DOMRect() });
   const openMenu = (open: boolean) => {
     setMenuOpen(open);
-    if (!open) setMenuAtPointer(false);
+    // Only the dots button opens it here. A close keeps the place, so the menu fades where it is.
+    if (open) setMenuAtPointer(false);
   };
   const controls = useDragControls();
   // A drag that ends on the row also sends a click; that click must not open the chat.
   const dragged = React.useRef(false);
   const showUnread = unread && !active;
   const status = chatRowStatus({ question: waiting, busy, unread, active });
+  const target = openTarget(row.workspace);
   const title =
     row.title || msg("auto.features.agent.panel.components.conversationdrawer.untitled");
 
@@ -420,18 +450,20 @@ function ConversationRow({
               showUnread ? "text-foreground" : "text-muted-foreground",
             ),
       )}
+      onContextMenu={(e) => {
+        // React also sends a right-click in the portaled menu here.
+        if (!e.currentTarget.contains(e.target as Node)) return;
+        e.preventDefault();
+        const point = new DOMRect(e.clientX, e.clientY, 0, 0);
+        pointer.current = { getBoundingClientRect: () => point };
+        setMenuAtPointer(true);
+        setMenuOpen(true);
+      }}
     >
       <button
         type="button"
         onClick={() => {
           if (!dragged.current) onPick(row.id);
-        }}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          const point = new DOMRect(e.clientX, e.clientY, 0, 0);
-          pointer.current = { getBoundingClientRect: () => point };
-          setMenuAtPointer(true);
-          setMenuOpen(true);
         }}
         onPointerDown={onMove ? (e) => controls.start(e) : undefined}
         onKeyDown={
@@ -447,12 +479,13 @@ function ConversationRow({
         className={cn(SIDEBAR_ROW_HIT_CLASS, "cursor-pointer pe-9 focus-visible:outline-none")}
       >
         {status && (
-          // The menu button always holds the row's end, so the live mark leads the title.
-          <span className="inline-flex shrink-0">
+          // Touch keeps the menu button at the row's end, so the status mark leads the title there.
+          <span className="hidden shrink-0 any-pointer-coarse:inline-flex">
             <SidebarRowStatusMark status={status} label={STATUS_LABEL[status]()} />
           </span>
         )}
-        <ClippedTitle title={title}>
+        {/* The sidebar row title has the normal weight and a 20px line, as the Claude app's. */}
+        <ClippedTitle title={title} className="font-normal leading-5">
           <RevealTitle text={title} from={titleBeforeRename} />
         </ClippedTitle>
         {row.workspace && !hideWorkspace && (
@@ -468,6 +501,18 @@ function ConversationRow({
           <PushPin className="size-2.5 shrink-0 text-muted-foreground/60" aria-hidden="true" />
         )}
       </button>
+      {status && (
+        // As in the Claude app, the live mark holds the row's end and gives way to the menu button.
+        <span
+          className={cn(
+            SIDEBAR_ROW_TRAILING_CLASS,
+            "pointer-events-none absolute end-1 top-1/2 size-6 -translate-y-1/2 justify-center",
+            (active || menuOpen) && SIDEBAR_ROW_TRAILING_HIDDEN_CLASS,
+          )}
+        >
+          <SidebarRowStatusMark status={status} label={STATUS_LABEL[status]()} />
+        </span>
+      )}
       <PopoverPrimitive.Root open={menuOpen} onOpenChange={openMenu}>
         {menuAtPointer && <PopoverPrimitive.Anchor virtualRef={pointer} />}
         <PopoverPrimitive.Trigger asChild>
@@ -478,8 +523,8 @@ function ConversationRow({
             onClick={(e) => {
               e.stopPropagation();
             }}
+            className={cn(SIDEBAR_ROW_MENU_CLASS, active && "scale-100 opacity-100")}
             autoTooltip={false}
-            className={cn(SIDEBAR_ROW_MENU_CLASS, "scale-100 opacity-100")}
             aria-label={msg("auto.features.agent.panel.components.conversationdrawer.row_menu")}
           >
             <DotsThree
@@ -501,27 +546,14 @@ function ConversationRow({
             onClick={(e) => e.stopPropagation()}
           >
             <SlidingHighlight />
-            <PopoverPrimitive.Close asChild>
-              <button type="button" onClick={onRenameStart} className={COMPACT_POPOVER_ITEM_CLASS}>
-                <PencilSimple className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
-                <span className="flex-1 text-start">
-                  {msg("auto.features.agent.panel.components.conversationdrawer.rename_title")}
-                </span>
-              </button>
-            </PopoverPrimitive.Close>
-            <PopoverPrimitive.Close asChild>
-              <button type="button" onClick={onCopy} className={COMPACT_POPOVER_ITEM_CLASS}>
-                <Copy className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
-                <span className="flex-1 text-start">{msg("agent.copy_chat.label")}</span>
-              </button>
-            </PopoverPrimitive.Close>
-            <PopoverPrimitive.Close asChild>
-              <button type="button" onClick={onFork} className={COMPACT_POPOVER_ITEM_CLASS}>
-                <GitFork className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
-                <span className="flex-1 text-start">{msg("agent.fork.label")}</span>
-              </button>
-            </PopoverPrimitive.Close>
-            <div role="separator" className="mx-3.5 my-1 border-t border-border/40" />
+            {target && (
+              <PopoverPrimitive.Close asChild>
+                <button type="button" onClick={target.open} className={COMPACT_POPOVER_ITEM_CLASS}>
+                  <target.icon className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                  <span className="flex-1 text-start">{target.label}</span>
+                </button>
+              </PopoverPrimitive.Close>
+            )}
             <PopoverPrimitive.Close asChild>
               <button
                 type="button"
@@ -540,6 +572,42 @@ function ConversationRow({
                 </span>
               </button>
             </PopoverPrimitive.Close>
+            <PopoverPrimitive.Close asChild>
+              {/* A chat that works or waits for an answer changes its own read state. */}
+              <button
+                type="button"
+                disabled={busy || waiting}
+                onClick={() => onToggleRead(unread)}
+                className={cn(
+                  COMPACT_POPOVER_ITEM_CLASS,
+                  "disabled:pointer-events-none disabled:opacity-50",
+                )}
+              >
+                {unread ? (
+                  <EnvelopeOpen className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                ) : (
+                  <Envelope className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                )}
+                <span className="flex-1 text-start">
+                  {msg(unread ? "sidebar.chats.mark_read" : "sidebar.chats.mark_unread")}
+                </span>
+              </button>
+            </PopoverPrimitive.Close>
+            <PopoverPrimitive.Close asChild>
+              <button type="button" onClick={onRenameStart} className={COMPACT_POPOVER_ITEM_CLASS}>
+                <PencilSimple className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                <span className="flex-1 text-start">
+                  {msg("auto.features.agent.panel.components.conversationdrawer.rename_title")}
+                </span>
+              </button>
+            </PopoverPrimitive.Close>
+            <PopoverPrimitive.Close asChild>
+              <button type="button" onClick={onFork} className={COMPACT_POPOVER_ITEM_CLASS}>
+                <GitFork className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                <span className="flex-1 text-start">{msg("agent.fork.label")}</span>
+              </button>
+            </PopoverPrimitive.Close>
+            <div role="separator" className="mx-3.5 my-1 border-t border-border/40" />
             <PopoverPrimitive.Close asChild>
               <button
                 type="button"
@@ -563,12 +631,18 @@ function ConversationRow({
       </PopoverPrimitive.Root>
     </div>
   );
-  if (!onMove) return <li className="group/row relative">{body}</li>;
+  if (!onMove)
+    return (
+      <li className="group/row relative" onPointerDown={keepLongPress}>
+        {body}
+      </li>
+    );
   return (
     <Reorder.Item
       value={row.id}
       dragListener={false}
       dragControls={controls}
+      onPointerDown={keepLongPress}
       onDragStart={() => {
         dragged.current = true;
       }}
