@@ -872,3 +872,18 @@ void test("the limit card offers an account when another screen reads that it is
   assert.equal(view.container.querySelectorAll("button").length, 2);
   await view.unmount();
 });
+
+void test("the limit card offers an account when another screen reads it after the card's own read failed", async () => {
+  window.sessionStorage.clear();
+  delete signedIn.a1;
+  const view = await mount(
+    <parts.CliTurnParts message={limited} accounts={rows.slice(0, 2)} onContinueWith={() => {}} />,
+  );
+  await flush();
+  assert.equal(view.container.querySelectorAll("button").length, 1);
+  signedIn.a1 = true;
+  await React.act(async () => void (await cliAccountSignedIn("claude-code", "a1")));
+  await flush();
+  assert.equal(view.container.querySelectorAll("button").length, 2);
+  await view.unmount();
+});
