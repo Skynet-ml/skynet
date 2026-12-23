@@ -260,3 +260,15 @@ void test("a nested value in an approval row wraps in full, never cuts", async (
   assert.match(dd.className, /break-words/);
   await view.unmount();
 });
+
+void test("a running command shows its live time, and an ended one does not", async () => {
+  const command = { kind: "command", arguments: { command: "pytest -q" } };
+  const running = await mount(
+    <ToolCallRow call={{ ...call("Bash", command, "running"), startedAt: Date.now() - 125_000, endedAt: null }} />,
+  );
+  assert.match(running.container.textContent ?? "", /2m 05s/);
+  await running.unmount();
+  const ended = await mount(<ToolCallRow call={{ ...call("Bash", command), startedAt: 1, endedAt: 125_001 }} />);
+  assert.doesNotMatch(ended.container.textContent ?? "", /2m 05s/);
+  await ended.unmount();
+});

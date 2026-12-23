@@ -129,7 +129,9 @@ export function ToolCallRow({
   const isSubagent = payload.kind === "subagent" || subagentCalls !== undefined;
   // A background subagent's call ends at once; its time would read "0s" while it works on.
   const background = payload.background === true;
-  const elapsed = useElapsedMs(isSubagent && !background ? call : null);
+  // A command counts only while it runs: a finished one says enough with its exit status.
+  const runningCommand = Boolean(command) && call.status === "running";
+  const elapsed = useElapsedMs((isSubagent && !background) || runningCommand ? call : null);
   const canStop = isSubagent && call.status === "running" && Boolean(onStop);
   const canOpen = isSubagent && Boolean(onOpen);
   const changesBody = customBody === undefined && changes.length > 0 && (
