@@ -36,13 +36,15 @@ Call = Callable[..., Awaitable[Any]]
 class OpenCodeV2:
     """The routes and the event translation of one OpenCode 2 server."""
 
-    def __init__(self, call: Call) -> None:
+    def __init__(self, call: Call, code_mode: bool = False) -> None:
         """Prepare the state of one turn.
 
         Args:
             call: Sends one request: ``call(method, path, body=None, *, query=None)``.
+            code_mode: Whether Skynet's code mode switch is on; only then a moved script is background work.
         """
         self._call = call
+        self._code_mode = code_mode
         self._session_id = ""
         self._admitted_at = 0.0
         self._ended = False
@@ -401,7 +403,7 @@ class OpenCodeV2:
         part = {"type": "tool", "sessionID": data.get("sessionID"), "callID": call_id, "tool": tool["name"]}
         out: list[dict[str, Any] | BackgroundEnded] = []
         # A script has no "running" status: only a moved one's result names its job.
-        moved = tool["metadata"].get("jobID") if tool["name"] == "execute" else None
+        moved = tool["metadata"].get("jobID") if self._code_mode and tool["name"] == "execute" else None
         if step == "success" and (moved or tool["metadata"].get("status") == "running"):
             work = str(moved or tool["metadata"].get("shellID") or tool["metadata"].get("sessionID"))
             part["background"] = True

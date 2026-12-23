@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import stat
 import sys
 import textwrap
@@ -967,6 +968,53 @@ async def test_the_code_mode_switch_reaches_only_the_flags_of_the_server(
     assert "code" not in str(json.loads(start["config"]))
 
 
+@pytest.mark.parametrize("own", [None, "full_codemode"])
+async def test_with_the_switch_off_an_opencode_chat_is_the_same_as_before_the_switch(
+    fake_opencode: Path, tmp_path: Path, own: str | None
+) -> None:
+    """OpenCode runs scripts by itself too; the expected values are those of the adapter before the switch.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+        own: The flags of the user's own environment.
+    """
+    config = _config(tmp_path, "script")
+    if own:
+        config.env["OPENCODE_FLAGS"] = own
+    base = {**opencode.cli_env(), "PATH": opencode.search_path(), **config.env}
+    assert opencode.opencode_env("pw", config.env) == {
+        **base,
+        "OPENCODE_SERVER_PASSWORD": "pw",
+        "OPENCODE_CONFIG_CONTENT": "{}",
+    }
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    events: list[Any] = []
+    try:
+        async for event in session.run_turn(config, "hi"):
+            events.append(event)
+            if isinstance(event, ApprovalRequested):
+                await session.respond(event.request_id, ApprovalDecision.ACCEPT)
+    finally:
+        await session.close()
+    start = _log(tmp_path)[0]
+    assert [re.sub(r"--port=\d+", "--port=N", arg) for arg in start["argv"]] == [
+        "serve",
+        "--hostname=127.0.0.1",
+        "--port=N",
+    ]
+    assert (start["config"], start["flags"]) == ("{}", own)
+    assert _request(tmp_path, "POST", "/permission/per_1/reply")["body"] == {"reply": "once"}
+    assert [event for event in events if isinstance(event, (ToolStarted, ToolFinished, ApprovalRequested))] == [
+        ToolStarted("call_x", "execute", "execute", {"code": "await tools.bash()"}),
+        ApprovalRequested(
+            "per_1", "file_change", "edit", "/w/a.py", {"permission": "edit", "patterns": ["/w/a.py"], "metadata": {}}
+        ),
+        ToolStarted("call_1", "bash", "rm", {"command": "ls"}, "command"),
+        ToolFinished("call_1", "done"),
+    ]
+
+
 async def test_a_nested_write_of_a_script_is_asked_and_its_refusal_reaches_opencode(
     fake_opencode: Path, tmp_path: Path
 ) -> None:
@@ -1013,6 +1061,7 @@ def _script(status: str, *calls: dict[str, Any]) -> dict[str, Any]:
 def test_the_calls_of_a_script_show_as_rows_with_one_start_and_one_end() -> None:
     """Each nested call gets its own row under the script, also when the script ends first."""
     session = opencode.OpenCodeSession("opencode")
+    session._code_mode = True
     bash = {"tool": "bash", "input": {"command": "ls"}}
     write = {"tool": "write", "input": {"filePath": "/w/a.py"}}
     events = [
@@ -1054,6 +1103,7 @@ def test_a_script_with_unknown_call_data_keeps_its_plain_row(calls: Any) -> None
         calls: The unreadable ``toolCalls`` value.
     """
     session = opencode.OpenCodeSession("opencode")
+    session._code_mode = True
     part = _script("completed")
     part["state"]["metadata"]["toolCalls"] = calls
     events = session._on_tool(part, None)

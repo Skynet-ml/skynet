@@ -401,6 +401,8 @@ class OpenCodeSession:
         self._questions: dict[str, list[dict[str, Any]]] = {}
         self._task_by_child: dict[str, str] = {}
         self._tool_output: dict[str, int] = {}
+        # OpenCode can run scripts by itself; with Skynet's switch off they keep their plain row.
+        self._code_mode = False
         # The calls of each running code mode script that have no end yet.
         self._script_calls: dict[str, set[str]] = {}
         self._script_calls_done: set[str] = set()
@@ -461,7 +463,7 @@ class OpenCodeSession:
             info = await self._call("GET", "/api/info")
             if isinstance(info, dict) and info.get("version"):
                 self._client.params = httpx.QueryParams({"location[directory]": str(cwd)})
-                self._v2 = OpenCodeV2(self._call)
+                self._v2 = OpenCodeV2(self._call, self._code_mode)
 
     async def _read_output(self, stream: asyncio.StreamReader | None, ready: asyncio.Future[str] | None) -> None:
         """Keep the output tail and resolve ``ready`` with the server URL.
@@ -671,6 +673,7 @@ class OpenCodeSession:
             The turn's events, ending with one ``TurnCompleted``.
         """
         self._mcp_name = config.mcp.name
+        self._code_mode = config.code_mode
         try:
             model = split_model(config.model)
             await self._start(config.cwd, config.env, code_mode=config.code_mode)
@@ -1009,7 +1012,7 @@ class OpenCodeSession:
         if kind == "subagent" and child and str(child) not in self._task_by_child:
             self._task_by_child[str(child)] = call_id
             self._sessions.add(str(child))
-        if tool == "execute":
+        if self._code_mode and tool == "execute":
             out.extend(self._on_script_calls(call_id, metadata.get("toolCalls")))
             # A script that moved to the background still runs, and so do its open calls.
             if status in ("completed", "error") and not part.get("background"):

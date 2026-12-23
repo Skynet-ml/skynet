@@ -2547,3 +2547,79 @@ async def test_a_foreign_tool_with_the_code_mode_name_is_asked(tmp_path: Path) -
     done = await _bridge(tmp_path, switch=True, tools=foreign, calls=[{"toolName": "codemode", "input": {}}])
     assert done["asked"] == ["Allow codemode?"]
     assert done["results"][0]["block"] is True
+
+
+@pytest.mark.parametrize(
+    ("mode", "asked"),
+    [
+        ("approval-required", ["Allow codemode?", "Allow bash?"]),
+        ("auto-accept-edits", ["Allow codemode?", "Allow bash?"]),
+        ("full-access", []),
+    ],
+)
+@pytest.mark.parametrize("approve", [False, True])
+@pytest.mark.parametrize("own", [False, True])
+async def test_with_the_switch_off_a_pi_chat_is_the_same_as_before_the_switch(
+    tmp_path: Path, mode: str, asked: list[str], approve: bool, own: bool
+) -> None:
+    """The expected values are those of the bridge before Skynet had the switch.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        mode: The runtime mode.
+        asked: The expected approvals.
+        approve: The user's answer.
+        own: Whether the user turned code mode on in Pi's own settings.
+    """
+    calls = [
+        {"toolName": "codemode", "toolCallId": "c", "input": {"code": "x"}},
+        {"toolName": "bash", "toolCallId": "b", "input": {"command": "rm x"}},
+        {"toolName": "read", "toolCallId": "r", "input": {"path": "a"}},
+    ]
+    active = _WITH_CODE_MODE if own else ["read", "bash", "edit", "write"]
+    settings = {"defaultTools": ["+codemode"]} if own else {}
+    done = await _bridge(tmp_path, switch=False, mode=mode, active=active, approve=approve, calls=calls, **settings)
+    assert (done["active"], done["set"], done["entries"]) == (active, [], [])
+    assert done["asked"] == asked
+    blocked = [bool(result and result.get("block")) for result in done["results"]]
+    assert blocked == ([True, True, False] if asked and not approve else [False] * 3)
+
+
+async def test_with_the_switch_off_pi_starts_and_shows_rows_as_before_the_switch(tmp_path: Path, fake_pi: Path) -> None:
+    """The expected values are those of the adapter before Skynet had the switch.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    config = _config(tmp_path, "text")
+    extension = str(tmp_path / "skynet-pi-mcp-extension.ts")
+    assert pi.launch_args(config, tmp_path, None) == ["--mode", "rpc", "--extension", extension]
+    assert pi.launch_env(config, tmp_path) == {
+        **pi._env(),
+        "SKYNET_PI_MCP_EXTENSION_PATH": extension,
+        "SKYNET_PI_RUNTIME_MODE": "approval-required",
+        "SKYNET_MCP_URL": "http://127.0.0.1:9/mcp",
+        "SKYNET_MCP_BEARER_TOKEN": "tok-123",
+        "SKYNET_MCP_NAME": "skynet",
+        **config.env,
+    }
+    session = pi.PiChatSession(str(fake_pi))
+    try:
+        events = await _run(session, config)
+    finally:
+        await session.close()
+    assert [event for event in events if isinstance(event, (ToolStarted, ToolFinished))] == [
+        ToolStarted("c1", "bash", "bash", {"command": "ls"}, "command"),
+        ToolFinished("c1", "a.txt"),
+        ToolStarted(
+            "t1",
+            "mcp__skynet__list_runs",
+            "mcp__skynet__list_runs",
+            {"limit": 1},
+            "mcp_tool",
+            mcp_server="skynet",
+            mcp_tool="list_runs",
+        ),
+        ToolFinished("t1", "denied", is_error=True),
+    ]

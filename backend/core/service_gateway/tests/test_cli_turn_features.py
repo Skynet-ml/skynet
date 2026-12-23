@@ -1773,6 +1773,77 @@ async def test_a_failed_resume_runs_the_turn_again_in_a_new_session_with_the_his
     assert "earlier question" in factory.sessions[1].prompts[0]
     assert [s.calls for s in factory.sessions] == [["close"], ["close"]]
     assert json.loads((tmp_path / "cli-session.json").read_text())["resume_id"] == "new"
+
+
+@pytest.mark.parametrize("stores", [True, False])
+async def test_a_failed_resume_gives_the_taken_steers_to_the_new_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stores: bool
+) -> None:
+    """A message that the refused session took reaches the new session once, after the message of the turn.
+
+    Args:
+        monkeypatch: Installs the fake provider and a short poll.
+        tmp_path: The chat's folder.
+        stores: Whether the chat can store the steers.
+    """
+
+    async def script(config: SessionConfig, provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Take two steers and refuse the resume, then answer in the new session.
+
+        Args:
+            config: The session config.
+            provider: Records the steers.
+
+        Yields:
+            The end of the turn.
+        """
+        if config.resume_id:
+            await provider.steered.wait()
+            provider.steered.clear()
+            inbox.store.post("alice", "k1", "and no semicolons")
+            await provider.steered.wait()
+            yield TurnCompleted(resume_id=None, stop_reason="error", error="No.", resume_failed=True)
+        else:
+            yield TextDelta("ok")
+            yield TurnCompleted(resume_id="new")
+
+    monkeypatch.setattr(cli_turn, "_STEER_POLL_SECONDS", 0.01)
+    factory = _install(monkeypatch, script, frozenset({"steer"}))
+    state = {"provider": "fake", "cwd": str(tmp_path), "resume_id": "old"}
+    (tmp_path / "cli-session.json").write_text(json.dumps(state), encoding="utf-8")
+    events: list[dict[str, Any]] = []
+    stored: list[str] = []
+    inbox = _inbox(events, stored)
+    if not stores:
+
+        def fail(_text: str) -> None:
+            """Fail like a chat store that is gone.
+
+            Args:
+                _text: Unused.
+
+            Raises:
+                RuntimeError: Always.
+            """
+            raise RuntimeError("no store")
+
+        inbox.on_taken = fail
+    reply = await asyncio.wait_for(_turn(tmp_path, events, steer_inbox=inbox, history=_HISTORY), 10)
+    assert reply == "ok"
+    refused, fresh = factory.sessions
+    assert refused.steers == ["use tabs", "and no semicolons"]
+    assert fresh.steers == []
+    [prompt] = fresh.prompts
+    parts = ["earlier question", "earlier answer", "hi", "use tabs", "and no semicolons"]
+    places = [prompt.rindex(part) for part in parts]
+    assert places == sorted(places)
+    assert [prompt.count(part) for part in parts[3:]] == [1, 1]
+    assert stored == (parts[3:] if stores else [])
+    assert [e["data"]["text"] for e in events if e["event"] == STEER_APPLIED_EVENT] == parts[3:]
+    assert inbox.store.take("alice", "k1") == []
+    session = json.loads((tmp_path / "cli-session.json").read_text())
+    assert session["resume_id"] == "new"
+    assert "steered" not in session
     assert not (tmp_path / cli_turn.CLI_FORK_FILE).exists()
 
 

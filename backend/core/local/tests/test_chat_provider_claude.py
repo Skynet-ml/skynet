@@ -82,6 +82,7 @@ def read():
 
 log("argv", args)
 log("pid", os.getpid())
+log("env", dict(os.environ))
 if spare:
     # A spare waits, parked, for claim_session; then the MCP servers come over stdin.
     claim = read()
@@ -3591,6 +3592,91 @@ async def test_a_nested_row_has_no_parent_when_two_scripts_run(fake_cli: Path, t
     assert row.parent_call_id is None
     ends = [event.call_id for event in events if isinstance(event, ToolFinished)]
     assert ends == ["toolu_script", "repl_1", "toolu_script_2"]
+
+
+@pytest.mark.parametrize("own", [False, True])
+@pytest.mark.parametrize(
+    ("scenario", "rows", "updates"),
+    [
+        (
+            "nested",
+            [("toolu_script", None), ("repl_1", None), ("toolu_script", "ok", False), ("repl_1", "late", False)],
+            [],
+        ),
+        (
+            "nested_two",
+            [
+                ("toolu_script", None),
+                ("toolu_script_2", None),
+                ("repl_1", None),
+                ("toolu_script", "ok", False),
+                ("toolu_script_2", "ok", False),
+                ("repl_1", "late", False),
+            ],
+            [],
+        ),
+        (
+            "nested_auto",
+            [("repl_1", None)],
+            [
+                [
+                    {"type": "setMode", "mode": "auto", "destination": "session"},
+                    {
+                        "type": "addRules",
+                        "rules": [{"toolName": "Bash"}],
+                        "behavior": "allow",
+                        "destination": "session",
+                    },
+                ]
+            ],
+        ),
+        ("nested_only_auto", [("repl_1", None)], [[{"type": "setMode", "mode": "auto", "destination": "session"}]]),
+    ],
+)
+async def test_with_the_switch_off_a_claude_chat_is_the_same_as_before_the_switch(
+    fake_cli: Path, tmp_path: Path, own: bool, scenario: str, rows: list[Any], updates: list[Any]
+) -> None:
+    """The expected values are those of the adapter before Skynet had the switch.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        own: Whether the user turned code mode on in Claude Code's own environment.
+        scenario: The fake CLI's scenario.
+        rows: The expected starts and ends of rows.
+        updates: The permission changes that go back to the CLI.
+    """
+    env = {"FAKE_SCENARIO": scenario, **({"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"} if own else {})}
+    session = claude.PROVIDER.create()
+    config = _config(tmp_path, scenario, env=env)
+    events = await _collect(session, config, _answer(session, ApprovalDecision.ACCEPT_FOR_SESSION))
+    await session.close()
+    [argv] = _log(fake_cli, "argv")
+    argv[argv.index("--mcp-config") + 1] = "mcp.json"
+    assert argv == [
+        "-p",
+        *("--output-format", "stream-json", "--verbose", "--input-format", "stream-json"),
+        *("--thinking=adaptive", "--thinking-display", "summarized"),
+        *("--settings", '{"showThinkingSummaries": true}', "--model", "claude-opus-5-5"),
+        *("--permission-prompt-tool=stdio", "--allowedTools", "mcp__skynet__*", "--mcp-config", "mcp.json"),
+        *("--permission-mode", "default", "--include-partial-messages", "--prompt-suggestions", "true"),
+    ]
+    [child] = _log(fake_cli, "env")
+    assert {name: value for name, value in child.items() if "CODE_MODE" in name} == (
+        {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"} if own else {}
+    )
+    # The shell and Python of the fake add these by themselves.
+    added = {"_", "PWD", "SHLVL", "OLDPWD", "LC_CTYPE", "__CF_USER_TEXT_ENCODING"}
+    assert set(child) - set(env) - added == {"PATH", "FAKE_LOG", "CLAUDE_CONFIG_DIR"}
+    assert [
+        (event.call_id, event.parent_call_id)
+        if isinstance(event, ToolStarted)
+        else (event.call_id, event.output, event.is_error)
+        for event in events
+        if isinstance(event, (ToolStarted, ToolFinished))
+    ] == rows
+    assert [event.session_scope for event in events if isinstance(event, ApprovalRequested)] == [True]
+    assert [answer.get("updatedPermissions") for answer in _log(fake_cli, "answer")] == updates
 
 
 # A fake CLI that writes exactly the lines that the test puts into its own feed file.

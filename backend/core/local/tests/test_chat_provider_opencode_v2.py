@@ -425,7 +425,7 @@ async def test_a_script_in_the_background_keeps_its_open_calls_open_until_it_end
         scenario: How and when the script ends.
         outcome: The script's outcome.
     """
-    events = await _collect(session, _config(tmp_path, scenario))
+    events = await _collect(session, _config(tmp_path, scenario, code_mode=True))
     moved = events.index(ToolFinished("call_s", "moved", background=True))
     [ended] = [index for index, event in enumerate(events) if isinstance(event, BackgroundEnded)]
     assert events[ended] == BackgroundEnded("call_s", outcome)
@@ -433,6 +433,47 @@ async def test_a_script_in_the_background_keeps_its_open_calls_open_until_it_end
     assert moved < nested < ended
     assert events[nested].is_error is (outcome != "completed")
     assert events[-1] == TurnCompleted("ses_new", "end_turn")
+
+
+@pytest.mark.parametrize("own", [None, "full_codemode"])
+@pytest.mark.parametrize(
+    ("scenario", "rows"),
+    [
+        *(
+            (scenario, [ToolStarted("call_s", "execute", "execute", {"code": "x"}), ToolFinished("call_s", "moved")])
+            for scenario in ("script", "script_cancelled", "script_early")
+        ),
+        (
+            "approval",
+            [
+                ToolStarted("call_1", "shell", "shell", {"command": "rm x"}, "command"),
+                ApprovalRequested(
+                    "per_1", "command", "shell", "rm x", {"permission": "shell", "patterns": ["rm x"], "metadata": {}}
+                ),
+            ],
+        ),
+    ],
+)
+async def test_with_the_switch_off_an_opencode_2_chat_is_the_same_as_before_the_switch(
+    session: opencode.OpenCodeSession, tmp_path: Path, scenario: str, rows: list[Any], own: str | None
+) -> None:
+    """OpenCode runs scripts by itself too; the expected values are those of the adapter before the switch.
+
+    Args:
+        session: The session on the fake OpenCode 2.
+        tmp_path: The test's folder.
+        scenario: The fake's scenario.
+        rows: The expected rows and approvals.
+        own: The flags of the user's own environment.
+    """
+    events: list[Any] = []
+    config = _config(tmp_path, scenario, env={"OPENCODE_FLAGS": own} if own else None)
+    async for event in session.run_turn(config, "hi"):
+        events.append(event)
+        if isinstance(event, ApprovalRequested):
+            await session.respond(event.request_id, ApprovalDecision.ACCEPT)
+    shown = (ToolStarted, ToolFinished, ApprovalRequested, BackgroundEnded)
+    assert [event for event in events if isinstance(event, shown)] == rows
 
 
 async def test_approval_round_trip(session: opencode.OpenCodeSession, tmp_path: Path) -> None:

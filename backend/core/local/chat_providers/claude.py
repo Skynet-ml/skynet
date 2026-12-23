@@ -2953,7 +2953,7 @@ class ClaudeCodeSession:
             The script's call id, or ``None`` when it is not certain.
         """
         # A subagent runs scripts too, and its script can have no row here.
-        if not call_id.startswith(_NESTED_IDS) or request.get("agent_id") or self._open_tasks:
+        if not self._code_mode or not call_id.startswith(_NESTED_IDS) or request.get("agent_id") or self._open_tasks:
             return None
         return next(iter(self._scripts)) if len(self._scripts) == 1 else None
 
@@ -3435,7 +3435,7 @@ class ClaudeCodeSession:
         script = self._script_of(call_id, request)
         events = [] if tool_name == "Agent" else self._tool_started(call_id, tool_name, tool_input, script)
         self._model_called = True
-        if events and (self._code_mode or call_id.startswith(_NESTED_IDS)):
+        if events and self._code_mode:
             self._asked[call_id] = script
         reason = _strip_vt(request.get("decision_reason"))
         tool_use = {} if tool_use_id is None else {"toolUseID": tool_use_id}

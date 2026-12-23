@@ -2098,7 +2098,8 @@ async def _run_host_cli_turn(
     if factory.binary == "claude" and (login_token := await asyncio.to_thread(claude_login_token, settings)):
         env["CLAUDE_CODE_OAUTH_TOKEN"] = login_token
     lost_steer = took_steer = False
-    if steer_inbox is not None and steer_inbox.on_taken is not None:
+    taken: list[str] = []
+    if steer_inbox is not None:
         store_steer = steer_inbox.on_taken
 
         def on_taken(text: str) -> None:
@@ -2108,6 +2109,9 @@ async def _run_host_cli_turn(
                 text: The steer text.
             """
             nonlocal lost_steer, took_steer
+            taken.append(text)
+            if store_steer is None:
+                return
             try:
                 store_steer(text)
             except Exception:
@@ -2213,6 +2217,12 @@ async def _run_host_cli_turn(
                 if completed is None or not completed.resume_failed or turn.wake:
                     break
                 logger.warning("%s could not resume its session: %s", factory.label, completed.error)
+                if taken:
+                    # The refused session took these messages with it, so they join the message that starts the
+                    # new one. That session then holds one prompt for the turn, as with no steer.
+                    name, message = list(fields.items())[-1]
+                    fields = {**fields, name: "\n\n".join([str(message), *taken])}
+                    took_steer = False
     if deleted:
         # The delete had no CLI to interrupt yet, so the turn ends before its prompt runs.
         raise TurnInterruptedError("")

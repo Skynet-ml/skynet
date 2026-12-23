@@ -405,8 +405,9 @@ export default async function skynetMcpExtension(pi: ExtensionAPI) {
     if (isBridgeTool(toolName)) return;
     // The subagent's own Pi asks for each of its tool calls with this same mode.
     if (toolName === SUBAGENT_TOOL && isOwnTool(toolName)) return;
-    // The script acts only through Pi's tools, and each of its calls comes through this handler itself.
-    if (toolName === CODE_MODE_TOOL && isBuiltinTool(toolName)) return;
+    // Each tool call of a script comes through this handler itself. With Skynet's switch off, a script that the
+    // user turned on in Pi asks as any other tool does, because its model calls do not come through here.
+    if (env(CODE_MODE_ENV) !== undefined && toolName === CODE_MODE_TOOL && isBuiltinTool(toolName)) return;
     if (
       mode === "auto-accept-edits" && FILE_CHANGE_TOOLS.has(toolName) &&
       isBuiltinTool(toolName) && await isWorkspaceEdit(toolName, input, ctx.cwd)
