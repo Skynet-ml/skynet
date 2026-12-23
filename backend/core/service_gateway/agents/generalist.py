@@ -109,7 +109,7 @@ from .auto_review import AutoReviewer
 from .browser_tools import BROWSER_TOOLS, browser_needs_approval, browser_tools, read_control
 from .cli_turn import CLI_SESSION_FILE, CliTurnSettings, TurnInterruptedError, run_host_cli_turn
 from .code import _agent_error_payload, _format_agent_error, _reply_language, _require_answer
-from .code_mode import EVERYTHING, RUN_CODE_TOOL, CodeMode, observe_calls, one_decision
+from .code_mode import EVERYTHING, RUN_CODE_TOOL, CallJournal, CodeMode, observe_calls, one_decision
 from .compaction import IMAGE_TOKENS, compact_threshold, context_rows, split_system_and_tools
 from .computer_tools import COMPUTER_TOOLS, computer_available, computer_needs_approval, computer_tools
 from .conduct import with_conduct
@@ -6128,6 +6128,7 @@ async def _drive_generalist_agent(
     subagent_lm: Callable[[ModelConfig], Any] | None = None,
     byok: bool = False,
     code_mode: bool = False,
+    code_journal: CallJournal | None = None,
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
 
@@ -6184,6 +6185,7 @@ async def _drive_generalist_agent(
         byok: Whether ``lm`` runs on the user's own key; its ``context_usage``
             then sends no cost.
         code_mode: Whether the model may call its tools from a script.
+        code_journal: Keeps each change that a script makes until the turn is stored.
 
     Returns:
         The full assistant reply text after the loop completes.
@@ -6622,6 +6624,7 @@ async def _drive_generalist_agent(
                 resource=_script_resource,
                 review=review_script,
                 store=store,
+                journal=code_journal,
                 local=settings.local_mode,
             )
 
@@ -7052,6 +7055,7 @@ async def run_generalist_agent(
     turn_context: TurnContext | None = None,
     subagents: SubagentRouting | None = None,
     code_mode: bool = False,
+    code_journal: CallJournal | None = None,
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
 
@@ -7138,6 +7142,7 @@ async def run_generalist_agent(
             ``None`` for no ``subagent`` tool. A host CLI turn ignores it.
         code_mode: Whether the model may call its tools from a script. A
             host CLI turn and a setup screen ignore it.
+        code_journal: Keeps each change that a script makes until the turn is stored.
 
     Yields:
         SSE event dicts of shape ``{"event": str, "data": dict}``.
@@ -7227,6 +7232,7 @@ async def run_generalist_agent(
             subagent_lm=subagent_lm,
             byok=model_config is not None and model_config.token_source == TOKEN_SOURCE_BYOK,
             code_mode=code_mode,
+            code_journal=code_journal,
         )
     )
     if turn_context is not None:

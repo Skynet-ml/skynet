@@ -29,7 +29,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from sqlalchemy import create_engine, delete
+from sqlalchemy import create_engine, delete, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
@@ -39,6 +39,7 @@ from ...models import ModelConfig
 from ...service_gateway.agents.feedback import FEEDBACK_NOT_SENT, send_feedback_tool
 from ...service_gateway.agents.generalist import ApprovalRegistry, TurnContext, approval_key
 from ...storage.models import (
+    AgentCodeCallModel,
     AgentConversationModel,
     AgentFeedbackReportModel,
     AgentMessageModel,
@@ -344,8 +345,11 @@ def test_the_first_message_fixes_the_code_mode_of_a_chat(
         )
         assert response.status_code == 200
         with Session(engine) as session:
-            rows = session.query(AgentConversationModel).order_by(AgentConversationModel.created_at.desc())
-            return conversation_id or str(rows[0].id)
+            newest = session.scalars(
+                select(AgentConversationModel).order_by(AgentConversationModel.created_at.desc())
+            ).first()
+            assert newest is not None
+            return conversation_id or newest.id
 
     for first in (True, False):
         chat = send(first, None)
@@ -1459,6 +1463,52 @@ async def test_a_script_of_code_mode_keeps_its_card_for_a_reload(wrapper_engine:
     assert calls["r1"]["payload"] == {"arguments": arguments, "kind": "code", "result": "Stopped.", "stopped": True}
     assert (calls["r1"]["status"], calls["r1"]["reason"]) == ("done", "Read two files")
     assert calls["c1"]["payload"]["parentId"] == "r1"
+
+
+async def test_the_stored_turn_takes_the_record_of_its_own_script(wrapper_engine: Engine) -> None:
+    """A cut-off script keeps its changes in the turn, and another turn's script keeps its journal.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded conversation.
+    """
+    with Session(wrapper_engine) as session:
+        session.add_all(
+            AgentCodeCallModel(
+                conversation_id=_CONV_ID,
+                run_id=run,
+                seq=0,
+                title="Write",
+                tool="write_workspace_file",
+                arguments={"path": "a.txt"},
+                status="started",
+                created_at=datetime.now(UTC),
+            )
+            for run in ("r1", "other")
+        )
+        session.commit()
+
+    async def _turn() -> AsyncIterator[dict[str, Any]]:
+        """Start a script that never ends.
+
+        Yields:
+            The turn's stream events.
+        """
+        yield {"event": "tool_start", "data": {"id": "r1", "tool": "run_code", "reason": "Write", "kind": "code"}}
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "test-model"}}
+
+    wrapped = agent_mod._wrap_with_persistence(
+        _turn(),
+        job_store=_StubStore(wrapper_engine),
+        conversation_id=_CONV_ID,
+        title="hi",
+        wizard_state_before={},
+    )
+    _ = [event async for event in wrapped]
+
+    [script] = _assistant_rows(wrapper_engine)[0].tool_calls or []
+    assert script["payload"]["outcome"]["record"] == [["write_workspace_file", {"path": "a.txt"}, "unsure"]]
+    with Session(wrapper_engine) as session:
+        assert session.scalars(select(AgentCodeCallModel.run_id)).all() == ["other"]
 
 
 async def test_a_stop_during_a_script_reloads_as_stopped(wrapper_engine: Engine) -> None:

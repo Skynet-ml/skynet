@@ -68,6 +68,7 @@ from ..sandbox.vcr_copy import delete_copies
 from ..storage import tree_purge
 from ..storage.artifacts import delete_artifact_rows
 from ..storage.models import (
+    AgentCodeCallModel,
     AgentCodeStateModel,
     AgentConversationModel,
     AgentEnginePreferenceModel,
@@ -879,6 +880,7 @@ def delete_account(
         )
         _run_delete(delete(AgentMessageModel).where(AgentMessageModel.conversation_id.in_(conversation_ids)))
         _run_delete(delete(AgentScratchFileModel).where(AgentScratchFileModel.conversation_id.in_(conversation_ids)))
+        _run_delete(delete(AgentCodeCallModel).where(AgentCodeCallModel.conversation_id.in_(conversation_ids)))
         _run_delete(delete(AgentCodeStateModel).where(AgentCodeStateModel.conversation_id.in_(conversation_ids)))
         _run_delete(delete(ChatShareLinkModel).where(ChatShareLinkModel.conversation_id.in_(conversation_ids)))
         _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.conversation_id.in_(conversation_ids)))

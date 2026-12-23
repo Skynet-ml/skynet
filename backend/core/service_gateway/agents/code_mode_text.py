@@ -16,6 +16,9 @@ MAX_OUTPUT_CHARS = 100_000
 MAX_PART_CHARS = 30_000
 # The chat row shows less than the model reads, and the saved chat stays small.
 ROW_CHARS = 24_000
+# The size of one record of a change: at most this many arguments, each cut to this length.
+RECORD_ARGUMENTS = 4
+RECORD_CHARS = 80
 # What a stopped script tells about its finished calls.
 REPORTED_CALLS = 30
 _REPORT_CHARS = 24_000
@@ -228,6 +231,22 @@ def call_report(calls: Sequence[tuple[str, str]], total: int, results: bool) -> 
     room = _REPORT_CHARS // len(shown)
     lines = [f"- {state}" + (f": {cut(text, room)}" if text else "") for state, text in shown]
     return "\n".join([f"{head}, in order. {CHECK_FIRST}", *lines])
+
+
+def short_arguments(args: dict[str, Any]) -> dict[str, str]:
+    """Shorten a call's arguments for the record of what a script changed.
+
+    Args:
+        args: The arguments.
+
+    Returns:
+        The first arguments, each as a short text, so that a record has a fixed largest size.
+    """
+    short: dict[str, str] = {}
+    for key, value in list(args.items())[:RECORD_ARGUMENTS]:
+        text = value if isinstance(value, str) else as_text(value)
+        short[str(key)[:RECORD_CHARS]] = text if len(text) <= RECORD_CHARS else f"{text[: RECORD_CHARS - 1]}…"
+    return short
 
 
 def row_outcome(state: str, parts: list[dict[str, Any]], error: str = "") -> dict[str, Any]:

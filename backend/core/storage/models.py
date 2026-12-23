@@ -2073,6 +2073,24 @@ class AgentCodeStateModel(Base):
     )
 
 
+class AgentCodeCallModel(Base):
+    # A call of a script that can change something, from before it runs until its turn is stored.
+    __tablename__ = "agent_code_calls"
+
+    conversation_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("agent_conversations.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    run_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    seq: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    tool: Mapped[str] = mapped_column(String(200), nullable=False)
+    arguments: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class AgentMessageModel(Base):
     """Single turn inside an :class:`AgentConversationModel`.
 

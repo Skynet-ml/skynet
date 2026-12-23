@@ -46,6 +46,7 @@ from .code_mode_text import (
     plain,
     result_text,
     row_outcome,
+    short_arguments,
     spec_parameters,
     tool_description,
 )
@@ -159,6 +160,30 @@ class StateStore(Protocol):
         ...
 
 
+class CallJournal(Protocol):
+    """Where a chat keeps each change of its scripts while the turn runs."""
+
+    def record(self, run: str, title: str, started: tuple[int, str, dict[str, Any]], ended: dict[int, str]) -> None:
+        """Store a call that starts now, before its tool runs, and the ends since the last record.
+
+        Args:
+            run: The script's id.
+            title: What the script does.
+            started: The call's place in the script, its tool and its short arguments.
+            ended: The end state of earlier calls, by their place.
+        """
+        ...
+
+    def record_ends(self, run: str, ended: dict[int, str]) -> None:
+        """Store how calls ended.
+
+        Args:
+            run: The script's id.
+            ended: The end state of the calls, by their place.
+        """
+        ...
+
+
 class _TurnStore:
     """The store of a run that has no saved chat: it ends with the turn."""
 
@@ -225,6 +250,8 @@ class _Call:
     result: str = ""
     # The row's events while the chat does not show the call; ``None`` when it does.
     hidden: list[dict[str, Any]] | None = None
+    # Whether the journal has the call, so that it needs the call's end too.
+    recorded: bool = False
     work: asyncio.Future[Any] | None = None
 
     @property
@@ -284,8 +311,15 @@ class _Script:
     images: list[tuple[str, str]] = field(default_factory=list)
     more_images: int = 0
     shown: Counter[bool] = field(default_factory=Counter)
-    # The rows of the last calls that the chat does not show yet.
-    last: deque[list[dict[str, Any]]] = field(default_factory=lambda: deque(maxlen=LAST_CALLS))
+    # The last calls that the chat does not show yet: whether each only reads, and its row's events.
+    last: deque[tuple[bool, list[dict[str, Any]]]] = field(default_factory=lambda: deque(maxlen=LAST_CALLS))
+    # All calls that got no row when they ran, by whether they only read.
+    held_back: Counter[bool] = field(default_factory=Counter)
+    title: str = ""
+    # The ends that the journal does not have yet.
+    ends: dict[int, str] = field(default_factory=dict)
+    # One write at a time, so a call's end never comes before its start.
+    journal: asyncio.Lock = field(default_factory=asyncio.Lock)
     started: float = field(default_factory=time.monotonic)
     # The part of the time limit that is used, and when that was last measured.
     spent: float = 0.0
@@ -475,6 +509,7 @@ class CodeMode:
         resource: Callable[[str, dict[str, Any]], str | None] = lambda _name, _args: None,
         review: Callable[[str, str, str], Awaitable[str]] | None = None,
         store: StateStore | None = None,
+        journal: CallJournal | None = None,
         local: bool = False,
     ) -> None:
         """Start with no script and no tools.
@@ -488,6 +523,9 @@ class CodeMode:
             review: Checks a script before it runs, from its row's id, its description and its code.
                 It returns why the script may not run, or an empty text.
             store: Keeps the machine between turns. Without it the state ends with the turn.
+            journal: Keeps a short record of every call that can change something. The chat shows a
+                limited number of rows and stores them at the turn's end; the record misses no change
+                and is there before the call runs.
             local: Whether this is the Mac app, where one user has the machine alone.
         """
         self._emit = emit
@@ -496,6 +534,7 @@ class CodeMode:
         self._resource = resource
         self._review = review
         self._store = store or _TurnStore()
+        self._journal = journal
         self._memory = _LOCAL_MEMORY if local else _HOSTED_MEMORY
         self._specs: dict[str, dict[str, Any]] = {}
         # What the extension made of each tool: ``{name, js, text, input}``.
@@ -587,6 +626,7 @@ class CodeMode:
         for script in list(self._scripts.values()):
             script.cancel_open()
             self._finish(script, "stopped", "", {"state": "stopped"})
+            await self._store_ends(script)
         if self._machine is not None and self._machine != self._loaded:
             machine, self._machine = self._machine, None
             try:
@@ -754,7 +794,7 @@ class CodeMode:
         if self._refused_reply:
             return {"ok": False, "error": self._refused_reply}
         title = description.strip() or next((line.strip() for line in code.splitlines() if line.strip()), "")[:80]
-        script = self._scripts[run] = _Script(id=run, loop=asyncio.get_running_loop())
+        script = self._scripts[run] = _Script(id=run, loop=asyncio.get_running_loop(), title=title)
         self._emit(
             {
                 "event": "tool_start",
@@ -839,8 +879,7 @@ class CodeMode:
             call.interrupt()
             del script.calls[seq]
             script.ended_calls.append((call.report(), call.result))
-            if call.hidden:
-                script.last.append(call.hidden)
+            self._note_end(call)
 
     async def _invoke(self, call: _Call, args: dict[str, Any]) -> dict[str, Any]:
         """Wait for the call's turn and run its tool.
@@ -911,6 +950,15 @@ class CodeMode:
         if turn_stopped() or script.stop.is_set():
             call.state = "skipped"
             return _throw("The script stopped before this call.")
+        try:
+            await self._record(call, args)
+        except Exception:
+            logger.exception("Could not record a call of a script")
+            call.state, call.recorded = "error", False
+            return _throw(f"{call.name} did not run, because the chat could not record it. Try again later.")
+        if turn_stopped() or script.stop.is_set():
+            call.state = "skipped"
+            return _throw("The script stopped before this call.")
         call.state = "running"
         script.used[call.name] += 1
         # The changes have their own share, so many reads never hide one.
@@ -937,6 +985,57 @@ class CodeMode:
             script.images.extend(found[:room])
             script.more_images += len(found[room:])
         return {"ok": True, "value": data}
+
+    async def _record(self, call: _Call, args: dict[str, Any]) -> None:
+        """Store a call that can change something before its tool runs.
+
+        A change without a record must not happen, so a failed write fails the call.
+
+        Args:
+            call: The call.
+            args: Its arguments.
+        """
+        if self._journal is None or call.reads:
+            return
+        script = call.script
+        # Set first: a stop during the write leaves a record that needs its end.
+        call.recorded = True
+        async with script.journal:
+            ended, script.ends = script.ends, {}
+            started = (call.seq, call.name, short_arguments(args))
+            try:
+                await asyncio.to_thread(self._journal.record, script.id, script.title, started, ended)
+            except Exception:
+                script.ends = ended | script.ends
+                raise
+
+    async def _store_ends(self, script: _Script) -> None:
+        """Store the ends that no later call took along.
+
+        Args:
+            script: The script.
+        """
+        if self._journal is None or not script.ends:
+            return
+        async with script.journal:
+            ended, script.ends = script.ends, {}
+            try:
+                await asyncio.to_thread(self._journal.record_ends, script.id, ended)
+            except Exception:
+                # The record then says that the calls may have taken effect.
+                logger.exception("Could not store how the calls of a script ended")
+
+    def _note_end(self, call: _Call) -> None:
+        """Keep what the chat and the journal still need of a call that ended.
+
+        Args:
+            call: The call.
+        """
+        if call.hidden is not None:
+            call.script.held_back[call.reads] += 1
+            call.script.last.append((call.reads, call.hidden))
+        if call.recorded:
+            call.script.ends[call.seq] = call.state
 
     def _failed(self, call: _Call, error: str, detail: Any) -> dict[str, Any]:
         """Build the reply of a call that failed.
@@ -1054,6 +1153,9 @@ class CodeMode:
         for call in list(script.calls.values()):
             call.interrupt()
             script.ended_calls.append((call.report(), call.result))
+            if call.recorded:
+                script.ends[call.seq] = call.state
+        await self._store_ends(script)
 
     def _keep_state(self, state: Any) -> None:
         """Remember the machine that a script left, for the next turn.
@@ -1130,10 +1232,16 @@ class CodeMode:
         if self._scripts.pop(script.id, None) is None:
             return
         for call in script.calls.values():
-            if call.hidden:
-                script.last.append(call.hidden)
-        for event in [event for row in script.last for event in row]:
-            self._emit(event)
+            self._note_end(call)
+        for reads, events in script.last:
+            script.held_back[reads] -= 1
+            for event in events:
+                self._emit(event)
+        more = {
+            name: script.held_back[reads]
+            for name, reads in (("changes", False), ("reads", True))
+            if script.held_back[reads]
+        }
         total = script.next_seq + script.searches
         self._emit(
             {
@@ -1143,7 +1251,7 @@ class CodeMode:
                     "tool": RUN_CODE_TOOL,
                     "status": status,
                     "result": result,
-                    "outcome": {**outcome, "calls": total},
+                    "outcome": {**outcome, "calls": total, **({"more": more} if more else {})},
                 },
             }
         )
