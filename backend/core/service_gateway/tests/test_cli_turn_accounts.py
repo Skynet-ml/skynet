@@ -6,6 +6,8 @@ A fake provider stands in for Claude Code or Codex and records each session conf
 from __future__ import annotations
 
 import asyncio
+import shutil
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -17,15 +19,16 @@ from core.local import cli_accounts
 from core.local.chat_providers import registry
 from core.local.chat_providers.base import (
     ChatMode,
+    ProviderEvent,
     SessionConfig,
     TextDelta,
     TurnCompleted,
     UsageLimitReached,
 )
 from core.local.cli_accounts import FIRST
-from core.service_gateway.agents import cli_turn
+from core.service_gateway.agents import attachment_sandbox, chat_stop, cli_turn
 from core.service_gateway.agents.cli_turn import CliTurnSettings
-from core.service_gateway.tests.test_cli_turn import _events, _FakeFactory, _never, _program
+from core.service_gateway.tests.test_cli_turn import _events, _FakeFactory, _FakeProvider, _never, _program
 
 _OK = _events(TextDelta("ok"), TurnCompleted(resume_id="s-1", stop_reason="end_turn"))
 _BOTH = pytest.mark.parametrize("provider", ["claude-code", "codex-cli"])
@@ -69,6 +72,7 @@ async def _send(
     cwd: Path,
     *,
     events: list[dict[str, Any]] | None = None,
+    conversation_id: str | None = None,
     **turn: Any,
 ) -> str:
     """Run one turn.
@@ -78,6 +82,7 @@ async def _send(
         chat: The chat's folder, or ``None`` for a chat that is not stored.
         cwd: The turn's folder.
         events: Receives the emitted events, or ``None``.
+        conversation_id: The stored chat, or ``None``.
         **turn: The turn settings.
 
     Returns:
@@ -92,6 +97,7 @@ async def _send(
         history=_HISTORY,
         fields={"wizard_state": "{}", "user_message": "hi"},
         state_file=chat / "cli-session.json" if chat else None,
+        conversation_id=conversation_id,
         emit=(events if events is not None else []).append,
         approve=_never,
         turn_settings=CliTurnSettings(**turn),
@@ -499,3 +505,60 @@ async def test_a_turn_that_raises_names_the_signed_out_account(
     with pytest.raises(ServiceError) as error:
         await _send(provider, tmp_path / "chat", tmp_path, account=work)
     assert (error.value.code, error.value.params["name"]) == ("agent.cli.account_signed_out", "Work")
+
+
+@_BOTH
+async def test_a_delete_stops_a_chat_on_an_added_account(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str
+) -> None:
+    """The one stop of a deleted chat ends the turn and its helper, or the kept CLI, of an added account.
+
+    The folder with the chat's account goes and stays gone, and another chat on the account stays as it is.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    ended: list[str] = []
+    monkeypatch.setattr(cli_turn, "end_session", ended.append)
+    factory = _install(monkeypatch, provider)
+    work = cli_accounts.add(provider, "Work").id
+    chat, other = (attachment_sandbox.local_workspace(name) for name in ("deleted-chat", "other-chat"))
+    for folder in (chat, other):
+        await _send(provider, folder, tmp_path, conversation_id=folder.name, account=work)
+    assert cli_accounts.recorded(provider, chat) == work
+    started, interrupted = asyncio.Semaphore(0), asyncio.Event()
+
+    async def script(_config: SessionConfig, _session: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Run until the interrupt."""
+        started.release()
+        await interrupted.wait()
+        yield TurnCompleted(resume_id="s-1", stop_reason="interrupted")
+
+    async def interrupt(_session: _FakeProvider) -> None:
+        """Let the script end."""
+        interrupted.set()
+
+    monkeypatch.setattr(_FakeProvider, "interrupt", interrupt)
+    factory.script = script
+    turns = [
+        asyncio.create_task(_send(provider, chat, tmp_path, conversation_id=chat.name)),
+        asyncio.create_task(
+            _send(provider, None, tmp_path, conversation_id=chat.name, account_chat=chat, subagent=True)
+        ),
+    ]
+    for _ in turns:
+        await asyncio.wait_for(started.acquire(), 5)
+    folder_env = cli_accounts.folder_env(provider, work)
+    assert [config.env for config in _configs(factory)] == [folder_env] * 4
+    await asyncio.to_thread(chat_stop.stop_deleted_chat, chat.name)
+    for turn in turns:
+        with pytest.raises(cli_turn.TurnInterruptedError):
+            await asyncio.wait_for(turn, 5)
+    # A turn that starts late must not make the folder again with its account choice.
+    shutil.rmtree(chat, ignore_errors=True)
+    with pytest.raises(cli_turn.TurnInterruptedError):
+        await _send(provider, chat, tmp_path, conversation_id=chat.name, account=work)
+    assert not chat.exists()
+    assert cli_accounts.recorded(provider, other) == work
+    # The other chat has no running turn, only the CLI that its turn kept.
+    ended.clear()
+    await asyncio.to_thread(chat_stop.stop_deleted_chat, other.name)
+    assert ended == ["s-1"]
