@@ -286,6 +286,7 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         reasoning_effort: Annotated[str | None, Body(embed=True)] = None,
         fast_mode: Annotated[bool, Body(embed=True)] = False,
         interaction_mode: Annotated[Literal["default", "plan"], Body(embed=True)] = "default",
+        cli_account: Annotated[str | None, Body(embed=True)] = None,
     ) -> dict[str, bool]:
         """Start the CLI of a new chat's draft, so its first message skips the CLI's start-up.
 
@@ -296,6 +297,7 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
             reasoning_effort: The effort pick, or ``None``.
             fast_mode: Whether fast mode is on.
             interaction_mode: ``plan`` or ``default``.
+            cli_account: The CLI account pick, or ``None`` for the default account.
 
         Returns:
             ``{ready}``: whether a CLI for these options waits for the first message.
@@ -308,7 +310,9 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
             mode = chat_mode_of(trust_mode)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="Unknown chat mode.") from exc
-        turn = CliTurnSettings(effort=reasoning_effort, fast_mode=fast_mode, interaction_mode=interaction_mode)
+        turn = CliTurnSettings(
+            effort=reasoning_effort, fast_mode=fast_mode, interaction_mode=interaction_mode, account=cli_account
+        )
         return {"ready": await prewarm_host_cli(model, mode, turn)}
 
     return router

@@ -18,6 +18,8 @@ from typing import Any
 
 import pytest
 
+from core.config import settings
+from core.local import cli_accounts
 from core.local import cli_token_pricing as pricing
 from core.local import cli_token_usage as usage
 
@@ -107,6 +109,16 @@ def test_claude_streamed_copies_count_once_with_the_largest_output(tmp_path: Pat
     assert bucket["sessions"] == 1
     claude = next(s for s in report["sources"] if s["provider"] == "claude")
     assert claude == {"provider": "claude", "status": "ok", "scanned_files": 2, "malformed_records": 0}
+
+
+def test_the_counts_add_up_every_account_of_a_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The transcripts of an added account count with those of the first account."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    work = cli_accounts.folder("claude-code", cli_accounts.add("claude-code", "Work").id)
+    _write_jsonl(tmp_path / ".claude" / "projects" / "a.jsonl", [_claude_line("m1", 5)])
+    _write_jsonl(work / "projects" / "b.jsonl", [_claude_line("m2", 9)])
+    [bucket] = _report(tmp_path)["buckets"]
+    assert bucket["totals"]["output_tokens"] == 14
 
 
 def test_claude_skips_synthetic_and_reads_config_dir(tmp_path: Path) -> None:

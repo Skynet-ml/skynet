@@ -2316,7 +2316,7 @@ async def test_a_claude_turn_and_prewarm_read_the_sign_out_count_before_the_toke
         return True
 
     monkeypatch.setattr(factory, "prewarm", prewarm, raising=False)
-    monkeypatch.setattr(claude, "_generation", claude._generation)
+    monkeypatch.setattr(claude, "_generations", claude._generations.copy())
 
     def token_then_sign_out(_settings: Any) -> str:
         """Return the old token, then raise the count as a sign-out right after the read does.
@@ -2327,7 +2327,7 @@ async def test_a_claude_turn_and_prewarm_read_the_sign_out_count_before_the_toke
         Returns:
             The old token.
         """
-        claude._generation += 1
+        claude._generations[""] += 1
         return "old-token"
 
     monkeypatch.setattr(cli_turn, "claude_login_token", token_then_sign_out)

@@ -57,9 +57,11 @@ from core.local.chat_providers.base import (
     ToolOutputDelta,
     ToolStarted,
     TurnCompleted,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
 )
+from core.local.cli_accounts import default_env
 from core.local.codex_cli import TOKEN_ENV, codex_env, find_codex
 
 PROVIDER_ID = "codex-cli"
@@ -808,6 +810,7 @@ class CodexChatSession:
         self._interrupting = False
         self._compacting = False
         self._error: str | None = None
+        self._limited = False
         # Child thread id to the subagent call that started it.
         self._children: dict[str, str] = {}
         self._open_subagents: set[str] = set()
@@ -1039,6 +1042,7 @@ class CodexChatSession:
             else:
                 details = str(error.get("additionalDetails") or "").strip()
                 self._error = details or str(error.get("message") or "the turn failed")
+                self._limited = _error_code(error.get("codexErrorInfo")) == "usageLimitExceeded"
         elif method == "hook/completed" and params.get("turnId") is not None:
             self._on_hook(params.get("run") or {})
         elif method == "mcpServer/startupStatus/updated" and params.get("status") == "failed":
@@ -1301,6 +1305,9 @@ class CodexChatSession:
         if status == "interrupted" or (status == "completed" and self._interrupting):
             event = TurnCompleted(self._thread_id, "interrupted")
         elif status == "failed":
+            info = (turn.get("error") or {}).get("codexErrorInfo")
+            if self._limited or _error_code(info) == "usageLimitExceeded":
+                self._emit(UsageLimitReached())
             event = TurnCompleted(self._thread_id, "error", str(message or "the turn failed"))
         else:
             event = TurnCompleted(self._thread_id)
@@ -1308,6 +1315,7 @@ class CodexChatSession:
         self._interrupting = False
         self._compacting = False
         self._error = None
+        self._limited = False
         self._emit(event)
 
     async def _on_server_request(self, rpc_id: Any, method: str, params: dict[str, Any]) -> None:
@@ -1765,7 +1773,7 @@ class CodexChatSession:
         models: list[ProviderModel] = []
         try:
             with tempfile.TemporaryDirectory(prefix="skynet-codex-") as folder:
-                await self._start(Path(folder), codex_env())
+                await self._start(Path(folder), {**codex_env(), **default_env(PROVIDER_ID)})
                 cursor: str | None = None
                 while True:
                     result = await self._request("model/list", {"cursor": cursor} if cursor else {})

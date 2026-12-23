@@ -6,6 +6,9 @@ run their terminals: the user's login shell (``$SHELL -l``) starts in a pseudo-t
 CLI's login command is typed into it, and the raw output streams to an xterm.js terminal in
 the wizard. Keys and size changes come back as they are.
 
+An added account of Claude Code or Codex signs in here too, under the key
+``<provider id>@<account id>``: the vendor's own login command runs on the account's folder.
+
 A registry (ACP) agent names its sign-in in ``initialize.authMethods``: a ``terminal``
 method (the ACP spec form, or Zed's legacy ``_meta["terminal-auth"]`` form) is a command
 that runs here the same way. An agent with only an ``agent`` method signs in through ACP
@@ -33,6 +36,7 @@ from core.local.chat_providers import provider_choices, registry
 from core.local.chat_providers.acp import AcpError
 from core.local.chat_providers.acp_registry import RegistryError, RegistryProviderFactory
 from core.local.claude_code import find_cli
+from core.local.cli_accounts import VENDORS, AccountError, login_line
 from core.local.cli_login_folders import _ANSI, _DEVICE_CODE, _URL, LOGIN_SECONDS
 from core.local.terminal import TerminalSession, shell_env
 
@@ -64,7 +68,7 @@ class LoginError(Exception):
 
         Args:
             reason: ``unknown_provider``, ``not_installed``, ``no_sign_in``, ``start_failed`` or
-                ``install_failed``.
+                ``install_failed``, or an ``AccountError`` reason.
         """
         super().__init__(reason)
         self.reason = reason
@@ -290,6 +294,27 @@ async def _start_acp(session: _Session, provider: RegistryProviderFactory) -> No
         await probe.close()
 
 
+async def _start_account(session: _Session) -> None:
+    """Type the vendor's own login command for an added account.
+
+    Args:
+        session: The sign-in; its provider id is ``<provider id>@<account id>``.
+
+    Raises:
+        LoginError: ``not_installed``, ``start_failed`` or ``removed``.
+    """
+    provider_id, _, account_id = session.provider_id.partition("@")
+    binary = await asyncio.to_thread(find_cli, VENDORS[provider_id].binary)
+    if binary is None:
+        raise LoginError("not_installed")
+    try:
+        argv = login_line(provider_id, account_id, binary)
+    except AccountError as error:
+        raise LoginError(error.reason) from error
+    _spawn(session, shell_env())
+    await _type_command(session, argv)
+
+
 async def _install_agent(session: _Session, provider: RegistryProviderFactory) -> None:
     """Install a registry agent through Skynet's catalog, with its progress as terminal lines.
 
@@ -354,6 +379,8 @@ async def _run(session: _Session, provider: Any, previous: _Session | None = Non
                 await _install_agent(session, provider)
             else:
                 await _install_cli(session, provider)
+        elif "@" in session.provider_id:
+            await _start_account(session)
         elif isinstance(provider, RegistryProviderFactory):
             await _start_acp(session, provider)
         else:
@@ -386,20 +413,28 @@ async def start(provider_id: str, kind: Literal["login", "install"] = "login") -
     """Start a provider's sign-in or install, replacing one that runs for it.
 
     Args:
-        provider_id: The provider, such as ``opencode`` or ``acp:gemini``.
+        provider_id: The provider, such as ``opencode`` or ``acp:gemini``, or ``<provider id>@<account id>``.
         kind: ``login`` or ``install``.
 
     Returns:
         The state.
 
     Raises:
-        LoginError: ``unknown_provider`` for a provider with no sign-in (or install) here.
+        LoginError: ``unknown_provider`` for a provider with no sign-in (or install) here, or ``removed``.
     """
-    if provider_id not in registry.PROVIDERS:
+    vendor, _, account_id = provider_id.partition("@")
+    if vendor not in registry.PROVIDERS:
         await registry._refresh()
-    provider = registry.PROVIDERS.get(provider_id)
+    provider = registry.PROVIDERS.get(vendor)
     commands = provider_choices.INSTALL_COMMANDS if kind == "install" else COMMANDS
-    if provider is None or not (isinstance(provider, RegistryProviderFactory) or provider_id in commands):
+    if account_id:
+        if provider is None or kind != "login" or vendor not in VENDORS:
+            raise LoginError("unknown_provider")
+        try:
+            login_line(vendor, account_id, "")
+        except AccountError as error:
+            raise LoginError(error.reason) from error
+    elif provider is None or not (isinstance(provider, RegistryProviderFactory) or provider_id in commands):
         raise LoginError("unknown_provider")
     # Swap the sessions with no ``await`` in between, so an overlapping start replaces this one
     # (and cancels its task) instead of leaving a shell that nothing tracks. Attach the task

@@ -28,7 +28,7 @@ import sys
 import tempfile
 import time
 import uuid
-from collections import OrderedDict, deque
+from collections import Counter, OrderedDict, deque
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -64,6 +64,7 @@ from core.local.chat_providers.base import (
     ToolOutputDelta,
     ToolStarted,
     TurnCompleted,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
     mcp_name,
@@ -1173,14 +1174,27 @@ class _Spare:
     home: tempfile.TemporaryDirectory[str]
     loop: asyncio.AbstractEventLoop
     born: float
+    account: str = ""
 
 
 _spare: _Spare | None = None
 _spare_misses: deque[float] = deque()
 _spare_lock = asyncio.Lock()
-# A Claude Code sign-out bumps this. A turn or prewarm that began before it keeps no CLI, since
-# that CLI may still hold the old login.
-_generation = 0
+# A Claude Code sign-out bumps the count of its account folder; "" is the first account. A turn or
+# prewarm that began before it keeps no CLI, since that CLI may still hold the old login.
+_generations: Counter[str] = Counter()
+
+
+def account_folder(env: Mapping[str, str]) -> str:
+    """Return the added account's folder that a turn sets, for its sign-out count.
+
+    Args:
+        env: ``SessionConfig.env``, which holds no folder that the backend only inherited.
+
+    Returns:
+        The folder, or ``""`` for the first account.
+    """
+    return env.get("CLAUDE_CONFIG_DIR", "")
 
 
 def _spare_key(binary: str, config: SessionConfig, env: dict[str, str]) -> tuple[Any, ...]:
@@ -1258,14 +1272,15 @@ async def prewarm(config: SessionConfig) -> bool:
         Whether a spare that fits the config is parked.
     """
     global _spare
-    generation = _generation if config.login_generation is None else config.login_generation
+    account = account_folder(config.env)
+    generation = _generations[account] if config.login_generation is None else config.login_generation
     binary = await asyncio.to_thread(find_claude)
     if binary is None:
         return False
     env = claude_env() | config.env
     key = _spare_key(binary, config, env)
     async with _spare_lock:
-        if generation != _generation:
+        if generation != _generations[account]:
             return False
         old = _spare
         if old is not None and old.key == key and _spare_live(old):
@@ -1296,7 +1311,7 @@ async def prewarm(config: SessionConfig) -> bool:
             _spare_misses.append(now)
             return False
         loop = asyncio.get_running_loop()
-        _spare = _Spare(key, proc, home, loop, now)
+        _spare = _Spare(key, proc, home, loop, now, account)
         loop.call_later(_SPARE_TTL_SECONDS, _expire_spare, _spare)
         return True
 
@@ -1640,6 +1655,8 @@ class _Live:
     full_access: bool = False
     # The last total spend that the CLI reported, or None when no turn read one after a resume.
     spent: float | None = None
+    # The added account's folder, or "" for the first account.
+    account: str = ""
 
 
 async def stop_background_call(session_id: str, call_id: str) -> SubagentOutcome | None:
@@ -1935,31 +1952,40 @@ def end_session(session_id: str) -> None:
             _kill_live(entry)
 
 
-def login_generation() -> int:
-    """Return the Claude Code sign-out count.
+def login_generation(account: str = "") -> int:
+    """Return the Claude Code sign-out count of one account.
 
     A caller reads it before the login token and passes it as ``SessionConfig.login_generation``,
     so a sign-out between the two reads keeps no CLI with the old token.
 
+    Args:
+        account: The added account's folder, or ``""`` for the first account.
+
     Returns:
         The count.
     """
-    return _generation
+    return _generations[account]
 
 
-async def stop_kept_clis() -> None:
-    """Stop the spare and every kept ``claude``, so none keeps a login that the user signed out of.
+async def stop_kept_clis(account: str = "") -> None:
+    """Stop an account's spare and kept ``claude``, so none keeps a login that the user signed out of.
 
     A turn that runs now stops its CLI at its end, and a prewarm that runs now parks no spare.
+    The other accounts keep their CLIs.
+
+    Args:
+        account: The added account's folder, or ``""`` for the first account.
     """
-    global _spare, _generation
-    _generation += 1
+    global _spare
+    _generations[account] += 1
+    spare = None
     async with _spare_lock:
-        spare, _spare = _spare, None
+        if _spare is not None and _spare.account == account:
+            spare, _spare = _spare, None
     if spare is not None:
         await _drop_spare(spare)
-    while _live:
-        entry = _live.popitem()[1]
+    for session_id in [sid for sid, kept in _live.items() if kept.account == account]:
+        entry = _live.pop(session_id)
         _kill_live(entry)
         _tell_lost(entry, LOST_SIGNED_OUT)
 
@@ -2035,7 +2061,8 @@ class ClaudeCodeSession:
         self._away = False
         # The first line of a turn that the CLI began by itself while this turn read after its result.
         self._after: list[bytes] = []
-        self._generation = _generation
+        self._account = ""
+        self._generation = 0
 
     async def run_turn(self, config: SessionConfig, prompt: str) -> AsyncIterator[ProviderEvent]:
         """Start ``claude``, send the prompt and stream the turn's events.
@@ -2048,7 +2075,8 @@ class ClaudeCodeSession:
             Provider events, ending with exactly one ``TurnCompleted``.
         """
         self._session_id = config.resume_id
-        self._generation = _generation if config.login_generation is None else config.login_generation
+        self._account = account_folder(config.env)
+        self._generation = _generations[self._account] if config.login_generation is None else config.login_generation
         self._title_message = title_input(config.title_message)
         # In a plan turn that the user chose, the CLI's asks still go to the user.
         self._full_access = config.mode is ChatMode.FULL_ACCESS and config.interaction_mode != "plan"
@@ -2436,7 +2464,7 @@ class ClaudeCodeSession:
         proc, key, session_id = self._proc, self._keep_key, self._session_id
         if key is None or not session_id or proc is None or proc.returncode is not None:
             return False
-        if self._generation != _generation:
+        if self._generation != _generations[self._account]:
             return False
         if proc.stdin is None or proc.stdin.is_closing():
             return False
@@ -2448,7 +2476,7 @@ class ClaudeCodeSession:
             return False
         loop = asyncio.get_running_loop()
         entry = _Live(key, proc, self._tmpdir, self._stderr_task, self._reader, self._stderr_tail, loop)
-        entry.spent = self._spent
+        entry.spent, entry.account = self._spent, self._account
         wait = _LIVE_TASK_SECONDS if watched else _LIVE_IDLE_SECONDS
         entry.timer = loop.call_later(wait, _expire_live, session_id, entry)
         self._proc = self._tmpdir = self._stderr_task = self._reader = None
@@ -3160,7 +3188,7 @@ class ClaudeCodeSession:
             record: A ``rate_limit_event`` message.
 
         Returns:
-            A ``Notice`` the first time a limit blocks, else nothing.
+            A ``Notice`` and a ``UsageLimitReached`` the first time a limit blocks, else nothing.
         """
         info = record.get("rate_limit_info")
         if not isinstance(info, dict):
@@ -3204,7 +3232,7 @@ class ClaudeCodeSession:
             info: The event's ``rate_limit_info``.
 
         Returns:
-            A ``Notice`` the first time, else nothing.
+            A ``Notice`` and a ``UsageLimitReached`` the first time, else nothing.
         """
         if info.get("status") != "rejected":
             return []
@@ -3219,7 +3247,11 @@ class ClaudeCodeSession:
             return []
         self._announced_limits.add(key)
         message = _usage_limit_notice(info, time.time(), self._overage_included)
-        return [Notice(level="error", message=message, kind="rate_limit")]
+        resets_at = info.get("resetsAt")
+        return [
+            Notice(level="error", message=message, kind="rate_limit"),
+            UsageLimitReached(float(resets_at) if isinstance(resets_at, int | float) else None),
+        ]
 
     def _command_lifecycle(self, record: dict[str, Any]) -> list[ProviderEvent]:
         """Track the CLI's handling of the queued prompt and of queued steers.

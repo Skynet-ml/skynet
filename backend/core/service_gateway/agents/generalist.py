@@ -38,6 +38,7 @@ import hashlib
 import inspect
 import json
 import logging
+import os
 import re
 import tempfile
 import threading
@@ -70,8 +71,10 @@ from ...connectors.saved_secrets import SavedSecretStore
 from ...constants import TOKEN_SOURCE_BYOK
 from ...exceptions import ServiceError
 from ...local.chat_providers.base import LEGACY_TRUST_MODES, USER_AWAY, ChatMode
+from ...local.chat_providers.claude import PROVIDER_ID as CLAUDE_PROVIDER_ID
 from ...local.chat_providers.registry import is_host_cli_model
 from ...local.chat_providers.registry import resolve as resolve_host_cli
+from ...local.cli_accounts import chat_env
 from ...local.managed_models import HOSTED_INFERENCE_KEY
 from ...local.picked_folders import folder_refusal, is_picked, record_picked
 from ...models import ModelConfig
@@ -6416,8 +6419,18 @@ async def _drive_generalist_agent(
         # A folder the user did not pick must not load its skills into the chat.
         if skills_folder and not await asyncio.to_thread(is_picked, skills_folder, settings.local_state_dir):
             skills_folder = ""
+        # An added Claude Code account has its own skills folder.
+        skills_env = (
+            await asyncio.to_thread(
+                chat_env,
+                local_workspace(feedback_target.conversation_id) if feedback_target else None,
+                {CLAUDE_PROVIDER_ID: cli_settings.account} if cli_settings else None,
+            )
+            if (cli_model or "").startswith(f"{CLAUDE_PROVIDER_ID}/")
+            else {}
+        )
         found_skills = (
-            await asyncio.to_thread(discover_skills, skills_folder or None)
+            await asyncio.to_thread(discover_skills, skills_folder or None, environ={**os.environ, **skills_env})
             if settings.local_mode and screen is None
             else []
         )
@@ -6473,7 +6486,11 @@ async def _drive_generalist_agent(
             Returns:
                 The CLI's reply, or the reply so far when the user cancels an approval.
             """
-            cwd, _ = await cli_folder()
+            cwd, state_file = await cli_folder()
+            # The chat's record holds this turn's account; a chat that is not stored has only the pick.
+            resolved = resolve_host_cli(model)
+            parent = resolve_host_cli(cli_model)
+            same_cli = resolved is not None and parent is not None and resolved[0] is parent[0]
             try:
                 return await run_host_cli_turn(
                     program,
@@ -6493,7 +6510,12 @@ async def _drive_generalist_agent(
                     owner=approval_owner,
                     # A subagent cannot ask the user, as a Pi subagent cannot: the CLI gets no answers at once.
                     ask_input=None,
-                    turn_settings=CliTurnSettings(effort=effort),
+                    turn_settings=CliTurnSettings(
+                        effort=effort,
+                        account=cli_settings.account if state_file is None and same_cli and cli_settings else None,
+                        account_chat=state_file.parent if state_file is not None else None,
+                        subagent=True,
+                    ),
                     subagent_excluded=SUBAGENT_EXCLUDED_TOOLS,
                     subagent_prompt=program.signature.instructions,
                     # A task that starts with "/" (a path, or "/review ...") is never the CLI's own command.

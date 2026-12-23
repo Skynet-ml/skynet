@@ -54,6 +54,7 @@ import uuid
 import weakref
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -67,6 +68,7 @@ from starlette.types import Receive, Scope, Send
 
 from ...config import settings
 from ...exceptions import ServiceError
+from ...local import cli_accounts
 from ...local.chat_providers import registry
 from ...local.chat_providers.base import (
     ROLLBACK_CAPABILITIES,
@@ -99,17 +101,20 @@ from ...local.chat_providers.base import (
     ToolStarted,
     TurnCompleted,
     TurnOptions,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
 )
 from ...local.chat_providers.claude import (
     LOST_CLI_CLOSED,
+    account_folder,
     end_session,
     login_generation,
     running_background_calls,
     stop_background_call,
 )
 from ...local.chat_providers.claude import PROVIDER_ID as CLAUDE_PROVIDER_ID
+from ...local.cli_accounts import FIRST, AccountError
 from ...local.cli_login_folders import claude_login_token
 from ...local.cli_token_pricing import RateTable, estimate_cost_usd, rate_table
 from .agent_program import SUBMIT_TOOL, AgentProgram
@@ -221,6 +226,9 @@ class CliTurnSettings:
         wake: The turn streams what the chat's kept CLI began by itself after its background tasks.
         on_wake: Starts a wake turn when the kept CLI begins a turn by itself, or ``None``.
         on_background_end: Stores the background work that ended while no turn ran, or ``None``.
+        account: The CLI account that the user picked, or ``None`` for the chat's own account.
+        account_chat: For a subagent, the folder of the chat whose accounts it uses, or ``None``.
+        subagent: The turn is a subagent's: it takes no paused account and offers no other account.
     """
 
     effort: str | None = None
@@ -234,6 +242,9 @@ class CliTurnSettings:
     wake: bool = False
     on_wake: Callable[[], None] | None = None
     on_background_end: Callable[[list[BackgroundEnded]], None] | None = None
+    account: str | None = None
+    account_chat: Path | None = None
+    subagent: bool = False
 
 
 # Tools that a CLI with its own tool search also has itself, so Skynet's copies wait for a search.
@@ -1371,6 +1382,7 @@ async def _stream_turn(
     on_event: Callable[[], None] | None = None,
     allowed: set[str] | None = None,
     on_title: Callable[[str], Awaitable[None]] | None = None,
+    limit_offer: Callable[[float | None], dict | None] | None = None,
 ) -> tuple[str, TurnCompleted | None]:
     """Run the provider's turn and map its events to the chat's stream events.
 
@@ -1387,6 +1399,7 @@ async def _stream_turn(
         on_event: Called on each event the CLI sends, before it is handled.
         allowed: The actions the user allowed for the chat's session, or ``None`` for this turn only.
         on_title: Saves the session title the CLI writes, or ``None``.
+        limit_offer: Makes the offer of another account at a usage limit, or ``None`` for no offer.
 
     Returns:
         The reply text and the provider's last event, or ``None`` when it sent none.
@@ -1559,6 +1572,11 @@ async def _stream_turn(
             elif isinstance(event, TurnCompleted):
                 completed = event
                 break
+            elif isinstance(event, UsageLimitReached):
+                # Several plan windows can block at once; one offer answers them all.
+                if limit_offer is not None and (offer := limit_offer(event.resets_at)) is not None:
+                    emit(offer)
+                    limit_offer = None
             else:
                 if isinstance(event, ProposedPlan):
                     plan = event.markdown
@@ -1669,6 +1687,112 @@ def _files_note(attachments: tuple[Attachment, ...]) -> str:
     return f"<attached_files>\nThe user attached these files. Read them from disk.\n{lines}\n</attached_files>"
 
 
+def _account_env(factory: ProviderFactory, account_id: str) -> tuple[dict[str, str], int]:
+    """Build the environment that signs a CLI in to an account.
+
+    Args:
+        factory: The CLI's provider factory.
+        account_id: The account.
+
+    Returns:
+        The variables, and the account's Claude Code sign-out count.
+
+    Raises:
+        AccountError: ``removed`` when the account's folder is gone.
+    """
+    env = cli_accounts.folder_env(factory.provider_id, account_id)
+    # Read before the token: a sign-out between the two reads then keeps no CLI with the old token.
+    generation = login_generation(account_folder(env))
+    # The plan-use read uses the Claude Code account signed in to Skynet, which is the first account. The
+    # token outranks a folder's own login, so an added account must never get it.
+    if factory.binary == "claude" and account_id == FIRST and (login_token := claude_login_token(settings)):
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = login_token
+    return env, generation
+
+
+def _take_account(factory: ProviderFactory, turn: CliTurnSettings, state_file: Path | None) -> cli_accounts.CliAccount:
+    """Decide a turn's account and keep it for the chat.
+
+    A session belongs to one account, so a switch ends the chat's kept CLI and forgets the
+    session: the turn then starts a new one with the earlier chat text. Call it under the chat's lock.
+
+    Args:
+        factory: The CLI's provider factory.
+        turn: The composer's per-turn options.
+        state_file: The chat's session file, or ``None`` for a chat that is not stored.
+
+    Returns:
+        The account.
+
+    Raises:
+        AccountError: ``removed`` or ``paused``.
+    """
+    provider_id = factory.provider_id
+    if state_file is None:
+        return cli_accounts.choose(provider_id, turn.account, turn.account_chat, subagent=turn.subagent)
+    chat = state_file.parent
+    account = cli_accounts.choose(provider_id, turn.account, chat)
+    switched = cli_accounts.recorded(provider_id, chat) not in (None, account.id)
+    if switched and (read_cli_file(state_file) or {}).get("provider") == provider_id:
+        _remove_cli_session(state_file)
+    if not _chat_deleted(state_file):
+        cli_accounts.remember(provider_id, account.id, chat)
+    return account
+
+
+def _limit_offer(factory: ProviderFactory, account: cli_accounts.CliAccount, resets_at: float | None) -> dict | None:
+    """Offer the user's other accounts of a CLI when the turn's account is at its limit.
+
+    Skynet never changes the account by itself: the user reads the offer and clicks.
+
+    Args:
+        factory: The CLI's provider factory.
+        account: The account at its limit.
+        resets_at: When the limit resets, in epoch seconds, or ``None``.
+
+    Returns:
+        The ``provider_notice`` event, or ``None`` when the user has no other account to use.
+    """
+    others = [
+        {"id": other.id, "name": other.name}
+        for other in cli_accounts.accounts(factory.provider_id)
+        if other.id != account.id and not other.paused
+    ]
+    if not others:
+        return None
+    limit = {
+        "provider": factory.provider_id,
+        "account": {"id": account.id, "name": account.name},
+        "others": others,
+        "resets_at": resets_at,
+    }
+    data = {"level": "warning", "kind": "account_limit", "message": "", "retry_in_s": None, "limit": limit}
+    return {"event": "provider_notice", "data": data}
+
+
+def _account_refusal(factory: ProviderFactory, error: AccountError) -> ServiceError:
+    """Word an account that a turn cannot use.
+
+    Args:
+        factory: The CLI's provider factory.
+        error: The account error.
+
+    Returns:
+        The error for the chat.
+    """
+    if error.reason == "paused":
+        return ServiceError(
+            f"The {factory.label} account {error.name} is paused.",
+            code="agent.cli.account_paused",
+            params={"cli": factory.label, "name": error.name},
+        )
+    return ServiceError(
+        f"This chat's {factory.label} account was removed.",
+        code="agent.cli.account_removed",
+        params={"cli": factory.label},
+    )
+
+
 async def prewarm_host_cli(model: str, mode: ChatMode, turn: CliTurnSettings) -> bool:
     """Start a new chat's CLI ahead of its first message, for a CLI that can park a spare.
 
@@ -1689,12 +1813,12 @@ async def prewarm_host_cli(model: str, mode: ChatMode, turn: CliTurnSettings) ->
     prewarm = getattr(factory, "prewarm", None)
     if prewarm is None or not await asyncio.to_thread(factory.available):
         return False
-    env: dict[str, str] = {}
-    # Read before the token: a sign-out between the two reads then keeps no spare with the old token.
-    generation = login_generation()
     # The same account as the turn: the spare's environment is part of its key.
-    if factory.binary == "claude" and (login_token := await asyncio.to_thread(claude_login_token, settings)):
-        env["CLAUDE_CODE_OAUTH_TOKEN"] = login_token
+    try:
+        account = await asyncio.to_thread(cli_accounts.choose, factory.provider_id, turn.account)
+        env, generation = await asyncio.to_thread(_account_env, factory, account.id)
+    except AccountError:
+        return False
     capabilities = factory.capabilities
     config = SessionConfig(
         model=local_model,
@@ -1794,10 +1918,22 @@ async def run_host_cli_turn(
             source_held.append(source_lock)
             held.callback(_release_source, source_held)
 
+        turn = turn_settings or CliTurnSettings()
+        try:
+            account = await asyncio.to_thread(_take_account, factory, turn, state_file)
+            # From here on the account cannot be removed, so its folder stays until the turn ends.
+            held.enter_context(cli_accounts.using(factory.provider_id, account.id))
+            env, generation = await asyncio.to_thread(_account_env, factory, account.id)
+        except AccountError as error:
+            raise _account_refusal(factory, error) from error
+
         return await _run_host_cli_turn(
             react,
             factory,
             local_model,
+            env=env,
+            generation=generation,
+            account=account,
             cwd=cwd,
             mode=mode,
             system_prompt=system_prompt,
@@ -1808,7 +1944,7 @@ async def run_host_cli_turn(
             approve=approve,
             ask_input=ask_input,
             steer_inbox=steer_inbox,
-            turn=turn_settings or CliTurnSettings(),
+            turn=turn,
             owner=owner,
             subagent_excluded=subagent_excluded,
             subagent_prompt=subagent_prompt,
@@ -1898,6 +2034,9 @@ async def _run_host_cli_turn(
     factory: ProviderFactory,
     local_model: str,
     *,
+    env: dict[str, str],
+    generation: int,
+    account: cli_accounts.CliAccount,
     cwd: Path,
     mode: ChatMode,
     system_prompt: str,
@@ -1921,6 +2060,9 @@ async def _run_host_cli_turn(
         react: The turn's program.
         factory: The CLI's provider factory.
         local_model: The CLI's own model id.
+        env: The variables that sign the CLI in to the account.
+        generation: The account's Claude Code sign-out count, read before its token.
+        account: The account that the turn uses.
         cwd: The chat's folder.
         mode: The chat mode.
         system_prompt: The program's instructions.
@@ -1959,12 +2101,6 @@ async def _run_host_cli_turn(
         # A plain resume of the copied id would write into the source chat's session.
         if "fork" not in capabilities or (rollback and "rollback" not in capabilities):
             resume_id = None
-    env: dict[str, str] = {}
-    # Read before the token: a sign-out between the two reads then keeps no CLI with the old token.
-    generation = login_generation()
-    # The plan-use read uses the Claude Code account signed in to Skynet; the chat must use the same one.
-    if factory.binary == "claude" and (login_token := await asyncio.to_thread(claude_login_token, settings)):
-        env["CLAUDE_CODE_OAUTH_TOKEN"] = login_token
     lost_steer = took_steer = False
     if steer_inbox is not None and steer_inbox.on_taken is not None:
         store_steer = steer_inbox.on_taken
@@ -2052,6 +2188,7 @@ async def _run_host_cli_turn(
                         if state_file
                         else None,
                         on_title=turn.on_title,
+                        limit_offer=None if turn.subagent else partial(_limit_offer, factory, account),
                     )
                 except asyncio.CancelledError:
                     await asyncio.shield(

@@ -397,6 +397,14 @@ class GeneralistAgentRequest(BaseModel):
             "Other models ignore it."
         ),
     )
+    cli_account: str | None = Field(
+        default=None,
+        max_length=64,
+        description=(
+            "Account id for a host CLI with several accounts. The chat keeps it. Absent uses the chat's "
+            "account, else the default account."
+        ),
+    )
     steer_key: str | None = Field(
         default=None,
         min_length=1,
@@ -2950,6 +2958,7 @@ def _cli_settings(engine: Any, req: GeneralistAgentRequest, media: list[ChatMedi
         effort=req.reasoning_effort,
         fast_mode=req.fast_mode,
         interaction_mode=req.interaction_mode,
+        account=req.cli_account,
         rewind=_rewinds(req),
         files=tuple(AttachedFile(row.filename, row.mime_type, data[row.id]) for row in media if row.id in data),
     )
@@ -3598,6 +3607,8 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     "media_ids": [],
                     "regenerate": False,
                     "edit_user_text": None,
+                    # The chat can have switched since; its own record decides.
+                    "cli_account": None,
                 }
             )
 

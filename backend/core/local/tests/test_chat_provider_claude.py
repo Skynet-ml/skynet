@@ -45,6 +45,7 @@ from core.local.chat_providers.base import (
     ToolStarted,
     TurnCompleted,
     TurnOptions,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
     mcp_name,
@@ -1238,6 +1239,7 @@ async def test_rich_events(fake_cli: Path, tmp_path: Path) -> None:
     )
     assert notices[2].kind == "rate_limit"
     assert notices[2].message.startswith("Claude usage limit reached. This turn is paused until the 5-hour limit")
+    assert [event for event in events if isinstance(event, UsageLimitReached)] == [UsageLimitReached(4102444800.0)]
     assert notices[3] == Notice(level="warning", message="Model is deprecated")
     assert len(notices) == 4
     assert events[-3] == UsageUpdated(
@@ -2195,6 +2197,33 @@ async def test_a_claude_sign_out_stops_the_spare_and_the_kept_clis(
     assert not claude._live
     assert await _gone(spare.proc.pid)
     assert await _gone(kept)
+
+
+async def test_a_sign_out_of_one_account_leaves_the_clis_of_the_others(
+    fake_cli: Path, tmp_path: Path, no_spare: None, no_live: None
+) -> None:
+    """A sign-out of an added account stops its own CLIs only; the first account's stay, and the other way round.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_spare: Clears the parked spare.
+        no_live: Clears the kept CLIs.
+    """
+    kept = await _first_turn(tmp_path)
+    added = str(tmp_path / "added")
+    env = {"FAKE_SCENARIO": "text", "CLAUDE_CONFIG_DIR": added}
+    assert await claude.prewarm(_config(tmp_path, "text", env=env))
+    spare = claude._spare
+    assert spare is not None
+    await claude.stop_kept_clis(added)
+    assert claude._spare is None
+    assert await _gone(spare.proc.pid)
+    assert claude._live["sess-1"].proc.pid == kept
+    assert await claude.prewarm(_config(tmp_path, "text", env=env))
+    await claude.stop_kept_clis()
+    assert await _gone(kept)
+    assert claude._spare is not None
 
 
 async def test_the_app_exit_kills_the_spare_and_the_kept_clis(

@@ -39,6 +39,7 @@ from core.local.chat_providers.base import (
     ToolStarted,
     TurnCompleted,
     TurnOptions,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
 )
@@ -156,6 +157,11 @@ _FAKE = textwrap.dedent(
         elif scenario == "failed":
             note("error", willRetry=False, error={"message": "stream closed", "additionalDetails": " quota "})
             done("failed")
+        elif scenario == "limit_error":
+            note("error", willRetry=False, error={"message": "limit", "codexErrorInfo": "usageLimitExceeded"})
+            done("failed")
+        elif scenario == "limit_turn":
+            done("failed", error={"message": "limit", "codexErrorInfo": "usageLimitExceeded"})
         elif scenario == "subagent":
             spawn = {"id": "s1", "type": "collabAgentToolCall", "tool": "spawnAgent", "prompt": "check tests",
                      "model": "gpt-a", "status": "inProgress", "receiverThreadIds": []}
@@ -802,6 +808,23 @@ async def test_failed_turn_uses_error_details(tmp_path: Path, fake_codex: Path) 
     finally:
         await session.close()
     assert events == [TurnCompleted("thr_1", "error", "quota")]
+
+
+@pytest.mark.parametrize("scenario", ["limit_error", "limit_turn"])
+async def test_a_turn_that_ends_at_the_plan_limit_says_so(tmp_path: Path, fake_codex: Path, scenario: str) -> None:
+    """The limit code of the error or of the turn becomes one limit event before the failed end.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        scenario: Where Codex puts the code.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, _config(tmp_path, scenario))
+    finally:
+        await session.close()
+    assert events == [UsageLimitReached(), TurnCompleted("thr_1", "error", "limit")]
 
 
 async def test_subagents(tmp_path: Path, fake_codex: Path) -> None:

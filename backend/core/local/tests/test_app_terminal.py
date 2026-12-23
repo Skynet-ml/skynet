@@ -11,7 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from core.local import app_terminal, terminal
+from core.config import settings
+from core.local import app_terminal, cli_accounts, terminal
 
 
 @pytest.fixture
@@ -55,6 +56,19 @@ async def test_ended_shell_starts_again_with_a_new_id(chat: str) -> None:
     again = app_terminal.ensure(chat)
     assert again.id != terminal.id
     assert again.status == "running"
+
+
+async def test_a_new_shell_opens_on_the_chats_account(
+    chat: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``codex`` typed in the chat's terminal uses the account of the chat, not the default."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    work = cli_accounts.add("codex-cli", "Work").id
+    cli_accounts.remember("codex-cli", work, tmp_path / "chat")
+    shell = app_terminal.ensure(chat, chat_folder=tmp_path / "chat")
+    shell.write("stty cols 500; echo home=$CODEX_HOME.\r")
+    await app_terminal.settle(shell, 5.0)
+    assert f"home={cli_accounts.folder('codex-cli', work)}." in app_terminal.screen_text(shell).replace("\n", "")
 
 
 def test_close_stops_the_shell(chat: str) -> None:

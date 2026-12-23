@@ -417,6 +417,14 @@ class Notice:
 
 
 @dataclass(frozen=True)
+class UsageLimitReached:
+    """The account's plan limit blocks the turn. ``resets_at`` is in epoch seconds, when the CLI gives it."""
+
+    resets_at: float | None = None
+    type: Literal["usage_limit_reached"] = "usage_limit_reached"
+
+
+@dataclass(frozen=True)
 class PromptSuggestions:
     """Next prompts the CLI suggests (Claude ``prompt_suggestion``)."""
 
@@ -493,6 +501,7 @@ ProviderEvent = (
     | ContextCompacting
     | ContextCompacted
     | Notice
+    | UsageLimitReached
     | PromptSuggestions
     | BackgroundEnded
     | SessionTitled

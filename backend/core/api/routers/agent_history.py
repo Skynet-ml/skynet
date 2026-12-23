@@ -33,6 +33,7 @@ from ...config import settings
 from ...constants import WAKE_MARK
 from ...local import app_terminal
 from ...local.chat_providers.claude import LOST_CLI_CLOSED, open_background_calls
+from ...local.cli_accounts import copy_choices
 from ...models import (
     BulkDeleteByIdsRequest,
     BulkDeleteByIdsResponse,
@@ -793,6 +794,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             # Only the Mac app runs host CLIs; a hosted chat has no session file.
             if settings.local_mode:
                 dropped_steer = any(is_steer(m) for m in msgs[len(kept) :])
+                # A fork that gets no session copy still uses its source's accounts.
+                copy_choices(local_workspace(conversation_id), local_workspace(row.id))
                 _copy_cli_session(conversation_id, row.id, kept_session_index(kept, dropped_steer))
             return _row_to_summary(row, _fetch_previews(session, [row.id]).get(row.id))
 

@@ -34,6 +34,7 @@ from sqlalchemy.pool import StaticPool
 
 from ...config import settings
 from ...constants import WAKE_MARK
+from ...local import cli_accounts
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...service_gateway.agents import attachment_sandbox, cli_turn, command_groups, host_shell
 from ...service_gateway.agents.attachment_sandbox import local_workspace
@@ -535,6 +536,34 @@ def test_fork_copies_the_cli_session_file_and_marks_it_on_the_mac_only(
             "keep_turns": 1,
             "source": str(source_file),
         }
+
+
+@pytest.mark.parametrize("has_session", [True, False], ids=["session", "no-session"])
+def test_a_fork_keeps_the_cli_accounts_of_its_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_session: bool
+) -> None:
+    """A Mac fork uses its source's accounts; a session from before the accounts belongs to the first one.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Sets the runtime and the state folder.
+        has_session: Whether the source also has a Codex session with no recorded account.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    cli_accounts.remember("claude-code", "a" * 12, local_workspace("c-1"))
+    if has_session:
+        _source_session({"provider": "codex-cli", "cwd": "/repo", "resume_id": "t-1", "session": "k", "turns": 1})
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "first"), ("assistant", "one")])
+
+    resp = client.post("/agent/conversations/c-1/fork", json={"user_turns": 1})
+
+    assert resp.status_code == 200, resp.text
+    fork = local_workspace(resp.json()["id"])
+    assert cli_accounts.recorded("claude-code", fork) == "a" * 12
+    assert cli_accounts.recorded("codex-cli", fork) == ("first" if has_session else None)
 
 
 def test_fork_keeps_the_session_turns_of_its_last_kept_cli_turn(

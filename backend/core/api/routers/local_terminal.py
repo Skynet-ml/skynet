@@ -15,6 +15,7 @@ local mode, so the hosted API contract does not change.
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -22,6 +23,7 @@ from pydantic import BaseModel, Field
 
 from ...config import settings
 from ...local import app_terminal
+from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ...storage.artifacts import owns_chat
 from ..auth import AuthenticatedUser, get_authenticated_user
 from .local_runtime import HostLoginInput, HostLoginSize, require_local_mode
@@ -126,6 +128,18 @@ def _draft_owner(user: AuthenticatedUser, chat_id: str) -> str | None:
     return user.username if chat_id.startswith(DRAFT_PREFIX) else None
 
 
+def _chat_folder(key: str) -> Path | None:
+    """Return the folder that keeps the CLI accounts of a shell's chat.
+
+    Args:
+        key: The shell's key (:func:`app_terminal.key`).
+
+    Returns:
+        The folder, or ``None`` for a draft, which has no chat yet.
+    """
+    return None if key.startswith(DRAFT_PREFIX) else local_workspace(key.split("#", 1)[0])
+
+
 async def _run_line(
     chat_id: str, command: str, opened_by: Literal["agent", "user"], draft_owner: str | None = None
 ) -> tuple[app_terminal.AppTerminal | None, str, str | None]:
@@ -147,7 +161,7 @@ async def _run_line(
     if reason is not None:
         return None, "syntax", reason
     try:
-        terminal = app_terminal.ensure(chat_id, opened_by, draft_owner)
+        terminal = app_terminal.ensure(chat_id, opened_by, draft_owner, _chat_folder(chat_id))
     except OSError:
         return None, "shell_not_started", None
     if opened_by == "user":
@@ -198,7 +212,7 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
             HTTPException: 503 when the shell cannot start.
         """
         try:
-            return app_terminal.ensure(chat_id, draft_owner=draft_owner)
+            return app_terminal.ensure(chat_id, draft_owner=draft_owner, chat_folder=_chat_folder(chat_id))
         except OSError as error:
             raise HTTPException(status_code=503, detail="The shell did not start.") from error
 
@@ -381,7 +395,7 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
         if not owns_chat(job_store.engine, user.username, req.conversation_id):
             return {"status": "error", "code": "chat_not_found"}
         try:
-            terminal = app_terminal.ensure(req.conversation_id, "agent")
+            terminal = app_terminal.ensure(req.conversation_id, "agent", chat_folder=_chat_folder(req.conversation_id))
         except OSError:
             return {"status": "error", "code": "shell_not_started"}
         if terminal.typed_since_prompt:
