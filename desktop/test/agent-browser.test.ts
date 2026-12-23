@@ -97,6 +97,7 @@ describe("frames and keys", () => {
     expect(() => modifierMask("hyper")).toThrow("Unknown modifier");
     expect(parseChord("Enter").spec.key).toBe("Enter");
     expect(parseChord("cmd+a")).toEqual({ spec: { key: "a", code: "KeyA", keyCode: 65, text: "a" }, modifiers: 4 });
+    expect(parseChord("shift+a")).toEqual({ spec: { key: "A", code: "KeyA", keyCode: 65, text: "A" }, modifiers: 8 });
     expect(parseChord("F5").spec.keyCode).toBe(116);
     expect(() => parseChord("NotAKey")).toThrow("Unknown key");
   });
@@ -259,6 +260,21 @@ describe("AgentBrowser", () => {
     expect(methods.filter((m) => m === "Input.dispatchKeyEvent")).toHaveLength(8);
     const js = await browser.run(CHAT, "javascript_tool", { action: "javascript_exec", text: "6*7" });
     expect(textOf(js)).toBe("42");
+  });
+
+  it("selects all with cmd+a on a Mac only", async () => {
+    const platform = process.platform;
+    try {
+      for (const [name, commands] of [["darwin", ["selectAll"]], ["linux", undefined]] as const) {
+        Object.defineProperty(process, "platform", { value: name });
+        const { browser, tabs } = makeBrowser();
+        await browser.run(CHAT, "computer", { action: "key", text: "cmd+a cmd+c a" });
+        const sent = tabs[0].cdpCalls.filter(([m]) => m === "Input.dispatchKeyEvent").map(([, p]) => (p as { commands?: string[] }).commands);
+        expect(sent, name).toEqual([commands, undefined, undefined, undefined, undefined, undefined]);
+      }
+    } finally {
+      Object.defineProperty(process, "platform", { value: platform });
+    }
   });
 
   it("waits until text shows, and fails at the deadline", async () => {

@@ -41,8 +41,8 @@ import type { ChatWorkspace } from "../lib/chat-workspace";
 // The old browser-only read map; the server's ``last_seen_at`` replaces it.
 const LEGACY_LAST_SEEN_KEY = "app.agent.conversations.lastSeen";
 
-// The sidebar reads the list again this often while the tab shows, so a turn
-// on another tab or device shows its live mark within this time.
+// The sidebar and the agent panel read the list again this often while the tab
+// shows, so a turn on another tab or device shows its live mark within this time.
 const POLL_MS = 15_000;
 
 // The panel and the sidebar's Chats view each hold a store. A change in one
@@ -231,8 +231,7 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
         // A row past its cut title ends the guard, so a later rename back to
         // that text (also from another tab) shows.
         for (const row of rows) {
-          if (replacedCutTitles.current.get(row.id) !== row.title)
-            replacedCutTitles.current.delete(row.id);
+          if (replacedCutTitles.current.get(row.id) !== row.title) replacedCutTitles.current.delete(row.id);
         }
         setMarksInRows(savedMarks);
         setConversations((prev) =>
@@ -313,9 +312,7 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
       const restored = detail?.title || prevTitle;
       if (restored === undefined) return;
       setConversations((rows) =>
-        rows.map((row) =>
-          row.id === id && row.title === trimmed ? { ...row, title: restored } : row,
-        ),
+        rows.map((row) => (row.id === id && row.title === trimmed ? { ...row, title: restored } : row)),
       );
     },
     [conversations, applyPatch, announce],
@@ -324,7 +321,9 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
   const togglePin = React.useCallback(
     async (id: string, pinned: boolean) => {
       const before = conversations.find((row) => row.id === id);
-      setConversations((rows) => rows.map((row) => (row.id === id ? { ...row, pinned } : row)));
+      setConversations((rows) =>
+        rows.map((row) => (row.id === id ? { ...row, pinned } : row)),
+      );
       const updated = await patchConversation(id, { pinned });
       if (updated) {
         applyPatch(updated);
@@ -341,7 +340,9 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
   const setWorkspace = React.useCallback(
     async (id: string, workspace: ChatWorkspace | null) => {
       const before = conversations.find((row) => row.id === id);
-      setConversations((rows) => rows.map((row) => (row.id === id ? { ...row, workspace } : row)));
+      setConversations((rows) =>
+        rows.map((row) => (row.id === id ? { ...row, workspace } : row)),
+      );
       const updated = await patchConversation(id, { workspace });
       if (updated) {
         applyPatch(updated);
@@ -379,51 +380,45 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
     [conversations, announce],
   );
 
-  const upsertFromMeta = React.useCallback(
-    (id: string, title: string) => {
-      setConversations((prev) => {
-        // Read in the updater: ``applyTitle`` writes the map in its own updater,
-        // which runs only when React processes the queue.
-        const stale = replacedCutTitles.current.get(id) === title;
-        const existing = prev.find((row) => row.id === id);
-        const now = new Date().toISOString();
-        if (existing) {
-          // Conversation already in the index — just bump updated_at so it
-          // floats to the top after the next sort.
-          return prev.map((row) =>
-            row.id === id ? { ...row, updatedAt: now, title: stale ? row.title : title } : row,
-          );
-        }
-        const stub: ConversationSummary = {
-          id,
-          title,
-          pinned: false,
-          archivedAt: null,
-          createdAt: now,
-          updatedAt: now,
-          preview: null,
-        };
-        return [stub, ...prev];
-      });
-      announce();
-    },
-    [announce],
-  );
+  const upsertFromMeta = React.useCallback((id: string, title: string) => {
+    setConversations((prev) => {
+      // Read in the updater: ``applyTitle`` writes the map in its own updater,
+      // which runs only when React processes the queue.
+      const stale = replacedCutTitles.current.get(id) === title;
+      const existing = prev.find((row) => row.id === id);
+      const now = new Date().toISOString();
+      if (existing) {
+        // Conversation already in the index — just bump updated_at so it
+        // floats to the top after the next sort.
+        return prev.map((row) =>
+          row.id === id ? { ...row, updatedAt: now, title: stale ? row.title : title } : row,
+        );
+      }
+      const stub: ConversationSummary = {
+        id,
+        title,
+        pinned: false,
+        archivedAt: null,
+        createdAt: now,
+        updatedAt: now,
+        preview: null,
+      };
+      return [stub, ...prev];
+    });
+    announce();
+  }, [announce]);
 
   // The title lands seconds after the chat starts. A row the user deleted
   // stays gone, and a row the user renamed (also while the PATCH is in
   // flight, as the rename sets the title at once) keeps the user's title.
-  const applyTitle = React.useCallback(
-    (id: string, title: string, cutTitle: string) => {
-      setConversations((prev) => {
-        if (!prev.some((row) => row.id === id && row.title === cutTitle)) return prev;
-        replacedCutTitles.current.set(id, cutTitle);
-        return prev.map((row) => (row.id === id ? { ...row, title } : row));
-      });
-      announce();
-    },
-    [announce],
-  );
+  const applyTitle = React.useCallback((id: string, title: string, cutTitle: string) => {
+    setConversations((prev) => {
+      if (!prev.some((row) => row.id === id && row.title === cutTitle)) return prev;
+      replacedCutTitles.current.set(id, cutTitle);
+      return prev.map((row) => (row.id === id ? { ...row, title } : row));
+    });
+    announce();
+  }, [announce]);
 
   const reloadTitle = React.useCallback(
     async (id: string, cutTitle: string) => {

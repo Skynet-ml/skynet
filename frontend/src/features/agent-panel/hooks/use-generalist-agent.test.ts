@@ -1072,6 +1072,24 @@ test("a failed subagent stop does not stop the next turn when its own turn ended
   }
 });
 
+test("a turn tells the Mac app once, when its chat id is known", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const started: string[] = [];
+  const turnStarted = async (chat: string) => {
+    started.push(chat);
+    throw new Error("no handler");
+  };
+  Object.assign(window, { skynetDesktop: { computer: { turnStarted } } });
+  try {
+    await act(() => agent().send("one"));
+    assert.deepEqual(started, []);
+    await act(() => calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "one" }));
+    assert.deepEqual(started, ["c1"]);
+  } finally {
+    await unmount();
+  }
+});
+
 test("a live turn's plan is no proposal and the turn sends no plan mode", async () => {
   const { agent, calls, act, unmount } = await mount();
   Object.assign(globalThis, { cliCaps: new Set(["plan_mode"]), cliModel: "cli" });

@@ -111,6 +111,7 @@ from .compaction import IMAGE_TOKENS, compact_threshold, context_rows, split_sys
 from .computer_tools import computer_available, computer_needs_approval, computer_tools
 from .conduct import with_conduct
 from .connector_tools import DATASET_IMPORT_TOOLS
+from .deferred_tools import SEARCH_TOOL
 from .docs_tools import build_docs_tools
 from .feedback import FeedbackTarget, send_feedback_tool
 from .folder_workspace import FolderWorkspace, live_workspace, saved_setup_secrets
@@ -4945,8 +4946,9 @@ def _emit_to_queue_threadsafe(loop: asyncio.AbstractEventLoop, out_queue: asynci
 
 
 SHARE_PLAN_TOOL = "share_plan"
-# Tools that get no pending row: the reply's ``submit``, the plan and the to-do list.
-_PENDING_SKIP = frozenset({"submit", "finish", SHARE_PLAN_TOOL, TODO_WRITE_TOOL})
+# Tools that get no pending row: the reply's ``submit``, the plan, the to-do list and the tool search, which
+# sends no ``tool_start`` to replace the row.
+_PENDING_SKIP = frozenset({"submit", "finish", SHARE_PLAN_TOOL, TODO_WRITE_TOOL, SEARCH_TOOL})
 # Parent tools a subagent does not get. Nobody answers a subagent, and ``ask_user`` and
 # ``set_environment`` change the turn's shared flag: a subagent's question would block the
 # parent's, and a subagent must not move the parent's chat. The folder and secret tools

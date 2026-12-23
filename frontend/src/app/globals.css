@@ -968,7 +968,7 @@ body:has([data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] 
 .on-primary [data-slot="number-input"] {
   color: var(--foreground);
 }
-/* Opt-in (data-accent) actions keep the solid accent fill inside the outlined settings set. */
+/* Opt-in (data-accent) actions use the solid ink fill inside the outlined settings set. */
 [data-settings-text-buttons] [data-slot="button"][data-accent]:not([data-size^="icon"]) {
   @apply border-transparent bg-ink-fill text-on-ink-fill;
 }
