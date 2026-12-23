@@ -171,7 +171,7 @@ from .skills import (
     skill_tool,
     skills_prompt,
 )
-from .speculative_calls import early_events, guessing, shown_row
+from .speculative_calls import early_events, fails_only_early, guessing, shown_row
 from .steering import STEER_APPLIED_EVENT, SteerInbox, get_steer_store
 from .subagents import SUBAGENT_TOOL, SubagentRouting, subagent_instructions, subagent_tool, tag_parent
 from .todo_tools import TODO_WRITE_TOOL, todo_tool
@@ -1558,6 +1558,7 @@ class _ApprovalGatedTool:
                 gated or self._tool_name in _ASKS_USER_TOOLS or self._needs_approval(self._tool_name, "supervised")
             ):
                 # Nobody asked for this call yet, so it must not ask the user or the auto-review.
+                fails_only_early()
                 raise PermissionError("An early call cannot ask for approval.")
             if gated and ruled:
                 gated = False

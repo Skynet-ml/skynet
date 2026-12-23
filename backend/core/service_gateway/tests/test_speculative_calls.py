@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import threading
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import Any
 
 import dspy
 import pytest
 
 from ..agents import code_mode as code_mode_module
+from ..agents import code_mode_text, generalist, pi_bridge
 from ..agents import speculative_calls as module
-from ..agents.code_mode import observe_calls
+from ..agents.code_mode import RUN_CODE_TOOL, observe_calls
 from ..agents.generalist import ApprovalRegistry, _wrap_tool_with_approval, approval_key
 from ..agents.pi_bridge import turn_stopped
 from ..agents.read_only_tools import READ_ONLY_TOOLS
@@ -22,6 +25,7 @@ from ..agents.speculative_calls import (
     EarlyCalls,
     check_on_use,
     early_events,
+    fails_only_early,
     guessing,
 )
 from .test_code_mode import _Driver, _part, _until
@@ -584,18 +588,21 @@ async def test_the_report_lists_the_calls_of_the_script_and_not_the_early_reads(
     assert script.events[-1]["data"]["outcome"]["calls"] == 3
 
 
-async def _slow_call(monkeypatch: pytest.MonkeyPatch, case: str, on: bool) -> dict[str, Any]:
-    """Run a script whose real call waits on a slow read, and collect what the user and the script see.
+async def _slow_call(monkeypatch: pytest.MonkeyPatch, end: str, stop: str, when: str, on: bool) -> dict[str, Any]:
+    """Run a script whose real call waits on a slow read, and collect what the user and the model see.
 
     Args:
-        monkeypatch: Lowers a limit for the cases that need it.
-        case: How the read or the script ends.
+        monkeypatch: Sets when the read's tool sees a stop, and lowers a limit for the hidden row.
+        end: How the read ends.
+        stop: What stops or ends the script.
+        when: When that happens: ``before`` the call, ``during`` the read, which then ends before its
+            tool sees the stop, ``noticed`` by the tool first, or ``after`` the call.
         on: Whether the read starts early.
 
     Returns:
-        The chat's events while the read runs and after it, the script's reply and the report.
+        The chat's events while the read runs and after it, the script's reply and the model's text.
     """
-    begun, go_on = threading.Event(), threading.Event()
+    begun, go_on, turn_stop = threading.Event(), threading.Event(), threading.Event()
 
     def read(path: str) -> Any:
         """Read a slow file.
@@ -610,104 +617,129 @@ async def _slow_call(monkeypatch: pytest.MonkeyPatch, case: str, on: bool) -> di
             RuntimeError: When the case wants a failure, or the read sees a stop.
         """
         begun.set()
-        while not go_on.wait(0.01):
-            if case == "stop-seen" and turn_stopped():
+        while not go_on.wait(0.005):
+            # In the "noticed" case the tool must see the stop first, so the read looks only at its end.
+            if end == "sees-the-stop" and when != "noticed" and turn_stopped():
                 raise RuntimeError("The read stopped.")
-        if case == "raises" or (case == "only-the-early-read-fails" and guessing()):
+        if end == "only-the-early-read-fails" and guessing():
+            fails_only_early()
+            raise RuntimeError("Not for an early read.")
+        if end == "raises":
             raise RuntimeError("no file")
-        return {"error": "no file"} if case == "error-value" else path
+        return {"error": "no file"} if end == "error-value" else path
 
     with monkeypatch.context() as patch:
-        if case == "hidden-row":
+        patch.setattr(generalist, "_STOP_POLL_SECONDS", 0.01 if when == "noticed" else 10)
+        patch.setattr(code_mode_text.secrets, "token_hex", lambda _size: "token")
+        # The guess and the call are both part of the turn, so both have its stop.
+        patch.setattr(pi_bridge, "_TURN_STOP", ContextVar("turn_stop", default=(turn_stop,)))
+        patch.setattr(module, "_TURN_STOP", pi_bridge._TURN_STOP, raising=False)
+        if end == "hidden-row":
             patch.setattr(code_mode_module, "SHOWN_CALLS", 0)
         script = _Script(read)
+        code_mode = script.driver.code_mode
 
         def chat() -> list[Any]:
             """List the chat's events, with the number of the row in place of its random id.
 
             Returns:
-                The kind of each event with what the chat shows of it.
+                The kind and the data of each event.
             """
             ids = list(dict.fromkeys(event["data"].get("id") for event in script.events))
-            shown = ("tool", "parent_id", "arguments", "status", "outcome")
             return [
-                (
-                    event["event"],
-                    {key: event["data"][key] for key in shown if key in event["data"]}
-                    | {"row": ids.index(event["data"].get("id"))},
-                )
-                for event in script.events
+                (event["event"], {**event["data"], "id": ids.index(event["data"].get("id"))}) for event in script.events
             ]
 
+        async def stop_script() -> dict[str, Any]:
+            """Stop or end the script.
+
+            Returns:
+                The model's reply, or nothing when the turn is closed.
+            """
+            if stop == "closed":
+                # What the bridge does at the end of a turn.
+                turn_stop.set()
+                call.cancel()
+                await asyncio.gather(call, return_exceptions=True)
+                await code_mode.close()
+                return {}
+            if stop == "value":
+                return await script.driver.end(value=1)
+            if stop == "throws":
+                return await script.driver.end(error="boom")
+            if stop == "turn":
+                turn_stop.set()
+            else:
+                running.halt(code_mode_module._time_text() if stop == "time" else "Stopped.", stop)
+            return await script.driver.end(stopped="stopped")
+
         await script.driver.start()
+        running = code_mode._scripts["code-1"]
         trial = asyncio.create_task(script.guess("slow")) if on else None
         if on:
             await _until(begun.is_set)
+        waiting: list[Any] = []
+        if when == "before":
+            if stop in ("value", "throws"):
+                running.ended = True
+            elif stop in ("turn", "closed"):
+                turn_stop.set()
+            else:
+                running.halt("Stopped.", stop)
         call = asyncio.create_task(script.driver.call(0, _READ, "slow"))
-        running = script.driver.code_mode._scripts["code-1"]
-        await _until(lambda: begun.is_set() and any(c.state == "running" for c in running.calls.values()))
-        await asyncio.sleep(0.05)
-        waiting = chat()
-        report: dict[str, Any] = {}
-        if case.startswith("stop"):
-            running.halt("Stopped.", "stopped")
-            report = await script.driver.end(stopped="stopped")
-        elif case == "time":
-            running.halt(code_mode_module._time_text(), "time")
-            report = await script.driver.end(stopped="stopped")
-        elif case == "closed":
-            closing = asyncio.create_task(script.driver.code_mode.close())
-            await asyncio.sleep(0.05)
+        if when != "before":
+            await _until(lambda: begun.is_set() and any(c.state == "running" for c in running.calls.values()))
+            await asyncio.sleep(0.02)
+            waiting = chat()
+        if when in ("before", "after"):
             go_on.set()
-            await closing
-        elif case == "no-await":
-            ending = asyncio.create_task(script.driver.end(value=1))
-            await asyncio.sleep(0.05)
-            go_on.set()
-            report = await ending
+            await asyncio.wait({call})
+        stopping = asyncio.create_task(stop_script())
+        # Long enough for a tool that looks each 0.01 s, and far too short for one that looks each 10 s.
+        await asyncio.sleep(0.1 if when == "noticed" else 0.01)
         go_on.set()
-        reply = await call
-        if not case.startswith(("stop", "time", "closed", "no-await")):
-            report = await script.driver.end(error="boom")
+        report = await stopping
+        reply = (await asyncio.gather(call, return_exceptions=True))[0]
         if trial:
             await trial
+        await code_mode.close()
+        await script.early.close()
         # A row that a stop interrupts gets no end of its own, so there is no event to wait for.
-        await asyncio.sleep(0.1)
+        await asyncio.sleep(0.02)
         assert script.early.hits + script.early.wasted == int(on)
-    calls = _part(report["error"], "calls") if "error" in report else ""
-    return {"waiting": waiting, "chat": chat(), "reply": reply, "calls": calls}
+    text = re.sub(r"Time: [\d.]+ s", "Time", report.get("error") or report.get("text") or "")
+    for event in script.events:
+        if "result" in event["data"] and event["data"].get("tool") == RUN_CODE_TOOL:
+            event["data"]["result"] = re.sub(r"Time: [\d.]+ s", "Time", str(event["data"]["result"]))
+    return {"waiting": waiting, "chat": chat(), "reply": repr(reply), "text": text}
 
 
+@pytest.mark.parametrize("when", ["before", "during", "noticed", "after"])
+@pytest.mark.parametrize("stop", ["stopped", "time", "turn", "closed", "value", "throws"])
 @pytest.mark.parametrize(
-    "case",
-    [
-        "result",
-        "raises",
-        "error-value",
-        "only-the-early-read-fails",
-        "hidden-row",
-        "stop",
-        "stop-seen",
-        "time",
-        "closed",
-        "no-await",
-    ],
+    "end", ["result", "raises", "error-value", "sees-the-stop", "only-the-early-read-fails", "hidden-row"]
 )
 async def test_a_call_that_waits_on_its_early_read_looks_like_a_normal_one(
-    monkeypatch: pytest.MonkeyPatch, case: str
+    monkeypatch: pytest.MonkeyPatch, end: str, stop: str, when: str
 ) -> None:
-    """Its row starts with the call and ends the same way, and the count, the reply and the report are the same.
+    """The row, the count, the reply and the model's text are the same for each end of the read and each stop.
 
     Args:
-        monkeypatch: Lowers a limit for the cases that need it.
-        case: How the read or the script ends.
+        monkeypatch: Sets when the read's tool sees a stop, and lowers a limit for the hidden row.
+        end: How the read ends.
+        stop: What stops or ends the script.
+        when: When that happens.
     """
-    normal = await _slow_call(monkeypatch, case, on=False)
-    early = await _slow_call(monkeypatch, case, on=True)
+    normal = await _slow_call(monkeypatch, end, stop, when, on=False)
+    early = await _slow_call(monkeypatch, end, stop, when, on=True)
+    if (end, stop, when) == ("only-the-early-read-fails", "closed", "during"):
+        # A closed turn starts no call again, so the row stays without an end and never shows the early error.
+        normal["chat"] = [event for event in normal["chat"] if event[0] != "tool_end" or "parent_id" not in event[1]]
     assert early == normal
     starts = [data["arguments"] for kind, data in early["waiting"] if kind == "tool_start" and "parent_id" in data]
-    assert starts == ([] if case == "hidden-row" else [{"path": "slow"}])
-    assert [data["outcome"]["calls"] for _, data in early["chat"] if "outcome" in data] == [1]
+    assert starts == ([] if when == "before" or end == "hidden-row" else [{"path": "slow"}])
+    counts = [data["outcome"].get("calls", 0) for _, data in early["chat"] if "outcome" in data]
+    assert counts == [0 if when == "before" else 1]
 
 
 async def test_a_call_that_a_write_makes_run_again_keeps_its_row() -> None:

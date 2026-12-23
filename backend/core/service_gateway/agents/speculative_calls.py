@@ -14,9 +14,12 @@ guess fits, or this module fails, the call runs as it does without it.
   guesses, and no guess starts or is used while such a call runs.
 * **Shown as a normal call.** The events of a guess wait in the guess
   (:func:`early_events`). Its row starts when the real call takes it, and later
-  events pass as they come, also after a stop. Only an end waits until the
-  result is good: a call that must run again goes on in the same row
-  (:func:`shown_row`). An unused guess sends nothing.
+  events pass as they come. Only an end waits until the result is good: a call
+  that must run again goes on in the same row (:func:`shown_row`). An unused
+  guess sends nothing.
+* **Stopped as a normal call.** From then on the tool of the guess sees the
+  stops of the real call (:class:`_GuessStop`), and a guess that fails after a
+  stop fails for the call too.
 """
 
 from __future__ import annotations
@@ -33,7 +36,7 @@ from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass, field
 from typing import Any
 
-from .pi_bridge import joined_turn_stop, turn_stopped
+from .pi_bridge import _TURN_STOP, joined_turn_stop, turn_stopped
 from .read_only_tools import READ_ONLY_TOOLS
 
 logger = logging.getLogger(__name__)
@@ -61,7 +64,21 @@ MAX_PER_TURN = 64
 # A last limit: a read of a file on disk also checks that the file did not change (repo_browser.py).
 MAX_AGE_SECONDS = 30.0
 _CLOSE_WAIT_SECONDS = 1.0
-_STOP_POLL_SECONDS = 0.25
+
+
+class _GuessStop(threading.Event):
+    """The stop signal of a guess, and of the real call that took it."""
+
+    # The guess began before the call, so its context does not have the stop of the call's script.
+    of_call: tuple[threading.Event, ...] = ()
+
+    def is_set(self) -> bool:
+        """Report whether the guess or its real call stopped.
+
+        Returns:
+            True after either stop.
+        """
+        return super().is_set() or any(stop.is_set() for stop in self.of_call)
 
 
 @dataclass(eq=False)
@@ -71,7 +88,11 @@ class Guess:
     name: str
     args: dict[str, Any]
     epoch: int
-    stop: threading.Event = field(default_factory=threading.Event)
+    stop: _GuessStop = field(default_factory=_GuessStop)
+    # Whether a stop was there when the tool ended, so that its error is the one of a stopped call.
+    stopped: bool = False
+    # Whether the tool failed only because the call is a guess. No real call may show that error.
+    only_early: bool = False
     events: list[tuple[Callable[[dict[str, Any]], None], dict[str, Any]]] = field(default_factory=list)
     checks: list[Callable[[], bool]] = field(default_factory=list)
     # Set when the tool starts; a guess can wait for a free place first.
@@ -113,7 +134,7 @@ class Guess:
         """Send the events that the chat may have now. The caller holds the lock, which keeps their order."""
         while self.context is not None and self.sent < len(self.events):
             emit, event = self.events[self.sent]
-            if event.get("event") == "tool_end" and not self.ends:
+            if event.get("event") == "tool_end" and (not self.ends or self.only_early):
                 return
             self.sent += 1
             self.context.run(emit, event)
@@ -137,10 +158,6 @@ class Guess:
         """Stop the call; its thread sees the stop as it sees a turn stop."""
         self.stop.set()
         self.task.cancel()
-
-
-class _ScriptStoppedError(RuntimeError):
-    """The turn or the script stopped, and the guess of the call has no result to use."""
 
 
 _GUESS: ContextVar[Guess | None] = ContextVar("early_call_guess", default=None)
@@ -175,6 +192,13 @@ def check_on_use(check: Callable[[], bool]) -> None:
     guess = _GUESS.get()
     if guess is not None:
         guess.checks.append(check)
+
+
+def fails_only_early() -> None:
+    """Mark the current guess: its tool fails now only because the call is a guess."""
+    guess = _GUESS.get()
+    if guess is not None:
+        guess.only_early = True
 
 
 def early_events(emit: Callable[[dict[str, Any]], None]) -> Callable[[dict[str, Any]], None]:
@@ -272,7 +296,10 @@ class EarlyCalls:
             guess.started = time.monotonic()
             _GUESS.set(guess)
             with joined_turn_stop(guess.stop):
-                return await self._run_tool(guess.name, guess.args)
+                try:
+                    return await self._run_tool(guess.name, guess.args)
+                finally:
+                    guess.stopped = turn_stopped()
 
     async def value(self, guess: Guess) -> Any:
         """Wait for a guess without taking it, for a trial run of a script.
@@ -306,8 +333,6 @@ class EarlyCalls:
         try:
             guess = self._take(name, args)
             used = guess is not None and await self._ready(guess)
-        except _ScriptStoppedError:
-            raise
         except Exception:
             # The user cannot turn early calls off, so an error in them must not reach the script.
             logger.warning("The early call of %s failed; the normal call runs", name, exc_info=True)
@@ -328,27 +353,18 @@ class EarlyCalls:
 
         Returns:
             Whether the call ends as the guess did. If not, it must run normally.
-
-        Raises:
-            _ScriptStoppedError: When the turn or the script stopped and there is no result to use.
         """
         used = False
+        guess.stop.of_call = _TURN_STOP.get()
         try:
             if not guess.task.done():
                 guess.show(end=False)
-            while not (await asyncio.wait({guess.task}, timeout=_STOP_POLL_SECONDS))[0]:
-                # The guess began before the call, so it does not see the stop of the call's script.
-                if turn_stopped() and not guess.stop.is_set():
-                    guess.stop.set()
-                    guess.show(end=True)
-            used = self._fits(guess) and all(check() for check in guess.checks)
+            await asyncio.wait({guess.task})
+            # A call that runs again after a stop would lose the error that it got before it saw the stop.
+            ended = self._fits(guess) or (guess.stopped and guess.failed())
+            used = ended and not guess.only_early and all(check() for check in guess.checks)
             if used:
                 guess.show(end=True)
-            elif turn_stopped() and not guess.task.cancelled():
-                # Nothing may start after a stop. An error from before the stop can be one that only a guess gives.
-                if guess.stop.is_set() and guess.failed():
-                    return True
-                raise _ScriptStoppedError(f"The agent turn stopped before {guess.name} finished")
             return used
         except asyncio.CancelledError:
             guess.show(end=True)
