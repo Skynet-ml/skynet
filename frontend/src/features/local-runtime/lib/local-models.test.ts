@@ -28,6 +28,7 @@ const {
   menuPickState,
   MENU_GROUP_LABELS,
   menuModelGroup,
+  modelMentions,
   otherSidePick,
   HOST_CLI_PROVIDERS,
   hostCliCapabilityMap,
@@ -711,4 +712,32 @@ test("the Local menu lists CLIs, then keys, then Managed, with one model under t
   assert.equal(localRequestModel(null, []), null);
   // Managed lists it, so the plain pick runs managed and the key row keeps its keyed id.
   assert.deepEqual(values(localMenuModels(cli, keys, hosted, SONNET)), values(rows));
+});
+
+test("the @ menu lists every local row with its source, under the id a request sends", () => {
+  const cli = hostCliCatalog([
+    { value: "claude-code/claude-opus-5-5", label: "Opus 5.5", provider: "anthropic", reasoning_efforts: [] },
+    { value: "copilot/claude-opus-5-5", label: "Opus 5.5", provider: "anthropic", reasoning_efforts: [] },
+  ]);
+  const managed = { value: "vendor/one", label: "One", provider: "vendor", available: true };
+  const key = { value: "openrouter::vendor/one", label: "One", provider: "vendor", byok_provider: "openrouter", available: true };
+  const off = { value: "vendor/off", label: "Off", provider: "vendor", available: false };
+  const rows = [...cli, key, managed, off] as Parameters<typeof modelMentions>[0];
+  assert.deepEqual(modelMentions(rows, null, false, "Credits"), [
+    { value: "claude-code/claude-opus-5-5", name: "Opus 5.5", source: "Claude Code", label: "Opus 5.5 · Claude Code" },
+    { value: "copilot/claude-opus-5-5", name: "Opus 5.5", source: "GitHub Copilot", label: "Opus 5.5 · GitHub Copilot" },
+    { value: "openrouter::vendor/one", name: "One", source: "OpenRouter", label: "One · OpenRouter" },
+    { value: "vendor/one", name: "One", source: "Credits", label: "One" },
+  ]);
+});
+
+test("the @ menu of a chat on the server lists credit rows only, and none for a chat on a key", () => {
+  const managed = { value: "vendor/one", label: "One", provider: "vendor", available: true };
+  const key = { value: "vendor/two", label: "Two", provider: "vendor", byok_provider: "vendor", available: true };
+  const rows = [managed, key] as Parameters<typeof modelMentions>[0];
+  assert.deepEqual(
+    modelMentions(rows, "vendor/one", true, "Credits").map((m) => [m.value, m.source]),
+    [["vendor/one", ""]],
+  );
+  assert.deepEqual(modelMentions(rows, "vendor/two", true, "Credits"), []);
 });

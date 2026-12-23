@@ -1,4 +1,6 @@
-/** The "@" menu's matching and insertion, as in Codex: skills, then files. */
+/** The "@" menu's matching and insertion: models, then skills and files as in Codex. */
+
+import type { ReactNode } from "react";
 
 /** The "@query" the caret sits at the end of, or null when there is none. */
 export function mentionAt(text: string, caret: number): { start: number; query: string } | null {
@@ -72,4 +74,54 @@ export function matchSkills(
     .sort((a, b) => a.r - b.r)
     .slice(0, limit)
     .map((x) => x.skill);
+}
+
+/** A model that the "@" menu lists. */
+export interface ModelMention {
+  /** The model id a request sends. */
+  value: string;
+  name: string;
+  /** Where it runs: its CLI, its saved key or Skynet credits. Empty when the list has one source. */
+  source: string;
+  /** The name its chip shows. */
+  label: string;
+  /** Its row's logo. */
+  icon?: ReactNode;
+}
+
+/**
+ * Models that match the query, name matches first, at most `limit`. An empty
+ * query lists the first `perSource` of each source, so every CLI shows.
+ */
+export function matchModels(
+  models: readonly ModelMention[],
+  query: string,
+  limit = 8,
+  perSource = 2,
+): ModelMention[] {
+  const q = query.toLowerCase();
+  if (!q) {
+    const seen = new Map<string, number>();
+    return models
+      .filter((model) => {
+        const count = seen.get(model.source) ?? 0;
+        seen.set(model.source, count + 1);
+        return count < perSource;
+      })
+      .slice(0, limit);
+  }
+  const rank = (model: ModelMention) => {
+    const name = model.name.toLowerCase();
+    if (name.startsWith(q)) return 0;
+    // "@opus" means "Claude Opus": a later word counts as well as the first.
+    if (name.split(/[\s-]+/).some((word) => word.startsWith(q))) return 1;
+    if (name.includes(q)) return 2;
+    return `${model.source} ${model.value}`.toLowerCase().includes(q) ? 3 : -1;
+  };
+  return models
+    .map((model) => ({ model, r: rank(model) }))
+    .filter((x) => x.r >= 0)
+    .sort((a, b) => a.r - b.r)
+    .slice(0, limit)
+    .map((x) => x.model);
 }

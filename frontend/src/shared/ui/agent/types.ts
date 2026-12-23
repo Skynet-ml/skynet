@@ -38,6 +38,8 @@ export interface AgentMessage {
   hidden?: boolean;
   /** Images, video and audio sent with a user turn; each id is the stored file's id. */
   media?: readonly MediaAttachment[];
+  /** The models a user turn tags, as picked in the "@" menu. */
+  modelTags?: readonly ModelTag[];
   /**
    * The turn's reasoning, one segment per stretch between tool calls or
    * prose, kept on the message so it streams live and earlier turns still show it.
@@ -66,6 +68,14 @@ export interface AgentMessage {
   notices?: readonly ProviderNotice[];
   /** `plan` is a plan-mode turn's proposed plan, which the user can run. */
   proposedPlan?: boolean;
+}
+
+/** A model or CLI that a message tags, so the chat's agent gives it a part of the work. */
+export interface ModelTag {
+  /** The model id a request sends. */
+  value: string;
+  /** The name the chip shows, with its CLI or key when it has one. */
+  label: string;
 }
 
 /** One step of a local CLI's to-do list. */

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { insertMention, matchMentions, matchSkills, mentionAt } from "./file-mentions.ts";
+import { insertMention, matchMentions, matchModels, matchSkills, mentionAt } from "./file-mentions.ts";
 
 const PATHS = ["README.md", "src/triage/classifier.py", "tests/test_classifier.py", "metric.py"];
 
@@ -63,4 +63,38 @@ test("matchSkills ranks name prefix, then name, then description matches", () =>
   );
   assert.deepEqual(matchSkills(SKILLS, "zzz"), []);
   assert.equal(matchSkills(SKILLS, "", 2).length, 2);
+});
+
+const model = (value: string, name: string, source: string) => ({
+  value,
+  name,
+  source,
+  label: `${name} · ${source}`,
+});
+const MODELS = [
+  model("claude-code/opus", "Claude Opus", "Claude Code"),
+  model("claude-code/sonnet", "Claude Sonnet", "Claude Code"),
+  model("claude-code/haiku", "Claude Haiku", "Claude Code"),
+  model("codex-cli/gpt", "GPT-6", "Codex"),
+  model("vendor/coder", "Opal Coder", "Credits"),
+];
+const names = (query: string, limit?: number) =>
+  matchModels(MODELS, query, limit).map((m) => m.name);
+
+test("matchModels lists the first models of every source for an empty query", () => {
+  assert.deepEqual(names(""), ["Claude Opus", "Claude Sonnet", "GPT-6", "Opal Coder"]);
+  assert.equal(names("", 2).length, 2);
+});
+
+test("matchModels ranks a name start, then a later word, then the source", () => {
+  assert.deepEqual(names("op"), ["Opal Coder", "Claude Opus"]);
+  assert.deepEqual(names("cod"), [
+    "Opal Coder",
+    "Claude Opus",
+    "Claude Sonnet",
+    "Claude Haiku",
+    "GPT-6",
+  ]);
+  assert.deepEqual(names("codex"), ["GPT-6"]);
+  assert.deepEqual(names("zzz"), []);
 });

@@ -12,6 +12,7 @@ export {
   MENU_GROUP_LABELS,
   isHostCliModelId,
   menuModelGroup,
+  modelMentions,
   menuPickState,
   type MenuSide,
   ownKeyName,

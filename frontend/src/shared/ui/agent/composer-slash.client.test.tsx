@@ -927,3 +927,40 @@ void test("each attached file's original gets the id of its own draft card (SKY-
     await composer.unmount();
   }
 });
+
+const TAG_MODELS = [
+  { value: "claude-code/opus", name: "Opus 5.5", source: "Claude Code", label: "Opus 5.5 · Claude Code" },
+  { value: "codex-cli/gpt", name: "GPT-6", source: "Codex", label: "GPT-6 · Codex" },
+];
+
+void test("a model picked in the @ menu goes to onPickModel and leaves its plain name", async () => {
+  const picked: string[] = [];
+  const composer = await mount("", false, undefined, ["src/opus.py"], {
+    models: TAG_MODELS,
+    onPickModel: (model) => picked.push(model.value),
+  });
+  await React.act(async () => composer.editor.focus());
+  await composer.type("ask @op");
+  const list = document.querySelector('[aria-label="Models, skills and files"]');
+  const rows = [...(list?.querySelectorAll('[role="option"]') ?? [])].map((r) => r.textContent);
+  assert.equal(rows.length, 2, "the model and the file both match");
+  assert.match(rows[0]!, /Opus 5\.5.*Claude Code/);
+  await composer.press("Enter");
+  assert.equal(composer.value(), "ask Opus 5.5 ");
+  assert.deepEqual(picked, ["claude-code/opus"]);
+  await composer.unmount();
+});
+
+void test("typed text that looks like a tag tags nothing", async () => {
+  const picked: string[] = [];
+  const composer = await mount("", false, undefined, undefined, {
+    models: TAG_MODELS,
+    onPickModel: (model) => picked.push(model.value),
+  });
+  await React.act(async () => composer.editor.focus());
+  await composer.type("ask @GPT-6 now");
+  await composer.press("Enter");
+  assert.deepEqual(composer.sent, ["submit"]);
+  assert.deepEqual(picked, []);
+  await composer.unmount();
+});

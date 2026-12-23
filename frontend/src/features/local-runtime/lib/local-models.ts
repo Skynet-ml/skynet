@@ -20,6 +20,7 @@ import type {
   ModelCatalogResponse,
 } from "@/shared/types/api";
 import type { RunUsageRow } from "@/shared/types/run-usage";
+import type { ModelMention } from "@/shared/ui/agent/file-mentions";
 
 /**
  * The effort an agent request sends with `sent`, the model it resolved for the
@@ -141,6 +142,9 @@ export function ownKeyName(row: CatalogModel): string {
   // modelLabName names model labs, and OpenRouter is no lab.
   return keyNames.get(row) ?? (slug === OPENROUTER_KEY ? "OpenRouter" : modelLabName(slug));
 }
+
+// The CLI's own name behind each row hostCliCatalog made; a registry agent has no other source for it.
+const cliNames = new WeakMap<CatalogModel, string>();
 
 // The OpenRouter key's rows that openRouterKeyCatalog made. Like the custom-endpoint
 // rows they load on their own, so they alone never judge a saved pick.
@@ -309,7 +313,7 @@ export function hostCliCatalog(rows: HostCliModel[]): CatalogModel[] {
     const caps = Array.isArray(row.capabilities) ? row.capabilities : null;
     // A CLI that declares its capabilities but not `effort` takes no effort level.
     const efforts = caps && !caps.includes("effort") ? [] : row.reasoning_efforts;
-    return {
+    const model: CatalogModel = {
       value: row.value,
       label,
       display_name: label,
@@ -322,6 +326,8 @@ export function hostCliCatalog(rows: HostCliModel[]): CatalogModel[] {
       featured: true,
       is_default: index === 0,
     };
+    if (cli) cliNames.set(model, cli);
+    return model;
   });
 }
 
@@ -527,4 +533,43 @@ export function menuPickState(
     !held;
   const hidden = otherSidePick(pick, side) && !held;
   return { unlisted: omitted || hidden, stale: omitted && !hidden };
+}
+
+/**
+ * The models the composer's "@" menu lists, from the model picker's rows. A
+ * tagged model runs as a subagent. A turn on this Mac can run every row. A turn on the
+ * server bills all its calls under one source, so there "@" lists only the
+ * rows on Skynet credits, and none when the chat's own model runs on a key.
+ *
+ * Args:
+ *   rows: The picker's rows (`localMenuModels`, `webMenuModels` or the catalog).
+ *   pick: The chat's model.
+ *   server: Whether the turn runs on the server.
+ *   credits: The name of the Skynet credits group.
+ *
+ * Returns:
+ *   One entry per row that can run, in the picker's order.
+ */
+export function modelMentions(
+  rows: CatalogModel[],
+  pick: string | null,
+  server: boolean,
+  credits: string,
+): ModelMention[] {
+  const parent = rows.find((row) => row.value === pick);
+  if (server && parent?.byok_provider) return [];
+  return rows
+    .filter((row) => row.available !== false && !(server && row.byok_provider))
+    .map((row) => {
+      const cli = cliNames.get(row);
+      const own = cli ?? (row.byok_provider ? ownKeyName(row) : null);
+      const shown = row.display_name?.trim() || row.label;
+      const name = own && shown.endsWith(` · ${own}`) ? shown.slice(0, -` · ${own}`.length) : shown;
+      return {
+        value: localRequestModel(row.value, rows)!,
+        name,
+        source: own ?? (server ? "" : credits),
+        label: own ? `${name} · ${own}` : name,
+      };
+    });
 }
