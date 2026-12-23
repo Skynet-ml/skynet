@@ -236,13 +236,13 @@ function onStorage(event: StorageEvent): void {
   listeners.forEach((listener) => listener());
 }
 
+// Never removed: `cache` lives as long as the page, also while no component subscribes. With an
+// old cache, the next save would erase the choices of another tab. Some node tests have a bare `window`.
+if (typeof window !== "undefined") window.addEventListener?.("storage", onStorage);
+
 function subscribe(listener: () => void): () => void {
-  if (listeners.size === 0) window.addEventListener("storage", onStorage);
   listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-    if (listeners.size === 0) window.removeEventListener("storage", onStorage);
-  };
+  return () => void listeners.delete(listener);
 }
 
 /** The current choices; the component renders again when one changes. */

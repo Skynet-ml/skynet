@@ -339,3 +339,14 @@ test("web push obeys the sound choice that the page stores for the service worke
     Reflect.deleteProperty(globalThis, "caches");
   }
 });
+
+test("a tab with no subscriber takes a change of another tab, and its next save keeps it", () => {
+  assert.equal(prefs.readDevicePrefs().notifySound, true);
+  const other = { sendKey: "mod-enter", reduceMotion: "on", notifySound: false };
+  localStorage.setItem(KEY, JSON.stringify(other));
+  page.dispatchEvent(new dom.window.StorageEvent("storage", { key: KEY }));
+  assert.deepEqual(prefs.readDevicePrefs(), { ...DEFAULT_DEVICE_PREFS, ...other });
+  assert.ok(document.documentElement.hasAttribute("data-reduce-motion"));
+  setDevicePrefs({ chatSize: 16 });
+  assert.deepEqual(JSON.parse(localStorage.getItem(KEY)!), { ...other, chatSize: 16 });
+});
