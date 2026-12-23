@@ -68,7 +68,10 @@ from ..local import app_terminal, cli_update
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
 from ..notifications import configure_notification_preferences, start_notification_hold_sweeper
 from ..registry import ServiceRegistry
+from ..service_gateway.agents.chat_stop import lose_turns
+from ..service_gateway.agents.command_groups import sweep_crashed
 from ..service_gateway.agents.folder_workspace import sweep_stale_copies
+from ..service_gateway.agents.local_command_runner import allow_commands, quit_commands
 from ..service_gateway.embedding_pipeline import (
     backfill_missing_conversation_embeddings,
     purge_orphan_conversation_embeddings,
@@ -565,6 +568,7 @@ def _graceful_shutdown_handler(
         signum: The signal number forwarded by the runtime.
         frame: The current stack frame at signal delivery, or ``None``.
     """
+    lose_turns()
     logger.info("SIGTERM received, stopping worker gracefully")
     if worker:
         worker.stop()
@@ -578,20 +582,22 @@ def _local_stop_handler(
     signum: int,
     frame: FrameType | None,
 ) -> None:
-    """Close the Mac app's shells on a stop signal, then chain to uvicorn's handler.
+    """Close the Mac app's shells and commands on a stop signal, then chain to uvicorn's handler.
 
     Uvicorn waits for open requests before the lifespan ends, and a request can wait on a
     shell for longer than the Mac app waits for the backend. The worker stops in the
     lifespan: a join here would hold that wait back.
 
     Args:
-        loop: The app's event loop. It starts the thread, because a signal handler can
+        loop: The app's event loop. It starts the threads, because a signal handler can
             interrupt code that holds a lock which a thread start needs.
         original_handler: The previously installed handler of the signal.
         signum: The signal number forwarded by the runtime.
         frame: The current stack frame at signal delivery, or ``None``.
     """
-    loop.call_soon_threadsafe(lambda: threading.Thread(target=app_terminal.close_all, daemon=True).start())
+    lose_turns()
+    for end in (app_terminal.close_all, quit_commands):
+        loop.call_soon_threadsafe(threading.Thread(target=end, daemon=True).start)
     if callable(original_handler):
         original_handler(signum, frame)
 
@@ -836,6 +842,7 @@ def create_app(
             tree_compactor, \
             worker
         app_terminal.reopen()
+        allow_commands()
         # Reclaim jobs whose worker lease has expired. Under multi-pod scaling
         # this only fails rows whose ``lease_expires_at`` is in the past — a
         # peer pod's in-flight job is not orphaned and is left alone. The
@@ -845,6 +852,7 @@ def create_app(
         if settings.local_mode:
             # The Mac setup agent's folder copies (SKY-997) do not outlive the app process that made them.
             await asyncio.to_thread(sweep_stale_copies)
+            await asyncio.to_thread(sweep_crashed)
         for problem in oauth_config_problems():
             logger.warning("Connector OAuth misconfigured: %s", problem)
         # ``recover_pending_jobs`` is no longer required for correctness because
@@ -964,6 +972,7 @@ def create_app(
                     signal.signal(sig, original_handler)
             # First, because the Mac app kills a backend that takes too long to stop.
             await asyncio.to_thread(app_terminal.close_all)
+            await asyncio.to_thread(quit_commands)
             await asyncio.to_thread(cli_update.stop_updates)
             # A background judge score needs the app's database to store its outcome, so it ends first.
             with contextlib.suppress(TimeoutError):

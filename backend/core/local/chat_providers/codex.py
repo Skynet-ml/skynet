@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from core.async_tasks import log_failure
 from core.local.chat_providers.base import (
     ApprovalDecision,
     ApprovalKind,
@@ -923,6 +924,8 @@ class CodexChatSession:
             for future in self._waiters.values():
                 if not future.done():
                     future.set_exception(CodexRpcError("the codex app-server stopped"))
+                    # A request whose send fails now never awaits this answer, and asyncio would report it.
+                    future.exception()
             self._events.put_nowait(_EOF)
 
     async def _read_stderr(self) -> None:
@@ -1287,6 +1290,7 @@ class CodexChatSession:
         task = asyncio.create_task(coroutine)
         self._background.add(task)
         task.add_done_callback(self._background.discard)
+        task.add_done_callback(log_failure)
 
     def _on_turn_completed(self, turn: dict[str, Any]) -> None:
         """End the turn (T3's ``turn/completed`` handler).

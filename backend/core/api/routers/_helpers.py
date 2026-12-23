@@ -19,6 +19,7 @@ from typing import Any
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from ...async_tasks import cancel_and_wait
 from ...billing import StripeBillingService
 from ...billing.credential_safety import scrub_model_config
 from ...billing.metering import estimate_run_cents, meter_llm_run
@@ -292,12 +293,12 @@ async def sse_from_events(
             if not done:
                 yield ": keep-alive\n\n"
                 continue
+            # The reader gets a failed step's error, so the ``finally`` must not log it too.
+            step, next_event = next_event, None
             try:
-                event = next_event.result()
+                event = step.result()
             except StopAsyncIteration:
-                next_event = None
                 return
-            next_event = None
             name = event["event"]
             payload = json.dumps(event["data"], ensure_ascii=False, default=str)
             event_id = event.get("id")
@@ -305,7 +306,7 @@ async def sse_from_events(
             yield f"{prefix}event: {name}\ndata: {payload}\n\n"
     finally:
         if next_event is not None:
-            next_event.cancel()
+            await cancel_and_wait(next_event)
 
 
 def strip_api_key(d: dict) -> dict:

@@ -13,7 +13,7 @@ import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import dspy
@@ -22,9 +22,10 @@ import pytest
 from core.config import settings
 from core.local import cli_busy
 from core.local.chat_providers.base import ChatMode, ProviderEvent, SessionConfig, TextDelta, TurnCompleted
-from core.service_gateway.agents import cli_turn, subagents
+from core.service_gateway.agents import cli_turn, local_command_runner, subagents
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.agent_program import AgentProgram
+from core.service_gateway.agents.feedback import FeedbackTarget
 from core.service_gateway.agents.generalist import ApprovalRegistry, WizardState
 from core.service_gateway.agents.subagent_runs import SubagentNotice, SubagentRuns
 from core.service_gateway.agents.subagents import (
@@ -647,7 +648,7 @@ def test_a_helpers_session_resumes_only_while_it_holds_its_finished_tasks(tmp_pa
 async def test_deleting_a_chat_stops_its_running_helper(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A helper has its own session file, but the chat's delete must still reach it."""
     monkeypatch.setattr(cli_turn, "local_workspace", lambda conversation_id: tmp_path / conversation_id)
-    monkeypatch.setattr(cli_turn, "_DELETED_CHATS", set())
+    monkeypatch.setattr(local_command_runner, "_deleted_chats", set())
     started = asyncio.Event()
 
     async def script(_config: SessionConfig, provider: _Provider) -> AsyncIterator[ProviderEvent]:
@@ -667,7 +668,7 @@ async def test_deleting_a_chat_stops_its_running_helper(monkeypatch: pytest.Monk
 
     _install(monkeypatch, script)
     state = cli_turn.helper_session_file(tmp_path / "c-1" / cli_turn.CLI_SESSION_FILE, "a" * 12, 0)
-    running = asyncio.create_task(_helper_turn(tmp_path, state))
+    running = asyncio.create_task(_helper_turn(tmp_path, state, conversation_id="c-1"))
     async with asyncio.timeout(5):
         await started.wait()
         await asyncio.to_thread(cli_turn.end_chat_cli, "c-1")
@@ -843,6 +844,7 @@ async def _tagged_turn(
     routing: SubagentRouting | None = None,
     custom_instructions: str = "",
     tagged: bool = True,
+    target: FeedbackTarget | None = None,
 ) -> dict[str, Any]:
     """Run a Mac app turn on Claude Code whose message tags a Codex model.
 
@@ -860,6 +862,7 @@ async def _tagged_turn(
         routing: The turn's subagent routing, or ``None`` for two host CLI models only.
         custom_instructions: What the user wrote for every chat.
         tagged: Whether the message tags the model.
+        target: The stored chat, or ``None`` for one that is not stored.
 
     Returns:
         What the main CLI got.
@@ -927,8 +930,49 @@ async def _tagged_turn(
         subagent_lm=lambda config: None,
         model_tags=[{"value": "codex-cli/gpt", "label": "GPT"}] if tagged else [],
         custom_instructions=custom_instructions,
+        feedback_target=target,
     )
     return seen
+
+
+async def test_a_deleted_chat_refuses_a_helper_that_starts_late(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The main CLI can call a helper while the user deletes the chat, and nothing would stop that helper."""
+    monkeypatch.setattr(local_command_runner, "_deleted_chats", set())
+    factory = _install(monkeypatch, _events(TextDelta(text="did it"), TurnCompleted(resume_id="s1")))
+    said: list[Any] = []
+
+    async def child(react: Any, **kwargs: Any) -> str:
+        """Run the helper's real turn on the fake CLI.
+
+        Args:
+            react: The helper's program.
+            **kwargs: The turn's options.
+
+        Returns:
+            The report.
+        """
+        kwargs["model"] = "fake/m1"
+        return await cli_turn.run_host_cli_turn(react, **kwargs)
+
+    async def parent(react: Any) -> str:
+        """Delete the chat, then start the helper.
+
+        Args:
+            react: The main turn's program.
+
+        Returns:
+            The reply.
+        """
+        local_command_runner.mark_chat_deleted("c-1")
+        said.append(await asyncio.to_thread(react.tools[SUBAGENT_TOOL], task="look", model="codex-cli/gpt"))
+        return "ok"
+
+    target = FeedbackTarget(cast(Any, None), "alice", "c-1", None)
+    await _tagged_turn(monkeypatch, tmp_path, "ask GPT", parent, child, target=target)
+    assert "did it" not in str(said)
+    assert not any(session.configs for session in factory.sessions)
 
 
 async def test_the_main_cli_gets_the_tags_in_front_of_the_message(

@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
+import { BACKGROUND_STATES, BackgroundStateLabel, FactDot } from "@/shared/ui/agent/background-state";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
 import {
   hasSubagentModel,
@@ -12,7 +13,7 @@ import {
   type SubagentFallback,
 } from "@/shared/ui/agent/subagent-model";
 import type { ActivityKind } from "@/shared/lib/activity-summary";
-import { subagentEnd, transcriptOf, type SubagentItem } from "@/shared/lib/subagent-transcript";
+import { backgroundOf, subagentEnd, transcriptOf, type SubagentItem } from "@/shared/lib/subagent-transcript";
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 import { cancelJob } from "@/shared/lib/api";
 import { parseSourceKey, type ApiSource } from "@/shared/lib/api-route";
@@ -36,7 +37,7 @@ import { openPaneTab, type TabContext, type TabProps, type TabView } from "./reg
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 // The chat panel lists its background shell commands with this, and publishes them here.
-export { stableShellLister } from "../lib/background-tasks";
+export { listBackgroundShells, stableShellLister, worksInBackground } from "../lib/background-tasks";
 
 /** One subagent call of the chat, with its own calls. */
 export type SubagentEntry = SubagentItem;
@@ -65,6 +66,8 @@ export interface SubagentsSource {
   defaults?: SubagentFallback;
   /** The chat's shell commands that run in the background, newest first. */
   shells?: readonly BackgroundShell[];
+  /** A shell command's full text and last output, in the chat's own command box. */
+  renderShell?: (shell: BackgroundShell) => React.ReactNode;
 }
 
 let current: SubagentsSource | null = null;
@@ -106,7 +109,7 @@ export function useSubagents(): SubagentsSource | null {
   );
 }
 
-export type SubagentStatus = "running" | "done" | "failed" | "stopped";
+export type SubagentStatus = BackgroundState;
 
 /** What a subagent's row and header show. */
 export interface SubagentInfo {
@@ -159,10 +162,10 @@ export function subagentInfo(entry: SubagentEntry, now: number): SubagentInfo {
   const { status, endedAt } = subagentEnd(call);
   const end = status === "running" ? Math.max(now, call.startedAt) : endedAt;
   const last = children.at(-1);
-  // A stopped subagent's result is the backend's English stop report; the status label says it.
+  // A stopped or lost subagent's result is the backend's English report of that; the status label says it.
   // A background subagent's result is the CLI's launch text, not a report.
   const result =
-    status !== "stopped" && payload.background !== true && typeof payload.result === "string"
+    status !== "stopped" && status !== "lost" && payload.background !== true && typeof payload.result === "string"
       ? firstLine(payload.result)
       : "";
   return {
@@ -191,7 +194,8 @@ export function subagentInfo(entry: SubagentEntry, now: number): SubagentInfo {
  */
 export function subagentMessages(entry: SubagentEntry): AgentMessage[] {
   const { call, children } = entry;
-  const running = subagentEnd(call).status === "running";
+  const { status } = subagentEnd(call);
+  const running = status === "running";
   const messages: AgentMessage[] = [{ role: "user", content: subagentInfo(entry, 0).task }];
   let cur: AgentMessage = { role: "assistant", content: "", toolCalls: [], thinkingSegments: [] };
   let placed = 0;
@@ -221,7 +225,7 @@ export function subagentMessages(entry: SubagentEntry): AgentMessage[] {
   });
   place(children.length);
   const result =
-    call.payload?.stopped !== true && call.payload?.background !== true && typeof call.payload?.result === "string"
+    status !== "stopped" && status !== "lost" && call.payload?.background !== true && typeof call.payload?.result === "string"
       ? call.payload.result.trim()
       : "";
   if (!running && result && cur.content.trim() !== result) {
@@ -268,43 +272,24 @@ function useNow(running: boolean): number {
   return now;
 }
 
-const STATUS_LABEL: Record<SubagentStatus, MessageKey> = {
-  running: "agent.subagents.status.running",
-  done: "agent.subagents.status.done",
-  failed: "agent.subagents.status.failed",
-  stopped: "agent.subagents.status.stopped",
-};
+const WAITING_LABEL: MessageKey = "sidebar.chats.status_waiting";
+
+/** The words for a state; a subagent that waits for the user says so, as a chat row does. */
+function StateLabel({ state, waiting, reason }: { state: BackgroundState; waiting?: boolean; reason: string | null }) {
+  if (waiting) return <span data-state-label={state}>{msg(WAITING_LABEL)}</span>;
+  return <BackgroundStateLabel state={state} reason={reason} />;
+}
 
 // The same status colors as optimization and chat rows: a running subagent shows the
 // working arc, an ended one a plain dot in its status color.
-const STATUS_COLOR: Record<Exclude<SubagentStatus, "running">, string> = {
-  done: "var(--status-success)",
-  failed: "var(--status-failed)",
-  stopped: "var(--status-cancelled)",
-};
-
-/** The words for a state; a subagent that waits for the user says so, as a chat row does. */
-function stateLabel(state: BackgroundState, waiting = false): string {
-  return msg(waiting ? "sidebar.chats.status_waiting" : STATUS_LABEL[state]);
-}
-
 function StatusDot({ status, waiting }: { status: SubagentStatus; waiting?: boolean }) {
   return (
     <span data-status={status} data-waiting={waiting || undefined} className="inline-flex shrink-0">
       <SidebarRowStatusMark
         status={waiting ? "question" : status === "running" ? "working" : null}
-        label={stateLabel(status, waiting)}
-        color={status === "running" ? undefined : STATUS_COLOR[status]}
+        label={msg(waiting ? WAITING_LABEL : BACKGROUND_STATES[status].label)}
+        color={status === "running" ? undefined : BACKGROUND_STATES[status].color}
       />
-    </span>
-  );
-}
-
-/** A quiet middle dot between a row's facts. */
-function Dot() {
-  return (
-    <span aria-hidden="true" className="shrink-0 text-muted-foreground/50">
-      ·
     </span>
   );
 }
@@ -352,18 +337,20 @@ function RowFacts({
   waiting,
   elapsed,
   format,
+  reason = null,
 }: {
   state: BackgroundState;
   waiting?: boolean;
   elapsed: number | null;
   format: (ms: number) => string;
+  reason?: string | null;
 }) {
   return (
     <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-      <span data-state-label={state}>{stateLabel(state, waiting)}</span>
+      <StateLabel state={state} waiting={waiting} reason={reason} />
       {elapsed !== null && (
         <>
-          <Dot />
+          <FactDot />
           <span data-elapsed className="tabular-nums">
             {format(elapsed)}
           </span>
@@ -401,7 +388,13 @@ function SubagentRow({
           <span data-name className="min-w-0 flex-1 truncate font-medium">
             {info.name}
           </span>
-          <RowFacts state={info.status} waiting={waiting} elapsed={info.elapsedMs} format={source.formatElapsed} />
+          <RowFacts
+            state={info.status}
+            waiting={waiting}
+            elapsed={info.elapsedMs}
+            format={source.formatElapsed}
+            reason={backgroundOf(entry.call).reason}
+          />
         </span>
         {detail && (
           <span data-detail className="truncate ps-3.5 text-xs text-muted-foreground">
@@ -421,7 +414,7 @@ function SubagentRow({
   );
 }
 
-/** A shell command's or an optimization's row. Only a row with `onStop` shows Stop. */
+/** A shell command's or an optimization's row. Only a row with `onStop` shows Stop; `children` open under it. */
 function TaskRow({
   id,
   kind,
@@ -429,7 +422,9 @@ function TaskRow({
   state,
   elapsed,
   format,
+  reason,
   onStop,
+  children,
 }: {
   id: string;
   kind: Exclude<BackgroundKind, "subagent">;
@@ -437,17 +432,38 @@ function TaskRow({
   state: BackgroundState;
   elapsed: number | null;
   format: (ms: number) => string;
+  reason?: string | null;
   onStop?: () => void;
+  children?: React.ReactNode;
 }) {
+  const [open, setOpen] = React.useState(false);
+  const nameClass = "min-w-0 flex-1 truncate font-medium";
   return (
-    <li data-task={id} className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent/50">
+    <li data-task={id} className="flex flex-wrap items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent/50">
       <StatusDot status={state} />
       <KindIcon kind={kind} />
-      <span data-name className="min-w-0 flex-1 truncate font-medium">
-        {name}
-      </span>
-      <RowFacts state={state} elapsed={elapsed} format={format} />
+      {children ? (
+        <button
+          type="button"
+          data-name
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+          className={`${nameClass} cursor-pointer text-start`}
+        >
+          {name}
+        </button>
+      ) : (
+        <span data-name className={nameClass}>
+          {name}
+        </span>
+      )}
+      <RowFacts state={state} elapsed={elapsed} format={format} reason={reason} />
       {state === "running" && onStop && <StopButton name={name} onStop={onStop} />}
+      {open && children && (
+        <div data-command className="min-w-0 basis-full">
+          {children}
+        </div>
+      )}
     </li>
   );
 }
@@ -547,9 +563,10 @@ function BackgroundList({
   const cancel = (id: string) => cancelJob(id, apiSource).then(refresh, refresh);
   const canStop = (row: BackgroundRow) =>
     row.state === "running" &&
-    (row.kind === "optimization" || (row.kind === "subagent" && source !== null && source.canStop(row.entry.call)));
+    (row.kind === "optimization" ||
+      (source !== null && (row.kind === "shell" || source.canStop(row.entry.call))));
   const stopAll = () => {
-    if (active.some((r) => r.kind === "subagent" && canStop(r))) source?.stopAll();
+    if (active.some((r) => r.kind !== "optimization" && canStop(r))) source?.stopAll();
     for (const row of active) if (row.kind === "optimization") void cancel(row.id);
   };
   const render = (row: BackgroundRow) => {
@@ -565,7 +582,11 @@ function BackgroundList({
           state={row.state}
           elapsed={elapsedMs(row.shell.startedAt, row.shell.endedAt, row.state === "running", now)}
           format={format}
-        />
+          reason={row.shell.reason}
+          onStop={() => source?.stop(row.id)}
+        >
+          {source?.renderShell?.(row.shell)}
+        </TaskRow>
       );
     return (
       <TaskRow
@@ -646,18 +667,21 @@ function SubagentDetail({
           </span>
           <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
             <span data-status-label={info.status} className="inline-flex shrink-0 items-center gap-1.5">
-              <StatusDot status={info.status} waiting={waiting} />
-              <span aria-hidden="true">{stateLabel(info.status, waiting)}</span>
+              {/* The label reads the state out; the dot's own name would say it twice. */}
+              <span aria-hidden="true" className="inline-flex">
+                <StatusDot status={info.status} waiting={waiting} />
+              </span>
+              <StateLabel state={info.status} waiting={waiting} reason={backgroundOf(entry.call).reason} />
             </span>
             {info.elapsedMs !== null && (
               <>
-                <Dot />
+                <FactDot />
                 <span className="shrink-0 tabular-nums">{source.formatElapsed(info.elapsedMs)}</span>
               </>
             )}
             {hasSubagentModel(info, source.defaults?.(entry.call.id)) && (
               <>
-                <Dot />
+                <FactDot />
                 <SubagentModelChip model={info} fallback={source.defaults?.(entry.call.id)} />
               </>
             )}

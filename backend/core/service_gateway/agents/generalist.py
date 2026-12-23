@@ -39,6 +39,7 @@ import inspect
 import json
 import logging
 import re
+import shutil
 import tempfile
 import threading
 import time
@@ -62,6 +63,7 @@ from sqlalchemy.orm import Session
 from ...api.interview_model import interview_model_id
 from ...api.model_catalog import agent_model_id, catalog_snapshot
 from ...api.suggest_model import byok_suggest_model
+from ...async_tasks import log_failure
 from ...billing.model_dispatch import BYOK_FUNDS_EXHAUSTED
 from ...brand import APP_NAME
 from ...config import settings
@@ -105,6 +107,7 @@ from .attachment_sandbox import (
     write_local_chat_files,
 )
 from .auto_review import AutoReviewer
+from .background_calls import command_end_saver, command_notices_block, command_tables
 from .browser_tools import READ_TOOLS as BROWSER_READ_TOOLS
 from .browser_tools import browser_needs_approval, browser_tools, read_control
 from .cli_turn import (
@@ -141,6 +144,7 @@ from .host_shell import (
     scratch_host_runner,
     use_folder_tool,
 )
+from .local_command_runner import chat_deleted
 from .mcp_connector_tools import ConnectorToolset, account_connector_tools
 from .pi_bridge import PI_CONTEXT_WINDOW, turn_stopped
 from .pi_react import run_react_turn_on_pi
@@ -194,6 +198,7 @@ from .subagents import (
     HelperThread,
     PlanLimits,
     SubagentRouting,
+    get_subagent_stops,
     helpers_note,
     subagent_instructions,
     subagent_tool,
@@ -1077,6 +1082,9 @@ def _cli_folder(wizard_state: WizardState, target: FeedbackTarget | None) -> tup
     Returns:
         The picked folder, else the chat's scratch folder (``None`` for a chat that
         is not stored), and the session file (``None`` for a chat that is not stored).
+
+    Raises:
+        TurnInterruptedError: When the chat was deleted.
     """
     folder = (
         str(wizard_state.get("repo_path") or "") if wizard_state.get("repo_provider") == LOCAL_REPO_PROVIDER else ""
@@ -1088,6 +1096,10 @@ def _cli_folder(wizard_state: WizardState, target: FeedbackTarget | None) -> tup
     if picked is None:
         picked = cli_scratch_folder(target.conversation_id)
         picked.mkdir(parents=True, exist_ok=True)
+    if chat_deleted(target.conversation_id):
+        # Checked after the folder is made: a delete that ran in between removed it too early.
+        shutil.rmtree(local_workspace(target.conversation_id), ignore_errors=True)
+        raise TurnInterruptedError("")
     return picked, local_workspace(target.conversation_id) / CLI_SESSION_FILE
 
 
@@ -6352,6 +6364,14 @@ async def _drive_generalist_agent(
                 if not file_tools:
                     file_tools = command_tools(runner)
                 files_prompt = f"{files_prompt}\n\n{REPO_CHECKOUT_PROMPT}" if files_prompt else REPO_CHECKOUT_PROMPT
+        if feedback_target is not None:
+            save_end = command_end_saver(feedback_target.engine, feedback_target.conversation_id, emit)
+            # On the web a Stop can reach another worker, which stores it for the one that runs the command.
+            stops, owner = get_subagent_stops(), feedback_target.username
+            for table in command_tables(feedback_target.conversation_id):
+                table.save_end = save_end
+                table.stop_asked = None if settings.local_mode else partial(stops.see_stored_stop, owner=owner)
+                table.stop_taken = None if settings.local_mode else partial(stops.take_stored_stop, owner=owner)
         # A subagent gets no folder request tool, so it gets the files prompt without the request.
         subagent_files_prompt = files_prompt
         # A Mac plain chat with no picked folder asks for one only when the task needs the user's files.
@@ -6533,12 +6553,9 @@ async def _drive_generalist_agent(
             Returns:
                 The CLI's reply, or the reply so far when the user cancels an approval.
             """
-            cwd, chat_file = await cli_folder()
             done = len(thread.earlier)
-            # Its own session file: the subagent never takes the chat's session or its lock.
-            state_file = (
-                await asyncio.to_thread(helper_session_file, chat_file, thread.helper, done) if chat_file else None
-            )
+            chat_id = feedback_target.conversation_id if feedback_target else None
+            state_file: Path | None = None
 
             async def mark(refused: bool = False) -> None:
                 """Count this task in the helper's session, so the next task resumes it.
@@ -6547,9 +6564,15 @@ async def _drive_generalist_agent(
                     refused: Whether the task ended before its CLI started.
                 """
                 if state_file is not None:
-                    await asyncio.to_thread(mark_helper_done, state_file, done + 1, refused=refused)
+                    await asyncio.to_thread(
+                        mark_helper_done, state_file, done + 1, refused=refused, conversation_id=chat_id
+                    )
 
             try:
+                cwd, chat_file = await cli_folder()
+                if chat_file is not None:
+                    # Its own session file: the subagent never takes the chat's session or its lock.
+                    state_file = await asyncio.to_thread(helper_session_file, chat_file, thread.helper, done)
                 report = await run_host_cli_turn(
                     program,
                     model=model,
@@ -6571,6 +6594,8 @@ async def _drive_generalist_agent(
                     ],
                     fields={"task": task},
                     state_file=state_file,
+                    # So a delete of the chat ends this helper, or refuses it.
+                    conversation_id=chat_id,
                     emit=child_emit,
                     approve=cli_approve,
                     owner=approval_owner,
@@ -6762,7 +6787,10 @@ async def _drive_generalist_agent(
             else None
         )
         # Reading the notices takes them, so a turn that cannot show them leaves them for the next chat turn.
-        notices = "" if bare else await asyncio.to_thread(job_notices_block, feedback_target)
+        notices = ""
+        if not bare:
+            notices = await asyncio.to_thread(job_notices_block, feedback_target)
+            notices += command_notices_block(feedback_target.conversation_id if feedback_target else None)
         ended = subagent_notices(subagents.notices) if subagents is not None and has_subagents else ""
         inputs = {
             "wizard_state": json.dumps(screen_snapshot(wizard_state), ensure_ascii=False),
@@ -6784,6 +6812,7 @@ async def _drive_generalist_agent(
                     history=chat_history,
                     fields={k: inputs[k] for k in ("wizard_state", "reply_language", "user_message")},
                     state_file=state_file,
+                    conversation_id=feedback_target.conversation_id if feedback_target else None,
                     emit=emit,
                     approve=cli_approve,
                     owner=approval_owner,
@@ -7272,6 +7301,7 @@ async def run_generalist_agent(
     )
     if turn_context is not None:
         turn_context.task = drive_task
+    getter: asyncio.Task[dict] | None = None
     try:
         while not drive_task.done() or not out_queue.empty():
             getter = asyncio.create_task(out_queue.get())
@@ -7309,6 +7339,10 @@ async def run_generalist_agent(
             ev = out_queue.get_nowait()
             if ev.get("event") == "thinking_summary":
                 yield ev
+    except (asyncio.CancelledError, GeneratorExit):
+        # The stream ends first, so nobody awaits the loop's own end.
+        drive_task.add_done_callback(log_failure)
+        raise
     except ServiceError as exc:
         yield {"event": "error", "data": _service_error_payload(exc)}
     except Exception as exc:
@@ -7322,4 +7356,6 @@ async def run_generalist_agent(
             turn_context.stop()
         else:
             drive_task.cancel()
+        if getter is not None:
+            getter.cancel()
         summaries.cancel()

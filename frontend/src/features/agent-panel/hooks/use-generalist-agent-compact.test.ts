@@ -35,6 +35,7 @@ const stubs: Record<string, string> = {
     "export const confirmGeneralistApproval = async () => true;" +
     "export const submitUserInput = async () => true;" +
     "export const stopCliSubagent = async () => 'cancelled';" +
+    "export const stopTurn = async () => {};" +
     "export const prewarmHostCli = async () => {};",
   "../lib/chat-media":
     "export const deleteChatMedia = async (id) => void globalThis.deletedTestMedia?.push(id);",
@@ -52,6 +53,10 @@ registerHooks({
         shortCircuit: true,
         url: `data:text/javascript,${encodeURIComponent(stubs[specifier])}`,
       };
+    }
+    // The hook takes only these helpers from the tab, which node cannot load as a .tsx file.
+    if (specifier === "@/features/artifacts/tabs/subagents-tab") {
+      return { shortCircuit: true, url: new URL("features/artifacts/lib/background-tasks.ts", src).href };
     }
     const base = specifier.startsWith("@/")
       ? new URL(specifier.slice(2), src)

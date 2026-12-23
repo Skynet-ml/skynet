@@ -635,6 +635,8 @@ class MuseChatSession:
             for future in self._waiters.values():
                 if not future.done():
                     future.set_exception(MuseRpcError("muse stopped"))
+                    # A request whose send fails now never awaits this answer, and asyncio would report it.
+                    future.exception()
             self._events.put_nowait(_EOF)
 
     async def _read_stderr(self) -> None:

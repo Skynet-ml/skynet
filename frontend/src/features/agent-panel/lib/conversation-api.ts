@@ -48,6 +48,8 @@ export interface ConversationSummary {
   activity?: ConversationActivity;
   /** When the user last read the chat, on any device; null when never, absent when not read yet. */
   lastSeenAt?: string | null;
+  /** How many commands and CLI tasks still run after their tool call; absent when none do. */
+  backgroundRunning?: number;
 }
 
 export type ConversationActivity = "idle" | "working" | "waiting";
@@ -67,6 +69,7 @@ interface RawSummary {
   workspace?: unknown;
   activity?: unknown;
   last_seen_at?: string | null;
+  background_running?: number;
 }
 
 interface RawMessage {
@@ -111,6 +114,7 @@ export function toSummary(raw: RawSummary, source: ApiSource = "local"): Convers
       ? { activity: raw.activity }
       : {}),
     ...(raw.last_seen_at !== undefined ? { lastSeenAt: raw.last_seen_at } : {}),
+    ...(raw.background_running ? { backgroundRunning: raw.background_running } : {}),
   };
 }
 

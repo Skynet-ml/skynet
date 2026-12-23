@@ -18,6 +18,7 @@ from typing import Any
 import httpx
 import pytest
 
+from ...api.tests.turn_ends import quiet_background
 from .. import cli_busy, cli_update
 from ..chat_providers import acp_registry, registry
 
@@ -396,6 +397,28 @@ async def test_a_failed_update_gives_a_reason_without_secrets(home: Path, monkey
     assert result["reason"] == "npm_token=*** https://***@host.test/x *** no space in ~/x"
 
 
+@pytest.mark.parametrize("broken", ["_download_size", "_plan"])
+async def test_an_unexpected_failure_is_logged_once(
+    broken: str, home: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A failed update is one error and frees the CLI; a failed size read is a warning and the update goes on."""
+
+    def fail(*_args: Any) -> None:
+        """Fail in a way that the module does not handle."""
+        raise RuntimeError("unexpected")
+
+    _find(monkeypatch, fx=_fx(home, 'sleep 0.3; printf 1.1.0 > "$V"'))
+    _newest(monkeypatch, "1.1.0")
+    monkeypatch.setattr(cli_update, broken, fail)
+    lost = "A task that nobody waits for any more failed"
+    async with quiet_background(caplog) as expected:
+        expected += [lost] if broken == "_plan" else []
+        await cli_update.start_update("fx")
+        await _until(lambda: not cli_busy.is_updating("fx"))
+    assert cli_update.read_update("fx")["status"] == ("error" if broken == "_plan" else "updated")
+    assert [record.message for record in caplog.records].count(lost) == 1
+
+
 async def test_an_update_that_changes_nothing_is_not_a_success(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Exit code 0 with the old version is ``unchanged``, and the updater's words explain it."""
     _find(monkeypatch, fx=_fx(home, "echo updates are off"))
@@ -429,7 +452,7 @@ async def test_a_claude_update_stops_the_kept_processes(
         """Record the version that is installed at the stop."""
         stopped.append(version.read_text(encoding="utf-8"))
 
-    monkeypatch.setattr(cli_update, "stop_kept_clis", stop)
+    monkeypatch.setattr(cli_update, "retire_kept_clis", stop)
     await cli_update.start_update("claude-code")
     assert (await _finish("claude-code"))["version"] == new
     assert stopped == [new] * stops
@@ -493,7 +516,7 @@ async def test_a_busy_cli_is_not_updated(home: Path, monkeypatch: pytest.MonkeyP
     _find(monkeypatch, fx=_fx(home, "touch ran"))
     with cli_busy.turn("fx"):
         assert (await cli_update.start_update("fx"))["status"] == "busy"
-    monkeypatch.setattr(cli_update, "open_background_calls", lambda: {"task"})
+    monkeypatch.setattr(cli_update, "kept_cli_works", lambda: True)
     assert (await cli_update.start_update("claude-code"))["status"] == "busy"
     assert cli_update._tasks == set()
     assert cli_update.read_update("fx")["status"] == "idle"
