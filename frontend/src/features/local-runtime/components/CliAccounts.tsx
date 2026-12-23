@@ -34,6 +34,7 @@ import { Input } from "@/shared/ui/primitives/input";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { SETTINGS_DESCRIPTION_CLASS, SettingsHeading } from "@/shared/ui/settings-row";
 import {
+  accountLogin,
   addCliAccount,
   cliAccountName,
   cliAccountSignedIn,
@@ -44,7 +45,7 @@ import {
 } from "../hooks/use-cli-accounts";
 import { useHostCliProviders } from "../hooks/use-host-cli-providers";
 import type { HostCliProvider } from "../lib/add-provider";
-import { ACCOUNTS_CHANGED_EVENT, FIRST_ACCOUNT, accountErrorKey, type CliAccount } from "../lib/cli-accounts";
+import { FIRST_ACCOUNT, accountErrorKey, type CliAccount, tellAccountsChanged } from "../lib/cli-accounts";
 import { HostLoginTerminal } from "./HostLoginTerminal";
 
 const NAME_MAX_LENGTH = 64;
@@ -306,7 +307,7 @@ function AccountRow({
             provider={{
               ...provider,
               // The sign-in needs the account's id: the plain CLI id has no sign-in command.
-              id: `${provider.id}@${account.id}`,
+              id: accountLogin(provider.id, account.id),
               label: first ? provider.label : name,
               // The plain command would sign the first account in, so the terminal offers no copy of it.
               login_command: first ? provider.login_command : null,
@@ -315,7 +316,7 @@ function AccountRow({
               askAgain();
               backToView();
               // The chat behind Settings offers accounts and Codex models by their sign-in state.
-              window.dispatchEvent(new Event(ACCOUNTS_CHANGED_EVENT));
+              tellAccountsChanged(accountLogin(provider.id, account.id), true);
             }}
           />
           <Button variant="ghost" size="xs" className="w-fit" onClick={backToView}>

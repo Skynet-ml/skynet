@@ -15,7 +15,7 @@ registerHooks({
 });
 
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-const { accountErrorKey, carriedAccounts, chatAccount, codexAccountOf, pickedCliAccount } = await import("./cli-accounts.ts");
+const { accountErrorKey, carriedAccounts, chatAccount, codexAccountOf, noteSignIn, pickedCliAccount } = await import("./cli-accounts.ts");
 
 const account = (id: string, extra = {}) => ({ id, name: id, default: false, paused: false, ...extra });
 const data = (chat: Record<string, string> = {}): CliAccounts => ({
@@ -101,4 +101,28 @@ test("a chat that moves keeps its accounts and marks the ones that are not known
   });
   assert.deepEqual(carriedAccounts(null, { "claude-code": "work" }, "c1"), { "claude-code": "work", "codex-cli": "" });
   assert.deepEqual(carriedAccounts(null, {}, null), {});
+});
+
+test("a full or blocked session storage still tells a change once", () => {
+  let events = 0;
+  let stored: string | null = null;
+  let full = false;
+  const sessionStorage = {
+    getItem: () => stored,
+    setItem: (_key: string, value: string) => {
+      if (full) throw new Error("full");
+      stored = value;
+    },
+  };
+  Object.assign(globalThis, { window: { sessionStorage, dispatchEvent: () => (events += 1) } });
+  try {
+    noteSignIn("claude-code@work", false);
+    full = true;
+    for (let read = 0; read < 3; read += 1) noteSignIn("claude-code@work", true);
+    assert.equal(events, 1);
+    noteSignIn("codex-cli@work", true);
+    assert.equal(events, 1);
+  } finally {
+    Reflect.deleteProperty(globalThis, "window");
+  }
 });

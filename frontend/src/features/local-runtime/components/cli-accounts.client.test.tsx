@@ -3,7 +3,7 @@
  * through jiti inside `npm run test:unit`.
  */
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { after, afterEach, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -61,6 +61,7 @@ const { CliAccountsSection } = await import("./CliAccounts");
 const { act } = React;
 
 after(() => dom.window.close());
+afterEach(() => dom.window.sessionStorage.clear());
 
 const cli = (id: string, name: string, installed = true): HostCliProvider => ({
   id,
@@ -403,5 +404,59 @@ void test("a finished sign-in tells the rest of the app", async () => {
     loginRefusal = "start_failed";
     window.removeEventListener("skynet:cli-accounts-changed", count);
     await view.unmount();
+  }
+});
+
+/** Count the accounts events while `run` runs. */
+async function countChanges(run: (changes: () => number) => Promise<void>) {
+  let changes = 0;
+  const count = () => changes++;
+  window.addEventListener("skynet:cli-accounts-changed", count);
+  try {
+    await run(() => changes);
+  } finally {
+    window.removeEventListener("skynet:cli-accounts-changed", count);
+  }
+}
+
+void test("a sign-in that ended over a page reload tells the rest of the app once", async () => {
+  await countChanges(async (changes) => {
+    const before = await mount([first, work], { first: true, work: false });
+    await before.unmount();
+    for (let load = 0; load < 2; load += 1) {
+      const view = await mount([first, work], { first: true, work: true });
+      assert.match(view.row("work")?.textContent ?? "", /Signed in/);
+      await view.unmount();
+      assert.equal(changes(), 1);
+    }
+  });
+});
+
+void test("a first load tells the rest of the app nothing", async () => {
+  await countChanges(async (changes) => {
+    const view = await mount([first, { ...work, id: "other" }, work], { first: true, other: false });
+    await view.unmount();
+    assert.equal(changes(), 0);
+  });
+});
+
+void test("a sign-out and a removal each tell the rest of the app once, also on the next load", async () => {
+  for (const [item, refuse] of [["Sign out"], ["Remove"], ["Remove", "trash_failed"]] as const) {
+    window.sessionStorage.clear();
+    await countChanges(async (changes) => {
+      const signedIn: Record<string, boolean> = { first: true, work: true };
+      const view = await mount([first, work], signedIn, refuse);
+      await view.openMenu("Work");
+      signedIn.work = false;
+      await view.pick(item);
+      const dialog = document.querySelector('[role="alertdialog"], [role="dialog"]');
+      const confirm = [...(dialog?.querySelectorAll("button") ?? [])].find((b) => b.textContent === item);
+      await act(async () => confirm?.click());
+      await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+      assert.equal(view.sent.length, 1, item);
+      await view.unmount();
+      await (await mount([first, work], signedIn)).unmount();
+      assert.equal(changes(), 1, `${item} ${refuse ?? ""}`);
+    });
   }
 });

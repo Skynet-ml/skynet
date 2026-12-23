@@ -23,6 +23,51 @@ export interface CliAccounts {
 /** Fires after a change, so that every open list loads the accounts again. */
 export const ACCOUNTS_CHANGED_EVENT = "skynet:cli-accounts-changed";
 
+const SIGN_INS_KEY = "skynet.cliSignIns";
+// Takes over when the window's session storage is blocked or full; a page reload then loses it.
+let memory: Record<string, boolean> | null = null;
+
+function knownSignIns(): Record<string, boolean> {
+  if (memory) return memory;
+  try {
+    return JSON.parse(window.sessionStorage.getItem(SIGN_INS_KEY) ?? "{}") as Record<string, boolean>;
+  } catch {
+    return {};
+  }
+}
+
+/** Keep the last known state of a sign-in, over a page reload too; undefined forgets it. */
+function keepSignIn(login: string, usable: boolean | undefined): void {
+  const known = { ...knownSignIns(), [login]: usable } as Record<string, boolean>;
+  if (!memory) {
+    try {
+      window.sessionStorage.setItem(SIGN_INS_KEY, JSON.stringify(known));
+      return;
+    } catch {
+      // The old stored state would look like a change at each read.
+    }
+  }
+  memory = known;
+}
+
+/** Tell every open list about a change that the app made, and keep the state it left `login` in. */
+export function tellAccountsChanged(login?: string, usable?: boolean): void {
+  if (login) keepSignIn(login, usable);
+  window.dispatchEvent(new Event(ACCOUNTS_CHANGED_EVENT));
+}
+
+/**
+ * Take the answer of a sign-in check. Every check comes here, so a change that no open screen
+ * saw, such as a sign-in that ended during a page reload, still reaches every open list, once.
+ * The first answer about a sign-in only learns its state.
+ */
+export function noteSignIn(login: string, usable: boolean): void {
+  const before = knownSignIns()[login];
+  if (before === usable) return;
+  if (before === undefined) keepSignIn(login, usable);
+  else tellAccountsChanged(login, usable);
+}
+
 /** The id of the account that uses the CLI's own folder. */
 export const FIRST_ACCOUNT = "first";
 

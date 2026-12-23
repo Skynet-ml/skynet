@@ -14,6 +14,8 @@ import {
   type CliAccount,
   type CliAccounts,
   codexAccountOf,
+  noteSignIn,
+  tellAccountsChanged,
 } from "../lib/cli-accounts";
 import { hostCliProvider } from "../lib/local-models";
 
@@ -43,12 +45,21 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   throw new CliAccountError(typeof body?.detail === "string" ? body.detail : "failed", res.status);
 }
 
-/** Run a change, then tell every open list to load again, also after a change that failed halfway. */
-async function change<T>(path: string, init: RequestInit): Promise<T> {
+/** The name of an account's sign-in, as the sign-in terminal and the kept states use it. */
+export const accountLogin = (provider: string, id: string) => `${provider}@${id}`;
+
+/**
+ * Run a change, then tell every open list to load again, also after a change that failed halfway.
+ * `signsOut` is the sign-in that the change ends; after a failure its state is not known.
+ */
+async function change<T>(path: string, init: RequestInit, signsOut?: string): Promise<T> {
+  let usable: false | undefined;
   try {
-    return await call<T>(path, init);
+    const body = await call<T>(path, init);
+    usable = false;
+    return body;
   } finally {
-    window.dispatchEvent(new Event(ACCOUNTS_CHANGED_EVENT));
+    tellAccountsChanged(signsOut, usable);
   }
 }
 
@@ -75,17 +86,27 @@ export async function updateCliAccount(
 
 /** Sign an account out through its CLI. */
 export async function signOutCliAccount(provider: string, id: string): Promise<void> {
-  await change(`${accountPath(provider, id)}/logout`, { method: "POST" });
+  await change(`${accountPath(provider, id)}/logout`, { method: "POST" }, accountLogin(provider, id));
 }
 
 /** Sign an account out and move its folder to the Trash. */
 export async function removeCliAccount(provider: string, id: string): Promise<void> {
-  await change(accountPath(provider, id), { method: "DELETE" });
+  await change(accountPath(provider, id), { method: "DELETE" }, accountLogin(provider, id));
 }
 
 /** Whether an account is signed in; null when its CLI does not say. */
 export async function cliAccountSignedIn(provider: string, id: string): Promise<boolean | null> {
-  return (await call<{ signed_in: boolean | null }>(`${accountPath(provider, id)}/status`)).signed_in;
+  const login = accountLogin(provider, id);
+  try {
+    const { signed_in } = await call<{ signed_in: boolean | null }>(`${accountPath(provider, id)}/status`);
+    // The limit card also offers an account whose CLI does not say.
+    noteSignIn(login, signed_in !== false);
+    return signed_in;
+  } catch (error) {
+    // The limit card does not offer this account now, so the next good answer must reach it.
+    noteSignIn(login, false);
+    throw error;
+  }
 }
 
 /** The accounts, and the ones `chat` uses. A chat that the server lost has a list but no known account. */

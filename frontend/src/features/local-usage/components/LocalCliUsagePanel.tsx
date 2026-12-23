@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { motion, useReducedMotion } from "motion/react";
 
 import type { CliProvider } from "@/features/billing";
-import { ACCOUNTS_CHANGED_EVENT, cliLabel } from "@/features/local-runtime";
+import { cliLabel, tellAccountsChanged } from "@/features/local-runtime";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
@@ -1022,7 +1022,7 @@ export function LocalCliUsagePanel() {
     setFailedLogout(cli, status !== "signed_out");
     setRunningLogout(cli, false);
     // Also after a failure, because a failed logout can still have signed the CLI out.
-    window.dispatchEvent(new Event(ACCOUNTS_CHANGED_EVENT));
+    tellAccountsChanged(cli, status === "signed_out" ? false : undefined);
     return status;
   };
   return (

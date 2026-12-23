@@ -4,7 +4,7 @@ import * as React from "react";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import type { CliProvider } from "@/features/billing";
-import { ACCOUNTS_CHANGED_EVENT } from "@/features/local-runtime";
+import { noteSignIn } from "@/features/local-runtime";
 import type {
   CliLoginResult,
   CliLogoutStatus,
@@ -272,38 +272,17 @@ let folderRead: Promise<void> | null = null;
 const readAgain = new Set<CliProvider>();
 let recheck: ReturnType<typeof setTimeout> | null = null;
 
-/**
- * Note in the window's session whether a sign-in of `cli` is open, and return the note from before.
- * The backend's sign-in goes on over a page reload, which empties this store.
- */
-function noteOpenSignIn(cli: CliProvider, { step, folder }: Partial<CliSetup>): boolean {
-  const key = `skynet.cliSignInOpen.${cli}`;
-  try {
-    const wasOpen = window.sessionStorage.getItem(key) !== null;
-    if (step === "signing_in" || folder === "signing_in") window.sessionStorage.setItem(key, "1");
-    else if (folder && folder !== "error") window.sessionStorage.removeItem(key);
-    return wasOpen;
-  } catch {
-    // A blocked storage only loses the note over a reload.
-    return false;
-  }
-}
-
 function setSetup(cli: CliProvider, change: Partial<CliSetup>) {
   if (change.step !== undefined) {
     stepChanges[cli] += 1;
     // Only a failed step keeps an error.
     if (change.step !== "failed") change = { ...change, error: null };
   }
-  const before = setups[cli].folder;
   setups = { ...setups, [cli]: { ...setups[cli], ...change } };
   setupListeners.forEach((listener) => listener());
-  const wasOpen = noteOpenSignIn(cli, change);
-  // Every way to sign in here ends in this folder change. The first read after a page load only
-  // learns the state, except when a sign-in was open before the load.
-  if (change.folder === "signed_in" && before !== "signed_in" && (before !== null || wasOpen)) {
-    window.dispatchEvent(new Event(ACCOUNTS_CHANGED_EVENT));
-  }
+  // Every folder read and every way to sign in here ends in this change. A failed read says nothing.
+  const { folder } = change;
+  if (folder && folder !== "error") noteSignIn(cli, folder === "signed_in");
 }
 
 /** CLIs that already had their one automatic sign-in, or that the user signed out of. */

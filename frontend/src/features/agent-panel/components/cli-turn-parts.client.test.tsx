@@ -62,6 +62,7 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
 
 const { createRoot } = await import("react-dom/client");
 const parts = await import("./CliTurnParts");
+const { cliAccountSignedIn } = await import("@/features/local-runtime");
 const { UserInputCard } = await import("./UserInputCard");
 const { ProposedPlanCard } = await import("./ProposedPlanCard");
 const { ToolCallRow } = await import("./ToolCallRow");
@@ -247,7 +248,8 @@ void test("an account limit offers only the accounts that can take the chat now"
   asked = [];
   await click(m.container.querySelectorAll("button")[1]);
   await flush();
-  assert.deepEqual(asked, ["a1"]);
+  // The click finds the change and tells every list, this card too, which asks one more time.
+  assert.deepEqual(asked, ["a1", "a1"]);
   assert.deepEqual(picks, []);
   assert.deepEqual(labels(m), ["Wait"]);
   await m.unmount();
@@ -851,6 +853,21 @@ void test("the limit card asks again after a change to the accounts", async () =
   assert.equal(view.container.querySelectorAll("button").length, 1);
   signedIn.a1 = true;
   await React.act(async () => window.dispatchEvent(new Event("skynet:cli-accounts-changed")));
+  await flush();
+  assert.equal(view.container.querySelectorAll("button").length, 2);
+  await view.unmount();
+});
+
+void test("the limit card offers an account when another screen reads that it is signed in now", async () => {
+  signedIn.a1 = false;
+  const view = await mount(
+    <parts.CliTurnParts message={limited} accounts={rows.slice(0, 2)} onContinueWith={() => {}} />,
+  );
+  await flush();
+  assert.equal(view.container.querySelectorAll("button").length, 1);
+  signedIn.a1 = true;
+  // The account row in Settings reads the state with the same call.
+  await React.act(async () => void (await cliAccountSignedIn("claude-code", "a1")));
   await flush();
   assert.equal(view.container.querySelectorAll("button").length, 2);
   await view.unmount();
