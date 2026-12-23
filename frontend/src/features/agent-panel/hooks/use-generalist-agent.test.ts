@@ -134,6 +134,26 @@ test("an error after done leaves the next turn untouched", async () => {
   }
 });
 
+test("a turn that only updates the to-do list says that no reply came, as its call is not drawn", async () => {
+  const reply = async (tool: string) => {
+    const { agent, calls, act, unmount } = await mount();
+    try {
+      await act(() => agent().send("go"));
+      const h = calls[0]!.handlers;
+      await act(() => h.onToolStart!({ id: "t1", tool, arguments: { todos: [] } }));
+      await act(() => h.onToolEnd!({ id: "t1", tool, status: "ok", result: "ok" }));
+      await act(() => h.onDone!({ ...done, assistant_message: "" }));
+      const last = agent().messages[agent().messages.length - 1];
+      assert.equal(last?.toolCalls?.length, 1, "the call stays in the message");
+      return last?.content;
+    } finally {
+      await unmount();
+    }
+  };
+  assert.equal(await reply("TodoWrite"), "auto.features.agent.panel.hooks.use.generalist.agent.literal.5");
+  assert.equal(await reply("Bash"), "");
+});
+
 test("live command output grows on the running call, and tool_end replaces it with the result (SKY-1006)", async () => {
   const { agent, calls, act, unmount } = await mount();
   try {
