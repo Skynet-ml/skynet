@@ -4144,7 +4144,7 @@
   "settings.chat.thinking": "显示思考",
   "settings.chat.thinking.description": "默认展开智能体的思考。",
   "settings.chat.file_links": "文件链接打开位置",
-  "settings.chat.file_links.description": "在聊天中点击文件时打开的位置。",
+  "settings.chat.file_links.description": "项目文件的链接在哪里打开。此设置不影响网页链接。",
   "settings.chat.file_links.panel": "侧边面板",
   "settings.chat.file_links.dialog": "对话框",
   "settings.chat.inline_code": "双击选中行内代码",

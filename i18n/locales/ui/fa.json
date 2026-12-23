@@ -4144,7 +4144,7 @@
   "settings.chat.thinking": "نمایش تفکر",
   "settings.chat.thinking.description": "تفکر عامل را به‌طور پیش‌فرض باز کنید.",
   "settings.chat.file_links": "باز کردن پیوندهای فایل در",
-  "settings.chat.file_links.description": "جایی که با کلیک روی فایل در گفتگو باز می‌شود.",
+  "settings.chat.file_links.description": "پیوند یک فایل پروژه کجا باز شود. این گزینه پیوندهای وب را تغییر نمی‌دهد.",
   "settings.chat.file_links.panel": "پنل کناری",
   "settings.chat.file_links.dialog": "پنجره گفتگو",
   "settings.chat.inline_code": "انتخاب کد درون‌خطی با دوبار کلیک",

@@ -4144,7 +4144,7 @@
   "settings.chat.thinking": "विचार दिखाएँ",
   "settings.chat.thinking.description": "एजेंट के विचार डिफ़ॉल्ट रूप से खोलें।",
   "settings.chat.file_links": "फ़ाइल लिंक यहाँ खोलें",
-  "settings.chat.file_links.description": "चैट में फ़ाइल पर क्लिक करने पर वह कहाँ खुलेगी।",
+  "settings.chat.file_links.description": "प्रोजेक्ट की फ़ाइल का लिंक कहाँ खुलता है। इससे वेब लिंक नहीं बदलते।",
   "settings.chat.file_links.panel": "साइड पैनल",
   "settings.chat.file_links.dialog": "डायलॉग",
   "settings.chat.inline_code": "डबल-क्लिक से इनलाइन कोड चुनें",

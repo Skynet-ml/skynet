@@ -4144,7 +4144,7 @@
   "settings.chat.thinking": "Afficher la réflexion",
   "settings.chat.thinking.description": "Ouvre la réflexion de l’agent par défaut.",
   "settings.chat.file_links": "Ouvrir les liens de fichiers dans",
-  "settings.chat.file_links.description": "Où s’ouvre un fichier quand vous cliquez dessus dans une discussion.",
+  "settings.chat.file_links.description": "Où s’ouvre un lien vers un fichier du projet. Les liens web ne changent pas.",
   "settings.chat.file_links.panel": "Panneau latéral",
   "settings.chat.file_links.dialog": "Boîte de dialogue",
   "settings.chat.inline_code": "Sélectionner le code en ligne d’un double-clic",

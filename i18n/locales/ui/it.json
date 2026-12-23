@@ -4144,7 +4144,7 @@
   "settings.chat.thinking": "Mostra il ragionamento",
   "settings.chat.thinking.description": "Apre il ragionamento dell'agente per impostazione predefinita.",
   "settings.chat.file_links": "Apri i link ai file in",
-  "settings.chat.file_links.description": "Dove si apre un file quando ci fai clic in una chat.",
+  "settings.chat.file_links.description": "Dove si apre un link a un file del progetto. I link web non cambiano.",
   "settings.chat.file_links.panel": "Pannello laterale",
   "settings.chat.file_links.dialog": "Finestra di dialogo",
   "settings.chat.inline_code": "Seleziona il codice in linea con un doppio clic",

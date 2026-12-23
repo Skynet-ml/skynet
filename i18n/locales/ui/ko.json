@@ -4144,7 +4144,7 @@
   "settings.chat.thinking": "사고 표시",
   "settings.chat.thinking.description": "에이전트의 사고를 기본으로 펼칩니다.",
   "settings.chat.file_links": "파일 링크를 열 위치",
-  "settings.chat.file_links.description": "채팅에서 파일을 클릭하면 열리는 위치입니다.",
+  "settings.chat.file_links.description": "프로젝트 파일 링크가 열리는 위치입니다. 웹 링크는 바뀌지 않습니다.",
   "settings.chat.file_links.panel": "사이드 패널",
   "settings.chat.file_links.dialog": "대화 상자",
   "settings.chat.inline_code": "두 번 클릭으로 인라인 코드 선택",

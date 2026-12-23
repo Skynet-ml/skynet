@@ -298,17 +298,6 @@ export function ChatTab() {
           checked={prefs.showThinking}
           onChange={(showThinking) => setDevicePrefs({ showThinking })}
         />
-        <PrefSelect<DevicePrefs["fileLinkTarget"]>
-          icon={File}
-          label={msg("settings.chat.file_links")}
-          description={msg("settings.chat.file_links.description")}
-          value={prefs.fileLinkTarget}
-          options={[
-            { value: "panel", label: msg("settings.chat.file_links.panel"), icon: SidebarSimple },
-            { value: "dialog", label: msg("settings.chat.file_links.dialog"), icon: AppWindow },
-          ]}
-          onChange={(fileLinkTarget) => setDevicePrefs({ fileLinkTarget })}
-        />
         <PrefSwitch
           icon={CursorText}
           label={msg("settings.chat.inline_code")}
@@ -320,22 +309,35 @@ export function ChatTab() {
 
       <InstructionsSection key={owner} owner={owner} />
 
-      {hasBuiltInBrowser() && (
-        <section className="border-t border-border/40">
-          <PrefSelect<DevicePrefs["linkTarget"]>
-            icon={ArrowSquareOut}
-            label={msg("settings.chat.links")}
-            description={msg("settings.chat.links.description")}
-            value={prefs.linkTarget}
-            options={[
-              { value: "system", label: msg("settings.chat.links.system"), icon: ArrowSquareOut },
-              { value: "app", label: msg("settings.chat.links.app"), icon: Globe },
-            ]}
-            onChange={(linkTarget) => setDevicePrefs({ linkTarget })}
-          />
-          <HomePageRow value={prefs.browserHome} />
-        </section>
-      )}
+      <section className="border-t border-border/40">
+        <PrefSelect<DevicePrefs["fileLinkTarget"]>
+          icon={File}
+          label={msg("settings.chat.file_links")}
+          description={msg("settings.chat.file_links.description")}
+          value={prefs.fileLinkTarget}
+          options={[
+            { value: "panel", label: msg("settings.chat.file_links.panel"), icon: SidebarSimple },
+            { value: "dialog", label: msg("settings.chat.file_links.dialog"), icon: AppWindow },
+          ]}
+          onChange={(fileLinkTarget) => setDevicePrefs({ fileLinkTarget })}
+        />
+        {hasBuiltInBrowser() && (
+          <>
+            <PrefSelect<DevicePrefs["linkTarget"]>
+              icon={ArrowSquareOut}
+              label={msg("settings.chat.links")}
+              description={msg("settings.chat.links.description")}
+              value={prefs.linkTarget}
+              options={[
+                { value: "system", label: msg("settings.chat.links.system"), icon: ArrowSquareOut },
+                { value: "app", label: msg("settings.chat.links.app"), icon: Globe },
+              ]}
+              onChange={(linkTarget) => setDevicePrefs({ linkTarget })}
+            />
+            <HomePageRow value={prefs.browserHome} />
+          </>
+        )}
+      </section>
     </div>
   );
 }

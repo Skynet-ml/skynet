@@ -4144,7 +4144,7 @@
   "settings.chat.thinking": "إظهار التفكير",
   "settings.chat.thinking.description": "افتح تفكير الوكيل افتراضيًا.",
   "settings.chat.file_links": "فتح روابط الملفات في",
-  "settings.chat.file_links.description": "المكان الذي يُفتح فيه الملف عند النقر عليه في المحادثة.",
+  "settings.chat.file_links.description": "أين يُفتح رابط ملف من المشروع. لا يغيّر هذا روابط الويب.",
   "settings.chat.file_links.panel": "اللوحة الجانبية",
   "settings.chat.file_links.dialog": "نافذة حوار",
   "settings.chat.inline_code": "تحديد الشيفرة المضمّنة بنقرة مزدوجة",

@@ -4287,7 +4287,7 @@
   "settings.chat.thinking": "הצגת החשיבה",
   "settings.chat.thinking.description": "פתיחת החשיבה של הסוכן כברירת מחדל.",
   "settings.chat.file_links": "פתיחת קישורי קבצים",
-  "settings.chat.file_links.description": "איפה ייפתח קובץ בלחיצה עליו בצ׳אט.",
+  "settings.chat.file_links.description": "היכן נפתח קישור לקובץ בפרויקט. ההגדרה לא משנה קישורים לאתרים.",
   "settings.chat.file_links.panel": "בחלונית הצד",
   "settings.chat.file_links.dialog": "בחלון קופץ",
   "settings.chat.inline_code": "בחירת קוד בשורה בלחיצה כפולה",

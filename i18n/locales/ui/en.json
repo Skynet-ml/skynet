@@ -4287,7 +4287,7 @@
   "settings.chat.thinking": "Show thinking",
   "settings.chat.thinking.description": "Open the agent's thinking by default.",
   "settings.chat.file_links": "Open file links in",
-  "settings.chat.file_links.description": "Where a click on a file in a chat opens it.",
+  "settings.chat.file_links.description": "Where a link to a project file opens. This does not change web links.",
   "settings.chat.file_links.panel": "Side panel",
   "settings.chat.file_links.dialog": "Dialog",
   "settings.chat.inline_code": "Select inline code with a double-click",

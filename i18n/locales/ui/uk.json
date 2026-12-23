@@ -4144,7 +4144,7 @@
   "settings.chat.thinking": "Показувати міркування",
   "settings.chat.thinking.description": "Розгортати міркування агента за замовчуванням.",
   "settings.chat.file_links": "Відкривати посилання на файли",
-  "settings.chat.file_links.description": "Де відкривається файл після клацання в чаті.",
+  "settings.chat.file_links.description": "Де відкривається посилання на файл проєкту. Вебпосилання не змінюються.",
   "settings.chat.file_links.panel": "На бічній панелі",
   "settings.chat.file_links.dialog": "У діалоговому вікні",
   "settings.chat.inline_code": "Виділяти код у рядку подвійним клацанням",

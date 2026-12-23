@@ -222,6 +222,15 @@ void test("the browser rows show only in the Mac app, and a bad home page is not
   (dom.window as unknown as { skynetDesktop: unknown }).skynetDesktop = { browser: {} };
   const mac = await mount(<ChatTab />);
   assert.ok(labelled(mac, "settings.chat.links"));
+  const section = labelled(mac, "settings.chat.links")!.closest("section")!;
+  const rows = [...section.querySelectorAll("[aria-label]")].map((e) =>
+    e.getAttribute("aria-label"),
+  );
+  assert.deepEqual(
+    rows.slice(0, 2),
+    [msg("settings.chat.file_links"), msg("settings.chat.links")],
+    "the two link rows are neighbours",
+  );
   const home = labelled<HTMLInputElement>(mac, "settings.chat.browser_home")!;
   const enter = () =>
     React.act(async () => {

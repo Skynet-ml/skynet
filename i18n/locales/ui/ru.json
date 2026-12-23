@@ -4144,7 +4144,7 @@
   "settings.chat.thinking": "Показывать размышления",
   "settings.chat.thinking.description": "Раскрывать размышления агента по умолчанию.",
   "settings.chat.file_links": "Открывать ссылки на файлы",
-  "settings.chat.file_links.description": "Где открывается файл по щелчку в чате.",
+  "settings.chat.file_links.description": "Где открывается ссылка на файл проекта. Веб-ссылки не меняются.",
   "settings.chat.file_links.panel": "В боковой панели",
   "settings.chat.file_links.dialog": "В диалоговом окне",
   "settings.chat.inline_code": "Выделять код в строке двойным щелчком",

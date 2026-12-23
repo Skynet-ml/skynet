@@ -4144,7 +4144,7 @@
   "settings.chat.thinking": "思考を表示",
   "settings.chat.thinking.description": "エージェントの思考を最初から開きます。",
   "settings.chat.file_links": "ファイルリンクを開く場所",
-  "settings.chat.file_links.description": "チャット内のファイルをクリックしたときに開く場所です。",
+  "settings.chat.file_links.description": "プロジェクトのファイルへのリンクが開く場所です。ウェブリンクは変わりません。",
   "settings.chat.file_links.panel": "サイドパネル",
   "settings.chat.file_links.dialog": "ダイアログ",
   "settings.chat.inline_code": "ダブルクリックでインラインコードを選択",

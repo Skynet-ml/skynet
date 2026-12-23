@@ -4144,7 +4144,7 @@
   "settings.chat.thinking": "Düşünmeyi göster",
   "settings.chat.thinking.description": "Ajanın düşünmesini varsayılan olarak açar.",
   "settings.chat.file_links": "Dosya bağlantılarını şurada aç",
-  "settings.chat.file_links.description": "Sohbette bir dosyaya tıklayınca açılacağı yer.",
+  "settings.chat.file_links.description": "Bir proje dosyası bağlantısının açıldığı yer. Web bağlantılarını değiştirmez.",
   "settings.chat.file_links.panel": "Yan panel",
   "settings.chat.file_links.dialog": "İletişim kutusu",
   "settings.chat.inline_code": "Satır içi kodu çift tıklamayla seç",

@@ -4144,7 +4144,7 @@
   "settings.chat.thinking": "顯示思考",
   "settings.chat.thinking.description": "預設展開代理嘅思考。",
   "settings.chat.file_links": "檔案連結開喺",
-  "settings.chat.file_links.description": "喺對話入面撳檔案嗰陣喺邊度開。",
+  "settings.chat.file_links.description": "專案檔案嘅連結喺邊度打開。呢個設定唔會改變網頁連結。",
   "settings.chat.file_links.panel": "側邊面板",
   "settings.chat.file_links.dialog": "對話框",
   "settings.chat.inline_code": "連撳兩下揀晒行內程式碼",

@@ -4144,7 +4144,7 @@
   "settings.chat.thinking": "Überlegung anzeigen",
   "settings.chat.thinking.description": "Die Überlegung des Agenten standardmäßig aufklappen.",
   "settings.chat.file_links": "Dateilinks öffnen in",
-  "settings.chat.file_links.description": "Wo ein Klick auf eine Datei im Chat sie öffnet.",
+  "settings.chat.file_links.description": "Wo sich ein Link zu einer Projektdatei öffnet. Weblinks ändern sich dadurch nicht.",
   "settings.chat.file_links.panel": "Seitenleiste",
   "settings.chat.file_links.dialog": "Dialog",
   "settings.chat.inline_code": "Inline-Code per Doppelklick auswählen",
