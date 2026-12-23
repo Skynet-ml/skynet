@@ -14,6 +14,7 @@ const stubs: Record<string, string> = {
     "export const localAgentEffort = () => null;" +
     "export const localAgentModel = async () => globalThis.cliModel ?? null;" +
     "export const localModelRefusalMessage = () => null;" +
+    "export const pickedCliAccount = (picks, model) => picks[model?.split('/')[0]];" +
     "export const useLocalStatus = () => ({});" +
     "export const hostCliCapabilities = () => globalThis.cliCaps ?? null;" +
     "export const hostCliTurnModel = (pick) => pick ?? globalThis.cliTurnModel ?? null;",
@@ -1225,6 +1226,35 @@ test("a live turn's plan is no proposal and the turn sends no plan mode", async 
     await act(() => calls[0]!.handlers.onPlan!("1. Fix it"));
     assert.equal(agent().messages.at(-1)?.plan, "1. Fix it");
     assert.equal(agent().messages.at(-1)?.proposedPlan, undefined);
+  } finally {
+    Object.assign(globalThis, { cliCaps: undefined, cliModel: undefined });
+    await unmount();
+  }
+});
+
+test("a picked CLI account goes with a send in the same tick, and only for its own CLI", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  Object.assign(globalThis, { cliCaps: new Set(), cliModel: "claude-code/opus" });
+  const sent = (n: number) =>
+    React.act(async () => {
+      while (calls.length < n) await new Promise((r) => setTimeout(r, 0));
+    });
+  try {
+    await act(() => agent().send("one"));
+    await sent(1);
+    assert.equal(calls[0]!.req.cli_account, undefined);
+    await act(() => calls[0]!.handlers.onDone!(done));
+    await act(() => {
+      agent().setCliAccount("claude-code", "work");
+      agent().send("two");
+    });
+    await sent(2);
+    assert.equal(calls[1]!.req.cli_account, "work");
+    await act(() => calls[1]!.handlers.onDone!(done));
+    Object.assign(globalThis, { cliModel: "codex-cli/gpt" });
+    await act(() => agent().send("three"));
+    await sent(3);
+    assert.equal(calls[2]!.req.cli_account, undefined);
   } finally {
     Object.assign(globalThis, { cliCaps: undefined, cliModel: undefined });
     await unmount();

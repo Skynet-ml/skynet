@@ -147,6 +147,61 @@ void test("a retry notice reads as recovered once the turn goes on, and drops it
   await done.unmount();
 });
 
+const limited: AgentMessage = {
+  role: "assistant",
+  content: "",
+  notices: [
+    {
+      level: "warning",
+      kind: "account_limit",
+      message: "",
+      retryInS: null,
+      limit: {
+        provider: "claude-code",
+        account: { id: "first", name: "" },
+        others: [
+          { id: "a1", name: "Work" },
+          { id: "a2", name: "x".repeat(64) },
+        ],
+        resetsAt: 1_800_000_000_000,
+      },
+    },
+  ],
+};
+
+void test("an account limit offers the choice and continues only on a click", async () => {
+  const picks: string[] = [];
+  const m = await mount(
+    <parts.CliTurnParts message={limited} onContinueWith={(limit, id) => picks.push(`${limit.provider}:${id}`)} />,
+  );
+  const labels = () => [...m.container.querySelectorAll("button")].map((b) => b.textContent);
+  try {
+    const text = m.container.textContent ?? "";
+    assert.match(text, /This Mac reached its Claude Code usage limit\. It resets at /);
+    assert.match(text, /starts a new session with the text of this chat/);
+    assert.deepEqual(labels(), ["Wait", "Continue with Work", `Continue with ${"x".repeat(64)}`]);
+    assert.deepEqual(picks, []);
+    await click(m.container.querySelectorAll("button")[1]);
+    assert.deepEqual(picks, ["claude-code:a1"]);
+    await click(m.container.querySelectorAll("button")[0]);
+    assert.deepEqual(labels(), []);
+    assert.match(m.container.textContent ?? "", /reached its Claude Code usage limit/);
+    assert.deepEqual(picks, ["claude-code:a1"]);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("an earlier account limit keeps its text and offers nothing", async () => {
+  const m = await mount(<parts.CliTurnParts message={limited} />);
+  try {
+    assert.match(m.container.textContent ?? "", /usage limit/);
+    assert.equal(m.container.querySelectorAll("button").length, 0);
+  } finally {
+    await m.unmount();
+  }
+});
+
 void test("a proposed plan shows as a card titled by its heading, folded when long", async () => {
   const plan = [
     "# Fix the parser",

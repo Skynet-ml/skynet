@@ -51,6 +51,8 @@ export interface GeneralistAgentRequest {
   fast_mode?: boolean;
   /** Ultrafast tier on an OpenRouter model that has it; it wins over fast mode. */
   ultrafast_mode?: boolean;
+  /** The CLI account the user picked for this chat; absent keeps the one the chat uses. */
+  cli_account?: string;
   /** Client-generated id of this turn; `/agent-steer` messages posted with
    *  it are delivered into the running turn. */
   steer_key?: string;
@@ -406,7 +408,7 @@ export async function stopCliSubagent(
 /** The composer options a draft's CLI starts with; they must match the first turn's. */
 export type CliPrewarmRequest = Pick<
   GeneralistAgentRequest,
-  "trust_mode" | "reasoning_effort" | "fast_mode" | "interaction_mode"
+  "trust_mode" | "reasoning_effort" | "fast_mode" | "interaction_mode" | "cli_account"
 > & { model: string };
 
 /**

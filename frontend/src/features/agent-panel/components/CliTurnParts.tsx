@@ -1,9 +1,14 @@
 "use client";
 
+import * as React from "react";
+import { cliAccountName, HOST_CLI_PROVIDERS } from "@/features/local-runtime";
+import { formatReset } from "@/features/local-usage";
 import { CheckCircle, Info, Play, Target, Warning, WarningCircle } from "@/shared/ui/icons";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
-import type { AgentMessage, ProviderNotice } from "@/shared/ui/agent/types";
+import { Button } from "@/shared/ui/primitives/button";
+import type { AccountLimit, AgentMessage, ProviderNotice } from "@/shared/ui/agent/types";
 
 import { noticeRecovered, trailingNotices } from "../lib/notice-order";
 import { diffLineKinds } from "../lib/tool-row-stats";
@@ -106,7 +111,16 @@ function commentaryOf(message: AgentMessage): string | undefined {
 }
 
 /** A local CLI turn's progress text and notices, shown before its answer. */
-export function CliTurnParts({ message, streaming = false }: { message: AgentMessage; streaming?: boolean }) {
+export function CliTurnParts({
+  message,
+  streaming = false,
+  onContinueWith,
+}: {
+  message: AgentMessage;
+  streaming?: boolean;
+  /** Continues the chat on another account; absent when the limit is not the chat's latest state. */
+  onContinueWith?: (limit: AccountLimit, account: string) => void;
+}) {
   const commentary = commentaryOf(message);
   // A notice with a later call shows before that call; the rest show here.
   const notices = trailingNotices(message);
@@ -122,9 +136,63 @@ export function CliTurnParts({ message, streaming = false }: { message: AgentMes
           {commentary}
         </p>
       )}
-      {notices.map((n, i) => (
-        <NoticeRow key={i} notice={n} recovered={noticeRecovered(n, message, streaming)} />
-      ))}
+      {notices.map((n, i) =>
+        n.limit ? (
+          <AccountLimitRow key={i} limit={n.limit} onContinueWith={onContinueWith} />
+        ) : (
+          <NoticeRow key={i} notice={n} recovered={noticeRecovered(n, message, streaming)} />
+        ),
+      )}
+    </div>
+  );
+}
+
+/** A CLI account at its usage limit. The user waits or picks another account; Skynet never switches by itself. */
+function AccountLimitRow({
+  limit,
+  onContinueWith,
+}: {
+  limit: AccountLimit;
+  onContinueWith?: (limit: AccountLimit, account: string) => void;
+}) {
+  const [waits, setWaits] = React.useState(false);
+  const cli = HOST_CLI_PROVIDERS[limit.provider] ?? limit.provider;
+  const time =
+    limit.resetsAt === null ? null : formatReset(new Date(limit.resetsAt).toISOString(), getActiveIntlLocale());
+  return (
+    <div role="status" data-kind="account_limit" className="flex min-w-0 items-start gap-2 text-[0.8125rem]">
+      <Warning className="mt-[0.2rem] size-3.5 shrink-0 text-amber-700 dark:text-amber-300" aria-hidden="true" />
+      <div className="flex min-w-0 flex-col gap-1.5">
+        <p dir="auto" className="font-medium text-amber-700 dark:text-amber-300">
+          {msg("cli_accounts.limit.reached", { name: cliAccountName(limit.account), cli })}
+          {time && ` ${msg("cli_accounts.limit.resets", { time })}`}
+        </p>
+        {onContinueWith && !waits && (
+          <>
+            <p dir="auto" className="text-muted-foreground">
+              {msg("cli_accounts.limit.note")}
+            </p>
+            <div className="flex min-w-0 flex-wrap gap-2">
+              <Button variant="outline" size="xs" onClick={() => setWaits(true)}>
+                {msg("cli_accounts.limit.wait")}
+              </Button>
+              {limit.others.map((other) => (
+                <Button
+                  key={other.id}
+                  variant="outline"
+                  size="xs"
+                  className="max-w-full"
+                  onClick={() => onContinueWith(limit, other.id)}
+                >
+                  <span className="truncate" dir="auto">
+                    {msg("cli_accounts.limit.continue", { name: cliAccountName(other) })}
+                  </span>
+                </Button>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
     </div>
   );
 }

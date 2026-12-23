@@ -82,12 +82,24 @@ export interface TodoList {
   steps: TodoStep[];
 }
 
+/** The CLI account that reached its usage limit, and the accounts that can continue the chat. */
+export interface AccountLimit {
+  /** The CLI's provider id. */
+  provider: string;
+  account: { id: string; name: string };
+  others: Array<{ id: string; name: string }>;
+  /** When the limit resets (ms), or null when the CLI does not say. */
+  resetsAt: number | null;
+}
+
 /** A local CLI's notice in the turn, for example a retry or a rate limit. */
 export interface ProviderNotice {
   level: "info" | "warning" | "error";
   kind: string;
   message: string;
   retryInS: number | null;
+  /** Set for a usage limit when another account of the CLI can continue; the notice then has no message. */
+  limit?: AccountLimit;
   /** When the notice arrived (ms); it places the notice among the turn's calls. */
   at?: number;
 }

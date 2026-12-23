@@ -95,9 +95,12 @@ import { formatMsg } from "@/shared/lib/messages";
 
 import {
   AddProviderDialog,
+  cliAccountName,
+  HOST_CLI_PROVIDERS,
   isHostCliModelId,
   menuPickState,
   RETIRED_AUTO_MODEL,
+  useChatCliAccount,
   useLocalAgentMenuModels,
   useLocalSkills,
 } from "@/features/local-runtime";
@@ -1540,6 +1543,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     ? agent.model
     : localMenu.models?.[0]?.value;
   const cliCaps = localMenu.capabilities?.get(cliModel ?? "");
+  const { provider: cliProvider, account: cliAccount } = useChatCliAccount({
+    chat: webChat ? null : agentConversationId,
+    model: localMenu.side === "local" ? cliModel : null,
+    picks: agent.cliAccounts,
+    // A turn records the chat's account, so the list loads again when one ends.
+    turn: activeBusy,
+  });
+  const setCliAccount = agent.setCliAccount;
   // T3 shows a subagent's Stop only where a stop can reach it. The server marks each such
   // subagent when it registers the stop, so a CLI or chat that cannot stop it shows no Stop.
   // A turn's own subagent stops only in the last turn; one that works on after its launch, at any time.
@@ -1683,9 +1694,21 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const renderBeforeAnswer = React.useCallback(
     (message: AgentMessage) =>
       hasCliTurnParts(message) ? (
-        <CliTurnParts message={message} streaming={message === lastMessage && activeBusy} />
+        <CliTurnParts
+          message={message}
+          streaming={message === lastMessage && activeBusy}
+          onContinueWith={
+            // With another CLI's model chosen, the account would not take the message.
+            message === lastMessage && !activeBusy && message.notices?.some((n) => n.limit?.provider === cliProvider)
+              ? (limit, account) => {
+                  setCliAccount(limit.provider, account);
+                  agentSend(msg("cli_accounts.limit.message"));
+                }
+              : undefined
+          }
+        />
       ) : null,
-    [lastMessage, activeBusy],
+    [lastMessage, activeBusy, cliProvider, setCliAccount, agentSend],
   );
   const rollbackBlocked = rollbackRefused(cliCaps);
 
@@ -2002,6 +2025,24 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         allModels={localMenu.allModels}
         side={localMenu.side}
         onAddProvider={localMenu.side === "local" ? () => setAddingProvider(true) : undefined}
+        accounts={
+          cliProvider && cliAccount
+            ? {
+                rows: cliAccount.rows.map((row) => ({ ...row, name: cliAccountName(row) })),
+                current: cliAccount.current?.id ?? null,
+                note: !cliAccount.current
+                  ? msg("cli_accounts.menu.removed")
+                  : cliAccount.switches
+                    ? msg("cli_accounts.menu.switch", {
+                        cli: HOST_CLI_PROVIDERS[cliProvider] ?? cliProvider,
+                        name: cliAccountName(cliAccount.current),
+                      })
+                    : null,
+                onPick: (id) => setCliAccount(cliProvider, id),
+                onManage: () => openSettingsTo("providers"),
+              }
+            : undefined
+        }
       />
       {localMenu.side === "local" && (
         <AddProviderDialog open={addingProvider} onOpenChange={setAddingProvider} />

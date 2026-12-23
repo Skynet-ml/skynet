@@ -8,6 +8,7 @@ import {
   localAgentEffort,
   localAgentModel,
   localModelRefusalMessage,
+  pickedCliAccount,
   useLocalStatus,
 } from "@/features/local-runtime";
 import { composerSeed, rememberComposerPick } from "@/features/settings";
@@ -142,6 +143,9 @@ export interface GeneralistAgentState {
   /** Ultrafast tier for the next turns on an OpenRouter model that has it. */
   ultrafastMode: boolean;
   setUltrafastMode: (on: boolean) => void;
+  /** The CLI account the user picked in the displayed chat, by CLI provider; the next message uses it. */
+  cliAccounts: Readonly<Record<string, string>>;
+  setCliAccount: (provider: string, account: string) => void;
   /** Answer the local CLI's question request `requestId`. */
   answerInput: (requestId: string, answers: Record<string, string[]>) => Promise<boolean>;
   /** Send a chat turn; ``hidden`` sends it without a user bubble (a kickoff the app started).
@@ -287,6 +291,8 @@ interface SessionView {
   promptSuggestions: string[];
   goal: GoalUpdate | null;
   compacting: ChatCompacting | null;
+  /** The picked CLI account by provider. The server keeps the one that ran; this is the user's newer choice. */
+  cliAccounts: Record<string, string>;
 }
 
 /** A turn captured at send time, replayed verbatim when a slot frees up. */
@@ -418,6 +424,7 @@ function blankSession(key: string): SessionView {
     promptSuggestions: [],
     goal: null,
     compacting: null,
+    cliAccounts: {},
   };
 }
 
@@ -609,6 +616,15 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       });
     },
     [commit],
+  );
+
+  const setCliAccount = React.useCallback(
+    (provider: string, account: string) => {
+      const key = activeKeyRef.current;
+      const picks = sessionsRef.current.get(key)?.cliAccounts;
+      patchSession(key, { cliAccounts: { ...picks, [provider]: account } });
+    },
+    [patchSession],
   );
 
   const patchApprovals = React.useCallback(
@@ -996,6 +1012,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               undefined,
             fast_mode: turnFastMode(fastRef.current, sentModel) || undefined,
             ultrafast_mode: sentFastMode(ultrafastRef.current, sentModel) || undefined,
+            cli_account: pickedCliAccount(sessionsRef.current.get(key)?.cliAccounts ?? {}, sentModel),
             steer_key: steerKey,
             compaction_summary: run.compactionSummary,
             chat_allowed_tools: [...rt.chatAllowedTools],
@@ -2323,6 +2340,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // Claude Desktop starts a draft's CLI as soon as the new chat opens, and again when a pick
   // changes, so the first message skips the CLI's start-up. The server keeps one such CLI.
   const draft = isLocalMode() && !active.conversationId && active.messages.length === 0;
+  const cliAccounts = active.cliAccounts;
   React.useEffect(() => {
     if (!draft) return;
     let current = true;
@@ -2333,12 +2351,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         trust_mode: trustMode,
         reasoning_effort: localAgentEffort(model, reasoningEffort, sent) ?? undefined,
         fast_mode: turnFastMode(fastMode, sent) || undefined,
+        cli_account: pickedCliAccount(cliAccounts, sent),
       });
     });
     return () => {
       current = false;
     };
-  }, [draft, model, reasoningEffort, fastMode, trustMode]);
+  }, [draft, model, reasoningEffort, fastMode, trustMode, cliAccounts]);
 
   const backgroundBusyCount = React.useMemo(() => {
     let count = 0;
@@ -2374,6 +2393,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     setFastMode,
     ultrafastMode,
     setUltrafastMode,
+    cliAccounts,
+    setCliAccount,
     answerInput,
     send,
     midTurn,

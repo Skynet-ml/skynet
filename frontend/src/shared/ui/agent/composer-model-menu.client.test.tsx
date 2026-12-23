@@ -9,6 +9,7 @@ import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import type { MenuSide } from "@/features/local-runtime";
 import type { CatalogModel } from "@/shared/types/api";
+import type { ModelMenuAccounts } from "./composer-model-menu";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -136,6 +137,7 @@ async function mount(
   allModels?: CatalogModel[],
   onAddProvider?: () => void,
   side?: MenuSide,
+  accounts?: ModelMenuAccounts,
 ) {
   const calls: Calls = { model: [], effort: [], fast: [], ultrafast: [] };
   const container = document.createElement("div");
@@ -173,6 +175,7 @@ async function mount(
           allModels={allModels}
           onAddProvider={onAddProvider}
           side={side}
+          accounts={accounts}
         />
       </TooltipProvider>
     );
@@ -915,4 +918,41 @@ void test("the fast-mode check carries each tier's live price range and drops a 
     fastPrice: [2, 2],
     ultrafastPrice: null,
   });
+});
+
+void test("the menu shows CLI accounts only when there is a choice", async () => {
+  const plain = await mount();
+  assert.equal(document.querySelector('[role="group"][aria-label="Account"]'), null);
+  await plain.unmount();
+
+  const picks: string[] = [];
+  let managed = 0;
+  const m = await mount(null, LISTED, undefined, undefined, undefined, {
+    rows: [
+      { id: "first", name: "This Mac", paused: false, disabled: false },
+      { id: "work", name: "Work", paused: false, disabled: false },
+      { id: "old", name: "Old", paused: true, disabled: true },
+    ],
+    current: "first",
+    note: "A new session starts.",
+    onPick: (id) => picks.push(id),
+    onManage: () => managed++,
+  });
+  try {
+    const group = document.querySelector('[role="group"][aria-label="Account"]')!;
+    const item = (name: RegExp) =>
+      [...group.querySelectorAll('[role="menuitem"]')].find((el) => name.test(el.textContent ?? ""))!;
+    assert.equal(group.querySelector('[role="status"]')?.textContent, "A new session starts.");
+    assert.match(item(/Old/).textContent ?? "", /Old · Paused/);
+    await click(item(/Old/));
+    assert.deepEqual(picks, []);
+    await click(item(/Work/));
+    assert.deepEqual(picks, ["work"]);
+    assert.ok(document.querySelector('[role="menu"]'), "the menu stays open to show the note");
+    await click(item(/Manage accounts/));
+    assert.equal(managed, 1);
+    assert.equal(document.querySelector('[role="menu"]'), null);
+  } finally {
+    await m.unmount();
+  }
 });

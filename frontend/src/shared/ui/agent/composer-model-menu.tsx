@@ -23,6 +23,7 @@ import {
   SignIn,
   SquaresFour,
   TerminalWindow,
+  UserCircle,
   X,
 } from "@/shared/ui/icons";
 import { EffortSlider, SpeedBolts, effortHint } from "@/shared/ui/agent/effort-slider";
@@ -92,6 +93,20 @@ interface ComposerModelMenuProps {
   openRef?: React.Ref<ModelMenuHandle>;
   /** The Mac app's "Add provider" item under the model list; absent elsewhere. */
   onAddProvider?: () => void;
+  /** The accounts of the running model's CLI; absent when there is nothing to choose. */
+  accounts?: ModelMenuAccounts;
+}
+
+/** The accounts a chat can use for the CLI that runs its model. */
+export interface ModelMenuAccounts {
+  rows: Array<{ id: string; name: string; paused: boolean; disabled: boolean }>;
+  /** The account of the next message; null when the user removed it. */
+  current: string | null;
+  /** What a switch does, or why the user must choose. */
+  note: string | null;
+  onPick: (id: string) => void;
+  /** Opens the place that adds and changes accounts. */
+  onManage: () => void;
 }
 
 /** Opens the model menu from outside, as the slash commands do. */
@@ -174,6 +189,7 @@ export function ComposerModelMenu({
   side,
   openRef,
   onAddProvider,
+  accounts,
 }: ComposerModelMenuProps) {
   const savedValue = rawValue === RETIRED_AUTO_MODEL ? null : rawValue;
   // A saved "ultra" or "ultracode" runs at Max, so the menu shows and keeps Max.
@@ -772,6 +788,42 @@ export function ComposerModelMenu({
           </Collapsible.Content>
         </Collapsible.Root>
         {slider}
+        {accounts && (
+          <div role="group" aria-label={msg("localUsage.account")} className="border-t border-border/60 py-1">
+            <p aria-hidden className="px-3 pt-1 text-xs text-muted-foreground">
+              {msg("localUsage.account")}
+            </p>
+            <div className="max-h-40 overflow-y-auto">
+              {accounts.rows.map((row) => (
+                <MenuItem
+                  key={row.id}
+                  selected={row.id === accounts.current}
+                  label={row.paused ? `${row.name} · ${msg("cli_accounts.paused")}` : row.name}
+                  // The switch note shows under the rows, so the menu stays open to say it.
+                  keepOpen
+                  dir="auto"
+                  disabled={row.disabled}
+                  onSelect={() => accounts.onPick(row.id)}
+                />
+              ))}
+            </div>
+            {accounts.note && (
+              <p role="status" className="px-3 py-1 text-xs text-muted-foreground">
+                {accounts.note}
+              </p>
+            )}
+            <DropdownMenuItem
+              className="rounded-none px-3 text-sm"
+              onSelect={() => {
+                setOpen(false);
+                accounts.onManage();
+              }}
+            >
+              <UserCircle aria-hidden className="size-4 shrink-0" />
+              {msg("cli_accounts.menu.manage")}
+            </DropdownMenuItem>
+          </div>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -817,6 +869,7 @@ function MenuItem({
   icon,
   details,
   onSelect,
+  disabled = false,
   keepOpen = false,
   dir = "ltr",
 }: {
@@ -826,6 +879,7 @@ function MenuItem({
   /** A managed row's catalog entry: the row shows its stats tip and Artificial Analysis link. */
   details?: CatalogModel;
   onSelect: () => void;
+  disabled?: boolean;
   /** Keeps the menu open after the pick. */
   keepOpen?: boolean;
   /** Model ids are latin so rows default LTR; localized rows pass ``auto``. */
@@ -833,6 +887,7 @@ function MenuItem({
 }) {
   return (
     <DropdownMenuItem
+      disabled={disabled}
       onSelect={(e) => {
         if (keepOpen) e.preventDefault();
         onSelect();
