@@ -1128,7 +1128,7 @@ export class AgentBrowser {
         const tab = this.use(call, this.newTab(true, { ...at, behind: input.foreground !== true }));
         if (url !== undefined) await this.load(call, tab, url);
         this.tell(call.chat, tab);
-        return ok(text(url === undefined ? `Opened a new blank tab: ${tab.id}` : `Opened a new tab: ${tab.id}\nURL: ${maskUrl(tab.url(), SECRET_PARAM)}\nTitle: ${pageTitle(tab.title(), tab.url())}`));
+        return ok(text(url === undefined ? `Opened a new blank tab: ${tab.id}` : `Opened a new tab: ${tab.id}\nURL: ${maskUrl(tab.url(), SECRET_PARAM)}\nTitle: ${brief(pageTitle(tab.title(), tab.url()), MAX_TITLE)}`));
       }
       case "tabs_select": {
         this.select(this.target(call, { tabId: String(input.tabId ?? "") }).id);
@@ -1198,7 +1198,7 @@ export class AgentBrowser {
     }
     this.frames.delete(tab);
     this.tell(call.chat, tab);
-    return ok(text(`Opened ${maskUrl(tab.url(), SECRET_PARAM)}\nTitle: ${pageTitle(tab.title(), tab.url())}`));
+    return ok(text(`Opened ${maskUrl(tab.url(), SECRET_PARAM)}\nTitle: ${brief(pageTitle(tab.title(), tab.url()), MAX_TITLE)}`));
   }
 
   /** Load an address in a tab for a call. The tab stays open when the page does not load. */
