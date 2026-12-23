@@ -38,8 +38,8 @@ export const CHAT_COLUMN =
 
 /**
  * CHAT_COLUMN's content edges inside the scroll box. The side is measured from the thread
- * (cqw), and the end side gives back what the scrollbar takes (100cqw - 100%), so the
- * scrollbar never moves an edge.
+ * (cqw), and the end side gives back what the scrollbar takes (100cqw - 100%), so a
+ * scrollbar no wider than the side moves no edge.
  */
 const THREAD_COLUMN =
   "[--chat-side:max(0.75rem,(100cqw-48rem)/2)] md:[--chat-side:max(1.25rem,(100cqw-48rem)/2)] ps-(--chat-side) pe-[calc(var(--chat-side)-(100cqw-100%))]";

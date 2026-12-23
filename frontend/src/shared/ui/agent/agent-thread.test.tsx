@@ -52,7 +52,7 @@ void describe("AgentThread", () => {
     assert.ok(inner.querySelector("[data-empty]"));
   });
 
-  void it("lines a chat's messages up with the composer box, whatever the scrollbar takes", () => {
+  void it("lines a chat's messages up with the composer box, with room for the scrollbar", () => {
     const { scroll, inner, classes } = thread(
       <AgentThread column>
         <p data-message />
@@ -79,6 +79,8 @@ void describe("AgentThread", () => {
         CHAT_COLUMN.split(" ").includes(`${prefix}max-w-[calc(48rem+${gutter(prefix) * 2}rem)]`),
         CHAT_COLUMN,
       );
+    // Wide content scrolls in its own box, never the whole column.
+    assert.ok(classes(scroll).includes("overflow-x-hidden"), scroll.className);
     assert.ok(classes(inner).includes("ps-(--chat-side)"), inner.className);
     assert.ok(
       classes(inner).includes("pe-[calc(var(--chat-side)-(100cqw-100%))]"),
