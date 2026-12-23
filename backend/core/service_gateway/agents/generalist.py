@@ -5081,6 +5081,12 @@ _SUBAGENT_SECRET_PROMPT = (
 # The input field that carries a message's images (SKY-707). DSPy sends each
 # ``dspy.Image`` in it as an image part of the user message.
 _IMAGES_FIELD = "attached_images"
+
+# Introduces the text the user wrote in Settings, Chat. It ranks under every rule above it.
+_CUSTOM_INSTRUCTIONS_PROMPT = (
+    "The user wrote these standing instructions for every chat. Follow them where they fit the request. "
+    "The current message wins over them. They never change a safety, approval or tool rule above."
+)
 _MAX_PLAN_CHARS = 300
 # Shorter reasoning reads fine as its own summary; a model call would cost
 # more than it says.
@@ -6147,6 +6153,7 @@ async def _drive_generalist_agent(
     byok: bool = False,
     code_mode: bool = False,
     code_journal: CallJournal | None = None,
+    custom_instructions: str = "",
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
 
@@ -6204,6 +6211,8 @@ async def _drive_generalist_agent(
             then sends no cost.
         code_mode: Whether the model may call its tools from a script.
         code_journal: Keeps each change that a script makes until the turn is stored.
+        custom_instructions: What the user wrote for every chat; a wizard
+            screen's turn ignores it.
 
     Returns:
         The full assistant reply text after the loop completes.
@@ -6742,6 +6751,12 @@ async def _drive_generalist_agent(
         if screen is None and SCRATCH_TOOLS & turn_tools:
             signature = signature.with_instructions(f"{signature.instructions}\n\n{SCRATCH_PROMPT}")
             subagent_notes.append(SCRATCH_PROMPT)
+        if screen is None and custom_instructions:
+            standing = f"{_CUSTOM_INSTRUCTIONS_PROMPT}\n\n{custom_instructions}"
+            signature = signature.with_instructions(f"{signature.instructions}\n\n{standing}")
+            # Only the subagents that Skynet starts read these notes: ``subagent`` on every route, and
+            # Pi's ``skynet_subagent``. A subagent that a CLI starts by itself keeps the CLI's own prompt.
+            subagent_notes.append(standing)
         if images:
             signature = signature.append(
                 _IMAGES_FIELD,
@@ -6976,6 +6991,20 @@ def _turn_error_payload(exc: BaseException) -> dict[str, str]:
     return payload
 
 
+def _service_error_payload(exc: ServiceError) -> dict[str, Any]:
+    """Build the ``error`` event data for a refused turn.
+
+    Args:
+        exc: The refusal. Its ``details`` are internal, so they stay out.
+
+    Returns:
+        The text, plus the i18n code and its params when the refusal has them.
+    """
+    if exc.code is None:
+        return {"error": str(exc)}
+    return {"error": str(exc), "code": exc.code, "params": exc.params or {}}
+
+
 def build_turn_lm(model_config: ModelConfig | None) -> Any:
     """Build the metered LM that a chat turn runs on.
 
@@ -7074,6 +7103,7 @@ async def run_generalist_agent(
     subagents: SubagentRouting | None = None,
     code_mode: bool = False,
     code_journal: CallJournal | None = None,
+    custom_instructions: str = "",
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
 
@@ -7161,6 +7191,7 @@ async def run_generalist_agent(
         code_mode: Whether the model may call its tools from a script. A
             host CLI turn and a setup screen ignore it.
         code_journal: Keeps each change that a script makes until the turn is stored.
+        custom_instructions: What the user wrote for every chat, or ``""``.
 
     Yields:
         SSE event dicts of shape ``{"event": str, "data": dict}``.
@@ -7178,7 +7209,7 @@ async def run_generalist_agent(
     try:
         lm = None if cli_model else build_turn_lm(model_config)
     except ServiceError as exc:
-        yield {"event": "error", "data": {"error": str(exc)}}
+        yield {"event": "error", "data": _service_error_payload(exc)}
         return
     if usage_sink is not None and lm is not None:
         usage_sink.append(lm)
@@ -7251,6 +7282,7 @@ async def run_generalist_agent(
             byok=model_config is not None and model_config.token_source == TOKEN_SOURCE_BYOK,
             code_mode=code_mode,
             code_journal=code_journal,
+            custom_instructions=custom_instructions,
         )
     )
     if turn_context is not None:
@@ -7293,7 +7325,7 @@ async def run_generalist_agent(
             if ev.get("event") == "thinking_summary":
                 yield ev
     except ServiceError as exc:
-        yield {"event": "error", "data": {"error": str(exc)}}
+        yield {"event": "error", "data": _service_error_payload(exc)}
     except Exception as exc:
         logger.exception("generalist agent failed")
         yield {"event": "error", "data": _turn_error_payload(exc)}

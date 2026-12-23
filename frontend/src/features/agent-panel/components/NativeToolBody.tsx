@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { Check, FileCode, Globe, MagnifyingGlass, Plug } from "@/shared/ui/icons";
+import { openInApp } from "@/shared/lib/in-app-links";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { AnsweredList } from "@/shared/ui/agent/answered-question";
@@ -136,6 +137,7 @@ function WebHitRow({ hit }: { hit: WebHit }) {
           href={hit.url}
           target="_blank"
           rel="noopener noreferrer"
+          onClick={(e) => openInApp(e, hit.url)}
           dir="auto"
           className="min-w-0 truncate text-foreground/90 underline-offset-2 hover:underline"
         >

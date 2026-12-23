@@ -5,6 +5,7 @@ import { cn } from "@/shared/lib/utils";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { StorageUsageBar } from "@/shared/ui/progress-bar";
+import { SearchField } from "@/shared/ui/search-field";
 import * as React from "react";
 import Link from "next/link";
 import { useTableSort } from "@/shared/hooks/use-table-sort";
@@ -23,6 +24,7 @@ import {
   BookOpen,
   CaretRight,
   Columns,
+  FastForward,
   GithubLogo,
   Lock,
   Scroll,
@@ -85,6 +87,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { ExportTableMenu } from "@/shared/ui/export-table-menu";
+import { setDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
 import { msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { formatStorageSize } from "@/shared/lib/formatters";
@@ -111,17 +114,23 @@ import {
 import { useSettingsModal } from "../hooks/use-settings-modal";
 import { AdminMetricsCard } from "./AdminMetricsCard";
 import { NotificationsTab, prefetchNotifications } from "./NotificationsTab";
+import { ChatTab } from "./ChatTab";
 import { CodeTab } from "./CodeTab";
 import { PrivacyTab, prefetchModelPrivacy } from "./PrivacyTab";
 import { ColorThemeControl } from "./ColorThemeControl";
 import { CustomThemeNote } from "./CustomThemeNote";
+import { PrefSwitch } from "./PrefRows";
 import { prefetchMods } from "../lib/mods-resource";
 import { ModsTab } from "./ModsTab";
 import { OptimizationDefaults } from "./OptimizationDefaults";
 import { SecurityTab, prefetchSecurity } from "./SecurityTab";
-import { CodeModeSetting } from "./CodeModeSetting";
 import { SetupBillingSetting } from "./SetupBillingSetting";
-import { SETTINGS_TABS, visibleSettingsTabs, type SettingsTab } from "../lib/tabs";
+import {
+  SETTINGS_TABS,
+  searchSettingsTabs,
+  visibleSettingsTabs,
+  type SettingsTab,
+} from "../lib/tabs";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { Separator } from "@/shared/ui/primitives/separator";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -139,9 +148,6 @@ function WizardTab() {
           <SetupBillingSetting />
         </div>
       )}
-      <div className="border-t border-border/40">
-        <CodeModeSetting />
-      </div>
     </div>
   );
 }
@@ -154,6 +160,7 @@ function AccountTab() {
   const username = isLocalMode() ? linkedUsername(account) : (session?.user?.name ?? "");
   const role = (session?.user as Record<string, unknown> | undefined)?.role;
   const isAdmin = role === "admin";
+  const { reduceMotion } = useDevicePrefs();
 
   return (
     <div className="space-y-1">
@@ -177,6 +184,13 @@ function AccountTab() {
 
       <ColorThemeControl />
       <CustomThemeNote />
+      <PrefSwitch
+        icon={FastForward}
+        label={msg("settings.motion.label")}
+        description={msg("settings.motion.description")}
+        checked={reduceMotion === "on"}
+        onChange={(on) => setDevicePrefs({ reduceMotion: on ? "on" : "system" })}
+      />
 
       <ExperienceLevelControl onRerun={() => setOpen(false)} />
 
@@ -1246,7 +1260,7 @@ const SETTINGS_GROUPS = [
 // to scan when the list is filtered. On mobile the rail becomes a horizontal
 // strip, so each item drops back to its intrinsic width.
 const SETTINGS_RAIL_ITEM_CLASS =
-  "min-h-[44px] w-full flex-none justify-start gap-2.5 rounded-lg px-3 py-2 font-medium text-sidebar-foreground/60 data-[state=inactive]:hover:bg-sidebar-accent/40 data-[state=inactive]:hover:text-sidebar-foreground data-[state=active]:bg-transparent data-[state=active]:border-transparent data-[state=active]:font-medium data-[state=active]:text-primary-foreground data-[state=active]:hover:text-primary-foreground max-md:w-auto! md:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]";
+  "h-auto min-h-[44px] w-full flex-none justify-start gap-2.5 rounded-lg px-3 py-2 font-medium text-sidebar-foreground/60 data-[state=inactive]:hover:bg-sidebar-accent/40 data-[state=inactive]:hover:text-sidebar-foreground data-[state=active]:bg-transparent data-[state=active]:border-transparent data-[state=active]:font-medium data-[state=active]:text-primary-foreground data-[state=active]:hover:text-primary-foreground max-md:w-auto! md:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]";
 
 export function SettingsModal() {
   const { open, setOpen, targetTab, clearTarget, guided } = useSettingsModal();
@@ -1256,6 +1270,7 @@ export function SettingsModal() {
   const isAdmin = session?.user?.role === "admin";
   const prefersReduced = useReducedMotion();
   const [activeTab, setActiveTab] = React.useState<SettingsTab>("account");
+  const [query, setQuery] = React.useState("");
   const selectTab = React.useCallback((tab: SettingsTab) => {
     setActiveTab(tab);
     track(TelemetryEvent.SettingsTabChanged, { tab });
@@ -1265,6 +1280,7 @@ export function SettingsModal() {
     () => visibleSettingsTabs(isAdmin, hostedAvailable),
     [isAdmin, hostedAvailable],
   );
+  const found = searchSettingsTabs(tabs, query);
   React.useEffect(() => {
     if (!tabs.includes(activeTab)) setActiveTab("account");
   }, [activeTab, tabs]);
@@ -1296,6 +1312,7 @@ export function SettingsModal() {
       if (tabs.includes("api") && session?.backendAccessToken) prefetchApiToken();
       // Every plain open starts on Account; a deep link already picked its tab.
       if (!targetTab) setActiveTab("account");
+      setQuery("");
     }
     wasOpen.current = open;
   }, [open, targetTab, tabs, session]);
@@ -1306,9 +1323,20 @@ export function SettingsModal() {
       <DialogContent
         data-settings-text-buttons
         aria-describedby={undefined}
-        onOpenAutoFocus={guided ? (e) => e.preventDefault() : undefined}
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          // The open tab, not the search field: focus there would open a phone's keyboard.
+          if (!guided)
+            document
+              .querySelector<HTMLElement>("[data-settings-rail] [role=tab][data-state=active]")
+              ?.focus();
+        }}
         onInteractOutside={guided ? (e) => e.preventDefault() : undefined}
-        onEscapeKeyDown={guided ? (e) => e.preventDefault() : undefined}
+        onEscapeKeyDown={(e) => {
+          // Escape in the search field clears the search first.
+          const searching = query && (e.target as Element).closest("[data-settings-search]");
+          if (guided || searching) e.preventDefault();
+        }}
         className={cn(
           "max-h-[calc(100dvh-1rem)] w-[calc(100vw-1rem)] gap-0 overflow-hidden p-0 sm:max-w-4xl",
           "[&_[data-slot=button]]:min-h-[44px] [&_[data-slot=button]]:min-w-[44px] [&_[data-slot=select-trigger]]:min-h-[44px] sm:[&_[data-slot=button]]:min-h-0 sm:[&_[data-slot=button]]:min-w-0 sm:[&_[data-slot=select-trigger]]:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:[&_[data-slot=button]]:min-h-[44px] [@media(hover:none)_and_(pointer:coarse)]:[&_[data-slot=button]]:min-w-[44px] [@media(hover:none)_and_(pointer:coarse)]:[&_[data-slot=select-trigger]]:min-h-[44px]",
@@ -1326,48 +1354,71 @@ export function SettingsModal() {
           onValueChange={(v) => selectTab(v as SettingsTab)}
           className="flex h-[calc(100dvh-5.75rem)] max-h-[680px] min-h-0 flex-col gap-0 sm:h-[min(72dvh,680px)] md:flex-row"
         >
-          <TabsList
-            aria-label={msg("settings.title")}
-            className="relative flex h-auto w-full shrink-0 items-stretch justify-start gap-1 overflow-x-auto rounded-none border-0 border-b border-border/40 bg-transparent px-3 pb-3 pt-2 shadow-none no-scrollbar max-md:flex-row! md:max-h-full md:w-[220px] md:overflow-x-visible md:overflow-y-auto md:border-b-0 md:border-e"
+          <div
+            data-settings-rail
+            className="flex shrink-0 flex-col border-b border-border/40 md:w-[220px] md:border-b-0 md:border-e"
           >
-            {/* A group with no tab for this user (System for non-admins) shows no heading. */}
-            {SETTINGS_GROUPS.filter((group) =>
-              tabs.some((tab) => SETTINGS_TABS[tab].group === group.key),
-            ).map((group) => (
-              <div key={group.key} className="contents md:block">
-                <p className="hidden px-3 pb-1 pt-3 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60 first:pt-1 md:block">
-                  {msg(group.labelKey)}
-                </p>
-                {tabs
-                  .filter((tab) => SETTINGS_TABS[tab].group === group.key)
-                  .map((tab) => {
-                    const { icon: Icon, labelKey } = SETTINGS_TABS[tab];
-                    return (
-                      <TabsTrigger key={tab} value={tab} className={SETTINGS_RAIL_ITEM_CLASS}>
-                        {tab === activeTab && (
-                          <motion.div
-                            layoutId="settings-rail-active"
-                            className="absolute inset-0 rounded-lg bg-primary-fill"
-                            transition={
-                              prefersReduced
-                                ? { duration: 0 }
-                                : { type: "spring", stiffness: 350, damping: 28 }
-                            }
-                          />
-                        )}
-                        <span className="relative z-10 flex min-w-0 flex-1 items-center gap-2.5">
-                          <Icon
-                            aria-hidden="true"
-                            className="size-4 shrink-0 transition-colors duration-200"
-                          />
-                          <span className="flex-1 truncate text-start">{msg(labelKey)}</span>
-                        </span>
-                      </TabsTrigger>
-                    );
-                  })}
-              </div>
-            ))}
-          </TabsList>
+            <div
+              data-settings-search
+              className="px-3 pt-3"
+              onKeyDown={(e) => {
+                // Safari ends an input method's composition before this Enter, and only 229 tells.
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Enter" && query.trim() && found[0]) selectTab(found[0]);
+              }}
+            >
+              <SearchField
+                value={query}
+                onValueChange={setQuery}
+                placeholder={msg("app.shell.search.placeholder_settings")}
+              />
+            </div>
+            <TabsList
+              aria-label={msg("settings.title")}
+              className="relative flex h-auto w-full shrink-0 items-stretch justify-start gap-1 overflow-x-auto rounded-none border-0 bg-transparent px-3 pb-3 pt-2 shadow-none no-scrollbar max-md:flex-row! md:min-h-0 md:flex-1 md:overflow-x-visible md:overflow-y-auto"
+            >
+              {/* A group with no tab for this user (System for non-admins) shows no heading. */}
+              {SETTINGS_GROUPS.filter((group) =>
+                found.some((tab) => SETTINGS_TABS[tab].group === group.key),
+              ).map((group) => (
+                <div key={group.key} className="contents md:block">
+                  <p className="hidden px-3 pb-1 pt-3 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60 first:pt-1 md:block">
+                    {msg(group.labelKey)}
+                  </p>
+                  {found
+                    .filter((tab) => SETTINGS_TABS[tab].group === group.key)
+                    .map((tab) => {
+                      const { icon: Icon, labelKey } = SETTINGS_TABS[tab];
+                      return (
+                        <TabsTrigger key={tab} value={tab} className={SETTINGS_RAIL_ITEM_CLASS}>
+                          {tab === activeTab && (
+                            <motion.div
+                              layoutId="settings-rail-active"
+                              className="absolute inset-0 rounded-lg bg-primary-fill"
+                              transition={
+                                prefersReduced
+                                  ? { duration: 0 }
+                                  : { type: "spring", stiffness: 350, damping: 28 }
+                              }
+                            />
+                          )}
+                          <span className="relative z-10 flex min-w-0 flex-1 items-center gap-2.5">
+                            <Icon
+                              aria-hidden="true"
+                              className="size-4 shrink-0 transition-colors duration-200"
+                            />
+                            <span className="flex-1 truncate text-start">{msg(labelKey)}</span>
+                          </span>
+                        </TabsTrigger>
+                      );
+                    })}
+                </div>
+              ))}
+            </TabsList>
+            <p role="status" className={found.length ? "sr-only" : "px-6 pb-3 text-sm text-muted-foreground"}>
+              {found.length ? "" : msg("app.shell.search.no_matches")}
+            </p>
+          </div>
 
           <div className="min-w-0 flex-1 overscroll-contain overflow-y-auto px-4 py-4 md:px-6 md:py-5">
             <motion.div
@@ -1378,6 +1429,9 @@ export function SettingsModal() {
             >
               <TabsContent value="wizard">
                 <WizardTab />
+              </TabsContent>
+              <TabsContent value="chat">
+                <ChatTab />
               </TabsContent>
               <TabsContent value="account">
                 <AccountTab />

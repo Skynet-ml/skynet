@@ -634,19 +634,31 @@ export function midTurnOf(
 export type MidTurnKeyAction = "steer" | "queue" | "recall" | null;
 
 /**
- * What a composer keystroke does to mid-turn input. While a turn runs, Enter
- * and Tab queue and Cmd/Ctrl+Enter steers; Up in an empty composer pulls the
+ * What a composer keystroke does to mid-turn input. While a turn runs, the
+ * send key does the user's follow-up choice (queue by default), and Tab queues.
+ * With Enter as the send key, Cmd/Ctrl+Enter does the other one; Up in an empty composer pulls the
  * last queued follow-up back for editing.
  */
 export function midTurnKeyAction(
   key: { key: string; shiftKey: boolean; altKey: boolean; ctrlKey: boolean; metaKey: boolean },
-  ctx: { streaming: boolean; draft: string; queuedCount: number },
+  ctx: {
+    streaming: boolean;
+    draft: string;
+    queuedCount: number;
+    sendKey?: "enter" | "mod-enter";
+    followUp?: "queue" | "steer";
+  },
 ): MidTurnKeyAction {
   const hasDraft = ctx.draft.trim().length > 0;
   const command = key.metaKey || key.ctrlKey;
-  if (key.key === "Enter" && command && !key.altKey && !key.shiftKey && ctx.streaming && hasDraft) return "steer";
+  const followUp = ctx.followUp ?? "queue";
+  const commandSends = ctx.sendKey === "mod-enter";
+  if (key.key === "Enter" && command && !key.altKey && !key.shiftKey && ctx.streaming && hasDraft) {
+    if (commandSends) return followUp;
+    return followUp === "queue" ? "steer" : "queue";
+  }
   if (key.altKey || key.ctrlKey || key.metaKey || key.shiftKey) return null;
-  if (key.key === "Enter" && ctx.streaming && hasDraft) return "queue";
+  if (key.key === "Enter" && !commandSends && ctx.streaming && hasDraft) return followUp;
   if (key.key === "Tab" && ctx.streaming && hasDraft) return "queue";
   if (key.key === "ArrowUp" && ctx.draft === "" && ctx.queuedCount > 0) return "recall";
   return null;

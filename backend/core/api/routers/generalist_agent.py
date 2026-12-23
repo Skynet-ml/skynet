@@ -146,6 +146,7 @@ from .agent_history import (
     row_activity,
     turn_may_run,
 )
+from .agent_instructions import load_agent_instructions
 from .billing import byok_catalog_for_user
 from .chat_media import (
     MAX_MEDIA_PER_MESSAGE,
@@ -3856,6 +3857,12 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 # tool too: its subagents run on the picker's models, host CLIs included.
                 wizard_state.get("wizard_screen") is None,
             )
+            # An editor's turn in a shared chat keeps the editor's own instructions out of the owner's chat.
+            custom_instructions = (
+                await asyncio.to_thread(load_agent_instructions, engine, current_user.username)
+                if engine is not None and not guest
+                else ""
+            )
             usage_sink: list = []
 
             def subagent_balance(held_cents: int) -> None:
@@ -4208,6 +4215,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 code_journal=CodeState(engine, conversation_id, owner)
                 if engine is not None and conversation_id and user_message_id is not None
                 else None,
+                custom_instructions=custom_instructions,
             ):
                 if event.get("event") == "context_usage":
                     reported = _ring_total(event.get("data"))

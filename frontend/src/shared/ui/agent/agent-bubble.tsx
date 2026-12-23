@@ -159,7 +159,7 @@ export function AgentBubble({
   // A proposed plan shows as its own card after the turn (afterContent), as in T3 Code.
   const plan = msg.proposedPlan ? undefined : msg.plan?.trim();
   const renderAnswer = (content: string, live = false) => (
-    <div className="text-sm leading-relaxed text-foreground">
+    <div className="text-(length:--chat-font-size,0.875rem) leading-relaxed text-foreground">
       <React.Suspense fallback={<span className="whitespace-pre-wrap">{content}</span>}>
         <MessageMarkdown
           content={content}
@@ -254,7 +254,7 @@ export function AgentBubble({
             <RevealText
               text={plan}
               animate={false}
-              className="block text-sm leading-relaxed text-foreground/80"
+              className="block text-(length:--chat-font-size,0.875rem) leading-relaxed text-foreground/80"
             />
           </motion.div>
         )}

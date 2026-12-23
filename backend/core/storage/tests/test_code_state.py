@@ -305,7 +305,7 @@ def test_a_lost_script_shows_its_last_changes(
         assert restore_lost_calls(session, "a")
         session.flush()
         [message] = session.scalars(select(AgentMessageModel))
-        script, *rows = message.tool_calls
+        script, *rows = message.tool_calls or []
     last = [str(seq) for seq in range(made)][-3:]
     assert [row["payload"]["arguments"]["path"] for row in rows] == last
     assert [row["id"] for row in rows] == [f"r:lost:{seq}" for seq in last]

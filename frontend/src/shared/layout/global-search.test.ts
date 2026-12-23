@@ -29,6 +29,7 @@ stub("@/features/agent-panel", {
 });
 stub("@/features/settings", {
   SETTINGS_TABS: {},
+  settingsTabKeywords: () => [],
   useSettingsModal: () => ({ open: false, openTo: () => {} }),
   visibleSettingsTabs: () => [],
 });

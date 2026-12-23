@@ -92,10 +92,13 @@ class FakeRecorder {
 }
 
 let micPrompts: Array<Deferred<FakeStream>> = [];
+const asked: MediaStreamConstraints[] = [];
 Object.defineProperty(dom.window.navigator, "mediaDevices", {
   configurable: true,
   value: {
-    getUserMedia: () => {
+    enumerateDevices: async () => [{ kind: "audioinput", label: "Desk mic", deviceId: "id-1" }],
+    getUserMedia: (constraints: MediaStreamConstraints) => {
+      asked.push(constraints);
       const prompt = deferred<FakeStream>();
       micPrompts.push(prompt);
       return prompt.promise;
@@ -1143,4 +1146,23 @@ void it("shows the draft with the live words after it, the unsure ones dim", asy
   assert.equal(container.textContent, "Hello live wor");
   assert.equal(container.querySelector("span.text-muted-foreground")!.textContent, "wor");
   await React.act(async () => root.unmount());
+});
+
+void it("records from the microphone that Settings names, and from the system's by default", async () => {
+  const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
+  const ask = async () => {
+    const { view, unmount } = await mount();
+    await startTake(view);
+    await unmount();
+    return asked.at(-1);
+  };
+  try {
+    assert.deepEqual(await ask(), { audio: true });
+    setDevicePrefs({ microphone: "Desk mic" });
+    assert.deepEqual(await ask(), { audio: { deviceId: { ideal: "id-1" } } });
+    setDevicePrefs({ microphone: "Unplugged mic" });
+    assert.deepEqual(await ask(), { audio: true });
+  } finally {
+    setDevicePrefs(DEFAULT_DEVICE_PREFS);
+  }
 });

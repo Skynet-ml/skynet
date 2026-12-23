@@ -38,6 +38,7 @@ from ..agents import generalist as generalist_module
 from ..agents.agent_program import AgentProgram
 from ..agents.approval_choices import post_approval_choice
 from ..agents.auto_review import AutoReviewVerdict
+from ..agents.browser_tools import BROWSER_TOOLS
 from ..agents.code_mode import (
     EVERYTHING,
     MAX_CONCURRENT_CALLS,
@@ -47,6 +48,7 @@ from ..agents.code_mode import (
     observe_calls,
 )
 from ..agents.code_mode_text import MAX_OUTPUT_CHARS, MAX_PART_CHARS, ROW_CHARS
+from ..agents.computer_tools import COMPUTER_TOOLS
 from ..agents.generalist import (
     _NO_SCRIPT_TOOLS,
     ApprovalRegistry,
@@ -319,9 +321,17 @@ async def test_a_script_finds_and_reads_about_tools() -> None:
     assert (await driver.handlers.code_step({"step": "describe", "run": "code-1", "name": "nothing"}))["throws"]
 
 
-@pytest.mark.parametrize("name", ["ask_user", "request_user_dataset_from_library", "use_folder", "read_page"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "ask_user",
+        "request_user_dataset_from_library",
+        "use_folder",
+        *sorted(BROWSER_TOOLS | COMPUTER_TOOLS),
+    ],
+)
 async def test_some_tools_stay_direct(name: str) -> None:
-    """A script cannot reach a tool that ends the turn or drives a browser, and the model keeps it in its list.
+    """A script cannot reach a tool that ends the turn or drives a browser or the computer, and the model keeps it in its list.
 
     Args:
         name: The tool.

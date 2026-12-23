@@ -4,6 +4,7 @@ import * as React from "react";
 
 import { DetachedFiles, FileTabsContext, type FileTabs } from "@/shared/lib/file-tabs";
 import { webPicked } from "@/shared/lib/api";
+import { registerLinkOpener } from "@/shared/lib/in-app-links";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
@@ -451,6 +452,22 @@ export function PaneHost({
       setOpened((s) => openPageTab(s, "browser", active, live));
     };
   });
+  React.useEffect(() => {
+    const bridge = browserBridge();
+    if (!bridge) return;
+    return registerLinkOpener((url) => {
+      if (!localTabsRef.current || root.current?.closest("[hidden]")) return false;
+      const outside = () => void window.open(url, "_blank", "noopener,noreferrer");
+      void bridge.command({ type: "new", url }).then((result) => {
+        // The built-in browser is full or refuses the address: the user's own browser opens it.
+        if (result.error) return outside();
+        markPaneTabShown();
+        void showBrowser.current({ kind: "browser", ref: null, preview: false });
+        onOpenRef.current?.();
+      }, outside);
+      return true;
+    });
+  }, []);
   const [picking, setPicking] = React.useState(false);
   React.useEffect(() => {
     // UnifiedWizard keeps a visited step mounted under `hidden`.
