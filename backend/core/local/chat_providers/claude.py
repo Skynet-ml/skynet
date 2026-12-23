@@ -1812,17 +1812,16 @@ def login_generation() -> int:
     return kept_clis.sign_outs[PROVIDER_ID]
 
 
-async def stop_kept_clis() -> None:
-    """Stop the spare and every kept ``claude``, so none keeps a login that the user signed out of.
-
-    A turn that runs now stops its CLI at its end, and a prewarm that runs now parks no spare.
-    """
+async def _stop_spare() -> None:
+    """Stop the spare, so it keeps no login that the user signed out of."""
     global _spare
-    kept_clis.stop_provider(PROVIDER_ID)
     async with _spare_lock:
         spare, _spare = _spare, None
     if spare is not None:
         await _drop_spare(spare)
+
+
+kept_clis.spare_stops[PROVIDER_ID] = _stop_spare
 
 
 class ClaudeCodeSession:
@@ -3311,6 +3310,7 @@ class ClaudeCodeProviderFactory:
     capabilities = frozenset(
         {
             "attachments",
+            "background_work",
             "effort",
             "fast_mode",
             "fork",

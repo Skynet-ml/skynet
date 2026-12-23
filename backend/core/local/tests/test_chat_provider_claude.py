@@ -775,7 +775,9 @@ async def test_a_background_subagent_gets_its_full_access_answer_between_turns(
     await _collect(session, _kept_config(tmp_path, env=env, on_wake=woke.set, mode=ChatMode.FULL_ACCESS))
     await session.close()
     await asyncio.wait_for(woke.wait(), 5)
-    assert b"control_request" not in kept_clis.kept["sess-1"].buffer[0]
+    entry = kept_clis.kept["sess-1"]
+    assert isinstance(entry, claude._Live)
+    assert b"control_request" not in entry.buffer[0]
     replies = [m["response"] for m in _log(fake_cli, "stdin") if m.get("type") == "control_response"]
     assert [(r["request_id"], r["response"]["behavior"]) for r in replies] == [("perm-bg", "allow")]
 
@@ -1108,6 +1110,7 @@ def test_capabilities_declared() -> None:
     assert claude.PROVIDER.capabilities == frozenset(
         {
             "attachments",
+            "background_work",
             "effort",
             "fast_mode",
             "fork",
@@ -2195,7 +2198,7 @@ async def test_a_spare_that_no_turn_takes_stops_at_its_time_limit(
 async def test_a_claude_sign_out_stops_the_spare_and_the_kept_clis(
     fake_cli: Path, tmp_path: Path, no_spare: None, no_live: None
 ) -> None:
-    """``stop_kept_clis`` (the Claude Code sign-out route) stops the spare and every kept CLI.
+    """``stop_provider`` (the sign-out route) stops the spare and every kept CLI.
 
     Args:
         fake_cli: The log file that the fake ``claude`` writes.
@@ -2207,7 +2210,7 @@ async def test_a_claude_sign_out_stops_the_spare_and_the_kept_clis(
     assert await claude.prewarm(_config(tmp_path, "text", model="claude-sonnet-5-5"))
     spare = claude._spare
     assert spare is not None
-    await claude.stop_kept_clis()
+    await kept_clis.stop_provider(claude.PROVIDER_ID)
     assert claude._spare is None
     assert not kept_clis.kept
     assert await _gone(spare.proc.pid)
@@ -2346,7 +2349,7 @@ async def test_a_turn_and_a_prewarm_that_read_the_token_before_a_sign_out_keep_n
         no_live: Clears the kept CLIs.
     """
     before = claude.login_generation()
-    await claude.stop_kept_clis()
+    await kept_clis.stop_provider(claude.PROVIDER_ID)
     assert not await claude.prewarm(_config(tmp_path, "text", login_generation=before))
     assert claude._spare is None
     session = claude.PROVIDER.create()
@@ -2393,7 +2396,7 @@ async def test_a_turn_that_runs_during_a_sign_out_does_not_keep_its_cli(
     session = claude.PROVIDER.create()
     turn: Any = session.run_turn(_kept_config(tmp_path), "hi")
     assert await anext(turn) == TextDelta(text="turn 1")
-    await claude.stop_kept_clis()
+    await kept_clis.stop_provider(claude.PROVIDER_ID)
     events = [event async for event in turn]
     await session.close()
     assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
@@ -2427,7 +2430,7 @@ async def test_a_prewarm_that_races_a_sign_out_parks_no_spare(
     monkeypatch.setattr(claude, "find_claude", held_find)
     prewarm = asyncio.create_task(claude.prewarm(_config(tmp_path, "text")))
     await asyncio.sleep(0.05)
-    await claude.stop_kept_clis()
+    await kept_clis.stop_provider(claude.PROVIDER_ID)
     gate.set()
     assert not await prewarm
     assert claude._spare is None
@@ -2525,7 +2528,7 @@ async def test_a_kept_cli_that_ends_with_background_work_tells_its_chat(
         await _collect(newer, _kept_config(tmp_path, env=env, on_wake=lambda: None))
         await newer.close()
     elif how == "sign-out":
-        await claude.stop_kept_clis()
+        await kept_clis.stop_provider(claude.PROVIDER_ID)
     else:
         kept_clis.end_session("sess-1")
     await asyncio.wait_for(entry.proc.wait(), 5)

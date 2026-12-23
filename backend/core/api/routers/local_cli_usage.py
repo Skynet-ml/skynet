@@ -43,8 +43,8 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
 from ...config import settings
 from ...local import provider_usage
-from ...local.chat_providers.claude import stop_kept_clis
-from ...local.cli_catalog import CliProvider
+from ...local.chat_providers import kept_clis
+from ...local.cli_catalog import CLI_PROVIDER_IDS, CliProvider
 from ...local.cli_login import sign_out_cli, start_cli_login
 from ...local.cli_login_folders import install_cli, login_state, submit_login_code
 from ...local.cli_models import read_cli_models
@@ -195,8 +195,8 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         the token stays valid at Anthropic until the user revokes it there.
         Codex and Antigravity run their sign-out in a helper VM, and a status
         check in a separate helper VM decides the result. With no login
-        folder, the answer is ``error``. A Claude Code sign-out also stops the
-        spare and the kept ``claude`` processes, because they hold the old login.
+        folder, the answer is ``error``. A sign-out also stops the processes that
+        the CLI's chats keep, because they hold the old login.
 
         Args:
             cli: The CLI to sign out.
@@ -211,8 +211,7 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         finally:
             # After the token files are gone: a turn or prewarm that read the old token before
             # then has an older sign-out count and keeps no CLI.
-            if cli == "claude":
-                await stop_kept_clis()
+            await kept_clis.stop_provider(CLI_PROVIDER_IDS[cli])
 
     @router.get(
         "/local/cli-usage/{cli}/login-folder", include_in_schema=False, dependencies=[Depends(require_local_mode)]

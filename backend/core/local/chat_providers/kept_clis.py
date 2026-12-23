@@ -15,12 +15,12 @@ import os
 import signal
 import tempfile
 from collections import Counter, OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 
 from core.local.chat_providers.base import BackgroundEnded, SubagentOutcome
 from core.service_gateway.agents.command_groups import end_session as end_session_processes
-from core.service_gateway.agents.command_groups import forget, remember
+from core.service_gateway.agents.command_groups import forget, remember, started_groups
 
 # Why background work was lost with its CLI. The panel has the words for each code.
 LOST_CLI_CLOSED = "cli_closed"
@@ -84,6 +84,8 @@ kept: OrderedDict[str, KeptCli] = OrderedDict()
 # How often the user signed out of each provider. A turn that began before a sign-out keeps no CLI,
 # since that CLI may still hold the old login.
 sign_outs: Counter[str] = Counter()
+# How a provider ends what it holds besides its kept CLIs, such as a prewarmed spare, by provider id.
+spare_stops: dict[str, Callable[[], Awaitable[None]]] = {}
 # Background closes of kept CLIs and waits for a recorded CLI's exit; the loop holds tasks only weakly.
 closing: set[asyncio.Task[None]] = set()
 _exits: set[asyncio.Task[None]] = set()
@@ -136,15 +138,17 @@ def _cancel(entry: KeptCli) -> None:
 
 
 def kill(entry: KeptCli) -> None:
-    """Kill a kept CLI's process group at once and remove its folder.
+    """Kill a kept CLI and its commands at once and remove its folder.
 
     Args:
         entry: The kept CLI.
     """
     _cancel(entry)
     if entry.proc.returncode is None:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(entry.proc.pid, signal.SIGKILL)
+        # A CLI can run a command in a process session of its own, which only its parent links to the CLI.
+        for group in {entry.proc.pid, *started_groups(entry.proc.pid)}:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(group, signal.SIGKILL)
     if entry.tmpdir is not None:
         entry.tmpdir.cleanup()
 
@@ -277,8 +281,10 @@ def kill_all() -> None:
 atexit.register(kill_all)
 
 
-def stop_provider(provider_id: str) -> None:
-    """Kill every kept CLI of one provider, so none keeps a login that the user signed out of.
+async def stop_provider(provider_id: str) -> None:
+    """Kill every kept CLI of one provider and its spare, so none keeps a login that the user signed out of.
+
+    A turn that runs now stops its CLI at its end, and a prewarm that runs now parks no spare.
 
     Args:
         provider_id: The provider.
@@ -289,6 +295,8 @@ def stop_provider(provider_id: str) -> None:
             del kept[session_id]
             kill(entry)
             tell_lost(entry, LOST_SIGNED_OUT)
+    if provider_id in spare_stops:
+        await spare_stops[provider_id]()
 
 
 def woken(session_id: str) -> bool:

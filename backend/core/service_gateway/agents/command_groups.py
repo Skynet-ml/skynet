@@ -117,6 +117,34 @@ def end_session(session_id: int, *, leader_reaped: bool) -> None:
             os.killpg(group, signal.SIGKILL)
 
 
+def started_groups(pid: int) -> set[int]:
+    """Find the process groups of everything that a live process started, also in other sessions.
+
+    Args:
+        pid: The process.
+
+    Returns:
+        The groups, or none when ``ps`` fails.
+    """
+    try:
+        listed = subprocess.run(
+            ["/bin/ps", "-axo", "pid=,ppid=,pgid="], capture_output=True, text=True, timeout=10, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    children: dict[int, list[tuple[int, int]]] = {}
+    for line in listed.stdout.splitlines():
+        child, parent, group = map(int, line.split())
+        children.setdefault(parent, []).append((child, group))
+    groups = set()
+    waiting = [pid]
+    while waiting:
+        for child, group in children.pop(waiting.pop(), []):
+            groups.add(group)
+            waiting.append(child)
+    return groups
+
+
 def _pid_exists(pid: int) -> bool:
     """Tell whether a process has a pid.
 

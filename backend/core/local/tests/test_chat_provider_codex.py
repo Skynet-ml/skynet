@@ -225,7 +225,8 @@ _FAKE = textwrap.dedent(
                 send({"method": "turn/started", "params": {"threadId": "thr_child", "turn": {"id": "ct"}}})
                 note("item/completed", item={**spawn, "status": "completed", "receiverThreadIds": ["thr_child"]})
             else:
-                sleeper = subprocess.Popen(["sleep", "60"])
+                # Codex runs a command with a terminal in a process session of its own.
+                sleeper = subprocess.Popen(["sleep", "60"], start_new_session=scenario == "background_session")
                 log.write(json.dumps({"child": sleeper.pid}) + "\\n")
                 log.flush()
                 note("item/started", item=TERMINAL)
@@ -1535,7 +1536,7 @@ async def test_sign_out_during_the_turn_keeps_no_codex(
     config = _config(tmp_path, "background", keep_alive=True, on_background_end=ends.extend)
     async for _ in session.run_turn(config, "hi"):
         pass
-    kept_clis.stop_provider("codex-cli")
+    await kept_clis.stop_provider("codex-cli")
     await session.close()
     assert not kept_clis.kept
     assert ends == [BackgroundEnded("c1", "lost", "signed_out")]
