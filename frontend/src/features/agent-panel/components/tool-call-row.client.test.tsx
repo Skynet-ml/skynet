@@ -858,10 +858,38 @@ void test("a command shows once; a described command still shows in the details"
   const described = await open(run("Run the tests"));
   assert.match(described.container.textContent ?? "", /Run the tests.*\$ npm test.*all green/);
   await described.unmount();
-  // The live box under a closed row stands alone, so it names its command.
-  const live = await mount(<ToolCallRow call={run("npm test", { result: undefined, exitCode: undefined, liveOutput: "half" }, "running")} />);
-  assert.match(live.container.querySelector("[data-testid=tool-command]")?.textContent ?? "", /\$ npm test.*half/);
-  await live.unmount();
+  // The live box follows the same rule, also when the stream dropped.
+  const half = { result: undefined, exitCode: undefined, liveOutput: "half" };
+  for (const status of ["running", "error"] as const) {
+    const live = await mount(<ToolCallRow call={run("npm test", half, status)} />);
+    assert.equal(times(live, "npm test"), 1, live.container.textContent ?? "");
+    assert.match(live.container.querySelector("[data-testid=tool-command]")?.textContent ?? "", /half/);
+    assert.ok(live.container.querySelector("button[aria-label='Copy command']"));
+    await live.unmount();
+  }
+  const long = `echo ${"y".repeat(300)}`;
+  for (const [reason, command] of [["Run the tests", "npm test"], [long, long], ["a\nb", "a\nb"]]) {
+    const live = await mount(<ToolCallRow call={run(reason!, { ...half, arguments: { command } }, "running")} />);
+    assert.ok(live.container.querySelector("[data-testid=tool-command]")?.textContent?.includes(`$ ${command}`), reason);
+    await live.unmount();
+  }
+});
+
+void test("a running row that opens does not repeat its line", async () => {
+  for (const [c, text] of [
+    [named("web_search", "tokyo weather", { kind: "web_search", arguments: { query: "tokyo weather" } }, "running"), "tokyo weather"],
+    [named("WebFetch", "https://a.dev/x", { kind: "web_fetch", arguments: { url: "https://a.dev/x", prompt: "Sum it up" } }, "running"), "https://a.dev/x"],
+    [named("Read", "src/a.ts", { kind: "file_read", arguments: { file_path: "src/a.ts", limit: 5 } }, "running"), "src/a.ts"],
+    [named("mcp__github__list", "github.list", { kind: "mcp_tool", arguments: { owner: "me" } }, "running"), "github.list"],
+    [named("Agent", "Check the rows", { kind: "subagent", arguments: { description: "Check the rows", prompt: "Look" } }, "running"), "Check the rows"],
+    [named("Agent", "Check the rows", { kind: "subagent", arguments: { prompt: "Check the rows" } }, "running"), "Check the rows"],
+    [named("run_check", "lint", { arguments: { name: "lint" }, liveOutput: "checking" }, "running"), "lint"],
+  ] as const) {
+    const view = await mount(<ToolCallRow call={c} />);
+    if (line(view)) await click(line(view));
+    assert.equal(times(view, text), 1, `${c.tool}: ${view.container.textContent}`);
+    await view.unmount();
+  }
 });
 
 /** Gives lines a width, which jsdom does not have: `text` px of text in a pane that `resize` changes. */
@@ -937,6 +965,56 @@ void test("a row with nothing new opens only while the width cuts its line, and 
     await view.unmount();
   } finally {
     px.restore();
+  }
+});
+
+void test("a wrapped line gives its text a line of its own, so the marks cannot squeeze it", async () => {
+  const px = layout(200, 150);
+  try {
+    const task = "Review the changed rows";
+    const agent = named("Agent", task, { kind: "subagent", background: true, arguments: { description: task, model: "claude-opus-5-5" } });
+    const view = await mount(<ToolCallRow call={agent} />);
+    assert.doesNotMatch(line(view)?.className ?? "", /\bflex-wrap\b/);
+    await click(line(view));
+    assert.match(line(view)?.className ?? "", /\bflex-wrap\b/);
+    assert.match(detailClass(view), /\border-last basis-full\b/);
+    await view.unmount();
+  } finally {
+    px.restore();
+  }
+});
+
+void test("a live box names a command that the width cuts, and a resize does not move its output", async () => {
+  const run = (over: Record<string, unknown>, status: AgentToolCall["status"] = "running") => (
+    <ToolCallRow call={named("Bash", "npm test", { kind: "command", arguments: { command: "npm test" }, ...over }, status)} />
+  );
+  const named$ = (container: Element) => (container.querySelector("[data-testid=tool-command]")?.textContent ?? "").includes("$ npm test");
+  for (const [pane, other] of [[150, 300], [300, 150]] as const) {
+    const px = layout(200, pane);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await React.act(async () => root.render(run({ liveOutput: "1" })));
+      const cut = pane === 150;
+      assert.equal(named$(container), cut);
+      await px.resize(other);
+      await React.act(async () => root.render(run({ liveOutput: "1\n2" })));
+      assert.equal(named$(container), cut, "the box keeps its first form");
+      await React.act(async () => root.render(run({ liveOutput: "1\n2" }, "error")));
+      assert.equal(named$(container), cut, "also when the stream drops");
+      await px.resize(150);
+      // The open line shows the whole command, so the box leaves it out, and still does after the end.
+      await click(line({ container }));
+      assert.ok(!named$(container));
+      await React.act(async () => root.render(run({ result: "1\n2\n3", exitCode: 0 }, "done")));
+      assert.ok(!named$(container));
+      assert.equal(line({ container })?.getAttribute("aria-expanded"), "true");
+    } finally {
+      await React.act(async () => root.unmount());
+      container.remove();
+      px.restore();
+    }
   }
 });
 
@@ -1026,7 +1104,7 @@ void test("an open row that loses its details goes back to a plain line", async 
   // The live box below has its own button, so look at the row's line only.
   assert.ok(!container.querySelector("[title]")?.closest("button"), "the row does not open");
   assert.match(detailClass({ container }), /\btruncate\b/);
-  assert.doesNotMatch(container.innerHTML, /mt-\[3px\]/);
+  assert.doesNotMatch(container.innerHTML, /flex-wrap|order-last/);
   await React.act(async () => root.unmount());
 });
 

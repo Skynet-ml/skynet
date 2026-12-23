@@ -66,7 +66,7 @@ interface StepRowProps {
   label: React.ReactNode;
   /** Muted text after the label: a target, a count, line stats. */
   detail?: React.ReactNode;
-  /** The detail's whole text. A row too narrow for it opens, and the open row wraps it. */
+  /** The detail's whole text. A row too narrow for it opens, and the open row shows it whole on its own lines. */
   wrapDetail?: string;
   status: ActivityStatus;
   /** Trailing marks after the detail, e.g. a retry glyph. */
@@ -77,6 +77,8 @@ interface StepRowProps {
   children?: React.ReactNode;
   /** Makes a row with nothing to open a button that runs this, e.g. showing its file again. */
   onSelect?: () => void;
+  /** What stands under the row, open or not. `cut`: the closed line cuts `wrapDetail` (null until measured). `wrapped`: the open line shows it whole. */
+  below?: (line: { cut: boolean | null; wrapped: boolean }) => React.ReactNode;
 }
 
 /**
@@ -94,12 +96,13 @@ export function StepRow({
   errorLabel,
   children,
   onSelect,
+  below,
 }: StepRowProps) {
   const [open, setOpen] = React.useState(false);
-  const [cut, setCut] = React.useState(false);
+  const [cut, setCut] = React.useState<boolean | null>(null);
   const detailRef = React.useRef<HTMLSpanElement>(null);
   const hasBody = children !== undefined && children !== null && children !== false;
-  const canOpen = hasBody || (Boolean(wrapDetail) && cut);
+  const canOpen = hasBody || (Boolean(wrapDetail) && cut === true);
   const failed = status === "error";
   const wrapped = Boolean(wrapDetail) && canOpen && open;
   // A wrapped line overflows nothing, so an open row keeps what its closed line measured.
@@ -113,8 +116,7 @@ export function StepRow({
     return () => observer.disconnect();
     // canOpen swaps the line's element, so the new one needs its own observer.
   }, [wrapDetail, wrapped, canOpen]);
-  // A wrapped line aligns to its first text line, so each icon moves to that line's middle.
-  const iconClass = cn("size-3.5 shrink-0", wrapped && "mt-[3px]");
+  const iconClass = "size-3.5 shrink-0";
   const line = (
     <>
       {failed ? (
@@ -133,7 +135,8 @@ export function StepRow({
       {detail && (
         <span
           ref={detailRef}
-          className={cn("min-w-0 opacity-70", wrapped ? "wrap-anywhere" : "truncate")}
+          // The marks can take the whole line in a narrow pane, so the wrapped text gets its own.
+          className={cn("min-w-0 opacity-70", wrapped ? "order-last basis-full ps-5.5 wrap-anywhere" : "truncate")}
         >
           {detail}
         </span>
@@ -141,7 +144,7 @@ export function StepRow({
       {marks}
       {canOpen && (
         <CaretRight
-          className={cn(CHEVRON, open ? "rotate-90" : CHEVRON_HIDDEN, wrapped && "mt-1")}
+          className={cn(CHEVRON, open ? "rotate-90" : CHEVRON_HIDDEN)}
           aria-hidden
         />
       )}
@@ -159,14 +162,15 @@ export function StepRow({
       </button>
     );
   }
-  if (!canOpen) return <div className={lineClass}>{line}</div>;
-  return (
+  const row = !canOpen ? (
+    <div className={lineClass}>{line}</div>
+  ) : (
     <div className="min-w-0">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className={cn(lineClass, "cursor-pointer transition-colors hover:text-foreground", open && "text-foreground", wrapped && "items-start")}
+        className={cn(lineClass, "cursor-pointer transition-colors hover:text-foreground", open && "text-foreground", wrapped && "flex-wrap gap-y-0")}
       >
         {line}
       </button>
@@ -178,6 +182,12 @@ export function StepRow({
         </Reveal>
       )}
     </div>
+  );
+  return (
+    <>
+      {row}
+      {below?.({ cut, wrapped })}
+    </>
   );
 }
 
