@@ -329,6 +329,19 @@ function agentsView(args: Record<string, unknown>, result: unknown): NativeToolV
   }
   // Plain text from a call for one agent is that agent's report.
   const plain = !tags && !json ? body : "";
+  // So is JSON that names no agent, unless it is empty or says that the wait timed out.
+  const [id] = asked;
+  const filled = json && Object.values(json).some((v) => (typeof v === "object" ? v && Object.keys(v).length : v !== ""));
+  if (
+    filled && !tags && id && asked.length === 1 && !("timed_out" in json) &&
+    told.every((r) => r.id !== id && r.name !== id && !r.state)
+  ) {
+    const own = agentRecord(json, id);
+    const report = { id, name: "", state: own?.state ?? null, text: body || JSON.stringify(json) };
+    // A lone status key gives only the state or, from Codex, the last message, so it never shows as JSON.
+    if (own?.state && Object.keys(json).length === 1) report.text = own.text;
+    return { type: "agents", reports: [report], note: "" };
+  }
   if (plain && asked.length === 1) {
     reports[0]!.text = plain;
     return { type: "agents", reports, note: "" };

@@ -195,6 +195,26 @@ void test("a wait keeps a JSON report and drops an agent's raw JSON log", () => 
   assert.equal(report('{"type":"user"}\n{"type":"assistant"}'), "");
 });
 
+void test("a wait on one agent takes a JSON answer that names no agent as its report", () => {
+  const reports = (result: unknown) => {
+    const view = nativeToolView("wait_agent", "other", { agent_id: "a" }, result);
+    return view?.type === "agents" ? view.reports : view;
+  };
+  const told = (text: string) => [{ id: "a", name: "", state: null, text }];
+  for (const json of ['{"score": 3}', '[{"id": "F-1", "title": "Bug"}]', '{"title": "Audit", "summary": "Good"}']) {
+    assert.deepEqual(reports(json), told(json));
+  }
+  assert.deepEqual(reports({ score: 3 }), told('{"score":3}'));
+  assert.deepEqual(reports({ status: {}, timed_out: true }), told(""), "a wait that timed out holds no report");
+  for (const empty of [{}, { content: [] }, "[]"]) assert.deepEqual(reports(empty), told(""));
+  assert.deepEqual(reports({ status: "running" }), [{ id: "a", name: "", state: "running", text: "" }]);
+  const audit = '{"status":"completed","summary":"Good","findings":[1]}';
+  assert.deepEqual(reports(audit), [{ id: "a", name: "", state: "done", text: audit }], "no field is lost");
+  assert.deepEqual(reports({ id: "a", status: "completed", result: "Done." }), [
+    { id: "a", name: "", state: "done", text: "Done." },
+  ]);
+});
+
 void test("parseTagText reads whole tag blocks only", () => {
   assert.deepEqual(parseTagText("<status>done</status>\n<output>a </b> <output>x</output></output>"), {
     status: "done",
