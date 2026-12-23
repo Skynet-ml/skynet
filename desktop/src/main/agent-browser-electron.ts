@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { app, dialog, ipcMain, nativeImage, session, shell, systemPreferences, WebContentsView, type BrowserWindow, type IpcMainInvokeEvent, type Session, type WebContents } from "electron";
+import { app, dialog, ipcMain, nativeImage, net, session, shell, systemPreferences, WebContentsView, type BrowserWindow, type IpcMainInvokeEvent, type Session, type WebContents } from "electron";
 
 import {
   AGENT_BROWSER_PARTITION,
@@ -24,6 +24,7 @@ import {
   tabShortcut,
   writeControlFile,
 } from "./agent-browser";
+import { getPinned, type IconAnswer, type IconNetwork, TabIcon } from "./agent-browser-icon";
 import { PAGE_WORLD_ID } from "./agent-browser-page";
 import {
   addRecords,
@@ -71,6 +72,47 @@ export function hardenAgentSession(ses: Session, blockedOrigins: () => readonly 
   });
 }
 
+/** Get one icon file in the agent browser's own session, so its request rules also apply here. */
+function getIcon(ses: Session, url: string, limit: number, signal: AbortSignal): Promise<IconAnswer> {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const request = net.request({ url, session: ses, credentials: "omit", redirect: "manual" });
+    const end = (error: Error) => {
+      reject(error);
+      request.abort();
+    };
+    signal.addEventListener("abort", () => end(new Error("The icon request was stopped.")), { once: true });
+    request.on("error", reject);
+    request.on("redirect", (status, _method, location) => {
+      resolve({ status, location, body: Buffer.alloc(0) });
+      request.abort();
+    });
+    request.on("response", (response) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      response.on("error", reject);
+      response.on("data", (chunk) => {
+        size += chunk.length;
+        if (size > limit) return end(new Error("The icon is too large."));
+        chunks.push(chunk);
+      });
+      response.on("end", () => resolve({ status: response.statusCode, location: null, body: Buffer.concat(chunks) }));
+    });
+    request.end();
+  });
+}
+
+const iconNetwork = (ses: Session, blockedOrigins: () => readonly string[]): IconNetwork => ({
+  get: async (url, limit, signal, address) => {
+    if (address === null) return getIcon(ses, url, limit, signal);
+    // A proxy finds the host by itself, so the address has no check there. The icon must also not go around the proxy.
+    if ((await ses.resolveProxy(url)) !== "DIRECT") throw new Error("A proxy hides the address of the icon's server.");
+    return getPinned(url, address, limit, signal);
+  },
+  resolve: async (host) => (await ses.resolveHost(host)).endpoints.map((endpoint) => endpoint.address),
+  blockedOrigins,
+});
+
 const metrics = (size: Size) => ({ width: size.width, height: size.height, deviceScaleFactor: 0, mobile: size.width < 768 });
 const media = (colorScheme: string) => ({ features: [{ name: "prefers-color-scheme", value: colorScheme }] });
 
@@ -86,6 +128,7 @@ class ElectronTab implements PageTab {
   // A new debugger session starts without emulation, so attach() sets these again.
   private viewport: Size | null = null;
   private colorScheme: string | null = null;
+  private readonly siteIcon: TabIcon;
 
   constructor(ses: Session, onChange: () => void, onPopup: (url: string, opener: string) => void, blockedOrigins: () => readonly string[]) {
     this.view = new WebContentsView({
@@ -127,6 +170,14 @@ class ElectronTab implements PageTab {
     for (const name of ["did-start-loading", "did-stop-loading", "page-title-updated", "did-navigate", "did-navigate-in-page"] as const) {
       wc.on(name as "did-stop-loading", onChange);
     }
+    this.siteIcon = new TabIcon(iconNetwork(ses, blockedOrigins), onChange);
+    wc.on("did-navigate", (_event, url) => this.siteIcon.navigated(url));
+    wc.on("page-favicon-updated", (_event, urls) => this.siteIcon.offered(urls));
+    wc.on("did-stop-loading", () => this.siteIcon.loaded());
+    wc.on("did-fail-load", (_event, code, _description, _url, isMainFrame) => {
+      // -3 is a load that stopped (a download, a new address): the old page is still there.
+      if (isMainFrame && code !== -3) this.siteIcon.failed();
+    });
     wc.debugger.on("message", (_event, method, params: Record<string, unknown>) => this.onCdp(method, params));
     wc.debugger.on("detach", () => (this.attached = null));
   }
@@ -198,6 +249,9 @@ class ElectronTab implements PageTab {
   title(): string {
     return this.view.webContents.getTitle();
   }
+  icon(): string | null {
+    return this.siteIcon.of(this.url());
+  }
   loading(): boolean {
     return this.view.webContents.isLoading();
   }
@@ -257,6 +311,7 @@ class ElectronTab implements PageTab {
     return [...this.network.values()];
   }
   close(): void {
+    this.siteIcon.stop();
     this.view.webContents.close();
   }
 }
@@ -334,7 +389,13 @@ export async function setupAgentBrowser(options: {
         const command = tabShortcut(input.key, { primary, control: input.control, shift: input.shift, alt: input.alt });
         if (!command) return;
         event.preventDefault();
-        browser.command(command).catch((err: Error) => options.log(`agent browser: shortcut failed: ${failure(err)}`));
+        browser
+          .command(command)
+          .then(() => {
+            // The web app draws an empty tab, so the keys must go to its address bar and not to the hidden page.
+            if (browser.state().tabs.some((page) => page.active && page.url === "about:blank")) liveWindow()?.webContents.focus();
+          })
+          .catch((err: Error) => options.log(`agent browser: shortcut failed: ${failure(err)}`));
       });
       views.add(tab);
       layout();

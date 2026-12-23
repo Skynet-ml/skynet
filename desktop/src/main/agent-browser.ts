@@ -67,6 +67,8 @@ export interface PageTab {
   readonly id: string;
   url(): string;
   title(): string;
+  /** The icon of the site as a small data URL, or null. */
+  icon(): string | null;
   loading(): boolean;
   canGoBack(): boolean;
   canGoForward(): boolean;
@@ -98,6 +100,8 @@ export interface TabSummary {
   tabId: string;
   url: string;
   title: string;
+  /** The icon of the site as a small data URL, or null. */
+  icon: string | null;
   active: boolean;
   loading: boolean;
   /** The tab is in the agent's "Skynet" tab group: the agent opened or used it. */
@@ -462,7 +466,7 @@ export class AgentBrowser {
   /** The tab ids in strip order. The agent's tabs stay next to each other. */
   private order: string[] = [];
   private active: string | null = null;
-  /** The page that the user's own new tab opens; empty is a blank page. */
+  /** The page that the user's own new tab opens; empty is the web app's New tab page. */
   private home = "";
   private readonly frames = new WeakMap<PageTab, Size>();
   private readonly listeners = new Set<() => void>();
@@ -512,6 +516,7 @@ export class AgentBrowser {
           tabId: tab.id,
           url: tab.url(),
           title: tab.title(),
+          icon: tab.icon(),
           active: tab.id === this.active,
           loading: tab.loading(),
           agent: this.isAgentTab(tab.id),
@@ -940,7 +945,7 @@ export class AgentBrowser {
     call.signal.throwIfAborted();
     switch (name) {
       case "tabs_context": {
-        const tabs = this.state().tabs.map((tab) => ({ ...tab, url: maskUrl(tab.url, SECRET_PARAM), title: pageTitle(tab.title, tab.url), openedBy: !this.owner.has(tab.tabId) ? "user" : this.isForeign(tab.tabId, call.chat) ? "another chat" : "you" }));
+        const tabs = this.state().tabs.map(({ icon: _icon, ...tab }) => ({ ...tab, url: maskUrl(tab.url, SECRET_PARAM), title: pageTitle(tab.title, tab.url), openedBy: !this.owner.has(tab.tabId) ? "user" : this.isForeign(tab.tabId, call.chat) ? "another chat" : "you" }));
         return ok(text(JSON.stringify({ tabs }, null, 2)));
       }
       case "tabs_create": {

@@ -673,7 +673,8 @@ class FakePage {
   id = `sync_${++FakePage.count}`;
   current = "about:blank";
   url = () => this.current;
-  title = () => "";
+  title = () => (this.current === "about:blank" ? this.current : "");
+  icon = () => null;
   loading = () => false;
   canGoBack = () => false;
   canGoForward = () => false;
@@ -1055,8 +1056,8 @@ void it("a chat change shows the new chat's page, also when both tabs have the s
   await w.calm();
   assert.equal(w.pages().find((p: BrowserPage) => p.active)?.tabId, second);
   assert.equal(w.selects(), before + 1);
-  assert.ok(w.fake.bounds.at(-1), "the page shows in the pane");
   await w.command({ type: "navigate", url: "https://typed.test/" });
+  assert.ok(w.fake.bounds.at(-1), "the page shows in the pane");
   const url = (id: string) => w.pages().find((p: BrowserPage) => p.tabId === id)?.url;
   assert.equal(url(second!), "https://typed.test/");
   assert.equal(url(first!), "https://mine.test/");
@@ -1096,6 +1097,91 @@ void it("the Overview tab offers no Browser while each page the desktop app keep
   assert.equal(offered(), false);
   await w.menu(0, "close");
   assert.equal(offered(), true);
+});
+
+const blankPage = (tabId: string, more: Record<string, unknown> = {}) =>
+  page(tabId, "about:blank", { url: "about:blank", active: true, ...more });
+
+void it("a tab with no page shows the New tab page, never its internal address", async () => {
+  const fake = installBridge({ ...STATE, tabs: [blankPage("blank_1")] });
+  const { host } = await render();
+  const box = host.querySelector("[data-browser-page]")!;
+  assert.ok(box.textContent?.includes(msg("artifacts.new_tab")));
+  assert.ok(box.textContent?.includes(msg("agent.browser.empty")));
+  assert.doesNotMatch(host.innerHTML, /about:blank/);
+  const input = host.querySelector("input")!;
+  assert.equal(input.value, "");
+  assert.equal(document.activeElement, input);
+  // The browser's own empty page would cover it.
+  assert.deepEqual(
+    fake.bounds.filter((b) => b !== null),
+    [],
+  );
+  const site = page("blank_1", "", { url: "https://docs.test/", active: true, loading: true });
+  await act(async () => fake.emit({ ...STATE, tabs: [site] }));
+  assert.equal(box.querySelector("[data-empty]"), null);
+  assert.deepEqual(fake.bounds.at(-1), { x: 100, y: 50, width: 640, height: 480 });
+});
+
+void it("a new tab takes the cursor once, and never from the chat box or for the agent", async () => {
+  const chat = document.createElement("textarea");
+  document.body.append(chat);
+  try {
+    installBridge({ ...STATE, tabs: [blankPage("blank_2")] });
+    chat.focus();
+    const first = await render();
+    assert.equal(document.activeElement, chat);
+    chat.blur();
+    await first.rerender(false);
+    await first.rerender(true);
+    assert.equal(document.activeElement, document.body);
+    await first.unmount();
+
+    installBridge({ ...STATE, tabs: [blankPage("blank_3", { agent: true })] });
+    await render();
+    assert.equal(document.activeElement, document.body);
+  } finally {
+    chat.remove();
+  }
+});
+
+void it("a tab shows its site's icon, and the globe when there is none or it is broken", async () => {
+  const icon = "data:image/png;base64,iVBORw0KGgo=";
+  const other = "data:image/png;base64,iVBORw0KGgp=";
+  const fake = installBridge({ ...STATE, tabs: [page("tab_1", "Docs", { active: true, icon })] });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  roots.push(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+  const props = { tab: { id: "t", kind: "browser", ref: "tab_1" } } as unknown as TabProps;
+  await act(async () => root.render(<browserTab.Label {...props} />));
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  const show = (more: Record<string, unknown>) =>
+    act(async () =>
+      fake.emit({ ...STATE, tabs: [page("tab_1", "Docs", { active: true, ...more })] }),
+    );
+  const image = () => host.querySelector("img");
+  assert.equal(image()?.getAttribute("src"), icon);
+  assert.equal(host.querySelector("svg"), null);
+  assert.equal(host.textContent, "Docs");
+
+  await act(async () => void image()!.dispatchEvent(new dom.window.Event("error")));
+  assert.equal(image(), null);
+  assert.ok(host.querySelector("svg"));
+  await show({ icon: other });
+  assert.equal(image()?.getAttribute("src"), other);
+
+  // An older desktop app sends no icon.
+  await show({});
+  assert.equal(image(), null);
+  assert.ok(host.querySelector("svg"));
+
+  await show({ icon, title: "about:blank", url: "about:blank" });
+  assert.equal(image(), null);
+  assert.equal(host.textContent, msg("artifacts.new_tab"));
 });
 
 void it("tells the Mac app the home page that Settings names, also an empty one", async () => {

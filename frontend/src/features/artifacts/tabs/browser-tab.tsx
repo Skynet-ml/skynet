@@ -155,6 +155,13 @@ type Run = (command: BrowserCommand) => void;
 /** Pages whose tab opened behind. Such a tab knows its page before its first show, so it closes when the page is gone. */
 const openedBehind = new Set<string>();
 
+/** New tabs that had their one chance to put the cursor in the address bar, by page id. */
+const greeted = new Set<string>();
+
+/** Whether the user types somewhere, such as in the chat box. */
+const typing = () =>
+  document.activeElement?.matches("input, textarea, [contenteditable='true']") === true;
+
 /** Pages that the user closed here and the desktop app still lists. The pane treats them as gone. */
 export const closing = new Set<string>();
 
@@ -270,7 +277,15 @@ function usePageBinding(
 }
 
 /** The Chrome-style address bar: the host strong and the rest muted until the user edits it. */
-function Omnibox({ url, onNavigate }: { url: string; onNavigate: (url: string) => void }) {
+function Omnibox({
+  url,
+  onNavigate,
+  inputRef,
+}: {
+  url: string;
+  onNavigate: (url: string) => void;
+  inputRef: React.Ref<HTMLInputElement>;
+}) {
   const [address, setAddress] = React.useState("");
   const [editing, setEditing] = React.useState(false);
   React.useEffect(() => {
@@ -303,6 +318,7 @@ function Omnibox({ url, onNavigate }: { url: string; onNavigate: (url: string) =
       </span>
       <div className="relative min-w-0 flex-1">
         <input
+          ref={inputRef}
           value={address}
           onChange={(event) => {
             setEditing(true);
@@ -389,8 +405,18 @@ function BrowserPane({
   const floating = useFloatingOpen();
   const overlay = menuOpen || importOpen || clearOpen || cardShown || floating;
   const page = tab.ref ? (state.tabs.find((t) => t.tabId === tab.ref) ?? null) : null;
+  // A tab with no page yet shows the New tab page here, not the browser's empty white page.
+  const blank = !page || !pageLabel(page);
   // Until the desktop app selects this tab's page, it would draw another tab's page in the box.
-  usePageBounds(bridge, box, shown && !overlay && page?.active === true);
+  usePageBounds(bridge, box, shown && !overlay && !blank && page?.active === true);
+  const addressBar = React.useRef<HTMLInputElement>(null);
+  const greet = shown && !overlay && blank && page?.active === true ? page.tabId : null;
+  const byAgent = page?.agent === true;
+  React.useEffect(() => {
+    if (!greet || greeted.has(greet)) return;
+    greeted.add(greet);
+    if (!byAgent && !typing()) addressBar.current?.focus();
+  }, [greet, byAgent]);
 
   const run = React.useCallback<Run>(
     (command) => void bridge.command(command).catch(() => undefined),
@@ -488,7 +514,11 @@ function BrowserPane({
             <ArrowClockwise aria-hidden />
           </Button>
         )}
-        <Omnibox url={page?.url ?? ""} onNavigate={(url) => run({ type: "navigate", url })} />
+        <Omnibox
+          url={page?.url ?? ""}
+          onNavigate={(url) => run({ type: "navigate", url })}
+          inputRef={addressBar}
+        />
         {(canImport || canClear) && (
           <DropdownMenu open={menuOpen} onOpenChange={onMenuOpenChange}>
             <DropdownMenuTrigger asChild>
@@ -554,8 +584,14 @@ function BrowserPane({
       ) : (
         <div aria-hidden className="h-px shrink-0 bg-border" />
       )}
-      <div ref={box} data-browser-page className="relative min-h-0 flex-1">
-        {!page && <EmptyState icon={Globe} text={msg("agent.browser.empty")} />}
+      <div ref={box} data-browser-page className="relative flex min-h-0 flex-1 flex-col">
+        {blank && (
+          <EmptyState
+            icon={Globe}
+            text={msg("artifacts.new_tab")}
+            description={msg("agent.browser.empty")}
+          />
+        )}
       </div>
       {cardShown && info && (
         <ImportCard onImport={() => openImport("list")} onSnooze={snooze} onTimeout={hideCard} />
@@ -589,20 +625,44 @@ function BrowserBody({ active, ctx, tab }: TabProps) {
   return <BrowserPane key={ctx.paneChat} bridge={bridge} shown={active} tab={tab} ctx={ctx} />;
 }
 
-function PageTitle({ bridge, pageId }: { bridge: BrowserBridge; pageId: string | null }) {
+/** The icon of the page's site, or the globe when there is none or it does not draw. */
+function SiteIcon({ icon }: { icon: string | null }) {
+  const [broken, setBroken] = React.useState<string | null>(null);
+  if (!icon || icon === broken) return <Globe className="size-3.5 shrink-0" aria-hidden />;
+  return (
+    <img
+      src={icon}
+      alt=""
+      draggable={false}
+      onError={() => setBroken(icon)}
+      // Many site icons are dark on a clear background, so the dark theme puts a light tile behind them.
+      className="size-3.5 shrink-0 rounded-[3px] object-contain dark:bg-foreground/85"
+    />
+  );
+}
+
+/** The icon and the title come from one state of the page, so they always name the same site. */
+function PageName({ bridge, pageId }: { bridge: BrowserBridge; pageId: string | null }) {
   const { state } = useBrowserState(bridge);
   const page = pageId ? state.tabs.find((t) => t.tabId === pageId) : undefined;
+  const name = page ? pageLabel(page) : "";
   return (
-    <span className="max-w-40 truncate">{page ? pageLabel(page) : msg("agent.browser.tab")}</span>
+    <>
+      <SiteIcon icon={(name && page?.icon) || null} />
+      <span className="max-w-40 truncate">
+        {name || msg(page || !pageId ? "artifacts.new_tab" : "agent.browser.tab")}
+      </span>
+    </>
   );
 }
 
 function BrowserLabel({ tab }: TabProps) {
   const bridge = React.useMemo(browserBridge, []);
+  if (bridge) return <PageName bridge={bridge} pageId={tab.ref} />;
   return (
     <>
       <Globe className="size-3.5 shrink-0" aria-hidden />
-      {bridge ? <PageTitle bridge={bridge} pageId={tab.ref} /> : msg("agent.browser.tab")}
+      {msg("agent.browser.tab")}
     </>
   );
 }

@@ -44,7 +44,7 @@ export interface DevicePrefs {
   /** When a finished reply sends a system notification. */
   notifyChat: "never" | "away" | "always";
   notifySound: boolean;
-  /** The page that a new tab of the built-in browser opens. Empty is a blank page. */
+  /** The page that a new tab of the built-in browser opens. Empty is the New tab page. */
   browserHome: string;
   /** Where a link in a chat opens. */
   linkTarget: "system" | "app";

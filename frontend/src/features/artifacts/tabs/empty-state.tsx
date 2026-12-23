@@ -19,14 +19,16 @@ import { Button } from "@/shared/ui/primitives/button";
  * Args:
  *   icon: The tab's icon.
  *   text: The line.
+ *   description: A smaller line below it.
  *   action: The button label; required with onAction.
  *   onAction: The action; without it no button shows.
  */
 export function EmptyState({
   icon,
   text,
+  description,
   ...rest
-}: { icon: Icon; text: string } & (
+}: { icon: Icon; text: string; description?: string } & (
   | { action: string; onAction: () => void }
   | { action?: string; onAction?: undefined }
 )) {
@@ -36,6 +38,7 @@ export function EmptyState({
         icon={icon}
         iconWrap="tile"
         title={text}
+        description={description}
         className="max-w-xs py-0 text-balance"
       >
         {rest.onAction && (

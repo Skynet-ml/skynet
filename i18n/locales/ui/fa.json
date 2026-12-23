@@ -4173,7 +4173,7 @@
   "settings.chat.browser_home": "صفحهٔ خانگی مرورگر",
   "settings.chat.browser_home.description": "زبانهٔ تازه در مرورگر داخلی این صفحه را باز می‌کند.",
   "settings.chat.browser_home.invalid": "یک نشانی وب وارد کنید، مانند https://example.com.",
-  "settings.chat.browser_home.placeholder": "صفحهٔ خالی",
+  "settings.chat.browser_home.placeholder": "زبانهٔ جدید",
   "settings.code.wrap": "شکستن خط‌های بلند",
   "settings.code.wrap.description": "خط‌های بلند در بلوک‌های کد به‌جای پیمایش افقی شکسته شوند.",
   "settings.terminal.title": "ترمینال",
