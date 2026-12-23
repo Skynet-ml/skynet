@@ -12,6 +12,7 @@ import {
   withServerCost,
   withSideCents,
 } from "./compaction.ts";
+import { stopToolCalls } from "./pending-tool-calls.ts";
 
 const entry = (summary: string): ChatCompaction => ({
   summary,
@@ -91,11 +92,88 @@ test("a turn that a stop cut off before its reply keeps its calls in the history
       ["exec_command", "error"],
       ["read_file", "done"],
       ["edit_file", "error"],
+      ["run_code", "done"],
     ],
   );
   assert.equal(calls[0]?.result, '"Saved"');
   for (const cut of [calls[1], calls[3]]) assert.match(cut?.result ?? "", /may have taken effect/);
   assert.deepEqual(compactionSnippets(messages), ["go…", "go on…"]);
+});
+
+type Calls = NonNullable<AgentMessage["toolCalls"]>;
+const MAY_HAVE_MORE = /before this script ended.*more calls than the ones listed before it/;
+
+/** A script that still runs, with `n` finished calls inside it. */
+const openScript = (n: number, tool: string) =>
+  [
+    { id: "s", tool: "run_code", status: "running", payload: { kind: "code" } },
+    ...Array.from({ length: n }, (_, i) => ({
+      id: `k${i}`,
+      tool,
+      status: "done",
+      payload: { parentId: "s", result: `r${i}` },
+    })),
+  ] as Calls;
+const sentCalls = (toolCalls: Calls) => chatWindow([agent("", { toolCalls })]).turns[0]?.tool_calls ?? [];
+
+for (const [n, tool] of [[100, "send_mail"], [3, "send_mail"], [3, "read_file"], [0, ""]] as const) {
+  test(`the model learns that a stopped script can have more calls than its ${n} ${tool} rows`, () => {
+    const live = sentCalls(stopToolCalls(openScript(n, tool), 5));
+    assert.equal(live.length, n + 1);
+    // Last, because the backend clears the oldest results first in a long chat.
+    assert.equal(live[n]?.tool, "run_code");
+    assert.match(live[n]?.result ?? "", MAY_HAVE_MORE);
+    // The saved turn marks the script as stopped too, and counts its calls when it made changes.
+    const saved = openScript(n, tool);
+    saved[0] = {
+      ...saved[0]!,
+      status: "done",
+      payload: { kind: "code", stopped: true, outcome: { state: "stopped", calls: n } },
+    };
+    assert.deepEqual(sentCalls(saved), live);
+    // A lost connection ends the row as failed, and a turn that ends first gives an empty result.
+    const lost = openScript(n, tool);
+    lost[0] = { ...lost[0]!, status: "error" };
+    assert.deepEqual(sentCalls(lost), live);
+    lost[0] = { ...saved[0]!, payload: { ...saved[0]!.payload, result: "" } };
+    assert.deepEqual(sentCalls(lost), live);
+  });
+}
+
+test("a script that ended by an error or its time limit sends only its own report", () => {
+  for (const state of ["error", "time"]) {
+    const calls = openScript(3, "send_mail");
+    calls[0] = {
+      ...calls[0]!,
+      status: "error",
+      payload: { kind: "code", result: "It made 3 calls.", outcome: { state, calls: 3 } },
+    };
+    assert.deepEqual(sentCalls(calls), [
+      { tool: "run_code", status: "error", result: '"It made 3 calls."' },
+    ]);
+  }
+});
+
+test("a stopped script before a compaction leaves the history, and one after it keeps its text", () => {
+  const cut = agent("", { toolCalls: stopToolCalls(openScript(2, "send_mail"), 5) });
+  const sent = chatWindow([cut, user("go on", { compaction: entry("old") }), cut]);
+  assert.deepEqual(sent.indices, [1, 2]);
+  assert.match(sent.turns[1]?.tool_calls?.at(-1)?.result ?? "", MAY_HAVE_MORE);
+});
+
+test("a stopped turn with code mode off sends the same calls as before", () => {
+  const calls = [
+    { id: "a", tool: "send_mail", status: "done", payload: { result: "sent" } },
+    { id: "b", tool: "send_mail", status: "running", payload: {} },
+  ] as Calls;
+  assert.deepEqual(sentCalls(stopToolCalls(calls, 5)), [
+    { tool: "send_mail", status: "done", result: '"sent"' },
+    {
+      tool: "send_mail",
+      status: "error",
+      result: '"The turn stopped before this call ended. It may have taken effect: check first."',
+    },
+  ]);
 });
 
 test("a user turn names its files, also a turn with files and no text", () => {

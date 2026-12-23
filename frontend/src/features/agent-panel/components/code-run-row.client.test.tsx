@@ -315,6 +315,22 @@ void test("a script with very many calls shows the exact total and one line for 
   await unmount();
 });
 
+void test("a script with no report shows no call count, because it can have made more calls", async () => {
+  const calls = [script({ status: "running", endedAt: null }), nested("done1", "done")];
+  const lost = [script({ status: "error" }), calls[1]!];
+  for (const ended of [stopToolCalls(calls, 5_000), lost]) {
+    const { container, unmount } = await mount(panelRow(ended));
+    assert.doesNotMatch(container.textContent!, /tool call/);
+    await click(buttons(container)[0]!);
+    assert.match(container.textContent!, /done1/);
+    await unmount();
+  }
+  const saved = script({}, { stopped: true, outcome: { state: "stopped", calls: 150 } });
+  const { container, unmount } = await mount(panelRow([saved, calls[1]!]));
+  assert.match(container.textContent!, /150 tool calls/);
+  await unmount();
+});
+
 void test("a script that did not run says so, and not that the user declined it", async () => {
   const { container, unmount } = await mount(
     row(script({ status: "error" }, { outcome: { state: "refused", calls: 0 } })),

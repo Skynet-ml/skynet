@@ -100,7 +100,9 @@ export function CodeRunRow({ call, calls, renderCall, stands, isCard }: CodeRunR
   const folded = calls.filter((c) => !open.includes(c));
   const code = codeOf(call.payload?.arguments);
   const outcome = running ? null : codeRunOutcome(call);
-  const total = Math.max(outcome?.calls ?? 0, calls.length);
+  // A script that was cut off gave no count, and it can have made more calls than its rows show.
+  const uncounted = outcome?.calls === null && call.payload?.result === undefined;
+  const total = uncounted ? 0 : Math.max(outcome?.calls ?? 0, calls.length);
   const more = [
     outcome?.more.changes && formatMsg("agent.code_run.more_changes", { count: outcome.more.changes }),
     outcome?.more.reads && formatMsg("agent.code_run.more_reads", { count: outcome.more.reads }),
