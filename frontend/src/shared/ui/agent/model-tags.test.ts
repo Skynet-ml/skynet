@@ -33,7 +33,8 @@ const {
   sameTags,
   shiftTags,
   tagRecords,
-  tagsWithin,
+  moveTags,
+  restoreTags,
   withoutTagMarks,
 } = await import("./model-tags.ts");
 
@@ -71,6 +72,8 @@ test("two models with one name are tagged by their labels", () => {
 test("the longest name wins, and a part of a word is no tag", () => {
   assert.deepEqual(typed("@GPT-6 mini, @gpt-6: go", MODELS), [tagOf(MINI), tagOf(GPT)]);
   assert.deepEqual(typed("@GPT-6.1 a@GPT-6 @GPT-6x GPT-6", MODELS), []);
+  assert.deepEqual(typed("@GPT-6@example.com @GPT-6@file.ts @GPT-6+x@example.com", MODELS), []);
+  assert.deepEqual(typed("@GPT-6/@GPT-6 mini", MODELS), [tagOf(GPT)]);
   assert.deepEqual(typed("Done with @GPT-6.", MODELS), [tagOf(GPT)]);
 });
 
@@ -118,11 +121,11 @@ test("a text has only its recorded tags, and only where their text still stands"
 test("the records move with a part of the text", () => {
   const whole = "  ask @GPT-6 ";
   const tags = [{ ...tagOf(GPT), at: [[6, 12]] as const }];
-  const part = tagsWithin("ask @GPT-6", whole, tags);
+  const part = moveTags(whole, tags, (text) => text.trim());
   assert.deepEqual(part, [{ ...tagOf(GPT), at: [[4, 10]] }]);
   assert.deepEqual(shiftTags(part, 2), tags);
-  assert.deepEqual(tagsWithin("ask", whole, tags), []);
-  assert.deepEqual(tagsWithin("other", whole, tags), []);
+  assert.deepEqual(restoreTags(whole, part, (text) => text.trim()), tags);
+  assert.deepEqual(moveTags(whole, tags, () => "ask"), []);
   assert.equal(sameTags(tags, shiftTags(tags, 0)), true);
   assert.equal(sameTags(tags, part), false);
 });

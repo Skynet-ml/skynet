@@ -87,7 +87,7 @@ import { ProviderLogo } from "@/shared/ui/provider-logo";
 import type { CatalogModel } from "@/shared/types/api";
 import { AskQuestions } from "@/shared/ui/agent/question-choices";
 import type { AgentMessage, AgentToolCall, AskAnswer, ModelTag } from "@/shared/ui/agent/types";
-import { shiftTags } from "@/shared/ui/agent/model-tags";
+import { moveTags } from "@/shared/ui/agent/model-tags";
 import { SubmitSplashOverlay, SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
 import { cn } from "@/shared/lib/utils";
 import { SETUP_SUBMITTED_EVENT } from "@/shared/lib/setup-draft";
@@ -1402,12 +1402,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       compacting,
     });
     if (!turn) return;
-    const { message: typed, files, media } = turn;
+    const { files, media } = turn;
     // Text typed while questions show carries the answers picked so far.
-    const message = asked && !streaming ? withAnswersSoFar(asked.questions, askAnswers, typed) : typed;
-    // The typed text starts after those answers.
+    const withAnswers = (text: string) =>
+      asked && !streaming ? withAnswersSoFar(asked.questions, askAnswers, text) : text;
+    const message = withAnswers(turn.message);
     const options = turn.options?.modelTags
-      ? { ...turn.options, modelTags: shiftTags(turn.options.modelTags, message.length - typed.length) }
+      ? { ...turn.options, modelTags: moveTags(turn.message, turn.options.modelTags, withAnswers) }
       : turn.options;
     const dataset = datasetDraft.take(draft);
     if (dataset) {

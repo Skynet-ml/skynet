@@ -44,7 +44,7 @@ import { PendingMessages } from "./pending-messages";
 import { suggestKeyAction } from "./next-prompt";
 import { appendToDraft, midTurnKeyAction, type MidTurnQueue } from "./steer-queue";
 import { SuggestionGhost } from "./suggestion-ghost";
-import { typedTags } from "./tagged-content";
+import { standingTags } from "./tagged-content";
 import {
   completeSlash,
   optionsMenu,
@@ -66,7 +66,7 @@ import {
   type ModelMention,
   type SkillMention,
 } from "./file-mentions";
-import { modelTagCards, modelTokenText, tagsWithin } from "./model-tags";
+import { modelTagCards, modelTokenText, moveTags } from "./model-tags";
 import { RichMarkdownEditor, type RichEditorHandle } from "./rich-markdown/editor";
 import { tagMarkOf } from "./rich-markdown/markdown";
 import { docModelTokens, insertTag, type DocModelToken } from "./rich-markdown/tag-records";
@@ -78,6 +78,8 @@ import { useNextPrompt, type SuggestFetcher } from "./use-next-prompt";
 const NO_SKILLS: readonly SkillMention[] = [];
 const NO_MODELS: readonly ModelMention[] = [];
 const NO_TAGS: readonly ModelTag[] = [];
+/** The part of a draft that the editor shows; the rest are cards. */
+const typedPart = (draft: string) => splitPastes(draft).text;
 
 // Plus, mic, Send and Stop copy the Claude app's Code-tab composer buttons 1:1 (SKY-1344): a 28px
 // rounded square with a 20px icon, no press scale, and only the focus ring animates (60ms).
@@ -405,7 +407,20 @@ export function Composer({
   React.useEffect(() => {
     valueRef.current = value;
     modelTagsRef.current = modelTags;
-  }, [value]);
+  }, [value, modelTags]);
+  /** Every change of the draft by a program that keeps its text; `standingTags` has the rule. */
+  const putDraft = (next: string, tags = modelTagsRef.current) =>
+    onChange(next, standingTags(next, tags));
+  /**
+   * The newest draft in parts, for a change that comes after a wait. The split trims the space
+   * before the typed text, so the tags have their places in that text.
+   */
+  const latestDraft = (base = valueRef.current) => {
+    return {
+      parts: splitPastes(base),
+      tags: moveTags(base, modelTagsRef.current, typedPart),
+    };
+  };
   // Send during a take: it waits for the take's words, then sends the draft with them.
   const sendAfterTake = React.useRef(false);
   // The draft with the take's words, so the send waits until the host shows it.
@@ -421,10 +436,14 @@ export function Composer({
     onText: (text, incomplete) => {
       // The user checks cut-off words before they go out.
       if (incomplete) dropTakeSend();
-      const prev = valueRef.current;
-      const next = prev.trim() ? `${prev.replace(/\s+$/, "")} ${text}` : text;
+      const { parts, tags } = latestDraft();
+      const prev = parts.text;
+      const next = joinPastes({
+        ...parts,
+        text: prev.trim() ? `${prev.replace(/\s+$/, "")} ${text}` : text,
+      });
       if (sendAfterTake.current) takeDraft.current = next;
-      onChange(next, modelTagsRef.current);
+      putDraft(next, tags);
       // The editor remounts from the live text on this same commit —
       // focus it once it's back in the tree.
       requestAnimationFrame(() => editorRef.current?.focus());
@@ -474,22 +493,29 @@ export function Composer({
   );
   // Every agent chat passes its transcript for suggestions, so the same
   // messages feed the Up/Down recall of what the user sent.
-  const history = React.useMemo(() => sentHistory(suggest?.messages), [suggest?.messages]);
+  // Each entry has the tags that the draft shows for it, so an edit of the tags is seen as one.
+  const history = React.useMemo(
+    () =>
+      sentHistory(suggest?.messages).map(({ text, tags }) => ({
+        text,
+        tags: standingTags(text, tags),
+      })),
+    [suggest?.messages],
+  );
   const historyNav = React.useRef(HISTORY_IDLE);
-  // The own draft with its tags while the user browses the history.
-  const ownDraft = React.useRef<{ text: string; tags: readonly ModelTag[] }>({ text: "", tags: [] });
   // Long pastes live in `value` as tagged blocks; the textarea only edits
   // what was typed, and each block shows as a card above it.
   const draft = splitPastes(value);
-  // The typed text comes first in the draft, so a tag's places are the same in both.
+  // The editor shows the typed text only. The split trims the space before it when the draft has a
+  // card, so a tag's places can differ from those in the draft.
   const draftTags = React.useMemo(
-    () => tagsWithin(draft.text, value, modelTags),
-    [draft.text, value, modelTags],
+    () => moveTags(value, modelTags, typedPart),
+    [value, modelTags],
   );
   const setPastes = (pastes: string[], text = draft.text) =>
-    onChange(joinPastes({ ...draft, text, pastes }), text ? draftTags : undefined);
+    putDraft(joinPastes({ ...draft, text, pastes }), draftTags);
   const setFiles = (files: AttachedFile[]) =>
-    onChange(joinPastes({ ...draft, files }), draftTags);
+    putDraft(joinPastes({ ...draft, files }), draftTags);
 
   const [slashIndex, setSlashIndex] = React.useState(0);
   // Escape hides the menu for this exact draft; typing shows it again.
@@ -669,12 +695,9 @@ export function Composer({
     for (const name of read.tooLarge)
       toast.error(msg("agent.composer.attach_too_large", { name, max_mb: MAX_ATTACHMENT_MB }));
     if (!read.attached.length) return;
-    const latest = splitPastes(base);
     const added = read.attached.map((file) => attachedFile(file.name, file.text));
-    onChange(
-      joinPastes({ ...latest, files: [...latest.files, ...added] }),
-      latest.text ? modelTagsRef.current : undefined,
-    );
+    const { parts, tags } = latestDraft(base);
+    putDraft(joinPastes({ ...parts, files: [...parts.files, ...added] }), tags);
     onOriginalFiles?.(read.attached.map((a, i) => ({ file: a.file, card: added[i]!.id })));
   };
 
@@ -883,7 +906,8 @@ export function Composer({
   const editPending = async (id: string) => {
     const text = await midTurn?.edit(id);
     if (text == null) return;
-    onChange(appendToDraft(valueRef.current, text), modelTagsRef.current);
+    const { parts, tags } = latestDraft();
+    putDraft(joinPastes({ ...parts, text: appendToDraft(parts.text, text) }), tags);
     refocus();
   };
 
@@ -1058,22 +1082,12 @@ export function Composer({
     const inCode = Boolean(view.state.selection.$from.parent.type.spec.code);
     const direction = menuOpen || inCode ? null : historyKeyDirection(e, historyField(view));
     if (direction) {
-      const step = stepHistory(history, historyNav.current, value, direction);
+      const now = { text: value, tags: modelTags };
+      const step = stepHistory(history, historyNav.current, now, direction);
       if (step) {
         e.preventDefault();
-        const { index } = historyNav.current;
-        if (index === null || history[index] !== value)
-          ownDraft.current = { text: value, tags: draftTags };
         historyNav.current = step.nav;
-        const recalled = suggest?.messages.findLast(
-          (m) => m.role === "user" && !m.hidden && m.content === step.value,
-        );
-        onChange(
-          step.value,
-          step.nav.index === null && ownDraft.current.text === step.value
-            ? ownDraft.current.tags
-            : typedTags(step.value, recalled?.modelTags),
-        );
+        putDraft(step.entry.text, step.entry.tags);
         refocus();
       }
       return;

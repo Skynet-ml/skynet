@@ -15,7 +15,7 @@ import { TimestampSeparator } from "./timestamp-separator";
 import { TtftIndicator } from "./ttft-indicator";
 import { UserBubble, UserBubbleEditor } from "./user-bubble";
 import { AnsweredQuestion } from "./answered-question";
-import { shiftTags } from "./model-tags";
+import { moveTags } from "./model-tags";
 import type {
   AgentMessage,
   AgentThinking,
@@ -193,7 +193,7 @@ export function ChatTranscript({
     const { text, tags } = editDraft;
     const trimmed = text.trim();
     if (!trimmed) return;
-    const sent = shiftTags(tags, -text.indexOf(trimmed), trimmed.length);
+    const sent = moveTags(text, tags, (whole) => whole.trim());
     if (editAndResend(editingIndex, trimmed, sent) === false) return;
     setEditingIndex(null);
     setEditDraft(NO_EDIT);

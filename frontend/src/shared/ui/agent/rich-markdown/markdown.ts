@@ -110,11 +110,13 @@ const serializer = new MarkdownSerializer(
     },
     text(state, node) {
       const s = state as LineState;
+      // Only the marks of `model_tag` may stay in the output, so a pasted one cannot hide a tag.
+      const text = withoutTagMarks(node.text ?? "");
       if ((state as unknown as { inAutolink?: boolean }).inAutolink) {
-        state.text(node.text ?? "", false);
+        state.text(text, false);
         return;
       }
-      (node.text ?? "").split(MENTION).forEach((part, i) => {
+      text.split(MENTION).forEach((part, i) => {
         if (!part) return;
         state.write();
         const startOfLine = Boolean(s.atBlockStart) || /(^|\n)[ >]*$/.test(s.out);

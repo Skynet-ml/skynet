@@ -22,7 +22,6 @@ import { PastedTextCard } from "./pasted-text-card";
 import { TileRow, type MediaAttachment } from "./media-attachments";
 import { FileTile } from "./file-tiles";
 import { SentAttachments } from "./sent-attachments";
-import { tagsWithin } from "./model-tags";
 import { typedTags } from "./tagged-content";
 import type { ModelTag } from "./types";
 import { joinPastes, shouldAttachPaste, splitPastes, type SplitMessage } from "./pasted-text";
@@ -110,8 +109,7 @@ export function UserBubble({
   // Memoized so the sent file tiles do not parse their text again on every render.
   const parts = React.useMemo(() => {
     const { rest, comments } = splitLineComments(content);
-    const split = splitSent(rest);
-    return { comments, ...split, tags: tagsWithin(split.text, content, modelTags) };
+    return { comments, ...splitSent(rest), tags: typedTags(content, modelTags) };
   }, [content, modelTags]);
   if (automatic !== null) return <AutomaticBubble body={automatic} createdAt={createdAt} />;
   const { comments, text, pastes, files, tags } = parts;

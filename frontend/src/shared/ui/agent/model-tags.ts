@@ -19,7 +19,7 @@ import type { SkillMention } from "./file-mentions";
 import type { ModelTag } from "./types";
 
 const NBSP = "\u00a0";
-// Unicode keeps these two for a program's own use, so no text has them.
+// Unicode keeps U+FDD0 to U+FDEF for a program's own use, but a pasted log can still hold them.
 export const TAG_START = "\ufdd0";
 export const TAG_LAST = "\ufdd1";
 // Markdown marks can touch a tag: "**@Opus 5.5**" is one, and so is "(@Opus 5.5)".
@@ -57,8 +57,9 @@ const EFFORT_NAMES = Object.entries(EFFORT_WORDS)
   .flatMap(([level, words]) => [level, ...words].map((word) => ({ level, word: joined(word) })))
   .sort((a, b) => b.word.length - a.word.length);
 
-/** Whether a name can end here: "@GPT-6" is no tag inside "@GPT-6.1" or "@GPT-6x". */
-const endsAt = (text: string, at: number) => !/^[.\-_/:]*[\p{L}\p{M}\p{N}]/u.test(text.slice(at));
+/** Whether a name can end here: "@GPT-6" is no tag in "@GPT-6.1", "@GPT-6x" or "@GPT-6@site.com". */
+const endsAt = (text: string, at: number) =>
+  !/^(?:@|[.\-_/:+%]*[\p{L}\p{M}\p{N}])/u.test(text.slice(at));
 
 /** Whether `word` stands at `at`. Case can change a text's length, so only the slice is folded. */
 const standsAt = (text: string, at: number, word: string) =>
@@ -199,14 +200,78 @@ export function shiftTags(
   });
 }
 
-/** The tags of `whole` that stand in `part`, with their places in `part`. */
-export function tagsWithin(
-  part: string,
-  whole: string,
+type Place = { start: number; end: number };
+type Marks = readonly [first: string, last: string];
+
+/** Two mark characters that the texts do not hold, or null when they hold almost all of them. */
+function freeMarks(...texts: string[]): Marks | null {
+  const used = new Set(texts.flatMap((text) => text.match(/[\ufdd0-\ufdef]/g) ?? []));
+  const free: string[] = [];
+  for (let code = 0xfdd0; code <= 0xfdef && free.length < 2; code++) {
+    const mark = String.fromCharCode(code);
+    if (!used.has(mark)) free.push(mark);
+  }
+  return free.length === 2 ? [free[0]!, free[1]!] : null;
+}
+
+/** Where `change` puts one tag of a text, or null when it cuts the tag out. */
+function movedPlace(
+  text: string,
+  { start, end }: Place,
+  [first, last]: Marks,
+  change: (text: string) => string,
+) {
+  const moved = change(
+    `${text.slice(0, start + 1)}${first}${text.slice(start + 1, end - 1)}${last}${text.slice(end - 1)}`,
+  );
+  const at = moved.indexOf(first);
+  return at < 0 ? null : { start: at - 1, end: moved.indexOf(last) };
+}
+
+/**
+ * The tags of a text after `change` cuts, joins or trims it, with their places in the result.
+ *
+ * This and `restoreTags` are the only rule for a change of a text that has tags. Do not look for
+ * the new text in the old one: a block can go out of the middle, and a name can stand twice.
+ * `change` runs once for each tag on a text with a mark in that tag, so it must only move text and
+ * not look at the length.
+ */
+export function moveTags(
+  text: string,
   tags: readonly ModelTag[] | undefined,
+  change: (text: string) => string,
 ): ModelTag[] {
-  const from = whole.indexOf(part);
-  return tags?.length && from >= 0 ? shiftTags(tags, -from, part.length) : [];
+  if (!tags?.length) return [];
+  const marks = freeMarks(text, change(text));
+  if (!marks) return [];
+  return tagRecords(
+    placedTags(text, tags).flatMap((place) => {
+      const moved = movedPlace(text, place, marks, change);
+      return moved ? [{ ...moved, tag: place.tag }] : [];
+    }),
+  );
+}
+
+/** The reverse of `moveTags`: tags with places in `change(text)` get their places in `text`. */
+export function restoreTags(
+  text: string,
+  tags: readonly ModelTag[] | undefined,
+  change: (text: string) => string,
+): ModelTag[] {
+  if (!tags?.length) return [];
+  const changed = change(text);
+  const marks = freeMarks(text, changed);
+  if (!marks) return [];
+  return tagRecords(
+    placedTags(changed, tags).flatMap(({ start, end, tag }) => {
+      const written = changed.slice(start, end);
+      for (let at = text.indexOf(written); at >= 0; at = text.indexOf(written, at + 1)) {
+        const place = { start: at, end: at + written.length };
+        if (movedPlace(text, place, marks, change)?.start === start) return [{ ...place, tag }];
+      }
+      return [];
+    }),
+  );
 }
 
 /** Whether two lists hold the same tags at the same places. */

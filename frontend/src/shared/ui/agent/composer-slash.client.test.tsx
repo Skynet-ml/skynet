@@ -15,6 +15,7 @@ import type { ModelTag } from "./types";
 import { midTurnOf, SteerQueue } from "./steer-queue";
 import { labelsOnlyValue, type SlashCommand, type SlashOption } from "./slash-commands";
 import { attachedFile, joinPastes, splitPastes } from "./pasted-text";
+import { joinLineComments } from "./line-comments";
 import { closeHistory, redo, undo } from "prosemirror-history";
 import type { EditorView } from "prosemirror-view";
 import { TextSelection } from "prosemirror-state";
@@ -71,6 +72,8 @@ const { createRoot } = await import("react-dom/client");
 const { Composer } = await import("./composer");
 const { UserBubbleEditor } = await import("./user-bubble");
 const { forkSlice } = await import("@/features/agent-panel/lib/fork");
+const { useDraftTags } = await import("@/features/agent-panel/hooks/use-draft-tags");
+const { putDatasetChip } = await import("@/features/agent-panel/lib/dataset-chip");
 const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { UserPrefsProvider } = await import("@/features/settings/hooks/use-user-prefs");
@@ -1396,6 +1399,188 @@ for (const loaded of [true, false])
       await edit.unmount();
     });
   }
+
+// Each change that a program makes, and the tags that the draft must show after it. Only the user's
+// own typing or pick changes the tags.
+const attach = async (c: Mounted) => {
+  const event = new dom.window.Event("paste", { bubbles: true, cancelable: true });
+  const files = [new NodeFile(["x"], "notes.zip")];
+  Object.defineProperty(event, "clipboardData", { value: { getData: () => "", files } });
+  await React.act(async () => c.editor.dispatchEvent(event));
+};
+const editNth = async (c: Mounted, index: number, text: RegExp) => {
+  const button = document.querySelectorAll<HTMLElement>("[aria-label='Edit message']")[index];
+  assert.ok(button, "the queued message has an edit button");
+  await React.act(async () => button.click());
+  assert.match(c.value(), text);
+};
+const editQueued = (c: Mounted) => editNth(c, 0, /queued/);
+const editSecond = (c: Mounted) => editNth(c, 1, /second/);
+const QUEUED: Record<string, string> = {
+  q1: joinLineComments("queued words", [{ path: "a.ts", line: 3, text: "why" }]),
+  q2: "second words",
+};
+/** The user types the name in a recalled "ask @GPT-6 now", so it is now a tag. */
+const retype = async (c: Mounted) => {
+  const select = (from: number, to: number) =>
+    React.act(async () => {
+      const { state, dispatch } = c.editor.pmView;
+      dispatch.call(c.editor.pmView, state.tr.setSelection(TextSelection.create(state.doc, from, to)));
+    });
+  await c.models(TAG_MODELS);
+  await select(5, 11);
+  await c.keys("@GPT-6");
+  await select(1, 1);
+  assert.deepEqual(tagPieces(), ["GPT-6"]);
+};
+const lateList = async (c: Mounted) => {
+  await c.keys(NAMED);
+  await c.models(TAG_MODELS);
+  assert.deepEqual(tagPieces(), ["GPT-6"]);
+};
+const spacedList = async (c: Mounted) => {
+  await c.keys(` ${NAMED}`);
+  await c.models(TAG_MODELS);
+  assert.deepEqual(tagPieces(), ["GPT-6"]);
+};
+const MARKS = "\ufdd0 and \ufdd1";
+const up = (c: Mounted) => c.press("ArrowUp");
+const down = (c: Mounted) => c.press("ArrowDown");
+const plain = { role: "user" as const, content: NAMED };
+const tagged = { ...plain, modelTags: recordsOf(NAMED, TAG_MODELS) };
+const reply = { role: "assistant" as const, content: "ok" };
+type Step = (c: Mounted) => Promise<unknown>;
+const RULE: Record<string, { messages?: Array<typeof plain | typeof tagged | typeof reply>; steps: Step[]; tags: string[] }> = {
+  "a late list, then a file": { steps: [lateList, attach], tags: ["GPT-6"] },
+  "a late list, then a queued message": { steps: [lateList, editQueued], tags: ["GPT-6"] },
+  "a late list, then an empty list": { steps: [lateList, (c) => c.models([])], tags: ["GPT-6"] },
+  "a space first, then two files": { steps: [spacedList, attach, attach], tags: ["GPT-6"] },
+  "a space first, then a file and a queued message": {
+    steps: [spacedList, attach, editQueued],
+    tags: ["GPT-6"],
+  },
+  "a paste card with mark characters, then more words": {
+    steps: [spacedList, (c) => paste(c, "x".repeat(6000) + MARKS), (c) => c.keys("and ")],
+    tags: ["GPT-6"],
+  },
+  "a short paste with mark characters": {
+    steps: [lateList, (c) => paste(c, ` ${MARKS} `)],
+    tags: ["GPT-6"],
+  },
+  "two queued messages, the first with a line comment": {
+    steps: [lateList, editQueued, editSecond],
+    tags: ["GPT-6"],
+  },
+  "a line comment in the middle, then a file": {
+    steps: [spacedList, editQueued, editSecond, attach],
+    tags: ["GPT-6"],
+  },
+  "a tag typed in a recalled message, then up and down": {
+    messages: [plain, reply],
+    steps: [up, retype, up, down],
+    tags: ["GPT-6"],
+  },
+  "a file, then a late list": { steps: [(c) => c.set(NAMED), attach, (c) => c.models(TAG_MODELS)], tags: [] },
+  "recall of a plain message after a tagged one": {
+    messages: [tagged, reply, plain, reply],
+    steps: [up],
+    tags: [],
+  },
+  "recall of the older tagged one": {
+    messages: [tagged, reply, plain, reply],
+    steps: [up, up],
+    tags: ["GPT-6"],
+  },
+  "recall of the older plain one": {
+    messages: [plain, reply, tagged, reply],
+    steps: [up, up],
+    tags: [],
+  },
+  "recall, then back to the newer one": {
+    messages: [plain, reply, tagged, reply],
+    steps: [up, up, down],
+    tags: ["GPT-6"],
+  },
+  "recall, then back to the own draft": {
+    messages: [plain, reply],
+    steps: [lateList, (c) => caretAt(c, 1), up, down],
+    tags: ["GPT-6"],
+  },
+  "an email address": {
+    steps: [(c) => c.models(TAG_MODELS), (c) => c.keys("mail @GPT-6@example.com now")],
+    tags: [],
+  },
+  "a package path": {
+    steps: [(c) => c.models(TAG_MODELS), (c) => c.keys("see @GPT-6@file.ts now")],
+    tags: [],
+  },
+};
+for (const [name, { messages, steps, tags }] of Object.entries(RULE))
+  void test(`only the user's edit changes the tags: ${name}`, async () => {
+    const store = new SteerQueue();
+    const midTurn = {
+      ...midTurnOf(() => store, store.getSnapshot()),
+      queued: Object.entries(QUEUED).map(([id, text]) => ({ id, text })),
+      edit: async (id: string) => QUEUED[id]!,
+    };
+    const composer = await mount("", false, messages && { messages }, undefined, {
+      models: [],
+      ...(messages ? {} : { midTurn }),
+    });
+    await React.act(async () => composer.editor.focus());
+    for (const step of steps) await step(composer);
+    assert.deepEqual(tagPieces(), tags, "shown");
+    assert.deepEqual(composer.tags().map(({ value }) => value), tags.map(() => "codex-cli/gpt"), "sent");
+    for (const [start, end] of composer.tags().flatMap(({ at }) => at ?? []))
+      assert.equal(composer.drafts.at(-1)?.slice(start, end), "@GPT-6", "place");
+    await composer.unmount();
+  });
+
+const card = (name: string) => attachedFile(name, "a,b");
+const CARDS: Record<string, { text: string; change: (draft: string) => string; kept: boolean }> = {
+  "a dataset card joins": { text: NAMED, change: (d) => putDatasetChip(d, card("r.csv"), null), kept: true },
+  "a dataset card joins after a space": {
+    text: ` \n${NAMED} `,
+    change: (d) => putDatasetChip(d, card("r.csv"), null),
+    kept: true,
+  },
+  "a card joins a draft with a card in the middle": {
+    text: ` ${NAMED}\n\n${joinPastes({ text: "", files: [card("r.csv")], pastes: [] })}\n\nplease`,
+    change: (d) => `${joinPastes({ text: "", files: [card("s.csv")], pastes: [] })}\n\n${d}`,
+    kept: true,
+  },
+  "the last card leaves": {
+    text: ` ${joinPastes({ text: NAMED, files: [card("r.csv")], pastes: [] })}`,
+    change: (d) => splitPastes(d).text,
+    kept: true,
+  },
+  "a program changes the words": { text: ` ${NAMED}`, change: (d) => `${d} please`, kept: false },
+};
+for (const [name, { text, change, kept }] of Object.entries(CARDS))
+  void test(`a draft's tags and its cards: ${name}`, async () => {
+    const live = {} as ReturnType<typeof useDraftTags> & {
+      draft: string;
+      setDraft: (text: string) => void;
+    };
+    function Probe() {
+      const [draft, setDraft] = React.useState("");
+      const tags = useDraftTags(draft);
+      React.useLayoutEffect(() => void Object.assign(live, { draft, setDraft, ...tags }));
+      return null;
+    }
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    await React.act(async () => root.render(<Probe />));
+    await React.act(async () => {
+      live.setDraft(text);
+      live.setModelTags(text, recordsOf(text, TAG_MODELS));
+    });
+    assert.equal(live.modelTags.length, 1);
+    await React.act(async () => live.setDraft(change(live.draft)));
+    const shown = live.modelTags.flatMap(({ at }) => at ?? []);
+    assert.deepEqual(shown.map(([start, end]) => live.draft.slice(start, end)), kept ? ["@GPT-6"] : []);
+    await React.act(async () => root.unmount());
+  });
 
 /** Mount the edit box of a sent message, with the caret at the start of its text. */
 async function editBox(content: string, modelTags: readonly ModelTag[]) {

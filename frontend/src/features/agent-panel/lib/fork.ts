@@ -4,7 +4,7 @@
 import { splitLineComments } from "@/shared/ui/agent/line-comments";
 import type { MediaAttachment } from "@/shared/ui/agent/media-attachments";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
-import { tagsWithin } from "@/shared/ui/agent/model-tags";
+import { moveTags } from "@/shared/ui/agent/model-tags";
 import type { AgentMessage, ModelTag } from "@/shared/ui/agent/types";
 
 /** What a fork opens: the new chat's messages, and the composer's text and media. */
@@ -27,11 +27,11 @@ export function forkSlice(messages: readonly AgentMessage[], index: number): For
   const target = messages[index];
   if (!target) return null;
   if (target.role === "user") {
-    const draft = splitLineComments(target.content).rest;
+    const withoutComments = (text: string) => splitLineComments(text).rest;
     return {
       history: messages.slice(0, index).map(withoutCost),
-      draft,
-      modelTags: tagsWithin(draft, target.content, target.modelTags),
+      draft: withoutComments(target.content),
+      modelTags: moveTags(target.content, target.modelTags, withoutComments),
       media: target.media ?? [],
     };
   }

@@ -1070,12 +1070,20 @@ function datasetSubmit(options: {
 }) {
   const calls: unknown[][] = [];
   const toast = { info: (text: string) => calls.push(["toast", text]) };
-  const shiftTags = (tags: { at?: [number, number][] }[], by: number) =>
-    tags.map((tag) => (tag.at ? { ...tag, at: tag.at.map(([a, b]) => [a + by, b + by]) } : tag));
+  const moveTags = (
+    text: string,
+    tags: { at?: [number, number][] }[],
+    change: (text: string) => string,
+  ) => {
+    const by = change(text).lastIndexOf(text.trim()) - text.indexOf(text.trim());
+    return tags.map((tag) =>
+      tag.at ? { ...tag, at: tag.at.map(([a, b]) => [a + by, b + by]) } : tag,
+    );
+  };
   const submit = expression(panel, "handleSubmit", {
     draft: options.draft ?? "use it <card>",
     modelTags: options.modelTags ?? [],
-    shiftTags,
+    moveTags,
     lineComments: [],
     chatMedia: {
       ready: () => options.media ?? [],
@@ -1089,7 +1097,7 @@ function datasetSubmit(options: {
       joinLineComments: (text: string) => text,
       toast,
       MAX_MODEL_TAGS: 8,
-      shiftTags,
+      moveTags,
       formatMsg: (key: string, params: { count?: number; tag?: string }) =>
         `${key}:${params.count ?? params.tag}`,
       msg: (key: string) => key,

@@ -89,10 +89,6 @@ export interface ModelMention {
   efforts?: readonly string[];
   /** The level the model runs at when a tag names none. */
   defaultEffort?: string | null;
-  /** The names in the draft that were written for this model. */
-  pinned?: readonly string[];
-  /** The model left the list, but the draft still names it: the menu does not show it. */
-  gone?: boolean;
   /** Its row's logo. */
   icon?: ReactNode;
   /** A CLI, not a model: it is signed out, so its row only says so and cannot be picked. */

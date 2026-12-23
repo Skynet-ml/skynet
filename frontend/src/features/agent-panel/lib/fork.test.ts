@@ -146,6 +146,44 @@ test("a user message with tagged models puts them back into the composer", () =>
   assert.deepEqual(slice?.modelTags, modelTags);
 });
 
+test("a fork cuts a line comment out of the middle and keeps the tags on both sides", () => {
+  const tag = { value: "codex-cli/gpt", label: "GPT-6 · Codex" };
+  const start = joinLineComments("ask @GPT-6", [{ path: "a.ts", line: 3, text: "@GPT-6" }]);
+  const last = `${start}\n\nand `.length;
+  const modelTags = [{ ...tag, at: [[4, 10], [last, last + 6]] as Array<[number, number]> }];
+  const slice = forkSlice([user(`${start}\n\nand @GPT-6`, { modelTags })], 0);
+  assert.equal(slice?.draft, "ask @GPT-6\n\nand @GPT-6");
+  assert.deepEqual(slice?.modelTags, [{ ...tag, at: [[4, 10], [16, 22]] }]);
+});
+
+test("a fork keeps a tag's place when space comes first and the message has a card", () => {
+  const tag = { value: "codex-cli/gpt", label: "GPT-6 · Codex" };
+  const comments = [{ path: "a.ts", line: 3, text: "@GPT-6" }];
+  for (const space of ["  ", "\n\n "]) {
+    const typed = joinPastes({ text: `${space}ask @GPT-6`, pastes: ["or @GPT-6"], files: [] });
+    const at = space.length + 4;
+    const modelTags = [{ ...tag, at: [[at, at + 6]] as Array<[number, number]> }];
+    for (const content of [typed, joinLineComments(typed, comments)]) {
+      const slice = forkSlice([user(content, { modelTags })], 0)!;
+      assert.equal(slice.draft.trimStart(), typed.trimStart());
+      assert.deepEqual(
+        slice.modelTags.flatMap((t) => t.at!.map(([a, b]) => slice.draft.slice(a - 4, b))),
+        ["ask @GPT-6"],
+      );
+    }
+  }
+});
+
+test("a fork keeps a tag after a line comment when space comes first and the message has a card", () => {
+  const tag = { value: "codex-cli/gpt", label: "GPT-6 · Codex" };
+  const start = joinLineComments("  first", [{ path: "a.ts", line: 3, text: "@GPT-6" }]);
+  const typed = joinPastes({ text: `${start}\n\nask @GPT-6`, pastes: ["or @GPT-6"], files: [] });
+  const at = `${start}\n\nask `.length;
+  const slice = forkSlice([user(typed, { modelTags: [{ ...tag, at: [[at, at + 6]] }] })], 0)!;
+  assert.match(slice.draft, /^ {2}first\n\nask @GPT-6\n\n<pasted_text>/);
+  assert.deepEqual(slice.modelTags, [{ ...tag, at: [[13, 19]] }]);
+});
+
 test("a fork of a message with no record of a tag gives plain text", () => {
   const old = [{ value: "codex-cli/gpt", label: "GPT-6 · Codex" }];
   for (const modelTags of [undefined, old]) {
