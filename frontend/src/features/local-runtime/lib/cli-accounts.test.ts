@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+import type { CliAccounts } from "./cli-accounts";
+
+const srcUrl = new URL("../../../", import.meta.url).href;
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith("@/")) {
+      return { shortCircuit: true, url: new URL(`${specifier.slice(2)}.ts`, srcUrl).href };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+const { accountErrorKey, chatAccount, pickedCliAccount } = await import("./cli-accounts.ts");
+
+const account = (id: string, extra = {}) => ({ id, name: id, default: false, paused: false, ...extra });
+const data = (chat: Record<string, string> = {}): CliAccounts => ({
+  accounts: {
+    "claude-code": [account("first", { default: true }), account("work"), account("old", { paused: true })],
+    "codex-cli": [account("first", { default: true })],
+  },
+  chat,
+});
+
+test("a pick goes only with a model of the same CLI", () => {
+  const picks = { "claude-code": "work" };
+  assert.equal(pickedCliAccount(picks, "claude-code/opus"), "work");
+  assert.equal(pickedCliAccount(picks, "codex-cli/gpt"), undefined);
+  assert.equal(pickedCliAccount(picks, "openrouter/openai/gpt"), undefined);
+  assert.equal(pickedCliAccount(picks, null), undefined);
+});
+
+test("one account, or no accounts, gives nothing to choose", () => {
+  assert.equal(chatAccount(data(), "codex-cli"), null);
+  assert.equal(chatAccount(data(), "antigravity"), null);
+  assert.equal(chatAccount(data(), null), null);
+  assert.equal(chatAccount(null, "claude-code"), null);
+});
+
+test("the pick wins over the chat's account, and that wins over the default", () => {
+  const chat = { "claude-code": "work" };
+  assert.equal(chatAccount(data(), "claude-code")?.current?.id, "first");
+  assert.equal(chatAccount(data(chat), "claude-code")?.current?.id, "work");
+  assert.equal(chatAccount(data(chat), "claude-code", "first")?.current?.id, "first");
+});
+
+test("only a chat that already ran on another account switches", () => {
+  assert.equal(chatAccount(data(), "claude-code", "work")?.switches, false);
+  assert.equal(chatAccount(data({ "claude-code": "first" }), "claude-code", "work")?.switches, true);
+  assert.equal(chatAccount(data({ "claude-code": "work" }), "claude-code", "work")?.switches, false);
+});
+
+test("a removed account is never replaced silently, also when one account is left", () => {
+  assert.equal(chatAccount(data({ "claude-code": "gone" }), "claude-code")?.current, null);
+  const last = chatAccount(data({ "codex-cli": "gone" }), "codex-cli");
+  assert.equal(last?.current, null);
+  assert.deepEqual(last?.rows.map((row) => row.id), ["first"]);
+});
+
+test("a paused account is open only to the chat that already uses it", () => {
+  const disabled = (chat?: Record<string, string>) =>
+    chatAccount(data(chat), "claude-code")?.rows.filter((row) => row.disabled).map((row) => row.id);
+  assert.deepEqual(disabled(), ["old"]);
+  assert.deepEqual(disabled({ "claude-code": "old" }), []);
+});
+
+test("an unknown reason gets the general message", () => {
+  assert.equal(accountErrorKey("in_use"), "cli_accounts.error.in_use");
+  assert.equal(accountErrorKey("toString"), "cli_accounts.error.failed");
+});

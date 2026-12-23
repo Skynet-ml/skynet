@@ -10,6 +10,7 @@ export {
 export { useLocalSkills } from "./hooks/use-local-skills";
 export {
   MENU_GROUP_LABELS,
+  HOST_CLI_PROVIDERS,
   isHostCliModelId,
   menuModelGroup,
   menuPickState,
@@ -34,3 +35,6 @@ export {
 } from "@/shared/lib/cli-providers";
 export { cliLabel } from "@/shared/ui/cli-logo";
 export { AddProviderDialog, ProviderSetupList } from "./components/ProviderSetup";
+export { CliAccountsSection } from "./components/CliAccounts";
+export { cliAccountName, useChatCliAccount } from "./hooks/use-cli-accounts";
+export { pickedCliAccount } from "./lib/cli-accounts";
