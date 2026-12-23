@@ -23,15 +23,26 @@ interface AgentThreadProps {
   /** The agent is writing a reply; the jump-to-latest button plays the reply loop. */
   streaming?: boolean;
   className?: string;
+  /** Line the messages up with a composer in CHAT_COLUMN, with empty space on both sides. */
+  column?: boolean;
   /** What floats over the thread, such as the user message rail; given the scroll box. */
   overlay?: (scrollBox: HTMLDivElement | null) => React.ReactNode;
 }
 
 /**
- * Claude's desktop composer column: at most 48rem of content plus a 1.25rem gutter on
- * each side from `md`, so the composer is 768px wide and centred.
+ * Claude's desktop composer column: at most 48rem of content plus a gutter on each side,
+ * 0.75rem and 1.25rem from `md`, so the composer is at most 768px wide and centred.
  */
-export const CHAT_COLUMN = "mx-auto w-full max-w-[calc(48rem+2.5rem)] md:px-5";
+export const CHAT_COLUMN =
+  "mx-auto w-full max-w-[calc(48rem+1.5rem)] px-3 md:max-w-[calc(48rem+2.5rem)] md:px-5";
+
+/**
+ * CHAT_COLUMN's content edges inside the scroll box. The side is measured from the thread
+ * (cqw), and the end side gives back what the scrollbar takes (100cqw - 100%), so the
+ * scrollbar never moves an edge.
+ */
+const THREAD_COLUMN =
+  "[--chat-side:max(0.75rem,(100cqw-48rem)/2)] md:[--chat-side:max(1.25rem,(100cqw-48rem)/2)] ps-(--chat-side) pe-[calc(var(--chat-side)-(100cqw-100%))]";
 
 export function AgentThread({
   children,
@@ -41,6 +52,7 @@ export function AgentThread({
   isEmpty,
   streaming = false,
   className,
+  column = false,
   overlay,
 }: AgentThreadProps) {
   const scrollRef = React.useRef<HTMLDivElement>(null);
@@ -137,7 +149,7 @@ export function AgentThread({
   }, [endJump]);
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div className={cn("relative flex min-h-0 flex-1 flex-col", column && "@container")}>
       {/* Containment is per-surface: overlay panels pass `overscroll-contain`
           via className so scrolling never chains to the page behind them;
           embedded surfaces keep the default fall-through so a short thread is
@@ -145,11 +157,15 @@ export function AgentThread({
       <div
         ref={setScrollRef}
         onScroll={handleScroll}
-        className={cn("flex-1 min-h-0 overflow-y-auto px-4", className)}
+        className={cn(
+          "flex-1 min-h-0 overflow-y-auto",
+          column ? "overflow-x-hidden" : "px-4",
+          className,
+        )}
       >
         {/* The vertical padding sits on an inner box: on the scroll box itself, a code
             block's sticky header stops below the top padding and code scrolls above it. */}
-        <div className={cn("space-y-5 py-4", isEmpty && "h-full")}>
+        <div className={cn("space-y-5 py-4", column && THREAD_COLUMN, isEmpty && "h-full")}>
           {isEmpty && emptyState}
           {children}
         </div>
