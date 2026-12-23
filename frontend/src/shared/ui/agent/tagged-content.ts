@@ -1,29 +1,89 @@
 /** Model tags in a whole message, which also holds pasted text, files and line comments. */
 
 import { joinLineComments, splitLineComments } from "./line-comments";
-import { modelTagsIn, withStoredModels, withStoredTags, type TaggableModel } from "./model-tags";
+import {
+  modelTagsIn,
+  storedModels,
+  tagPinsIn,
+  unclearTagIn,
+  withPins,
+  withStoredTags,
+  type TaggableModel,
+  type TagPins,
+} from "./model-tags";
 import { joinPastes, splitPastes } from "./pasted-text";
 import type { ModelTag } from "./types";
 
-/** The models that the typed text tags. A pasted text or a file tags nothing. */
-export function contentTags(content: string, models: readonly TaggableModel[]): ModelTag[] {
-  const text = splitPastes(splitLineComments(content).rest).text;
-  return modelTagsIn(
-    text,
+type Sent = { content: string; modelTags?: readonly ModelTag[] } | undefined;
+
+const NO_PINS: TagPins = {};
+const typedText = (content: string) => splitPastes(splitLineComments(content).rest).text;
+const taggable = (models: readonly TaggableModel[], pins: TagPins) =>
+  withPins(
     models.filter((model) => !model.signedOut),
+    pins,
   );
+
+/** The models that the typed text tags. A pasted text or a file tags nothing. */
+export function contentTags(
+  content: string,
+  models: readonly TaggableModel[],
+  pins: TagPins = NO_PINS,
+): ModelTag[] {
+  return modelTagsIn(typedText(content), taggable(models, pins));
 }
 
-/** The tags of an edited message: its stored tags still count when their model left the list. */
+/** The first tag in the typed text whose model or effort the list does not have: do not send it. */
+export function unclearTag(
+  content: string,
+  models: readonly TaggableModel[],
+  pins: TagPins = NO_PINS,
+): string | null {
+  return unclearTagIn(typedText(content), taggable(models, pins));
+}
+
+/** The pins of the typed text, from the pins of the text before it. */
+export function contentPins(
+  content: string,
+  models: readonly TaggableModel[],
+  pins: TagPins = NO_PINS,
+): TagPins {
+  return tagPinsIn(typedText(content), taggable(models, pins));
+}
+
+/** The pins of a sent message, for its text in a composer. */
+export function sentPins(sent: Sent): TagPins {
+  if (!sent?.modelTags?.length) return NO_PINS;
+  const text = typedText(taggedContent(sent.content, sent.modelTags));
+  return tagPinsIn(text, storedModels(sent.modelTags, text));
+}
+
+// A plain resend keeps the stored tags, also of a message from before the tags were text.
+const isResend = (sent: Sent, content: string) => sent?.content.trim() === content.trim();
+// An empty list says nothing about a model, so then the stored tags stand.
+const editModels = (sent: Sent, models: readonly TaggableModel[]) =>
+  models.length || !sent?.modelTags
+    ? models
+    : storedModels(sent.modelTags, typedText(taggedContent(sent.content, sent.modelTags)));
+
+/** The tags of an edited message. Each stored tag keeps its host. */
 export function editedTags(
-  sent: { content: string; modelTags?: readonly ModelTag[] } | undefined,
+  sent: Sent,
   content: string,
   models: readonly TaggableModel[] = [],
 ): readonly ModelTag[] {
-  const stored = sent?.modelTags ?? [];
-  // A plain resend also keeps the tags of a message from before the tags were text.
-  if (sent && sent.content.trim() === content.trim()) return stored;
-  return contentTags(content, withStoredModels(stored, models));
+  if (isResend(sent, content)) return sent?.modelTags ?? [];
+  return contentTags(content, editModels(sent, models), sentPins(sent));
+}
+
+/** The first tag of an edited message whose model or effort is not available: do not send it. */
+export function unclearEditedTag(
+  sent: Sent,
+  content: string,
+  models: readonly TaggableModel[] = [],
+): string | null {
+  if (isResend(sent, content)) return null;
+  return unclearTag(content, editModels(sent, models), sentPins(sent));
 }
 
 /** A sent message's content with its stored tags in the typed text, ready to edit. */

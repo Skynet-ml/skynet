@@ -11,7 +11,7 @@ import {
   subscriptionFromPick,
   subscriptionPick,
 } from "@/shared/lib/cli-providers";
-import { effortsFor, supportsEffortSlider, unpickedEffort } from "@/shared/lib/model-efforts";
+import { EFFORT_ORDER, effortsFor, supportsEffortSlider, unpickedEffort } from "@/shared/lib/model-efforts";
 import { modelLabName } from "@/shared/lib/model-provider";
 import type {
   BlackboxHarness,
@@ -576,14 +576,20 @@ export function modelMentions(
       const shown = row.display_name?.trim() || row.label;
       const name = own && shown.endsWith(` · ${own}`) ? shown.slice(0, -` · ${own}`.length) : shown;
       const efforts = supportsEffortSlider(row)
-        ? effortsFor(row.value, [row]).filter((level) => level !== "none")
+        ? effortsFor(row.value, [row]).filter(
+            // An older server can list a CLI's level that no request accepts.
+            (level) => level !== "none" && EFFORT_ORDER.includes(level),
+          )
         : [];
+      // The lowest-level rule of `unpickedEffort` is for credits. A CLI or a key with no known
+      // default gets no level, and then runs at its own.
+      const ownDefault = (cliNames.has(row) || row.byok_provider) && !row.reasoning_default_enabled;
       return {
         value: localRequestModel(row.value, rows)!,
         name,
         source: own ?? (server ? "" : credits),
-        label: own ? `${name} · ${own}` : name,
-        ...(efforts.length ? { efforts, defaultEffort: unpickedEffort(row) } : {}),
+        label: own || !server ? `${name} · ${own ?? credits}` : name,
+        ...(efforts.length ? { efforts, defaultEffort: ownDefault ? null : unpickedEffort(row) } : {}),
       };
     });
   return [

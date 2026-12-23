@@ -1057,6 +1057,7 @@ function datasetSubmit(options: {
   compacting?: boolean;
   media?: { kind: string }[];
   modelTags?: { value: string; label: string }[];
+  unclearModel?: string;
   noCard?: boolean;
   sendFails?: boolean;
 }) {
@@ -1064,8 +1065,10 @@ function datasetSubmit(options: {
   const submit = expression(panel, "handleSubmit", {
     draft: "use it <card>",
     modelTags: options.modelTags ?? [],
+    unclearModel: options.unclearModel ?? null,
     MAX_MODEL_TAGS: 8,
-    formatMsg: (key: string, params: { count: number }) => `${key}:${params.count}`,
+    formatMsg: (key: string, params: { count?: number; tag?: string }) =>
+      `${key}:${params.count ?? params.tag}`,
     lineComments: [],
     splitPastes: () => ({ files: [] }),
     chatMedia: {
@@ -1661,17 +1664,22 @@ test("a tagged model holds a message during a reply, but not the answer to a CLI
       chatMedia: { tiles: [] },
       draftFiles: [],
       modelTags: [],
+      unclearModel: null,
       pendingInput: undefined,
       ...over,
     });
   const modelTags = [{ value: "codex-cli/gpt", label: "GPT" }];
   assert.equal(waits({}), false);
   assert.equal(waits({ modelTags }), true);
+  assert.equal(waits({ unclearModel: "@GPT" }), true);
   assert.equal(waits({ modelTags, pendingInput: { requestId: "r" } }), false);
   assert.equal(waits({ draftFiles: ["a.csv"], pendingInput: { requestId: "r" } }), true);
 });
 
 test("Send refuses a message with nine tagged models and keeps the draft", () => {
+  assert.deepEqual(datasetSubmit({ noCard: true, unclearModel: "@GPT" }), [
+    ["toast", "agent.model_tags.unclear:@GPT"],
+  ]);
   const modelTags = Array.from({ length: 9 }, (_, i) => ({ value: `m${i}`, label: `m${i}` }));
   assert.deepEqual(datasetSubmit({ noCard: true, modelTags }), [
     ["toast", "agent.model_tags.limit:8"],

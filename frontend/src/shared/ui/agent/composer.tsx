@@ -510,7 +510,7 @@ export function Composer({
       : null;
   const mentionItems: MentionItem[] = mention
     ? [
-        ...matchModels(ready, mention.query).map(
+        ...matchModels(ready.filter((model) => !model.gone), mention.query).map(
           (model): MentionItem => ({ kind: "model", model }),
         ),
         ...(skills ? matchSkills(skills, mention.query) : []).map(

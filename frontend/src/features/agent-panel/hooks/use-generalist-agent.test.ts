@@ -1606,6 +1606,10 @@ test("a turn sends its tagged models with their effort, and an edit and a retry 
     await act(() => agent().editAndResend(0, "ask @GPT-6\u00a0Low again", models));
     assert.deepEqual(calls[3]!.req.model_tags, [{ ...modelTags[0], effort: "low" }]);
     await finish(3);
+    await act(() => {
+      assert.equal(agent().editAndResend(0, "ask @GPT-6\u00a0Max again", models), false);
+    });
+    assert.equal(calls.length, 4, "an effort that the model does not have stops the send");
     await act(() => agent().editAndResend(0, "ask nobody", models));
     assert.equal("model_tags" in calls[4]!.req, false, "the edit removed the tag");
   } finally {

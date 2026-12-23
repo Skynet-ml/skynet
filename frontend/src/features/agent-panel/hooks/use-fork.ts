@@ -8,6 +8,7 @@ import { toast } from "react-toastify";
 
 import { msg } from "@/shared/lib/messages";
 import type { MediaAttachment } from "@/shared/ui/agent/media-attachments";
+import type { TagPins } from "@/shared/ui/agent/model-tags";
 
 import { forkConversation, loadConversation } from "../lib/conversation-api";
 import { forkOpening, forkSlice, type ForkSlice } from "../lib/fork";
@@ -25,6 +26,8 @@ interface UseForkArgs {
   /** The composer text now; a fork fills the composer only when it is empty. */
   draft: string;
   setDraft: React.Dispatch<React.SetStateAction<string>>;
+  /** Keeps each tag of the forked message on the model it was sent to. */
+  setDraftPins: (pins: TagPins) => void;
   /** Puts the forked message's media into the composer when it has none. */
   restoreMedia: (media: readonly MediaAttachment[]) => void;
 }
@@ -36,6 +39,7 @@ export function useFork({
   liveChatRef,
   draft,
   setDraft,
+  setDraftPins,
   restoreMedia,
 }: UseForkArgs) {
   const forkingRef = React.useRef(false);
@@ -49,9 +53,10 @@ export function useFork({
     (slice: Omit<ForkSlice, "history">) => {
       if (draftRef.current.trim()) return;
       setDraft(slice.draft);
+      setDraftPins(slice.pins);
       restoreMedia(slice.media);
     },
-    [setDraft, restoreMedia],
+    [setDraft, setDraftPins, restoreMedia],
   );
   const [forking, setForking] = React.useState(false);
   const handleFork = React.useCallback(

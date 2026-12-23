@@ -10,6 +10,7 @@ import { File as NodeFile } from "node:buffer";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { saveSuggestion, suggestSignature } from "./next-prompt";
+import { withPins } from "./model-tags";
 import { midTurnOf, SteerQueue } from "./steer-queue";
 import { labelsOnlyValue, type SlashCommand, type SlashOption } from "./slash-commands";
 import { attachedFile, joinPastes, splitPastes } from "./pasted-text";
@@ -959,6 +960,20 @@ async function caretAt(composer: Mounted, at: number) {
     view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at)));
   });
 }
+
+void test("a tag whose host left the list is no token, and the other host gets its full label", async () => {
+  const other = { ...TAG_MODELS[0]!, value: "copilot/opus", source: "Copilot", label: "Opus 5.5 · Copilot" };
+  const models = withPins([other], { "Opus 5.5": "claude-code/opus" });
+  const composer = await mount("ask @Opus 5.5 ", false, undefined, undefined, { models });
+  await React.act(async () => composer.editor.focus());
+  assert.deepEqual(tagPieces(), []);
+  await composer.type("ask @Opus 5.5 or @op");
+  assert.equal(options().length, 1, "the menu does not list the model that left");
+  await composer.press("Enter");
+  assert.equal(composer.value(), "ask @Opus 5.5 or @Opus 5.5 · Copilot ");
+  assert.deepEqual(tagPieces(), ["Opus 5.5 · Copilot"]);
+  await composer.unmount();
+});
 
 void test("a model without effort levels is tagged at once, as text with its logo", async () => {
   const composer = await mount("", false, undefined, ["src/gpt.py"], { models: EFFORT_MODELS });

@@ -15,7 +15,7 @@ registerHooks({
   },
 });
 
-const { contentTags, editedTags, taggedContent } = await import("./tagged-content.ts");
+const { contentPins, contentTags, editedTags, sentPins, taggedContent, unclearEditedTag, unclearTag } = await import("./tagged-content.ts");
 const { joinLineComments } = await import("./line-comments.ts");
 const { joinPastes } = await import("./pasted-text.ts");
 
@@ -41,6 +41,41 @@ test("an edit reads the tags from its text, and a plain resend keeps the stored 
   assert.deepEqual(editedTags(sent, "ask nobody", [GPT]), []);
   assert.deepEqual(editedTags(sent, "now ask @GPT-6"), [TAG], "the model left the list");
   assert.deepEqual(editedTags(undefined, "ask @GPT-6", [GPT]), [TAG]);
+});
+
+const CLAUDE = { value: "claude/opus", name: "Opus", label: "Opus · Claude", efforts: ["low", "high"] };
+const PAID = { ...CLAUDE, value: "vendor/opus", label: "Opus · Credits" };
+const claude = (effort?: string) => ({ value: CLAUDE.value, label: CLAUDE.label, ...(effort ? { effort } : {}) });
+
+test("a draft's tag keeps its host when the list changes", () => {
+  const draft = "ask @Opus\u00a0High";
+  const pins = contentPins(draft, [CLAUDE]);
+  assert.deepEqual(pins, { Opus: CLAUDE.value });
+  assert.deepEqual(contentTags(draft, [PAID, CLAUDE], pins), [claude("high")]);
+  assert.deepEqual(contentTags(draft, [PAID], pins), []);
+  assert.equal(unclearTag(draft, [PAID], pins), "@Opus\u00a0High");
+  // The pin stays while the model is away, and goes with its tag.
+  assert.deepEqual(contentPins(`${draft} now`, [PAID], pins), pins);
+  assert.deepEqual(contentPins("ask", [PAID], pins), {});
+});
+
+test("an edit keeps the host and both efforts, in another language too", () => {
+  const sent = {
+    content: "@Opus\u00a0נמוכה or @Opus\u00a0גבוהה",
+    modelTags: [claude("low"), claude("high")],
+  };
+  assert.deepEqual(sentPins(sent), { Opus: CLAUDE.value });
+  assert.deepEqual(editedTags(sent, `${sent.content}?`, [PAID, CLAUDE]), sent.modelTags);
+  assert.equal(unclearEditedTag(sent, `${sent.content}?`, [PAID, CLAUDE]), null);
+});
+
+test("an edit whose model or effort is not available names the tag and sends no other", () => {
+  const sent = { content: "@Opus\u00a0High", modelTags: [claude("high")] };
+  assert.deepEqual(editedTags(sent, "@Opus\u00a0High go", [PAID]), []);
+  assert.equal(unclearEditedTag(sent, "@Opus\u00a0High go", [PAID]), "@Opus\u00a0High");
+  assert.equal(unclearEditedTag(sent, "@Opus\u00a0Medium", [CLAUDE]), "@Opus\u00a0Medium");
+  assert.equal(unclearEditedTag(sent, "@Opus\u00a0Lo", [CLAUDE]), "@Opus\u00a0Lo");
+  assert.equal(unclearEditedTag(sent, sent.content, [PAID]), null, "a plain resend keeps its tags");
 });
 
 test("an old message gets its tags in the typed text and keeps its paste and comments", () => {

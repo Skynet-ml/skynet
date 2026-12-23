@@ -33,7 +33,7 @@ import { isTodoTool } from "@/shared/lib/todo-tools";
 
 import type { AgentMessage, AgentStatus, AgentToolCall, ModelTag } from "@/shared/ui/agent/types";
 import { MAX_MODEL_TAGS, type TaggableModel } from "@/shared/ui/agent/model-tags";
-import { editedTags } from "@/shared/ui/agent/tagged-content";
+import { editedTags, unclearEditedTag } from "@/shared/ui/agent/tagged-content";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
 import { keptOriginals } from "@/shared/ui/agent/file-originals";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
@@ -1726,6 +1726,11 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         return false;
       }
       const current = sessionsRef.current.get(key)?.messages ?? [];
+      const unclear = unclearEditedTag(current[messageIndex], trimmed, models);
+      if (unclear) {
+        toast.info(formatMsg("agent.model_tags.unclear", { tag: unclear }));
+        return false;
+      }
       const modelTags = editedTags(current[messageIndex], trimmed, models);
       if (modelTags.length > MAX_MODEL_TAGS) {
         toast.info(formatMsg("agent.model_tags.limit", { count: MAX_MODEL_TAGS }));

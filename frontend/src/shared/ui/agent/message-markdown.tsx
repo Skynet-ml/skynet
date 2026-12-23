@@ -60,7 +60,7 @@ import {
 } from "./markdown-media";
 import { MARKDOWN_CSS } from "./message-markdown-styles";
 import { ModelTagToken } from "./model-tag-token";
-import { modelTagCards, modelTokens, withStoredModels, type TaggableModel } from "./model-tags";
+import { modelTagCards, modelTokens, storedModels, type TaggableModel } from "./model-tags";
 import { useSkillHover } from "./skill-hover-card";
 import type { ModelTag } from "./types";
 import { UiActionsContext, UiBlock, type UiBlockHost } from "./ui-block-view";
@@ -704,7 +704,7 @@ function rehypeSkillTokens(names: ReadonlySet<string>) {
   return () => (tree: HastNode) => splitTextNodes(tree, split);
 }
 
-/** Wrap each tag of a stored model in a `data-model-value` span, outside code and links. */
+/** Wrap each tag of a stored model in a `data-model-tag` span, outside code and links. */
 function rehypeModelTokens(models: readonly TaggableModel[]) {
   const split = (text: HastNode): HastNode[] => {
     const value = text.value ?? "";
@@ -1106,6 +1106,8 @@ export function MessageMarkdown({
     () => ({ images: galleryImages, open: setViewerIndex }),
     [galleryImages],
   );
+  // Empty with no tags, so a streamed answer keeps its plugins.
+  const taggedSource = modelTags.length > 0 ? source : "";
   const rehypePlugins = React.useMemo(
     () => [
       ...REHYPE_PLUGINS,
@@ -1114,9 +1116,9 @@ export function MessageMarkdown({
       ...(userTone && skills.length > 0
         ? [rehypeSkillTokens(new Set(skills.map((s) => s.name)))]
         : []),
-      ...(userTone && modelTags.length > 0 ? [rehypeModelTokens(withStoredModels(modelTags))] : []),
+      ...(userTone && modelTags.length > 0 ? [rehypeModelTokens(storedModels(modelTags, taggedSource))] : []),
     ],
-    [userTone, skills, modelTags, galleryImages, allowLink],
+    [userTone, skills, modelTags, taggedSource, galleryImages, allowLink],
   );
   const { font, size } = useCodeAppearance();
   const codeFont = safeFontFamily(font);

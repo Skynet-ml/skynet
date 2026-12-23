@@ -727,7 +727,7 @@ test("the @ menu lists every local row with its source, under the id a request s
     { value: "claude-code/claude-opus-5-5", name: "Opus 5.5", source: "Claude Code", label: "Opus 5.5 · Claude Code" },
     { value: "copilot/claude-opus-5-5", name: "Opus 5.5", source: "GitHub Copilot", label: "Opus 5.5 · GitHub Copilot" },
     { value: "openrouter::vendor/one", name: "One", source: "OpenRouter", label: "One · OpenRouter" },
-    { value: "vendor/one", name: "One", source: "Credits", label: "One" },
+    { value: "vendor/one", name: "One", source: "Credits", label: "One · Credits" },
   ]);
 });
 
@@ -760,6 +760,24 @@ test("the @ menu of a chat on the server lists credit rows only, and none for a 
     [["vendor/one", ""]],
   );
   assert.deepEqual(modelMentions(rows, "vendor/two", true, "Credits"), []);
+});
+
+test("the @ menu gives a CLI or a key no guessed default, and only levels that a request accepts", () => {
+  const levels = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+  const cli = hostCliCatalog([
+    { value: "codex-cli/gpt-6", label: "GPT-6", provider: "codex-cli", reasoning_efforts: levels },
+  ]);
+  const key = { value: "openrouter::v/one", label: "One", provider: "v", byok_provider: "openrouter", available: true, supports_thinking: true, reasoning_efforts: ["low", "high"] };
+  const known = { ...key, value: "openrouter::v/two", reasoning_default_enabled: true, default_reasoning_effort: "high" };
+  const rows = [...cli, key, known] as Parameters<typeof modelMentions>[0];
+  assert.deepEqual(
+    modelMentions(rows, null, false, "Credits").map((m) => [m.efforts, m.defaultEffort]),
+    [
+      [["low", "medium", "high", "xhigh", "max"], null],
+      [["low", "high"], null],
+      [["low", "high"], "high"],
+    ],
+  );
 });
 
 test("the @ menu gives a model the effort levels and default of the model picker, and none without levels", () => {

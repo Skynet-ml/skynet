@@ -3,7 +3,7 @@ import * as React from "react";
 import { modelLogoSlug } from "@/shared/lib/model-provider";
 import { cn } from "@/shared/lib/utils";
 
-import { modelTagKey, modelTokens, withStoredModels, withStoredTags } from "./model-tags";
+import { modelTagKey, modelTokens, storedModels, withStoredTags } from "./model-tags";
 import type { ModelTag } from "./types";
 
 // The icon set is large, and most messages on the docs and share pages tag no model.
@@ -72,7 +72,7 @@ export function ModelTagToken({
 /** Plain text on a card, with the tags that the message stores. */
 export function TaggedText({ text, tags }: { text: string; tags: readonly ModelTag[] }) {
   const shown = withStoredTags(text, tags);
-  const tokens = modelTokens(shown, withStoredModels(tags));
+  const tokens = modelTokens(shown, storedModels(tags, shown));
   return (
     <>
       {tokens.map(({ start, nameEnd, end, tag }, i) => (
