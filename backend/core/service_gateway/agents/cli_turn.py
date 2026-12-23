@@ -137,6 +137,10 @@ CLI_SESSION_FILE = "cli-session.json"
 # Next to a forked chat's session file:
 # ``{"resume_id": <the copied id>, "session": <count key>, "keep_turns": <n>, "source": <source session file>}``.
 CLI_FORK_FILE = "cli-fork.json"
+# The folder in a chat's workspace that holds one folder, with its own session file, for each tagged helper.
+_HELPERS_FOLDER = "helpers"
+# The account a CLI session belongs to while each CLI has one sign-in.
+DEFAULT_CLI_ACCOUNT = "default"
 
 # The session files of the turns that run now. A fork never counts a source turn that has not ended.
 _RUNNING_TURNS: set[str] = set()
@@ -337,7 +341,8 @@ class _ToolServer:
         """Run one tool call with the program's own tool object.
 
         Calls run one at a time, as on the Pi loop: the approval wrappers
-        expect one pending call per turn.
+        expect one pending call per turn. ``subagent`` calls run side by side,
+        also as on the Pi loop: each one waits for a whole turn of its own.
 
         Args:
             name: The tool name.
@@ -354,7 +359,7 @@ class _ToolServer:
                 return _result(search_text(self._deferred.search(args, self._hidden(subagent)), schemas=True))
             if name == CALL_TOOL:
                 name, args = proxied_call(args)
-        async with self._lock:
+        async with contextlib.nullcontext() if name == SUBAGENT_TOOL else self._lock:
             served = self._served(subagent)
             if name not in served:
                 # A bare "Unknown tool" left the agent claiming the action happened anyway (SKY-745).
@@ -508,9 +513,7 @@ def rollback_refused(
         return False
     state = read_cli_file(state_file) or {}
     resume_id = state.get("resume_id")
-    if not resume_id or state.get("provider") != resolved[0].provider_id:
-        return False
-    if cwd is not None and state.get("cwd") != str(cwd):
+    if not resume_id or not _session_matches(state, resolved[0].provider_id, cwd):
         return False
     # A rewind of a pending fork resumes only through a rollback, which this CLI does not have.
     marker = read_cli_file(state_file.with_name(CLI_FORK_FILE)) or {}
@@ -521,6 +524,38 @@ def rollback_refused(
     if not isinstance(session, str) or turns is None:
         return False
     return keep is None or keep != (session, turns)
+
+
+def cli_session_key(provider_id: str, cwd: Path, account: str = DEFAULT_CLI_ACCOUNT) -> dict[str, str]:
+    """Return what a stored CLI session belongs to; another value of any part starts a new session.
+
+    Args:
+        provider_id: The CLI.
+        cwd: The turn's folder.
+        account: The CLI account that holds the session.
+
+    Returns:
+        The key's fields, as the session file stores them.
+    """
+    return {"provider": provider_id, "account": account, "cwd": str(cwd)}
+
+
+def _session_matches(state: dict[str, Any], provider_id: str, cwd: Path | None) -> bool:
+    """Tell whether a stored session belongs to a turn's CLI, account and folder.
+
+    Args:
+        state: The session file's object.
+        provider_id: The turn's CLI.
+        cwd: The turn's folder, or ``None`` to accept any folder.
+
+    Returns:
+        True when the turn can continue the session.
+    """
+    key = cli_session_key(provider_id, cwd or Path())
+    if cwd is None:
+        del key["cwd"]
+    # A file from before the account field holds a session of the only account there was.
+    return key.items() <= {"account": DEFAULT_CLI_ACCOUNT, **state}.items()
 
 
 def read_cli_file(path: Path) -> dict[str, Any] | None:
@@ -564,29 +599,79 @@ def end_chat_cli(conversation_id: str) -> None:
     state_file = local_workspace(conversation_id) / CLI_SESSION_FILE
     with _RUNNING_LOCK:
         _DELETED_CHATS.add(str(state_file))
-        running = _RUNNING_PROVIDERS.get(str(state_file))
+        running = [item for file, item in _RUNNING_PROVIDERS.items() if _chat_file(Path(file)) == state_file]
     # Read after the mark: a turn that ends now either wrote its session before, or sees the mark.
     session_id = _own_session_id(state_file)
-    if running is not None:
+    for loop, provider in running:
         # An interrupted turn stops its CLI instead of keeping it.
-        loop, provider = running
         with contextlib.suppress(RuntimeError):
             asyncio.run_coroutine_threadsafe(provider.interrupt(), loop)
     if session_id is not None:
         end_session(session_id)
 
 
+def helper_session_file(chat_file: Path, helper: str, done: int) -> Path:
+    """Return the session file of one tagged helper of a chat.
+
+    A rewind of the chat, or a helper turn that failed or stopped, leaves a session that may
+    not hold exactly the helper's finished tasks. That session goes, so the helper starts a
+    new one that replays them.
+
+    Args:
+        chat_file: The chat's own session file.
+        helper: The helper's id, the call id of its first task.
+        done: How many finished tasks of the helper the chat holds.
+
+    Returns:
+        The helper's session file.
+    """
+    state_file = chat_file.parent / _HELPERS_FOLDER / helper / CLI_SESSION_FILE
+    if _count((read_cli_file(state_file) or {}).get("helper_done")) != done:
+        state_file.unlink(missing_ok=True)
+    return state_file
+
+
+def mark_helper_done(state_file: Path, done: int) -> None:
+    """Store how many finished tasks a helper's session holds, after a task that ended well.
+
+    Each CLI turn writes the session file again without this count, so a session with the
+    count holds no failed or stopped task.
+
+    Args:
+        state_file: The helper's session file.
+        done: The finished tasks, the last one included.
+    """
+    state = read_cli_file(state_file)
+    if state is not None and not _chat_deleted(state_file):
+        state_file.write_text(json.dumps({**state, "helper_done": done}), encoding="utf-8")
+
+
+def _chat_file(state_file: Path) -> Path:
+    """Return the session file of the chat that a session file belongs to.
+
+    Args:
+        state_file: A chat's session file, or the one of a chat's helper.
+
+    Returns:
+        The chat's session file.
+    """
+    helpers = state_file.parent.parent
+    return helpers.parent / CLI_SESSION_FILE if helpers.name == _HELPERS_FOLDER else state_file
+
+
 def _chat_deleted(state_file: Path | None) -> bool:
     """Tell whether the chat with this session file was deleted.
 
     Args:
-        state_file: The chat's session file, or ``None``.
+        state_file: The session file of the chat or of its helper, or ``None``.
 
     Returns:
         True after :func:`end_chat_cli`.
     """
+    if state_file is None:
+        return False
     with _RUNNING_LOCK:
-        return str(state_file) in _DELETED_CHATS
+        return str(_chat_file(state_file)) in _DELETED_CHATS
 
 
 def _own_session_id(state_file: Path) -> str | None:
@@ -654,7 +739,7 @@ class SessionStart:
 def read_session_start(state_file: Path | None, provider_id: str, cwd: Path) -> SessionStart:
     """Read the session an earlier turn of this chat stored, and a pending fork of it.
 
-    A session belongs to one CLI and one folder, so a change of either starts a
+    A session belongs to one CLI, account and folder, so a change of any starts a
     new one. A fork marker names how many of the source session's turns the
     fork keeps. The rollback counts the source's turns now, because the source
     chat can go on in the same session after the fork. A marker that cannot be
@@ -673,7 +758,7 @@ def read_session_start(state_file: Path | None, provider_id: str, cwd: Path) -> 
     if state_file is None:
         return SessionStart(None)
     state = read_cli_file(state_file)
-    if state is None or state.get("provider") != provider_id or state.get("cwd") != str(cwd):
+    if state is None or not _session_matches(state, provider_id, cwd):
         return SessionStart(None)
     resume_id = state.get("resume_id")
     if not isinstance(resume_id, str) or not resume_id:
@@ -741,7 +826,7 @@ def _write_resume_id(
         state_file.unlink(missing_ok=True)
     else:
         state_file.parent.mkdir(parents=True, exist_ok=True)
-        state: dict[str, Any] = {"provider": provider_id, "cwd": str(cwd), "resume_id": resume_id}
+        state: dict[str, Any] = {**cli_session_key(provider_id, cwd), "resume_id": resume_id}
         if session is not None and turns is not None:
             state |= {"session": session, "turns": turns}
             if steered:
@@ -1638,6 +1723,7 @@ async def run_host_cli_turn(
     subagent_excluded: frozenset[str] = frozenset(),
     subagent_prompt: str = "",
     typed_commands: bool = True,
+    keep_alive: bool = True,
 ) -> str:
     """Run one turn on the host CLI that the composer pick names.
 
@@ -1659,6 +1745,7 @@ async def run_host_cli_turn(
         subagent_excluded: The served tools that the CLI's subagents do not get.
         subagent_prompt: The instructions of the CLI's subagents, which name none of ``subagent_excluded``.
         typed_commands: Whether a message that starts with ``/`` goes to the CLI as its own command.
+        keep_alive: Whether the CLI of a stored chat may stay up after the turn.
 
     Returns:
         The CLI's reply.
@@ -1722,6 +1809,7 @@ async def run_host_cli_turn(
             subagent_excluded=subagent_excluded,
             subagent_prompt=subagent_prompt,
             typed_commands=typed_commands,
+            keep_alive=keep_alive,
             # The CLI sends events only once its session runs, so the fork exists by its first one.
             on_event=functools.partial(_release_source, source_held),
         )
@@ -1822,6 +1910,7 @@ async def _run_host_cli_turn(
     subagent_excluded: frozenset[str] = frozenset(),
     subagent_prompt: str = "",
     typed_commands: bool = True,
+    keep_alive: bool = True,
     on_event: Callable[[], None] | None = None,
 ) -> str:
     """Run one turn on a resolved host CLI while the chat's turn is marked as running.
@@ -1845,6 +1934,7 @@ async def _run_host_cli_turn(
         subagent_excluded: The served tools that the CLI's subagents do not get.
         subagent_prompt: The instructions of the CLI's subagents.
         typed_commands: Whether a message that starts with ``/`` goes to the CLI as its own command.
+        keep_alive: Whether the CLI of a stored chat may stay up after the turn.
         on_event: Called on each event the CLI sends.
 
     Returns:
@@ -1931,7 +2021,7 @@ async def _run_host_cli_turn(
                     rollback_turns=rollback if resume else 0,
                     title_message=turn.title_message if turn.on_title is not None else "",
                     # Only a stored chat resumes its session, so only its CLI is worth keeping up.
-                    keep_alive=state_file is not None,
+                    keep_alive=keep_alive and state_file is not None,
                     login_generation=generation,
                     wake=turn.wake,
                     on_wake=turn.on_wake if state_file is not None else None,
@@ -1940,7 +2030,7 @@ async def _run_host_cli_turn(
                 provider = factory.create()
                 if state_file is not None:
                     with _RUNNING_LOCK:
-                        deleted = str(state_file) in _DELETED_CHATS
+                        deleted = str(_chat_file(state_file)) in _DELETED_CHATS
                         if not deleted:
                             _RUNNING_PROVIDERS[str(state_file)] = (asyncio.get_running_loop(), provider)
                     if deleted:

@@ -238,6 +238,23 @@ def test_reload_returns_the_media_of_a_user_turn() -> None:
     assert [m["media"] for m in resp.json()["messages"]] == [media, None]
 
 
+def test_reload_and_fork_return_the_model_tags_of_a_user_turn() -> None:
+    """The models a user tagged come back on reload, and a fork of the chat keeps them."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "ask GPT"), ("assistant", "ok")])
+    tags = [{"value": "codex-cli/gpt", "label": "GPT"}]
+    with store._session_factory() as session:
+        row = session.query(AgentMessageModel).filter_by(conversation_id="c-1", role="user").one()
+        row.router_metadata = {"model_tags": tags}
+        session.commit()
+
+    messages = client.get("/agent/conversations/c-1").json()["messages"]
+
+    assert [message["model_tags"] for message in messages] == [tags, None]
+    assert _fork_metadata({"model_tags": tags}, {}) == {"model_tags": tags}
+
+
 def test_fork_saves_a_copy_that_loads_again() -> None:
     """A fork saves the turns before the chosen user turn in a new owned chat."""
     client, store = _client(_ALICE)

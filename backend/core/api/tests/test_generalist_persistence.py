@@ -38,6 +38,7 @@ from ...constants import TOKEN_SOURCE_MANAGED
 from ...models import ModelConfig
 from ...service_gateway.agents.feedback import FEEDBACK_NOT_SENT, send_feedback_tool
 from ...service_gateway.agents.generalist import ApprovalRegistry, TurnContext, approval_key
+from ...service_gateway.agents.subagents import HelperTask, SubagentCatalog
 from ...storage.models import (
     AgentConversationModel,
     AgentFeedbackReportModel,
@@ -317,6 +318,76 @@ def test_turn_forwards_chosen_model(
     assert seen["model_config"] is not None
     assert seen["model_config"].name == "openai/gpt-test"
     assert seen["model_config"].extra == {"reasoning_effort": "high"}
+
+
+def test_model_tags_are_stored_and_reach_the_agent_with_the_chats_finished_helpers(
+    persistence_client: tuple[TestClient, Engine],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tags are data of the message, and a later message can continue a helper that finished before."""
+    client, engine = persistence_client
+    _fund(engine)
+    token = _session_token()
+    conversation_id = _start_conversation(client, engine, token, ["first"])
+    call = {
+        "id": "a" * 12,
+        "tool": "subagent",
+        "status": "done",
+        "payload": {
+            "kind": "subagent",
+            "result": "looked",
+            "arguments": {"task": "look", "model": "openai/gpt-test"},
+        },
+    }
+    with Session(engine) as session:
+        session.query(AgentMessageModel).filter_by(role="assistant").one().tool_calls = [call]
+        session.commit()
+    seen: dict[str, Any] = {}
+
+    async def capture_stream(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record the forwarded kwargs and finish in one turn."""
+        seen.update(kwargs)
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
+
+    async def catalogue(*_args: Any) -> SubagentCatalog:
+        """List one model a subagent may use."""
+        return SubagentCatalog({"openai/gpt-test": ()}, "openai/gpt-test", None)
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", capture_stream)
+    monkeypatch.setattr(agent_mod, "_turn_subagent_catalog", catalogue)
+    tags = [{"value": "openai/gpt-test", "label": "GPT Test"}]
+    body = {
+        "user_message": "ask it again",
+        "chat_history": [],
+        "wizard_state": {},
+        "trust_mode": "ask",
+        "conversation_id": conversation_id,
+        "model_tags": tags,
+    }
+
+    resp = client.post("/optimizations/generalist-agent", json=body, headers={"Authorization": f"Bearer {token}"})
+
+    assert resp.status_code == 200
+    assert seen["model_tags"] == tags
+    assert seen["subagents"].earlier == (HelperTask("a" * 12, "openai/gpt-test", None, "look", "looked"),)
+    with Session(engine) as session:
+        users = session.query(AgentMessageModel).filter_by(role="user").order_by(AgentMessageModel.id).all()
+        assert [(row.router_metadata or {}).get("model_tags") for row in users] == [None, tags]
+
+
+def test_a_message_takes_at_most_eight_model_tags(persistence_client: tuple[TestClient, Engine]) -> None:
+    """Each tag can start a paid helper, so the list has a limit."""
+    client, engine = persistence_client
+    _fund(engine)
+    body = {
+        "user_message": "hi",
+        "chat_history": [],
+        "wizard_state": {},
+        "trust_mode": "ask",
+        "model_tags": [{"value": f"m/{index}", "label": "M"} for index in range(9)],
+    }
+    headers = {"Authorization": f"Bearer {_session_token()}"}
+    assert client.post("/optimizations/generalist-agent", json=body, headers=headers).status_code == 422
 
 
 def test_turn_rejects_unknown_model(

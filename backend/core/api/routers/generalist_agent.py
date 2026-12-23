@@ -37,7 +37,7 @@ from uuid import uuid4
 import anyio
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, ValidationError, model_validator
-from sqlalchemy import delete, select, update
+from sqlalchemy import Engine, delete, select, update
 from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
@@ -105,12 +105,14 @@ from ...service_gateway.agents.steering import (
     get_steer_store,
 )
 from ...service_gateway.agents.subagents import (
+    HelperTask,
     SubagentCatalog,
     SubagentHeadroom,
     SubagentPickError,
     SubagentRouting,
     build_catalog,
     resolve_pick,
+    stored_helpers,
 )
 from ...service_gateway.agents.subagents import get_subagent_stops as get_pi_subagent_stops
 from ...service_gateway.agents.workspace_tools import DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, DRAFT_FILES_FIELD
@@ -206,6 +208,8 @@ _WAKE_TOKEN_SECONDS = 900
 # A wake turn runs with no client, so its task needs a reference until it ends.
 _WAKE_TASKS: set[asyncio.Task[None]] = set()
 
+_MAX_MODEL_TAGS = 8
+
 NEXT_PROMPT_MAX_TURNS = 100
 NEXT_PROMPT_MAX_ACTIONS = 20
 
@@ -217,6 +221,12 @@ class ChatToolCall(BaseModel):
     result: str | None = Field(
         default=None, description="Tool result text, in full. Compaction clears old results near the context window."
     )
+
+
+# One model or CLI that the user tagged in a message, as the model picker lists it.
+class ModelTag(BaseModel):
+    value: str = Field(..., min_length=1, max_length=200, description="The model id, as the model picker sends it.")
+    label: str = Field(..., min_length=1, max_length=200, description="The model's name, as the message shows it.")
 
 
 class ChatTurn(BaseModel):
@@ -440,6 +450,15 @@ class GeneralistAgentRequest(BaseModel):
             "The repository or local folder the chat is about. The server stores it only when this "
             "turn creates the conversation; later turns keep the stored binding. A local folder "
             "binding needs the desktop app and a folder the user picked in it."
+        ),
+    )
+
+    model_tags: list[ModelTag] = Field(
+        default_factory=list,
+        max_length=_MAX_MODEL_TAGS,
+        description=(
+            "The models the user tagged in this message. The chat's model gives each one its part as a "
+            "subagent. The stored turn keeps them."
         ),
     )
 
@@ -1302,6 +1321,7 @@ def _persist_user_turn(
     cards: dict[str, str] | None = None,
     replaced: bool = False,
     copy_bytes: int | None = None,
+    model_tags: list[dict[str, str]] | None = None,
     session: Session | None = None,
 ) -> int:
     """Insert the user's message into ``agent_messages``.
@@ -1323,6 +1343,7 @@ def _persist_user_turn(
             regenerate). The files that only those turns named are deleted.
         copy_bytes: The file copy bytes that the caller already checked
             against the storage quota; None checks the quota here.
+        model_tags: The models the user tagged in the message.
         session: The caller's open session; None opens one and commits it.
 
     Returns:
@@ -1337,6 +1358,8 @@ def _persist_user_turn(
     metadata: dict[str, Any] = {"steer": True} if steer else {}
     if compaction:
         metadata["compaction"] = compaction
+    if model_tags:
+        metadata["model_tags"] = model_tags
     with _write_session(job_store, session) as session:
         if media:
             held = attach_media_to_chat(
@@ -1366,6 +1389,32 @@ def _persist_user_turn(
         session.add(message)
         session.flush()
         return message.id
+
+
+def _finished_helpers(engine: Engine | None, conversation_id: str) -> tuple[HelperTask, ...]:
+    """Read the finished subagent tasks of a stored chat.
+
+    Args:
+        engine: The database engine, or ``None`` when the store has none.
+        conversation_id: The chat's id.
+
+    Returns:
+        The tasks, oldest first; none when the chat cannot be read, so the turn still runs.
+    """
+    if engine is None:
+        return ()
+    try:
+        with Session(engine) as session:
+            rows = (
+                session.query(AgentMessageModel.tool_calls)
+                .filter(AgentMessageModel.conversation_id == conversation_id, AgentMessageModel.role == "assistant")
+                .order_by(AgentMessageModel.id)
+                .all()
+            )
+    except Exception:
+        logger.exception("Failed to read the chat's finished subagents")
+        return ()
+    return stored_helpers(call for (calls,) in rows if isinstance(calls, list) for call in calls)
 
 
 def _free_unnamed_media(session: Session, conversation_id: str, keep: set[str]) -> None:
@@ -3764,6 +3813,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         cards=req.media_cards,
                         replaced=req.edit_user_text is not None or req.regenerate,
                         copy_bytes=copied,
+                        model_tags=model_tags,
                         session=session,
                     )
                     # The turn names the chat's own copy of each file, in the
@@ -3876,6 +3926,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     ) from error
                 return subagent_routing(catalog)
 
+            model_tags = [tag.model_dump() for tag in req.model_tags]
             subagents = None
             if subagent_catalog is not None:
                 subagents = subagent_routing(subagent_catalog)
@@ -3907,6 +3958,10 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             )
             async with store_lock:
                 conversation_id, title, user_message_id, held_media, keep = await asyncio.to_thread(_setup_turn)
+            if subagents is not None and conversation_id and req.conversation_id:
+                # Read after the turn is stored: an edit deletes the subagents of the turns it replaces.
+                earlier = await asyncio.to_thread(_finished_helpers, engine, conversation_id)
+                subagents = dataclasses.replace(subagents, earlier=earlier)
             if cli_turn and conversation_id and not req.conversation_id and settings.local_mode:
                 # The kept CLI can begin a turn of its own while this first turn still ends, so the wake turn waits here.
                 order = _turn_order_lock(conversation_id)
@@ -4159,6 +4214,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 context_state=context_state,
                 turn_context=turn_context,
                 subagents=subagents,
+                model_tags=model_tags,
             ):
                 if event.get("event") == "context_usage":
                     reported = _ring_total(event.get("data"))

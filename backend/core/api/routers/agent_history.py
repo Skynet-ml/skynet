@@ -213,6 +213,8 @@ class ConversationMessage(BaseModel):
     side_cents: float | None = None
     # The files attached to a user turn (id, name, kind), from router_metadata.
     media: list[dict[str, Any]] | None = None
+    # The models tagged in a user turn (value, label), from router_metadata.
+    model_tags: list[dict[str, Any]] | None = None
     # The row id; a compaction names the user message it starts at by this id.
     id: int | None = None
     created_at: datetime
@@ -999,6 +1001,7 @@ def conversation_detail(
                 compaction=meta.get("compaction"),
                 side_cents=meta.get("side_cents"),
                 media=meta.get("media"),
+                model_tags=meta.get("model_tags"),
                 id=cast(int, m.id),
                 created_at=cast(datetime, m.created_at),
             )

@@ -105,7 +105,14 @@ from .attachment_sandbox import (
 )
 from .auto_review import AutoReviewer
 from .browser_tools import browser_needs_approval, browser_tools, read_control
-from .cli_turn import CLI_SESSION_FILE, CliTurnSettings, TurnInterruptedError, run_host_cli_turn
+from .cli_turn import (
+    CLI_SESSION_FILE,
+    CliTurnSettings,
+    TurnInterruptedError,
+    helper_session_file,
+    mark_helper_done,
+    run_host_cli_turn,
+)
 from .code import _agent_error_payload, _format_agent_error, _reply_language, _require_answer
 from .compaction import IMAGE_TOKENS, compact_threshold, context_rows, split_system_and_tools
 from .computer_tools import computer_available, computer_needs_approval, computer_tools
@@ -162,7 +169,15 @@ from .skills import (
     skills_prompt,
 )
 from .steering import STEER_APPLIED_EVENT, SteerInbox, get_steer_store
-from .subagents import SUBAGENT_TOOL, SubagentRouting, subagent_instructions, subagent_tool, tag_parent
+from .subagents import (
+    SUBAGENT_TOOL,
+    HelperThread,
+    SubagentRouting,
+    helpers_note,
+    subagent_instructions,
+    subagent_tool,
+    tag_parent,
+)
 from .todo_tools import TODO_WRITE_TOOL, todo_tool
 from .tool_output import ToolOutputStream, tool_stream
 from .workspace_tools import (
@@ -6042,6 +6057,7 @@ async def _drive_generalist_agent(
     subagents: SubagentRouting | None = None,
     subagent_lm: Callable[[ModelConfig], Any] | None = None,
     byok: bool = False,
+    model_tags: list[dict[str, str]] | None = None,
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
 
@@ -6097,6 +6113,8 @@ async def _drive_generalist_agent(
         subagent_lm: Builds a subagent's metered LM from its routed config.
         byok: Whether ``lm`` runs on the user's own key; its ``context_usage``
             then sends no cost.
+        model_tags: The models the user tagged in this message, each with its
+            ``value`` and ``label``.
 
     Returns:
         The full assistant reply text after the loop completes.
@@ -6435,12 +6453,19 @@ async def _drive_generalist_agent(
                     cli_place.append((cwd, state_file))
             return cli_place[0]
 
+        ask_input = (
+            None
+            if authoring_flag.away
+            else partial(_ask_user_input, get_user_input_registry(), emit, approval_owner)
+        )
+
         async def run_cli_subagent(
             program: AgentProgram,
             task: str,
             model: str,
             effort: str | None,
             child_emit: Callable[[dict[str, Any]], None],
+            thread: HelperThread,
         ) -> str:
             """Run a subagent as a child host CLI turn, in the parent's folder, with the parent's approvals.
 
@@ -6450,13 +6475,19 @@ async def _drive_generalist_agent(
                 model: The host CLI model.
                 effort: The effort, or ``None`` for the CLI's default.
                 child_emit: The subagent's transcript emitter.
+                thread: The subagent and its finished tasks.
 
             Returns:
                 The CLI's reply, or the reply so far when the user cancels an approval.
             """
-            cwd, _ = await cli_folder()
+            cwd, chat_file = await cli_folder()
+            done = len(thread.earlier)
+            # Its own session file: the subagent never takes the chat's session or its lock.
+            state_file = (
+                await asyncio.to_thread(helper_session_file, chat_file, thread.helper, done) if chat_file else None
+            )
             try:
-                return await run_host_cli_turn(
+                report = await run_host_cli_turn(
                     program,
                     model=model,
                     cwd=cwd,
@@ -6465,25 +6496,35 @@ async def _drive_generalist_agent(
                     system_prompt=f"{program.signature.instructions}\n\n{_AWAY_SUBAGENT_PROMPT}"
                     if authoring_flag.away
                     else program.signature.instructions,
-                    history=[],
+                    history=[
+                        turn
+                        for past in thread.earlier
+                        for turn in (
+                            {"role": "user", "content": past.task},
+                            {"role": "assistant", "content": past.report},
+                        )
+                    ],
                     fields={"task": task},
-                    # No session file: a subagent's CLI session never resumes, and never takes the chat's lock.
-                    state_file=None,
+                    state_file=state_file,
                     emit=child_emit,
                     approve=cli_approve,
                     owner=approval_owner,
-                    # A subagent cannot ask the user, as a Pi subagent cannot: the CLI gets no answers at once.
-                    ask_input=None,
+                    ask_input=ask_input,
                     turn_settings=CliTurnSettings(effort=effort),
                     subagent_excluded=SUBAGENT_EXCLUDED_TOOLS,
                     subagent_prompt=program.signature.instructions,
                     # A task that starts with "/" (a path, or "/review ...") is never the CLI's own command.
                     typed_commands=False,
+                    keep_alive=False,
                 )
             except TurnInterruptedError as stop:
                 return stop.reply
+            if state_file is not None:
+                await asyncio.to_thread(mark_helper_done, state_file, done + 1)
+            return report
 
-        if subagents is not None and subagent_lm is not None and screen is None:
+        has_subagents = subagents is not None and subagent_lm is not None and screen is None
+        if subagents is not None and subagent_lm is not None and has_subagents:
             dspy_tools.append(
                 subagent_tool(
                     routing=subagents,
@@ -6584,6 +6625,17 @@ async def _drive_generalist_agent(
                 dspy.InputField(desc="Images the user attached to this message."),
                 type_=list[dspy.Image],
             )
+        helpers = helpers_note(
+            model_tags or (),
+            subagents.earlier if subagents is not None else (),
+            subagents.catalog if subagents is not None and has_subagents else None,
+        )
+        # A CLI slash command must start the text the CLI gets, and a screen turn must keep the automatic
+        # message's prefix, so nothing goes in front of them.
+        slash = bool(cli_model) and user_message.startswith("/")
+        bare = slash or screen is not None
+        if helpers and bare:
+            signature = signature.with_instructions(f"{signature.instructions}\n\n{helpers.strip()}")
         react = AgentProgram(
             signature,
             tools=dspy_tools,
@@ -6603,14 +6655,12 @@ async def _drive_generalist_agent(
             else None
         )
         # A screen turn has no job tools and must keep the automatic message's
-        # prefix, so the notices wait for the next chat turn. A CLI slash command
-        # must start the text the CLI gets, so its notices wait too.
-        slash = bool(cli_model) and user_message.startswith("/")
+        # prefix, so the notices wait for the next chat turn, as after a slash command.
         notices = await asyncio.to_thread(job_notices_block, feedback_target) if screen is None and not slash else ""
         inputs = {
             "wizard_state": json.dumps(screen_snapshot(wizard_state), ensure_ascii=False),
             "reply_language": reply_language,
-            "user_message": notices + user_message,
+            "user_message": notices + ("" if bare else helpers) + user_message,
             "history": _history_from_chat(chat_history),
         }
         if images:
@@ -6630,9 +6680,7 @@ async def _drive_generalist_agent(
                     emit=emit,
                     approve=cli_approve,
                     owner=approval_owner,
-                    ask_input=None
-                    if authoring_flag.away
-                    else partial(_ask_user_input, get_user_input_registry(), emit, approval_owner),
+                    ask_input=ask_input,
                     # A provider without the ``steer`` capability leaves the steer for the next turn.
                     steer_inbox=inbox,
                     turn_settings=cli_settings,
@@ -6899,6 +6947,7 @@ async def run_generalist_agent(
     context_state: dict[str, Any] | None = None,
     turn_context: TurnContext | None = None,
     subagents: SubagentRouting | None = None,
+    model_tags: list[dict[str, str]] | None = None,
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
 
@@ -6982,7 +7031,9 @@ async def run_generalist_agent(
         turn_context: Gets the turn's task and its last ``context_state``, so
             the router can store it when the stream closes first; or ``None``.
         subagents: The chat's subagent catalogue and model routing, or
-            ``None`` for no ``subagent`` tool. A host CLI turn ignores it.
+            ``None`` for no ``subagent`` tool.
+        model_tags: The models the user tagged in this message, each with its
+            ``value`` and ``label``.
 
     Yields:
         SSE event dicts of shape ``{"event": str, "data": dict}``.
@@ -7069,6 +7120,7 @@ async def run_generalist_agent(
             max_output_tokens=max_output_tokens,
             context_state=context_state,
             subagents=subagents,
+            model_tags=model_tags,
             subagent_lm=subagent_lm,
             byok=model_config is not None and model_config.token_source == TOKEN_SOURCE_BYOK,
         )
