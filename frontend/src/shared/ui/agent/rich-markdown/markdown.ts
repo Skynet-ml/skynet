@@ -57,7 +57,19 @@ export const schema = new Schema({
     }),
 }) as unknown as Schema<NodeName, MarkName>;
 
-const tokenizer = () => MarkdownIt("commonmark", { html: false }).enable("strikethrough");
+const tokenizer = () => {
+  const md = MarkdownIt("commonmark", { html: false }).enable("strikethrough");
+  // The "_" in a mention such as `@src/__init__.py` is a part of the path and no emphasis.
+  md.inline.ruler.before("emphasis", "mention", (state, silent) => {
+    if (state.src[state.pos] !== "_") return false;
+    const before = state.src.slice(Math.max(0, state.pos - 500), state.pos);
+    if (!/(^|[\s*~[])@[^\s@]*$/.test(before)) return false;
+    if (!silent) state.pending += "_";
+    state.pos++;
+    return true;
+  });
+  return md;
+};
 const parserOf = (from: ReturnType<typeof tokenizer>) =>
   new MarkdownParser(schema, from, {
     ...defaultMarkdownParser.tokens,
@@ -88,18 +100,8 @@ const draftTokenizer = () => {
   });
   return md;
 };
-const draftParser = parserOf(draftTokenizer());
-const taggedTokenizer = draftTokenizer();
-// The "_" in a mention such as `@src/__init__.py` is a part of the path and no emphasis.
-taggedTokenizer.inline.ruler.before("emphasis", "mention", (state, silent) => {
-  if (state.src[state.pos] !== "_") return false;
-  const before = state.src.slice(Math.max(0, state.pos - 500), state.pos);
-  if (!/(^|[\s*~[])@[^\s@]*$/.test(before)) return false;
-  if (!silent) state.pending += "_";
-  state.pos++;
-  return true;
-});
-const taggedParser = parserOf(taggedTokenizer);
+const draftReader = draftTokenizer();
+const draftParser = parserOf(draftReader);
 
 // `@path` mentions go out as typed, so the agent and the mention menu see them.
 const MENTION = /((?<=^|\s)@[^\s@]+)/;
@@ -228,7 +230,7 @@ const withoutFormat = (pieces: Piece[]) =>
 const IMAGE = "\ufffc";
 
 /** The text that a reader of parsed Markdown sees. */
-const textOf = (tokens: ReturnType<typeof taggedTokenizer.parse>): string =>
+const textOf = (tokens: ReturnType<typeof draftReader.parse>): string =>
   tokens
     .map(({ type, children, content }) => {
       if (type === "softbreak" || type === "hardbreak") return "\n";
@@ -304,7 +306,7 @@ function writeInline(state: State, block: PMNode) {
       .slice(start)
       .replaceAll(`\n${state.delim}`, "\n")
       .replace(/^[ \t]+/gm, "");
-    return textOf(taggedTokenizer.parse((heading ? "# " : "") + written, {}));
+    return textOf(draftReader.parse((heading ? "# " : "") + written, {}));
   };
   const choices = [() => pieces, () => withoutTightFormat(pieces, ends), () => withoutFormat(pieces)];
   for (const choice of choices) {
@@ -530,12 +532,16 @@ function withoutTags(doc: PMNode): PMNode {
   return strip(doc);
 }
 
-/** Parse a draft that this editor wrote into its document; only `tags` makes a tagged model. */
+/** Parse a draft into its document; only `tags` makes a tagged model. */
 export function parseDraft(text: string, tags: readonly ModelTag[] = []): PMNode {
   const { source, places } = markTags(text, tags);
-  if (!places.length) return parsePlain(text, draftParser);
-  const plain = parsePlain(text, taggedParser);
-  const tagged = recordTags(parsePlain(source, taggedParser), places);
+  if (!places.length) {
+    const draft = parsePlain(text, draftParser);
+    // An old message can hold text that this editor did not write, such as indented code.
+    return serializeMarkdown(draft) === text ? draft : parsePlain(text);
+  }
+  const plain = parsePlain(text, draftParser);
+  const tagged = recordTags(parsePlain(source, draftParser), places);
   // The marks must never change the text itself.
   return withoutTags(tagged).eq(plain) ? tagged : plain;
 }

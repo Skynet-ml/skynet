@@ -259,3 +259,52 @@ test("typed text after four spaces comes back as text, and code in a fence stays
   // Pasted text can come from anywhere.
   assert.equal(String(parseMarkdown("    a")), 'doc(code_block("a"))');
 });
+
+test("an old message with indented code keeps its code when the user edits it", () => {
+  // Before the rich editor, a message was plain text that no editor wrote. Each row: the stored
+  // text, and what the editor writes: the text itself, or the text of the base 35dddf3ba.
+  const call = "def f(*args, **kw):\n    return `x`, __name__";
+  const indented = call.replace(/^/gm, "    ");
+  for (const [stored, written] of [
+    [indented, `\`\`\`\n${call}\n\`\`\``],
+    [`fix this:\n\n${indented}\n\nplease`, `fix this:\n\n\`\`\`\n${call}\n\`\`\`\n\nplease`],
+    ["\tx = a*b*c", "\tx = a*b*c"],
+    ["- step\n\n      ```\n      x = 1\n      ```", "- step\n\n  ````\n  ```\n  x = 1\n  ```\n  ````"],
+  ] as const)
+    assert.equal(serializeTagged(parseDraft(stored)).text, written);
+});
+
+test("a random old message gives its own text or the text from before tags existed", () => {
+  const parts = ["    ", "    ", "\t", "  ", "\n", "\n", "\n\n", "- ", "1. ", "> ", "# ", "```\n", "a", "f(*x, **y)", "__name__", "`x`", "a_b", "\\(b\\)", "C:\\d", "<b>", "&amp;", " ", "שלום"];
+  let kept = 0;
+  for (let i = 0; i < 3000; i++) {
+    const { below, pick } = randomOf(i);
+    const stored = Array.from({ length: 1 + below(10) }, () => pick(parts)).join("");
+    const written = serializeTagged(parseDraft(stored)).text;
+    // `parseMarkdown` with no tag and the text with no tag are both as they were then.
+    if (written === stored) kept++;
+    else assert.equal(written, serializeTagged(parseMarkdown(stored)).text, JSON.stringify(stored));
+  }
+  assert.ok(kept > 300, `${kept} texts came back as they were`);
+});
+
+test("a mention keeps its path when the user adds a word to the text, in each way to read a draft", () => {
+  const tag = TAGS["@GPT-6"];
+  // Each way: the text before the mention, and its tags. An indent is only spaces in a draft and
+  // code in an old message. This editor writes a star with an escape, so the second text is old.
+  const ways = [
+    ["a draft", "    read ", []],
+    ["an old message", "    f(*args)\n\nread ", []],
+    ["a draft with a tag", "@GPT-6 read ", [{ ...tag, at: [[0, 6]] }]],
+  ] as const;
+  for (const [way, before, tags] of ways)
+    for (const path of ["@src/__init__.py", "@lib/_a_/b_c.ts", "@docs/a*b*.md", "@src/**/_x_*.py"]) {
+      const doc = parseDraft(`${before}${path}`, tags as never);
+      assert.equal(doc.firstChild!.type.name === "code_block", way === "an old message");
+      const state = EditorState.create({ schema, doc });
+      const added = state.apply(state.tr.insertText(" now", doc.content.size - 1)).doc;
+      const { text } = serializeTagged(added);
+      assert.equal(text.slice(text.indexOf("read ")), `read ${path} now`, way);
+      if (!path.includes("*")) assert.ok(doc.textContent.endsWith(path), `${way} shows ${path}`);
+    }
+});
