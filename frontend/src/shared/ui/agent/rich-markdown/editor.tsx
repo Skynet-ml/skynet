@@ -45,7 +45,14 @@ import {
 import { ModelTagLogo } from "../model-tag-token";
 import { modelTagKey, sameTags, type TaggableModel } from "../model-tags";
 import type { ModelTag } from "../types";
-import { normalizeLink, parseDraft, parseMarkdown, schema, serializeMarkdown, serializeTagged } from "./markdown";
+import {
+  normalizeLink,
+  parseDraft,
+  parseMarkdown,
+  schema,
+  serializeMarkdown,
+  serializeTagged,
+} from "./markdown";
 import { markdownInputRules, markdownKeymaps } from "./rules";
 import { EXTERNAL, docModelTokens, modelsLoaded, tagRecordPlugin } from "./tag-records";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
