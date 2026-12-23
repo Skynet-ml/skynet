@@ -4812,7 +4812,7 @@
   "artifacts.runtime.network_on_hint": "アプリのビルドはインターネットにアクセスできます。",
   "agent.workspace.environment": "プロジェクト",
   "agent.workspace.this_computer": "このコンピューター",
-  "agent.workspace.folders": "フォルダー",
+  "agent.workspace.folders": "フォルダ",
   "agent.workspace.repositories": "リポジトリ",
   "submit.agentic_ide.review.status.deleted": "削除",
   "submit.agentic_ide.review.restore": "復元",

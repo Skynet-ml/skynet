@@ -86,6 +86,7 @@ const { DEFAULT_RUN_VIEW } = await import("../lib/run-view");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { toast } = await import("react-toastify");
+const { writeResourcePick } = await import("@/shared/lib/resource-mode");
 // The same file that next/navigation resolves to in this run, so it holds the same pushes.
 const { pushes } = await import("./__fixtures__/next-navigation-mock");
 
@@ -101,11 +102,24 @@ const GROUP_ORDER_KEY = "app.sidebar.chats.group_order";
  *   active: False loads no list.
  *   stored: The saved view.
  *   groupOrder: The saved order of the groups the user moved.
+ *   side: Links a web account on the Mac, with this side picked in the header.
  */
-async function mount(active = false, stored?: object, groupOrder?: string[]) {
+async function mount(
+  active = false,
+  stored?: object,
+  groupOrder?: string[],
+  side?: "local" | "hosted",
+) {
   window.localStorage.clear();
   if (stored) window.localStorage.setItem(VIEW_KEY, JSON.stringify(stored));
   if (groupOrder) window.localStorage.setItem(GROUP_ORDER_KEY, JSON.stringify(groupOrder));
+  if (side) {
+    window.localStorage.setItem("skynet.resource-mode", side);
+    window.localStorage.setItem(
+      "skynet.local.hosted-identity",
+      JSON.stringify({ username: "x", email: "x", name: "x" }),
+    );
+  }
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -429,15 +443,21 @@ async function clickHeading(container: Element, label: string) {
   await React.act(async () => heading.click());
 }
 
-/** Serve these chats, and run the app as the Mac app until `restore`. */
-function serveLocalApp(chats: unknown[]) {
+/** Serve these chats, and run the app as the Mac app until `restore`. A null list is a failed read. */
+function serveLocalApp(
+  chats: unknown[],
+  hosted: () => unknown[] | null = () => [],
+  forked: unknown = null,
+) {
   const real = globalThis.fetch;
   const env = window.__APP_ENV__;
   window.__APP_ENV__ = { apiUrl: "http://localhost:8000", appVersion: "0", localMode: true };
-  globalThis.fetch = (async (input: RequestInfo | URL) =>
-    String(input).includes("/agent/conversations")
-      ? new Response(JSON.stringify(chats), { status: 200 })
-      : new Response("null", { status: 404 })) as typeof fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (!url.includes("/agent/conversations")) return new Response("null", { status: 404 });
+    const body = url.endsWith("/fork") ? forked : url.includes("/local/hosted") ? hosted() : chats;
+    return new Response(JSON.stringify(body), { status: body ? 200 : 500 });
+  }) as typeof fetch;
   return () => {
     globalThis.fetch = real;
     window.__APP_ENV__ = env;
@@ -478,6 +498,81 @@ void test("on the Mac, a web chat with no folder is under Cloud, not under This 
   } finally {
     view.unmount();
     restore();
+  }
+});
+
+void test("on the Mac, closing This computer leaves Cloud open after a switch to Web, and back", async () => {
+  const restore = serveLocalApp([rawChat("a", "Mac chat")], () => [rawChat("c", "Web chat")]);
+  const view = await mount(true, { groupBy: "folder" }, undefined, "local");
+  /** Pick a side in the header, and wait for its list. */
+  const pickSide = async (side: "local" | "hosted", heading: string) => {
+    await React.act(async () => writeResourcePick(side));
+    for (let i = 0; i < 100 && groupNames(view.container)[0] !== heading; i += 1) await settle();
+    assert.deepEqual(groupNames(view.container), [heading]);
+  };
+  try {
+    await settle();
+    await clickHeading(view.container, "This computer");
+    assert.ok(!view.container.textContent!.includes("Mac chat"));
+    await pickSide("hosted", "Cloud");
+    assert.ok(view.container.textContent!.includes("Web chat"));
+    await clickHeading(view.container, "Cloud");
+    assert.ok(!view.container.textContent!.includes("Web chat"));
+    await pickSide("local", "This computer");
+    assert.ok(!view.container.textContent!.includes("Mac chat"));
+    assert.deepEqual(
+      JSON.parse(window.localStorage.getItem("app.sidebar.chats.groups.collapsed") ?? "null"),
+      ["none", "none:cloud"],
+    );
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+for (const groupBy of ["folder", "environment"]) {
+  void test(`on the Mac, a forked web chat stays under Cloud while the list read fails, by ${groupBy}`, async () => {
+    let reads = 0;
+    const restore = serveLocalApp(
+      [],
+      () => ((reads += 1) === 1 ? [rawChat("c", "Web chat")] : null),
+      rawChat("f1", "Forked chat"),
+    );
+    const view = await mount(true, { groupBy }, undefined, "hosted");
+    try {
+      await settle();
+      assert.deepEqual(groupNames(view.container), ["Cloud"]);
+      await clickFork(view.container);
+      assert.ok(view.container.textContent!.includes("Forked chat"));
+      assert.deepEqual(groupNames(view.container), ["Cloud"]);
+    } finally {
+      view.unmount();
+      restore();
+    }
+  });
+}
+
+void test("in the web app, the stored closed groups still close Cloud", async () => {
+  const server = serveChats(200);
+  try {
+    for (const [groupBy, key] of [
+      ["folder", "none"],
+      ["environment", "environment:local"],
+    ] as const) {
+      const view = await mount(true, { groupBy });
+      try {
+        await settle();
+        await clickHeading(view.container, "Cloud");
+        assert.deepEqual(
+          JSON.parse(window.localStorage.getItem("app.sidebar.chats.groups.collapsed") ?? "null"),
+          [key],
+        );
+      } finally {
+        view.unmount();
+      }
+    }
+  } finally {
+    server.restore();
   }
 });
 

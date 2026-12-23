@@ -120,7 +120,7 @@ async function mount(
   document.body.append(container);
   const root = createRoot(container);
   await React.act(async () => root.render(<Controlled sent={sent} allowFolder={allowFolder} />));
-  const chip = () => container.querySelector<HTMLButtonElement>('button[aria-label="Project for this chat"]')!;
+  const chip = () => container.querySelector<HTMLButtonElement>('button[aria-label^="Project for this chat"]')!;
   await React.act(async () => chip().click());
   const item = (label: string) =>
     [...document.body.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label);
@@ -206,7 +206,10 @@ void test("on this computer, the menu says This computer once, and a folder chat
     assert.ok(menu.textContent!.includes("Folders"));
     // The bar does not name the place twice.
     assert.equal(count(view.bar()), 1);
+    // The name of the button replaces its text for a screen reader, so it holds the place too.
+    assert.equal(view.chip().getAttribute("aria-label"), "Project for this chat: This computer");
     await React.act(async () => view.item("Open folder…")!.click());
+    assert.equal(view.chip().getAttribute("aria-label"), "Project for this chat: ranker");
     assert.equal(view.bar(), "rankerThis computer");
   } finally {
     await view.unmount();
@@ -221,6 +224,7 @@ for (const [name, options] of [
     const view = await mount(undefined, options);
     try {
       assert.equal(view.bar(), "Cloud");
+      assert.equal(view.chip().getAttribute("aria-label"), "Project for this chat: Cloud");
       const first = document.body.querySelector<HTMLButtonElement>(".bui-menu button");
       assert.equal(first?.textContent, "Cloud");
       assert.equal(first?.getAttribute("aria-current"), "true");

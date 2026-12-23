@@ -414,9 +414,9 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
             ? // The key without a prefix keeps the project groups that a user closed before "Group by".
               [{ key: group.key, items: group.items, folder: group.items[0]?.workspace }]
             : // As in the Claude app, the chats with no folder go under the place where they run.
-              // The first place keeps the stored key "none"; a list rarely holds both places.
-              bucketChats(group.items, CHAT_ENVIRONMENT_ORDER, chatPlace).map((bucket, index) => ({
-                key: index === 0 ? "none" : `none:${bucket.key}`,
+              // The stored key "none" stays with this computer, and with the one place of the web app.
+              bucketChats(group.items, CHAT_ENVIRONMENT_ORDER, chatPlace).map((bucket) => ({
+                key: isLocalMode() && bucket.key === "cloud" ? "none:cloud" : "none",
                 items: bucket.items,
                 environment: bucket.key,
               })),
@@ -428,13 +428,11 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
         ).map((bucket) => ({ key: `status:${bucket.key}`, items: bucket.items, status: bucket.key }));
         break;
       case "environment":
-        natural = bucketChats(rows, CHAT_ENVIRONMENT_ORDER, (row) =>
-          row.source === "hosted" ? "cloud" : "local",
-        ).map((bucket) => ({
-          key: `environment:${bucket.key}`,
+        natural = bucketChats(rows, CHAT_ENVIRONMENT_ORDER, chatPlace).map((bucket) => ({
+          // The web app stored its one group as "local"; the key stays, so a closed group stays closed.
+          key: `environment:${isLocalMode() ? bucket.key : "local"}`,
           items: bucket.items,
-          // The key stays as stored; the web app has no chat on this computer.
-          environment: isLocalMode() ? bucket.key : "cloud",
+          environment: bucket.key,
         }));
         break;
       default:

@@ -156,6 +156,7 @@ export function WorkspaceChip({
   const placeName = onComputer
     ? msg("agent.workspace.this_computer")
     : msg("sidebar.chats.env_cloud");
+  const chipName = value ? workspaceShortName(value) : placeName;
   const ChipIcon = value ? WORKSPACE_ICONS[value.provider] : PlaceIcon;
 
   const sectionLabel = (text: string) => (
@@ -198,12 +199,12 @@ export function WorkspaceChip({
             <PopoverPrimitive.Trigger asChild>
               <button
                 type="button"
-                aria-label={msg("agent.workspace.menu_label")}
+                aria-label={`${msg("agent.workspace.menu_label")}: ${chipName}`}
                 className={cn(CHIP_CLASS, menuOpen && "bg-accent/60 text-foreground")}
               >
                 <ChipIcon className="size-3.5 shrink-0" aria-hidden="true" />
                 <span className="min-w-0 max-w-40 truncate" dir="auto">
-                  {value ? workspaceShortName(value) : placeName}
+                  {chipName}
                 </span>
               </button>
             </PopoverPrimitive.Trigger>

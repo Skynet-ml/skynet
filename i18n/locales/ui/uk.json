@@ -4812,7 +4812,7 @@
   "artifacts.runtime.network_on_hint": "Збірка застосунку може звертатися до інтернету.",
   "agent.workspace.environment": "Проєкт",
   "agent.workspace.this_computer": "Цей комп’ютер",
-  "agent.workspace.folders": "Теки",
+  "agent.workspace.folders": "Папки",
   "agent.workspace.repositories": "Репозиторії",
   "submit.agentic_ide.review.status.deleted": "Видалено",
   "submit.agentic_ide.review.restore": "Відновити",

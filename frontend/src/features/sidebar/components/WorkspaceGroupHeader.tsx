@@ -442,12 +442,7 @@ export function WorkspaceGroupHeader({
           <>
             {onFilterChange && <GroupFilterMenu filter={filter} onChange={onFilterChange} />}
             {onNew && (
-              <GroupNewButton
-                label={
-                  workspace ? msg("sidebar.chats.new_in_project") : msg("sidebar.chats.new_session")
-                }
-                onClick={onNew}
-              />
+              <GroupNewButton label={msg("sidebar.chats.new_in_project")} onClick={onNew} />
             )}
           </>
         ) : undefined
