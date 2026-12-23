@@ -29,7 +29,7 @@ import signal
 import tempfile
 import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -802,8 +802,9 @@ class CodexChatSession:
         self._binary = binary
         self._proc: asyncio.subprocess.Process | None = None
         self._tasks: list[asyncio.Task[None]] = []
-        # The calls that ``run_turn`` handed over as background work; ``close`` keeps the process for them.
-        self._handed: list[str] = []
+        # The calls that ``run_turn`` handed over as background work, and whether a Stop reaches each. ``close``
+        # keeps the process for those that it reaches.
+        self._handed: dict[str, bool] = {}
         self._on_background_end: Callable[[list[BackgroundEnded]], None] | None = None
         self._sign_outs = 0
         self._parked = False
@@ -828,15 +829,17 @@ class CodexChatSession:
         self._error: str | None = None
         # Child thread id to the subagent call that started it.
         self._children: dict[str, str] = {}
+        # What a thread did before a call named it as a child.
+        self._early: dict[str, list[tuple[str, dict[str, Any]]]] = {}
         self._open_subagents: set[str] = set()
-        # Child thread id to its running turn, which ``turn/interrupt`` must name.
+        # Each working child thread's turn, which ``turn/interrupt`` must name; empty until a new child begins it.
         self._child_turns: dict[str, str] = {}
         # Each subagent call's last message.
         self._reports: dict[str, str] = {}
         # Each open command's thread and Codex process id, and the tail of its output.
         self._commands: dict[str, tuple[str, str | None]] = {}
-        # What each command and subagent runs, by call id.
-        self._titles: dict[str, str] = {}
+        # The row of each command and subagent, by call id.
+        self._rows: dict[str, ToolStarted] = {}
         self._tails: dict[str, str] = {}
         self._outcomes: dict[str, SubagentOutcome] = {}
         self._stops: dict[str, asyncio.Future[SubagentOutcome]] = {}
@@ -993,7 +996,7 @@ class CodexChatSession:
             event: The event.
         """
         if isinstance(event, ToolStarted) and event.kind in ("command", "subagent"):
-            self._titles[event.call_id] = event.title
+            self._rows[event.call_id] = event
         self._events.put_nowait(event)
 
     def _on_notification(self, method: str, params: dict[str, Any]) -> None:
@@ -1008,13 +1011,10 @@ class CodexChatSession:
         """
         thread = params.get("threadId")
         parent = self._children.get(thread) if isinstance(thread, str) else None
-        if isinstance(thread, str) and thread != self._thread_id:
-            # Before the child is known: its turn can start before the spawn call names the thread.
-            if method == "turn/started":
-                self._child_turns[thread] = str((params.get("turn") or {}).get("id"))
-            elif method == "turn/completed":
-                self._child_turns.pop(thread, None)
         if thread not in (None, self._thread_id) and parent is None:
+            # A child can start its turn before the spawn call names its thread.
+            if method in ("turn/started", "turn/completed", "item/started", "item/completed"):
+                self._early.setdefault(str(thread), []).append((method, params))
             return
         raw_item = params.get("item")
         item: dict[str, Any] = raw_item if isinstance(raw_item, dict) else {}
@@ -1046,11 +1046,43 @@ class CodexChatSession:
             if review.get("status") == "denied" and params.get("targetItemId") and rationale:
                 self._denials[str(params["targetItemId"])] = f"Auto-review denied this command: {rationale}"
         elif parent is not None:
-            if method == "turn/completed":
-                status = (params.get("turn") or {}).get("status")
+            turn = params.get("turn") or {}
+            if method == "turn/started":
+                self._on_child_turn_started(str(thread), str(turn.get("id")))
+            elif method == "turn/completed":
+                self._child_turns.pop(str(thread), None)
+                status = turn.get("status")
                 self._finish_subagent(parent, "", status == "failed", status == "interrupted")
         else:
             self._on_root_notification(method, params)
+
+    def _add_child(self, thread: str, call_id: str, starts: bool = True) -> None:
+        """Name a child thread's subagent call, and handle what the thread did before.
+
+        Args:
+            thread: The child thread.
+            call_id: The call.
+            starts: Whether the child is new, so its first turn is sure to come.
+        """
+        self._children[thread] = call_id
+        if starts:
+            self._child_turns[thread] = ""
+        for method, params in self._early.pop(thread, ()):
+            self._on_notification(method, params)
+
+    def _on_child_turn_started(self, thread: str, turn_id: str) -> None:
+        """Track a child's turn. A turn of a subagent whose call ended gets a row of its own, with the turn's id.
+
+        Args:
+            thread: The child thread.
+            turn_id: Its turn.
+        """
+        self._child_turns[thread] = turn_id
+        call_id = self._children[thread]
+        if call_id not in self._open_subagents:
+            self._children[thread] = turn_id
+            self._open_subagents.add(turn_id)
+            self._emit(replace(self._rows[call_id], call_id=turn_id))
 
     def _on_root_notification(self, method: str, params: dict[str, Any]) -> None:
         """Handle a root-thread notification that is not about one item.
@@ -1176,15 +1208,21 @@ class CodexChatSession:
                 self._phases[item_id] = str(item["phase"])
             if parent is None and item.get("phase") in (None, "final_answer") and item_id not in self._final_items:
                 self._final_items.append(item_id)
-        elif kind == "collabAgentToolCall" and item.get("tool") == "spawnAgent":
+        elif kind == "collabAgentToolCall" and item.get("tool") in ("spawnAgent", "sendInput"):
             prompt = str(item.get("prompt") or "")
             title = prompt or "Subagent"
-            self._open_subagents.add(item_id)
-            self._emit(
-                ToolStarted(
-                    item_id, "spawnAgent", title, {"prompt": prompt, "model": item.get("model")}, "subagent", parent
-                )
+            row = ToolStarted(
+                item_id, "spawnAgent", title, {"prompt": prompt, "model": item.get("model")}, "subagent", parent
             )
+            if item["tool"] == "spawnAgent":
+                self._open_subagents.add(item_id)
+                self._emit(row)
+                return
+            for thread in item.get("receiverThreadIds") or []:
+                if thread not in self._children:
+                    # A subagent of an earlier process; the turn that this input starts opens its row.
+                    self._rows[item_id] = row
+                    self._add_child(str(thread), item_id, starts=False)
         elif kind == "subAgentActivity":
             self._on_subagent_activity(item, parent)
         elif kind in _TOOL_ITEMS:
@@ -1272,7 +1310,7 @@ class CodexChatSession:
         if item.get("tool") == "spawnAgent":
             receivers = [str(thread) for thread in item.get("receiverThreadIds") or []]
             for thread in receivers:
-                self._children[thread] = item_id
+                self._add_child(thread, item_id)
             if not receivers:
                 self._finish_subagent(item_id, "", item.get("status") == "failed")
         states = item.get("agentsStates") or {}
@@ -1299,10 +1337,11 @@ class CodexChatSession:
             if thread in self._children:
                 return
             call_id = str(item.get("id"))
-            self._children[thread] = call_id
             self._open_subagents.add(call_id)
             path = str(item.get("agentPath") or "Subagent")
             self._emit(ToolStarted(call_id, "subAgent", path, {"agentPath": path}, "subagent", parent))
+            # A message to an existing child need not start a turn.
+            self._add_child(thread, call_id, starts=not resumed)
         elif kind in ("completed", "interrupted") and thread in self._children:
             self._finish_subagent(self._children[thread], "", kind == "interrupted", kind == "interrupted")
 
@@ -1739,21 +1778,26 @@ class CodexChatSession:
             end: The end of the turn.
 
         Returns:
-            The events to stream before ``end``: ends that came right behind it, and one background end for
-            each open call. Only the first when the process closes with the turn.
+            The events to stream before ``end``: the calls that started or ended right behind it, and one
+            background end for each open call. Only the first when the process closes with the turn.
         """
         queued = []
         while not self._events.empty():
             queued.append(self._events.get_nowait())
         # What follows the process's end or a turn that Codex began by itself is not this turn's.
         own = list(itertools.takewhile(lambda event: event is not _EOF and event is not _SELF_TURN, queued))
-        # No watcher reads these when the process closes, and then the chat would hear that the work is lost.
-        late: list[ProviderEvent] = [event for event in own if isinstance(event, ToolFinished | ToolOutputDelta)]
+        # Only the turn can add a row. And no watcher reads these when the process closes, and then the chat
+        # would hear that ended work is lost.
+        late: list[ProviderEvent] = [
+            event for event in own if isinstance(event, ToolStarted | ToolFinished | ToolOutputDelta)
+        ]
         for event in queued:
             if event not in late:
                 self._events.put_nowait(event)
         running = {self._children[thread] for thread in self._child_turns if thread in self._children}
-        agents = [call for call in self._open_subagents if call in running]
+        # A command without a process id has no Stop, so Codex does not stay up for it alone.
+        handed = {call: process is not None for call, (_, process) in self._commands.items()}
+        handed |= {call: True for call in self._open_subagents if call in running}
         # An active goal makes Codex start paid turns by itself. An open question needs the user, who is gone.
         if (
             not config.keep_alive
@@ -1763,15 +1807,18 @@ class CodexChatSession:
             or self._goal[1] == "active"
             or self._pending
             or self._inputs
-            or not (agents or any(process for _, process in self._commands.values()))
+            or not any(handed.values())
             or len(own) < len(queued)
         ):
             return late
         self._on_background_end = config.on_background_end
-        self._handed = [*self._commands, *agents]
+        self._handed = handed
         return [
             *late,
-            *(ToolFinished(call, self._tails.get(call, ""), False, background=True) for call in self._handed),
+            *(
+                ToolFinished(call, self._tails.get(call, ""), False, background=True, stoppable=stoppable)
+                for call, stoppable in handed.items()
+            ),
         ]
 
     def _failure(self, reason: str) -> str:
@@ -1892,7 +1939,7 @@ class CodexChatSession:
             method, params = "thread/backgroundTerminals/terminate", {"threadId": thread, "processId": process}
         else:
             child = next((child for child, call in self._children.items() if call == call_id), None)
-            if child not in self._child_turns:
+            if child is None or not self._child_turns.get(child):
                 return None
             method, params = "turn/interrupt", {"threadId": child, "turnId": self._child_turns[child]}
         stop = self._stops.setdefault(call_id, asyncio.get_running_loop().create_future())
@@ -1922,7 +1969,7 @@ class CodexChatSession:
             reason = kept_clis.LOST_SIGNED_OUT if signed_out else kept_clis.LOST_CLI_CLOSED
             if self._on_background_end is not None:
                 self._on_background_end(
-                    [BackgroundEnded(call, "lost", reason, title=self._titles.get(call, "")) for call in self._handed]
+                    [BackgroundEnded(call, "lost", reason, title=self._rows[call].title) for call in self._handed]
                 )
             return False
         entry = _KeptCodex(
@@ -1932,7 +1979,7 @@ class CodexChatSession:
             loop=asyncio.get_running_loop(),
             open_tasks=set(self._handed),
             task_calls={call: call for call in self._handed},
-            titles={call: self._titles.get(call, "") for call in self._handed},
+            titles={call: self._rows[call].title for call in self._handed},
             on_background_end=self._on_background_end,
             session=self,
         )
@@ -1943,13 +1990,19 @@ class CodexChatSession:
         return True
 
     async def _watch(self, thread: str, entry: _KeptCodex) -> None:
-        """Report the ends of a kept process's work, and close the process after the last one.
+        """Report the ends of a kept process's work, and close the process after the last one that has a Stop.
+
+        Work that a kept subagent starts now has no row, so nobody can stop it. It does not keep the process
+        up, and the chat hears when it is lost.
 
         Args:
             thread: The kept process's thread.
             entry: The kept process.
         """
-        while entry.open_tasks:
+        holds = {call for call, stoppable in self._handed.items() if stoppable}
+        # The subagent call that started each call without a row.
+        rowless: dict[str, str | None] = {}
+        while entry.open_tasks & holds or not self._events.empty():
             try:
                 event = await asyncio.wait_for(self._events.get(), _EXIT_POLL_SECONDS)
             except TimeoutError:
@@ -1966,9 +2019,15 @@ class CodexChatSession:
                 await self.respond(event.request_id, ApprovalDecision.DECLINE)
             elif isinstance(event, UserInputRequested):
                 await self.respond_input(event.request_id, {})
+            elif isinstance(event, ToolStarted) and event.kind in ("command", "subagent"):
+                call = event.call_id
+                rowless[call] = event.parent_call_id
+                entry.open_tasks.add(call)
+                entry.task_calls[call] = call
+                entry.titles[call] = event.title
             elif isinstance(event, ToolFinished) and event.call_id in entry.open_tasks:
                 call = event.call_id
-                is_agent = call in self._children.values()
+                is_agent = self._rows[call].kind == "subagent"
                 ended = BackgroundEnded(
                     call,
                     self._outcomes.get(call, "completed"),
@@ -1977,20 +2036,20 @@ class CodexChatSession:
                     report=(self._reports.get(call) or event.output)[:_REPORT_CHARS] if is_agent else "",
                     title=entry.titles.get(call, ""),
                 )
-                if entry.on_background_end is not None:
+                # A subagent that still works hears itself how the work that it started ended.
+                heard = rowless.get(call) in entry.open_tasks
+                if entry.on_background_end is not None and not heard:
                     entry.on_background_end([ended])
                 entry.open_tasks.discard(call)
                 del entry.task_calls[call]
         entry.watcher = None
-        if kept_clis.kept.get(thread) is entry:
-            del kept_clis.kept[thread]
-            kept_clis.end_soon(entry)
+        kept_clis.lose(thread, entry, kept_clis.LOST_CLI_CLOSED)
 
     async def close(self) -> None:
         """End the app-server, or keep it for the work that the turn handed over. Safe to call twice."""
         if self._parked or (self._handed and self._park()):
             return
-        self._handed = []
+        self._handed = {}
         await self.shut()
 
     async def shut(self) -> None:

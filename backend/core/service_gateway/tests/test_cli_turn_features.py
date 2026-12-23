@@ -2515,6 +2515,29 @@ async def test_the_row_says_that_this_cli_ends_its_work_with_its_reply(
     assert [end["id"] for end in ends].count("ended") == 1
 
 
+async def test_background_work_that_its_cli_cannot_stop_alone_shows_no_stop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A kept CLI can say that one call has no Stop, and only that row hides it.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The working folder.
+    """
+    script = _events(
+        ToolStarted(call_id="c1", name="bash", title="ls", input={}, kind="command"),
+        ToolStarted(call_id="c2", name="bash", title="ls", input={}, kind="command"),
+        ToolFinished(call_id="c1", output="", is_error=False, background=True, stoppable=False),
+        ToolFinished(call_id="c2", output="", is_error=False, background=True),
+        TurnCompleted(resume_id="s", stop_reason="end_turn"),
+    )
+    _install(monkeypatch, script, frozenset({"background_work"}))
+    events: list[dict[str, Any]] = []
+    await _turn(tmp_path, events)
+    handed = {event["data"]["id"]: event["data"].get("stoppable") for event in events if event["event"] == "tool_end"}
+    assert handed == {"c1": False, "c2": None}
+
+
 async def test_work_with_an_end_leaves_no_open_call(tmp_path: Path) -> None:
     """A CLI that reports each end, as OpenCode and Pi do for their subagents, gets no lost row.
 

@@ -49,7 +49,7 @@ from core.local.chat_providers.base import (
 # codex-cli 0.177.4 session show them: no "jsonrpc" field, integer ids.
 _FAKE = textwrap.dedent(
     """
-    import json, os, subprocess, sys, threading, time
+    import contextlib, io, json, os, subprocess, sys, threading, time
 
     log = open(os.environ["FAKE_CODEX_LOG"], "a")
     scenario = os.environ.get("FAKE_CODEX_SCENARIO", "text")
@@ -218,13 +218,22 @@ _FAKE = textwrap.dedent(
             log.flush()
             note("item/agentMessage/delta", itemId="m1", delta="started")
         elif scenario.startswith("background"):
-            if scenario == "background_agent":
+            if scenario.startswith("background_agent"):
                 spawn = {"id": "s1", "type": "collabAgentToolCall", "tool": "spawnAgent", "prompt": "check tests",
                          "model": "gpt-a", "status": "inProgress", "receiverThreadIds": []}
                 note("item/started", item=spawn)
-                send({"method": "turn/started", "params": {"threadId": "thr_child", "turn": {"id": "ct"}}})
+                child_turn("ct")
+                if scenario == "background_agent_early":
+                    child_command()
                 note("item/completed", item={**spawn, "status": "completed", "receiverThreadIds": ["thr_child"]})
-            else:
+                if scenario == "background_agent_no_process":
+                    child_command(processId=None)
+                elif scenario == "background_agent_resumed":
+                    child_answer("first answer")
+                    child_input()
+            elif scenario == "background_known_agent":
+                child_input()
+            elif scenario != "background_late":
                 # Codex runs a command with a terminal in a process session of its own.
                 sleeper = subprocess.Popen(["sleep", "60"], start_new_session=scenario == "background_session")
                 log.write(json.dumps({"child": sleeper.pid}) + "\\n")
@@ -236,8 +245,52 @@ _FAKE = textwrap.dedent(
             elif scenario == "background_goal":
                 note("thread/goal/updated", goal={"objective": "Ship", "status": "active"})
             threading.Thread(target=after_turn, daemon=True).start()
-            if scenario != "background_open":
+            if scenario.startswith(("background_agent_late", "background_late")):
+                # One write, so the client reads the reply's end and what follows it together.
+                with one_write():
+                    done()
+                    if scenario == "background_late":
+                        note("item/started", item=TERMINAL)
+                    else:
+                        child_command()
+                    if scenario == "background_agent_late_end":
+                        end_child_command(0)
+            elif scenario != "background_open":
                 done()
+
+    @contextlib.contextmanager
+    def one_write():
+        out, sys.stdout = sys.stdout, io.StringIO()
+        try:
+            yield
+        finally:
+            text, sys.stdout = sys.stdout.getvalue(), out
+            out.write(text)
+            out.flush()
+
+    CHILD_COMMAND = {"id": "cc", "type": "commandExecution", "command": "pytest", "cwd": "/w", "processId": "9"}
+
+    def child_command(**extra):
+        note("item/started", threadId="thr_child", turnId="ct", item={**CHILD_COMMAND, **extra})
+
+    def end_child_command(code):
+        note("item/completed", threadId="thr_child", turnId="ct",
+             item={**CHILD_COMMAND, "status": "completed", "aggregatedOutput": "ok", "exitCode": code})
+
+    def child_turn(turn):
+        send({"method": "turn/started", "params": {"threadId": "thr_child", "turn": {"id": turn}}})
+
+    def child_answer(text, turn="ct"):
+        note("item/completed", threadId="thr_child", turnId=turn,
+             item={"id": "cm", "type": "agentMessage", "text": text})
+        done(thread="thr_child", turn=turn)
+
+    def child_input():
+        item = {"id": "i1", "type": "collabAgentToolCall", "tool": "sendInput", "prompt": "now fix it",
+                "status": "inProgress", "receiverThreadIds": ["thr_child"]}
+        note("item/started", item=item)
+        child_turn("ct2")
+        note("item/completed", item={**item, "status": "completed", "agentsStates": {"thr_child": {"status": "running"}}})
 
     TERMINAL = {"id": "c1", "type": "commandExecution", "command": "npm run dev", "cwd": "/w", "commandActions": [],
                 "status": "inProgress", "processId": "7"}
@@ -259,10 +312,15 @@ _FAKE = textwrap.dedent(
         elif word == "ask":
             send({"id": 400, "method": "item/commandExecution/requestApproval",
                   "params": {"threadId": T, "turnId": U, "itemId": "c1", "command": "rm x", "cwd": "/w"}})
-        elif scenario == "background_agent":
-            message = {"id": "cm", "type": "agentMessage", "text": "all green"}
-            note("item/completed", threadId="thr_child", turnId="ct", item=message)
-            done(thread="thr_child", turn="ct")
+        elif word == "command":
+            child_command()
+            child_answer("server is up")
+        elif word == "short command":
+            child_command()
+            end_child_command(0)
+            child_answer("all green")
+        elif "agent" in scenario:
+            child_answer("all green")
         else:
             end_terminal(int(word))
 
@@ -333,6 +391,9 @@ _FAKE = textwrap.dedent(
             known = scenario != "background_refuses" and message["params"]["processId"] == "7"
             if known:
                 end_terminal(-1)
+            elif message["params"]["processId"] == "9":
+                known = True
+                end_child_command(-1)
             send({"id": rpc_id, "result": {"terminated": known}})
         elif method == "thread/backgroundTerminals/clean":
             send({"id": rpc_id, "result": {}})
@@ -1393,6 +1454,167 @@ async def test_open_subagent_goes_on_after_the_reply(
     await _until(lambda: bool(ends))
     assert ends == [BackgroundEnded("s1", "completed", report="all green", title="check tests")]
     await _until(lambda: not kept_clis.kept)
+
+
+_CHILD_ROW = ToolStarted("cc", "commandExecution", "pytest", {"command": "pytest", "cwd": "/w"}, "command", "s1")
+
+
+@pytest.mark.parametrize("scenario", ["background_agent_late", "background_agent_early"])
+async def test_a_subagents_command_at_the_edge_of_what_codex_tells_has_a_row_and_a_stop(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded], scenario: str
+) -> None:
+    """A subagent's command gets a row right behind the reply, and before Codex names the subagent's thread.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+        scenario: When the command starts.
+    """
+    events = await _keep(tmp_path, fake_codex, ends, scenario)
+    assert events.count(_CHILD_ROW) == 1
+    handed = ToolFinished("cc", "", False, background=True)
+    assert events.index(_CHILD_ROW) < events.index(handed)
+    assert kept_clis.running_background_calls("thr_1") == {"s1", "cc"}
+    _next(tmp_path, "0")
+    await _until(lambda: bool(ends))
+    # The subagent is over, and its command goes on until its own end.
+    assert kept_clis.running_background_calls("thr_1") == {"cc"}
+    assert await kept_clis.stop_background_call("thr_1", "cc") == "cancelled"
+    await _until(lambda: not kept_clis.kept)
+    assert [(end.call_id, end.outcome) for end in ends] == [("s1", "completed"), ("cc", "cancelled")]
+
+
+async def test_a_subagents_command_that_starts_and_ends_right_behind_the_reply(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded]
+) -> None:
+    """The turn streams both the row and its real end.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+    """
+    events = await _keep(tmp_path, fake_codex, ends, "background_agent_late_end")
+    assert events[-4:] == [
+        _CHILD_ROW,
+        ToolFinished("cc", "ok", False, exit_code=0),
+        ToolFinished("s1", "", False, background=True),
+        TurnCompleted("thr_1"),
+    ]
+    assert kept_clis.running_background_calls("thr_1") == {"s1"}
+
+
+async def test_a_main_command_that_starts_right_behind_the_reply_has_a_row(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded]
+) -> None:
+    """The main thread's late command goes on as one with a row, also with no other open work.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+    """
+    events = await _keep(tmp_path, fake_codex, ends, "background_late")
+    assert [event.call_id for event in events if isinstance(event, ToolStarted)] == ["c1"]
+    assert events[-2:] == [ToolFinished("c1", "", False, background=True), TurnCompleted("thr_1")]
+    assert await kept_clis.stop_background_call("thr_1", "c1") == "cancelled"
+
+
+async def test_a_command_that_a_kept_subagent_leaves_is_told_as_lost(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded]
+) -> None:
+    """A command from after the reply has no row, so Codex does not stay up for it, and the chat hears that.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+    """
+    await _keep(tmp_path, fake_codex, ends, "background_agent")
+    _next(tmp_path, "command")
+    await _until(lambda: len(ends) == 2)
+    assert ends == [
+        BackgroundEnded("s1", "completed", report="server is up", title="check tests"),
+        BackgroundEnded("cc", "lost", "cli_closed", title="pytest"),
+    ]
+    assert not kept_clis.kept
+
+
+async def test_a_command_that_a_kept_subagent_waits_for_is_not_told(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded]
+) -> None:
+    """The working subagent hears the end itself, so only its report reaches the chat.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+    """
+    await _keep(tmp_path, fake_codex, ends, "background_agent")
+    _next(tmp_path, "short command")
+    await _until(lambda: not kept_clis.kept)
+    assert ends == [BackgroundEnded("s1", "completed", report="all green", title="check tests")]
+
+
+@pytest.mark.parametrize(
+    ("scenario", "rows", "title"),
+    [
+        ("background_agent_resumed", ["s1", "ct2"], "check tests"),
+        ("background_known_agent", ["ct2"], "now fix it"),
+    ],
+)
+@pytest.mark.parametrize("stops", [False, True])
+async def test_a_subagent_that_got_more_input_goes_on_after_the_reply(
+    tmp_path: Path,
+    fake_codex: Path,
+    ends: list[BackgroundEnded],
+    scenario: str,
+    rows: list[str],
+    title: str,
+    stops: bool,
+) -> None:
+    """New input to an ended subagent, also one of an earlier process, opens a row that has its own end and Stop.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+        scenario: Whether this turn spawned the subagent.
+        rows: The subagent rows, in order.
+        title: The title of the new row.
+        stops: Whether the user stops it.
+    """
+    events = await _keep(tmp_path, fake_codex, ends, scenario)
+    assert [event.call_id for event in events if isinstance(event, ToolStarted)] == rows
+    assert events[-2] == ToolFinished("ct2", "", False, background=True)
+    assert kept_clis.running_background_calls("thr_1") == {"ct2"}
+    if stops:
+        assert await kept_clis.stop_background_call("thr_1", "ct2") == "cancelled"
+        assert _sent(tmp_path, "turn/interrupt") == {"threadId": "thr_child", "turnId": "ct2"}
+    else:
+        _next(tmp_path, "0")
+    await _until(lambda: bool(ends))
+    outcome, report = ("cancelled", "") if stops else ("completed", "all green")
+    assert ends == [BackgroundEnded("ct2", outcome, report=report, title=title)]
+
+
+async def test_a_command_with_no_process_id_shows_no_stop(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded]
+) -> None:
+    """Codex cannot stop such a command alone, so its row says so, and it is lost with the last work that has a Stop.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+    """
+    events = await _keep(tmp_path, fake_codex, ends, "background_agent_no_process")
+    handed = {event.call_id: event.stoppable for event in events if isinstance(event, ToolFinished)}
+    assert handed == {"cc": False, "s1": True}
+    _next(tmp_path, "0")
+    await _until(lambda: len(ends) == 2)
+    assert [(end.call_id, end.outcome) for end in ends] == [("s1", "completed"), ("cc", "lost")]
 
 
 @pytest.mark.parametrize(("scenario", "call"), [("background", "c1"), ("background_agent", "s1")])

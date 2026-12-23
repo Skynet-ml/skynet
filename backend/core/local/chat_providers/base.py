@@ -277,6 +277,8 @@ class ToolFinished:
     exit_code: int | None = None
     # The tool started work that goes on after this result, such as a background subagent.
     background: bool = False
+    # For ``background`` work: whether the provider can stop it alone.
+    stoppable: bool = True
     type: Literal["tool_finished"] = "tool_finished"
 
 

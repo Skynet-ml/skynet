@@ -72,8 +72,9 @@ REPLY_SECONDS = 30.0
 # Stop acts only on a turn that streams: it stops the CLI, and the open calls are lost.
 #
 # Claude Code follows the whole table. Codex (``takes_turns`` is false) is only ever open, and differs so:
-# - Its last task's end stops it. Codex begins no turn about that end, so it has no owed or idle state, and
-#   the end goes to the chat's next prompt.
+# - The end of its last task with a Stop stops it. Codex begins no turn about that end, so it has no owed or
+#   idle state, and the end goes to the chat's next prompt. Work without a Stop, such as a command that a
+#   subagent started after the reply, is lost then.
 # - A turn that it begins by itself stops it, calls lost, so it has no begun state.
 # - A message with the same settings stops it, calls lost: a new process resumes the thread.
 

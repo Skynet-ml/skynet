@@ -1592,7 +1592,7 @@ async def _stream_turn(
                     result["exit_code"] = event.exit_code
                 if event.background:
                     result["background"] = True
-                    if lost_reason == LOST_ENDS_WITH_REPLY:
+                    if lost_reason == LOST_ENDS_WITH_REPLY or not event.stoppable:
                         # No stop reaches this work alone, so its row shows no Stop.
                         result["stoppable"] = False
                     moved.add(event.call_id)
