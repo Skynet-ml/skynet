@@ -84,7 +84,7 @@ dependencies = [
     # (core.service_gateway.agents.attachment_sandbox): PDF, legacy .xls and
     # Avro. The Mac app's commands run on this Python.
     "fastavro>=1.9",
-    "pypdf>=6.20.0",
+    "pypdf>=7.2.0",
     "xlrd>=2",
     "pymysql>=1.1",
     # Browser web push (VAPID) for the Chrome notification channel
@@ -257,11 +257,12 @@ hf_sandbox = [
 # once a dspy release relaxes the pin.
 override-dependencies = [
     "gepa[dspy] @ git+https://github.com/gepa-ai/gepa@0632cdb5dcc052e690eab439e1b4a7e3e9cfe407",
-    # wcmatch < 11.2 has a ReDoS (GHSA-53pm-wgxf-c6qf), and the uv audit CI gate
-    # blocks it. novita-sandbox 2.1.4 caps wcmatch<11.0 in its metadata; <12 keeps
-    # e2b's own cap. Drop this override once a novita-sandbox release lifts its
-    # cap (SKY-1087).
-    "wcmatch>=11.2,<12",
+    # wcmatch < 13.0 has a ReDoS (GHSA-5fhc-4v76-7q52), and the uv audit CI gate
+    # blocks it. novita-sandbox 2.1.4 caps wcmatch<11.0 and e2b 2.63.0 caps
+    # wcmatch<12 in their metadata. Both SDKs call it only to list the files of
+    # a template build, which Skynet never starts. Drop this override once both
+    # caps allow 13 (SKY-1087, SKY-1377).
+    "wcmatch>=13.0,<14",
 ]
 # prime-sandboxes 0.5.x pins connectrpc<0.12, and current e2b needs a newer
 # connectrpc. Without this, one universal lock downgrades e2b for every install.
