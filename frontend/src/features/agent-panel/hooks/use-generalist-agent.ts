@@ -2307,6 +2307,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         trust_mode: trustMode,
         reasoning_effort: localAgentEffort(model, reasoningEffort, sent) ?? undefined,
         fast_mode: turnFastMode(fastMode, sent) || undefined,
+        code_mode: readPref("agentCodeMode") || undefined,
       });
     });
     return () => {

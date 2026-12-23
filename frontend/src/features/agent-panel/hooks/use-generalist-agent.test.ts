@@ -43,7 +43,7 @@ const stubs: Record<string, string> = {
     "export const stopCliSubagent = async (id) => {" +
     " (globalThis.subagentStops ??= []).push(id); await globalThis.subagentGate;" +
     " return globalThis.subagentStopOutcome ?? 'cancelled'; };" +
-    "export const prewarmHostCli = async () => {};",
+    "export const prewarmHostCli = async (body) => { (globalThis.prewarmed ??= []).push(body); };",
   "../lib/conversation-api": "export const loadConversation = async () => ({ detail: null });",
   "../lib/chat-media": "export const deleteChatMedia = async () => {};",
 };
@@ -168,6 +168,24 @@ test("a turn asks for code mode only while the setting is on", async () => {
   } finally {
     Object.assign(globalThis, { codeMode: false });
     await unmount();
+  }
+});
+
+test("a prewarmed CLI gets code mode only while the setting is on, as its first turn does", async () => {
+  const g = globalThis as { prewarmed?: Record<string, unknown>[] };
+  Object.assign(globalThis, { cliCaps: new Set(["fork"]), cliModel: "cli" });
+  try {
+    for (const codeMode of [false, true]) {
+      g.prewarmed = [];
+      Object.assign(globalThis, { codeMode });
+      const { act, unmount } = await mount();
+      await act(() => {});
+      await unmount();
+      assert.deepEqual(g.prewarmed.map((body) => body.code_mode), [codeMode || undefined]);
+    }
+  } finally {
+    Object.assign(globalThis, { codeMode: false, cliCaps: null, cliModel: null });
+    delete g.prewarmed;
   }
 });
 

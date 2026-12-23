@@ -401,7 +401,7 @@ export async function stopCliSubagent(
 /** The composer options a draft's CLI starts with; they must match the first turn's. */
 export type CliPrewarmRequest = Pick<
   GeneralistAgentRequest,
-  "trust_mode" | "reasoning_effort" | "fast_mode" | "interaction_mode"
+  "trust_mode" | "reasoning_effort" | "fast_mode" | "interaction_mode" | "code_mode"
 > & { model: string };
 
 /**

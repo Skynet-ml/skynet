@@ -10,7 +10,7 @@ import { SettingsRow } from "@/shared/ui/settings-row";
 
 import { useUserPrefs } from "../hooks/use-user-prefs";
 
-/** Whether the agent may run its tools from a script. New chats use the new value; the first use asks once. */
+/** Whether the agent may run its tools from a script. New chats, and CLIs with their own code mode, use the new value; the first use asks once. */
 export function CodeModeSetting() {
   const { prefs, setPref } = useUserPrefs();
   const [asking, setAsking] = React.useState(false);
