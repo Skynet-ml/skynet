@@ -140,8 +140,9 @@ class SessionConfig:
         mode: The T3 runtime mode.
         mcp: Skynet's MCP server, added to the CLI's own MCP servers.
         system_prompt: Skynet's instructions, appended to the CLI's own prompt where the CLI allows it.
-        command_note: What the main model must know beside a slash command, also part of ``system_prompt``. Each
-            turn that reaches the model carries it: a CLI that can miss ``system_prompt`` gets it in the turn's text.
+        command_note: What the main model must know beside a slash command, also part of ``system_prompt``. It
+            never joins a text that starts with ``/``: a CLI can put that text in a command template and run it in a
+            shell. A CLI with no other channel for it yields ``COMMAND_NOTE_REFUSED``.
         subagent_prompt: The instructions of a subagent the CLI starts, in place of ``system_prompt``.
         resume_id: The provider session id from an earlier turn of this chat, if any.
         env: Extra environment variables (allow-listed by the caller).
@@ -416,6 +417,14 @@ class Notice:
     kind: Literal["retry", "rate_limit", "deprecation", "other"] = "other"
     retry_in_s: float | None = None
     type: Literal["notice"] = "notice"
+
+
+# For a CLI that would read ``SessionConfig.command_note`` as part of the user's command.
+COMMAND_NOTE_REFUSED = Notice(
+    "warning",
+    "This agent reads all text beside a command as part of the command, so it did not get the tagged models. "
+    "To use them, send the request without the command.",
+)
 
 
 @dataclass(frozen=True)

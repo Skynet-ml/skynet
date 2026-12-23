@@ -1,4 +1,4 @@
-"""Test one rule on every CLI adapter: a model tag beside a ``/`` command reaches the main model."""
+"""Test one rule on every CLI adapter: a tag beside a ``/`` command reaches the model, or the user sees it did not."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import dataclasses
 import json
 import os
 import sys
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -17,7 +17,7 @@ import pytest
 
 from core.local.chat_providers import antigravity, claude, codex, fx, muse, opencode, pi, registry
 from core.local.chat_providers.acp_registry import RegistryProviderFactory
-from core.local.chat_providers.base import ChatMode, ProviderEvent, SessionConfig, TurnCompleted
+from core.local.chat_providers.base import COMMAND_NOTE_REFUSED, ChatMode, ProviderEvent, SessionConfig, TurnCompleted
 from core.local.tests import (
     test_chat_provider_acp,
     test_chat_provider_claude,
@@ -30,13 +30,31 @@ from core.local.tests import (
 from core.service_gateway.agents import cli_turn
 from core.service_gateway.agents.agent_program import SUBMIT_TOOL
 
-_NOTE = "The user tagged GPT: model codex-cli/gpt."
+_NOTE = "The user tagged GPT: model codex-cli/gpt. Use the `subagent` tool. Earlier: !`touch a` $(touch b) $1."
 _COMMAND = "/review the last commit"
 _REGISTRY_AGENT = "acp:demo"
 # The session id that the fake ACP agent knows.
 _SESSION = "s1"
 _HISTORY = [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi"}]
+# These read each text of a message that starts with a command as part of it.
+_NO_CHANNEL = {"fx", "antigravity", "kiro", "copilot", _REGISTRY_AGENT}
 Log = list[dict[str, Any]]
+
+
+def _strings(value: Any) -> Iterator[str]:
+    """Yield each text in a JSON value.
+
+    Args:
+        value: The value.
+
+    Yields:
+        The texts.
+    """
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (list, dict)):
+        for item in value.values() if isinstance(value, dict) else value:
+            yield from _strings(item)
 
 
 def _params(log: Log, method: str) -> list[Any]:
@@ -67,7 +85,7 @@ def _claude_text(log: Log) -> list[Any]:
 
 
 def _opencode_text(log: Log) -> list[Any]:
-    """Return what the model of OpenCode reads: a command's arguments, or a prompt with its system text.
+    """Return what the model of OpenCode reads: a command, and messages with their system text.
 
     Args:
         log: What the fake CLI received.
@@ -78,7 +96,7 @@ def _opencode_text(log: Log) -> list[Any]:
     return [
         entry["body"]
         for entry in log
-        if str(entry.get("path")).endswith(("/command", "/prompt_async")) and entry["body"]
+        if str(entry.get("path")).endswith(("/command", "/message", "/prompt_async")) and entry["body"]
     ]
 
 
@@ -207,10 +225,10 @@ def test_each_adapter_is_in_this_test() -> None:
 
 @pytest.mark.parametrize("case", ["first turn", "resumed turn", "after a CLI change", "failed resume"])
 @pytest.mark.parametrize("provider_id", list(_ADAPTERS))
-async def test_a_tag_beside_a_command_reaches_the_main_model(
+async def test_a_tag_beside_a_command_reaches_the_main_model_or_the_user_sees_it(
     provider_id: str, case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The turn gives the note to the model, and a command that starts the text still starts it."""
+    """The note is never part of the command, because a CLI can run a command's text in a shell."""
     fake, log_name, scenario_name, session_class, read_text = _ADAPTERS[provider_id]
     script = tmp_path / "fake-cli"
     script.write_text(f"#!{sys.executable}\n{fake}")
@@ -262,6 +280,7 @@ async def test_a_tag_beside_a_command_reaches_the_main_model(
         transcript = tmp_path / "cfg" / "projects" / "work" / f"{_SESSION}.jsonl"
         transcript.parent.mkdir(parents=True)
         transcript.write_text("")
+    shown: list[dict[str, Any]] = []
     submit = dspy.Tool(func=lambda: "done", name=SUBMIT_TOOL, desc="end", args={}, arg_types={}, arg_desc={})
     program: Any = SimpleNamespace(tools={SUBMIT_TOOL: submit})
 
@@ -274,14 +293,20 @@ async def test_a_tag_beside_a_command_reaches_the_main_model(
         history=[] if case == "first turn" else _HISTORY,
         fields={"user_message": _COMMAND},
         state_file=state_file,
-        emit=lambda event: None,
+        emit=shown.append,
         approve=AsyncMock(),
         command_note=_NOTE,
         keep_alive=False,
     )
 
-    received = json.dumps(read_text([json.loads(line) for line in log.read_text().splitlines()]))
-    assert _NOTE in received
+    texts = list(_strings(read_text([json.loads(line) for line in log.read_text().splitlines()])))
+    received = "\n".join(texts)
+    replayed = case in ("after a CLI change", "failed resume")
+    refused = provider_id in _NO_CHANNEL and not replayed
+    assert (_NOTE in received) == (not refused)
+    notices = [event["data"]["message"] for event in shown if event["event"] == "provider_notice"]
+    assert (COMMAND_NOTE_REFUSED.message in notices) == refused
+    assert not [text for text in texts if _NOTE in text and _COMMAND.removeprefix("/review ") in text and not replayed]
     assert "the last commit" in received
     # A replay gives the earlier messages as text; a resumed session holds them.
-    assert ("<conversation>" in received) == (case in ("after a CLI change", "failed resume"))
+    assert ("<conversation>" in received) == replayed

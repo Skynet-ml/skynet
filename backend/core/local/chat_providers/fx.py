@@ -30,6 +30,7 @@ from typing import Any
 
 from core.local.chat_providers.acp import structured_changes
 from core.local.chat_providers.base import (
+    COMMAND_NOTE_REFUSED,
     ApprovalDecision,
     ApprovalKind,
     ApprovalRequested,
@@ -1360,8 +1361,6 @@ class FxChatSession:
             if config.system_prompt and not prompt.startswith("/")
             else prompt
         )
-        if config.command_note and prompt.startswith("/"):
-            text = f"{text}\n\n{config.command_note}"
         try:
             await self._ensure_session(config)
             await self._select_model(config.model)
@@ -1376,6 +1375,8 @@ class FxChatSession:
             # A Stop during the setup sends no prompt, so no tool runs after it.
             yield TurnCompleted(self._session_id or config.resume_id, "interrupted")
             return
+        if config.command_note and prompt.startswith("/"):
+            yield COMMAND_NOTE_REFUSED
         self._tools = {}
         self._compactions = {}
         self._in_turn = True

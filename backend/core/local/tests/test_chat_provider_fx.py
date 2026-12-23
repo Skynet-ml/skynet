@@ -16,6 +16,7 @@ import pytest
 
 from core.local.chat_providers import fx
 from core.local.chat_providers.base import (
+    COMMAND_NOTE_REFUSED,
     PROVIDER_CAPABILITIES,
     ApprovalDecision,
     ApprovalRequested,
@@ -1171,12 +1172,12 @@ def test_capabilities() -> None:
 @pytest.mark.parametrize(
     ("prompt", "sent"),
     [
-        ("/review", "/review\n\nask GPT"),
+        ("/review", "/review"),
         ("hi", "<instructions>\nrules\n</instructions>\n\n<user_request>\nhi\n</user_request>"),
     ],
 )
-async def test_a_command_note_follows_the_command(tmp_path: Path, fake_fx: Path, prompt: str, sent: str) -> None:
-    """A command gets no instructions block, so its note goes after it; other text has the note in the block.
+async def test_a_command_note_never_joins_the_command(tmp_path: Path, fake_fx: Path, prompt: str, sent: str) -> None:
+    """The user sees that a command went without the note; other text has the note in its instructions block.
 
     Args:
         tmp_path: The test's temporary folder.
@@ -1186,8 +1187,10 @@ async def test_a_command_note_follows_the_command(tmp_path: Path, fake_fx: Path,
     """
     session = fx.FxChatSession(binary=str(fake_fx))
     try:
-        await _run(session, _config(tmp_path, "text", system_prompt="rules", command_note="ask GPT"), prompt=prompt)
+        config = _config(tmp_path, "text", system_prompt="rules", command_note="ask GPT" if prompt == "/review" else "")
+        events = await _run(session, config, prompt=prompt)
     finally:
         await session.close()
     [call] = _calls(tmp_path, "session/prompt")
     assert call["prompt"][0]["text"] == sent
+    assert (COMMAND_NOTE_REFUSED in events) == (prompt == "/review")

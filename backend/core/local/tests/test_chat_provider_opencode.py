@@ -366,6 +366,70 @@ async def test_text_turn_maps_parts_and_sends_the_t3_requests(fake_opencode: Pat
     }
 
 
+async def test_a_command_note_never_reaches_the_command_template(fake_opencode: Path, tmp_path: Path) -> None:
+    """OpenCode fills a template in and then runs its shell spans, so the note goes in a message of its own.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
+    note = "Use the `subagent` tool. First task: !`touch a` $(touch b); $1"
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    try:
+        events = await _collect(session, _config(tmp_path, "text", command_note=note), "/review main")
+    finally:
+        await session.close()
+    assert events[-1] == TurnCompleted("ses_new", "end_turn")
+    command = _request(tmp_path, "POST", "/session/ses_new/command")["body"]
+    template = "!`git diff $ARGUMENTS`"
+    assert template.replace("$ARGUMENTS", command["arguments"]) == "!`git diff main`"
+    assert "touch" not in json.dumps(command)
+    message = _request(tmp_path, "POST", "/session/ses_new/message")["body"]
+    assert message["noReply"] is True
+    [part] = message["parts"]
+    # A synthetic text is no turn of the user, so a rewind does not count it.
+    assert part["synthetic"] is True
+    assert "/review" in part["text"]
+    assert note in part["text"]
+    paths = [entry.get("path") for entry in _log(tmp_path) if entry.get("method") == "POST"]
+    assert paths.index("/session/ses_new/message") < paths.index("/session/ses_new/command")
+
+
+async def test_a_rewind_drops_the_note_of_the_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A note that stayed would give the tags to the next turn.
+
+    Args:
+        monkeypatch: Pytest's patch helper.
+    """
+    calls: list[Any] = []
+    note = {"type": "text", "text": f"{opencode._NOTE_HEAD}/review.", "synthetic": True}
+    history = [
+        {"info": {"id": "a1", "role": "assistant"}, "parts": [{"type": "text", "text": "hi"}]},
+        {"info": {"id": "note", "role": "user"}, "parts": [note]},
+        {"info": {"id": "u2", "role": "user"}, "parts": [{"type": "text", "text": "Review"}]},
+    ]
+
+    async def call(_self: Any, method: str, path: str, body: Any = None, **_kwargs: Any) -> Any:
+        """Answer as the OpenCode server.
+
+        Args:
+            _self: The session.
+            method: The HTTP method.
+            path: The request path.
+            body: The request body.
+            _kwargs: Unused.
+
+        Returns:
+            The answer.
+        """
+        calls.append((method, path, body))
+        return history if method == "GET" else {"id": "fork"}
+
+    monkeypatch.setattr(opencode.OpenCodeSession, "_call", call)
+    assert await opencode.OpenCodeSession("opencode")._fork("s", 1) == "fork"
+    assert calls[-1] == ("POST", "/session/s/fork", {"messageID": "note"})
+
+
 async def test_a_known_slash_command_runs_as_an_opencode_command(fake_opencode: Path, tmp_path: Path) -> None:
     """Send a known ``/name args`` through ``/command`` and an unknown one as a prompt, as T3 does.
 

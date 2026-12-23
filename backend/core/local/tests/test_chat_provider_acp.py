@@ -39,6 +39,7 @@ from core.local.chat_providers.acp import (
     tool_changes,
 )
 from core.local.chat_providers.base import (
+    COMMAND_NOTE_REFUSED,
     ApprovalDecision,
     ApprovalRequested,
     Attachment,
@@ -1572,8 +1573,10 @@ async def test_plan_mode_switches_and_restores_session_mode(agent: Path, tmp_pat
 
 @pytest.mark.parametrize("resume_id", [None, "s1"])
 @pytest.mark.parametrize("factory", [antigravity.PROVIDER, kiro.PROVIDER, copilot.PROVIDER, _PLAIN])
-async def test_a_command_note_follows_the_command(factory, resume_id: str | None, agent: Path, tmp_path: Path) -> None:
-    """ACP has no field for instructions, so the note goes after the command, which keeps its first place.
+async def test_a_command_note_never_joins_the_command(
+    factory, resume_id: str | None, agent: Path, tmp_path: Path
+) -> None:
+    """An agent can run the command's text in a shell, so the user sees that the note did not go.
 
     Args:
         factory: The provider factory of the flavor.
@@ -1591,11 +1594,38 @@ async def test_a_command_note_follows_the_command(factory, resume_id: str | None
         command_note="ask GPT",
     )
     try:
-        await _turn(provider, config, "/review")
+        events = await _turn(provider, config, "/review")
     finally:
         await provider.close()
     [prompt] = _requests(tmp_path, "session/prompt")
-    assert prompt["prompt"][0]["text"] == "/review\n\nask GPT"
+    assert prompt["prompt"][0]["text"] == "/review"
+    assert COMMAND_NOTE_REFUSED in events
+
+
+@pytest.mark.parametrize("resume_id", [None, "s1"])
+async def test_agy_reads_the_command_note_in_the_instructions_of_a_new_session(
+    resume_id: str | None, agent: Path, tmp_path: Path
+) -> None:
+    """The user gets the notice only when agy did not get the note.
+
+    Args:
+        resume_id: The earlier session, if any.
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
+    provider = antigravity.PROVIDER.create()
+    provider._binary = str(agent)
+    caps = {"loadSession": True, "sessionCapabilities": {"resume": {}}}
+    caps["_meta"] = {"antigravity": {"systemPrompt": {"append": True}}}
+    env = _fake_env(caps=caps)
+    config = _config(tmp_path, env=env, resume_id=resume_id, system_prompt="ask GPT", command_note="ask GPT")
+    try:
+        events = await _turn(provider, config, "/review")
+    finally:
+        await provider.close()
+    metas = [params.get("_meta") for params in _requests(tmp_path, "session/new")]
+    assert metas == ([] if resume_id else [{"antigravity": {"systemPrompt": {"append": "ask GPT"}}}])
+    assert (COMMAND_NOTE_REFUSED in events) == bool(resume_id)
 
 
 async def test_attachments_follow_prompt_capabilities(agent: Path, tmp_path: Path) -> None:

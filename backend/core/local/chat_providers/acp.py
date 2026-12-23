@@ -38,6 +38,7 @@ from typing import Any, Literal
 import httpx
 
 from core.local.chat_providers.base import (
+    COMMAND_NOTE_REFUSED,
     ApprovalDecision,
     ApprovalKind,
     ApprovalRequested,
@@ -2120,8 +2121,8 @@ class AcpChatProvider:
             await self._apply_model(config.model)
             await self._apply_effort(config.options.effort)
             text = self._wrap_prompt(prompt, config.interaction_mode, config.resume_id is not None)
-            # A replay puts the earlier messages in front of the command, and it needs the note as much.
-            if config.command_note:
+            # A replay puts the earlier messages in front of the command, so there the note is plain text.
+            if config.command_note and not text.startswith("/"):
                 text = f"{text}\n\n{config.command_note}"
             blocks = self.attachment_prompt(text, config.attachments)
         except (AcpError, OSError, KeyError, TypeError) as exc:
@@ -2134,6 +2135,9 @@ class AcpChatProvider:
             # A Stop during the setup sends no prompt, so no tool runs after it.
             yield TurnCompleted(self._session_id or config.resume_id, "interrupted")
             return
+        # Only a new session takes the instructions, and only from an agent that has a field for them.
+        if config.command_note and text.startswith("/") and (config.resume_id or not self.session_meta(config)):
+            yield COMMAND_NOTE_REFUSED
         self._plan_turn, self._proposed, self._turn_text = config.interaction_mode == "plan", False, []
         self._prompting = True
         self._turn_ended = False
