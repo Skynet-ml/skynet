@@ -606,7 +606,7 @@ describe("AgentComputer actions", () => {
     expect((await computer.run("chat-1", "app_click", { app: "Notes", coordinate: [1, 1], window_id: 7 })).isError).toBeFalsy();
   });
 
-  it("V27 open_application keeps the refusal", async () => {
+  it("open_application keeps the refusal", async () => {
     for (const closes of [true, false]) {
       const { driver, computer } = await ready();
       await computer.run("chat-1", "app_screenshot", { app: "Notes" });
@@ -619,7 +619,7 @@ describe("AgentComputer actions", () => {
     }
   });
 
-  it("V27 restart keeps the refusal after no window", async () => {
+  it("an app restart keeps the refusal after no window", async () => {
     const { driver, computer } = await ready();
     await computer.run("chat-1", "app_screenshot", { app: "Notes" });
     [7, 9, 11].forEach((w) => driver.closed.add(w));
@@ -631,20 +631,20 @@ describe("AgentComputer actions", () => {
     expect(driver.tools()).not.toContain("click");
   });
 
-  it("V27 opening an app with no screenshot yet does not block keys", async () => {
+  it("opening an app with no screenshot yet does not block keys", async () => {
     const { computer } = await ready();
     await computer.run("chat-1", "open_application", { app: "Notes" });
     expect((await computer.run("chat-1", "app_key", { app: "Notes", combo: "cmd+n" })).isError).toBeFalsy();
   });
 
-  it("V27 scroll refuses both axes", async () => {
+  it("a scroll refuses both axes", async () => {
     const { driver, computer } = await ready();
     expect.soft((await computer.run("chat-1", "app_scroll", { app: "Notes", dy: 2, dx: 3 })).isError).toBe(true);
     expect.soft(textOf(await computer.run("chat-1", "scroll", { coordinate: [1, 1], dy: 2, dx: 3 }))).toMatch(/not both/);
     expect(driver.tools()).not.toContain("scroll");
   });
 
-  it("V27 plus key", async () => {
+  it("a combo with no key after the modifiers is refused", async () => {
     const { driver, computer } = await ready();
     expect(textOf(await computer.run("chat-1", "app_key", { app: "Notes", combo: "cmd++" }))).toMatch(/shift\+=/);
     expect(driver.tools()).not.toContain("press_key");
