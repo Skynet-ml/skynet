@@ -425,7 +425,7 @@ async def test_a_main_cli_runs_only_its_subagent_calls_side_by_side(
     tool = dspy.Tool(func=work, name=name, desc="work", args={}, arg_types={}, arg_desc={})
     server = cli_turn._ToolServer(AgentProgram("user_message -> assistant_message", tools=[tool]), "token")
     monkeypatch.setattr(server, "_subagent", lambda: None)
-    results = await asyncio.gather(server._call_tool(name, {}), server._call_tool(name, {}))
+    results = await asyncio.gather(server._run_tool(name, {}), server._run_tool(name, {}))
     assert [result.isError for result in results] == [False, False]
     assert most == together
 

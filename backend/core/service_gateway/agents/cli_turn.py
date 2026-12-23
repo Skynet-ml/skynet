@@ -62,7 +62,7 @@ from dspy.utils.exceptions import format_error_for_lm
 from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
-from starlette.types import Receive, Scope, Send
+from starlette.types import Message, Receive, Scope, Send
 
 from ...config import settings
 from ...exceptions import ServiceError
@@ -119,7 +119,7 @@ from .pi_bridge import _TURN_STOP, _LoopbackServer
 from .pi_react import CONCURRENT_TOOLS, _in_thread
 from .skills import SKILL_TOOL
 from .steering import STEER_APPLIED_EVENT, SteerInbox
-from .subagent_runs import SUBAGENT_TASKS_TOOL
+from .subagent_runs import SUBAGENT_TASKS_TOOL, TOOL_REQUEST, ToolRequest
 from .subagents import SUBAGENT_TOOL, run_as_subagent, subagent_of_path
 from .todo_tools import TODO_WRITE_TOOL
 from .tool_images import result_images
@@ -238,6 +238,31 @@ class CliTurnSettings:
 _CLI_OWN_TOOLS = frozenset({TODO_WRITE_TOOL, SUBAGENT_TOOL, SUBAGENT_TASKS_TOOL, SKILL_TOOL})
 
 
+# Where the ASGI scope carries the ``ToolRequest``, and the largest body that can be a cancel notice.
+_REQUEST_KEY = "skynet.tool_request"
+_CANCEL_BODY_BYTES = 4096
+
+
+def _cancelled_request(body: bytes) -> str | int | None:
+    """Read which call an MCP message cancels.
+
+    Args:
+        body: The message.
+
+    Returns:
+        The call's JSON-RPC id, or ``None`` when the message is no cancel notice.
+    """
+    try:
+        message = json.loads(body)
+    except ValueError:
+        return None
+    if not isinstance(message, dict) or message.get("method") != "notifications/cancelled":
+        return None
+    params = message.get("params")
+    request_id = params.get("requestId") if isinstance(params, dict) else None
+    return request_id if isinstance(request_id, (str, int)) else None
+
+
 class _ToolServer:
     """The per-turn MCP server over a program's tools."""
 
@@ -268,6 +293,9 @@ class _ToolServer:
         self._lock = asyncio.Lock()
         self.stop = threading.Event()
         self._stops = (*_TURN_STOP.get(), self.stop)
+        # The calls that run now, by the caller's path and JSON-RPC id. The MCP server is stateless,
+        # so a cancel notice does not reach the call by itself.
+        self._requests: dict[tuple[str, str | int], ToolRequest] = {}
         self._server: Server = Server("skynet")
         self._server.list_tools()(self._list_tools)
         self._server.call_tool(validate_input=False)(self._call_tool)
@@ -355,6 +383,29 @@ class _ToolServer:
             The result text, marked as an error when the call failed.
         """
         _TURN_STOP.set(self._stops)
+        context = self._server.request_context
+        if context.request is None:
+            return await self._run_tool(name, args)
+        request = context.request.scope[_REQUEST_KEY]
+        TOOL_REQUEST.set(request)
+        key = (context.request.url.path, context.request_id)
+        self._requests[key] = request
+        try:
+            return await self._run_tool(name, args)
+        finally:
+            if self._requests.get(key) is request:
+                del self._requests[key]
+
+    async def _run_tool(self, name: str, args: dict[str, Any]) -> types.CallToolResult:
+        """Run one tool call under the caller's stop and request.
+
+        Args:
+            name: The tool name.
+            args: The call's arguments.
+
+        Returns:
+            The result text, marked as an error when the call failed.
+        """
         subagent = self._subagent()
         if self._deferred and not self._tool_search:
             if name == SEARCH_TOOL:
@@ -395,7 +446,40 @@ class _ToolServer:
             await send({"type": "http.response.start", "status": 401, "headers": []})
             await send({"type": "http.response.body", "body": b""})
             return
-        await self.manager.handle_request(scope, receive, send)
+        request = ToolRequest()
+        body = bytearray()
+
+        async def watched_receive() -> Message:
+            """Read the caller's next message, and see a hang-up and a cancel notice.
+
+            Returns:
+                The message.
+            """
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                request.gone.set()
+            elif len(body) <= _CANCEL_BODY_BYTES:
+                body.extend(message.get("body", b""))
+                if not message.get("more_body") and len(body) <= _CANCEL_BODY_BYTES:
+                    cancelled = _cancelled_request(bytes(body))
+                    call = None if cancelled is None else self._requests.get((scope["path"], cancelled))
+                    if call is not None:
+                        call.gone.set()
+            return message
+
+        async def watched_send(message: Message) -> None:
+            """Send a part of the answer, and note when the caller has the tool's result.
+
+            Args:
+                message: The part.
+            """
+            await send(message)
+            # A client can hang up right after the result, so this does not wait for the end of the stream.
+            # A keep-alive comment has no data.
+            if request.receipts and b"data:" in message.get("body", b""):
+                request.answered()
+
+        await self.manager.handle_request({**scope, _REQUEST_KEY: request}, watched_receive, watched_send)
 
 
 def _result(text: str, *, is_error: bool = False, images: tuple[tuple[str, str], ...] = ()) -> types.CallToolResult:

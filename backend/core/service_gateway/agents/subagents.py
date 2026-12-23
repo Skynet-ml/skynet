@@ -62,6 +62,7 @@ from .subagent_runs import (
     AGENT_STOPPED_REPORT,
     LOST_REPORT,
     SUBAGENT_TASKS_TOOL,
+    TOOL_REQUEST,
     SubagentNotice,
     SubagentRun,
     SubagentRuns,
@@ -1358,7 +1359,8 @@ def subagent_tool(
                     started.set_exception(error)
                 raise
 
-        if wait:
+        request = TOOL_REQUEST.get()
+        if wait and request is None:
             with joined_turn_stop(table.closing):
                 try:
                     return work()
@@ -1373,7 +1375,8 @@ def subagent_tool(
                 work()
 
         threading.Thread(target=copy_context().run, args=(in_background,), name="subagent", daemon=True).start()
-        return started_text(_wait_unless_stopped(started, "The agent turn stopped before the subagent started"))
+        run = _wait_unless_stopped(started, "The agent turn stopped before the subagent started")
+        return joined(run) if wait else started_text(run)
 
     def started_text(run: SubagentRun) -> str:
         """Tell the parent about a subagent that it does not wait for.
@@ -1390,21 +1393,30 @@ def subagent_tool(
         )
 
     def joined(run: SubagentRun) -> str:
-        """Wait for a task that another call with the same request id started.
+        """Wait for a task that works in another thread.
+
+        A main CLI has its own limit for one tool call, so its wait is short and the task goes on after it.
 
         Args:
             run: The task.
 
         Returns:
-            The report for the parent.
+            The report for the parent, or the subagent's id when the wait ended first.
 
         Raises:
             RuntimeError: When the turn stops first, or the subagent failed.
         """
-        table.wait([run], None)
+        request = TOOL_REQUEST.get()
+        table.wait([run], None if request is None else max(0.0, request.until - time.monotonic()))
         if not run.ended.is_set():
-            raise RuntimeError("The agent turn stopped before the subagent finished")
-        table.collect([run])
+            if turn_stopped():
+                raise RuntimeError("The agent turn stopped before the subagent finished")
+            return (
+                f"Subagent {run.helper} still works on this task with {run.model}. It goes on, so do not start it "
+                f"again. Do your other work, then get its report with {SUBAGENT_TASKS_TOOL}, action wait."
+                f"\n\n(helper id: {run.helper})"
+            )
+        table.deliver([run])
         if run.state == "failed":
             raise RuntimeError(run.report)
         return f"{run.report}\n\n(helper id: {run.helper})"
@@ -1636,6 +1648,7 @@ def subagent_tool(
             "they run at the same time. When you can make only one call at a time, set wait to false in each call, "
             f"and get the reports with {SUBAGENT_TASKS_TOOL}. When more than {SUBAGENT_MAX_RUNNING} run, the others "
             "wait. A model that is not in the list cannot run: say so, and never use another one in its place. "
+            "A long task can outlast one call: then you get the subagent's id and state, and it works on. "
             "A report ends with the subagent's helper id: give it as `helper` to continue that subagent."
         ),
         args=tool_parameters(routing.catalog, fixed=routing.refresh is None),

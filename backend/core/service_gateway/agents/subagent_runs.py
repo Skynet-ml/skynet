@@ -17,6 +17,7 @@ import json
 import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -44,6 +45,35 @@ AGENT_STOPPED_REPORT = "You stopped this subagent before it finished."
 LOST_REPORT = "Skynet closed before this subagent finished, so its result is lost."
 
 RunState = Literal["working", "done", "failed", "stopped"]
+
+
+@dataclass
+class ToolRequest:
+    """The request of a main CLI that the current tool call answers.
+
+    A CLI can give up on a call that takes long. Then nobody reads the answer,
+    so a wait must end and a result in it is not delivered.
+
+    Attributes:
+        until: When a wait must end, on the monotonic clock.
+        gone: Set when the CLI hung up or cancelled the call.
+        receipts: What to do once the CLI has the answer.
+    """
+
+    until: float = field(default_factory=lambda: time.monotonic() + MAX_WAIT_SECONDS)
+    gone: threading.Event = field(default_factory=threading.Event)
+    receipts: list[Callable[[], None]] = field(default_factory=list)
+
+    def answered(self) -> None:
+        """Record that the CLI has the answer, unless it left before."""
+        receipts, self.receipts = self.receipts, []
+        if not self.gone.is_set():
+            for receipt in receipts:
+                receipt()
+
+
+# ``None`` on the Pi loop, which has no limit for a tool call and reads each answer in its own process.
+TOOL_REQUEST: ContextVar[ToolRequest | None] = ContextVar("tool_request", default=None)
 
 
 @dataclass
@@ -156,17 +186,32 @@ class SubagentRuns:
                 run.collected = True
             self._emit({"event": SUBAGENT_COLLECTED_EVENT, "data": {"id": run.call_id}})
 
+    def deliver(self, runs: Sequence[SubagentRun]) -> None:
+        """Mark ended tasks as known once the answer with their ends is with the main agent.
+
+        Args:
+            runs: The tasks whose end the current tool call returns.
+        """
+        request = TOOL_REQUEST.get()
+        if request is None:
+            self.collect(runs)
+        else:
+            request.receipts.append(lambda: self.collect(runs))
+
     def wait(self, runs: Sequence[SubagentRun], seconds: float | None) -> None:
-        """Wait until tasks end, the time is over or the turn stops.
+        """Wait until tasks end, the time is over, the turn stops or the main agent stops waiting.
 
         Args:
             runs: The tasks.
             seconds: The most seconds to wait, or ``None`` for no limit.
         """
         until = None if seconds is None else time.monotonic() + seconds
+        request = TOOL_REQUEST.get()
         for run in runs:
             while not run.ended.wait(_POLL_SECONDS):
                 if turn_stopped() or (until is not None and time.monotonic() >= until):
+                    return
+                if request is not None and request.gone.is_set():
                     return
 
     def late_results(self) -> str | None:
@@ -393,7 +438,7 @@ def subagent_tasks_tool(
         # Taken before the text, so an end that the text does not show stays for the next wait.
         known = [run for run in shown if run.ended.is_set()]
         text = results_text(shown)
-        runs.collect(known)
+        runs.deliver(known)
         return text or "No subagent works, and you have every result."
 
     return dspy.Tool(
