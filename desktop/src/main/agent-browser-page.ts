@@ -62,8 +62,12 @@ export const PAGE_SCRIPT = String.raw`(() => {
       if (type === "search") return "searchbox";
       return "textbox";
     }
-    if (el.isContentEditable && el.getAttribute("contenteditable") !== null) return "textbox";
+    if (editable(el)) return "textbox";
     return LANDMARKS[tag] || null;
+  }
+
+  function editable(el) {
+    return el.isContentEditable && el.hasAttribute("contenteditable");
   }
 
   function hidden(el) {
@@ -85,6 +89,8 @@ export const PAGE_SCRIPT = String.raw`(() => {
       const text = by.split(/\s+/).map((id) => document.getElementById(id)?.textContent || "").join(" ");
       if (text.trim()) return clip(text, 100);
     }
+    // The text of an editor is its value, which can be secret, so it is never the name.
+    if (editable(el)) return clip(el.getAttribute("title") || "", 100);
     const tag = el.tagName.toLowerCase();
     if (tag === "img") return clip(el.getAttribute("alt") || "", 100);
     if (tag === "input" || tag === "textarea" || tag === "select") {
@@ -123,6 +129,7 @@ export const PAGE_SCRIPT = String.raw`(() => {
       if (el.value) show(el.value);
     }
     if (tag === "select" && el.selectedOptions && el.selectedOptions[0]) show(el.selectedOptions[0].text);
+    if (editable(el) && el.innerText.trim()) show(el.innerText);
     if (el.checked === true) parts.push("checked");
     if (el.disabled === true) parts.push("disabled");
     if (tag === "a" && el.href) parts.push("href=" + JSON.stringify(el.getAttribute("href").slice(0, 120)));

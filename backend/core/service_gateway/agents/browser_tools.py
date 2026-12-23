@@ -341,8 +341,14 @@ def _save_image(state_dir: str, data: str, shots_dir: str = SHOTS_DIR) -> Path:
     path = folder / f"shot-{uuid.uuid4().hex[:12]}.png"
     path.write_bytes(base64.b64decode(data))
     path.chmod(0o600)
-    shots = sorted(folder.glob("shot-*.png"), key=lambda shot: shot.stat().st_mtime)
-    for old in shots[:-_MAX_SHOTS]:
+    shots = []
+    for shot in folder.glob("shot-*.png"):
+        # Another chat's call can remove the file at the same time.
+        try:
+            shots.append((shot.stat().st_mtime, shot))
+        except FileNotFoundError:
+            continue
+    for _, old in sorted(shots)[:-_MAX_SHOTS]:
         old.unlink(missing_ok=True)
     return path
 

@@ -108,6 +108,8 @@ if (window.location.protocol === "file:") {
         importPrompt: (action: "snooze" | "dismiss"): Promise<unknown> => ipcRenderer.invoke("browser:import-prompt", action),
         clearData: (): Promise<unknown> => ipcRenderer.invoke("browser:clear-data"),
         openPrivacySettings: (): Promise<unknown> => ipcRenderer.invoke("browser:open-privacy-settings"),
+        // The user's next turn ends an old stop of the agent browser.
+        turnStarted: (chat: string): Promise<unknown> => ipcRenderer.invoke("browser:turn-ended", chat),
         onChanged: (listener: (state: unknown) => void): (() => void) => {
           const handler = (_event: IpcRendererEvent, state: unknown) => listener(state);
           ipcRenderer.on("browser:changed", handler);

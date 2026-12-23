@@ -350,7 +350,9 @@ export function parseChord(chord: string): { spec: KeySpec; modifiers: number } 
   if ([...last].length !== 1) throw new Error(`Unknown key: ${last}`);
   const upper = last.toUpperCase();
   const code = /[a-z]/i.test(last) ? `Key${upper}` : /[0-9]/.test(last) ? `Digit${last}` : "";
-  return { spec: { key: last, code, keyCode: upper.charCodeAt(0), text: last }, modifiers };
+  // Shift alone types the upper-case letter, as a keyboard does.
+  const key = modifiers === 8 && /[a-z]/.test(last) ? upper : last;
+  return { spec: { key, code, keyCode: upper.charCodeAt(0), text: key }, modifiers };
 }
 
 const text = (value: string): TextContent => ({ type: "text", text: value });
@@ -1127,9 +1129,11 @@ export class AgentBrowser {
             const { spec, modifiers: mask } = parseChord(chord);
             // A key with a command modifier types no text.
             const typed = mask & ~8 ? undefined : spec.text;
+            // On a Mac, the app menu runs Cmd+A, and a key event from CDP does not reach the menu.
+            const commands = process.platform === "darwin" && mask === 4 && spec.code === "KeyA" ? ["selectAll"] : undefined;
             const base = { key: spec.key, code: spec.code, windowsVirtualKeyCode: spec.keyCode, modifiers: mask };
             await this.step(call, async () => {
-              await tab.cdp("Input.dispatchKeyEvent", { type: typed ? "keyDown" : "rawKeyDown", ...base, ...(typed ? { text: typed, unmodifiedText: typed } : {}) });
+              await tab.cdp("Input.dispatchKeyEvent", { type: typed ? "keyDown" : "rawKeyDown", ...base, ...(typed ? { text: typed, unmodifiedText: typed } : {}), ...(commands ? { commands } : {}) });
               await tab.cdp("Input.dispatchKeyEvent", { type: "keyUp", ...base });
             });
           }
@@ -1321,12 +1325,11 @@ export interface ToolRunner {
  *
  * Args:
  *   browser: The browser (or other runner) that runs the tools.
- *   onTool: Called before each tool runs, for example to show the pane.
  *
  * Returns:
  *   The server, its address and token, and a stop function.
  */
-export async function startControlServer(browser: ToolRunner, onTool: (name: string) => void = () => {}): Promise<ControlInfo & { close: () => Promise<void> }> {
+export async function startControlServer(browser: ToolRunner): Promise<ControlInfo & { close: () => Promise<void> }> {
   const token = randomBytes(32).toString("hex");
   let host = "";
   const server = http.createServer((req, res) => {
@@ -1356,7 +1359,6 @@ export async function startControlServer(browser: ToolRunner, onTool: (name: str
       res.on("close", () => {
         if (!res.writableFinished) gone.abort(new Error("The caller closed the connection."));
       });
-      onTool(body.name);
       browser.run(typeof body.chat === "string" ? body.chat : "", body.name, (body.input ?? {}) as Input, gone.signal).then(
         (result) => reply(200, result),
         (err: Error) => reply(500, { error: err.message }),

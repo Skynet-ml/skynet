@@ -386,6 +386,8 @@ function BrowserPane({
   };
   // Chrome's tab keys work while the pane has focus; the page itself sends them from the desktop app.
   const onKeyDown = (event: React.KeyboardEvent) => {
+    // React also sends the keys of the pane's dialogs and menus here, which are not in its DOM.
+    if (!event.currentTarget.contains(event.target as Node)) return;
     const mac = /Mac/.test(navigator.platform);
     const command = tabShortcut({
       key: event.key,

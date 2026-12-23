@@ -115,6 +115,8 @@ export interface BrowserBridge {
   command: (command: BrowserCommand) => Promise<{ ok?: true; error?: string }>;
   setBounds: (bounds: BrowserBounds | null) => Promise<void>;
   onChanged: (listener: (state: unknown) => void) => () => void;
+  /** Tell the browser that a chat starts a turn, which ends an old stop. Older desktop builds lack it. */
+  turnStarted?: (chat: string) => Promise<unknown>;
   /** Cookie import (macOS). Older desktop builds lack these. */
   importInfo?: () => Promise<ImportInfo>;
   importSites?: (source: string, texts: ConsentTexts) => Promise<ImportSitesResult>;

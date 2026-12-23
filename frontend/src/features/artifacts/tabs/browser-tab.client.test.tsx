@@ -547,6 +547,27 @@ void it("Chrome's tab keys work while the pane has focus", async () => {
   ]);
 });
 
+void it("a tab key in a dialog of the pane leaves the pages alone", async () => {
+  const fake = installBridge(STATE, { records: [{ site: "docs.test", importedAt: 0 }] });
+  const { host } = await render();
+  await settle();
+  await openMore(host);
+  await act(async () =>
+    byText(document, '[role="menuitem"]', msg("agent.browser.menu_import")).click(),
+  );
+  await act(async () => {
+    document.querySelector('[role="dialog"]')!.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", {
+        key: "w",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  assert.deepEqual(fake.commands, []);
+});
+
 void it("each other page opens in its own app tab", async () => {
   const fake = installBridge();
   const { log } = await render();

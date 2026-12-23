@@ -60,6 +60,23 @@ describe("secret fields", () => {
     }
   });
 
+  it("hides the text of an editable secret field, and shows the text of a normal editor", () => {
+    const editor = (attributes: string, text = "s3cret") => {
+      const opened = open(`<div contenteditable ${attributes}>${text}</div>`);
+      // jsdom has no contentEditable and no innerText.
+      const el = opened.window.document.querySelector("div")!;
+      Object.defineProperty(el, "isContentEditable", { value: true });
+      Object.defineProperty(el, "innerText", { value: text });
+      return opened.tree();
+    };
+    for (const attributes of ['id="password"', 'role="textbox" id="otp"', 'aria-label="Password"']) {
+      expect(editor(attributes), attributes).toContain("filled (value hidden)");
+      expect(editor(attributes), attributes).not.toContain("s3cret");
+    }
+    expect(editor('title="Message"', "plain")).toMatch(/textbox "Message" \[ref_\d+\] value="plain"/);
+    expect(editor('id="password"', "")).not.toContain("filled");
+  });
+
   it("says nothing about an empty field and still shows normal values", () => {
     expect(open('<input type="password" aria-label="field">').tree()).not.toContain("filled");
     for (const name of ["email", "shipping", "discard", "compass", "zip_code", "country_code", "description", "opinion", "cc", "expert"]) {
