@@ -49,6 +49,8 @@ interface AgentBubbleProps {
   /** Which links in the answer stay links; the rest render as plain text. */
   allowLink?: (href: string) => boolean;
   toolCallsBeforeContent?: boolean;
+  /** Keeps the to-do list's calls as rows: a subagent's list shows nowhere else. */
+  showTodoCalls?: boolean;
   /**
    * Shown after the turn's text: the coding tool finishes after the reply was
    * written, so its closing outcome comes last, as in Codex.
@@ -61,20 +63,23 @@ interface AgentBubbleProps {
 
 type VisibleCall = { call: AgentToolCall; isRetry: boolean; index: number };
 
-/** The to-do list's own calls: the list above the composer is where it shows. */
+/** The to-do list's own calls: the main agent's list shows above the composer. */
 const TODO_TOOLS = new Set(["todowrite", "todoread", "write_todos", "update_plan"]);
 
 /**
- * A turn's calls minus to-do list updates, failures a later retry replaced and
+ * A turn's calls minus to-do list updates (unless `showTodo`), failures a later retry replaced and
  * a subagent's own calls, which show inside the subagent's row. Each is flagged if it is a retry.
  */
-function visibleCalls(calls: readonly AgentToolCall[] | undefined): VisibleCall[] {
+function visibleCalls(
+  calls: readonly AgentToolCall[] | undefined,
+  showTodo: boolean,
+): VisibleCall[] {
   if (!calls?.length) return [];
   const ids = new Set(calls.map((c) => c.id));
   const result: VisibleCall[] = [];
   for (let i = 0; i < calls.length; i++) {
     const call = calls[i];
-    if (!call || TODO_TOOLS.has(call.tool.toLowerCase())) continue;
+    if (!call || (!showTodo && TODO_TOOLS.has(call.tool.toLowerCase()))) continue;
     const parent = call.payload?.parentId;
     if (typeof parent === "string" && parent !== call.id && ids.has(parent)) continue;
     if (call.status === "error") {
@@ -105,12 +110,16 @@ export function AgentBubble({
   stepLabel,
   allowLink,
   toolCallsBeforeContent = false,
+  showTodoCalls = false,
   afterContent,
   beforeAnswer,
   className,
 }: AgentBubbleProps) {
   const reduce = useReducedMotion();
-  const visibleToolCalls = React.useMemo(() => visibleCalls(msg.toolCalls), [msg.toolCalls]);
+  const visibleToolCalls = React.useMemo(
+    () => visibleCalls(msg.toolCalls, showTodoCalls),
+    [msg.toolCalls, showTodoCalls],
+  );
 
   const turnStreaming = streaming ?? Boolean(liveThinking?.streaming);
   // Segments saved on the message win: they stream live and outlast the
@@ -175,7 +184,7 @@ export function AgentBubble({
         (m.thinkingSegments ?? []).map((s) => ({ ...s, streaming: false })),
         m.content,
       ),
-      steps: visibleCalls(m.toolCalls).map((v) => ({
+      steps: visibleCalls(m.toolCalls, showTodoCalls).map((v) => ({
         ...v,
         card: !isStepCall?.(v.call),
       })),

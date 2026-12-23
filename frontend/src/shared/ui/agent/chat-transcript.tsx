@@ -42,6 +42,8 @@ interface ChatTranscriptProps {
   /** The running step's line for its group's header, as Codex shows "Running npm test". */
   stepLabel?: (call: AgentToolCall) => string | null;
   toolCallsBeforeContent?: boolean;
+  /** Keeps the to-do list's calls as rows: a subagent's list shows nowhere else. */
+  showTodoCalls?: boolean;
   /** Which links in agent answers stay links; the rest render as plain text. */
   allowLink?: (href: string) => boolean;
   /** What an agent message shows after its text once its turn ends, such as the files it edited. */
@@ -86,6 +88,7 @@ export function ChatTranscript({
   stepKind,
   stepLabel,
   toolCallsBeforeContent,
+  showTodoCalls,
   allowLink,
   renderAfterContent,
   renderBeforeAnswer,
@@ -283,6 +286,7 @@ export function ChatTranscript({
                 stepKind={stepKind}
                 stepLabel={stepLabel}
                 toolCallsBeforeContent={toolCallsBeforeContent}
+                showTodoCalls={showTodoCalls}
                 allowLink={allowLink}
                 afterContent={isStreamingThisPair ? undefined : renderAfterContent?.(agentMsg)}
                 beforeAnswer={renderBeforeAnswer?.(agentMsg)}

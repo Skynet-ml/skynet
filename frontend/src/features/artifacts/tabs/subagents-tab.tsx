@@ -633,6 +633,7 @@ function SubagentDetail({
               isStepCall={source.isStepCall}
               stepKind={source.stepKind}
               stepLabel={source.stepLabel}
+              showTodoCalls
             />
           </SubagentDefaultsContext.Provider>
         </div>

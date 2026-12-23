@@ -150,6 +150,23 @@ void describe("ChatTranscript to-do calls", () => {
     // A turn with no other call shows only its answer.
     assert.equal(html([call("claude", "TodoWrite")]), html([]));
   });
+
+  void it("keeps them in a subagent's own chat, whose list shows nowhere else", () => {
+    const out = renderToStaticMarkup(
+      <ChatTranscript
+        messages={[
+          { role: "user", content: "Fix the bug" },
+          { role: "assistant", content: "Done.", toolCalls: [call("todo", "TodoWrite")] },
+        ]}
+        streaming={false}
+        editAndResend={() => true}
+        renderToolCall={(c) => <span data-call={c.id} />}
+        isStepCall={() => false}
+        showTodoCalls
+      />,
+    );
+    assert.match(out, /data-call="todo"/);
+  });
 });
 
 void describe("ChatTranscript proposed plan", () => {
