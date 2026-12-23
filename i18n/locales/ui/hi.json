@@ -4856,6 +4856,7 @@
   "shared.file.too_large": "यह फ़ाइल बहुत बड़ी है। सीमा {limit} MB है।",
   "shared.file.copying": "{name} लाई जा रही है… {percent}",
   "shared.file.outside": "यह फ़ाइल प्रोजेक्ट फ़ोल्डर के बाहर है।",
+  "shared.file.tree_failed": "प्रोजेक्ट की फ़ाइलें लोड नहीं हो सकीं।",
   "shared.agent.open_file": "{path} खोलें",
   "shared.agent.open_file_local_hint": "खोलने के लिए क्लिक करें। Finder में दिखाने के लिए ⌘-क्लिक करें।",
   "shared.agent.open_file_failed": "{path} नहीं खुल सका",

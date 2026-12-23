@@ -138,14 +138,45 @@ function reportFailure(
     });
 }
 
+/** Why a copy stopped: the reader copied something else. It then ends without a message. */
+const REPLACED = new DOMException("A newer copy replaced this one", "AbortError");
+
+let copying: { stop: AbortController; ended: Promise<void> } | null = null;
+
+/**
+ * Run a clipboard write as the newest one. It stops an older copy and waits
+ * for its end, so a slow copy can never replace a newer choice.
+ *
+ * Args:
+ *   run: Writes the clipboard. It must stop when the signal of `stop` aborts.
+ */
+export async function ownClipboard(run: (stop: AbortController) => Promise<void>): Promise<void> {
+  const older = copying;
+  const stop = new AbortController();
+  let end!: () => void;
+  const mine = { stop, ended: new Promise<void>((resolve) => (end = resolve)) };
+  copying = mine;
+  try {
+    // With no older copy, the write starts in the click itself: Safari needs that.
+    if (older) {
+      older.stop.abort(REPLACED);
+      await older.ended;
+    }
+    if (!stop.signal.aborted) await run(stop);
+  } finally {
+    if (copying === mine) copying = null;
+    end();
+  }
+}
+
 /** Get a file's bytes behind a toast with its progress and a Cancel button, then use them. */
 async function withBytes(
   target: FileTarget,
   failed: FailedKey,
   finish: (bytes: Uint8Array<ArrayBuffer>) => Promise<string | null>,
+  stop = new AbortController(),
 ): Promise<void> {
   const name = nameOf(target.path);
-  const stop = new AbortController();
   const bar = (percent: number | null) => (
     <Progress name={name} percent={percent} onCancel={() => stop.abort()} />
   );
@@ -167,7 +198,8 @@ async function withBytes(
       stop.signal.throwIfAborted();
     }
     const done = await finish(bytes);
-    if (done === null) {
+    // A reader who cancels too late still learns that the clipboard has the file.
+    if (done === null || stop.signal.reason === REPLACED) {
       if (id !== undefined) toast.dismiss(id);
     } else if (id === undefined) toast.success(done);
     else
@@ -179,8 +211,9 @@ async function withBytes(
         closeButton: true,
       });
   } catch (err) {
-    if (stop.signal.aborted) toast.dismiss(id);
-    else reportFailure(err, failed, id);
+    if (stop.signal.aborted) {
+      if (id !== undefined) toast.dismiss(id);
+    } else reportFailure(err, failed, id);
   }
 }
 
@@ -193,21 +226,23 @@ function save(bytes: Uint8Array<ArrayBuffer>, name: string) {
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-async function copyFile(target: FileTarget): Promise<void> {
+async function copyFile(target: FileTarget, stop: AbortController): Promise<void> {
   const desktop = window.skynetDesktop;
   const { source } = target;
   if (source?.kind === "local" && target.text === undefined && desktop?.copyFile) {
     // The Mac app copies the file in place, so its size does not matter.
-    if (await desktop.copyFile(source.folder, target.path).catch(() => false))
-      toast.success(msg("shared.file.copied_file"));
+    const done = await desktop.copyFile(source.folder, target.path).catch(() => false);
+    if (stop.signal.aborted) return;
+    if (done) toast.success(msg("shared.file.copied_file"));
     else toast.error(msg("shared.file.copy_failed"));
     return;
   }
-  await withBytes(target, "shared.file.copy_failed", async (bytes) => {
+  const finish = async (bytes: Uint8Array<ArrayBuffer>) => {
     if (!(await desktop?.copyReceivedFile?.(nameOf(target.path), bytes)))
       throw new FileReadError("failed");
     return msg("shared.file.copied_file");
-  });
+  };
+  await withBytes(target, "shared.file.copy_failed", finish, stop);
 }
 
 /** Browsers take only PNG images on the clipboard, so any other image is drawn again as one. */
@@ -225,22 +260,29 @@ async function asPng(bytes: Uint8Array<ArrayBuffer>, type: string): Promise<Blob
   );
 }
 
-async function copyImage(target: FileTarget): Promise<void> {
+async function copyImage(target: FileTarget, { signal }: AbortController): Promise<void> {
   const { source, path } = target;
   if (!source) return;
   try {
     // The clipboard takes the promise, so the write still belongs to the user's click.
-    const png = fetchFile(source, path, new AbortController().signal).then((bytes) =>
-      asPng(bytes, drawnType(path)!),
-    );
+    const png = fetchFile(source, path, signal)
+      .then((bytes) => asPng(bytes, drawnType(path)!))
+      .then((blob) => {
+        signal.throwIfAborted();
+        return blob;
+      });
     await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
   } catch (err) {
-    reportFailure(err, "shared.file.copy_failed");
+    if (!signal.aborted) reportFailure(err, "shared.file.copy_failed");
   }
 }
 
-function copyText(text: string) {
-  navigator.clipboard.writeText(text).catch(() => toast.error(msg("shared.file.copy_failed")));
+async function copyText(text: string, { signal }: AbortController): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    if (!signal.aborted) toast.error(msg("shared.file.copy_failed"));
+  }
 }
 
 /** Open a file in its default app, or show it in Finder; a toast says when that fails. */
@@ -269,6 +311,7 @@ export function fileActions(target: FileTarget): FileAction[] {
   const readable = inside && (source !== null || target.text !== undefined);
   const copy = <Copy aria-hidden />;
   const list: FileAction[] = [];
+  const own = (run: (stop: AbortController) => Promise<void>) => () => void ownClipboard(run);
   const add = (
     id: FileActionId,
     icon: React.ReactNode,
@@ -286,12 +329,45 @@ export function fileActions(target: FileTarget): FileAction[] {
       return null;
     });
   });
-  if (desktop?.copyReceivedFile) add("copy_file", copy, !readable, () => void copyFile(target));
+  if (desktop?.copyReceivedFile)
+    add(
+      "copy_file",
+      copy,
+      !readable,
+      own((stop) => copyFile(target, stop)),
+    );
   else if (source && isImage(path) && typeof ClipboardItem !== "undefined")
-    add("copy_image", copy, !inside, () => void copyImage(target));
-  add("copy_relative", copy, !inside, () => copyText(path));
-  add("copy_full", copy, false, () => copyText(target.full));
+    add(
+      "copy_image",
+      copy,
+      !inside,
+      own((stop) => copyImage(target, stop)),
+    );
+  add(
+    "copy_relative",
+    copy,
+    !inside,
+    own((stop) => copyText(path, stop)),
+  );
+  add(
+    "copy_full",
+    copy,
+    false,
+    own((stop) => copyText(target.full, stop)),
+  );
   return list;
+}
+
+/** The menu's rows. They mount when the menu opens, and follow a tree that arrives while it is open. */
+function FileMenuRows({ target }: { target: () => FileTarget }) {
+  return fileActions(target()).map((action) => (
+    <ContextMenuItem key={action.id} disabled={action.disabled} onSelect={action.run}>
+      <span className="flex size-4 shrink-0 items-center justify-center text-muted-foreground [&>svg]:size-4">
+        {action.icon}
+      </span>
+      {action.label}
+    </ContextMenuItem>
+  ));
 }
 
 /** The right-click menu of a file link. It also opens with the Menu key and Shift+F10. */
@@ -303,9 +379,8 @@ export function FileLinkMenu({
   target: () => FileTarget;
   children: React.ReactElement;
 }) {
-  const [actions, setActions] = React.useState<FileAction[]>([]);
   return (
-    <ContextMenu onOpenChange={(open) => open && setActions(fileActions(target()))}>
+    <ContextMenu>
       <ContextMenuTrigger
         asChild
         onKeyDown={(e) => {
@@ -327,14 +402,7 @@ export function FileLinkMenu({
         {children}
       </ContextMenuTrigger>
       <ContextMenuContent className="min-w-52">
-        {actions.map((action) => (
-          <ContextMenuItem key={action.id} disabled={action.disabled} onSelect={action.run}>
-            <span className="flex size-4 shrink-0 items-center justify-center text-muted-foreground [&>svg]:size-4">
-              {action.icon}
-            </span>
-            {action.label}
-          </ContextMenuItem>
-        ))}
+        <FileMenuRows target={target} />
       </ContextMenuContent>
     </ContextMenu>
   );

@@ -4856,6 +4856,7 @@
   "shared.file.too_large": "Файл завеликий. Обмеження — {limit} МБ.",
   "shared.file.copying": "Отримання {name}… {percent}",
   "shared.file.outside": "Цей файл розташований поза текою проєкту.",
+  "shared.file.tree_failed": "Не вдалося завантажити файли проєкту.",
   "shared.agent.open_file": "Відкрити {path}",
   "shared.agent.open_file_local_hint": "Натисніть, щоб відкрити. ⌘-натискання показує файл у Finder.",
   "shared.agent.open_file_failed": "Не вдалося відкрити {path}",

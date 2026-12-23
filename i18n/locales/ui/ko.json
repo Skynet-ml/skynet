@@ -4856,6 +4856,7 @@
   "shared.file.too_large": "파일이 너무 큽니다. 최대 {limit}MB입니다.",
   "shared.file.copying": "{name} 가져오는 중… {percent}",
   "shared.file.outside": "이 파일은 프로젝트 폴더 밖에 있습니다.",
+  "shared.file.tree_failed": "프로젝트 파일을 불러오지 못했습니다.",
   "shared.agent.open_file": "{path} 열기",
   "shared.agent.open_file_local_hint": "클릭하면 열립니다. ⌘-클릭하면 Finder에서 보여 줍니다.",
   "shared.agent.open_file_failed": "{path}을(를) 열 수 없습니다",

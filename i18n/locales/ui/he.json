@@ -4913,6 +4913,7 @@
   "shared.file.too_large": "הקובץ גדול מדי. המגבלה היא {limit} MB.",
   "shared.file.copying": "מביאים את {name}… {percent}",
   "shared.file.outside": "הקובץ נמצא מחוץ לתיקיית הפרויקט.",
+  "shared.file.tree_failed": "לא ניתן לטעון את קובצי הפרויקט.",
   "shared.agent.open_file": "פתיחת {path}",
   "shared.agent.open_file_local_hint": "לחיצה פותחת. ⌘-לחיצה מציגה ב-Finder.",
   "shared.agent.open_file_failed": "לא ניתן לפתוח את {path}",

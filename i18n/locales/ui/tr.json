@@ -4856,6 +4856,7 @@
   "shared.file.too_large": "Bu dosya çok büyük. Sınır {limit} MB.",
   "shared.file.copying": "{name} alınıyor… {percent}",
   "shared.file.outside": "Bu dosya proje klasörünün dışında.",
+  "shared.file.tree_failed": "Projenin dosyaları yüklenemedi.",
   "shared.agent.open_file": "{path} dosyasını aç",
   "shared.agent.open_file_local_hint": "Açmak için tıklayın. Finder'da göstermek için ⌘-tıklayın.",
   "shared.agent.open_file_failed": "{path} açılamadı",

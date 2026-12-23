@@ -4856,6 +4856,7 @@
   "shared.file.too_large": "این فایل خیلی بزرگ است. حد مجاز {limit} مگابایت است.",
   "shared.file.copying": "در حال دریافت {name}… {percent}",
   "shared.file.outside": "این فایل بیرون از پوشه پروژه است.",
+  "shared.file.tree_failed": "فایل‌های پروژه بارگیری نشدند.",
   "shared.agent.open_file": "باز کردن {path}",
   "shared.agent.open_file_local_hint": "برای باز کردن کلیک کنید. ⌘-کلیک برای نمایش در Finder.",
   "shared.agent.open_file_failed": "باز کردن {path} ممکن نشد",

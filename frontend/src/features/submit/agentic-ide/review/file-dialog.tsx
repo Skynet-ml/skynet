@@ -5,7 +5,7 @@ import { Dialog as DialogPrimitive } from "radix-ui";
 
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
-import type { FileTarget } from "@/shared/ui/agent/file-actions";
+import { ownClipboard, type FileTarget } from "@/shared/ui/agent/file-actions";
 import { FileLinkContext, type FileLinks } from "@/shared/ui/agent/markdown-media";
 import { CopyGlyph, useCopyToClipboard } from "@/shared/ui/copy-button";
 import {
@@ -42,7 +42,8 @@ export interface OpenedFile {
  *
  * Args:
  *   shown: The file to show, or null while closed.
- *   file: Its content and state; null for a path outside the project.
+ *   file: Its content and state; null for a path that is not in the project.
+ *   treeFailed: The project's files did not load, so a null `file` can still be in the project.
  *   target: The file behind the path, for its actions.
  *   links: Opens the links of rendered Markdown in this dialog.
  *   onOpenInPanel: Moves the file to a panel tab; null when the panel cannot show it.
@@ -51,6 +52,7 @@ export interface OpenedFile {
 export function FileDialog({
   shown,
   file,
+  treeFailed,
   target,
   links,
   onOpenInPanel,
@@ -58,6 +60,7 @@ export function FileDialog({
 }: {
   shown: OpenedFile | null;
   file: RepoFile | null;
+  treeFailed: boolean;
   target: FileTarget | null;
   links: FileLinks;
   onOpenInPanel: (() => void) | null;
@@ -91,6 +94,7 @@ export function FileDialog({
             key={`${shown.path}:${shown.line}`}
             shown={shown}
             file={file}
+            treeFailed={treeFailed}
             target={target}
             links={links}
             onOpenInPanel={onOpenInPanel}
@@ -104,12 +108,14 @@ export function FileDialog({
 function FileCard({
   shown,
   file,
+  treeFailed,
   target,
   links,
   onOpenInPanel,
 }: {
   shown: OpenedFile;
   file: RepoFile | null;
+  treeFailed: boolean;
   target: FileTarget;
   links: FileLinks;
   onOpenInPanel: (() => void) | null;
@@ -179,7 +185,10 @@ function FileCard({
             </ToolButton>
           )}
           {readable && (
-            <ToolButton label={msg("shared.file.copy_text")} onClick={() => void copy(file.after)}>
+            <ToolButton
+              label={msg("shared.file.copy_text")}
+              onClick={() => void ownClipboard(async () => void (await copy(file.after)))}
+            >
               <CopyGlyph copied={copied} />
             </ToolButton>
           )}
@@ -231,7 +240,9 @@ function FileCard({
             </div>
           </FileLinkContext.Provider>
         ) : (
-          <p className="p-6 text-[13px] text-muted-foreground">{msg("shared.file.outside")}</p>
+          <p className="p-6 text-[13px] text-muted-foreground">
+            {msg(treeFailed ? "shared.file.tree_failed" : "shared.file.outside")}
+          </p>
         )}
       </div>
     </>

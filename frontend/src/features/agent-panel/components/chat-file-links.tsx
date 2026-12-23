@@ -65,7 +65,7 @@ export function ChatFileLinks({
         local: true,
         canOpen: () => true,
         open: (path, line, reveal) => {
-          if (host && !reveal) host.open(path, line);
+          if (host) host.open(path, line, reveal);
           else openInDefaultApp(folder, path, reveal);
         },
         target: (raw) => {

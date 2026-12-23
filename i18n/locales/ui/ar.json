@@ -4856,6 +4856,7 @@
   "shared.file.too_large": "هذا الملف كبير جدًا. الحد الأقصى {limit} ميغابايت.",
   "shared.file.copying": "جارٍ جلب {name}… {percent}",
   "shared.file.outside": "هذا الملف خارج مجلد المشروع.",
+  "shared.file.tree_failed": "تعذر تحميل ملفات المشروع.",
   "shared.agent.open_file": "فتح {path}",
   "shared.agent.open_file_local_hint": "انقر للفتح. ⌘-انقر للعرض في Finder.",
   "shared.agent.open_file_failed": "تعذّر فتح {path}",

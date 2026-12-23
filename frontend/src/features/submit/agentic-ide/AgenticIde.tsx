@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { toast } from "react-toastify";
 
 import {
   queueAgentPrompt,
@@ -55,7 +56,7 @@ const SAVE_TABS_MS = 600;
 type RepoRead = { text: string } | { issue: "binary" | "too_large" | "missing" };
 const NO_READS: ReadonlyMap<string, RepoRead | null> = new Map();
 const NO_FILES: readonly string[] = [];
-const NO_TREE = { files: NO_FILES, settled: false };
+const NO_TREE = { files: NO_FILES, settled: false, failed: false };
 // Each chat keeps its own pane open state while the app runs; a chat not seen yet starts closed.
 const paneOpenByChat = new Map<string, boolean>();
 // The chats whose pane already opened by itself on the agent's first change.
@@ -151,19 +152,27 @@ function useRepoReads(
  * Returns:
  *   files: the file paths, sorted; none while the tree loads or when it fails.
  *   settled: the tree arrived or failed.
+ *   failed: the tree did not load.
  */
-function useRepoTree(repo: RepoSource | null): { files: readonly string[]; settled: boolean } {
+function useRepoTree(repo: RepoSource | null): {
+  files: readonly string[];
+  settled: boolean;
+  failed: boolean;
+} {
   const [tree, setTree] = React.useState<{
     repo: RepoSource | null;
     files: readonly string[];
     settled: boolean;
-  }>({ repo, files: NO_FILES, settled: false });
+    failed: boolean;
+  }>({ repo, ...NO_TREE });
   React.useEffect(() => {
     if (!repo) return;
     let live = true;
     repo.tree.then(
-      (index) => live && setTree({ repo, files: [...index.files].sort(), settled: true }),
-      () => live && setTree({ repo, files: NO_FILES, settled: true }),
+      (index) =>
+        live &&
+        setTree({ repo, files: [...index.files].sort(), settled: true, failed: false }),
+      () => live && setTree({ repo, files: NO_FILES, settled: true, failed: true }),
     );
     return () => {
       live = false;
@@ -342,7 +351,7 @@ export function AgenticIde({
     [basePaths, opened, texts],
   );
   const { reads, retry } = useRepoReads(repo, readPaths);
-  const { files: treePaths, settled: treeSettled } = useRepoTree(repo);
+  const { files: treePaths, settled: treeSettled, failed: treeFailed } = useRepoTree(repo);
   // The base the draft changes: "" for a file the repository cannot give as text.
   // A failed or unreadable ascent.toml read maps to undefined: the repository
   // may have the file, so the Metric screen must not hold on it (SKY-693).
@@ -562,12 +571,22 @@ export function AgenticIde({
     setMark(line === null ? null : { path, line });
     openPaneTab({ kind: "file", ref: path, preview: false });
   }, []);
-  const openLink = (raw: string, line: number | null) => {
+  // A panel click from before the tree arrives. It waits, because only the tree
+  // tells whether the panel can show the file; a newer click takes its place.
+  const [waiting, setWaiting] = React.useState<{
+    repo: RepoSource;
+    raw: string;
+    line: number | null;
+  } | null>(null);
+  const openLink = (raw: string, line: number | null, reveal = false) => {
+    setWaiting(null);
+    if (reveal && folder) return openInDefaultApp(folder, raw, true);
     const { path, inside } = resolve(raw);
     if (readDevicePrefs().fileLinkTarget === "panel") {
       if (inside && known.has(path)) return showInPanel(path, line);
+      if (repo && !treeSettled) return setWaiting({ repo, raw, line });
       // The panel lists no ignored or outside file, but the Mac can still open it.
-      if (folder && treeSettled && window.skynetDesktop?.openFile)
+      if (folder && !treeFailed && window.skynetDesktop?.openFile)
         return openInDefaultApp(folder, raw);
     }
     setLink({ raw, line });
@@ -578,12 +597,19 @@ export function AgenticIde({
   React.useEffect(() => {
     newest.current = { openLink, fileTarget };
   });
+  React.useEffect(() => {
+    // Another project never gets the click.
+    if (!waiting || waiting.repo !== repo) return;
+    if (treeSettled) return newest.current.openLink(waiting.raw, waiting.line);
+    const id = toast.loading(msg("submit.agentic_ide.loading_file"));
+    return () => toast.dismiss(id);
+  }, [waiting, repo, treeSettled]);
   const linkHost = React.useMemo<FileLinkHost>(
     () => ({
       folder,
       has: (raw) => known.has(resolve(raw).path),
       canOpen: (raw) => repo !== null || known.has(resolve(raw).path),
-      open: (raw, line) => newest.current.openLink(raw, line),
+      open: (raw, line, reveal) => newest.current.openLink(raw, line, reveal),
       target: (raw) => newest.current.fileTarget(raw),
     }),
     [folder, known, resolve, repo],
@@ -600,18 +626,26 @@ export function AgenticIde({
     if (linkedPath !== null) openFile(linkedPath);
     // Only a new path reads: `openFile` changes with each read, and a failed one must not loop.
   }, [linkedPath]);
+  // Without the tree, a path in a hosted sandbox can be a file of the project.
+  const unresolved =
+    linked && !linked.inside && repo !== null && folder === null ? linked.path : null;
   const linkedFile = React.useMemo((): RepoFile | null => {
-    if (linkedPath === null) return null;
+    if (linkedPath === null)
+      return unresolved !== null && !treeSettled
+        ? { path: unresolved, before: "", after: "", loading: true }
+        : null;
     const listed = paneFiles.find((f) => f.path === linkedPath);
     if (listed) return listed;
     const none = { path: linkedPath, before: "", after: "" };
     if (!repo) return { ...none, issue: "missing" };
     const read = reads.get(linkedPath);
-    if (read === undefined) return { ...none, loading: true };
+    // Until the tree arrives, a link in a file can still name another path.
+    if (read === undefined || (!treeSettled && !known.has(linkedPath)))
+      return { ...none, loading: true };
     if (read === null) return { ...none, issue: "unreadable" };
     if ("issue" in read) return { ...none, issue: read.issue };
     return { ...none, before: read.text, after: read.text };
-  }, [linkedPath, paneFiles, repo, reads]);
+  }, [linkedPath, unresolved, treeSettled, known, paneFiles, repo, reads]);
   const linkedFrom = linkedPath === null ? undefined : dirName(linkedPath);
   const dialogLinks: FileLinks = {
     local: folder !== null && typeof window !== "undefined" && !!window.skynetDesktop?.openFile,
@@ -1023,6 +1057,7 @@ export function AgenticIde({
       <FileDialog
         shown={linked && link ? { ...linked, line: link.line } : null}
         file={linkedFile}
+        treeFailed={unresolved !== null && treeFailed}
         target={link && fileTarget(link.raw, link.from)}
         links={dialogLinks}
         onOpenInPanel={

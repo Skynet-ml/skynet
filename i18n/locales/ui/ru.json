@@ -4856,6 +4856,7 @@
   "shared.file.too_large": "Файл слишком большой. Предел — {limit} МБ.",
   "shared.file.copying": "Загрузка {name}… {percent}",
   "shared.file.outside": "Этот файл находится вне папки проекта.",
+  "shared.file.tree_failed": "Не удалось загрузить файлы проекта.",
   "shared.agent.open_file": "Открыть {path}",
   "shared.agent.open_file_local_hint": "Нажмите, чтобы открыть. ⌘-нажатие показывает файл в Finder.",
   "shared.agent.open_file_failed": "Не удалось открыть {path}",

@@ -4856,6 +4856,7 @@
   "shared.file.too_large": "このファイルは大きすぎます。上限は {limit} MB です。",
   "shared.file.copying": "{name} を取得中… {percent}",
   "shared.file.outside": "このファイルはプロジェクトフォルダの外にあります。",
+  "shared.file.tree_failed": "プロジェクトのファイルを読み込めませんでした。",
   "shared.agent.open_file": "{path} を開く",
   "shared.agent.open_file_local_hint": "クリックで開きます。⌘-クリックで Finder に表示します。",
   "shared.agent.open_file_failed": "{path} を開けませんでした",

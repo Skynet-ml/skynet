@@ -4856,6 +4856,7 @@
   "shared.file.too_large": "Este arquivo é grande demais. O limite é {limit} MB.",
   "shared.file.copying": "Obtendo {name}… {percent}",
   "shared.file.outside": "Este arquivo está fora da pasta do projeto.",
+  "shared.file.tree_failed": "Não foi possível carregar os arquivos do projeto.",
   "shared.agent.open_file": "Abrir {path}",
   "shared.agent.open_file_local_hint": "Clique para abrir. ⌘-clique para mostrar no Finder.",
   "shared.agent.open_file_failed": "Não foi possível abrir {path}",

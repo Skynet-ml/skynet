@@ -225,29 +225,33 @@ async function chat(
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  await React.act(async () =>
-    root.render(
-      <SessionProvider session={null}>
-        <WizardStateProvider>
-          <AgenticIde
-            chat={
-              <ChatFileLinks folder={folder} messages={messages}>
-                <MessageMarkdown content={content} />
-              </ChatFileLinks>
-            }
-            texts={texts}
-            repo={repo}
-            busy={false}
-            onWrite={() => {}}
-          />
-        </WizardStateProvider>
-        <ToastContainer />
-      </SessionProvider>,
-    ),
-  );
-  await flush();
+  const show = async (repo: RepoSource | null) => {
+    await React.act(async () =>
+      root.render(
+        <SessionProvider session={null}>
+          <WizardStateProvider>
+            <AgenticIde
+              chat={
+                <ChatFileLinks folder={folder} messages={messages}>
+                  <MessageMarkdown content={content} />
+                </ChatFileLinks>
+              }
+              texts={texts}
+              repo={repo}
+              busy={false}
+              onWrite={() => {}}
+            />
+          </WizardStateProvider>
+          <ToastContainer />
+        </SessionProvider>,
+      ),
+    );
+    await flush();
+  };
+  await show(repo);
   return {
     container,
+    show,
     link: (text: string) =>
       [
         ...container.querySelectorAll<HTMLElement>(".md-root .md-file-link button, .md-root a"),
@@ -572,4 +576,282 @@ void test("a chat with only attached files opens and downloads their text", asyn
   await click(page.link("out/notes.txt"));
   await until(() => dialog()?.textContent?.includes("hi"), "the attached text shows");
   await page.unmount();
+});
+
+/** A promise that the test settles. */
+function held<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (err: Error) => void;
+  const promise = new Promise<T>((yes, no) => ((resolve = yes), (reject = no)));
+  promise.catch(() => undefined);
+  return { promise, resolve, reject };
+}
+const menu = async (page: Awaited<ReturnType<typeof chat>>, name: string, action: string) => {
+  await fire(page.link(name), "contextmenu");
+  await choose(action);
+};
+/** The toasts that stay: jsdom runs no exit animation, so a closed toast is one that leaves. */
+const openToasts = () =>
+  [...document.querySelectorAll<HTMLElement>(".Toastify__toast")]
+    .filter((el) => !/exit/.test(el.className))
+    .map((el) => el.textContent);
+/** Answer `slow` only when the test says so, or when the reader stops it. */
+function slowFile(slow: string) {
+  const gate = held<void>();
+  answer = (signal) =>
+    decodeURIComponent(fetches.at(-1)!).endsWith(slow)
+      ? new Promise((resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(signal.reason as Error));
+          void gate.promise.then(() => resolve(new Response("slow")));
+        })
+      : Promise.resolve(new Response("fast"));
+  return async () => {
+    gate.resolve();
+    await flush();
+  };
+}
+
+void test("the newest Copy file wins over an older one that is still on its way", async () => {
+  window.skynetDesktop = mac;
+  const release = slowFile("src/a.py");
+  const page = await chat("`src/a.py` `docs/plan.md`", hosted);
+  await menu(page, "src/a.py", "Copy file");
+  await menu(page, "docs/plan.md", "Copy file");
+  await release();
+  assert.deepEqual(calls, [["received", "plan.md", "fast"]]);
+  await until(() => toasts().includes("File copied"), "the newest copy says so");
+  assert.deepEqual(openToasts(), ["File copied"], "the replaced copy ends without a message");
+  await page.unmount();
+});
+
+void test("Copy path and Copy image win over an older copy that is still on its way", async () => {
+  window.skynetDesktop = mac;
+  let release = slowFile("src/a.py");
+  let page = await chat("`src/a.py` `docs/plan.md`", hosted);
+  await menu(page, "src/a.py", "Copy file");
+  await menu(page, "docs/plan.md", "Copy relative path");
+  await release();
+  assert.deepEqual([calls, copied], [[], ["docs/plan.md"]]);
+  assert.deepEqual(openToasts(), []);
+  await page.unmount();
+  delete window.skynetDesktop;
+
+  copied = [];
+  (globalThis as { ClipboardItem?: unknown }).ClipboardItem = FakeClipboardItem;
+  release = slowFile("img/logo.png");
+  page = await chat("`img/logo.png` `docs/plan.md`", hosted);
+  await menu(page, "img/logo.png", "Copy image");
+  await menu(page, "docs/plan.md", "Copy full path");
+  await release();
+  assert.deepEqual([copiedImages, copied], [[], ["o/r/docs/plan.md"]]);
+  assert.deepEqual(openToasts(), []);
+  await page.unmount();
+});
+
+void test("a copy that the Mac already writes ends before the next one, without a message", async () => {
+  const gate = held<void>();
+  window.skynetDesktop = {
+    ...mac,
+    copyFile: async (...args: unknown[]) => {
+      await gate.promise;
+      calls.push(["copy", ...args]);
+      return true;
+    },
+  } as unknown as Desktop;
+  setDevicePrefs({ fileLinkTarget: "dialog" });
+  const page = await chat("`src/a.py`", local, { folder: FOLDER });
+  await menu(page, "src/a.py", "Copy file");
+  await click(page.link("src/a.py"));
+  await until(() => inDialog("Copy contents"), "the text shows");
+  await click(inDialog("Copy contents")!);
+  assert.deepEqual(copied, [], "the text waits for the write that runs");
+  gate.resolve();
+  await flush();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(copied, [TEXT["src/a.py"]]);
+  assert.deepEqual(openToasts(), []);
+  await page.unmount();
+});
+
+void test("a newest copy that fails says so, and no older copy takes its place", async () => {
+  window.skynetDesktop = mac;
+  const release = slowFile("src/a.py");
+  const slow = answer;
+  answer = (signal) =>
+    fetches.at(-1)!.includes("huge")
+      ? Promise.resolve(new Response("", { status: 500 }))
+      : slow(signal);
+  const page = await chat("`src/a.py` `data/huge.csv`", hosted);
+  await menu(page, "src/a.py", "Copy file");
+  await menu(page, "data/huge.csv", "Copy file");
+  await release();
+  assert.deepEqual(calls, []);
+  await until(() => toasts().includes("Couldn't copy the file"), "the failure shows");
+  assert.deepEqual(openToasts(), ["Couldn't copy the file"]);
+  await page.unmount();
+});
+
+const LOADING = "Loading the file…";
+const OUTSIDE = "This file is outside the project folder.";
+const TREE_FAILED = "Couldn't load the project's files.";
+const SANDBOX = "/vercel/sandbox/app/src/a.py";
+/** A repository whose tree arrives when the test says so. */
+function slowTree(origin = hosted.origin) {
+  const tree = held<Awaited<RepoSource["tree"]>>();
+  return {
+    repo: { ...repoAt(origin), tree: tree.promise },
+    arrive: async () => {
+      tree.resolve(await hosted.tree);
+      await flush();
+    },
+    fail: async () => {
+      tree.reject(new Error("no tree"));
+      await flush();
+    },
+  };
+}
+
+void test("a click before the tree arrives waits, then opens as the setting says", async () => {
+  const { repo, arrive } = slowTree();
+  const page = await chat(`\`${SANDBOX}:12\` \`docs/plan.md\``, repo);
+  await click(page.link("docs/plan.md"));
+  await click(page.link(`${SANDBOX}:12`));
+  assert.ok(!dialog(), "no dialog");
+  assert.deepEqual(openToasts(), [LOADING]);
+  await arrive();
+  await until(() => page.container.querySelector(".cm-ide-line"), "the line is marked");
+  assert.ok(paneTab(page.container, "src/a.py"), "the newest click opens");
+  assert.ok(!paneTab(page.container, "docs/plan.md"), "the older click does not");
+  assert.ok(!dialog(), "no dialog");
+  assert.deepEqual(openToasts(), []);
+  await page.unmount();
+});
+
+void test("the dialog shows loading, not a wrong state, until the tree arrives", async () => {
+  setDevicePrefs({ fileLinkTarget: "dialog" });
+  const { repo, arrive } = slowTree();
+  const page = await chat(`\`${SANDBOX}\``, repo);
+  await click(page.link(SANDBOX));
+  assert.ok(dialog()!.textContent!.includes(LOADING));
+  assert.ok(!dialog()!.textContent!.includes(OUTSIDE));
+  await arrive();
+  await until(() => dialog()!.querySelector(".cm-editor"), "the file shows");
+  await page.unmount();
+});
+
+void test("a tree that fails shows its own error, with both settings", async () => {
+  for (const fileLinkTarget of ["panel", "dialog"] as const) {
+    setDevicePrefs({ fileLinkTarget });
+    const { repo, fail } = slowTree();
+    const page = await chat(`\`${SANDBOX}\``, repo);
+    await click(page.link(SANDBOX));
+    await fail();
+    assert.ok(dialog()?.textContent?.includes(TREE_FAILED), fileLinkTarget);
+    assert.ok(!dialog()!.textContent!.includes(OUTSIDE));
+    assert.deepEqual(openToasts(), []);
+    await page.unmount();
+  }
+});
+
+void test("on the Mac, a click waits for the tree and never opens the default app by mistake", async () => {
+  window.skynetDesktop = mac;
+  for (const end of ["arrive", "fail"] as const) {
+    const tree = slowTree(local.origin);
+    const page = await chat("`src/a.py`", tree.repo, { folder: FOLDER });
+    await click(page.link("src/a.py"));
+    assert.deepEqual(openToasts(), [LOADING]);
+    await tree[end]();
+    if (end === "arrive") assert.ok(paneTab(page.container, "src/a.py"));
+    else await until(() => dialog()?.querySelector(".cm-editor"), "the file itself still reads");
+    assert.deepEqual(calls, []);
+    await page.unmount();
+  }
+});
+
+void test("showing a file in Finder also replaces a click that waits", async () => {
+  window.skynetDesktop = mac;
+  const { repo, arrive } = slowTree(local.origin);
+  const page = await chat("`src/a.py` `docs/plan.md`", repo, { folder: FOLDER });
+  await click(page.link("src/a.py"));
+  await click(page.link("docs/plan.md"), { metaKey: true });
+  await arrive();
+  assert.deepEqual(calls, [["open", FOLDER, "docs/plan.md", true]]);
+  assert.ok(!paneTab(page.container, "src/a.py"));
+  assert.deepEqual(openToasts(), []);
+  await page.unmount();
+});
+
+void test("a click that waits is dropped when the project changes", async () => {
+  const { repo, arrive } = slowTree();
+  const page = await chat("`src/a.py`", repo);
+  await click(page.link("src/a.py"));
+  await page.show(repoAt({ kind: "host", host: "github", repository: "o/other", ref: "main" }));
+  await arrive();
+  assert.ok(!paneTab(page.container, "src/a.py"));
+  assert.ok(!dialog());
+  assert.deepEqual(openToasts(), []);
+  await page.unmount();
+});
+
+void test("an open menu gets its actions when the tree arrives", async () => {
+  const { repo, arrive } = slowTree();
+  const page = await chat(`\`${SANDBOX}\``, repo);
+  await fire(page.link(SANDBOX), "contextmenu");
+  const download = () => items().find((el) => el.textContent!.trim() === "Download")!;
+  assert.ok(download().hasAttribute("data-disabled"));
+  await arrive();
+  assert.ok(!download().hasAttribute("data-disabled"));
+  await page.unmount();
+});
+
+void test("a Markdown link to a file and a line opens it, also with no folder in the path", async () => {
+  const files = ["a.py", "my notes.md", "page.test.tsx"];
+  const root: RepoSource = {
+    ...hosted,
+    tree: Promise.resolve({ children: new Map(), files: new Set(files) }),
+    read: async () => ({ text: TEXT["src/a.py"]! }),
+  };
+  for (const [href, path, line] of [
+    ["a.py:2", "a.py", 2],
+    ["a.py:2:5", "a.py", 2],
+    ["a.py:2-9", "a.py", 2],
+    ["my%20notes.md:3", "my notes.md", 3],
+    ["page.test.tsx:7", "page.test.tsx", 7],
+    ["a.py#L4C2-L9C3", "a.py", 4],
+  ] as const) {
+    const page = await chat(`See [the file](${href}).`, root);
+    await click(page.link("the file"));
+    assert.ok(paneTab(page.container, path), href);
+    const marked = () => page.container.querySelector(".cm-ide-line")?.textContent;
+    await until(marked, `${href} marks a line`);
+    assert.equal(marked(), `x${line} = 1`, href);
+    await page.unmount();
+  }
+});
+
+void test("a link with a URL scheme stays blocked", async () => {
+  for (const href of [
+    "javascript:1",
+    "javascript:alert(1)",
+    "javascript:a.py:2",
+    "JaVaScRiPt:1",
+    "&#32;&#32;javascript:1",
+    "&#1;javascript:1",
+    "java&#9;script:1",
+    "java&#10;script:a.py:2",
+    "%20javascript:1",
+    "vbscript:1",
+    "VBScript:msgbox(1)",
+    "data:text/html,1",
+    "data:1",
+    "DATA:a.py:2",
+    "file:///etc/hosts.conf:2",
+    "file:1",
+    "C:/x/a.py:2",
+  ]) {
+    const page = await chat(`[x](<${href}>)`, hosted);
+    for (const a of page.container.querySelectorAll(".md-root a"))
+      assert.ok(!a.getAttribute("href"), `${href} gives ${a.getAttribute("href")}`);
+    await page.unmount();
+  }
 });

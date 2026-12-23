@@ -180,8 +180,8 @@ export interface FileLinkHost {
   has: (path: string) => boolean;
   /** This page can answer for the path, if only with a notice that it is not there. */
   canOpen: (path: string) => boolean;
-  /** Open the file where Settings > Chat says. */
-  open: (path: string, line: number | null) => void;
+  /** Open the file where Settings > Chat says; `reveal` shows a local file in Finder instead. */
+  open: (path: string, line: number | null, reveal?: boolean) => void;
   target: (path: string) => FileTarget;
 }
 
