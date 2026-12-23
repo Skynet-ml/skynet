@@ -2,6 +2,8 @@ import type { WorkflowSpec } from "@/shared/types/api";
 import type { DataMode, OptimizerChoice } from "@/shared/types/unified-run";
 import type { ProviderNotice, TodoList } from "@/shared/ui/agent/types";
 
+import type { ChatSchedule } from "./chat-schedules";
+
 export type { ProviderNotice, TodoList };
 
 export type { ChatMode } from "@/shared/lib/chat-mode";
@@ -218,11 +220,19 @@ export interface PendingApprovalPayload {
   schedule?: ScheduleApproval;
 }
 
+/** The fields of a schedule that say what runs and when. */
+export type SchedulePlan = Pick<
+  ChatSchedule,
+  "kind" | "interval_seconds" | "rule" | "timezone" | "next_at" | "target" | "prompt"
+>;
+
 export interface ScheduleApproval {
   title: string | null;
   chat_title: string | null;
   this_chat: boolean;
   trust_mode: string;
+  /** What runs and when, as it will be stored; absent for a call that only pauses or deletes. */
+  plan?: SchedulePlan;
 }
 
 /** A local CLI's approval answer, as the backend names T3 Code's decisions. */

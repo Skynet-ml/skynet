@@ -1,7 +1,7 @@
 /*
  * The user's schedules, read from the server once for every card, strip and
- * list on the page. A read every few seconds runs only while something shows
- * them and at least one can still change.
+ * list on the page. While something shows them, a read runs every 10 s while
+ * one is active, else every 60 s.
  */
 
 import * as React from "react";
@@ -36,11 +36,13 @@ interface Store {
   timer: ReturnType<typeof setTimeout> | null;
   /** A read sent before a write can answer after it; its older rows are dropped. */
   writes: number;
+  /** The refresh that starts at the end of this task; all callers until then share it. */
+  next: Promise<void> | null;
 }
 
 const stores: Record<ApiSource, Store> = {
-  local: { state: EMPTY, listeners: new Set(), timer: null, writes: 0 },
-  hosted: { state: EMPTY, listeners: new Set(), timer: null, writes: 0 },
+  local: { state: EMPTY, listeners: new Set(), timer: null, writes: 0, next: null },
+  hosted: { state: EMPTY, listeners: new Set(), timer: null, writes: 0, next: null },
 };
 
 function publish(store: Store, state: SchedulesState) {
@@ -77,10 +79,19 @@ function plan(source: ApiSource) {
   );
 }
 
-/** Read the schedules again now. */
-export async function refreshSchedules(source: ApiSource): Promise<void> {
-  await read(source);
-  plan(source);
+/**
+ * Read the schedules again now. The cards of one chat mount together, so they
+ * share one read. It never shares a read that already runs: that one can miss
+ * what the caller waits for.
+ */
+export function refreshSchedules(source: ApiSource): Promise<void> {
+  const store = stores[source];
+  store.next ??= Promise.resolve().then(async () => {
+    store.next = null;
+    await read(source);
+    plan(source);
+  });
+  return store.next;
 }
 
 /** The user's schedules on one side, current while the component is mounted. */
@@ -127,6 +138,27 @@ async function send(
   return res.status === 204 ? null : ((await res.json()) as ChatSchedule);
 }
 
+/** Send one change of a schedule and show the server's answer at once. */
+async function write(
+  source: ApiSource,
+  id: string,
+  ...request: [method: "POST" | "PATCH" | "DELETE", path: string, body?: ScheduleLimits]
+): Promise<void> {
+  const store = stores[source];
+  try {
+    const next = await send(source, ...request);
+    store.writes += 1;
+    if (store.state.schedules) replace(source, id, next);
+    // No list yet, and the read on its way is now too old to show.
+    else void refreshSchedules(source);
+  } catch (error) {
+    // The page was wrong about the schedule, or the change may still have worked.
+    store.writes += 1;
+    void refreshSchedules(source);
+    throw error;
+  }
+}
+
 export type ScheduleAction = "pause" | "resume" | "stop";
 
 /** Pause, resume or stop a schedule. Stop also ends the turn that runs now. */
@@ -135,7 +167,7 @@ export async function actOnSchedule(
   id: string,
   action: ScheduleAction,
 ): Promise<void> {
-  replace(source, id, await send(source, "POST", `/${encodeURIComponent(id)}/${action}`));
+  await write(source, id, "POST", `/${encodeURIComponent(id)}/${action}`);
 }
 
 /** Change or remove limits; an absent field stays as it is. */
@@ -144,22 +176,23 @@ export async function changeScheduleLimits(
   id: string,
   limits: ScheduleLimits,
 ): Promise<void> {
-  replace(source, id, await send(source, "PATCH", `/${encodeURIComponent(id)}`, limits));
+  await write(source, id, "PATCH", `/${encodeURIComponent(id)}`, limits);
 }
 
 /** Delete a schedule and end the turn that runs now. */
 export async function deleteSchedule(source: ApiSource, id: string): Promise<void> {
-  await send(source, "DELETE", `/${encodeURIComponent(id)}`);
-  replace(source, id, null);
+  await write(source, id, "DELETE", `/${encodeURIComponent(id)}`);
 }
 
-/** Show the server's answer at once; the next read confirms it. */
+/** Put the server's answer in the list; the next read confirms it. */
 function replace(source: ApiSource, id: string, next: ChatSchedule | null) {
   const store = stores[source];
-  store.writes += 1;
-  const schedules = (store.state.schedules ?? []).flatMap((s) =>
-    s.id !== id ? [s] : next ? [next] : [],
-  );
+  const known = store.state.schedules ?? [];
+  const schedules = known.some((s) => s.id === id)
+    ? known.flatMap((s) => (s.id !== id ? [s] : next ? [next] : []))
+    : next
+      ? [...known, next]
+      : known;
   publish(store, { ...store.state, schedules });
   plan(source);
 }

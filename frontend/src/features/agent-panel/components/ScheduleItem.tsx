@@ -4,8 +4,9 @@ import * as React from "react";
 import { toast } from "react-toastify";
 
 import { formatCentsUsd } from "@/features/billing";
-import { scheduleSummary } from "@/features/optimizations/schedule";
+import { browserTimeZone, scheduleSummary } from "@/features/optimizations/schedule";
 import type { ApiSource } from "@/shared/lib/api-route";
+import { CHAT_MODE_LABEL, knownChatMode } from "@/shared/lib/chat-mode";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
@@ -59,12 +60,20 @@ const STATUS_KEYS = {
   ended: "chat_schedule.status.ended",
 } as const satisfies Record<ChatSchedule["status"], MessageKey>;
 
-/** How often the schedule runs, in words. */
-export function repeatText(schedule: ChatSchedule): string {
+/** How often the schedule runs, in words; a rule in another zone than the viewer's names it. */
+export function repeatText(
+  schedule: Pick<ChatSchedule, "kind" | "interval_seconds" | "rule" | "timezone">,
+): string {
   if (schedule.kind === "self_paced") return msg("chat_schedule.self_paced");
   if (schedule.kind === "calendar" && schedule.rule) {
     const { key, params } = scheduleSummary(schedule.rule, getActiveIntlLocale());
-    return formatMsg(key, params);
+    const text = formatMsg(key, params);
+    return schedule.timezone === browserTimeZone()
+      ? text
+      : formatMsg("continuous_tab.schedule.in_zone", {
+          schedule: text,
+          timezone: schedule.timezone,
+        });
   }
   if (schedule.kind === "interval" && schedule.interval_seconds) {
     const { unit, count } = intervalParts(schedule.interval_seconds);
@@ -83,15 +92,37 @@ function moment(iso: string): string {
   });
 }
 
+/** When the next run starts. */
+export function nextText(iso: string): string {
+  return formatMsg("chat_schedule.next", { when: moment(iso) });
+}
+
+/** How often it runs, where, and with which rights. */
+export function ruleText(schedule: ChatSchedule): string {
+  const mode = knownChatMode(schedule.trust_mode);
+  return [
+    repeatText(schedule),
+    schedule.target === "new_chat" ? msg("chat_schedule.new_chat") : null,
+    mode ? CHAT_MODE_LABEL[mode]() : schedule.trust_mode,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** The last error in the viewer's words: the server stores codes and raw errors. */
+function errorText(error: string): string {
+  if (error === "timeout") return msg("chat_schedule.error.timeout");
+  if (error === "interrupted") return msg("chat_schedule.error.interrupted");
+  return msg("chat_schedule.error.other");
+}
+
 /** What the schedule does now: it runs, waits for its next time, or says why it stopped. */
 export function stateText(schedule: ChatSchedule): string {
   if (schedule.running) return msg("chat_schedule.running");
   const reason = scheduleReason(schedule);
   const why = reason ? msg(REASON_KEYS[reason]) : null;
   if (schedule.status !== "active") return why ?? msg(STATUS_KEYS[schedule.status]);
-  const next = schedule.next_at
-    ? formatMsg("chat_schedule.next", { when: moment(schedule.next_at) })
-    : null;
+  const next = schedule.next_at ? nextText(schedule.next_at) : null;
   return [why, next].filter(Boolean).join(" ") || msg("chat_schedule.status.active");
 }
 
@@ -208,22 +239,25 @@ function LimitsForm({
   source: ApiSource;
   onClose: () => void;
 }) {
-  const [maxRuns, setMaxRuns] = React.useState(schedule.max_runs);
-  const [endDay, setEndDay] = React.useState(
-    schedule.ends_at ? toISODate(new Date(schedule.ends_at)) : null,
-  );
-  const [daily, setDaily] = React.useState(schedule.daily_limit_cents);
+  // The values from when the form opened: a run or another device can change the row under it.
+  const [first] = React.useState({
+    maxRuns: schedule.max_runs,
+    endDay: schedule.ends_at ? toISODate(new Date(schedule.ends_at)) : null,
+    daily: schedule.daily_limit_cents,
+  });
+  const [maxRuns, setMaxRuns] = React.useState(first.maxRuns);
+  const [endDay, setEndDay] = React.useState(first.endDay);
+  const [daily, setDaily] = React.useState(first.daily);
   const [saving, setSaving] = React.useState(false);
-  const firstDay = schedule.ends_at ? toISODate(new Date(schedule.ends_at)) : null;
   const repeats = schedule.kind !== "once";
 
   const save = () => {
     setSaving(true);
     // Only what changed goes out: an untouched end keeps its exact time.
     changeScheduleLimits(source, schedule.id, {
-      ...(maxRuns !== schedule.max_runs ? { max_runs: maxRuns } : {}),
-      ...(endDay !== firstDay ? { ends_at: endDay ? endOfDay(endDay) : null } : {}),
-      ...(daily !== schedule.daily_limit_cents ? { daily_limit_cents: daily } : {}),
+      ...(maxRuns !== first.maxRuns ? { max_runs: maxRuns } : {}),
+      ...(endDay !== first.endDay ? { ends_at: endDay ? endOfDay(endDay) : null } : {}),
+      ...(daily !== first.daily ? { daily_limit_cents: daily } : {}),
     })
       .then(onClose, failed)
       .finally(() => setSaving(false));
@@ -333,19 +367,14 @@ export function ScheduleItem({
           {prompt}
         </p>
       )}
-      <p className="text-xs text-muted-foreground">
-        {repeatText(schedule)}
-        {schedule.target === "new_chat" && ` · ${msg("chat_schedule.new_chat")}`}
-      </p>
+      <p className="text-xs text-muted-foreground">{ruleText(schedule)}</p>
       {!deleted && (
         <>
           {!schedule.running && (
             <p className="text-xs text-foreground/80">{stateText(schedule)}</p>
           )}
           {schedule.last_error && schedule.status !== "active" && (
-            <p dir="auto" className="line-clamp-2 text-xs text-destructive">
-              {schedule.last_error}
-            </p>
+            <p className="text-xs text-destructive">{errorText(schedule.last_error)}</p>
           )}
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="min-w-0 flex-1 basis-48 text-xs tabular-nums text-muted-foreground">

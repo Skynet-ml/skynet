@@ -1087,7 +1087,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // them hanging on a call that never returned. A cloned run arrives filled
   // in, so its agent stays silent until the user writes to it.
   const cloned = searchParams.has("clone");
-  const userSpoke = agent.messages.some((m) => m.role === "user" && !m.hidden);
+  const userSpoke = agent.messages.some((m) => m.role === "user" && !m.hidden && !m.scheduled);
   const backgroundBusy = agent.backgroundBusyCount > 0;
   // A setup pass that moves across screens runs one turn per screen. The
   // chat shows it as one working turn, so it does not end and open again.
@@ -2072,14 +2072,18 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           }
           void store.rename(agent.conversationId, arg);
           return;
-        case "loop":
+        case "loop": {
           if (!arg || setupChat) {
             toast.error(msg("chat_schedule.slash_needed"));
             return;
           }
           // Plain words from the user, so the agent sets the loop up as for any other request.
-          agent.send(formatMsg("chat_schedule.slash_message", { request: arg }));
+          const text = formatMsg("chat_schedule.slash_message", { request: arg });
+          // A send stops the reply that runs, so during one the request waits its turn.
+          if (activeBusy) agent.midTurn.queue(text);
+          else agent.send(text);
           return;
+        }
         case "copy": {
           const last = agent.messages.findLast((m) => m.role === "assistant" && m.content.trim());
           if (!last) return;

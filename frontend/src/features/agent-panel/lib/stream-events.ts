@@ -5,6 +5,7 @@ import type {
   FileChange,
   ProviderNotice,
   ScheduleApproval,
+  SchedulePlan,
   UserInputQuestion,
 } from "./types";
 import type { TodoList, TodoStep } from "@/shared/ui/agent/types";
@@ -37,6 +38,28 @@ function offers(value: unknown): ApprovalOffer[] | undefined {
   return known.length ? known : undefined;
 }
 
+/** What a schedule will run and when, or undefined when a part is missing: the card never guesses a rule. */
+function schedulePlan(fields: Record<string, unknown>): SchedulePlan | undefined {
+  const { kind, rule } = fields;
+  const prompt = text(fields.prompt);
+  const seconds = num(fields.interval_seconds);
+  const known =
+    kind === "once" ||
+    kind === "self_paced" ||
+    (kind === "interval" && seconds !== null) ||
+    (kind === "calendar" && typeof rule === "object" && rule !== null);
+  if (!known || !prompt) return undefined;
+  return {
+    kind,
+    interval_seconds: seconds,
+    rule: (rule as SchedulePlan["rule"]) ?? null,
+    timezone: text(fields.timezone) ?? "UTC",
+    next_at: text(fields.next_at) ?? null,
+    target: fields.target === "new_chat" ? "new_chat" : "chat",
+    prompt,
+  };
+}
+
 /** The schedule an approval is about, or undefined when the server names none. */
 function scheduleApproval(value: unknown): ScheduleApproval | undefined {
   if (typeof value !== "object" || value === null) return undefined;
@@ -48,6 +71,7 @@ function scheduleApproval(value: unknown): ScheduleApproval | undefined {
         chat_title: text(fields.chat_title) ?? null,
         this_chat: fields.this_chat === true,
         trust_mode: mode,
+        plan: schedulePlan(fields),
       }
     : undefined;
 }

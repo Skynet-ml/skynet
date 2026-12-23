@@ -49,9 +49,9 @@ export interface GeneralistAgentRequest {
   reasoning_effort?: string;
   /** Fast mode for a local CLI model that takes it; the backend drops it elsewhere. */
   fast_mode?: boolean;
-  /** Ultrafast tier on an OpenRouter model that has it; it wins over fast mode. */
   /** The viewer's IANA zone, so "every day at 9" means the user's 9. */
   timezone?: string;
+  /** Ultrafast tier on an OpenRouter model that has it; it wins over fast mode. */
   ultrafast_mode?: boolean;
   /** Client-generated id of this turn; `/agent-steer` messages posted with
    *  it are delivered into the running turn. */

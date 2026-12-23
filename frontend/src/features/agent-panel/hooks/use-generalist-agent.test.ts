@@ -1634,3 +1634,30 @@ test("a reload leaves a failed turn on view with its error", async () => {
     await unmount();
   }
 });
+
+test("/loop during a reply waits its turn and does not stop the reply", async () => {
+  // Runs the panel's own command body: node cannot load the panel itself.
+  const panel = readFileSync(new URL("../components/GeneralistPanel.tsx", import.meta.url), "utf8");
+  const body = /case "loop":([\s\S]*?)\n        case "copy"/.exec(panel)![1]!;
+  const loop = new Function("agent", "arg", "setupChat", "toast", "msg", "formatMsg", "activeBusy", body);
+  const run = (agent: Agent) =>
+    loop(agent, "10m check", false, {}, String, (_: string, p: { request: string }) => `LOOP ${p.request}`, agent.status === "streaming");
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("long task"));
+    await act(() => calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "t" }));
+    await act(() => run(agent()));
+    assert.equal(calls[0]!.handlers.signal.aborted, false);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(agent().midTurn.queued.map((q) => q.text), ["LOOP 10m check"]);
+    await act(() => calls[0]!.handlers.onDone!(done));
+    await act(() => {});
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1]!.req.user_message, "LOOP 10m check");
+    await act(() => calls[1]!.handlers.onDone!(done));
+    await act(() => run(agent()));
+    assert.equal(calls.length, 3);
+  } finally {
+    await unmount();
+  }
+});

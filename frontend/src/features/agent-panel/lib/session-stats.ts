@@ -39,7 +39,7 @@ export function sessionStats(
       cents += m.compaction.cents ?? 0;
     }
     if (m.role === "user") {
-      if (!m.hidden) userMessages++;
+      if (!m.hidden && !m.scheduled) userMessages++;
       continue;
     }
     const calls = (m.toolCalls ?? []).filter((c) => c.tool !== "submit");

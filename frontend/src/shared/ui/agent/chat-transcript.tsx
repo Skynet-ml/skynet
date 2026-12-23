@@ -301,8 +301,9 @@ export function ChatTranscript({
                   stats={agentMsg.stats}
                   createdAt={agentMsg.createdAt}
                   // A CLI that cannot take back turns (T3's Muse) offers no regenerate.
+                  // A schedule's turn has none: a new run would make its prompt the user's own message.
                   onRegenerate={
-                    pair.user && editable
+                    pair.user && !pair.user.msg.scheduled && editable
                       ? () =>
                           pair.user &&
                           handleRegenerate(pair.user.index, pair.user.msg.content)

@@ -62,14 +62,15 @@ export interface ForkPoint {
 }
 
 /**
- * The user messages /fork offers, newest first, with their index. The text is
+ * The user messages /fork offers, newest first, with their index; a schedule's
+ * turn is not one. The text is
  * what the user typed, without the markup of pastes, files and line comments;
  * a message with only a file shows the file's name.
  */
 export function forkPoints(messages: readonly AgentMessage[]): ForkPoint[] {
   const points: ForkPoint[] = [];
   messages.forEach((m, index) => {
-    if (m.role !== "user" || m.hidden) return;
+    if (m.role !== "user" || m.hidden || m.scheduled) return;
     const split = splitPastes(splitLineComments(m.content).rest);
     // The row shows a multi-line message on one line, and typed text collapses
     // its whitespace, so a file name collapses too.

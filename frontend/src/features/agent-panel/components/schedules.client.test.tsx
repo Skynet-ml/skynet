@@ -9,6 +9,7 @@ import { registerHooks } from "node:module";
 import { after, beforeEach, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
+import { formatTemplate } from "@/shared/lib/i18n";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 import type { ChatSchedule } from "../lib/chat-schedules";
@@ -51,6 +52,7 @@ Object.assign(globalThis, {
   },
   Element: dom.window.Element,
   Node: dom.window.Node,
+  NodeFilter: dom.window.NodeFilter,
   MouseEvent: dom.window.MouseEvent,
   getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
   requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(0), 0),
@@ -75,6 +77,9 @@ const { ScheduleCard } = await import("./ScheduleCard");
 const { ScheduleStrip } = await import("./ScheduleStrip");
 const { refreshSchedules } = await import("../lib/chat-schedules-api");
 const { UserBubble } = await import("@/shared/ui/agent/user-bubble");
+const { ChatSourceContext } = await import("./JobSummaryCard");
+const { browserTimeZone } = await import("@/features/optimizations/schedule");
+const { toast } = await import("react-toastify");
 
 const mounted = new Set<{ unmount: () => void }>();
 
@@ -117,11 +122,21 @@ const loop: ChatSchedule = {
 
 let server: ChatSchedule[] = [];
 let sent: Array<{ method: string; path: string; body: unknown }> = [];
+let reads = 0;
+/** A read takes the rows of now and answers after this. */
+let gate: Promise<void> | null = null;
+let refuse = 0;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const { pathname } = new URL(String(input), "https://example.test");
   const method = init?.method ?? "GET";
-  if (method === "GET") return Response.json(server);
+  if (method === "GET") {
+    reads += 1;
+    const answer = Response.json(server);
+    await gate;
+    return answer;
+  }
   sent.push({ method, path: pathname, body: init?.body ? JSON.parse(String(init.body)) : null });
+  if (refuse) return Response.json({ detail: "Not there" }, { status: refuse });
   if (method === "DELETE") {
     server = [];
     return new Response(null, { status: 204 });
@@ -133,7 +148,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 beforeEach(async () => {
   server = [loop];
   sent = [];
+  gate = null;
+  refuse = 0;
   await refreshSchedules("local");
+  reads = 0;
 });
 
 const tick = () => React.act(() => new Promise((r) => setTimeout(r, 30)));
@@ -143,13 +161,16 @@ async function mount(node: React.ReactNode) {
   document.body.append(container);
   const root = createRoot(container);
   mounted.add(root);
-  await React.act(async () => root.render(<TooltipProvider>{node}</TooltipProvider>));
-  await tick();
+  const show = async (next: React.ReactNode) => {
+    await React.act(async () => root.render(<TooltipProvider>{next}</TooltipProvider>));
+    await tick();
+  };
+  await show(node);
   const unmount = async () => {
     mounted.delete(root);
     await React.act(async () => root.unmount());
   };
-  return { container, unmount };
+  return { container, show, unmount };
 }
 
 const button = (root: ParentNode, label: string) =>
@@ -249,5 +270,216 @@ void test("a turn that a schedule started is labelled and is not the user's mess
   );
   assert.ok(container.textContent?.includes("Scheduled: Build check"));
   assert.equal(button(container, "Edit"), undefined);
+  await unmount();
+});
+
+const cardText = async (schedule: ChatSchedule) => {
+  server = [schedule];
+  await refreshSchedules("local");
+  const { container, unmount } = await mount(<ScheduleCard call={call({ schedule })} />);
+  const text = container.textContent ?? "";
+  await unmount();
+  return text;
+};
+const strip = (streaming = false) => (
+  <ScheduleStrip conversationId="c1" streaming={streaming} onOpenChat={() => {}} />
+);
+/** A gate for the reads, and the call that opens it. */
+function closeGate() {
+  let open = () => {};
+  gate = new Promise((resolve) => (open = resolve));
+  return () => {
+    gate = null;
+    open();
+  };
+}
+
+void test("the card and the strip name the permission mode", async () => {
+  const full = { ...loop, trust_mode: "full_access" } as ChatSchedule;
+  assert.match(await cardText(full), /Every 10 minutes · Full access/);
+  const { container, unmount } = await mount(strip());
+  assert.match(container.textContent ?? "", /Every 10 minutes · Full access/);
+  await unmount();
+});
+
+void test("a low balance promises only the next run, not a resume", async () => {
+  const text = await cardText({ ...loop, reason: "balance" } as ChatSchedule);
+  assert.match(text, /The balance is too low\. Add funds; it tries again at the next run\./);
+});
+
+void test("the last error shows as plain words, never as a code", async () => {
+  const paused = { ...loop, status: "paused", reason: "failures" } as ChatSchedule;
+  const late = await cardText({ ...paused, last_error: "timeout" });
+  assert.match(late, /The run took too long and was stopped\./);
+  assert.doesNotMatch(late, /timeout/);
+  assert.match(
+    await cardText({ ...paused, last_error: "interrupted" }),
+    /The run was interrupted\./,
+  );
+  const raw = await cardText({ ...paused, last_error: "HTTP 500: boom" });
+  assert.match(raw, /The run had an error\./);
+  assert.doesNotMatch(raw, /boom/);
+});
+
+void test("an untouched limits form sends nothing after the row changed under it", async () => {
+  const { container, unmount } = await mount(<ScheduleCard call={call({ schedule: loop })} />);
+  await click(button(container, "Change end and limits"));
+  server = [
+    { ...loop, max_runs: 7, ends_at: "2027-01-20T10:00:00Z", daily_limit_cents: 100 },
+  ];
+  await React.act(() => refreshSchedules("local"));
+  await click(button(container, "Save"));
+  assert.deepEqual(sent, [{ method: "PATCH", path: "/chat-schedules/s1", body: {} }]);
+  await unmount();
+});
+
+void test("Pause before the first read answers shows Resume, never Deleted", async () => {
+  const release = closeGate();
+  const { container, unmount } = await mount(
+    <ChatSourceContext.Provider value="hosted">
+      <ScheduleCard call={call({ schedule: loop })} />
+    </ChatSourceContext.Provider>,
+  );
+  await click(button(container, "Pause"));
+  assert.doesNotMatch(container.textContent ?? "", /Deleted/);
+  await React.act(async () => release());
+  await tick();
+  assert.ok(button(container, "Resume"));
+  assert.doesNotMatch(container.textContent ?? "", /Deleted/);
+  await unmount();
+});
+
+void test("a changed schedule that the list does not hold joins it", async () => {
+  server = [];
+  await refreshSchedules("local");
+  const release = closeGate();
+  const { container, unmount } = await mount(<ScheduleCard call={call({ schedule: loop })} />);
+  server = [loop];
+  await click(button(container, "Pause"));
+  assert.ok(button(container, "Resume"));
+  await React.act(async () => release());
+  await tick();
+  assert.ok(button(container, "Resume"));
+  await unmount();
+});
+
+void test("a refused action says why and reads the schedules again", async () => {
+  const shown: unknown[] = [];
+  const original = toast.error;
+  toast.error = ((text: unknown) => shown.push(text)) as unknown as typeof toast.error;
+  const { container, unmount } = await mount(strip());
+  try {
+    reads = 0;
+    refuse = 404;
+    server = [];
+    await click(button(container, "Pause"));
+    assert.deepEqual(shown, ["Not there"]);
+    assert.equal(reads, 1);
+    assert.equal(container.textContent, "");
+  } finally {
+    toast.error = original;
+    await unmount();
+  }
+});
+
+void test("a calendar rule in another zone names the zone, one in the viewer's does not", async () => {
+  const daily = {
+    ...loop,
+    kind: "calendar",
+    interval_seconds: null,
+    rule: { frequency: "daily", every: 1, time: "09:00", weekdays: [], month_day: null },
+  } as unknown as ChatSchedule;
+  const other = browserTimeZone() === "Asia/Tokyo" ? "Europe/Paris" : "Asia/Tokyo";
+  assert.ok((await cardText({ ...daily, timezone: other })).includes(`(${other})`));
+  const own = browserTimeZone();
+  assert.ok(!(await cardText({ ...daily, timezone: own })).includes(`(${own})`));
+});
+
+void test("Arabic and Hebrew have their own forms for two, few and many", () => {
+  const text = (locale: "ar" | "he", unit: string, count: number) =>
+    formatTemplate(
+      (buildActiveCatalog(locale) as Record<string, string>)[`chat_schedule.every_${unit}`]!,
+      { count },
+      locale,
+    ).replace(/[\u2066-\u2069]/g, "");
+  assert.equal(text("ar", "minutes", 2), "كل دقيقتين");
+  assert.equal(text("ar", "minutes", 3), "كل 3 دقائق");
+  assert.equal(text("ar", "minutes", 11), "كل 11 دقيقة");
+  assert.equal(text("ar", "days", 11), "كل 11 يومًا");
+  // Hebrew has a dual word, so the number itself does not show.
+  for (const unit of ["minutes", "hours", "days"]) {
+    assert.doesNotMatch(text("he", unit, 2), /2/);
+    assert.match(text("he", unit, 3), /3/);
+  }
+});
+
+void test("five cards that mount together share their reads", async () => {
+  const { unmount } = await mount(
+    [1, 2, 3, 4, 5].map((n) => <ScheduleCard key={n} call={call({ schedule: loop })} />),
+  );
+  assert.ok(reads >= 1 && reads <= 2, `${reads} reads`);
+  await unmount();
+});
+
+void test("a read from before a change does not undo it", async () => {
+  const { container, unmount } = await mount(strip());
+  const release = closeGate();
+  const old = refreshSchedules("local");
+  await tick();
+  await click(button(container, "Pause"));
+  await React.act(async () => {
+    release();
+    await old;
+  });
+  assert.ok(button(container, "Resume"));
+  await unmount();
+});
+
+void test("the end of a turn reads the schedules again", async () => {
+  const { show, unmount } = await mount(strip(true));
+  reads = 0;
+  await show(strip(false));
+  assert.equal(reads, 1);
+  await unmount();
+});
+
+void test("the page reads again every 10 seconds while a schedule is active", async () => {
+  const original = globalThis.setTimeout;
+  const polls: Array<() => void> = [];
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    if (ms !== 10_000) return original(fn, ms);
+    polls.push(fn);
+    return original(() => {}, 0);
+  }) as unknown as typeof setTimeout;
+  const { unmount } = await mount(strip());
+  try {
+    reads = 0;
+    assert.ok(polls.length > 0);
+    await React.act(async () => polls.at(-1)!());
+    await tick();
+    assert.equal(reads, 1);
+  } finally {
+    globalThis.setTimeout = original;
+    await unmount();
+  }
+});
+
+void test("the strip says that a schedule needs the user, and why", async () => {
+  server = [{ ...loop, status: "paused", reason: "failures", needs_user: true } as ChatSchedule];
+  await refreshSchedules("local");
+  const { container, unmount } = await mount(strip());
+  const reason = buildActiveCatalog("en")["chat_schedule.reason.failures"]!;
+  assert.ok(container.textContent?.includes(`Needs you · ${reason}`), container.textContent ?? "");
+  await unmount();
+});
+
+void test("the list holds the schedules of all chats", async () => {
+  server = [loop, { ...loop, id: "s2", conversation_id: "c2", title: "Else" }];
+  await refreshSchedules("local");
+  const { container, unmount } = await mount(strip());
+  await click(button(container, buildActiveCatalog("en")["chat_schedule.all"]!));
+  const dialog = document.querySelector("[role=dialog]");
+  assert.ok(dialog?.textContent?.includes("Build check"));
+  assert.ok(dialog?.textContent?.includes("Else"));
   await unmount();
 });

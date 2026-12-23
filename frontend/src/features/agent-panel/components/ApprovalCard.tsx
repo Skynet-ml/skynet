@@ -12,6 +12,7 @@ import { ApprovalChoices, type Option } from "./ApprovalChoices";
 import { ApprovalShell, SEVERITY_STYLES } from "./ApprovalShell";
 import { AutoReviewDeniedRow } from "./AutoReviewDeniedRow";
 import { FolderAccessCard } from "./FolderRequestCard";
+import { nextText, repeatText } from "./ScheduleItem";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { useWizardStateOptional, type SetupSummary } from "../hooks/use-wizard-state";
 import { getToolMeta } from "../lib/tool-meta";
@@ -79,6 +80,9 @@ function LaunchSetupSummary({ summary }: { summary: SetupSummary }) {
 /** The schedule a call is about: its name, the chat it runs in and the rights of its runs. */
 function ScheduleSummary({ schedule }: { schedule: ScheduleApproval }) {
   const mode = knownChatMode(schedule.trust_mode);
+  const { plan } = schedule;
+  // A loop's next run moves with the time of the answer, so only a fixed time shows.
+  const when = plan && (plan.kind === "once" || plan.kind === "calendar") ? plan.next_at : null;
   return (
     <div
       className="mb-1.5 flex flex-col gap-0.5 px-2 pt-1 text-[0.75rem]"
@@ -88,6 +92,22 @@ function ScheduleSummary({ schedule }: { schedule: ScheduleApproval }) {
         <span dir={titleDir(schedule.title)} className="truncate font-medium text-foreground">
           {schedule.title}
         </span>
+      )}
+      {plan && (
+        <>
+          <span className="text-foreground">
+            {repeatText(plan)}
+            {plan.target === "new_chat" && ` · ${msg("chat_schedule.new_chat")}`}
+          </span>
+          {when && <span className="text-foreground">{nextText(when)}</span>}
+          <span
+            dir="auto"
+            tabIndex={0}
+            className="max-h-40 overflow-auto whitespace-pre-wrap break-words text-foreground"
+          >
+            {plan.prompt}
+          </span>
+        </>
       )}
       <span className="truncate text-muted-foreground">
         {schedule.this_chat || !schedule.chat_title

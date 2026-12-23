@@ -11,7 +11,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { chatSchedules, sortSchedules } from "../lib/chat-schedules";
 import { refreshSchedules, useSchedules } from "../lib/chat-schedules-api";
 
-import { ScheduleActions, repeatText, stateText } from "./ScheduleItem";
+import { ScheduleActions, ruleText, stateText } from "./ScheduleItem";
 import { SchedulesDialog } from "./SchedulesDialog";
 
 // More rows would push the composer down; the list of all schedules holds the rest.
@@ -63,15 +63,17 @@ export function ScheduleStrip({
                     <span dir="auto" className="max-w-full truncate font-medium text-foreground">
                       {schedule.title}
                     </span>
+                    <span className="max-w-full truncate text-muted-foreground">
+                      {ruleText(schedule)}
+                    </span>
                     <span
                       className={cn(
                         "max-w-full truncate",
                         schedule.needs_user ? "text-foreground" : "text-muted-foreground",
                       )}
-                      title={repeatText(schedule)}
                     >
                       {schedule.needs_user && !schedule.running
-                        ? msg("chat_schedule.needs_user")
+                        ? `${msg("chat_schedule.needs_user")} · ${stateText(schedule)}`
                         : stateText(schedule)}
                     </span>
                   </span>

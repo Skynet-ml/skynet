@@ -26,6 +26,7 @@ test("sentHistory keeps visible user messages, oldest first, without repeats in 
     { role: "user", content: "   " },
     { role: "user", content: "second" },
     { role: "user", content: "first" },
+    { role: "user", content: "check the build", scheduled: { title: "Build" } },
   ];
   assert.deepEqual(sentHistory(messages), ["first", "second", "first"]);
   assert.deepEqual(sentHistory(undefined), []);

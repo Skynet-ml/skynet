@@ -6,7 +6,6 @@ import { Reorder, useDragControls } from "motion/react";
 import { toast } from "react-toastify";
 import {
   CalendarDots,
-  Clock,
   DotsThree,
   Envelope,
   EnvelopeOpen,
@@ -17,6 +16,7 @@ import {
   PencilSimple,
   PushPin,
   PushPinSlash,
+  Repeat,
   Trash,
 } from "@/shared/ui/icons";
 
@@ -431,7 +431,7 @@ function ConversationRow({
   ) : row.schedule === "needs_user" ? (
     <SidebarRowStatusMark status="question" label={msg("chat_schedule.mark_needs_user")} />
   ) : row.schedule ? (
-    <Clock
+    <Repeat
       role="img"
       aria-label={msg("sidebar.automated")}
       className="size-3.5 text-muted-foreground"
