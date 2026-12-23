@@ -128,9 +128,11 @@ export function backgroundOf(call: AgentToolCall): BackgroundWork {
 export function subagentEnd(call: AgentToolCall): { status: BackgroundState; endedAt: number | null } {
   if (call.payload?.stopped === true) return { status: "stopped", endedAt: call.endedAt };
   if (call.status === "running") return { status: "running", endedAt: null };
+  const { state, endedAt } = backgroundOf(call);
+  // The app closed while the subagent worked: nobody knows its real end, so it did not fail.
+  if (call.status === "error" && state === "lost") return { status: "lost", endedAt };
   if (call.status === "error") return { status: "failed", endedAt: call.endedAt };
   if (call.payload?.background !== true) return { status: "done", endedAt: call.endedAt };
-  const { state, endedAt } = backgroundOf(call);
   return { status: state, endedAt };
 }
 

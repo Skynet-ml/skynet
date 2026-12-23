@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import copy
 import dataclasses
 import hashlib
 import logging
@@ -38,8 +39,7 @@ from uuid import uuid4
 import anyio
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, ValidationError, model_validator
-from sqlalchemy import delete, select, update
-from sqlalchemy.engine import Engine
+from sqlalchemy import Engine, delete, select, update
 from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
@@ -119,7 +119,16 @@ from ...service_gateway.agents.steering import (
     SteerLimitError,
     get_steer_store,
 )
+from ...service_gateway.agents.subagent_runs import (
+    SUBAGENT_BEGAN_EVENT,
+    SUBAGENT_COLLECTED_EVENT,
+    SUBAGENT_NOTICES_EVENT,
+    SubagentNotice,
+    cut_utf16,
+)
 from ...service_gateway.agents.subagents import (
+    SUBAGENT_TOOL,
+    HelperTask,
     StopUnconfirmedError,
     SubagentCatalog,
     SubagentHeadroom,
@@ -127,6 +136,8 @@ from ...service_gateway.agents.subagents import (
     SubagentRouting,
     build_catalog,
     resolve_pick,
+    stored_helpers,
+    stored_notices,
 )
 from ...service_gateway.agents.subagents import get_subagent_stops as get_pi_subagent_stops
 from ...service_gateway.agents.workspace_tools import DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, DRAFT_FILES_FIELD
@@ -158,6 +169,7 @@ from .agent_history import (
     kept_session_index,
     row_activity,
     turn_may_run,
+    unanswered_helpers,
 )
 from .agent_instructions import load_agent_instructions
 from .billing import byok_catalog_for_user
@@ -222,6 +234,8 @@ _WAKE_TOKEN_SECONDS = 900
 # A wake turn runs with no client, so its task needs a reference until it ends.
 _WAKE_TASKS: set[asyncio.Task[Any]] = set()
 
+_MAX_MODEL_TAGS = 8
+
 NEXT_PROMPT_MAX_TURNS = 100
 NEXT_PROMPT_MAX_ACTIONS = 20
 
@@ -233,6 +247,12 @@ class ChatToolCall(BaseModel):
     result: str | None = Field(
         default=None, description="Tool result text, in full. Compaction clears old results near the context window."
     )
+
+
+# One model or CLI that the user tagged in a message, as the model picker lists it.
+class ModelTag(BaseModel):
+    value: str = Field(..., min_length=1, max_length=200, description="The model id, as the model picker sends it.")
+    label: str = Field(..., min_length=1, max_length=200, description="The model's name, as the message shows it.")
 
 
 class ChatTurn(BaseModel):
@@ -456,6 +476,15 @@ class GeneralistAgentRequest(BaseModel):
             "The repository or local folder the chat is about. The server stores it only when this "
             "turn creates the conversation; later turns keep the stored binding. A local folder "
             "binding needs the desktop app and a folder the user picked in it."
+        ),
+    )
+
+    model_tags: list[ModelTag] = Field(
+        default_factory=list,
+        max_length=_MAX_MODEL_TAGS,
+        description=(
+            "The models the user tagged in this message. The chat's model gives each one its part as a "
+            "subagent. The stored turn keeps them."
         ),
     )
 
@@ -1416,6 +1445,7 @@ def _persist_user_turn(
     cards: dict[str, str] | None = None,
     replaced: bool = False,
     copy_bytes: int | None = None,
+    model_tags: list[dict[str, str]] | None = None,
     session: Session | None = None,
 ) -> int:
     """Insert the user's message into ``agent_messages``.
@@ -1437,6 +1467,7 @@ def _persist_user_turn(
             regenerate). The files that only those turns named are deleted.
         copy_bytes: The file copy bytes that the caller already checked
             against the storage quota; None checks the quota here.
+        model_tags: The models the user tagged in the message.
         session: The caller's open session; None opens one and commits it.
 
     Returns:
@@ -1451,6 +1482,8 @@ def _persist_user_turn(
     metadata: dict[str, Any] = {"steer": True} if steer else {}
     if compaction:
         metadata["compaction"] = compaction
+    if model_tags:
+        metadata["model_tags"] = model_tags
     with _write_session(job_store, session) as session:
         if media:
             held = attach_media_to_chat(
@@ -1480,6 +1513,44 @@ def _persist_user_turn(
         session.add(message)
         session.flush()
         return message.id
+
+
+def _chat_helpers(
+    engine: Engine | None, conversation_id: str
+) -> tuple[tuple[HelperTask, ...], tuple[SubagentNotice, ...]]:
+    """Read the finished subagent tasks of a stored chat, and the ends that its main agent did not get.
+
+    Args:
+        engine: The database engine, or ``None`` when the store has none.
+        conversation_id: The chat's id.
+
+    Returns:
+        The tasks and the ends, oldest first; none when the chat cannot be read, so the turn still runs.
+    """
+    if engine is None:
+        return (), ()
+    try:
+        with Session(engine) as session:
+            rows = (
+                session.query(AgentMessageModel.role, AgentMessageModel.tool_calls, AgentMessageModel.router_metadata)
+                .filter(AgentMessageModel.conversation_id == conversation_id)
+                .order_by(AgentMessageModel.created_at, AgentMessageModel.id)
+                .all()
+            )
+    except Exception:
+        logger.exception("Failed to read the chat's finished subagents")
+        return (), ()
+    lost = unanswered_helpers(rows)
+    calls: list[Any] = []
+    told: set[str] = set()
+    for index, row in enumerate(rows):
+        calls += lost.get(index, [])
+        if row.role == "assistant" and isinstance(row.tool_calls, list):
+            calls += row.tool_calls
+        elif row.role == "user" and isinstance(row.router_metadata, dict):
+            told.update(row.router_metadata.get("helper_notices") or ())
+    calls += lost.get(len(rows), [])
+    return stored_helpers(calls), tuple(notice for notice in stored_notices(calls) if notice.call_id not in told)
 
 
 def _free_unnamed_media(session: Session, conversation_id: str, keep: set[str]) -> None:
@@ -2254,6 +2325,25 @@ async def _wrap_with_persistence(
         # at every await, so a second await here would never run.
         await _finish_in_thread(_settle_sync, release, end_activity)
 
+    async def _save_on_user_row(updates: dict[str, Any]) -> None:
+        """Store metadata on the turn's user row while the turn runs; never raise for a failed write.
+
+        Args:
+            updates: The keys to replace.
+        """
+        if user_message_id is None or job_store is None:
+            return
+        try:
+            await _finish_in_thread(_save_late_metadata, job_store, user_message_id, updates)
+        except Exception:
+            logger.exception("Failed to save the turn's subagents on its message")
+
+    async def _save_helpers() -> None:
+        """Keep the turn's subagents on its user row, so they survive a crash before the reply is stored."""
+        if not persisted:
+            helpers = [tool_calls[tid] for tid in tool_order if tool_calls[tid]["tool"] == SUBAGENT_TOOL]
+            await _save_on_user_row({"helpers": copy.deepcopy(helpers)})
+
     async def _do_persist(content: str) -> None:
         """Write the accumulated turn exactly once; never raise.
 
@@ -2313,6 +2403,9 @@ async def _wrap_with_persistence(
             await _finish_in_thread(_persist)
         except Exception:
             logger.exception("Failed to persist assistant turn")
+            return
+        if any(call["tool"] == SUBAGENT_TOOL for call in ordered_tools):
+            await _save_on_user_row({"helpers": None})
 
     try:
         if conversation_id and job_store is not None:
@@ -2359,11 +2452,11 @@ async def _wrap_with_persistence(
                 # A subagent's text is in its card, and commentary is not the reply.
                 if isinstance(chunk, str) and not parent:
                     if data.get("phase") == "commentary":
-                        commentary = _cut_utf16(commentary, cut) + chunk
+                        commentary = cut_utf16(commentary, cut) + chunk
                         _add_narration(narration, chunk, cut, len(tool_order))
                     else:
                         if cut:
-                            assistant_buf[:] = [_cut_utf16("".join(assistant_buf), cut)]
+                            assistant_buf[:] = [cut_utf16("".join(assistant_buf), cut)]
                         assistant_buf.append(chunk)
             elif name == "message_reset":
                 # The text so far prefaced a tool call; salvaging it on a
@@ -2403,6 +2496,21 @@ async def _wrap_with_persistence(
                     except Exception:
                         logger.exception("Failed to save the turn's CLI session index")
                 continue
+            elif name == SUBAGENT_COLLECTED_EVENT:
+                collected = tool_calls.get(str(data.get("id", "")))
+                if collected is not None:
+                    collected["payload"].pop("uncollected", None)
+                    await _save_helpers()
+                continue
+            elif name == SUBAGENT_BEGAN_EVENT:
+                begun = tool_calls.get(str(data.get("id", "")))
+                if begun is not None:
+                    begun["payload"].pop("not_started", None)
+                    await _save_helpers()
+                continue
+            elif name == SUBAGENT_NOTICES_EVENT:
+                await _save_on_user_row({"helper_notices": list(data.get("ids") or ())})
+                continue
             elif name == STEER_APPLIED_EVENT:
                 # The router stored the steer before the agent read it. The
                 # client sends the id back with the turn, so a later compaction
@@ -2430,6 +2538,11 @@ async def _wrap_with_persistence(
                     tool_order.append(tid)
                     if isinstance(parent, str) and parent:
                         child_tools[parent] = child_tools.get(parent, 0) + 1
+                    elif data.get("uncollected"):
+                        tool_calls[tid]["payload"]["uncollected"] = True
+                        if data.get("not_started"):
+                            tool_calls[tid]["payload"]["not_started"] = True
+                        await _save_helpers()
             elif name == "tool_end":
                 tid = str(data.get("id", ""))
                 existing = tool_calls.get(tid)
@@ -2446,6 +2559,8 @@ async def _wrap_with_persistence(
                     payload |= _card_end(data)
                     existing["payload"] = payload
                     _merge_wizard_patch(wizard_state_after, result)
+                    if "uncollected" in payload:
+                        await _save_helpers()
             elif name == "background_end":
                 call_id = str(data.get("id", ""))
                 end = {
@@ -2522,7 +2637,11 @@ async def _wrap_with_persistence(
             # succeeds, so ``done`` often never arrives and the wrapped generator is
             # closed (GeneratorExit / CancelledError). Salvage the turn here when it
             # carries real content; an empty greeting turn writes nothing.
-            if not persisted and (assistant_buf or any(c["status"] in ("done", "error") for c in tool_calls.values())):
+            # A subagent counts while it still runs: its work is in the user's folder.
+            if not persisted and (
+                assistant_buf
+                or any(c["status"] in ("done", "error") or c["tool"] == SUBAGENT_TOOL for c in tool_calls.values())
+            ):
                 # A call the close cut off never ends. Stored as running, a
                 # wizard write locked the reloaded wizard's fields for good.
                 ended_at = int(datetime.now(UTC).timestamp() * 1000)
@@ -2553,20 +2672,6 @@ async def _wrap_with_persistence(
             await _settle()
 
 
-def _cut_utf16(text: str, count: int) -> str:
-    """Drop the last ``count`` UTF-16 units of ``text``, as a replacing ``message_patch`` counts them.
-
-    Args:
-        text: The reply text so far.
-        count: The UTF-16 units that the patch replaces.
-
-    Returns:
-        The text without its replaced tail.
-    """
-    units = text.encode("utf-16-le")
-    return units[: max(0, len(units) - 2 * count)].decode("utf-16-le", errors="ignore")
-
-
 def _add_narration(narration: list[dict[str, Any]], chunk: str, cut: int, tools_before: int) -> None:
     """Add a commentary chunk to the part it belongs to, as the panel's ``appendNarration`` does.
 
@@ -2578,7 +2683,7 @@ def _add_narration(narration: list[dict[str, Any]], chunk: str, cut: int, tools_
     """
     last = narration[-1] if narration else None
     if last is not None and (cut or last["toolsBefore"] == tools_before):
-        last["text"] = _cut_utf16(last["text"], cut) + chunk
+        last["text"] = cut_utf16(last["text"], cut) + chunk
     else:
         narration.append({"text": chunk, "toolsBefore": tools_before})
 
@@ -2679,7 +2784,7 @@ def _add_transcript(call: dict[str, Any] | None, name: str, data: dict[str, Any]
     now = int(datetime.now(UTC).timestamp() * 1000)
     last = entries[-1] if entries else None
     if last is not None and last["kind"] == kind and last["tools"] == tools:
-        last["text"] = _cut_utf16(last["text"], cut) + chunk
+        last["text"] = cut_utf16(last["text"], cut) + chunk
         last["end"] = now
     elif chunk:
         entries.append({"kind": kind, "text": chunk, "at": now, "end": now, "tools": tools})
@@ -3889,6 +3994,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     "conversation_id": conversation_id,
                     "chat_history": [],
                     "media_ids": [],
+                    "model_tags": [],
                     "regenerate": False,
                     "edit_user_text": None,
                 }
@@ -4054,6 +4160,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         cards=req.media_cards,
                         replaced=req.edit_user_text is not None or req.regenerate,
                         copy_bytes=copied,
+                        model_tags=model_tags,
                         session=session,
                     )
                     # The turn names the chat's own copy of each file, in the
@@ -4176,6 +4283,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     ) from error
                 return subagent_routing(catalog)
 
+            model_tags = [tag.model_dump() for tag in req.model_tags]
             subagents = None
             if subagent_catalog is not None:
                 subagents = subagent_routing(subagent_catalog)
@@ -4207,6 +4315,10 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             )
             async with store_lock:
                 conversation_id, title, user_message_id, held_media, keep = await asyncio.to_thread(_setup_turn)
+            if subagents is not None and conversation_id and req.conversation_id:
+                # Read after the turn is stored: an edit deletes the subagents of the turns it replaces.
+                earlier, ended = await asyncio.to_thread(_chat_helpers, engine, conversation_id)
+                subagents = dataclasses.replace(subagents, earlier=earlier, notices=ended)
             if cli_turn and conversation_id and not req.conversation_id and settings.local_mode:
                 # The kept CLI can begin a turn of its own while this first turn still ends, so the wake turn waits here.
                 order = _turn_order_lock(conversation_id)
@@ -4462,6 +4574,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 context_state=context_state,
                 turn_context=turn_context,
                 subagents=subagents,
+                model_tags=model_tags,
                 custom_instructions=custom_instructions,
             ):
                 if event.get("event") == "context_usage":

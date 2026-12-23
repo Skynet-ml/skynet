@@ -5,6 +5,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -14,7 +15,7 @@ from core.api.routers.local_runtime import create_local_runtime_router
 from core.api.tests.conftest import bypass_auth
 from core.config import settings
 from core.local.chat_providers import acp_registry, provider_choices, registry
-from core.local.chat_providers.base import ProviderModel
+from core.local.chat_providers.base import ProviderModel, SignedOutModels
 from core.local.chat_providers.provider_choices import ProviderChoice
 
 
@@ -248,6 +249,25 @@ async def test_models_show_only_installed_and_added(state: Path) -> None:
     rows = await registry.host_cli_models()
     assert {row["provider"]: row["provider_label"] for row in rows} == {"acp:goose": "My Goose", "acp:devin": "Devin"}
     assert provider_choices.load(state)["acp:goose"].label == "My Goose"
+
+
+async def test_the_listing_names_the_signed_out_clis(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A signed-out CLI keeps its rows for the model menu and is named beside them, with the user's label.
+
+    Args:
+        state: The choices file.
+        monkeypatch: Signs the fake CLI out.
+    """
+    assert (await registry.host_cli_listing())[1] == []
+    signed_out = AsyncMock(return_value=SignedOutModels([ProviderModel("m", "Model")]))
+    monkeypatch.setattr(registry.PROVIDERS["claude-code"], "list_models", signed_out)
+    await registry.save_provider("claude-code", enabled=True, label="Work Claude")
+    rows, out = await registry.host_cli_listing()
+    assert rows == await registry.host_cli_models()
+    assert "claude-code/m" in {row["value"] for row in rows}
+    assert out == [{"provider": "claude-code", "provider_label": "Work Claude"}]
+    await registry.save_provider("claude-code", enabled=False, label=None)
+    assert (await registry.host_cli_listing())[1] == []
 
 
 async def test_provider_list_and_registry_search(state: Path) -> None:

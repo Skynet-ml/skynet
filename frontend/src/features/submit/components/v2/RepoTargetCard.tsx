@@ -308,6 +308,10 @@ declare global {
       clisOnHost?: () => Promise<string[]>;
       /** Open a file inside a picked folder; `reveal` shows it in Finder. False when refused. */
       openFile?: (folder: string, file: string, reveal: boolean) => Promise<boolean>;
+      /** Put a file inside a picked folder on the clipboard. False when refused. */
+      copyFile?: (folder: string, file: string) => Promise<boolean>;
+      /** Put a file from another machine on the clipboard. False when refused. */
+      copyReceivedFile?: (name: string, bytes: Uint8Array) => Promise<boolean>;
       /** Show a picked folder in Finder. False when refused. */
       revealFolder?: (folder: string) => Promise<boolean>;
     };

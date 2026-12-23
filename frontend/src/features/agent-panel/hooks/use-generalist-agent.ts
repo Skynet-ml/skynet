@@ -32,7 +32,7 @@ import {
 import { appendNarration } from "@/shared/lib/narration";
 import { isTodoTool } from "@/shared/lib/todo-tools";
 
-import type { AgentMessage, AgentStatus, AgentToolCall } from "@/shared/ui/agent/types";
+import type { AgentMessage, AgentStatus, AgentToolCall, ModelTag } from "@/shared/ui/agent/types";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
 import { keptOriginals } from "@/shared/ui/agent/file-originals";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
@@ -157,7 +157,7 @@ export interface GeneralistAgentState {
   send: (
     message: string,
     wizardStateOverride?: WizardState,
-    options?: { hidden?: boolean; media?: AgentMessage["media"] },
+    options?: { hidden?: boolean } & Pick<AgentMessage, "media" | "modelTags">,
   ) => boolean;
   /** The displayed chat's messages sent mid-turn: steered into the running
    *  turn or queued to run after it. */
@@ -322,6 +322,8 @@ interface PendingRun {
   editUserTurn: { text: string; occurrence: number } | null;
   /** Ids of the stored images, video and audio sent with the message. */
   mediaIds: string[];
+  /** The models the message tags. */
+  modelTags: readonly ModelTag[];
   /** For each sent original, the id of the file card it belongs to (SKY-782). */
   mediaCards: Record<string, string>;
   /** The binding the turn gives the chat when it creates it. */
@@ -1031,6 +1033,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             compaction_summary: run.compactionSummary,
             chat_allowed_tools: [...rt.chatAllowedTools],
             ...(run.mediaIds.length ? { media_ids: run.mediaIds } : {}),
+            ...(run.modelTags.length ? { model_tags: [...run.modelTags] } : {}),
             ...(Object.keys(run.mediaCards).length ? { media_cards: run.mediaCards } : {}),
             ...(!saved && run.workspace ? { workspace: rawWorkspace(run.workspace)! } : {}),
           },
@@ -1589,6 +1592,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       editUserTurn: { text: string; occurrence: number } | null = null,
       compaction: AgentMessage["compaction"] = undefined,
       sentMedia: AgentMessage["media"] = undefined,
+      modelTags: AgentMessage["modelTags"] = undefined,
     ) => {
       // An edit may take a file out of the message; its original stays out too.
       const media = messageMedia(sentMedia, userMessage);
@@ -1608,6 +1612,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         // server does: its summary covers only the turns before this one.
         ...(compaction ? { compaction } : {}),
         ...(media?.length ? { media } : {}),
+        ...(modelTags?.length ? { modelTags } : {}),
       };
       // The window is read with the new message, so a compaction on it sends
       // its summary and none of the turns it summarized; then the message goes.
@@ -1635,6 +1640,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         regenerate,
         editUserTurn,
         mediaIds: media?.map((m) => m.id) ?? [],
+        modelTags: modelTags ?? [],
         mediaCards: Object.fromEntries(
           (media ?? []).flatMap((m) => (m.kind === "document" && m.card ? [[m.id, m.card]] : [])),
         ),
@@ -1683,7 +1689,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     (
       message: string,
       wizardStateOverride?: WizardState,
-      options?: { hidden?: boolean; media?: AgentMessage["media"] },
+      options?: { hidden?: boolean } & Pick<AgentMessage, "media" | "modelTags">,
     ): boolean => {
       const trimmed = message.trim();
       if (!trimmed && !options?.media?.length) return false;
@@ -1705,7 +1711,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         // composer until the compaction ends, so no file is lost. An original
         // (SKY-735) can stay behind: its file goes as text in the queued turn,
         // and its stored copy goes now, as no message names it.
-        if (options?.media?.some((m) => m.kind !== "document")) return false;
+        // The same holds for a turn that tags models.
+        if (options?.modelTags?.length || options?.media?.some((m) => m.kind !== "document")) return false;
         for (const m of options?.media ?? []) void deleteChatMedia(m.id);
         // A hidden send (a wizard Back, a screen kickoff) is not the user's
         // to edit, so it waits on the runtime instead of in the queue.
@@ -1729,6 +1736,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         null,
         undefined,
         options?.media,
+        options?.modelTags,
       );
       return true;
     },
@@ -1772,6 +1780,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         editUserTurn,
         current[messageIndex]?.compaction,
         current[messageIndex]?.media,
+        current[messageIndex]?.modelTags,
       );
       if (rt && held) rt.afterCompact = held;
     },
@@ -1812,6 +1821,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       editUserTurn,
       lastUser.compaction,
       lastUser.media,
+      lastUser.modelTags,
     );
   }, [requestRun, steerQueueFor]);
 

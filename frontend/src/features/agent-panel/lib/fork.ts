@@ -4,13 +4,14 @@
 import { splitLineComments } from "@/shared/ui/agent/line-comments";
 import type { MediaAttachment } from "@/shared/ui/agent/media-attachments";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
-import type { AgentMessage } from "@/shared/ui/agent/types";
+import type { AgentMessage, ModelTag } from "@/shared/ui/agent/types";
 
-/** What a fork opens: the new chat's messages, and the composer's text and media. */
+/** What a fork opens: the new chat's messages, and the composer's text, media and tagged models. */
 export interface ForkSlice {
   history: AgentMessage[];
   draft: string;
   media: readonly MediaAttachment[];
+  modelTags: readonly ModelTag[];
 }
 
 /**
@@ -28,8 +29,14 @@ export function forkSlice(messages: readonly AgentMessage[], index: number): For
       history: messages.slice(0, index).map(withoutCost),
       draft: splitLineComments(target.content).rest,
       media: target.media ?? [],
+      modelTags: target.modelTags ?? [],
     };
-  return { history: messages.slice(0, index + 1).map(withoutCost), draft: "", media: [] };
+  return {
+    history: messages.slice(0, index + 1).map(withoutCost),
+    draft: "",
+    media: [],
+    modelTags: [],
+  };
 }
 
 /**

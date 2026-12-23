@@ -302,6 +302,7 @@ export function dispatchGeneralistEvent(
         ...(data.session_scope === false ? { session_scope: false } : {}),
         ...(text(data.session_warning) ? { session_warning: text(data.session_warning) } : {}),
         ...(offers(data.options) ? { options: offers(data.options) } : {}),
+        ...(text(data.parent_id) ? { parentId: text(data.parent_id) } : {}),
       });
       break;
     case "approval_resolved":
@@ -337,7 +338,9 @@ export function dispatchGeneralistEvent(
     case "user_input_request": {
       const requestId = text(data.request_id);
       const questions = inputQuestions(data.questions);
-      if (requestId && questions.length) handlers.onUserInputRequest?.({ requestId, questions });
+      const parentId = text(data.parent_id);
+      if (requestId && questions.length)
+        handlers.onUserInputRequest?.({ requestId, questions, ...(parentId ? { parentId } : {}) });
       break;
     }
     case "user_input_resolved": {

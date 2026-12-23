@@ -79,8 +79,9 @@ logger = logging.getLogger(__name__)
 # How long a stopped turn holds its lock for a tool thread to see the stop.
 _TOOL_STOP_WAIT_SECONDS = 10.0
 # Tools whose calls in one reply run at the same time. Pi runs a reply's calls one at a time when
-# any of them is another tool. The name is subagents.SUBAGENT_TOOL; that module imports this one.
-CONCURRENT_TOOLS = frozenset({"subagent"})
+# any of them is another tool. ``subagent_tasks`` waits for them, so it must not hold the tool lock.
+# The names are subagents.SUBAGENT_TOOL and SUBAGENT_TASKS_TOOL; that module imports this one.
+CONCURRENT_TOOLS = frozenset({"subagent", "subagent_tasks"})
 _DELIVERED = "Delivered to the user."
 _SUBMIT_NOT_ALONE = (
     "Not delivered: `submit` was called beside other tools, before their results existed. "
