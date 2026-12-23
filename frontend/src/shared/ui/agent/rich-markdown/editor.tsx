@@ -45,7 +45,14 @@ import {
 import { ModelTagLogo } from "../model-tag-token";
 import { modelTagKey, sameTags, type TaggableModel } from "../model-tags";
 import type { ModelTag } from "../types";
-import { normalizeLink, parseMarkdown, schema, serializeMarkdown, serializeTagged } from "./markdown";
+import {
+  normalizeLink,
+  parseMarkdown,
+  parsePasted,
+  schema,
+  serializeMarkdown,
+  serializeTagged,
+} from "./markdown";
 import { markdownInputRules, markdownKeymaps } from "./rules";
 import { EXTERNAL, docModelTokens, modelsLoaded, tagRecordPlugin } from "./tag-records";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
@@ -240,7 +247,7 @@ function parseClipboardText(text: string, $context: { parent: PMNode }, plain: b
     });
     return Slice.maxOpen(Fragment.from(N.paragraph.create(null, parts)));
   }
-  return Slice.maxOpen(parseMarkdown(text).content);
+  return Slice.maxOpen(parsePasted(text).content);
 }
 
 /** Copy a selection as Markdown, as the draft would send it. */
