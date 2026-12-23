@@ -1,8 +1,9 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
 import { SUBSCRIPTION_CLIS } from "@/shared/lib/cli-providers";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { msg } from "@/shared/lib/messages";
 import { CliLogo } from "@/shared/ui/cli-logo";
@@ -13,7 +14,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { updateId } from "../lib/cli-update";
 import type { CliAccount } from "../lib/cli-usage";
-import { readUpdates, subscribeUpdates } from "../lib/update-store";
+import { loadUpdates, readUpdates, subscribeUpdates } from "../lib/update-store";
 
 /** The size of the row icons. */
 const LOGO_SIZE = 14;
@@ -22,9 +23,14 @@ const LOGO_SIZE = 14;
 export function AccountInfo({ tab, account }: { tab: string; account: CliAccount | null }) {
   const { updates } = useSyncExternalStore(subscribeUpdates, readUpdates, readUpdates);
   const version = updates.find((item) => item.id === updateId(tab))?.current;
+  // The card also shows where no Usage panel loads the versions, such as the connect terminal.
+  const missing = !version;
+  useEffect(() => {
+    if (missing && isLocalMode()) void loadUpdates();
+  }, [tab, missing]);
   // "Unknown" is a word of the page's language, so it takes no direction of its own.
   const row = (value: string | null | undefined, dir: "ltr" | "auto") =>
-    value ? { value, dir } : { value: msg("localUsage.unknown") };
+    value ? { value, dir } : { value: msg("localUsage.valueUnknown") };
   const cli = SUBSCRIPTION_CLIS.find((each) => each === tab);
   const logo = cli ? (
     <CliLogo cli={cli} size={LOGO_SIZE} />

@@ -3951,7 +3951,7 @@
   "localUsage.updateManual": "يتوفر {cli} {version}. لتحديثه، شغّل هذا الأمر في الطرفية:",
   "localUsage.updateOther": "يتوفر {cli} {version}. حدّثه بالطريقة التي ثبّته بها.",
   "localUsage.account": "الحساب",
-  "localUsage.unknown": "غير معروف",
+  "localUsage.valueUnknown": "غير معروف",
   "localUsage.cliVersion": "إصدار CLI",
   "localUsage.accountInfo": "تفاصيل الحساب",
   "localUsage.allowAccess": "السماح بالوصول إلى الاستخدام",

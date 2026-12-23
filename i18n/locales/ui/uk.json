@@ -3951,7 +3951,7 @@
   "localUsage.updateManual": "Доступна версія {cli} {version}. Щоб оновити, виконайте цю команду в терміналі:",
   "localUsage.updateOther": "Доступна версія {cli} {version}. Оновіть тим самим способом, яким установлювали.",
   "localUsage.account": "Обліковий запис",
-  "localUsage.unknown": "Невідомо",
+  "localUsage.valueUnknown": "Невідомо",
   "localUsage.cliVersion": "Версія CLI",
   "localUsage.accountInfo": "Дані облікового запису",
   "localUsage.allowAccess": "Дозволити доступ до використання",

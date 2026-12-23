@@ -12,6 +12,7 @@ import { JSDOM } from "jsdom";
 
 import type { CliProvider } from "@/shared/lib/cli-providers";
 import { FULL_TRANSLATION_LOCALES } from "@/shared/lib/locale";
+import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { getActiveIntlLocale, setClientLocale } from "@/shared/lib/runtime-locale";
 import type { CliUpdate, CliUpdateProgress } from "../lib/cli-update";
 import { enumerateHourStarts, providerUsage, type TokenReport } from "../lib/token-usage";
@@ -35,7 +36,7 @@ import {
 const { LocalCliUsagePanel, LocalCliUsageView } = await import("./LocalCliUsagePanel");
 const { CliUpdateButton, CliUpdateNote } = await import("./CliUpdate");
 const { clampSpan, spanBounds } = await import("@/shared/ui/range-picker");
-const { loadUpdates, resetUpdatesForTests } = await import("../lib/update-store");
+const { loadUpdates, readUpdates, resetUpdatesForTests, runUpdate } = await import("../lib/update-store");
 const { resetLogoutsForTests } = await import("../lib/logout-store");
 const { resetSetupsForTests } = await import("../hooks/use-local-cli-usage");
 const { useCliTokenUsage } = await import("../hooks/use-cli-token-usage");
@@ -422,6 +423,17 @@ void describe("LocalCliUsageView", () => {
     // he.json is the base catalog, so the key must be translated there too.
     assert.ok(text("he"));
     assert.notEqual(text("he"), text("en"));
+  });
+
+  void it("has each catalog key once, so no later text replaces an earlier one", () => {
+    const ui = new URL("../../../../../i18n/locales/ui/", import.meta.url);
+    for (const locale of FULL_TRANSLATION_LOCALES) {
+      const keys = [...readFileSync(new URL(`${locale}.json`, ui), "utf8").matchAll(/^ {2}"([^"]+)":/gm)].map(
+        (match) => match[1],
+      );
+      assert.ok(keys.length > 1_000, locale);
+      assert.deepEqual(keys.filter((key, i) => keys.indexOf(key) !== i), [], locale);
+    }
   });
 
   void it("ends no empty-state title with a full stop, in any language", () => {
@@ -1166,7 +1178,7 @@ void describe("LocalCliUsagePanel sign-out", () => {
       Promise.resolve(
         String(input).endsWith("/updates") ? answer() : new Response("", { status: 404 }),
       );
-    const unknown = "localUsage.unknown";
+    const unknown = "localUsage.valueUnknown";
     const rows = (email: string | null, plan: string | null, version: string | null) => [
       ["localUsage.account", email ?? unknown, email && "ltr"],
       ["localUsage.plan", plan ?? unknown, plan && "auto"],
@@ -1198,6 +1210,132 @@ void describe("LocalCliUsagePanel sign-out", () => {
       globalThis.fetch = realFetch;
       resetUpdatesForTests();
     }
+  });
+
+  void it("shows a short word for an unknown value in every language, not the format error", async () => {
+    try {
+      await inDom(async ({ mount }) => {
+        for (const locale of FULL_TRANSLATION_LOCALES) {
+          const catalog = buildActiveCatalog(locale);
+          window.__APP_MESSAGES__ = catalog;
+          await mount(<AccountInfo key={locale} tab="grok" account={null} />);
+          const { act } = await import("react");
+          const icon = document.querySelector<HTMLElement>(`[aria-label="${catalog["localUsage.accountInfo"]}"]`)!;
+          await act(async () => icon.focus());
+          const values = [...document.querySelectorAll('[role="tooltip"] dd')].map((value) => value.textContent!);
+          assert.equal(values.length, 3, locale);
+          for (const value of values) {
+            assert.ok(value.length > 0 && value.length < 25 && !/[{}.]/.test(value), `${locale}: ${value}`);
+          }
+          if (locale === "en") assert.deepEqual(values, ["Unknown", "Unknown", "Unknown"]);
+          assert.match(catalog["localUsage.unknown"]!, /\{cli\}/, "the format error keeps its text");
+        }
+        window.__APP_MESSAGES__ = {};
+        // The catalog is kept outside the window, so read the empty one before the next test.
+        await mount(<AccountInfo tab="grok" account={null} />);
+      });
+    } finally {
+      resetUpdatesForTests();
+    }
+  });
+
+  /** An update from 1.0.0 to 1.1.0 of Codex, whose later checks answer with `after`. */
+  const updateCodex = (after: () => unknown, steps: (page: Page, button: HTMLElement) => Promise<void>) => {
+    const offered: CliUpdate = {
+      id: "codex-cli",
+      current: "1.0.0",
+      latest: "1.1.0",
+      status: "available",
+      automatic: true,
+      manual: null,
+    };
+    let posted = false;
+    return withPanel(
+      "codex",
+      async (page) => {
+        const { act } = await import("react");
+        const button = page.container.querySelector<HTMLElement>('[aria-label="localUsage.update"]')!;
+        button.focus();
+        await page.click("localUsage.update");
+        await act(async () => {});
+        assert.equal(button.getAttribute("aria-label"), "localUsage.updated");
+        await steps(page, button);
+      },
+      (method, path) => {
+        if (path.endsWith("/updates")) return posted ? after() : { updates: [offered] };
+        assert.equal(method, "POST");
+        posted = true;
+        return { status: "updated", bytes: null, total: null, version: "1.1.0", reason: null };
+      },
+    );
+  };
+  const noVersion = (): { updates: CliUpdate[] } => ({
+    updates: [
+      { id: "codex-cli", current: null, latest: null, status: "unknown", automatic: true, manual: null },
+    ],
+  });
+
+  void it("keeps the version of the update when the check after it cannot read one", async () => {
+    await updateCodex(noVersion, async ({ container }) => {
+      assert.equal((await cardRows(container)).rows[2]![1], "1.1.0");
+    });
+  });
+
+  void it("shows the updated version when a check during the update missed the CLI", async () => {
+    const realFetch = globalThis.fetch;
+    let release: (value: Response) => void = () => {};
+    let checks = 0;
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+    globalThis.fetch = (input) => {
+      if (!String(input).endsWith("/updates")) {
+        return Promise.resolve(json({ status: "updated", bytes: null, total: null, version: "1.1.0", reason: null }));
+      }
+      checks += 1;
+      // The first check is slow and answers after the update; the one after the update fails.
+      if (checks > 1) return Promise.resolve(new Response("", { status: 500 }));
+      return new Promise<Response>((resolve) => (release = resolve));
+    };
+    try {
+      await inDom(async () => {
+        Object.assign(window, { __APP_ENV__: { apiUrl: "https://api.example.test", localMode: true } });
+        const slow = loadUpdates();
+        assert.equal(loadUpdates(), slow, "a second reader shares the running check");
+        await runUpdate("codex-cli");
+        assert.equal(checks, 2, "the end of an update starts its own check");
+        release(json({ updates: [{ ...noVersion().updates[0], current: "1.0.0" }] }));
+        await slow;
+        assert.deepEqual(
+          readUpdates().updates.map((item) => [item.id, item.current]),
+          [["codex-cli", "1.1.0"]],
+        );
+      });
+    } finally {
+      globalThis.fetch = realFetch;
+      resetUpdatesForTests();
+    }
+  });
+
+  void it("moves the focus to the selected tab when the check mark goes", async () => {
+    await updateCodex(noVersion, async ({ container }, button) => {
+      const { act } = await import("react");
+      assert.ok(document.activeElement === button);
+      await act(() => new Promise((resolve) => setTimeout(resolve, 2_200)));
+      assert.equal(button.isConnected, false);
+      const tab = container.querySelector('[role="radio"][aria-checked="true"]');
+      assert.ok(tab?.getAttribute("aria-label")?.startsWith("subscription.cli.codex"));
+      assert.ok(document.activeElement === tab, "the selected tab has the focus");
+    });
+  });
+
+  void it("leaves the focus where the user moved it during the check mark", async () => {
+    await updateCodex(noVersion, async ({ container }, button) => {
+      const { act } = await import("react");
+      const other = container.querySelector<HTMLElement>('[aria-label="localUsage.signOut"]')!;
+      await act(async () => other.focus());
+      await act(() => new Promise((resolve) => setTimeout(resolve, 2_200)));
+      assert.equal(button.isConnected, false);
+      assert.ok(document.activeElement === other, "the focus stays");
+    });
   });
 
   void it("updates a CLI on the click, keeps the progress over a remount and shows the result", async () => {

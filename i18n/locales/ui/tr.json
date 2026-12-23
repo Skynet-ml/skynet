@@ -3951,7 +3951,7 @@
   "localUsage.updateManual": "{cli} {version} kullanılabilir. Güncellemek için terminalde bu komutu çalıştırın:",
   "localUsage.updateOther": "{cli} {version} kullanılabilir. Nasıl yüklediyseniz aynı yolla güncelleyin.",
   "localUsage.account": "Hesap",
-  "localUsage.unknown": "Bilinmiyor",
+  "localUsage.valueUnknown": "Bilinmiyor",
   "localUsage.cliVersion": "CLI sürümü",
   "localUsage.accountInfo": "Hesap ayrıntıları",
   "localUsage.allowAccess": "Kullanım erişimine izin ver",

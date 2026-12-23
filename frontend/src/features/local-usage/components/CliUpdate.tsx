@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 
 import { msg } from "@/shared/lib/messages";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
@@ -62,11 +62,13 @@ export function CliUpdateButton({
   update,
   progress,
   onUpdate,
+  buttonRef,
 }: {
   name: string;
   update: CliUpdate | undefined;
   progress: CliUpdateProgress | undefined;
   onUpdate: () => void;
+  buttonRef?: RefObject<HTMLButtonElement | null>;
 }) {
   const running = progress?.status === "running";
   const done = progress?.status === "updated";
@@ -91,6 +93,7 @@ export function CliUpdateButton({
       <TooltipTrigger asChild>
         {/* Not `disabled` while it runs: a disabled button gets no hover, so the progress would not show. */}
         <Button
+          ref={buttonRef}
           size="icon-sm"
           variant="plain"
           aria-label={label}
@@ -192,20 +195,35 @@ export function CliUpdateNote({
   );
 }
 
-/** The update button and note of one Usage tab. Both are empty for a CLI that is not on this Mac. */
-export function useCliUpdate(tab: string, name: string): { button: ReactNode; note: ReactNode } {
+/**
+ * The update button and note of one Usage tab. Both are empty for a CLI that is not on this Mac.
+ * `row` holds the CLI switcher, which takes the focus of a button that goes away.
+ */
+export function useCliUpdate(
+  tab: string,
+  name: string,
+  row: RefObject<HTMLElement | null>,
+): { button: ReactNode; note: ReactNode } {
   const id = updateId(tab);
   const state = useSyncExternalStore(subscribeUpdates, readUpdates, readUpdates);
-  // A result shows until the user leaves the tab. A result that comes after that waits for the next visit.
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  // A success goes after DONE_MS; another result shows until the user leaves the tab.
+  // A result that comes after the user left waits for the next visit.
   useEffect(() => () => clearUpdateResult(id), [id]);
   const update = state.updates.find((item) => item.id === id);
   const progress = state.progress[id];
   const done = progress?.status === "updated";
   useEffect(() => {
     if (!done) return;
-    const timer = setTimeout(() => clearUpdateResult(id), DONE_MS);
+    const timer = setTimeout(() => {
+      // Without this, the focus of the removed button falls back to the top of the page.
+      if (buttonRef.current && document.activeElement === buttonRef.current) {
+        row.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.focus();
+      }
+      clearUpdateResult(id);
+    }, DONE_MS);
     return () => clearTimeout(timer);
-  }, [id, done]);
+  }, [id, done, row]);
   if (!update && !progress) return { button: null, note: null };
   return {
     button: (
@@ -214,6 +232,7 @@ export function useCliUpdate(tab: string, name: string): { button: ReactNode; no
         update={update}
         progress={progress}
         onUpdate={() => void runUpdate(id)}
+        buttonRef={buttonRef}
       />
     ),
     note: <CliUpdateNote name={name} update={update} progress={progress} />,

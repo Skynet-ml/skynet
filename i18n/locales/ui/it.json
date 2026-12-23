@@ -3951,7 +3951,7 @@
   "localUsage.updateManual": "{cli} {version} è disponibile. Per aggiornarlo, esegui questo comando in un terminale:",
   "localUsage.updateOther": "{cli} {version} è disponibile. Aggiornalo nello stesso modo in cui l'hai installato.",
   "localUsage.account": "Account",
-  "localUsage.unknown": "Sconosciuto",
+  "localUsage.valueUnknown": "Sconosciuto",
   "localUsage.cliVersion": "Versione CLI",
   "localUsage.accountInfo": "Dettagli dell'account",
   "localUsage.allowAccess": "Consenti l’accesso all’utilizzo",

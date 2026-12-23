@@ -3951,7 +3951,7 @@
   "localUsage.updateManual": "{cli} {version} 已經推出。要更新，請喺終端機執行呢個指令：",
   "localUsage.updateOther": "{cli} {version} 已經推出。請用返你安裝嗰陣嘅方法更新。",
   "localUsage.account": "帳戶",
-  "localUsage.unknown": "未知",
+  "localUsage.valueUnknown": "未知",
   "localUsage.cliVersion": "CLI 版本",
   "localUsage.accountInfo": "帳戶詳情",
   "localUsage.allowAccess": "允許讀取用量",

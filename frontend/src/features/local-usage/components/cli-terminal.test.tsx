@@ -12,6 +12,7 @@ import type { CliProvider } from "@/shared/lib/cli-providers";
 import { setCodeAppearance } from "@/shared/lib/code-appearance";
 import { setClientLocale } from "@/shared/lib/runtime-locale";
 import { SETUP_POLL_MS, resetSetupsForTests } from "../hooks/use-local-cli-usage";
+import type { CliUpdate } from "../lib/cli-update";
 
 (globalThis as { React?: typeof React }).React = React;
 setClientLocale("en");
@@ -43,6 +44,9 @@ interface Backend {
   lateUrls: number;
   /** Codex sign-in answers that have the URL but not yet the code. */
   lateCodes: number;
+  /** The version checks, and how many times the app read them. */
+  updates: CliUpdate[];
+  updateReads: number;
   /** The usage status of a signed-in CLI. */
   signedInQuota: "ok" | "unknown" | "unavailable";
 }
@@ -90,6 +94,8 @@ async function withSetup(
     folderErrors: {},
     lateUrls: 0,
     lateCodes: 0,
+    updates: [],
+    updateReads: 0,
     signedInQuota: "ok",
   };
   before?.(backend);
@@ -145,7 +151,10 @@ async function withSetup(
         })),
       });
     }
-    if (url.endsWith("/local/cli-usage/updates")) return json({ updates: [] });
+    if (url.endsWith("/local/cli-usage/updates")) {
+      backend.updateReads += 1;
+      return json({ updates: backend.updates });
+    }
     // The panel's cost and token read: no report, so the page shows only the limits.
     if (url.includes("/local/cli-usage/tokens")) {
       return Promise.resolve(new Response("{}", { status: 404 }));
@@ -267,6 +276,7 @@ async function withSetup(
     mock.timers.reset();
     globalThis.fetch = realFetch;
     resetSetupsForTests();
+    resetUpdatesForTests();
     for (const [name, descriptor] of Object.entries(saved)) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);
       else delete (globalThis as Record<string, unknown>)[name];
@@ -274,9 +284,13 @@ async function withSetup(
   }
 }
 
+// Radix picks its layout effect when it loads: with no document, a tooltip could never open here.
+(globalThis as { document?: unknown }).document = new JSDOM("").window.document;
 const { CliTerminal, resetOpenedPagesForTests, setupStatusKey } = await import("./CliTerminal");
 const { LocalCliUsagePanel } = await import("./LocalCliUsagePanel");
 const { loadLoginFolders, readSetups, setUpClis } = await import("../hooks/use-local-cli-usage");
+const { resetUpdatesForTests } = await import("../lib/update-store");
+delete (globalThis as { document?: unknown }).document;
 
 void describe("CliTerminal menu", () => {
   void it("lists every CLI with its state, and starts no install or sign-in before a pick", async () => {
@@ -290,6 +304,34 @@ void describe("CliTerminal menu", () => {
           "localUsage.setup.status.signed_in",
         ]);
         assert.deepEqual(backend.calls, []);
+      },
+    );
+  });
+
+  void it("loads the versions for the info cards itself, with one read for all rows", async () => {
+    const entry = (id: string, current: string): CliUpdate => ({
+      id,
+      current,
+      latest: current,
+      status: "current",
+      automatic: true,
+      manual: null,
+    });
+    await withSetup(
+      <CliTerminal />,
+      { claude: "signed_in", codex: "signed_in" },
+      async ({ backend, container }) => {
+        assert.equal(backend.updateReads, 1);
+        const { act } = await import("react");
+        const icon = container.querySelector<HTMLElement>(
+          '#cli-terminal-claude [aria-label="localUsage.accountInfo"]',
+        )!;
+        await act(async () => icon.focus());
+        const values = [...document.querySelectorAll('[role="tooltip"] dd')].map((value) => value.textContent);
+        assert.equal(values[2], "2.1.0");
+      },
+      (backend) => {
+        backend.updates = [entry("claude-code", "2.1.0"), entry("codex-cli", "0.180.0")];
       },
     );
   });

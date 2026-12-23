@@ -44,6 +44,8 @@ export const readUpdates = () => state;
 
 /** Empty the store. Each test starts with an empty store, because the store outlives one mounted panel. */
 export function resetUpdatesForTests() {
+  check = null;
+  lastCheck += 1;
   set(EMPTY);
 }
 
@@ -57,14 +59,37 @@ async function request<T>(path: string, method: "GET" | "POST"): Promise<T> {
   return (await res.json()) as T;
 }
 
-/** Check each installed CLI for a newer version. A failed request keeps the last answer. */
-export async function loadUpdates(): Promise<void> {
-  try {
-    const { updates } = await request<{ updates: CliUpdate[] }>("updates", "GET");
-    set({ ...state, updates });
-  } catch {
-    // The backend answers with "unknown" when a check fails; here it did not answer at all.
-  }
+// The newest running check. Only its answer counts, so each check has a number.
+let check: Promise<void> | null = null;
+let lastCheck = 0;
+
+function startCheck(): Promise<void> {
+  const number = ++lastCheck;
+  check = (async () => {
+    try {
+      const { updates } = await request<{ updates: CliUpdate[] }>("updates", "GET");
+      if (number !== lastCheck) return;
+      const known = new Map(state.updates.map((item) => [item.id, item.current]));
+      // A CLI that did not tell its version this time still has the last known one.
+      set({
+        ...state,
+        updates: updates.map((item) => ({ ...item, current: item.current ?? known.get(item.id) ?? null })),
+      });
+    } catch {
+      // The backend answers with "unknown" when a check fails; here it did not answer at all.
+    } finally {
+      if (number === lastCheck) check = null;
+    }
+  })();
+  return check;
+}
+
+/**
+ * Check each installed CLI for a newer version. A failed request keeps the last answer.
+ * Calls during a check share it, because each check starts every CLI.
+ */
+export function loadUpdates(): Promise<void> {
+  return check ?? startCheck();
 }
 
 /** Forget how an update ended. A running update stays. */
@@ -102,17 +127,27 @@ export async function runUpdate(id: string): Promise<void> {
   const known = progress.status !== "running" && progress.status !== "idle";
   if (progress.status === "updated") {
     // The next check can be slow or fail; the update itself already tells the installed version.
+    // A check during the update can miss the CLI, so its entry can be absent.
     const { version } = progress;
+    const old = state.updates.find((item) => item.id === id) ?? {
+      id,
+      current: null,
+      latest: version,
+      automatic: false,
+      manual: null,
+    };
     set({
       ...state,
-      updates: state.updates.map((item) =>
-        item.id === id ? { ...item, current: version ?? item.current, status: "current" } : item,
-      ),
+      updates: [
+        ...state.updates.filter((item) => item.id !== id),
+        { ...old, current: version ?? old.current, status: "current" },
+      ],
     });
   }
   setProgress(id, known ? progress : FAILED);
   if (progress.status === "busy") return;
   // The new version can have other models and another sign-in state.
   window.dispatchEvent(new Event(PROVIDERS_CHANGED_EVENT));
-  await loadUpdates();
+  // A check that started before the end can still answer with the old version.
+  await startCheck();
 }

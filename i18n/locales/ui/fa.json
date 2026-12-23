@@ -3951,7 +3951,7 @@
   "localUsage.updateManual": "{cli} {version} در دسترس است. برای به‌روزرسانی، این فرمان را در ترمینال اجرا کنید:",
   "localUsage.updateOther": "{cli} {version} در دسترس است. آن را به همان روشی که نصب کرده‌اید به‌روزرسانی کنید.",
   "localUsage.account": "حساب",
-  "localUsage.unknown": "نامشخص",
+  "localUsage.valueUnknown": "نامشخص",
   "localUsage.cliVersion": "نسخهٔ CLI",
   "localUsage.accountInfo": "جزئیات حساب",
   "localUsage.allowAccess": "اجازهٔ دسترسی به مصرف",

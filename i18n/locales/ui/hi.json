@@ -3951,7 +3951,7 @@
   "localUsage.updateManual": "{cli} {version} उपलब्ध है। अपडेट करने के लिए टर्मिनल में यह कमांड चलाएँ:",
   "localUsage.updateOther": "{cli} {version} उपलब्ध है। इसे उसी तरीके से अपडेट करें जिससे आपने इंस्टॉल किया था।",
   "localUsage.account": "खाता",
-  "localUsage.unknown": "अज्ञात",
+  "localUsage.valueUnknown": "अज्ञात",
   "localUsage.cliVersion": "CLI संस्करण",
   "localUsage.accountInfo": "खाते का विवरण",
   "localUsage.allowAccess": "उपयोग तक पहुँच की अनुमति दें",

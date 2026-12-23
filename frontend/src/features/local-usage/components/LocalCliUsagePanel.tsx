@@ -811,7 +811,12 @@ export function LocalCliUsageView({
     connect,
     onSignOut,
   );
-  const update = useCliUpdate(shown, cli ? cliLabel(cli) : (added?.name ?? providerName(shown)));
+  const switcherRow = useRef<HTMLDivElement>(null);
+  const update = useCliUpdate(
+    shown,
+    cli ? cliLabel(cli) : (added?.name ?? providerName(shown)),
+    switcherRow,
+  );
   // With no usage to switch between, the card is only the terminal: its menu picks the CLI.
   const bare =
     terminal &&
@@ -822,7 +827,7 @@ export function LocalCliUsageView({
   return (
     <div className="flex flex-col gap-4">
       {!bare && (
-        <div className="flex items-center gap-1">
+        <div ref={switcherRow} className="flex items-center gap-1">
           <Segmented
             value={shown}
             onChange={setSelected}
