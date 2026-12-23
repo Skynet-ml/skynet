@@ -2433,6 +2433,8 @@ class ContinuousPlanModel(Base):
     monthly reset may lift only the latter. ``schedule_rule`` is the repeat rule
     (``core.worker.continuous_schedule.ScheduleRule``); ``schedule`` keeps its
     frequency name, and plans saved before rules existed have only that.
+    ``resumed_at`` is the customer's last Resume; failed checks before it no
+    longer count towards a pause.
     """
 
     __tablename__ = "continuous_plans"
@@ -2452,6 +2454,7 @@ class ContinuousPlanModel(Base):
     baseline_snapshot: Mapped[dict[str, Any]] = mapped_column(JSON_STORE, nullable=False, default=dict)
     monthly_limit_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
     cycle_budget_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    resumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
@@ -2462,7 +2465,7 @@ class ContinuousPlanModel(Base):
     __table_args__ = (UniqueConstraint("source_optimization_id", name="uq_continuous_plans_source_optimization_id"),)
 
 
-class ContinuousCycleModel(Base):
+class ContinuousCycleModel(LeaseMixin, Base):
     """One scheduled check of a continuous plan and the fresh run it started, if any.
 
     ``slot`` is the scheduled time the check claimed. The unique
@@ -2474,7 +2477,6 @@ class ContinuousCycleModel(Base):
 
     __tablename__ = "continuous_cycles"
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     plan_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     slot: Mapped[str] = mapped_column(String(40), nullable=False)
     month: Mapped[str] = mapped_column(String(7), nullable=False)
@@ -2488,7 +2490,6 @@ class ContinuousCycleModel(Base):
     incumbent_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     candidate_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     spent_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )

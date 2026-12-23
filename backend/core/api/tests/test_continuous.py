@@ -5,7 +5,9 @@ from __future__ import annotations
 import calendar
 import importlib.util
 import logging
-from collections.abc import Iterator
+import os
+import threading
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -13,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -23,8 +26,9 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from sqlalchemy import JSON, Column, MetaData, String, Table, create_engine, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import JSON, Column, MetaData, String, Table, create_engine, func, inspect, select, text
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session, sessionmaker
 
 from core.api import preflight_execution
 from core.api.auth import AuthenticatedUser, get_authenticated_user
@@ -49,6 +53,10 @@ from core.storage.models import (
     SetupBillingPreferenceModel,
 )
 from core.worker import continuous
+
+# The same local server as the chat schedule tests; the races below also run there.
+_PG = os.environ.get("SKYNET_SCHEDULE_TEST_DB_URL")
+_both_databases = pytest.mark.parametrize("store", ["sqlite", "postgres"], indirect=True)
 
 BALANCE = 1000
 WEEKLY = {"frequency": "weekly", "weekdays": [0], "time": "09:00", "timezone": "UTC"}
@@ -296,18 +304,70 @@ def _finish(env: _Env, optimization_id: str, status: str = "success", result: di
     env.store.update_job(optimization_id, status=status, result=result)
 
 
+class _PostgresJobStore(_SQLiteJobStore):
+    """The same store in a schema of its own on the local test server."""
+
+    def __init__(self, url: str) -> None:
+        """Create the schema and its tables.
+
+        Args:
+            url: The test server.
+        """
+        schema = f"checks_{uuid4().hex[:12]}"
+        self._admin = create_engine(url)
+        self._drop = text(f"DROP SCHEMA {schema} CASCADE")
+        with self._admin.begin() as connection:
+            connection.execute(text(f"CREATE SCHEMA {schema}"))
+        self._engine = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
+        # The embedding tables need the vector extension, which no check uses.
+        tables = [table for table in Base.metadata.sorted_tables if not table.name.endswith("_embeddings")]
+        Base.metadata.create_all(self._engine, tables=tables)
+        self._session_factory = sessionmaker(bind=self._engine)
+
+    def close(self) -> None:
+        """Remove the schema."""
+        self._engine.dispose()
+        with self._admin.begin() as connection:
+            connection.execute(self._drop)
+        self._admin.dispose()
+
+
 @pytest.fixture
-def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Env]:
-    """Serve submissions and continuous routes on a real SQLite store.
+def store(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[_SQLiteJobStore]:
+    """Give a real store: SQLite, or PostgreSQL when a test asks for it.
 
     Args:
+        request: Names the database.
         tmp_path: Disposable database directory.
+
+    Yields:
+        The store.
+    """
+    if getattr(request, "param", "sqlite") == "sqlite":
+        built = _SQLiteJobStore(tmp_path / "continuous.db")
+        yield built
+        built.engine.dispose()
+        return
+    if not _PG:
+        pytest.skip("SKYNET_SCHEDULE_TEST_DB_URL is not set")
+    postgres = _PostgresJobStore(_PG)
+    try:
+        yield postgres
+    finally:
+        postgres.close()
+
+
+@pytest.fixture
+def env(store: _SQLiteJobStore, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Env]:
+    """Serve submissions and continuous routes on a real store.
+
+    Args:
+        store: The database.
         monkeypatch: Isolates provider adapters, the model catalog and deployment settings.
 
     Yields:
         The environment.
     """
-    store = _SQLiteJobStore(tmp_path / "continuous.db")
     fixture = _Harness(store)
     with Session(store.engine) as session:
         session.add_all(
@@ -376,7 +436,6 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Env]:
     with TestClient(app) as client:
         fixture.client = client
         yield environment
-    store.engine.dispose()
 
 
 def _incumbent(env: _Env, score: float = INCUMBENT_SCORE, name: str | None = None) -> str:
@@ -919,6 +978,7 @@ def test_the_removed_inputs_route_is_gone(env: _Env) -> None:
     assert staged.status_code in {404, 405}
 
 
+@_both_databases
 def test_overlapping_sweeps_and_retries_create_one_cycle_and_one_spend(env: _Env) -> None:
     """Parallel workers and a retried check produce one cycle, one run and one budget.
 
@@ -1374,6 +1434,7 @@ def test_pending_setup_usage_retries_the_same_check(env: _Env, monkeypatch: pyte
     [cycle] = env.cycles()
     assert (cycle.status, cycle.optimization_id) == ("checking", None)
     assert cycle.lease_until is not None
+    assert cycle.started_at is None
     assert cycle.execution_budget_id is not None
     assert cycle.detail_params["attempts"] == 0
 
@@ -1457,11 +1518,11 @@ def test_a_crashed_check_never_takes_another_users_budget_with_its_key(env: _Env
         env: Test environment.
     """
     _enable(env, _incumbent(env))
-    [claimed] = continuous._claim_due(env.store.engine, _due(env))
+    [(claimed, token)] = continuous._claim_due(env.store.engine, _due(env))
     env.edit_cycle(claimed, snapshot={"budget_key": "shared-key"})
     BudgetService(engine=env.store.engine).create("bob", CYCLE_BUDGET, idempotency_key="shared-key")
 
-    continuous.process_cycle(env.store, claimed)
+    continuous.process_cycle(env.store, claimed, token)
 
     [cycle] = env.cycles()
     assert (cycle.status, cycle.execution_budget_id) == ("skipped", None)
@@ -1675,7 +1736,7 @@ def test_another_users_run_with_a_checks_key_is_never_linked(env: _Env) -> None:
     """
     _enable(env, _incumbent(env))
     env.better()
-    [claimed] = continuous._claim_due(env.store.engine, _due(env))
+    [(claimed, token)] = continuous._claim_due(env.store.engine, _due(env))
     env.harness.username = "bob"
     forged = env.client.post(
         "/blackbox/run", json=_incumbent_payload(), headers={"Idempotency-Key": f"continuous:{claimed}"}
@@ -1683,7 +1744,7 @@ def test_another_users_run_with_a_checks_key_is_never_linked(env: _Env) -> None:
     assert forged.status_code == 201, forged.text
     env.harness.username = "alice"
 
-    continuous.process_cycle(env.store, claimed)
+    continuous.process_cycle(env.store, claimed, token)
 
     [cycle] = env.cycles()
     assert cycle.status == "optimizing"
@@ -2007,11 +2068,13 @@ def test_a_check_that_keeps_crashing_is_closed_and_frees_the_plan(env: _Env) -> 
     _enable(env, source_id)
     env.better()
     now = _due(env)
-    [claimed] = continuous._claim_due(env.store.engine, now)
+    [(claimed, _)] = continuous._claim_due(env.store.engine, now)
     for attempt in range(continuous.MAX_CHECK_ATTEMPTS):
         now += continuous.CYCLE_LEASE + timedelta(seconds=1)
         reclaimed = continuous._reclaim_stale(env.store, now)
-        assert reclaimed == ([claimed] if attempt < continuous.MAX_CHECK_ATTEMPTS - 1 else [])
+        assert [cycle_id for cycle_id, _ in reclaimed] == (
+            [claimed] if attempt < continuous.MAX_CHECK_ATTEMPTS - 1 else []
+        )
 
     [cycle] = env.cycles()
     assert (cycle.status, cycle.detail_code) == ("failed", "continuous.check_stuck")
@@ -2049,7 +2112,7 @@ def test_the_last_crash_retry_keeps_a_budget_its_preflight_charged(env: _Env) ->
     """
     _enable(env, _incumbent(env), monthly_limit_cents=CYCLE_BUDGET * 2)
     now = _due(env)
-    [claimed] = continuous._claim_due(env.store.engine, now)
+    [(claimed, _)] = continuous._claim_due(env.store.engine, now)
     budget = BudgetService(engine=env.store.engine).create("alice", CYCLE_BUDGET, idempotency_key="fixture-budget")
     with Session(env.store.engine) as session, session.begin():
         session.get(ExecutionBudgetModel, budget.id).billed_cents = 5
@@ -2076,41 +2139,32 @@ def test_a_worker_that_lost_its_lease_stops_before_it_submits(env: _Env) -> None
     Args:
         env: Test environment.
     """
-    source_id = _incumbent(env)
-    _enable(env, source_id)
-    [claimed] = continuous._claim_due(env.store.engine, _due(env))
-    [cycle] = env.cycles()
-    payload = continuous._cycle_payload(
-        env.plan(),
-        continuous._incumbent(env.store, source_id),
-        {"reflection_model": {"name": "fixture/strong", "byok_provider": None}},
-        1,
-    )
+    _enable(env, _incumbent(env))
+    env.better()
+    now = _due(env)
+    [(claimed, stale)] = continuous._claim_due(env.store.engine, now)
+    [(_, fresh)] = continuous._reclaim_stale(env.store, now + continuous.CYCLE_LEASE)
     jobs = env.count(JobModel)
 
-    continuous._submit_run(env.store, claimed, "alice", payload, cycle.lease_until - timedelta(minutes=1))
+    continuous.process_cycle(env.store, claimed, stale)
 
     [after] = env.cycles()
     assert env.count(JobModel) == jobs
-    assert (after.status, after.optimization_id, after.lease_until) == ("checking", None, cycle.lease_until)
+    assert (after.status, after.optimization_id, after.lease_token) == ("checking", None, fresh)
 
 
-def test_a_worker_that_lost_its_lease_while_submitting_writes_nothing(
-    env: _Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A late worker leaves the outcome to the worker that took over, which links the same run.
+def _submit_then(env: _Env, monkeypatch: pytest.MonkeyPatch, event: Callable[[], Any]) -> None:
+    """Let something happen after a check's run is accepted and before the check records it.
 
     Args:
         env: Test environment.
-        monkeypatch: Installs the submit that loses the lease.
+        monkeypatch: Installs the submit.
+        event: What happens meanwhile.
     """
-    _enable(env, _incumbent(env))
-    env.better()
     submit = continuous.submit_repo_payload
-    taken_over = datetime.now(UTC) + timedelta(hours=1)
 
-    def submit_then_lose_the_lease(*args: Any, **kwargs: Any) -> Any:
-        """Submit as usual, then let another worker take the check over.
+    def submit_first(*args: Any, **kwargs: Any) -> Any:
+        """Submit as usual, then run the event.
 
         Args:
             *args: Forwarded to the real submit.
@@ -2120,20 +2174,133 @@ def test_a_worker_that_lost_its_lease_while_submitting_writes_nothing(
             The real submit's response.
         """
         response = submit(*args, **kwargs)
-        env.edit_cycle(env.cycles()[0].id, lease_until=taken_over)
+        event()
         return response
 
-    monkeypatch.setattr(continuous, "submit_repo_payload", submit_then_lose_the_lease)
-    env.sweep(_due(env))
-    [cycle] = env.cycles()
-    assert (cycle.status, cycle.optimization_id) == ("checking", None)
-    jobs = env.count(JobModel)
+    monkeypatch.setattr(continuous, "submit_repo_payload", submit_first)
 
-    monkeypatch.setattr(continuous, "submit_repo_payload", submit)
-    env.sweep(taken_over + timedelta(seconds=1))
-    [linked] = env.cycles()
-    assert linked.status == "optimizing"
-    assert env.count(JobModel) == jobs
+
+def test_a_sweep_links_the_run_of_a_worker_that_still_submits(env: _Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """When the lease runs out right after the run was accepted, two workers record one and the same run.
+
+    Args:
+        env: Test environment.
+        monkeypatch: Installs the submit that takes too long.
+    """
+    _enable(env, _incumbent(env))
+    env.better()
+    now = _due(env)
+    jobs = env.count(JobModel)
+    linked: list[Any] = []
+
+    def sweep_after_the_lease() -> None:
+        """Let another worker sweep once the lease ran out."""
+        env.sweep(now + continuous.CYCLE_LEASE)
+        linked.extend(env.cycles())
+
+    _submit_then(env, monkeypatch, sweep_after_the_lease)
+    env.sweep(now)
+
+    [cycle] = env.cycles()
+    assert [item.optimization_id for item in linked] == [cycle.optimization_id]
+    assert (cycle.status, cycle.started_at) == ("optimizing", None)
+    assert env.count(JobModel) == jobs + 1
+
+
+def test_a_started_check_that_lost_its_worker_never_submits_again(env: _Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A worker that dies while it submits may have paid already, so the check is closed, not tried again.
+
+    Args:
+        env: Test environment.
+        monkeypatch: Installs the submit that dies.
+    """
+    _enable(env, _incumbent(env))
+    env.better()
+    submitted: list[int] = []
+
+    def die(*args: Any, **kwargs: Any) -> Any:
+        """Count the try, then die without an answer.
+
+        Args:
+            *args: The request; not read.
+            **kwargs: The submit options; not read.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        submitted.append(1)
+        raise RuntimeError("the worker is gone")
+
+    monkeypatch.setattr(continuous, "submit_repo_payload", die)
+    now = _due(env)
+    env.sweep(now)
+    [cycle] = env.cycles()
+    assert (cycle.status, cycle.started_at is not None) == ("checking", True)
+
+    assert env.sweep(now + continuous.CYCLE_LEASE) == []
+
+    [cycle] = env.cycles()
+    assert (cycle.status, cycle.detail_code, submitted) == ("failed", "continuous.check_stuck", [1])
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_a_late_result_of_a_closed_check_is_kept(env: _Env, monkeypatch: pytest.MonkeyPatch, refused: bool) -> None:
+    """A run accepted after its check was closed as lost is still linked, and a late refusal keeps its cost.
+
+    Args:
+        env: Test environment.
+        monkeypatch: Installs the submit that answers late.
+        refused: Whether the late answer is a refusal.
+    """
+    _enable(env, _incumbent(env))
+    env.better()
+    now = _due(env)
+    if refused:
+        _refuse_after_charging(env, "submission.validation_failed", 2)
+    submit = continuous.submit_repo_payload
+
+    def answer_late(*args: Any, **kwargs: Any) -> Any:
+        """Submit only after another worker closed the check.
+
+        Args:
+            *args: Forwarded to the real submit.
+            **kwargs: Forwarded to the real submit.
+
+        Returns:
+            The real submit's response.
+        """
+        env.sweep(now + continuous.CYCLE_LEASE)
+        assert env.cycles()[0].status == "failed"
+        return submit(*args, **kwargs)
+
+    monkeypatch.setattr(continuous, "submit_repo_payload", answer_late)
+    env.sweep(now)
+
+    [cycle] = env.cycles()
+    assert cycle.execution_budget_id is not None
+    if refused:
+        assert (cycle.status, cycle.detail_code, cycle.spent_cents) == ("failed", "continuous.check_stuck", 2)
+    else:
+        assert (cycle.status, cycle.optimization_id is not None) == ("optimizing", True)
+
+
+def test_a_check_claimed_before_leases_had_tokens_is_tried_again(env: _Env) -> None:
+    """A check left by the previous version of the service has no token and still finishes once.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env))
+    env.better()
+    now = _due(env)
+    [(claimed, _)] = continuous._claim_due(env.store.engine, now)
+    env.edit_cycle(claimed, lease_token=None)
+
+    assert env.sweep(now + timedelta(minutes=1)) == []
+    assert env.sweep(now + continuous.CYCLE_LEASE) == [claimed]
+
+    [cycle] = env.cycles()
+    assert cycle.status == "optimizing"
 
 
 def test_failing_checks_in_a_row_pause_the_plan_until_resumed(env: _Env) -> None:
@@ -2157,6 +2324,14 @@ def test_failing_checks_in_a_row_pause_the_plan_until_resumed(env: _Env) -> None
     resumed = env.client.post(f"/continuous/{plan['id']}/resume").json()
     assert (resumed["status"], resumed["pause_reason"]) == ("active", None)
     assert resumed["next_check_at"] is not None
+
+    # The test's clock ran ahead, so the old checks move out of the slots that come again.
+    for day, cycle in enumerate(env.cycles(), start=1):
+        env.edit_cycle(cycle.id, slot=f"2020-01-0{day}T09:00")
+    # Resume starts a new count, as it does for a chat schedule.
+    for status in ("active", "active", "paused"):
+        env.sweep(_due(env))
+        assert env.plan().status == status
 
 
 def test_an_old_plan_with_a_run_budget_below_one_lease_stops_after_a_streak(
@@ -2200,8 +2375,8 @@ def test_a_waiting_check_is_reported_as_busy(env: _Env) -> None:
     now = _due(env)
     continuous._claim_due(env.store.engine, now)
     env.edit_plan(next_check_at=now)
-    [second] = continuous._claim_due(env.store.engine, now + timedelta(seconds=1))
-    continuous.process_cycle(env.store, second, now=now)
+    [(second, token)] = continuous._claim_due(env.store.engine, now + timedelta(seconds=1))
+    continuous.process_cycle(env.store, second, token, now=now)
     assert {c.id: c.detail_code for c in env.cycles()}[second] == "continuous.skip_busy"
 
 
@@ -2518,3 +2693,196 @@ def test_a_minimize_review_wins_only_with_a_lower_score(env: _Env, best: float, 
 
     [cycle] = env.cycles()
     assert (cycle.status, cycle.detail_code) == (status, code)
+
+
+def _race(count: int, work: Callable[[], Any]) -> list[Any]:
+    """Run the same work in several workers that start together.
+
+    Args:
+        count: Number of workers.
+        work: What each one does.
+
+    Returns:
+        Their results.
+    """
+    gate = threading.Barrier(count)
+
+    def one(_: int) -> Any:
+        """Wait for the others, then work.
+
+        Args:
+            _: The worker's number; not used.
+
+        Returns:
+            The work's result.
+        """
+        gate.wait(timeout=30)
+        return work()
+
+    with ThreadPoolExecutor(count) as pool:
+        return list(pool.map(one, range(count)))
+
+
+@_both_databases
+def test_two_workers_at_once_take_over_a_check_once(env: _Env) -> None:
+    """Only one worker gets a check whose worker is gone, so its count of tries grows by one.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env))
+    now = _due(env)
+    [(claimed, stale)] = continuous._claim_due(env.store.engine, now)
+    later = now + continuous.CYCLE_LEASE
+
+    taken = [item for items in _race(4, lambda: continuous._reclaim_stale(env.store, later)) for item in items]
+
+    [cycle] = env.cycles()
+    assert taken == [(claimed, cycle.lease_token)]
+    assert cycle.lease_token != stale
+    assert cycle.detail_params["attempts"] == 2
+
+
+@_both_databases
+def test_one_claim_that_runs_twice_at_once_submits_once(env: _Env) -> None:
+    """The start mark lets one of two tries with the same lease submit.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env))
+    env.better()
+    [(claimed, token)] = continuous._claim_due(env.store.engine, _due(env))
+    submit = continuous.submit_repo_payload
+    submitted: list[str] = []
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        """Count the submit, then do it.
+
+        Args:
+            *args: Forwarded to the real submit.
+            **kwargs: Forwarded to the real submit.
+
+        Returns:
+            The real submit's response.
+        """
+        submitted.append(kwargs["idempotency_key"])
+        return submit(*args, **kwargs)
+
+    env.monkeypatch.setattr(continuous, "submit_repo_payload", counted)
+    _race(3, lambda: continuous.process_cycle(env.store, claimed, token))
+
+    assert submitted == [f"continuous:{claimed}"]
+    assert [cycle.status for cycle in env.cycles()] == ["optimizing"]
+
+
+@_both_databases
+@pytest.mark.parametrize("action", ["pause", "delete"])
+def test_a_pause_or_delete_before_the_start_stops_the_check(env: _Env, action: str) -> None:
+    """A plan paused or deleted after the claim starts no run.
+
+    Args:
+        env: Test environment.
+        action: What the customer does.
+    """
+    plan = _enable(env, _incumbent(env))
+    env.better()
+    [(claimed, token)] = continuous._claim_due(env.store.engine, _due(env))
+    jobs = env.count(JobModel)
+    path = f"/continuous/{plan['id']}"
+    answer = env.client.delete(path) if action == "delete" else env.client.post(f"{path}/pause")
+    assert answer.status_code in {200, 204}
+
+    continuous.process_cycle(env.store, claimed, token)
+
+    assert env.count(JobModel) == jobs
+    assert [cycle.detail_code for cycle in env.cycles()] == ([] if action == "delete" else ["continuous.skip_paused"])
+
+
+@pytest.mark.parametrize("store", ["postgres"], indirect=True)
+@pytest.mark.parametrize("step", ["start", "take over", "record", "finish", "pause", "resume", "schedule", "delete"])
+def test_every_change_of_a_check_locks_its_plan_first(env: _Env, step: str) -> None:
+    """While someone holds the plan, no step holds the check, so two of them never wait for each other.
+
+    Args:
+        env: Test environment.
+        step: The change that waits for the plan.
+    """
+    source_id = _incumbent(env)
+    plan = _enable(env, source_id)
+    env.better()
+    now = _due(env)
+    [(claimed, token)] = continuous._claim_due(env.store.engine, now)
+    path = f"/continuous/{plan['id']}"
+    if step == "finish":
+        env.edit_cycle(claimed, status="optimizing", optimization_id=source_id)
+    owner = AuthenticatedUser("alice", "user", ())
+    payload = SimpleNamespace(optimization_id=source_id)
+    env.monkeypatch.setattr(
+        continuous, "submit_repo_payload", lambda *_args, **_kwargs: SimpleNamespace(optimization_id=source_id)
+    )
+    steps: dict[str, Callable[[], Any]] = {
+        "start": lambda: continuous.process_cycle(env.store, claimed, token),
+        "take over": lambda: continuous._reclaim_stale(env.store, now + continuous.CYCLE_LEASE),
+        "record": lambda: continuous._submit_run(env.store, claimed, token, owner.username, payload),
+        "finish": lambda: continuous.review_cycle(env.store, claimed),
+        "pause": lambda: env.client.post(f"{path}/pause"),
+        "resume": lambda: env.client.post(f"{path}/resume"),
+        "schedule": lambda: env.client.put(f"{path}/schedule", json=DAILY),
+        "delete": lambda: env.client.delete(path),
+    }
+    with ThreadPoolExecutor(1) as pool:
+        with Session(env.store.engine) as holder:
+            holder.get(ContinuousPlanModel, plan["id"], with_for_update=True)
+            running = pool.submit(steps[step])
+            with pytest.raises(TimeoutError):
+                running.result(timeout=0.7)
+            try:
+                holder.get(ContinuousCycleModel, claimed, with_for_update={"nowait": True})
+            except OperationalError as error:
+                pytest.fail(f"{step} holds the check while it waits for the plan: {error.orig}")
+        running.result(timeout=30)
+
+
+@pytest.mark.parametrize("store", ["postgres"], indirect=True)
+def test_the_lease_migration_keeps_existing_plans_and_checks(env: _Env) -> None:
+    """The upgrade adds empty columns that match the model; the downgrade removes them; all rows stay.
+
+    Args:
+        env: Test environment.
+    """
+    _started(env)
+    path = Path(__file__).parents[3] / "alembic" / "versions" / "c4a8e1d6f3b9_add_check_lease_tokens.py"
+    spec = importlib.util.spec_from_file_location("add_check_lease_tokens", path)
+    assert spec is not None
+    assert spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    added = {"continuous_plans": {"resumed_at"}, "continuous_cycles": {"lease_token", "started_at"}}
+
+    def rows(connection: Any, table: str) -> list[dict[str, Any]]:
+        """Read a table without the new columns.
+
+        Args:
+            connection: The open connection.
+            table: The table.
+
+        Returns:
+            Its rows.
+        """
+        found = connection.execute(text(f"SELECT * FROM {table}")).mappings()
+        return [{key: value for key, value in row.items() if key not in added[table]} for row in found]
+
+    with env.store.engine.begin() as connection:
+        before = {table: rows(connection, table) for table in added}
+        assert all(before.values())
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.downgrade()
+            for table, names in added.items():
+                assert not names & {column["name"] for column in inspect(connection).get_columns(table)}
+            migration.upgrade()
+            migration.upgrade()
+        for table in added:
+            columns = {column["name"]: column["nullable"] for column in inspect(connection).get_columns(table)}
+            assert columns == {column.name: column.nullable for column in Base.metadata.tables[table].columns}
+        assert {table: rows(connection, table) for table in added} == before

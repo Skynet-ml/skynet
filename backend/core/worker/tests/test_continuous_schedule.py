@@ -384,7 +384,9 @@ def test_a_cycle_with_no_reachable_model_is_skipped_with_the_reason(monkeypatch:
         )
         session.add(plan)
         session.flush()
-        cycle = ContinuousCycleModel(plan_id=plan.id, slot="2026-12-01T09:00", month="2026-12", status="checking")
+        cycle = ContinuousCycleModel(
+            plan_id=plan.id, slot="2026-12-01T09:00", month="2026-12", status="checking", lease_token="lease"
+        )
         session.add(cycle)
         session.flush()
         plan_id, cycle_id = plan.id, cycle.id
@@ -396,7 +398,7 @@ def test_a_cycle_with_no_reachable_model_is_skipped_with_the_reason(monkeypatch:
     monkeypatch.setattr(
         continuous, "StripeBillingService", lambda engine: SimpleNamespace(spendable_cents=lambda _u: 10_000)
     )
-    continuous.process_cycle(store, cycle_id, pick_model=_picker(_DIRECT))
+    continuous.process_cycle(store, cycle_id, "lease", pick_model=_picker(_DIRECT))
     with Session(engine) as session:
         cycle = session.get(ContinuousCycleModel, cycle_id)
         plan = session.get(ContinuousPlanModel, plan_id)

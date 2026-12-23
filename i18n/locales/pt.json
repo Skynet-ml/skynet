@@ -425,7 +425,7 @@
     "continuous.no_test_split": "Uma execução agendada precisa de casos de teste separados. Execute novamente com uma divisão de teste e depois configure o agendamento.",
     "continuous.review_regressed": "O novo candidato não superou a versão atual nos mesmos casos. A versão atual mantém-se.",
     "continuous.review_within_margin": "O novo candidato teve uma pontuação mais alta, mas por menos de 1 ponto. A versão atual mantém-se.",
-    "continuous.check_stuck": "A verificação parou {attempts} vezes antes de terminar, por isso foi fechada. As verificações seguintes decorrem normalmente.",
+    "continuous.check_stuck": "A verificação parou antes de terminar, por isso foi fechada. As verificações seguintes decorrem normalmente.",
     "continuous.review_ready": "O novo candidato superou a versão atual nos mesmos casos. Aguarda a sua aprovação.",
     "continuous.review_approved": "Aprovou o novo candidato. Passa a ser a versão atual.",
     "continuous.review_rejected": "Rejeitou o novo candidato. A versão anterior mantém-se.",

@@ -425,7 +425,7 @@
     "continuous.no_test_split": "Un'esecuzione pianificata richiede casi di test separati. Esegui di nuovo con una quota di test, poi imposta la pianificazione.",
     "continuous.review_regressed": "Il nuovo candidato non ha superato la versione attuale sugli stessi casi. Resta la versione attuale.",
     "continuous.review_within_margin": "Il nuovo candidato ha ottenuto un punteggio più alto, ma di meno di 1 punto. La versione attuale resta.",
-    "continuous.check_stuck": "Il controllo si è interrotto {attempts} volte prima di finire, quindi è stato chiuso. I controlli successivi procedono normalmente.",
+    "continuous.check_stuck": "Il controllo si è interrotto prima di finire, quindi è stato chiuso. I controlli successivi procedono normalmente.",
     "continuous.review_ready": "Il nuovo candidato ha superato la versione attuale sugli stessi casi. Attende la tua approvazione.",
     "continuous.review_approved": "Hai approvato il nuovo candidato. Ora è la versione attuale.",
     "continuous.review_rejected": "Hai rifiutato il nuovo candidato. Resta la versione precedente.",

@@ -425,7 +425,7 @@
     "continuous.no_test_split": "Une exécution planifiée a besoin de cas de test séparés. Relancez avec une part de test, puis configurez la planification.",
     "continuous.review_regressed": "Le nouveau candidat n'a pas battu la version actuelle sur les mêmes cas. La version actuelle est conservée.",
     "continuous.review_within_margin": "Le nouveau candidat a obtenu un meilleur score, mais de moins de 1 point. La version actuelle reste.",
-    "continuous.check_stuck": "La vérification s'est arrêtée {attempts} fois avant la fin, elle a donc été fermée. Les vérifications suivantes continuent normalement.",
+    "continuous.check_stuck": "La vérification s'est arrêtée avant la fin, elle a donc été fermée. Les vérifications suivantes continuent normalement.",
     "continuous.review_ready": "Le nouveau candidat a battu la version actuelle sur les mêmes cas. Il attend votre approbation.",
     "continuous.review_approved": "Vous avez approuvé le nouveau candidat. C'est désormais la version actuelle.",
     "continuous.review_rejected": "Vous avez refusé le nouveau candidat. La version précédente est conservée.",

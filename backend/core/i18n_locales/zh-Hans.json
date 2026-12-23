@@ -425,7 +425,7 @@
     "continuous.no_test_split": "计划运行需要单独的测试用例。请使用测试划分重新运行，然后设置计划。",
     "continuous.review_regressed": "在相同用例上，新的候选项没有超过当前版本。当前版本保持不变。",
     "continuous.review_within_margin": "新候选版本得分更高，但差距不到 1 分。当前版本保持不变。",
-    "continuous.check_stuck": "检查在完成前中断了 {attempts} 次，因此已关闭。后续检查照常进行。",
+    "continuous.check_stuck": "检查在完成前中断，因此已关闭。后续检查照常进行。",
     "continuous.review_ready": "在相同用例上，新的候选项超过了当前版本，正在等待你的批准。",
     "continuous.review_approved": "你已批准新的候选项。它现在是当前版本。",
     "continuous.review_rejected": "你已拒绝新的候选项。之前的版本保持不变。",

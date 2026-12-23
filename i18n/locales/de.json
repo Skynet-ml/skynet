@@ -425,7 +425,7 @@
     "continuous.no_test_split": "Ein geplanter Lauf braucht separate Testfälle. Starte erneut mit einem Testanteil und richte dann den Zeitplan ein.",
     "continuous.review_regressed": "Der neue Kandidat war auf denselben Fällen nicht besser als die aktuelle Version. Die aktuelle Version bleibt.",
     "continuous.review_within_margin": "Der neue Kandidat schnitt besser ab, aber um weniger als 1 Punkt. Die aktuelle Version bleibt.",
-    "continuous.check_stuck": "Die Prüfung brach {attempts}-mal vor dem Ende ab und wurde deshalb geschlossen. Spätere Prüfungen laufen normal.",
+    "continuous.check_stuck": "Die Prüfung brach vor dem Ende ab und wurde deshalb geschlossen. Spätere Prüfungen laufen normal.",
     "continuous.review_ready": "Der neue Kandidat war auf denselben Fällen besser als die aktuelle Version. Er wartet auf Ihre Genehmigung.",
     "continuous.review_approved": "Sie haben den neuen Kandidaten genehmigt. Er ist jetzt die aktuelle Version.",
     "continuous.review_rejected": "Sie haben den neuen Kandidaten abgelehnt. Die frühere Version bleibt.",

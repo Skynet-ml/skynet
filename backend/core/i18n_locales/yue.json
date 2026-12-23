@@ -425,7 +425,7 @@
     "continuous.no_test_split": "排程運行需要獨立嘅測試個案。請用測試劃分再運行一次，然後設定排程。",
     "continuous.review_regressed": "喺相同案例上，新嘅候選冇贏到目前版本。目前版本維持不變。",
     "continuous.review_within_margin": "新候選版本分數較高，但差距少過 1 分。現時版本保持不變。",
-    "continuous.check_stuck": "檢查喺完成之前停咗 {attempts} 次，所以已經關閉。之後嘅檢查照常進行。",
+    "continuous.check_stuck": "檢查喺完成之前停咗，所以已經關閉。之後嘅檢查照常進行。",
     "continuous.review_ready": "喺相同案例上，新嘅候選贏咗目前版本，等緊你批准。",
     "continuous.review_approved": "你批准咗新嘅候選。佢而家係目前版本。",
     "continuous.review_rejected": "你拒絕咗新嘅候選。之前嘅版本維持不變。",

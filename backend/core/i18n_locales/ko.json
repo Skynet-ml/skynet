@@ -425,7 +425,7 @@
     "continuous.no_test_split": "예약 실행에는 별도의 테스트 케이스가 필요합니다. 테스트 분할로 다시 실행한 다음 일정을 설정하세요.",
     "continuous.review_regressed": "새 후보가 같은 케이스에서 현재 버전보다 낫지 않았습니다. 현재 버전이 유지됩니다.",
     "continuous.review_within_margin": "새 후보의 점수가 더 높았지만 차이가 1점 미만입니다. 현재 버전을 유지합니다.",
-    "continuous.check_stuck": "검사가 끝나기 전에 {attempts}번 중단되어 종료했습니다. 이후 검사는 평소대로 실행됩니다.",
+    "continuous.check_stuck": "검사가 끝나기 전에 중단되어 종료했습니다. 이후 검사는 평소대로 실행됩니다.",
     "continuous.review_ready": "새 후보가 같은 케이스에서 현재 버전보다 나았습니다. 승인을 기다리고 있습니다.",
     "continuous.review_approved": "새 후보를 승인했습니다. 이제 현재 버전입니다.",
     "continuous.review_rejected": "새 후보를 거부했습니다. 이전 버전이 유지됩니다.",

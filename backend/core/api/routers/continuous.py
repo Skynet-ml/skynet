@@ -494,7 +494,7 @@ def create_continuous_router(*, job_store) -> APIRouter:
             The paused plan.
         """
         with _session() as session:
-            plan = _owned_plan(session, plan_id, current_user)
+            plan = _owned_plan(session, plan_id, current_user, lock=True)
             if plan.status in (engine_mod.PLAN_WAITING, engine_mod.PLAN_ENDED):
                 raise DomainError("continuous.not_eligible", status=409)
             plan.status = engine_mod.PLAN_PAUSED
@@ -522,12 +522,13 @@ def create_continuous_router(*, job_store) -> APIRouter:
             The resumed plan.
         """
         with _session() as session:
-            plan = _owned_plan(session, plan_id, current_user)
+            plan = _owned_plan(session, plan_id, current_user, lock=True)
             if plan.status in (engine_mod.PLAN_WAITING, engine_mod.PLAN_ENDED):
                 raise DomainError("continuous.not_eligible", status=409)
             now = datetime.now(UTC)
             plan.status = engine_mod.PLAN_ACTIVE
             plan.pause_reason = None
+            plan.resumed_at = now
             plan.next_check_at = engine_mod.next_check_after(plan, now)
             plan.updated_at = now
             session.commit()
@@ -549,7 +550,7 @@ def create_continuous_router(*, job_store) -> APIRouter:
             current_user: The caller.
         """
         with _session() as session:
-            plan = _owned_plan(session, plan_id, current_user)
+            plan = _owned_plan(session, plan_id, current_user, lock=True)
             for cycle in session.scalars(select(ContinuousCycleModel).where(ContinuousCycleModel.plan_id == plan.id)):
                 session.delete(cycle)
             session.delete(plan)
@@ -572,7 +573,7 @@ def create_continuous_router(*, job_store) -> APIRouter:
             The updated plan.
         """
         with _session() as session:
-            plan = _owned_plan(session, plan_id, current_user)
+            plan = _owned_plan(session, plan_id, current_user, lock=True)
             _set_schedule(plan, body, datetime.now(UTC))
             session.commit()
             return _plan_item(session, plan)
