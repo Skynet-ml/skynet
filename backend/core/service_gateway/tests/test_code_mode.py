@@ -822,13 +822,28 @@ async def test_the_number_of_calls_has_a_limit(monkeypatch: pytest.MonkeyPatch) 
     Args:
         monkeypatch: Lowers the limit.
     """
-    monkeypatch.setattr(code_mode_module, "MAX_CALLS", 2)
+    monkeypatch.setattr(code_mode_module, "_HOSTED_CALLS", 2)
     driver = _Driver(_tools(_Log()))
     await driver.start()
     replies = [await driver.call(seq, _READ, "a") for seq in range(3)]
     assert [reply["ok"] for reply in replies] == [True, True, False]
     assert "limit of 2 calls" in replies[2]["error"]
     assert replies[2]["throws"]
+
+
+@pytest.mark.parametrize(("local", "limit"), [(False, 10_000), (True, 50_000)])
+async def test_the_call_limit_is_lower_on_a_shared_server(local: bool, limit: int) -> None:
+    """The model reads the same number that this module holds.
+
+    Args:
+        local: Whether this is the Mac app.
+        limit: The expected most calls of one script.
+    """
+    driver = _Driver(_tools(_Log()), local=local)
+    await driver.start()
+    assert f"limit of {limit} calls" in (await driver.call(limit, _READ, "a"))["error"]
+    spec = next(spec for spec in driver.handlers.tool_specs() if spec["name"] == RUN_CODE_TOOL)
+    assert re.search(rf"\b{limit:,}\b|\b{limit}\b", spec["description"])
 
 
 async def test_the_clock_stops_a_script(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -958,7 +973,7 @@ async def test_searches_have_the_same_limit(monkeypatch: pytest.MonkeyPatch) -> 
     Args:
         monkeypatch: Lowers the limit.
     """
-    monkeypatch.setattr(code_mode_module, "MAX_CALLS", 2)
+    monkeypatch.setattr(code_mode_module, "_HOSTED_CALLS", 2)
     driver = _Driver(_tools(_Log()))
     await driver.start()
     body = {"step": "search", "run": "code-1", "query": _READ}
@@ -1683,7 +1698,7 @@ async def test_real_pi_sends_only_a_few_requests_at_a_time(monkeypatch: pytest.M
         monkeypatch: Counts the open requests and lowers the limit of calls.
         kind: What the script starts at the same time.
     """
-    monkeypatch.setattr(code_mode_module, "MAX_CALLS", 100)
+    monkeypatch.setattr(code_mode_module, "_HOSTED_CALLS", 100)
     now = most = total = 0
     real_step = CodeMode.step
 
@@ -1719,7 +1734,7 @@ const all = await Promise.allSettled(Array.from({{ length: 600 }}, (_, i) => {on
 """
     (text,), _ = await _pi_turn(code, _tools(log))
     done, message = json.loads(_part(text))
-    assert (done, message) == (100, code_mode_module._limit_text())
+    assert (done, message) == (100, code_mode_module._limit_text(100))
     assert total == 100
     assert 1 < most <= MAX_CONCURRENT_CALLS
 
