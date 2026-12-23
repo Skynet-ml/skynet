@@ -152,6 +152,8 @@ class ToolOutcome:
     text: str
     is_error: bool = False
     terminate: bool = False
+    # Each image as (MIME type, base64 data); Pi shows them to a model that takes images.
+    images: tuple[tuple[str, str], ...] = ()
 
 
 class PiTurnHandlers(Protocol):
@@ -238,13 +240,17 @@ def _log_dropped_read(task: asyncio.Future[str]) -> None:
         logger.warning("A cancelled Pi model-call read failed: %r", error)
 
 
-def _write_agent_dir(root: Path, base_url: str, context_window: int | None = None) -> Path:
+def _write_agent_dir(
+    root: Path, base_url: str, context_window: int | None = None, *, image_input: bool = False
+) -> Path:
     """Write Pi's ``models.json`` and ``settings.json`` for one turn.
 
     Args:
         root: The turn's private temporary directory.
         base_url: The bridge's OpenAI-compatible base URL.
         context_window: The turn model's context window, or ``None`` when unknown.
+        image_input: The turn model takes images, so Pi sends tool-result
+            images to it; otherwise Pi sends only their text.
 
     Returns:
         The agent directory to pass as ``PI_CODING_AGENT_DIR``.
@@ -258,7 +264,7 @@ def _write_agent_dir(root: Path, base_url: str, context_window: int | None = Non
         # The bridge picks the real model and its reasoning settings; Pi
         # must not add its own thinking fields to the request.
         "reasoning": False,
-        "input": ["text"],
+        "input": ["text", "image"] if image_input else ["text"],
         "contextWindow": window,
         # Half the window at most, so a small window still leaves Pi room for the prompt.
         "maxTokens": min(_PI_MAX_OUTPUT_TOKENS, window // 2),
@@ -407,6 +413,7 @@ class _BridgeApp:
                 done, _ = await asyncio.wait({task}, timeout=_KEEPALIVE_SECONDS)
                 if not done:
                     yield b" "
+            reply: dict[str, Any]
             try:
                 outcome = task.result()
             except Exception as error:
@@ -418,6 +425,8 @@ class _BridgeApp:
                     if outcome.is_error
                     else {"ok": True, "text": outcome.text, "terminate": outcome.terminate}
                 )
+                if outcome.images and not outcome.is_error:
+                    reply["images"] = [{"mimeType": mime, "data": data} for mime, data in outcome.images]
             yield json.dumps(reply, ensure_ascii=False).encode()
 
         return StreamingResponse(stream(), media_type="application/json")
@@ -831,6 +840,7 @@ async def run_pi_turn(
     prompt: str,
     extensions: Iterable[str] = (TOOL_BRIDGE_EXTENSION,),
     skills: Iterable[str] = (),
+    image_input: bool = False,
 ) -> None:
     """Run one agent turn on Pi and return when Pi settles.
 
@@ -842,6 +852,7 @@ async def run_pi_turn(
             may render the real prompt itself.
         extensions: Allow-listed extensions to load.
         skills: Allow-listed skills to load.
+        image_input: The turn model takes images; tool-result images then reach it.
 
     Raises:
         PiBridgeError: When the ``pi`` executable is missing, Pi fails to
@@ -858,7 +869,7 @@ async def run_pi_turn(
     with tempfile.TemporaryDirectory(prefix="skynet-pi-") as tmp:
         root = Path(tmp)
         async with _serve(app) as base_url:
-            agent_dir = _write_agent_dir(root, f"{base_url}/v1", PI_CONTEXT_WINDOW.get())
+            agent_dir = _write_agent_dir(root, f"{base_url}/v1", PI_CONTEXT_WINDOW.get(), image_input=image_input)
             pi = await _PiProcess.start(argv, _pi_env(root, agent_dir, base_url, token), root)
             try:
                 await _drive(pi, app, translator, prompt)

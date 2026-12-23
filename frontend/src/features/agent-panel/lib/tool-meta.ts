@@ -58,6 +58,18 @@ import {
   UploadSimple,
   Wallet,
   Wrench,
+  ArrowLineRight,
+  ArrowsOut,
+  BracketsCurly,
+  Cards,
+  Compass,
+  Crosshair,
+  CursorText,
+  Plus,
+  Pulse,
+  Stack,
+  TreeView,
+  X,
 } from "@/shared/ui/icons";
 import { HookIcon } from "@/shared/ui/hook-icon";
 import { TERMS } from "@/shared/lib/terms";
@@ -538,6 +550,22 @@ const TOOL_TITLES: Record<string, LocaleString> = {
   artifact_job_notice: () => msg("artifacts.job.notice_title"),
   // The agent's to-do list; its card shows the list, this row marks each update.
   TodoWrite: () => msg("agent.tool.todo_write.title"),
+  // The Mac app's built-in browser (browser_tools.py).
+  navigate: () => msg("agent.tool.browser.navigate.title"),
+  read_page: () => msg("agent.tool.browser.read_page.title"),
+  find: () => msg("agent.tool.browser.find.title"),
+  get_page_text: () => msg("agent.tool.browser.get_page_text.title"),
+  form_input: () => msg("agent.tool.browser.form_input.title"),
+  computer: () => msg("agent.tool.browser.computer.title"),
+  javascript_tool: () => msg("agent.tool.browser.javascript_tool.title"),
+  read_console_messages: () => msg("agent.tool.browser.read_console_messages.title"),
+  read_network_requests: () => msg("agent.tool.browser.read_network_requests.title"),
+  resize_window: () => msg("agent.tool.browser.resize_window.title"),
+  browser_batch: () => msg("agent.tool.browser.browser_batch.title"),
+  tabs_context: () => msg("agent.tool.browser.tabs_context.title"),
+  tabs_create: () => msg("agent.tool.browser.tabs_create.title"),
+  tabs_select: () => msg("agent.tool.browser.tabs_select.title"),
+  tabs_close: () => msg("agent.tool.browser.tabs_close.title"),
 };
 
 // Icons for the tools that have only a title above, so every tool row and the
@@ -603,6 +631,21 @@ export const TOOL_ICONS: Record<string, Icon> = {
   job_message: ChatCenteredDots,
   artifact_job_notice: Check,
   TodoWrite: ListChecks,
+  navigate: Compass,
+  read_page: TreeView,
+  find: MagnifyingGlass,
+  get_page_text: FileText,
+  form_input: CursorText,
+  computer: Crosshair,
+  javascript_tool: BracketsCurly,
+  read_console_messages: TerminalWindow,
+  read_network_requests: Pulse,
+  resize_window: ArrowsOut,
+  browser_batch: Stack,
+  tabs_context: Cards,
+  tabs_create: Plus,
+  tabs_select: ArrowLineRight,
+  tabs_close: X,
 };
 
 function prettifyToolName(tool: string): string {

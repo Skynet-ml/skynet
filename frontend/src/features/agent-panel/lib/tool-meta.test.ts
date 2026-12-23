@@ -160,6 +160,32 @@ test("Codex's item names get a verb and icon, and a call's kind picks T3 Code's 
   assert.equal(kindIcon(undefined), undefined);
   assert.equal(kindIcon("toString"), undefined);
 });
+
+test("each built-in browser tool has its own row title and icon", () => {
+  const tools = [
+    "navigate",
+    "read_page",
+    "find",
+    "get_page_text",
+    "form_input",
+    "computer",
+    "javascript_tool",
+    "read_console_messages",
+    "read_network_requests",
+    "resize_window",
+    "browser_batch",
+    "tabs_context",
+    "tabs_create",
+    "tabs_select",
+    "tabs_close",
+  ];
+  for (const tool of tools) {
+    assert.equal(getToolTitle(tool), `agent.tool.browser.${tool}.title`, tool);
+    assert.notEqual(getToolMeta(tool).icon, "Check", tool);
+  }
+  assert.equal(getToolMeta("navigate").icon, "Compass");
+});
+
 test("a local CLI's tool gives the verb its step is counted under", () => {
   assert.equal(nativeToolVerb("Bash"), "run");
   assert.equal(nativeToolVerb("Edit"), "edit");

@@ -4,6 +4,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, screen, se
 import { appScheme, appUrlFromArgv, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, parseConnectorsCallback, parseLinkCallback, hostedDocsUrl, useAppScheme } from "./app-url";
 import { createFolderIn, isAppPageSender, openPickedFile, rememberPickedFolder, revealPickedFolder } from "./folders";
 import { setupUsercontent } from "./usercontent";
+import { setupAgentBrowser } from "./agent-browser-electron";
 import { type EmailResult, HostedLinkClient, type SignInProvider, type LinkCheck, parseEmailVerify, watchLink } from "./hosted-link";
 import { isOpenAppUrl, parseTheme, pickTheme, type Theme } from "./theme";
 import { childPath, containerBin, probeDocker, searchDirs, type DockerStatus } from "./cli-detect";
@@ -417,6 +418,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
 
   const feOrigin = `http://127.0.0.1:${ports.frontend}`;
   const apiOrigin = `http://127.0.0.1:${ports.api}`;
+  agentBrowserBlocked = [feOrigin, apiOrigin];
   const secretsFile = writeStackSecrets(dataDir, {
     REMOTE_DB_URL: databaseUrl(secrets.pgPassword, socketDir),
     BACKEND_AUTH_SECRET: secrets.backendAuthSecret,
@@ -883,6 +885,10 @@ async function loadAppUrl(url: string): Promise<void> {
   }
 }
 
+// The agent browser may not open the app's own web app or API.
+let agentBrowserBlocked: string[] = [];
+let stopAgentBrowser: (() => Promise<void>) | null = null;
+
 function createWindow(): void {
   win = new BrowserWindow({
     ...SETUP_SIZE,
@@ -1124,6 +1130,16 @@ if (!app.requestSingleInstanceLock()) {
       preload: path.join(__dirname, "..", "preload", "usercontent.js"),
       dev: !app.isPackaged,
     });
+    setupAgentBrowser({
+      appWindow: () => win,
+      isAppSender: fromAppPage,
+      localStateDir,
+      blockedOrigins: () => agentBrowserBlocked,
+      log,
+    }).then(
+      (stop) => (stopAgentBrowser = stop),
+      (err: Error) => log(`agent browser did not start: ${err.message}`),
+    );
     if (process.platform === "darwin") {
       const access = {
         status: () => systemPreferences.getMediaAccessStatus("microphone"),
@@ -1145,6 +1161,7 @@ if (!app.requestSingleInstanceLock()) {
       () => {
         quitting = true;
         setShuttingDown(true);
+        void stopAgentBrowser?.().catch((err: Error) => log(`agent browser stop error: ${err.message}`));
         removeUpdateDownload();
         const started = Date.now();
         stopStack()

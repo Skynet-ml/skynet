@@ -92,6 +92,32 @@ if (window.location.protocol === "file:") {
           connectorsListeners.delete(listener);
         };
       },
+      // The agent's browser: the main process owns its pages, the web app shows
+      // the active one in its Browser tab at the bounds it sends.
+      browser: {
+        state: (): Promise<unknown> => ipcRenderer.invoke("browser:state"),
+        command: (command: { type: string; url?: string; tabId?: string }): Promise<{ ok?: true; error?: string }> =>
+          ipcRenderer.invoke("browser:command", command),
+        setBounds: (bounds: { x: number; y: number; width: number; height: number } | null): Promise<void> =>
+          ipcRenderer.invoke("browser:bounds", bounds),
+        // Cookie import (macOS). The site list carries no cookie values; the import needs its ticket.
+        importInfo: (): Promise<unknown> => ipcRenderer.invoke("browser:import-info"),
+        importSites: (source: string, texts: unknown): Promise<unknown> => ipcRenderer.invoke("browser:import-sites", { source, texts }),
+        importRun: (ticket: string, sites: string[]): Promise<unknown> => ipcRenderer.invoke("browser:import-run", { ticket, sites }),
+        importRemove: (sites: string[] | null): Promise<unknown> => ipcRenderer.invoke("browser:import-remove", sites),
+        importPrompt: (action: "snooze" | "dismiss"): Promise<unknown> => ipcRenderer.invoke("browser:import-prompt", action),
+        clearData: (): Promise<unknown> => ipcRenderer.invoke("browser:clear-data"),
+        openPrivacySettings: (): Promise<unknown> => ipcRenderer.invoke("browser:open-privacy-settings"),
+        // The user's next turn ends an old stop of the agent browser.
+        turnStarted: (chat: string): Promise<unknown> => ipcRenderer.invoke("browser:turn-ended", chat),
+        onChanged: (listener: (state: unknown) => void): (() => void) => {
+          const handler = (_event: IpcRendererEvent, state: unknown) => listener(state);
+          ipcRenderer.on("browser:changed", handler);
+          return () => {
+            ipcRenderer.removeListener("browser:changed", handler);
+          };
+        },
+      },
     });
   }
   // The web app marks its dark theme with a "dark" class on <html>. The main

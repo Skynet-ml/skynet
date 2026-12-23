@@ -1,0 +1,599 @@
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { app, dialog, ipcMain, nativeImage, session, shell, systemPreferences, WebContentsView, type BrowserWindow, type IpcMainInvokeEvent, type Session, type WebContents } from "electron";
+
+import {
+  AGENT_BROWSER_PARTITION,
+  AgentBrowser,
+  type BrowserState,
+  type ConsoleEntry,
+  hostToResolve,
+  isAllowedRequest,
+  isLoopback,
+  maskUrl,
+  type NetworkEntry,
+  type PageTab,
+  pushLimited,
+  type Rect,
+  removeControlFile,
+  type Size,
+  startControlServer,
+  type TabHost,
+  tabShortcut,
+  writeControlFile,
+} from "./agent-browser";
+import { PAGE_WORLD_ID } from "./agent-browser-page";
+import {
+  addRecords,
+  type BrowserKind,
+  ImportError,
+  importCookies,
+  listSites,
+  listSources,
+  orderSites,
+  promptVisible,
+  readPrompt,
+  readRecords,
+  removeRecords,
+  siteOf,
+  TicketBook,
+  updatePrompt,
+} from "./chrome-cookies";
+
+// The Electron side of the agent browser: each tab is a WebContentsView in its
+// own locked session, laid over the app window where the web app's Browser
+// tab reports its pane. The pane only shows the page; the agent drives it
+// through the control server even when the pane is closed.
+
+// A hidden tab still needs a size to lay out and paint for a screenshot.
+const HIDDEN_SIZE: Size = { width: 1280, height: 800 };
+
+/** Lock the agent browser session: no permission, no download, no file or app origin. */
+export function hardenAgentSession(ses: Session, blockedOrigins: () => readonly string[]): void {
+  ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  ses.setPermissionCheckHandler(() => false);
+  ses.setDevicePermissionHandler(() => false);
+  ses.on("will-download", (event, item) => {
+    event.preventDefault();
+    item.cancel();
+  });
+  ses.webRequest.onBeforeRequest((details, callback) => {
+    if (!isAllowedRequest(details.url, blockedOrigins())) return callback({ cancel: true });
+    // A public name can point at this machine, so a request to an app port also needs a check of the address.
+    const host = /^(https?|wss?):/i.test(details.url) ? hostToResolve(details.url, blockedOrigins()) : null;
+    if (host === null) return callback({ cancel: false });
+    ses.resolveHost(host).then(
+      ({ endpoints }) => callback({ cancel: endpoints.some((endpoint) => isLoopback(endpoint.address)) }),
+      () => callback({ cancel: true }),
+    );
+  });
+}
+
+const metrics = (size: Size) => ({ width: size.width, height: size.height, deviceScaleFactor: 0, mobile: size.width < 768 });
+const media = (colorScheme: string) => ({ features: [{ name: "prefers-color-scheme", value: colorScheme }] });
+
+class ElectronTab implements PageTab {
+  readonly id = `tab_${randomUUID().slice(0, 8)}`;
+  readonly view: WebContentsView;
+  private readonly console: ConsoleEntry[] = [];
+  private readonly network = new Map<string, NetworkEntry>();
+  private attached: Promise<void> | null = null;
+  /** The viewport size that resize_window set, or null to follow the pane. */
+  userSize: Size | null = null;
+  private fitted: string | null = "";
+  // A new debugger session starts without emulation, so attach() sets these again.
+  private viewport: Size | null = null;
+  private colorScheme: string | null = null;
+
+  constructor(ses: Session, onChange: () => void, onPopup: (url: string, opener: string) => void, blockedOrigins: () => readonly string[]) {
+    this.view = new WebContentsView({
+      webPreferences: {
+        session: ses,
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        nodeIntegrationInSubFrames: false,
+        webviewTag: false,
+        plugins: false,
+        disableDialogs: true,
+        webSecurity: true,
+        allowRunningInsecureContent: false,
+        navigateOnDragDrop: false,
+        spellcheck: false,
+        // A page the agent drives must keep its timers when the pane is closed.
+        backgroundThrottling: false,
+      },
+    });
+    const wc = this.view.webContents;
+    // A popup opens as a new agent tab after the same URL check.
+    wc.setWindowOpenHandler(({ url }) => {
+      onPopup(url, this.id);
+      return { action: "deny" };
+    });
+    const guard = (event: { url: string; preventDefault: () => void }) => {
+      // The same rules as `checkUrl`: web pages only, and no user name or password in the address.
+      const url = URL.parse(event.url);
+      if (!isAllowedRequest(event.url, blockedOrigins()) || !url || !/^(https?|about):$/.test(url.protocol) || url.username || url.password) event.preventDefault();
+    };
+    wc.on("will-navigate", guard);
+    wc.on("will-redirect", (event) => {
+      if (event.isMainFrame) guard(event);
+    });
+    wc.on("console-message", (details) => {
+      pushLimited(this.console, { level: details.level, text: details.message, source: details.sourceId ? `${maskUrl(details.sourceId)}:${details.lineNumber}` : "" });
+    });
+    for (const name of ["did-start-loading", "did-stop-loading", "page-title-updated", "did-navigate", "did-navigate-in-page"] as const) {
+      wc.on(name as "did-stop-loading", onChange);
+    }
+    wc.debugger.on("message", (_event, method, params: Record<string, unknown>) => this.onCdp(method, params));
+    wc.debugger.on("detach", () => (this.attached = null));
+  }
+
+  private onCdp(method: string, params: Record<string, unknown>): void {
+    const id = String(params.requestId ?? "");
+    if (method === "Network.requestWillBeSent") {
+      const request = params.request as { method: string; url: string };
+      this.network.set(id, { requestId: id, method: request.method, url: request.url, status: null, type: String(params.type ?? "") });
+      // Keep the newest 500 requests.
+      if (this.network.size > 500) this.network.delete(this.network.keys().next().value as string);
+    } else if (method === "Network.responseReceived") {
+      const entry = this.network.get(id);
+      if (entry) entry.status = (params.response as { status: number }).status;
+    } else if (method === "Runtime.exceptionThrown") {
+      const details = params.exceptionDetails as { text?: string; exception?: { description?: string }; url?: string };
+      pushLimited(this.console, { level: "error", text: details.exception?.description ?? details.text ?? "Uncaught error", source: maskUrl(details.url ?? "") });
+    }
+  }
+
+  private attach(): Promise<void> {
+    this.attached ??= (async () => {
+      const wc = this.view.webContents;
+      // A tab with no page yet has no renderer, and its CDP commands never answer.
+      if (!wc.getURL()) await wc.loadURL("about:blank");
+      const dbg = wc.debugger;
+      if (!dbg.isAttached()) dbg.attach("1.3");
+      // Without focus emulation a hidden view drops CDP input and cannot paint a capture.
+      await dbg.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+      await dbg.sendCommand("Network.enable");
+      await dbg.sendCommand("Runtime.enable");
+      if (this.viewport) await dbg.sendCommand("Emulation.setDeviceMetricsOverride", metrics(this.viewport));
+      if (this.colorScheme) await dbg.sendCommand("Emulation.setEmulatedMedia", media(this.colorScheme));
+    })().catch((err: unknown) => {
+      // The next command tries again: one failure must not break the tab for good.
+      this.attached = null;
+      throw err;
+    });
+    return this.attached;
+  }
+
+  /**
+   * Set the page's viewport. A view that is not on screen gets no size of its
+   * own, so a hidden tab keeps the given size through device emulation.
+   */
+  async fit(hiddenSize: Size | null): Promise<void> {
+    const size = this.userSize ?? hiddenSize;
+    const key = size ? `${size.width}x${size.height}` : "";
+    if (key === this.fitted || this.view.webContents.isDestroyed()) return;
+    this.fitted = key;
+    this.viewport = size;
+    try {
+      if (size) await this.cdp("Emulation.setDeviceMetricsOverride", metrics(size));
+      else await this.cdp("Emulation.clearDeviceMetricsOverride");
+    } catch (err) {
+      if (this.fitted === key) this.fitted = null;
+      throw err;
+    }
+  }
+
+  async setColorScheme(value: string): Promise<void> {
+    this.colorScheme = value;
+    await this.cdp("Emulation.setEmulatedMedia", media(value));
+  }
+
+  url(): string {
+    return this.view.webContents.getURL() || "about:blank";
+  }
+  title(): string {
+    return this.view.webContents.getTitle();
+  }
+  loading(): boolean {
+    return this.view.webContents.isLoading();
+  }
+  canGoBack(): boolean {
+    return this.view.webContents.navigationHistory.canGoBack();
+  }
+  canGoForward(): boolean {
+    return this.view.webContents.navigationHistory.canGoForward();
+  }
+  async load(url: string): Promise<void> {
+    await this.attach();
+    try {
+      await this.view.webContents.loadURL(url);
+    } catch (err) {
+      // A page that starts a new navigation while it loads aborts the first one.
+      if ((err as { code?: string }).code !== "ERR_ABORTED") throw err;
+    }
+  }
+  back(): void {
+    this.view.webContents.navigationHistory.goBack();
+  }
+  forward(): void {
+    this.view.webContents.navigationHistory.goForward();
+  }
+  reload(): void {
+    this.view.webContents.reload();
+  }
+  stop(): void {
+    this.view.webContents.stop();
+  }
+  async cdp(method: string, params?: Record<string, unknown>): Promise<unknown> {
+    await this.attach();
+    return this.view.webContents.debugger.sendCommand(method, params);
+  }
+  isolated(code: string): Promise<unknown> {
+    return this.view.webContents.executeJavaScriptInIsolatedWorld(PAGE_WORLD_ID, [{ code }]);
+  }
+  async capture(rect: Rect | null, size: Size): Promise<string> {
+    // capturePage paints a hidden view while the window is on screen; CDP
+    // paints it when the whole window is hidden. Each fails where the other works.
+    let image = await this.view.webContents.capturePage(rect ?? undefined, { stayHidden: true }).catch(() => null);
+    if (!image || image.isEmpty()) {
+      const clip = rect ? { ...rect, scale: 1 } : undefined;
+      const shot = (await Promise.race([
+        this.cdp("Page.captureScreenshot", { format: "png", ...(clip ? { clip } : {}) }),
+        new Promise((resolve) => setTimeout(() => resolve(null), 5000)),
+      ])) as { data: string } | null;
+      image = shot ? nativeImage.createFromBuffer(Buffer.from(shot.data, "base64")) : null;
+    }
+    if (!image || image.isEmpty()) throw new Error("The page has nothing to show yet. Wait for it to load, then try again.");
+    return image.resize({ width: size.width, height: size.height, quality: "good" }).toPNG().toString("base64");
+  }
+  consoleLog(): readonly ConsoleEntry[] {
+    return this.console;
+  }
+  networkLog(): readonly NetworkEntry[] {
+    return [...this.network.values()];
+  }
+  close(): void {
+    this.view.webContents.close();
+  }
+}
+
+/**
+ * Set up the agent browser: its session, its tabs over the app window, the
+ * IPC for the Browser tab, and the control server for the backend.
+ * Call it once, after the app is ready.
+ *
+ * Args:
+ *   options.appWindow: The app window, or null while it is closed.
+ *   isAppSender: True when an IPC call comes from the local web app page.
+ *   localStateDir: Where the control file goes; the backend reads it there.
+ *   blockedOrigins: The app's own origins (web app, API). They change when the stack starts.
+ *   log: The desktop log.
+ *
+ * Returns:
+ *   A stop function for quit: it closes the tabs and the server and removes the control file.
+ */
+export async function setupAgentBrowser(options: {
+  appWindow: () => BrowserWindow | null;
+  isAppSender: (event: IpcMainInvokeEvent) => boolean;
+  localStateDir: string;
+  blockedOrigins: () => readonly string[];
+  log: (line: string) => void;
+}): Promise<() => Promise<void>> {
+  const ses = session.fromPartition(AGENT_BROWSER_PARTITION);
+  let control = "";
+  const blocked = () => (control ? [...options.blockedOrigins(), control] : options.blockedOrigins());
+  hardenAgentSession(ses, blocked);
+  // Without this, Electron sends the keychain's first certificate to any site that asks for one.
+  // A request with no page comes from the main process, which never needs a certificate.
+  app.on("select-client-certificate", (event, contents, _url, _list, callback) => {
+    if (contents && contents.session !== ses) return;
+    event.preventDefault();
+    callback();
+  });
+
+  let bounds: Rect | null = null;
+  let hiddenSize: Size = HIDDEN_SIZE;
+  let shown: ElectronTab | null = null;
+  const views = new Set<ElectronTab>();
+  // On a Mac the app runs on after its window closes, and a closed window throws on use.
+  const liveWindow = () => {
+    const win = options.appWindow();
+    return win && !win.isDestroyed() ? win : null;
+  };
+
+  const layout = () => {
+    const win = liveWindow();
+    for (const tab of views) {
+      if (!win) continue;
+      if (!win.contentView.children.includes(tab.view)) win.contentView.addChildView(tab.view);
+      const visible = tab === shown && bounds !== null;
+      if (bounds) hiddenSize = { width: bounds.width, height: bounds.height };
+      tab.view.setVisible(visible);
+      tab.view.setBounds(visible && bounds ? bounds : { x: 0, y: 0, ...hiddenSize });
+      tab.fit(visible ? null : hiddenSize).catch((err: Error) => options.log(`agent browser: resize failed: ${err.message}`));
+    }
+  };
+
+  const host: TabHost = {
+    create: () => {
+      const tab = new ElectronTab(ses, () => browser.changed(), (url, opener) => void openPopup(url, opener), blocked);
+      // A page can close itself, and a crash can destroy it. The view then has no web contents to use.
+      tab.view.webContents.on("destroyed", () => {
+        if (views.delete(tab)) liveWindow()?.contentView.removeChildView(tab.view);
+        browser.tabGone(tab.id);
+      });
+      // Chrome's tab keys work while the page has focus too. Keys that an agent
+      // sends to a tab it uses stay with the page, so an agent never closes a tab by a key.
+      tab.view.webContents.on("before-input-event", (event, input) => {
+        if (input.type !== "keyDown" || browser.inUse(tab.id)) return;
+        const primary = process.platform === "darwin" ? input.meta : input.control;
+        const command = tabShortcut(input.key, { primary, control: input.control, shift: input.shift, alt: input.alt });
+        if (!command) return;
+        event.preventDefault();
+        browser.command(command).catch((err: Error) => options.log(`agent browser: shortcut failed: ${failure(err)}`));
+      });
+      views.add(tab);
+      layout();
+      return tab;
+    },
+    show: (tab) => {
+      shown = tab as ElectronTab | null;
+      const open = new Set(browser.state().tabs.map((t) => t.tabId));
+      for (const view of views) {
+        if (!open.has(view.id)) {
+          views.delete(view);
+          liveWindow()?.contentView.removeChildView(view.view);
+        }
+      }
+      layout();
+    },
+    emulate: async (page, size, colorScheme) => {
+      const tab = page as ElectronTab;
+      if (size !== undefined) {
+        tab.userSize = size;
+        await tab.fit(tab === shown && bounds !== null ? null : hiddenSize);
+      }
+      if (colorScheme) await tab.setColorScheme(colorScheme);
+    },
+  };
+
+  const browser = new AgentBrowser(host, blocked);
+  const openPopup = (url: string, opener: string) =>
+    browser.openPopup(opener, url).catch((err: Error) => options.log(`agent browser: popup to ${hostOf(url)} refused: ${failure(err)}`));
+
+  const sendState = () => {
+    const win = liveWindow();
+    if (win && !win.webContents.isDestroyed()) win.webContents.send("browser:changed", browser.state() satisfies BrowserState);
+  };
+  browser.onChange(sendState);
+
+  // A page that reloads or crashes cannot hide its pane, so the app does. The stops stay: a turn in the
+  // background can go on without the page.
+  const watched = new WeakSet<WebContents>();
+  const watch = (page: WebContents) => {
+    if (watched.has(page)) return;
+    watched.add(page);
+    const hide = () => {
+      bounds = null;
+      layout();
+    };
+    page.on("render-process-gone", hide);
+    page.on("destroyed", hide);
+    // Only a new page that really loaded: the app cancels the navigation of a link that opens outside it.
+    page.on("did-navigate", hide);
+    // A reload that fails shows an error page. Code -3 is a load that something cancelled, so the page stays.
+    page.on("did-fail-load", (_event, code, _text, _url, isMainFrame) => {
+      if (isMainFrame && code !== -3) hide();
+    });
+  };
+
+  ipcMain.handle("browser:state", (event) => {
+    if (!options.isAppSender(event)) return null;
+    watch(event.sender);
+    return browser.state();
+  });
+  ipcMain.handle("browser:turn-ended", (event, chat: unknown) => {
+    if (options.isAppSender(event) && typeof chat === "string") browser.turnEnded(chat);
+  });
+  ipcMain.handle("browser:bounds", (event, raw: unknown) => {
+    if (!options.isAppSender(event)) return;
+    watch(event.sender);
+    bounds = parseBounds(raw);
+    layout();
+  });
+  ipcMain.handle("browser:command", async (event, raw: unknown) => {
+    if (!options.isAppSender(event)) return { error: "forbidden" };
+    try {
+      await browser.command((raw ?? {}) as Record<string, unknown>);
+      return { ok: true };
+    } catch (err) {
+      return { error: (err as Error).message };
+    }
+  });
+
+  // Cookie import from the user's Chromium browsers. One shared, persistent session
+  // serves every chat, so there is no per-chat "use imported cookies" step.
+  const userData = app.getPath("userData");
+  const recordsFile = join(userData, "browser-import-sites.json");
+  const promptFile = join(userData, "browser-import-prompt.json");
+  const tickets = new TicketBook();
+  const mac = process.platform === "darwin";
+  const sourceById = (id: unknown) => listSources(homedir()).find((s) => s.id === id) ?? null;
+
+  ipcMain.handle("browser:import-info", (event) => {
+    if (!options.isAppSender(event) || !mac) return { supported: false };
+    const prompt = readPrompt(promptFile);
+    const sources = listSources(homedir()).map((s) => ({ id: s.id, browser: s.browser.id, browserName: s.browser.name, profileName: s.profileName }));
+    return { supported: true, sources, records: readRecords(recordsFile), prompt: promptVisible(prompt), lastSource: prompt.lastSource ?? null, touchId: systemPreferences.canPromptTouchID() };
+  });
+  ipcMain.handle("browser:import-sites", async (event, raw: unknown) => {
+    if (!options.isAppSender(event) || !mac) return { error: "failed" };
+    const request = (raw ?? {}) as { source?: unknown; texts?: unknown };
+    const source = sourceById(request.source);
+    const texts = consentTexts(request.texts);
+    if (!source) return { error: "nostore" };
+    if (!texts) return { error: "failed" };
+    if (!(await consent(texts, liveWindow()))) return { cancelled: true };
+    try {
+      const current = browser.activeTab()?.url() ?? "";
+      const host = /^https?:/.test(current) ? new URL(current).hostname : "";
+      const sites = orderSites(listSites(source), host ? siteOf(host) : null);
+      return { ticket: tickets.issue(source.id, sites.map((s) => s.site)), browserName: source.browser.name, profileName: source.profileName, sites };
+    } catch (err) {
+      options.log(`agent browser: cookie site list failed: ${(err as Error).message}`);
+      return { error: err instanceof ImportError ? err.code : "failed" };
+    }
+  });
+  ipcMain.handle("browser:import-run", async (event, raw: unknown) => {
+    if (!options.isAppSender(event) || !mac) return { error: "failed" };
+    const request = (raw ?? {}) as { ticket?: unknown; sites?: unknown };
+    const granted = tickets.take(String(request.ticket ?? ""));
+    const source = granted && sourceById(granted.sourceId);
+    if (!granted || !source) return { error: "timeout" };
+    // Only sites that the consented list showed: the web app cannot widen the import.
+    const sites = Array.isArray(request.sites) ? request.sites.filter((s): s is string => typeof s === "string" && granted.sites.has(s)) : [];
+    try {
+      const result = await importCookies({ source, sites, password: () => keychainPassword(source.browser), setCookie: (details) => ses.cookies.set(details) });
+      // Counts only: a cookie value never reaches the log.
+      options.log(`agent browser: imported ${result.imported} cookies for ${result.sites.length} sites from ${source.browser.name}, ${result.failedSites.length} sites partly failed`);
+      if (result.sites.length) {
+        addRecords(recordsFile, result.sites);
+        updatePrompt(promptFile, "done", Date.now(), source.id);
+        const imported = new Set(result.sites);
+        for (const tab of views) {
+          const url = tab.url();
+          if (/^https?:/.test(url) && imported.has(siteOf(new URL(url).hostname))) tab.reload();
+        }
+      }
+      return { ...result, browserName: source.browser.name };
+    } catch (err) {
+      options.log(`agent browser: cookie import failed: ${(err as Error).message}`);
+      return { error: err instanceof ImportError ? err.code : "failed", browserName: source.browser.name };
+    }
+  });
+  ipcMain.handle("browser:import-remove", async (event, raw: unknown) => {
+    if (!options.isAppSender(event)) return [];
+    const sites = raw === null ? null : Array.isArray(raw) ? raw.filter((s): s is string => typeof s === "string") : [];
+    const drop = sites ?? readRecords(recordsFile).map((r) => r.site);
+    for (const cookie of await ses.cookies.get({})) {
+      const host = (cookie.domain ?? "").replace(/^\./, "");
+      // An old record can name a shared suffix such as github.io, so match by name and not by siteOf.
+      if (!drop.some((site) => host === site || host.endsWith(`.${site}`))) continue;
+      await ses.cookies.remove(`${cookie.secure ? "https" : "http"}://${host}${cookie.path ?? "/"}`, cookie.name).catch(() => undefined);
+    }
+    return removeRecords(recordsFile, sites);
+  });
+  ipcMain.handle("browser:import-prompt", (event, raw: unknown) => {
+    if (!options.isAppSender(event) || (raw !== "snooze" && raw !== "dismiss")) return;
+    updatePrompt(promptFile, raw);
+  });
+  ipcMain.handle("browser:clear-data", async (event) => {
+    if (!options.isAppSender(event)) return;
+    await ses.clearStorageData();
+    await ses.clearCache();
+    removeRecords(recordsFile, null);
+    // An open page still shows the signed-in content until it loads again.
+    for (const tab of views) if (/^https?:/.test(tab.url())) tab.reload();
+  });
+  ipcMain.handle("browser:open-privacy-settings", (event) => {
+    if (options.isAppSender(event) && mac) void shell.openExternal(FILES_AND_FOLDERS);
+  });
+
+  const server = await startControlServer(browser);
+  control = server.url;
+  writeControlFile(options.localStateDir, server);
+  options.log(`agent browser control on ${server.url}`);
+
+  return async () => {
+    removeControlFile(options.localStateDir);
+    browser.closeAll();
+    await server.close();
+  };
+}
+
+/** Say why a load failed, for the log. The message of a load error holds the full URL, so only its code is safe. */
+const failure = (err: Error) => (err as { code?: string }).code ?? "not allowed";
+const hostOf = (url: string) => (URL.canParse(url) ? new URL(url).host : "a bad address");
+
+/** System Settings > Privacy & Security > Files & Folders. */
+const FILES_AND_FOLDERS = "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders";
+
+/** The consent texts in the user's language: the web app owns the translations. */
+interface ConsentTexts {
+  message: string;
+  detail: string;
+  ok: string;
+  cancel: string;
+  /** Touch ID shows it as "<app> is trying to <reason>". */
+  reason: string;
+}
+
+/** Read the consent texts that the web app sends, or null when one is missing or too long. */
+function consentTexts(raw: unknown): ConsentTexts | null {
+  const t = (raw ?? {}) as Record<string, unknown>;
+  const keys = ["message", "detail", "ok", "cancel", "reason"] as const;
+  if (!keys.every((k) => typeof t[k] === "string" && t[k] && (t[k] as string).length <= 500)) return null;
+  return t as unknown as ConsentTexts;
+}
+
+/**
+ * Ask the user, before the site list, to let Skynet read a browser's sign-ins.
+ * Touch ID answers when the Mac has it; otherwise a native dialog with Cancel as the default.
+ *
+ * Args:
+ *   texts: The question in the user's language.
+ *   win: The app window, for a sheet; null shows a free dialog.
+ *
+ * Returns:
+ *   True when the user agreed.
+ */
+async function consent(texts: ConsentTexts, win: BrowserWindow | null): Promise<boolean> {
+  if (systemPreferences.canPromptTouchID()) {
+    try {
+      await systemPreferences.promptTouchID(texts.reason);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  const box = {
+    type: "question" as const,
+    message: texts.message,
+    detail: texts.detail,
+    buttons: [texts.ok, texts.cancel],
+    defaultId: 1,
+    cancelId: 1,
+  };
+  const { response } = win ? await dialog.showMessageBox(win, box) : await dialog.showMessageBox(box);
+  return response === 0;
+}
+
+/**
+ * Read a browser's cookie password from the login keychain. macOS asks the user to allow it.
+ *
+ * Raises:
+ *   ImportError: "timeout" when the user does not answer in 2 minutes, else "keychain".
+ */
+function keychainPassword(browser: BrowserKind): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile("/usr/bin/security", ["find-generic-password", "-w", "-s", browser.keychain.service, "-a", browser.keychain.account], { timeout: 120_000 }, (err, stdout) => {
+      if (err) reject(new ImportError((err as { killed?: boolean }).killed ? "timeout" : "keychain"));
+      else resolve(stdout.trim());
+    });
+  });
+}
+
+/** Read the pane rectangle that the web app sends, or null to hide the page. */
+export function parseBounds(raw: unknown): Rect | null {
+  if (raw === null || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const values = [r.x, r.y, r.width, r.height];
+  if (!values.every((v) => typeof v === "number" && Number.isFinite(v))) return null;
+  const [x, y, width, height] = (values as number[]).map((v) => Math.round(v));
+  if (width < 1 || height < 1) return null;
+  return { x: Math.max(0, x), y: Math.max(0, y), width, height };
+}

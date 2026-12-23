@@ -10,6 +10,7 @@ import {
   keepTab,
   markPaneTabShown,
   openPaneTab,
+  openPageTab,
   openTab,
   PANE_TAB_OPEN_EVENT,
   paneTabAction,
@@ -30,6 +31,7 @@ const DS2 = "1a2b3c4d-5e6f-4a8b-9c0d-1e2f3a4b5c6d";
 test("the registry lists every tab kind", () => {
   assert.deepEqual([...TAB_KINDS].sort(), [
     "artifact",
+    "browser",
     "changes",
     "data",
     "file",
@@ -139,6 +141,15 @@ test("a history replay, an error or another tool opens nothing", () => {
     paneTabAction("open_tab", "ok", { status: "queued", tab: { kind: "artifact" } }, true),
     null,
   );
+});
+
+test("a browser tool that changes the page opens the Browser tab", () => {
+  const open = { type: "open", tab: { kind: "browser", ref: null, preview: false, usedPage: true } };
+  assert.deepEqual(paneTabAction("navigate", "ok", "Opened https://example.com/", true), open);
+  assert.deepEqual(paneTabAction("browser_batch", "ok", "Done.", true), open);
+  assert.equal(paneTabAction("read_page", "ok", "- button", true), null);
+  assert.equal(paneTabAction("navigate", "error", "refused", true), null);
+  assert.equal(paneTabAction("navigate", "ok", "Opened", false), null);
 });
 
 test("a connector import opens its dataset as a preview Data tab", () => {
@@ -349,4 +360,18 @@ test("saved extra tabs come back with their ids and selection", () => {
   assert.equal(saved.active, "data#2");
   assert.equal(saved.tabs[1].pinned, true);
   assert.deepEqual(parsePaneTabs(paneTabsSnapshot(saved)), saved);
+});
+
+test("a page opens in the tab that holds it, then in a tab with no live page, then in one more tab", () => {
+  const live = new Set(["p1", "p2", "p3"]);
+  let state = openPageTab(EMPTY_TABS, "browser", "p1", live);
+  assert.deepEqual(state.tabs.map((t) => t.ref), ["p1"]);
+  state = openPageTab(state, "browser", "p2", live);
+  assert.deepEqual(state.tabs.map((t) => t.ref), ["p1", "p2"]);
+  state = openPageTab(state, "browser", "p1", live);
+  assert.equal(state.active, state.tabs[0]!.id);
+  // The page p1 is gone, as after a restore of saved tabs: its tab takes the new page.
+  state = openPageTab(state, "browser", "p3", new Set(["p2", "p3"]));
+  assert.deepEqual(state.tabs.map((t) => t.ref), ["p3", "p2"]);
+  assert.equal(state.active, state.tabs[0]!.id);
 });

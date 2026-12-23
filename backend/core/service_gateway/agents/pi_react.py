@@ -72,6 +72,7 @@ from .pi_bridge import (
     turn_stopped,
 )
 from .steering import STEER_APPLIED_EVENT, SteerInbox, claim_delivery
+from .tool_images import model_takes_images, result_images
 
 logger = logging.getLogger(__name__)
 
@@ -804,6 +805,7 @@ class ReactOnPi:
         """
         self._react = react
         self._lm = lm
+        self.image_input = model_takes_images(str(getattr(lm, "model", "")))
         self._translator = translator
         self._output_field = output_field
         self._inbox = steer_inbox
@@ -908,7 +910,8 @@ class ReactOnPi:
             return ToolOutcome(
                 f"Execution error in {name}: {format_error_for_lm(error, traceback_frames=5)}", is_error=True
             )
-        return ToolOutcome(_tool_result_content(value))
+        # A model that reads no images gets the text only, which names the saved file.
+        return ToolOutcome(_tool_result_content(value), images=result_images(value) if self.image_input else ())
 
     async def _submit(self, args: dict[str, Any]) -> ToolOutcome:
         """Run the guarded ``submit`` and end the turn when it is accepted.
@@ -1367,7 +1370,11 @@ async def _run_program(
     translator = PiEventTranslator(emit, reply_tool=SUBMIT_TOOL, reply_arg=output_field, pending_skip=pending_skip)
     handlers = ReactOnPi(react, inputs, lm, translator=translator, output_field=output_field, steer_inbox=steer_inbox)
     await run_pi_turn(
-        binary=binary, handlers=handlers, translator=translator, prompt=str(inputs.get(input_field) or "")
+        binary=binary,
+        handlers=handlers,
+        translator=translator,
+        prompt=str(inputs.get(input_field) or ""),
+        image_input=handlers.image_input,
     )
     # A single output is the final text itself; with several, plain text would
     # leave the other fields empty. A turn that ends with no text has no reply

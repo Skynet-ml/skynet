@@ -29,6 +29,7 @@ import {
 } from "@/shared/lib/thinking-segments";
 import { appendNarration } from "@/shared/lib/narration";
 
+import { browserBridge } from "@/features/artifacts/tabs/browser-state";
 import type { AgentMessage, AgentStatus, AgentToolCall } from "@/shared/ui/agent/types";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
 import { keptOriginals } from "@/shared/ui/agent/file-originals";
@@ -1026,6 +1027,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               if (!ev.conversation_id) return;
               rt.unsavedEdit = null;
               const id = sourceKey(source, ev.conversation_id);
+              // The user's Stop in the browser holds only until the next turn. A failed call must not end the turn.
+              void browserBridge()
+                ?.turnStarted?.(id)
+                .catch(() => {});
               // The server starts a title only for a new chat with a cut title.
               if (savedId === null && ev.title && !titleWait) titleWait = { id, cutTitle: ev.title };
               patchSession(key, { conversationId: id });

@@ -121,6 +121,7 @@ from .skills import SKILL_TOOL
 from .steering import STEER_APPLIED_EVENT, SteerInbox
 from .subagents import SUBAGENT_TOOL, run_as_subagent, subagent_of_path
 from .todo_tools import TODO_WRITE_TOOL
+from .tool_images import result_images
 
 logger = logging.getLogger(__name__)
 
@@ -368,7 +369,8 @@ class _ToolServer:
                 return _result(
                     f"Execution error in {name}: {format_error_for_lm(error, traceback_frames=5)}", is_error=True
                 )
-            return _result(_tool_result_content(value))
+            # Host CLIs (Claude Code, Codex, Gemini) read MCP image content, so screenshots reach the model.
+            return _result(_tool_result_content(value), images=result_images(value))
 
     async def asgi(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Check the bearer token, then hand the request to the MCP transport.
@@ -388,17 +390,20 @@ class _ToolServer:
         await self.manager.handle_request(scope, receive, send)
 
 
-def _result(text: str, *, is_error: bool = False) -> types.CallToolResult:
-    """Wrap a tool's text as an MCP result.
+def _result(text: str, *, is_error: bool = False, images: tuple[tuple[str, str], ...] = ()) -> types.CallToolResult:
+    """Wrap a tool's text, and its images, as an MCP result.
 
     Args:
         text: The result text.
         is_error: Whether the call failed.
+        images: Each image as (MIME type, base64 data).
 
     Returns:
         The result.
     """
-    return types.CallToolResult(content=[types.TextContent(type="text", text=text)], isError=is_error)
+    content: list[types.TextContent | types.ImageContent] = [types.TextContent(type="text", text=text)]
+    content += [types.ImageContent(type="image", data=data, mimeType=mime) for mime, data in images]
+    return types.CallToolResult(content=list(content), isError=is_error)
 
 
 @contextlib.asynccontextmanager

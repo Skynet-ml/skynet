@@ -1075,6 +1075,24 @@ test("a failed subagent stop does not stop the next turn when its own turn ended
   }
 });
 
+test("a turn tells the Mac app's browser once, when its chat id is known", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const started: string[] = [];
+  const turnStarted = async (chat: string) => {
+    started.push(chat);
+    throw new Error("no handler");
+  };
+  Object.assign(window, { skynetDesktop: { browser: { turnStarted } } });
+  try {
+    await act(() => agent().send("one"));
+    assert.deepEqual(started, []);
+    await act(() => calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "one" }));
+    assert.deepEqual(started, ["c1"]);
+  } finally {
+    await unmount();
+  }
+});
+
 /** The panel's own ``reloadShownChat`` body, run without mounting the panel. */
 function panelReload(): (context: Record<string, unknown>) => (id: string) => Promise<void> {
   const text = readFileSync(new URL("../components/GeneralistPanel.tsx", import.meta.url), "utf8");
