@@ -706,12 +706,11 @@ async def test_an_update_retires_the_kept_cli_of_that_provider_only(
     await asyncio.gather(*cli_update._tasks)
     assert cli_update.read_update(updated)["status"] == "updated"
     assert not ends
-    if updated == provider_id and entry.on_wake is None:
+    if updated == provider_id:
         assert not kept_clis.kept
         assert await claude_fakes._gone(pid)
     else:
-        # A CLI that can still begin a turn by itself stays for that turn, but no message fits it.
-        assert (entry.key != key) == (updated == provider_id)
+        assert entry.key == key
         assert list(kept_clis.kept.values()) == [entry]
         assert entry.proc.returncode is None
 

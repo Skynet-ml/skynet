@@ -39,6 +39,8 @@ LOST_ENDS_WITH_REPLY = "ends_with_reply"
 
 # Claude Desktop keeps only the most recent few CLIs up between turns.
 LIMIT = 4
+# Claude Desktop closes an idle CLI after 15 min.
+IDLE_SECONDS = 15 * 60.0
 # How long a kept CLI with background tasks may wait for them; Claude Code keeps such a CLI up too.
 TASK_SECONDS = 2 * 60 * 60.0
 # How long a kept CLI counts as working after a task ended, while it did not begin its turn about that end.
@@ -46,15 +48,42 @@ TASK_SECONDS = 2 * 60 * 60.0
 REPLY_SECONDS = 30.0
 
 
+# What happens to a CLI that a turn left up. This table is the one place that decides it.
+#
+# open:  a background task runs (``open_tasks``).
+# owed:  a task ended, and the CLI began no turn since, for at most ``REPLY_SECONDS`` (``reply_until``).
+#        The CLI's records do not show whether a running turn used the end. So an end inside a turn, used or
+#        not, and an end after the turn are the same state, and the short limit covers an end that was used.
+# begun: the CLI began a turn by itself (``woke``), and no turn streams it yet.
+# idle:  all else: no task, the reply is done, or the limit passed. A late reply still wakes a turn.
+# While a turn streams, the CLI is the turn's and is not in ``kept``.
+#
+# event                   open              owed                          begun                       idle
+# message, same settings  reuse             reuse                         stream it, then reuse       reuse
+# message, other settings stop, calls lost  wait up to 5 s for begun,     stream it, then stop        stop
+#                                           else stop and notice
+# message after a rewind  stop, calls lost  stop and notice               stop and notice             stop
+# fork of the chat        keep              keep                          keep                        keep
+# delete, app close       stop              stop                          stop                        stop
+# update                  refuse            refuse                        refuse; keep if wake failed stop
+# too many CLIs           stop last         stop last                     stop last                   stop first
+# time limit              2 h, calls lost   15 min                        2 h                         15 min
+#
+# Stop acts only on a turn that streams: it stops the CLI, and the open calls are lost.
+#
+# Claude Code follows the whole table. Codex (``takes_turns`` is false) is only ever open, and differs so:
+# - Its last task's end stops it. Codex begins no turn about that end, so it has no owed or idle state, and
+#   the end goes to the chat's next prompt.
+# - A turn that it begins by itself stops it, calls lost, so it has no begun state.
+# - A message with the same settings stops it, calls lost: a new process resumes the thread.
+
+
 @dataclass(kw_only=True, eq=False)
 class KeptCli:
     """A chat's CLI that stays up after its turn.
 
-    The rule for each CLI that a turn leaves up: while something in it is unanswered, a watcher reads it or
-    its wake turn starts, and :attr:`works` is true. Unanswered is an open task, a line that the turn did not
-    handle, a task's end with no later turn of the CLI, or a turn that the CLI began by itself. The last two
-    need a CLI with ``on_wake``: without it, the CLI's own turn ends the CLI. The adapter applies the rule when
-    it parks the CLI, and its watcher keeps it up.
+    The table above gives the states. While :attr:`works` is true, the adapter's watcher reads the CLI or its
+    wake turn starts.
     """
 
     provider_id: str
@@ -66,6 +95,8 @@ class KeptCli:
     key: tuple[Any, ...] = ()
     tmpdir: tempfile.TemporaryDirectory[str] | None = None
     timer: asyncio.TimerHandle | None = None
+    # The seconds that ``timer`` started with.
+    limit: float = 0.0
     # Background tasks that run on after the turn.
     open_tasks: set[str] = field(default_factory=set)
     # The call that started each task whose end no turn streamed yet, by task id.
@@ -88,9 +119,14 @@ class KeptCli:
     reply_until: float = 0.0
 
     @property
+    def owes(self) -> bool:
+        """Whether a reply of the CLI's own is due: the states owed and begun."""
+        return self.woke or time.monotonic() < self.reply_until
+
+    @property
     def works(self) -> bool:
-        """Whether the CLI has something unanswered, as the class describes."""
-        return bool(self.open_tasks) or self.woke or time.monotonic() < self.reply_until
+        """Whether the CLI is in any state but idle."""
+        return bool(self.open_tasks) or self.owes
 
     async def shut(self) -> None:
         """Stop the CLI as a turn's close does. It runs on the CLI's own event loop."""
@@ -279,15 +315,30 @@ def full_of_work(session_id: str) -> bool:
     return len(others) >= LIMIT and all(entry.works for entry in others)
 
 
-def park(session_id: str, entry: KeptCli, wait_seconds: float) -> None:
+def set_limit(session_id: str, entry: KeptCli) -> None:
+    """Start the time limit of a kept CLI's state again when it changed.
+
+    Args:
+        session_id: The CLI's session id.
+        entry: The kept CLI.
+    """
+    limit = TASK_SECONDS if entry.open_tasks or entry.woke else IDLE_SECONDS
+    if entry.timer is not None:
+        if entry.limit == limit:
+            return
+        entry.timer.cancel()
+    entry.limit = limit
+    entry.timer = entry.loop.call_later(limit, lose, session_id, entry, LOST_TIME_LIMIT)
+
+
+def park(session_id: str, entry: KeptCli) -> None:
     """Keep a CLI up, and close the oldest kept CLI over the cap.
 
     Args:
         session_id: The CLI's session id.
         entry: The CLI.
-        wait_seconds: How long it may stay up.
     """
-    entry.timer = entry.loop.call_later(wait_seconds, lose, session_id, entry, LOST_TIME_LIMIT)
+    set_limit(session_id, entry)
     old = kept.pop(session_id, None)
     kept[session_id] = entry
     if old is not None:
@@ -339,8 +390,9 @@ async def stop_provider(provider_id: str) -> None:
 async def retire_provider(provider_id: str) -> None:
     """Let no later message run on a CLI of one provider that started before an update.
 
-    An idle CLI stops now. One that had background work can begin a turn by itself at any moment, also while
-    the update runs, so it stays until a turn streamed that reply. A prewarm that runs now parks no spare.
+    An idle CLI stops now. One that works stays until a turn streamed its reply: a task can end while the
+    update runs, and an update does not wait for a CLI whose wake turn failed. A prewarm that runs now parks
+    no spare.
 
     Args:
         provider_id: The provider.
@@ -351,7 +403,7 @@ async def retire_provider(provider_id: str) -> None:
     for session_id, entry in list(kept.items()):
         if entry.provider_id != provider_id:
             continue
-        if entry.on_wake is not None:
+        if entry.works:
             # No message's key equals this one, so the chat's next message starts a new CLI.
             entry.key = (*entry.key, "retired")
         else:
