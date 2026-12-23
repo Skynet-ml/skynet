@@ -22,6 +22,7 @@ from core.api import interview_model
 from core.billing import mcp_oauth_client, openrouter_prices
 from core.config import app_env
 from core.local import cli_token_pricing
+from core.service_gateway.agents.subagents import get_subagent_stops
 
 _DURATION_FILE = Path(__file__).with_name("test_durations.json")
 # xdist reports reach the controller, so only it may write the shared artifacts.
@@ -200,6 +201,20 @@ def _unbind_mcp_connections() -> Iterator[None]:
     """
     yield
     mcp_oauth_client.configure_mcp_connections(None)
+
+
+@pytest.fixture(autouse=True)
+def _unbind_subagent_stops() -> Iterator[None]:
+    """Unbind the subagent stop engine after each test.
+
+    ``create_app()`` binds the process's stop registry too, often to a mock
+    store's engine. A later test's subagent would poll that mock and fail.
+
+    Yields:
+        Control to the test.
+    """
+    yield
+    get_subagent_stops().bind_engine(None)
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
