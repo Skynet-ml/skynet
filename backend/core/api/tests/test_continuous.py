@@ -58,12 +58,21 @@ from core.storage.models import (
     ContinuousPlanModel,
     ExecutionBudgetModel,
     JobModel,
+    ProgressEventModel,
     ScheduleRunModel,
     SetupBillingPreferenceModel,
     UserModel,
 )
 from core.worker import continuous
-from core.worker.chat_schedules import NewSchedule, RunResult, claim_run, create_schedule, settle_run, start_run
+from core.worker.chat_schedules import (
+    LEASE,
+    NewSchedule,
+    RunResult,
+    claim_run,
+    create_schedule,
+    settle_run,
+    start_run,
+)
 from core.worker.continuous_schedule import ScheduleRule
 from core.worker.schedule_core import (
     RUN_NOW_PER_SCHEDULE,
@@ -329,6 +338,17 @@ def _finish(
     """
     at = {} if ended is None else {"completed_at": ended.isoformat()}
     env.store.update_job(optimization_id, status=status, result=result, **at)
+
+
+def _lose_run(env: _Env, optimization_id: str, found: datetime) -> None:
+    """Fail a run the way the orphan sweep does after a restart.
+
+    Args:
+        env: Test environment.
+        optimization_id: The run that the service lost.
+        found: When the service came back, which is later than the end of the work.
+    """
+    env.store.update_job(optimization_id, status="failed", completed_at=found.isoformat(), stop_reason="interrupted")
 
 
 class _PostgresJobStore(_SQLiteJobStore):
@@ -2409,9 +2429,10 @@ def test_a_waiting_check_is_reported_as_busy(env: _Env) -> None:
     now = _due(env)
     continuous._claim_due(env.store.engine, now)
     env.edit_plan(next_check_at=now)
-    [(second, token)] = continuous._claim_due(env.store.engine, now + timedelta(seconds=1))
-    continuous.process_cycle(env.store, second, token, now=now)
-    assert {c.id: c.detail_code for c in env.cycles()}[second] == "continuous.skip_busy"
+    assert continuous._claim_due(env.store.engine, now + timedelta(seconds=1)) == []
+    assert sorted((c.status, c.detail_code) for c in env.cycles() if c.detail_code) == [
+        ("skipped", "continuous.skip_busy")
+    ]
 
 
 def test_a_schedule_change_reaches_a_plan_paused_for_its_allowance(env: _Env) -> None:
@@ -3903,8 +3924,10 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
         with Session(engine) as session:
             if step == "lose" and tokens:
                 tokens.clear()
-                session.get_one(ChatScheduleModel, schedule_id).lease_until = now
+                # The last sign of life is now; another worker finds the loss when the lease runs out.
+                session.get_one(ChatScheduleModel, schedule_id).lease_until = now + LEASE
                 session.flush()
+                assert claim_run(session, schedule_id, now + LEASE, lambda _chat: False) is None
             if step in _RUN_ENDS and tokens:
                 outcome = {"ok": "ok", "end": "ok", "fail": "failed", "stop": "stopped"}[step]
                 assert settle_run(session, schedule_id, tokens.pop(), RunResult(outcome=outcome), now)
@@ -4746,14 +4769,18 @@ def test_a_slow_check_skips_the_time_that_came_before_its_outcome(env: _Env) -> 
 
 
 @pytest.mark.parametrize("kind", ["chat", "optimization"])
-def test_a_one_time_schedule_runs_after_the_run_that_passed_its_time(env: _Env, kind: str) -> None:
+@pytest.mark.parametrize("sweeps", [[], [(0, "start")]], ids=["swept after the run", "swept during the run"])
+def test_a_one_time_schedule_runs_after_the_run_that_passed_its_time(
+    env: _Env, kind: str, sweeps: list[tuple[int, str]]
+) -> None:
     """A one-time schedule has no later time, so its time is not skipped.
 
     Args:
         env: Test environment.
         kind: What the schedule starts.
+        sweeps: Sweeps while the run by hand still works.
     """
-    steps = [(-9, "run"), (-8, "begin"), (1, "end"), (2, "start")]
+    steps = [(-9, "run"), (-8, "begin"), *sweeps, (1, "end"), (2, "start")]
     assert _walk(env, kind, "once 0", steps)[-1] == (0, "ended", None)
     assert [trigger for trigger, _at in _starts(env)] == ["manual", "schedule"]
 
@@ -4816,3 +4843,185 @@ def test_random_actions_give_both_kinds_the_same(env: _Env, seed: int) -> None:
         shown = 2 if skips else 3
         assert optimization[index][:shown] == chat[index][:shown], (first, steps[: index + 1])
     assert _starts(env)[len(of_optimization) :] == of_optimization, (first, steps)
+
+
+def test_a_refused_click_changes_nothing_on_the_plan(env: _Env) -> None:
+    """The click gets the answer; the plan keeps its state and its times, and no check is queued.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env), schedule=DAILY)
+    _fill_hour(env, RUNS_PER_HOUR, "manual", datetime.now(UTC) - timedelta(minutes=5))
+
+    def stored() -> dict[str, Any]:
+        """Read every column.
+
+        Returns:
+            Values by column name.
+        """
+        plan = env.plan()
+        return {column.key: getattr(plan, column.key) for column in ContinuousPlanModel.__table__.columns}
+
+    before = stored()
+    answer = env.client.post(f"/continuous/{env.plan().id}/run")
+    assert (answer.status_code, answer.json()["code"]) == (429, "continuous.hour_limit")
+    assert (stored(), env.cycles(), len(_starts(env))) == (before, [], RUNS_PER_HOUR)
+
+
+@_both_databases
+def test_a_busy_plan_does_not_take_the_last_place_of_the_hour(env: _Env) -> None:
+    """Its due check starts nothing, so the other plan that is due starts at its own time.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env), schedule=DAILY)
+    due = _due(env)
+    _enable(env, _incumbent(env, name="Second answers"), schedule=DAILY)
+    with Session(env.store.engine) as session:
+        # The sweep takes plans with the same time in this order.
+        busy, free = session.scalars(select(ContinuousPlanModel.id).order_by(ContinuousPlanModel.id)).all()
+    env.better()
+    assert env.client.post(f"/continuous/{busy}/run").status_code == 200
+    env.sweep(due - timedelta(minutes=5))
+    _fill_hour(env, RUNS_PER_HOUR - 1, "schedule", due - timedelta(minutes=1))
+
+    env.sweep(due)
+
+    with Session(env.store.engine) as session:
+        times = [session.get_one(ContinuousPlanModel, key).next_check_at for key in (busy, free)]
+        started = session.scalars(
+            select(ScheduleRunModel.schedule_id).where(
+                ScheduleRunModel.schedule_id.in_((busy, free)), ScheduleRunModel.trigger == TRIGGER_SCHEDULE
+            )
+        ).all()
+    assert started == [free]
+    assert [at and as_utc(at) for at in times] == [due - timedelta(seconds=1) + timedelta(days=1)] * 2
+    assert [cycle.detail_code for cycle in env.cycles() if cycle.plan_id == busy and cycle.status == "skipped"] == [
+        "continuous.skip_busy"
+    ]
+
+
+@_both_databases
+@pytest.mark.parametrize("how", ["checking", "submitting", "scheduled", "by_hand", "no_run"])
+def test_a_service_that_returns_days_later_catches_up_once(
+    env: _Env, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """A run that the service lost does not work on, so the times after its last event were missed.
+
+    Args:
+        env: Test environment.
+        monkeypatch: Lets the worker die during the check.
+        how: What went on when the service went away; ``submitting`` is a check that may be paid already.
+    """
+    _enable(env, _incumbent(env), schedule=DAILY)
+    due = _due(env)
+    began = due - timedelta(minutes=30) if how == "by_hand" else due
+    back = due + timedelta(days=3, hours=1)
+    env.better()
+    if how == "by_hand":
+        assert env.client.post(f"/continuous/{env.plan().id}/run").status_code == 200
+    if how in ("checking", "submitting"):
+        with monkeypatch.context() as patch_check:
+            patch_check.setattr(continuous, "process_cycle", lambda *_args, **_kwargs: None)
+            env.sweep(began)
+        if how == "submitting":
+            env.edit_cycle(env.cycles()[0].id, started_at=began)
+    elif how != "no_run":
+        env.sweep(began)
+        job_id = env.cycles()[0].optimization_id
+        assert job_id is not None
+        with Session(env.store.engine) as session:
+            session.add(ProgressEventModel(optimization_id=job_id, timestamp=began + timedelta(minutes=1)))
+            session.commit()
+        _lose_run(env, job_id, back)
+    before = len(_starts(env))
+    env.catalog(**CURRENT_MODELS, stronger=(70.0, 1e-6))
+    _at(env, back)
+    for minute in range(3):
+        env.sweep(back + timedelta(minutes=minute))
+    # A check that never submitted is tried again, and that is the catch-up.
+    assert [trigger for trigger, _at_time in _starts(env)[before:]] == ([] if how == "checking" else ["schedule"])
+    assert _due(env) == due + timedelta(days=4)
+    submitted = [cycle.optimization_id for cycle in env.cycles() if cycle.optimization_id is not None]
+    assert len(submitted) == len(set(submitted)) == (2 if how in ("scheduled", "by_hand") else 1)
+
+
+def test_a_lost_run_still_skips_the_times_before_its_last_event(env: _Env) -> None:
+    """The run worked at that time, so only later times were missed.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env), schedule=DAILY)
+    due = _due(env)
+    env.better()
+    env.sweep(due)
+    job_id = env.cycles()[0].optimization_id
+    assert job_id is not None
+    with Session(env.store.engine) as session:
+        session.add(ProgressEventModel(optimization_id=job_id, timestamp=due + timedelta(days=1, minutes=1)))
+        session.commit()
+    back = due + timedelta(days=1, hours=1)
+    _lose_run(env, job_id, back)
+    _at(env, back)
+    env.sweep(back)
+    assert [trigger for trigger, _at_time in _starts(env)] == ["schedule"]
+    assert _due(env) == due + timedelta(days=2)
+
+
+def test_a_restart_on_the_same_day_never_pays_a_check_twice(env: _Env) -> None:
+    """The time of the lost run is used, and no other time came.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env), schedule=DAILY)
+    due = _due(env)
+    env.better()
+    env.sweep(due)
+    job_id = env.cycles()[0].optimization_id
+    assert job_id is not None
+    _lose_run(env, job_id, due + timedelta(minutes=10))
+    _at(env, due + timedelta(minutes=10))
+    for minute in (10, 11, 60):
+        env.sweep(due + timedelta(minutes=minute))
+    assert [cycle.optimization_id for cycle in env.cycles()] == [job_id]
+    assert [trigger for trigger, _at_time in _starts(env)] == ["schedule"]
+
+
+@pytest.mark.parametrize("submitting", [False, True])
+def test_a_lost_check_and_a_full_hour_still_give_one_run(
+    env: _Env, monkeypatch: pytest.MonkeyPatch, submitting: bool
+) -> None:
+    """A check that is tried again is the catch-up itself; one that may be paid gets its catch-up when the hour has room.
+
+    Args:
+        env: Test environment.
+        monkeypatch: Lets the worker die during the check.
+        submitting: Whether the lost check may be paid already.
+    """
+    _enable(env, _incumbent(env), schedule=DAILY)
+    due = _due(env)
+    env.better()
+    with monkeypatch.context() as patch_check:
+        patch_check.setattr(continuous, "process_cycle", lambda *_args, **_kwargs: None)
+        env.sweep(due)
+    if submitting:
+        env.edit_cycle(env.cycles()[0].id, started_at=due)
+    back = due + timedelta(days=3, hours=1)
+    _fill_hour(env, RUNS_PER_HOUR, "schedule", back - timedelta(minutes=30))
+    _at(env, back)
+    env.sweep(back)
+    runs = [cycle.optimization_id for cycle in env.cycles() if cycle.optimization_id is not None]
+    assert len(runs) == (0 if submitting else 1)
+    if runs:
+        _finish(env, runs[0], "success", _result(0.9, 0.1), back + timedelta(minutes=5))
+        assert _due(env) == due + timedelta(days=4)
+    env.catalog(**CURRENT_MODELS, stronger=(70.0, 1e-6))
+    for minute in (31, 32):
+        _at(env, back + timedelta(minutes=minute))
+        env.sweep(back + timedelta(minutes=minute))
+    assert len([cycle for cycle in env.cycles() if cycle.optimization_id is not None]) == 1
+    assert _due(env) == due + timedelta(days=4)

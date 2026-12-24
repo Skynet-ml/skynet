@@ -54,6 +54,7 @@ from .schedule_core import (
     count_manual,
     earliest_next,
     free_lease,
+    last_sign,
     leased_row,
     lock_account,
     missed_too_long,
@@ -1096,6 +1097,7 @@ def claim_run(
     if row is None:
         return None
     seen_token, seen_next, seen_start = row.lease_token, row.next_at, row.started_at
+    seen_until = row.lease_until
     token = take_lease(
         session,
         ChatScheduleModel,
@@ -1111,8 +1113,9 @@ def claim_run(
         return None
     session.refresh(row)
     if seen_token is not None and seen_start is not None:
-        # Its process went away: the run failed, and its slot never runs again.
-        _settle_row(session, row, seen_token, RunResult(outcome="failed", error="interrupted"), now)
+        # Its process went away: the run failed, and its slot never runs again. Later slots were missed.
+        lost = RunResult(outcome="failed", error="interrupted")
+        _settle_row(session, row, seen_token, lost, now, last_sign(seen_until or now, LEASE))
         return None
     run = None
     # Stop, Pause or a new time may have reached the row while a claim that never started held it.
@@ -1401,7 +1404,14 @@ def _keep_result(session: Session, token: str, result: RunResult) -> ScheduleRun
     return record
 
 
-def _settle_row(session: Session, row: ChatScheduleModel, token: str, result: RunResult, now: datetime) -> None:
+def _settle_row(
+    session: Session,
+    row: ChatScheduleModel,
+    token: str,
+    result: RunResult,
+    now: datetime,
+    ended: datetime | None = None,
+) -> None:
     """Apply a run's result to its row.
 
     Args:
@@ -1410,7 +1420,9 @@ def _settle_row(session: Session, row: ChatScheduleModel, token: str, result: Ru
         token: The run's lease.
         result: How the run ended.
         now: The current time.
+        ended: When the run ended, if that was before now.
     """
+    ended = ended or now
     if result.outcome == "busy" and not result.cents:
         # Another turn was first in the chat, so nothing ran.
         again_at = now + BUSY_WAIT
@@ -1446,10 +1458,12 @@ def _settle_row(session: Session, row: ChatScheduleModel, token: str, result: Ru
         if is_loop(row) and not manual:
             later = now + LIMIT_WAIT
             row.next_at = _next_slot(row, later) if row.kind == KIND_INTERVAL else later
-    if row.next_at is None or not came_during(row.next_at, now):
+    if row.next_at is None or not came_during(row.next_at, ended):
         return
     # The run took longer than the time between two slots. A loop catches up with one run, a schedule skips.
     if row.kind == KIND_SELF_PACED:
         row.next_at = now + MIN_WAIT
     elif row.kind != KIND_ONCE and not is_loop(row):
-        _move_on(row, _next_slot(row, now), "done")
+        # The skipped slot may be one that waited for room in the hour.
+        row.reason = None if row.reason == "hour_limit" else row.reason
+        _move_on(row, _next_slot(row, ended), "done")

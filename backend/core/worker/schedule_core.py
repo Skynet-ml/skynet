@@ -339,6 +339,19 @@ def came_during(due: datetime, ended: datetime) -> bool:
     return as_utc(due) <= as_utc(ended)
 
 
+def last_sign(lease_until: datetime, length: timedelta) -> datetime:
+    """Return when a worker that went away was last seen; its run ended then, not when another worker finds it.
+
+    Args:
+        lease_until: The end of the lost lease.
+        length: How long the lease lasts after each start and renewal.
+
+    Returns:
+        The time of the last start or renewal.
+    """
+    return as_utc(lease_until) - length
+
+
 def write_if(session: Session, model: type[Any], row_id: str, *conditions: ColumnElement[bool], **values: Any) -> bool:
     """Write a row only while the conditions hold; of two workers that saw the same row, one succeeds.
 

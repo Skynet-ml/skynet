@@ -1774,3 +1774,161 @@ def test_a_halted_single_run_still_shows_its_time(engine: Engine, halt: Callable
     shown = _view(engine, schedule_id, _START)
     assert (shown["next_at"], datetime.fromisoformat(shown["run_at"])) == (None, at)
     assert _view(engine, _add(engine), _START)["run_at"] is None
+
+
+def test_a_skipped_time_does_not_leave_the_wait_for_room_on_the_card(engine: Engine) -> None:
+    """The click takes the last place, its run passes the moved time, and nothing waits for room any more."""
+    at = _START + timedelta(hours=1)
+    schedule_id = _add(engine, kind="calendar", interval=None, rule=_daily(at))
+    _fill_hour(engine, "schedule", at - timedelta(minutes=50), 100)
+    _run_now(engine, schedule_id, at)
+    run = _claim(engine, schedule_id, at)
+    assert run is not None
+    assert (_row(engine, schedule_id).reason, _next(engine, schedule_id)) == ("hour_limit", at + timedelta(minutes=10))
+    _settle(engine, run, at + timedelta(minutes=30))
+    assert _next(engine, schedule_id) == at + timedelta(days=1)
+    assert _row(engine, schedule_id).reason is None
+
+
+def test_a_time_that_still_waits_for_room_keeps_its_reason(engine: Engine) -> None:
+    """The run by hand ends before the moved time, so the card still tells why the time moved."""
+    at = _START + timedelta(hours=1)
+    schedule_id = _add(engine, kind="calendar", interval=None, rule=_daily(at))
+    _fill_hour(engine, "schedule", at - timedelta(minutes=50), 100)
+    _run_now(engine, schedule_id, at)
+    run = _claim(engine, schedule_id, at)
+    assert run is not None
+    _settle(engine, run, at + timedelta(minutes=5))
+    assert (_row(engine, schedule_id).reason, _next(engine, schedule_id)) == ("hour_limit", at + timedelta(minutes=10))
+
+
+def test_a_skipped_time_keeps_the_reason_of_the_run(engine: Engine) -> None:
+    """Only the wait for room is over; an empty wallet is not."""
+    at = _START + timedelta(hours=1)
+    schedule_id = _add(engine, kind="calendar", interval=None, rule=_daily(at))
+    run = _claim(engine, schedule_id, at)
+    assert run is not None
+    _settle(engine, run, at + timedelta(hours=25), outcome="balance")
+    assert (_row(engine, schedule_id).reason, _next(engine, schedule_id)) == ("balance", at + timedelta(days=2))
+
+
+def test_a_refused_click_changes_nothing(engine: Engine) -> None:
+    """The click gets the answer; the schedule keeps its state, its reason and its history."""
+    schedule_id = _add(engine, kind="calendar", interval=None, rule=_daily(_START + timedelta(hours=1)))
+    _fill_hour(engine, "manual", _START, 100)
+
+    def stored() -> dict[str, Any]:
+        """Read every column.
+
+        Returns:
+            Values by column name.
+        """
+        row = _row(engine, schedule_id)
+        return {column.key: getattr(row, column.key) for column in ChatScheduleModel.__table__.columns}
+
+    before = stored()
+    with pytest.raises(ScheduleRefusedError) as refused:
+        _run_now(engine, schedule_id, _START + timedelta(minutes=5))
+    assert refused.value.code == "hour_limit"
+    assert (stored(), _history(engine, schedule_id)) == (before, [])
+
+
+@pytest.mark.parametrize("how", ["scheduled", "by_hand", "no_run", "closed"])
+def test_an_app_that_opens_days_later_catches_up_once(engine: Engine, on_the_mac: None, how: str) -> None:
+    """A run that died with the app does not work on, so the times after its last sign of life were missed.
+
+    Args:
+        engine: The database.
+        on_the_mac: Turns local mode on.
+        how: What went on when the app went away; ``closed`` ends the run first.
+    """
+    at = _START + timedelta(hours=1)
+    schedule_id = _add(engine, kind="calendar", interval=None, rule=_daily(at))
+    began = at - timedelta(minutes=30) if how == "by_hand" else at
+    if how == "by_hand":
+        _run_now(engine, schedule_id, began)
+    run = None if how == "no_run" else _claim(engine, schedule_id, began)
+    if how == "closed":
+        assert run is not None
+        assert _settle(engine, run, began + timedelta(minutes=1), outcome="interrupted")
+    before = len(_history(engine, schedule_id))
+    opened = at + timedelta(days=3, hours=1)
+    started = []
+    for minute in range(5):
+        now = opened + timedelta(minutes=minute)
+        again = _claim(engine, schedule_id, now)
+        if again is not None:
+            started.append(now)
+            _settle(engine, again, now)
+    assert len(started) == 1
+    assert [trigger for trigger, _outcome in _history(engine, schedule_id)[before:]] == ["schedule"]
+    assert _next(engine, schedule_id) == at + timedelta(days=4)
+
+
+@pytest.mark.parametrize(("lost_after", "opened_after", "runs"), [(23.99, 26, 1), (25, 26, 0), (25, 50, 1)])
+def test_only_times_after_the_last_sign_of_life_were_missed(
+    engine: Engine, lost_after: float, opened_after: int, runs: int
+) -> None:
+    """A renewed lease shows that the run still worked, so a time before it stays skipped.
+
+    Args:
+        engine: The database.
+        lost_after: Hours until the run renewed its lease for the last time; the lease itself ends minutes later.
+        opened_after: Hours until another worker finds the loss.
+        runs: How many runs catch up.
+    """
+    at = _START + timedelta(hours=1)
+    schedule_id = _add(engine, kind="calendar", interval=None, rule=_daily(at))
+    run = _claim(engine, schedule_id, at)
+    assert run is not None
+    with Session(engine) as session:
+        assert keep_run(session, schedule_id, run.token, at + timedelta(hours=lost_after))
+        session.commit()
+    opened = at + timedelta(hours=opened_after)
+    assert _claim(engine, schedule_id, opened) is None
+    assert (_claim(engine, schedule_id, opened) is not None) == bool(runs)
+    assert len(_history(engine, schedule_id)) == 1 + runs
+    assert _next(engine, schedule_id) == at + timedelta(days=opened_after // 24 + 1)
+
+
+def test_a_restart_on_the_same_day_never_pays_a_time_twice(engine: Engine) -> None:
+    """The time of the lost run is used, and no other time came."""
+    at = _START + timedelta(hours=1)
+    schedule_id = _add(engine, kind="calendar", interval=None, rule=_daily(at))
+    assert _claim(engine, schedule_id, at) is not None
+    for minute in (3, 4, 60):
+        assert _claim(engine, schedule_id, at + timedelta(minutes=minute)) is None
+    assert _history(engine, schedule_id) == [("schedule", "failed")]
+    assert _next(engine, schedule_id) == at + timedelta(days=1)
+
+
+def test_a_time_missed_long_ago_after_a_lost_run_is_not_caught_up(engine: Engine, on_the_mac: None) -> None:
+    """The seven days count also after a run that died with the app.
+
+    Args:
+        engine: The database.
+        on_the_mac: Turns local mode on.
+    """
+    rule = ScheduleRule(frequency="monthly", month_day=5, time="09:00", timezone="UTC")
+    schedule_id = _add(engine, kind="calendar", interval=None, rule=rule)
+    at = _next(engine, schedule_id)
+    assert _claim(engine, schedule_id, at) is not None
+    missed = _next(engine, schedule_id)
+    opened = missed + MISSED_LIFE + timedelta(hours=1)
+    for minute in range(3):
+        assert _claim(engine, schedule_id, opened + timedelta(minutes=minute)) is None
+    assert _next(engine, schedule_id) > opened
+
+
+def test_a_dropped_click_keeps_its_record_when_a_later_click_runs(engine: Engine) -> None:
+    """The run belongs to the newest click, not to the one that Pause dropped."""
+    schedule_id = _add(engine, **_hourly())
+    now = _START + timedelta(minutes=5)
+    _run_now(engine, schedule_id, now)
+    _change(engine, schedule_id, lambda session, row: pause_schedule(session, row, now))
+    _change(engine, schedule_id, lambda session, row: resume_schedule(session, row, now))
+    _run_now(engine, schedule_id, now + timedelta(minutes=1))
+    run = _claim(engine, schedule_id, now + timedelta(minutes=1))
+    assert run is not None
+    assert _settle(engine, run, now + timedelta(minutes=2))
+    assert _history(engine, schedule_id) == [("manual", "stopped"), ("manual", "ok")]

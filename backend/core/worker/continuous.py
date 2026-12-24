@@ -31,7 +31,7 @@ from functools import partial
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -58,7 +58,14 @@ from ..models.common import ModelConfig, OptimizationStatus, ProviderRouting
 from ..service_gateway.agents.background_calls import as_utc
 from ..service_gateway.optimization.blackbox.repo_constraints import MINIMIZE
 from ..service_gateway.optimization.blackbox.service import legacy_case_splits
-from ..storage.models import ContinuousCycleModel, ContinuousPlanModel, ExecutionBudgetModel, JobModel, ScheduleRunModel
+from ..storage.models import (
+    ContinuousCycleModel,
+    ContinuousPlanModel,
+    ExecutionBudgetModel,
+    JobModel,
+    ProgressEventModel,
+    ScheduleRunModel,
+)
 from .continuous_schedule import ScheduleRule, legacy_rule, next_runs
 from .repo_staging import is_repo_payload
 from .schedule_core import (
@@ -1382,52 +1389,49 @@ def _settle_waiting_plans(job_store: Any, now: datetime) -> None:
         session.commit()
 
 
-def _waits_for_check(session: Session, plan: ContinuousPlanModel) -> bool:
-    """Make room for a due check, or say that it must wait for another check of its plan.
-
-    A check that the customer queued and no worker took yet is dropped: the due one serves both.
-    Any other open check makes a one-time plan wait, because it has no later time; a repeating
-    plan skips the time.
+def _is_queued(cycle: ContinuousCycleModel) -> bool:
+    """Tell whether the customer queued a check that no worker took yet; a due check serves both.
 
     Args:
-        session: Open session with the plan locked.
-        plan: The due plan.
+        cycle: An open check.
 
     Returns:
-        ``True`` while another check goes on.
+        ``False`` once a worker has it.
     """
-    others = select(ContinuousCycleModel).where(
-        ContinuousCycleModel.plan_id == plan.id,
-        ContinuousCycleModel.status.in_((CYCLE_CHECKING, CYCLE_OPTIMIZING)),
-    )
-    waits = False
-    for cycle in session.scalars(others.with_for_update()).all():
-        queued = _by_hand(cycle) and cycle.status == CYCLE_CHECKING and cycle.lease_token is None
-        if queued:
-            session.delete(cycle)
-        else:
-            waits = plan_rule(plan).frequency == "once"
-    # The due check may take the same slot, and new rows are written before old ones go.
-    session.flush()
-    return waits
+    return _by_hand(cycle) and cycle.status == CYCLE_CHECKING and cycle.lease_token is None
 
 
-def _is_busy(session: Session, plan: ContinuousPlanModel) -> bool:
-    """Tell whether a check of the plan goes on or waits for review, so that a due one starts nothing.
+def _is_given_up(cycle: ContinuousCycleModel) -> bool:
+    """Tell whether a check that lost its worker is closed or linked to its run, not tried again.
 
     Args:
-        session: Open session with the plan locked.
-        plan: The due plan.
+        cycle: A check that no worker holds any more.
 
     Returns:
-        ``False`` also for a check that the customer queued and no worker took yet.
+        ``True`` when it may be paid already, or was tried too often.
     """
-    going_on = select(ContinuousCycleModel.id).where(
-        ContinuousCycleModel.plan_id == plan.id,
-        ContinuousCycleModel.status.in_((CYCLE_OPTIMIZING, CYCLE_AWAITING_REVIEW))
-        | ((ContinuousCycleModel.status == CYCLE_CHECKING) & ContinuousCycleModel.lease_token.is_not(None)),
-    )
-    return session.scalar(going_on.limit(1)) is not None
+    attempts = int((cycle.detail_params or {}).get("attempts", 1))
+    return cycle.started_at is not None or attempts >= MAX_CHECK_ATTEMPTS
+
+
+def _busy_code(others: list[ContinuousCycleModel], now: datetime) -> str | None:
+    """Tell why a due check starts nothing because of the other open checks of its plan.
+
+    Args:
+        others: Those checks, without a queued one.
+        now: Current time.
+
+    Returns:
+        I18n key of the reason, or ``None`` when no check goes on. A check that lost its worker goes on only
+        when this sweep tries it again.
+    """
+    if any(cycle.status == CYCLE_AWAITING_REVIEW for cycle in others):
+        return "continuous.skip_review_pending"
+    for cycle in others:
+        held = cycle.lease_until is not None and as_utc(cycle.lease_until) > now
+        if cycle.status == CYCLE_OPTIMIZING or held or not _is_given_up(cycle):
+            return "continuous.skip_busy"
+    return None
 
 
 def _passed_during(session: Session, plan: ContinuousPlanModel, due: datetime) -> tuple[str, datetime] | None:
@@ -1444,8 +1448,13 @@ def _passed_during(session: Session, plan: ContinuousPlanModel, due: datetime) -
     """
     if plan_rule(plan).frequency == "once":
         return None
+    seen = (
+        select(func.max(ProgressEventModel.timestamp))
+        .where(ProgressEventModel.optimization_id == JobModel.optimization_id)
+        .scalar_subquery()
+    )
     closed = (
-        select(ContinuousCycleModel, JobModel.completed_at)
+        select(ContinuousCycleModel, JobModel.completed_at, JobModel.stop_reason, JobModel.started_at, seen)
         .outerjoin(JobModel, JobModel.optimization_id == ContinuousCycleModel.optimization_id)
         .where(
             ContinuousCycleModel.plan_id == plan.id,
@@ -1454,9 +1463,12 @@ def _passed_during(session: Session, plan: ContinuousPlanModel, due: datetime) -
         )
     )
     ends = []
-    for cycle, completed_at in session.execute(closed):
+    for cycle, completed_at, stop_reason, started_at, seen_at in session.execute(closed):
         if cycle.detail_code in _NOT_CHECKED:
             continue
+        if stop_reason == "interrupted":
+            # The service went away during the run, and ended it when it came back.
+            completed_at = seen_at or started_at or completed_at
         reviewed = cycle.status in (CYCLE_APPROVED, CYCLE_REJECTED)
         # A sweep closes a check up to a minute after its run ended.
         ended = cycle.updated_at if reviewed or completed_at is None else completed_at
@@ -1506,14 +1518,31 @@ def _claim_due(engine: Any, now: datetime) -> list[tuple[str, str]]:
                     skipped = "continuous.skip_missed", now
                 else:
                     skipped = _passed_during(session, plan, slot_at)
+                open_checks = select(ContinuousCycleModel).where(
+                    ContinuousCycleModel.plan_id == plan_id,
+                    ContinuousCycleModel.status.in_((CYCLE_CHECKING, CYCLE_OPTIMIZING, CYCLE_AWAITING_REVIEW)),
+                )
+                queued, others = [], []
+                for cycle in session.scalars(open_checks.with_for_update()):
+                    (queued if _is_queued(cycle) else others).append(cycle)
+                if not skipped and others:
+                    works = any(cycle.status != CYCLE_AWAITING_REVIEW for cycle in others)
+                    if works and plan_rule(plan).frequency == "once":
+                        # It has no later time, so it waits for the end of the other check.
+                        continue
+                    # Skipped here, before the hour is counted: it takes no place that another plan can use.
+                    code = _busy_code(others, now)
+                    skipped = (code, now) if code else None
                 lock_account(session, plan.username)
-                # A time that comes during another check is skipped now, not kept for an hour with room.
-                room = None if skipped or _is_busy(session, plan) else next_room(session, plan.username, now)
+                room = None if skipped else next_room(session, plan.username, now)
                 if room is not None:
                     plan.next_check_at = room
                     continue
-                if not skipped and _waits_for_check(session, plan):
-                    continue
+                if not skipped:
+                    for cycle in queued:
+                        session.delete(cycle)
+                    # The due check may take the same slot, and new rows are written before old ones go.
+                    session.flush()
                 # A one-time plan has no later time; the outcome of its check ends it.
                 plan.next_check_at = next_check_after(plan, skipped[1] if skipped else now)
                 cycle = ContinuousCycleModel(
@@ -1571,7 +1600,7 @@ def _reclaim_stale(job_store: Any, now: datetime) -> list[tuple[str, str]]:
             plan, cycle = _locked_check(session, cycle_id)
             if cycle is None:
                 continue
-            started = cycle.started_at is not None
+            given_up = _is_given_up(cycle)
             record = _start_record(session, cycle)
             token = take_lease(
                 session,
@@ -1592,7 +1621,7 @@ def _reclaim_stale(job_store: Any, now: datetime) -> list[tuple[str, str]]:
             attempts = int((cycle.detail_params or {}).get("attempts", 1)) + 1
             if plan is None:
                 _finish_cycle(session, cycle, CYCLE_FAILED, "continuous.check_stuck", attempts=attempts - 1)
-            elif started or attempts > MAX_CHECK_ATTEMPTS:
+            elif given_up:
                 if not _link_accepted(job_store, session, plan.username, cycle):
                     _finish_cycle(session, cycle, CYCLE_FAILED, "continuous.check_stuck", attempts=attempts - 1)
             else:
