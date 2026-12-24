@@ -2995,7 +2995,7 @@ def test_the_lease_migration_keeps_existing_plans_and_checks(env: _Env) -> None:
 
 @pytest.mark.parametrize("store", ["postgres"], indirect=True)
 @pytest.mark.parametrize(("change", "answers"), [("delete", {204}), ("approve", {200, 404, 409})])
-@pytest.mark.parametrize("work", ["review", "reclaim"])
+@pytest.mark.parametrize("work", ["review", "reclaim", "claim", "start"])
 def test_a_worker_and_the_owner_lock_the_plan_before_its_check(
     env: _Env, work: str, change: str, answers: set[int]
 ) -> None:
@@ -3012,6 +3012,18 @@ def test_a_worker_and_the_owner_lock_the_plan_before_its_check(
     now = datetime.now(UTC)
     if work == "review":
         _finish(env, cycle.optimization_id, result=_result(0.5, 0.9))
+    elif work == "claim":
+        now = _due(env)
+    elif work == "start":
+        env.better()
+        env.edit_cycle(
+            cycle.id,
+            status=continuous.CYCLE_CHECKING,
+            optimization_id=None,
+            lease_token="mine",
+            lease_until=now + continuous.CYCLE_LEASE,
+            started_at=None,
+        )
     else:
         env.edit_cycle(
             cycle.id,
@@ -3060,6 +3072,10 @@ def test_a_worker_and_the_owner_lock_the_plan_before_its_check(
         """Do the worker's part."""
         if work == "review":
             continuous.review_cycle(env.store, cycle.id)
+        elif work == "claim":
+            continuous._claim_due(env.store.engine, now)
+        elif work == "start":
+            continuous.process_cycle(env.store, cycle.id, "mine")
         else:
             continuous._reclaim_stale(env.store, now)
 
@@ -3072,6 +3088,10 @@ def test_a_worker_and_the_owner_lock_the_plan_before_its_check(
     finally:
         event.remove(env.store.engine, "after_cursor_execute", after)
     assert len(paused) == 2
+    if change == "delete":
+        with Session(env.store.engine) as session:
+            assert session.scalars(select(ContinuousPlanModel.id)).all() == []
+            assert session.scalars(select(ContinuousCycleModel.id)).all() == []
 
 
 def _fill_hour(env: _Env, count: int, trigger: str, at: datetime, schedule_id: str = "other") -> None:
