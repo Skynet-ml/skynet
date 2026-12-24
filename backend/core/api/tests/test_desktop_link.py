@@ -675,6 +675,7 @@ _POLICY_CASES: list[tuple[str, bool]] = [
     ("/agent/environments", False),
     ("/agent/environments/{environment_id}", False),
     ("/agent/environments/{environment_id}/archive", False),
+    ("/agent/environments/{environment_id}/setup", False),
     ("/billing/checkout", False),
     ("/billing/portal", False),
     ("/billing/payment-methods/{payment_method_id}", False),

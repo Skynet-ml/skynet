@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import contextlib
+import logging
+import threading
 from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import uuid4
@@ -15,26 +17,35 @@ from sqlalchemy.orm import Session
 
 from ...connectors.saved_secrets import clean_allowed_hosts
 from ...models.blackbox import SECRET_HOST_REGEX_PREFIX
+from ...service_gateway.agents.attachment_sandbox import environment_setup
 from ...service_gateway.agents.chat_environment import (
     DOCKERFILE_MAX_BYTES,
     SETUP_SCRIPT_MAX_BYTES,
     VARIABLES_MAX_BYTES,
+    ChatEnvironment,
     VariablesError,
     default_environment_id,
+    loaded_environment,
     new_default,
     open_variables,
     owned_environment,
     read_variables,
     seal_variables,
 )
+from ...service_gateway.agents.chat_environment_setup import setup_is_running
+from ...service_gateway.agents.chat_workspace import WorkspaceError
 from ...storage.models import ChatEnvironmentModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
+
+logger = logging.getLogger(__name__)
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
 ENVIRONMENTS_MAX = 50
 ALLOWED_HOSTS_MAX = 200
+# How long the request waits until the new setup is visible in the list.
+_CLAIM_WAIT_SECONDS = 15.0
 
 
 def _within(text: str, limit: int) -> str:
@@ -124,10 +135,10 @@ class ChatEnvironmentBody(BaseModel):
         return self
 
 
-# The state and the output of the environment's last setup.
+# The last setup: running, done, failed (the script's fault) or stopped (any other cause).
 class ChatEnvironmentSetup(BaseModel):
     state: str
-    step: str | None = None
+    reason: str | None = None
     output: str = ""
     at: datetime
 
@@ -153,6 +164,10 @@ def _view(row: ChatEnvironmentModel) -> ChatEnvironmentView:
     Returns:
         The response, with the variables as the user wrote them.
     """
+    setup = ChatEnvironmentSetup.model_validate(row.setup) if row.setup else None
+    if setup is not None and setup.state == "running" and not setup_is_running(row.setup, datetime.now(UTC)):
+        # Its backend is gone, so nothing will ever end it.
+        setup.state = "stopped"
     # ``model_construct`` keeps a stored value that a later, stricter rule would refuse.
     return ChatEnvironmentView.model_construct(
         id=row.id,
@@ -164,7 +179,7 @@ def _view(row: ChatEnvironmentModel) -> ChatEnvironmentView:
         image=row.image,
         dockerfile=row.dockerfile,
         saved_at=(row.saved_copy or {}).get("created_at"),
-        setup=ChatEnvironmentSetup.model_validate(row.setup) if row.setup else None,
+        setup=setup,
     )
 
 
@@ -223,7 +238,7 @@ def create_chat_environments_router(*, job_store: Any) -> APIRouter:
         job_store: Job-store instance whose engine holds the environments.
 
     Returns:
-        A router with list, create, replace and archive routes.
+        A router with list, create, replace, archive and setup routes.
     """
     router = APIRouter()
 
@@ -334,5 +349,67 @@ def create_chat_environments_router(*, job_store: Any) -> APIRouter:
         with Session(job_store.engine) as session:
             usable_environment(session, user.username, environment_id).archived_at = datetime.now(UTC)
             session.commit()
+
+    @router.post(
+        "/agent/environments/{environment_id}/setup",
+        response_model=ChatEnvironmentView,
+        status_code=202,
+        summary="Run the setup script of a chat environment",
+    )
+    def run_environment_setup(environment_id: str, user: AuthenticatedUserDep) -> ChatEnvironmentView:
+        """Run only the setup, so the user can test it. The caller's wallet pays, and the list shows the result.
+
+        Args:
+            environment_id: The environment.
+            user: Authenticated caller; must own it.
+
+        Returns:
+            The environment with its running setup.
+
+        Raises:
+            DomainError: 404 when the caller has no such environment, 409 for an empty script or a running setup.
+        """
+        engine = job_store.engine
+        with Session(engine) as session:
+            row = usable_environment(session, user.username, environment_id)
+            session.commit()
+            if not row.setup_script.strip():
+                raise DomainError("agent.environment.setup_empty", status=409)
+            if setup_is_running(row.setup, datetime.now(UTC)):
+                raise DomainError("agent.environment.setup_running", status=409)
+
+        def load() -> ChatEnvironment:
+            """Read the environment again, because the user can edit it while the script runs.
+
+            Returns:
+                The environment.
+
+            Raises:
+                WorkspaceError: When it is gone.
+            """
+            with Session(engine) as session:
+                row = owned_environment(session, user.username, environment_id)
+                if row is None:
+                    raise WorkspaceError("The environment was deleted.")
+                return loaded_environment(row)
+
+        visible = threading.Event()
+
+        def run() -> None:
+            """Run the script. The row keeps each result, so a failure needs no answer here."""
+            try:
+                environment_setup(engine, user.username, load).prepare(again=True, on_run=visible.set)
+            except WorkspaceError:
+                logger.info("A test of a chat environment's setup did not succeed")
+            except Exception as error:
+                logger.warning("A test of a chat environment's setup broke: %s", type(error).__name__)
+            finally:
+                visible.set()
+
+        # Its own thread: a setup can take half an hour, and the request threads serve everyone.
+        threading.Thread(target=run, name="chat-environment-setup", daemon=True).start()
+        visible.wait(_CLAIM_WAIT_SECONDS)
+        with Session(engine) as session:
+            return _view(usable_environment(session, user.username, environment_id))
 
     return router

@@ -1,0 +1,625 @@
+"""Prove the setup script, its saved copy, its payer and the environment of a chat's sandbox (SKY-1406)."""
+
+from __future__ import annotations
+
+import math
+import threading
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+import pytest
+from cryptography.fernet import Fernet
+from pydantic import SecretStr
+from sqlalchemy.orm import Session
+
+from core.billing.budgets import BudgetService
+from core.billing.vercel_usage import chat_copy_cents
+from core.config import settings
+from core.sandbox.environment import ExecResult
+from core.service_gateway.agents import attachment_sandbox
+from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner
+from core.service_gateway.agents.chat_box_environment import ChatBoxEnvironment
+from core.service_gateway.agents.chat_box_hold import BoxHold, BoxHoldError
+from core.service_gateway.agents.chat_environment import environment_of_chat, new_default, seal_variables
+from core.service_gateway.agents.chat_environment_setup import (
+    COPY_LIFE,
+    FAILURE_KEPT,
+    EnvironmentSetup,
+    SetupFailedError,
+    SetupStoppedError,
+    drop_old_copies,
+)
+from core.service_gateway.tests.chat_shell_box import (
+    FolderSnapshots,
+    ShellBox,
+    chat_database,
+    fund,
+    open_holds,
+    wallet_charges,
+)
+from core.storage.models import ChatEnvironmentModel
+
+VALUE = "s3cret value $HOME 'x'"
+
+
+@pytest.fixture(autouse=True)
+def _vault(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the variables a key to seal them.
+
+    Args:
+        monkeypatch: Replaces the setting.
+    """
+    monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
+
+
+class RootBox(ShellBox):
+    """A shell box that keeps which commands ran as root, and has a pretended Docker."""
+
+    def __init__(self, root: Path, image: Path | None, docker: str) -> None:
+        """Use a folder as the box.
+
+        Args:
+            root: The folder.
+            image: The folder to start from.
+            docker: ``""`` for no Docker, ``"up"`` or ``"broken"``.
+        """
+        super().__init__(root, image)
+        self.docker = docker
+        self.as_root: list[str] = []
+        self.refuses_start = False
+
+    async def start(self) -> None:
+        """Make the folder and the pretended tools.
+
+        Raises:
+            ConnectionError: When the test wants no start.
+        """
+        if self.refuses_start:
+            raise ConnectionError("no such snapshot")
+        await super().start()
+        if not self.docker:
+            return
+        for folder in ("var/run", "var/log"):
+            (self.root / folder).mkdir(parents=True, exist_ok=True)
+        (self.root / "var/run/docker.sock").touch()
+        tools = Path(self.path.split(":")[0])
+        scripts = {
+            "setsid": '#!/bin/bash\nexec "$@"\n',
+            "sleep": "#!/bin/bash\n",
+            "dockerd": '#!/bin/bash\necho "no kernel module" >&2\n',
+            "docker": f'#!/bin/bash\n[ "$1" = info ] && exit {int(self.docker != "up")}\nprintf "db\\nweb\\n"\n',
+        }
+        for name, script in scripts.items():
+            (tools / name).write_text(script)
+            (tools / name).chmod(0o755)
+
+    async def exec(self, command: str, *, on_output: Any = None, sudo: bool = False, **options: Any) -> ExecResult:
+        """Run a command, and keep every system path inside the box's folder.
+
+        Args:
+            command: The command.
+            on_output: Takes the output.
+            sudo: Whether it runs as root.
+            **options: The other options.
+
+        Returns:
+            The result.
+        """
+        assert "env" not in options, "a sandbox that got values in its environment keeps no image"
+        if sudo:
+            self.as_root.append(command)
+        inside = command.replace("/var/", f"{self.root}/var/").replace("/run/docker/", f"{self.root}/run/docker/")
+        return await super().exec(inside, on_output=on_output, **options)
+
+
+class Rig:
+    """One user with an environment, a wallet, shell boxes and fake clocks."""
+
+    def __init__(self, tmp_path: Path, *, cents: int = 10_000, script: str = "echo made > tool.txt") -> None:
+        """Store the environment.
+
+        Args:
+            tmp_path: The test's folder.
+            cents: The user's credit.
+            script: The setup script.
+        """
+        self.path = tmp_path
+        self.engine = chat_database(tmp_path)
+        fund(self.engine, cents)
+        self.boxes: list[RootBox] = []
+        self.options: list[dict[str, Any]] = []
+        self.snapshots = FolderSnapshots(tmp_path)
+        self.seconds = 1000.0
+        self.today = datetime(2026, 12, 24, tzinfo=UTC)
+        self.docker = ""
+        self.broken_starts = 0
+        row = new_default("alice")
+        row.setup_script = script
+        self.id = row.id
+        with Session(self.engine) as session:
+            session.add(row)
+            session.commit()
+
+    def edit(self, **values: Any) -> None:
+        """Change the stored environment.
+
+        Args:
+            **values: The columns.
+        """
+        with Session(self.engine) as session:
+            row = session.get_one(ChatEnvironmentModel, self.id)
+            for name, value in values.items():
+                setattr(row, name, value)
+            session.commit()
+
+    def row(self) -> ChatEnvironmentModel:
+        """Read the stored environment.
+
+        Returns:
+            The detached row.
+        """
+        with Session(self.engine) as session:
+            row = session.get_one(ChatEnvironmentModel, self.id)
+            session.expunge(row)
+            return row
+
+    def open_box(self, _name: str, snapshot_id: str | None = None, **options: Any) -> Any:
+        """Make a stopped box.
+
+        Args:
+            _name: The chat, or the setup.
+            snapshot_id: The image.
+            **options: The other options.
+
+        Returns:
+            The box.
+        """
+        self.options.append({"snapshot_id": snapshot_id, **options})
+        image = None if snapshot_id is None else self.path / snapshot_id
+        self.boxes.append(RootBox(self.path / f"box-{len(self.boxes)}", image, self.docker))
+        if self.broken_starts:
+            self.broken_starts -= 1
+            self.boxes[-1].refuses_start = True
+        return self.boxes[-1]
+
+    def setup(self, **changes: Any) -> EnvironmentSetup:
+        """Build the setup as a backend does.
+
+        Args:
+            **changes: Replaced fields.
+
+        Returns:
+            The setup.
+        """
+        fields: dict[str, Any] = {
+            "engine": self.engine,
+            "username": "alice",
+            "load": partial(environment_of_chat, self.engine, "alice", "chat-1"),
+            "factory": lambda environment: self.open_box("setup", allowed_hosts=environment.allowed_hosts),
+            "base": lambda _environment: "base",
+            "snapshots": self.snapshots,
+            "hold": partial(BoxHold, self.engine, "alice", 8),
+            "lifetime": 3600,
+            "clock": lambda: self.seconds,
+            "now": lambda: self.today,
+            "tick": 0.01,
+        }
+        return EnvironmentSetup(**{**fields, **changes})
+
+    def runner(self) -> SandboxCommandRunner:
+        """Open a chat of the environment.
+
+        Returns:
+            Its runner.
+        """
+        return SandboxCommandRunner(
+            "chat-1",
+            lambda _skip: (set(), []),
+            environment_factory=self.open_box,
+            clock=lambda: self.seconds,
+            snapshots=self.snapshots,
+            hold=partial(BoxHold, self.engine, "alice", 8),
+            environment=ChatBoxEnvironment(self.setup()),
+        )
+
+
+def run(runner: SandboxCommandRunner, command: str) -> str:
+    """Run one agent command.
+
+    Args:
+        runner: The chat's runner.
+        command: The command.
+
+    Returns:
+        What the agent reads.
+    """
+    return runner.exec_command(command, yield_time_ms=20_000)
+
+
+def test_the_setup_runs_first_and_a_second_chat_starts_from_its_copy(tmp_path: Path) -> None:
+    """The script ran before the first command, and the next chat has its files with no second run."""
+    rig = Rig(tmp_path, script="echo ran >> tool.txt")
+    first, second = rig.runner(), rig.runner()
+
+    assert "ran\n" in run(first, "cat tool.txt")
+    assert run(second, "cat tool.txt").count("ran") == 1
+
+    assert [box.as_root != [] for box in rig.boxes][:1] == [True]
+    assert [options["snapshot_id"] for options in rig.options] == [None, "snap-1", "snap-1"]
+    assert not (rig.boxes[1].root / ".skynet-setup.sh").exists()
+    first.close()
+    second.close()
+    assert open_holds(rig.engine) == 0
+
+
+def test_the_script_runs_as_root_and_gets_no_variable(tmp_path: Path) -> None:
+    """The variables reach each agent command, and never the setup, its sandbox or its copy."""
+    rig = Rig(tmp_path, script='printf "[%s]" "$TOKEN" > seen.txt')
+    rig.edit(variables=seal_variables(f'TOKEN="{VALUE}"'))
+    runner = rig.runner()
+
+    assert f"[]{VALUE}" in run(runner, 'cat seen.txt; printf "%s" "$TOKEN"')
+
+    assert "/bin/bash .skynet-setup.sh" in rig.boxes[0].as_root[0]
+    assert not any("s3cret" in text for text in rig.boxes[0].seen)
+    assert not any(b"s3cret" in file.read_bytes() for file in (tmp_path / "snap-1").rglob("*") if file.is_file())
+    runner.close()
+
+
+@pytest.mark.parametrize(
+    ("change", "runs"),
+    [
+        ({"setup_script": "echo other > tool.txt"}, 2),
+        ({"allowed_hosts": ["pypi.org"]}, 2),
+        ({"name": "Renamed"}, 1),
+        ({"variables": "sealed"}, 1),
+    ],
+)
+def test_what_makes_the_copy_again(tmp_path: Path, change: dict[str, Any], runs: int) -> None:
+    """A changed script or allowed host makes a new copy and deletes the old one; other edits do not."""
+    rig = Rig(tmp_path)
+    if "variables" in change:
+        change = {"variables": seal_variables("A=1")}
+    rig.setup().prepare()
+    rig.edit(**change)
+
+    prepared = rig.setup().prepare()
+
+    assert len(rig.boxes) == runs
+    assert prepared.ran == (runs == 2)
+    assert rig.snapshots.events == (["take"] if runs == 1 else ["take", "take", "drop snap-1"])
+
+
+def test_a_copy_is_made_again_after_two_days(tmp_path: Path) -> None:
+    """An old copy does not stand, and the sweep deletes one that no chat asked for."""
+    rig = Rig(tmp_path)
+    rig.setup().prepare()
+    rig.today += COPY_LIFE - timedelta(seconds=1)
+    assert not rig.setup().prepare().ran
+    assert drop_old_copies(rig.engine, rig.snapshots, rig.today) == 0
+
+    rig.today += timedelta(seconds=1)
+    assert rig.setup().prepare().ran
+    rig.today += COPY_LIFE
+
+    assert drop_old_copies(rig.engine, rig.snapshots, rig.today) == 1
+    assert rig.row().saved_copy is None
+    assert not (tmp_path / "snap-2").exists()
+
+
+def test_a_failed_setup_shows_its_output_and_opens_no_sandbox(tmp_path: Path) -> None:
+    """The agent reads the exit code and the output; the next command does not pay for the same failure."""
+    rig = Rig(tmp_path, script="echo no such package; exit 7")
+    runner = rig.runner()
+
+    text = run(runner, "echo hello")
+
+    assert "exit code 7" in text
+    assert "no such package" in text
+    assert "hello" not in text.replace("echo hello", "")
+    assert rig.snapshots.events == []
+    setup = rig.row().setup or {}
+    assert (setup["state"], setup["reason"]) == ("failed", "exit code 7")
+    assert "no such package" in run(runner, "echo hello")
+    assert len(rig.boxes) == 1
+    rig.today += FAILURE_KEPT
+    run(runner, "echo hello")
+    assert len(rig.boxes) == 2
+    runner.close()
+    assert open_holds(rig.engine) == 0
+
+
+def test_a_correct_script_runs_at_once_after_a_failure(tmp_path: Path) -> None:
+    """A kept failure stands only for the script that failed, and never stops the user's test run."""
+    rig = Rig(tmp_path, script="exit 1")
+    for again in (False, True):
+        with pytest.raises(SetupFailedError):
+            rig.setup().prepare(again=again)
+    assert len(rig.boxes) == 2
+    rig.edit(setup_script="echo ok > tool.txt")
+
+    assert rig.setup().prepare().ran
+
+
+def test_a_test_run_replaces_a_fresh_copy(tmp_path: Path) -> None:
+    """The user's test runs the script also when a copy exists."""
+    rig = Rig(tmp_path)
+    rig.setup().prepare()
+
+    assert rig.setup().prepare(again=True).snapshot_id == "snap-2"
+    assert rig.snapshots.events == ["take", "take", "drop snap-1"]
+
+
+def test_the_user_pays_for_the_setup_and_the_storage(tmp_path: Path) -> None:
+    """The turn's cost holds the setup's sandbox and one charge for the copy's two days."""
+    rig = Rig(tmp_path)
+    rig.snapshots.size_bytes = 20_000_000_000
+    setup = rig.setup()
+    take = rig.snapshots.take
+
+    def slow(env: Any) -> dict[str, Any]:
+        """Let the setup's sandbox live 100 seconds.
+
+        Args:
+            env: The box.
+
+        Returns:
+            The snapshot.
+        """
+        rig.seconds += 100
+        return take(env)
+
+    rig.snapshots.take = slow  # type: ignore[method-assign]
+    setup.prepare()
+
+    charges = wallet_charges(rig.engine)
+    storage = math.ceil(chat_copy_cents(20_000_000_000, COPY_LIFE))
+    assert len(charges) == 2
+    assert storage in charges
+    assert setup.take_cents() == sum(charges)
+    assert setup.take_cents() == 0
+    rig.setup().prepare()
+    assert wallet_charges(rig.engine) == charges
+    assert open_holds(rig.engine) == 0
+
+
+def test_a_copy_with_no_reported_size_costs_nothing(tmp_path: Path) -> None:
+    """The user never pays for a guess."""
+    rig = Rig(tmp_path)
+    rig.snapshots.size_bytes = None
+    rig.setup().prepare()
+
+    assert sum(wallet_charges(rig.engine)) == 0
+    assert open_holds(rig.engine) == 0
+
+
+def _no_storage(monkeypatch: pytest.MonkeyPatch, rig: Rig) -> None:
+    """Fail the provider's snapshot.
+
+    Args:
+        monkeypatch: Unused.
+        rig: The rig.
+    """
+    rig.snapshots.fails = True
+
+
+def _no_row(monkeypatch: pytest.MonkeyPatch, rig: Rig) -> None:
+    """Fail the write of the copy.
+
+    Args:
+        monkeypatch: Replaces the write.
+        rig: Unused.
+    """
+
+    def fail(*_: Any) -> None:
+        """Fail like a database.
+
+        Raises:
+            ConnectionError: Always.
+        """
+        raise ConnectionError("no database")
+
+    monkeypatch.setattr(EnvironmentSetup, "_store", fail)
+
+
+def _no_start(monkeypatch: pytest.MonkeyPatch, rig: Rig) -> None:
+    """Fail the start of the sandbox.
+
+    Args:
+        monkeypatch: Unused.
+        rig: The rig.
+    """
+    rig.broken_starts = 1
+
+
+@pytest.mark.parametrize("fault", [_no_storage, _no_row, _no_start])
+def test_a_fault_that_is_not_the_scripts_leaves_nothing_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: Callable[[pytest.MonkeyPatch, Rig], None]
+) -> None:
+    """No hold stays open, no copy stays stored, and the next command tries again."""
+    rig = Rig(tmp_path)
+    with monkeypatch.context() as patch:
+        fault(patch, rig)
+        with pytest.raises(attachment_sandbox.WorkspaceError):
+            rig.setup().prepare()
+    rig.snapshots.fails = False
+
+    assert open_holds(rig.engine) == 0
+    assert all(box.stopped for box in rig.boxes)
+    assert not [path for path in tmp_path.glob("snap-*") if path.is_dir()]
+    assert (rig.row().setup or {})["state"] == "stopped"
+    assert rig.setup().prepare().ran
+
+
+def test_an_empty_wallet_starts_no_setup(tmp_path: Path) -> None:
+    """The wallet pays before the sandbox starts."""
+    rig = Rig(tmp_path, cents=0)
+
+    with pytest.raises(BoxHoldError):
+        rig.setup().prepare()
+
+    assert rig.boxes == []
+
+
+def test_an_edit_while_the_script_runs_makes_the_new_copy(tmp_path: Path) -> None:
+    """A copy of an old script is deleted, and the chat gets the new one."""
+    rig = Rig(tmp_path)
+    edits = iter(["echo new > tool.txt"])
+
+    def edit() -> None:
+        """Change the script at the first run."""
+        for script in edits:
+            rig.edit(setup_script=script)
+            break
+
+    prepared = rig.setup().prepare(on_run=edit)
+
+    assert (tmp_path / str(prepared.snapshot_id) / "tool.txt").read_text() == "new\n"
+    assert "drop snap-1" in rig.snapshots.events
+
+
+def test_two_chats_share_one_run(tmp_path: Path) -> None:
+    """A chat that finds a running setup waits for its copy."""
+    rig = Rig(tmp_path)
+    second: list[Any] = []
+    waiter = threading.Thread(target=lambda: second.append(rig.setup().prepare()))
+
+    first = rig.setup().prepare(on_run=waiter.start)
+    waiter.join(20)
+
+    assert second[0].snapshot_id == first.snapshot_id
+    assert not second[0].ran
+    assert len(rig.boxes) == 1
+
+
+def test_a_lost_backends_claim_ends(tmp_path: Path) -> None:
+    """A claim with no sign of life does not stop the environment for ever."""
+    rig = Rig(tmp_path)
+    rig.edit(setup={"state": "running", "token": "gone", "at": (rig.today - timedelta(minutes=4)).isoformat()})
+
+    assert rig.setup().prepare().ran
+
+
+def test_a_close_ends_a_running_setup(tmp_path: Path) -> None:
+    """A chat that closes does not wait for the script, and pays only for the time until then."""
+    rig = Rig(tmp_path, script="sleep 30")
+    stopped = threading.Event()
+
+    with pytest.raises(SetupStoppedError):
+        rig.setup().prepare(stopped=stopped, on_run=lambda: threading.Timer(0.5, stopped.set).start())
+
+    assert rig.boxes[0].stopped
+    assert open_holds(rig.engine) == 0
+
+
+def test_another_users_copy_is_out_of_reach(tmp_path: Path) -> None:
+    """A setup for bob that names alice's environment finds no row and starts nothing."""
+    rig = Rig(tmp_path)
+    rig.setup().prepare()
+    fund(rig.engine, 1000, "bob")
+
+    with pytest.raises(attachment_sandbox.WorkspaceError):
+        rig.setup(username="bob").prepare()
+
+    assert len(rig.boxes) == 1
+
+
+def test_a_copy_that_does_not_start_is_made_again(tmp_path: Path) -> None:
+    """A copy that the provider lost does not stop the environment."""
+    rig = Rig(tmp_path)
+    rig.setup().prepare()
+    runner = rig.runner()
+    rig.broken_starts = 1
+
+    run(runner, "cat tool.txt")
+
+    assert rig.row().saved_copy is None
+    assert "made" in run(runner, "cat tool.txt")
+    runner.close()
+
+
+def test_the_agent_learns_the_hosts_once(tmp_path: Path) -> None:
+    """The hosts reach the sandbox's firewall and the agent."""
+    rig = Rig(tmp_path, script="")
+    rig.edit(allowed_hosts=["pypi.org"])
+    runner = rig.runner()
+
+    assert "only these hosts: pypi.org." in run(runner, "true")
+    assert "pypi.org" not in run(runner, "true")
+    assert rig.options == [{"snapshot_id": None, "allowed_hosts": ("pypi.org",)}]
+    runner.close()
+
+
+def test_docker_starts_as_root_and_names_the_stopped_containers(tmp_path: Path) -> None:
+    """Skynet starts the daemon in each new sandbox; the agent's own commands never run as root."""
+    rig = Rig(tmp_path, script="")
+    rig.docker = "up"
+    runner = rig.runner()
+
+    assert "these containers do not run: db, web." in run(runner, "echo mine")
+    assert len(rig.boxes[0].as_root) == 1
+    assert "dockerd" in rig.boxes[0].as_root[0]
+    runner.close()
+
+
+def test_a_docker_failure_is_named(tmp_path: Path) -> None:
+    """A daemon that does not start never looks like a working one, and other commands still work."""
+    rig = Rig(tmp_path, script="")
+    rig.docker = "broken"
+    runner = rig.runner()
+
+    text = run(runner, "echo mine")
+
+    assert "Docker did not start" in text
+    assert "no kernel module" in text
+    assert "mine" in text
+    runner.close()
+
+
+def test_the_default_machine_has_claudes_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The box has 8 virtual CPUs and 16 GB, and the wallet hold prices the same size."""
+    specs: list[Any] = []
+    monkeypatch.setattr(attachment_sandbox, "create_environment", lambda _kind, spec, **_: specs.append(spec))
+    attachment_sandbox._vercel_environment("chat-1")
+    attachment_sandbox._vercel_environment("chat-1", None, ("pypi.org",))
+
+    assert [(spec.resources.cpus, spec.resources.memory_mb) for spec in specs] == [(8, 16 * 1024)] * 2
+    assert [spec.network_disabled for spec in specs] == [True, False]
+    assert specs[1].allowed_hosts == ("pypi.org",)
+    runner: Any = attachment_sandbox.chat_runner(None, "alice", "size-chat")
+    try:
+        assert runner._make_hold.args[2] == 8
+        assert runner._environment._setup.hold.args[2] == 8
+    finally:
+        attachment_sandbox.stop_chat_runner("size-chat", "alice")
+
+
+def test_a_lost_storage_hold_is_swept_like_a_box_hold(tmp_path: Path) -> None:
+    """The storage budget has the prefix that the sweep of lost chat holds reads."""
+    rig = Rig(tmp_path)
+    keys: list[str] = []
+    create = BudgetService.create
+
+    def note(self: BudgetService, *args: Any, idempotency_key: str, **options: Any) -> Any:
+        """Keep the key of each budget.
+
+        Args:
+            *args: The budget's owner and size.
+            idempotency_key: The key.
+            **options: The other options.
+
+        Returns:
+            The budget.
+        """
+        keys.append(idempotency_key)
+        return create(self, *args, idempotency_key=idempotency_key, **options)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(BudgetService, "create", note)
+        rig.setup().prepare()
+
+    assert len(keys) == 2
+    assert {key.split(":")[0] for key in keys} == {keys[0].split(":")[0]}

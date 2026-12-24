@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import threading
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -25,9 +27,12 @@ from ...service_gateway.agents.chat_environment import (
     environment_of_chat,
     read_variables,
 )
+from ...service_gateway.agents.chat_environment_setup import COPY_LIFE, SetupFailedError
 from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatEnvironmentModel
+from .. import observability
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
+from ..routers import chat_environments as routes
 from ..routers.agent_history import create_agent_history_router
 from ..routers.chat_environments import ENVIRONMENTS_MAX, create_chat_environments_router
 from ..routers.generalist_agent import _ensure_conversation
@@ -299,3 +304,150 @@ def test_variables_reach_a_command_as_literal_text(app: SimpleNamespace) -> None
 
     assert loaded.export_variables("env") == "export A='$(touch x); `id`'\nenv"
     assert "touch" not in repr(loaded)
+
+
+def _store_setup(app: SimpleNamespace, environment_id: str, **setup: Any) -> None:
+    """Store the state of an environment's last setup.
+
+    Args:
+        app: The served routes.
+        environment_id: The environment.
+        **setup: The stored values.
+    """
+    with Session(app.engine) as session:
+        session.get_one(ChatEnvironmentModel, environment_id).setup = setup
+        session.commit()
+
+
+class _HeldSetup:
+    """Stands for the real setup: it claims the row, waits for the test, then stores a failure."""
+
+    def __init__(self, app: SimpleNamespace, environment_id: str) -> None:
+        """Remember the row.
+
+        Args:
+            app: The served routes.
+            environment_id: The environment.
+        """
+        self.app, self.environment_id = app, environment_id
+        self.calls: list[tuple[str, bool]] = []
+        self.release, self.ended = threading.Event(), threading.Event()
+
+    def __call__(self, _engine: Any, username: str, load: Callable[[], Any]) -> _HeldSetup:
+        """Take the place of the factory.
+
+        Args:
+            _engine: The database.
+            username: Who pays.
+            load: Reads the environment.
+
+        Returns:
+            Itself.
+        """
+        self.username = username
+        assert load().id == self.environment_id
+        return self
+
+    def prepare(self, *, again: bool, on_run: Callable[[], None]) -> None:
+        """Run until the test releases it.
+
+        Args:
+            again: Whether a fresh copy is replaced.
+            on_run: Called when the row shows the run.
+
+        Raises:
+            SetupFailedError: Always, after the release.
+        """
+        self.calls.append((self.username, again))
+        now = datetime.now(UTC).isoformat()
+        _store_setup(self.app, self.environment_id, state="running", output="", key="k", token="claim", at=now)
+        on_run()
+        self.release.wait(10)
+        _store_setup(self.app, self.environment_id, state="failed", reason="exit 3", output="no pkg", key="k", at=now)
+        self.ended.set()
+        raise SetupFailedError("no pkg")
+
+
+def test_a_setup_test_shows_the_run_and_then_its_output(app: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The answer already shows the run, the caller pays, and no internal value leaves the server."""
+    environment_id = _create(app, setup_script="exit 3")["id"]
+    held = _HeldSetup(app, environment_id)
+    monkeypatch.setattr(routes, "environment_setup", held)
+
+    started = app.client.post(f"{_PATH}/{environment_id}/setup")
+    second = app.client.post(f"{_PATH}/{environment_id}/setup")
+    held.release.set()
+    assert held.ended.wait(10)
+    listed = app.client.get(_PATH).json()["environments"]
+
+    assert (started.status_code, started.json()["setup"]["state"]) == (202, "running")
+    assert (second.status_code, second.json()["code"]) == (409, "agent.environment.setup_running")
+    assert held.calls == [(_ALICE, True)]
+    setup = next(item["setup"] for item in listed if item["id"] == environment_id)
+    assert (setup["state"], setup["reason"], setup["output"]) == ("failed", "exit 3", "no pkg")
+    assert set(setup) == {"state", "reason", "output", "at"}
+
+
+@pytest.mark.parametrize(
+    ("caller", "script", "status", "code"),
+    [
+        (_ALICE, " \n", 409, "agent.environment.setup_empty"),
+        (_BOB, "echo", 404, "agent.environment.not_found"),
+    ],
+)
+def test_a_setup_test_that_must_not_start(
+    app: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, caller: str, script: str, status: int, code: str
+) -> None:
+    """An empty script and another user's environment start nothing."""
+    environment_id = _create(app, setup_script=script)["id"]
+    held = _HeldSetup(app, environment_id)
+    monkeypatch.setattr(routes, "environment_setup", held)
+    app.user = caller
+
+    response = app.client.post(f"{_PATH}/{environment_id}/setup")
+
+    assert (response.status_code, response.json()["code"]) == (status, code)
+    assert held.calls == []
+
+
+def test_a_lost_backends_setup_shows_as_stopped(app: SimpleNamespace) -> None:
+    """The list never shows a run that nobody does any more."""
+    environment_id = _create(app, setup_script="echo")["id"]
+    old = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    _store_setup(app, environment_id, state="running", output="", key="k", token="claim", at=old)
+
+    listed = app.client.get(_PATH).json()["environments"]
+
+    assert next(item["setup"]["state"] for item in listed if item["id"] == environment_id) == "stopped"
+
+
+def test_the_sweeper_deletes_only_copies_whose_paid_time_is_over(
+    app: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy is stored for as long as its owner paid, and no longer."""
+    now = datetime.now(UTC)
+    ids = [_create(app, name=name)["id"] for name in ("old", "new")]
+    with Session(app.engine) as session:
+        for environment_id, age in zip(ids, (COPY_LIFE, timedelta(hours=1)), strict=True):
+            session.get_one(ChatEnvironmentModel, environment_id).saved_copy = {
+                "id": f"copy-{environment_id}",
+                "key": "k",
+                "created_at": (now - age).isoformat(),
+            }
+        session.commit()
+    dropped: list[str] = []
+    monkeypatch.setattr(
+        observability, "VercelSnapshots", lambda: SimpleNamespace(drop=lambda c: dropped.append(c["id"]))
+    )
+    monkeypatch.setattr(observability, "settle_lost_holds", lambda *_args, **_options: 0)
+    monkeypatch.setattr(observability, "VercelSessionUsageClient", lambda *_: None)
+    monkeypatch.setattr(settings, "openrouter_api_key", None)
+    monkeypatch.setattr(settings, "vercel_token", SecretStr("test"))
+    monkeypatch.setattr(settings, "vercel_team_id", "test")
+
+    observability.OrphanRecoverySweeper(SimpleNamespace(engine=app.engine))._reconcile_sandbox_usage(app.engine)
+
+    assert dropped == [f"copy-{ids[0]}"]
+    with Session(app.engine) as session:
+        assert session.get_one(ChatEnvironmentModel, ids[0]).saved_copy is None
+        assert session.get_one(ChatEnvironmentModel, ids[1]).saved_copy is not None

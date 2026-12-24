@@ -28,7 +28,8 @@ PULL_REQUEST_TOOL = "open_draft_pull_request"
 CHAT_REPO_PROMPT = """\
 Repository workspace: exec_command runs in a cloud sandbox that holds a copy \
 of the selected repository in the folder repo/. Read, search, edit and run the \
-code there. The copy has no .git history, and the sandbox has no network. The \
+code there. The copy has no .git history, and the sandbox has no network, \
+unless a command's result names the hosts that it can reach. The \
 repository read tools show the branch on GitHub, not your edits. Your edits \
 stay in repo/ for the whole chat, also in a new sandbox. Files in \
 attachments/, /tmp, the home folder and .git folders do not stay, and a \

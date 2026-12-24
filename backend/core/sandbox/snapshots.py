@@ -208,6 +208,7 @@ class BuiltSnapshot:
     unprotected box or a snapshot that another pod built. ``builder_usage``
     is the usage hold of the builder box's session, with the same ``None``
     cases; the delete settles it before it removes the builder.
+    ``size_bytes`` is the stored size, when this process made the snapshot.
     """
 
     snapshot_id: str
@@ -215,6 +216,7 @@ class BuiltSnapshot:
     expires_at_ms: int | None = None
     reservation: Any = None
     builder_usage: Any = None
+    size_bytes: int | None = None
 
 
 Lookup = Callable[[str], Awaitable[BuiltSnapshot | None]]

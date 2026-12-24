@@ -1039,7 +1039,7 @@ class VercelSnapshots:
             env: The running sandbox.
 
         Returns:
-            The snapshot's id and the name of the box that made it.
+            The snapshot's id and size, and the name of the box that made it.
 
         Raises:
             WorkspaceError: When the sandbox is not a Vercel sandbox.
@@ -1049,7 +1049,7 @@ class VercelSnapshots:
         # The provider adds one day after the deadline.
         deadline = datetime.now(UTC) + timedelta(days=SNAPSHOT_DAYS - 1)
         built = sync_bridge.run(partial(env.snapshot, run_deadline=deadline))
-        return {"id": built.snapshot_id, "builder": built.builder_name}
+        return {"id": built.snapshot_id, "builder": built.builder_name, "size_bytes": built.size_bytes}
 
     def drop(self, snapshot: Mapping[str, Any]) -> None:
         """Delete a snapshot and the stopped box that made it.

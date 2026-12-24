@@ -484,4 +484,4 @@ def test_the_box_of_a_real_chat_is_held_in_its_owners_wallet(chat: RepoChat, mon
         hold.end(100)
     finally:
         attachment_sandbox.stop_chat_runner("chat-idle", "alice")
-    assert chat.charges == [box_cents(100)]
+    assert chat.charges == [box_cents(100, vcpus=8)]

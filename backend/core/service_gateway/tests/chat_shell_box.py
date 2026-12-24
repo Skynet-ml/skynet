@@ -211,6 +211,7 @@ class FolderSnapshots:
         self.root = root
         self.events: list[str] = []
         self.fails = False
+        self.size_bytes: int | None = 1_000_000_000
 
     def take(self, env: Any) -> dict[str, Any]:
         """Stop a box and copy its files.
@@ -230,7 +231,7 @@ class FolderSnapshots:
         name = f"snap-{len(self.events)}"
         shutil.copytree(env.root, self.root / name, symlinks=True)
         env.stopped = True
-        return {"id": name, "builder": "box"}
+        return {"id": name, "builder": "box", "size_bytes": self.size_bytes}
 
     def drop(self, snapshot: Mapping[str, Any]) -> None:
         """Delete a copy.
@@ -306,13 +307,14 @@ def open_holds(engine: Engine) -> int:
     return sum(state in ("reserved", "dispatched", "pending") for state in states)
 
 
-def box_cents(seconds: float) -> int:
+def box_cents(seconds: float, vcpus: int = 2) -> int:
     """Price a chat box's live time.
 
     Args:
         seconds: The live time.
+        vcpus: The box's virtual CPUs.
 
     Returns:
         The whole cents.
     """
-    return math.ceil(sandbox_hold_cents(lifetime_ms=int(seconds * 1000), vcpus=2))
+    return math.ceil(sandbox_hold_cents(lifetime_ms=int(seconds * 1000), vcpus=vcpus))
