@@ -43,6 +43,14 @@ async def test_agent_and_user_share_one_shell(chat: str) -> None:
     assert (later, same) == ("", offset)
 
 
+async def test_an_offset_from_an_older_shell_does_not_wait(chat: str) -> None:
+    """A view that still has the ended shell's offset learns about the new shell at once."""
+    terminal = app_terminal.ensure(chat)
+    started = time.monotonic()
+    await terminal.wait_output(1_000_000, 10.0)
+    assert time.monotonic() - started < 2
+
+
 async def test_ended_shell_starts_again_with_a_new_id(chat: str) -> None:
     """After ``exit``, the next ensure starts a new shell, so a view resets its offset."""
     terminal = app_terminal.ensure(chat)

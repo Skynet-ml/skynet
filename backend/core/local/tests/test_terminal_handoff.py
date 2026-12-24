@@ -65,6 +65,29 @@ def test_bash_keeps_the_users_debug_trap(tmp_path: Path) -> None:
     assert _mark(nonce or "", "C") + "hi" in out.stdout
 
 
+@pytest.mark.parametrize("shell", _SHELLS)
+def test_the_prompt_shows_the_environment_and_folder_in_bold(shell: str, tmp_path: Path) -> None:
+    """The prompt has the bold marks; a command sees the user's own prompt text.
+
+    Args:
+        shell: The shell's path.
+        tmp_path: The home folder.
+    """
+    zsh = shell.endswith("zsh")
+    plain = "(base) %1~ %# " if zsh else r"(base) \W \$ "
+    (tmp_path / (".zshrc" if zsh else ".bash_profile")).write_text(f"PS1='{plain}'\n")
+    argv, env, _ = launch(shell, {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "TERM": "xterm"})
+    script = """printf 'one=<%s>\\n' "$PS1"\nprintf 'two=<%s>\\n' "$PS1"\nexit\n"""
+    argv = [*argv, "-i"] if zsh else argv
+    done = subprocess.run(
+        argv, check=False, env=env, input=script, capture_output=True, text=True, timeout=30, cwd=tmp_path
+    )
+    shown = done.stdout + done.stderr
+    assert f"one=<{plain}>" in shown
+    assert f"two=<{plain}>" in shown
+    assert "\x1b[1m(base) \x1b[22m\x1b[1m" in shown
+
+
 @pytest.mark.skipif(not shutil.which("/bin/zsh"), reason="needs zsh")
 def test_zsh_history_stays_in_the_users_folder(tmp_path: Path) -> None:
     """``/etc/zshrc`` reads HISTFILE from the hook folder; the tab points it back at the user's folder."""

@@ -108,15 +108,15 @@ const look = ({ options }: FakeTerminal) => [
 
 void test("the cursor and the scrollback follow Settings, also in an open terminal", async () => {
   const { term, unmount } = await mount();
-  assert.deepEqual(look(term), ["block", true, 5000]);
+  assert.deepEqual(look(term), ["bar", true, 5000]);
   await React.act(async () =>
-    setDevicePrefs({ cursorStyle: "bar", cursorBlink: false, scrollback: 20000 }),
+    setDevicePrefs({ cursorStyle: "underline", cursorBlink: false, scrollback: 20000 }),
   );
-  assert.deepEqual(look(term), ["bar", false, 20000]);
+  assert.deepEqual(look(term), ["underline", false, 20000]);
   await unmount();
   const next = await mount();
   assert.notEqual(next.term, term);
-  assert.deepEqual(look(next.term), ["bar", false, 20000]);
+  assert.deepEqual(look(next.term), ["underline", false, 20000]);
   await next.unmount();
   setDevicePrefs(DEFAULT_DEVICE_PREFS);
 });

@@ -3796,6 +3796,10 @@ async def test_every_agent_path_gets_the_same_skynet_tools(
 
     assert set(skynet) <= seen["tools"]
     assert {"terminal_run", "terminal_write", "terminal_read", "terminal_stop"} <= seen["tools"]
+    # Subagents work in parallel, so they never type in the one shell that the user watches.
+    assert {"terminal_run", "terminal_write", "terminal_read", "terminal_stop"} <= (
+        generalist_module.SUBAGENT_EXCLUDED_TOOLS
+    )
 
 
 def _make_fake_tool(name: str, return_value: Any = "ok") -> dspy.Tool:
@@ -5108,6 +5112,7 @@ async def test_a_mac_chat_with_no_folder_gets_the_folder_tools_and_a_shell_only_
     assert "exec_command is not listed" not in prompt
     assert "* The user's terminal: a real login shell" in prompt.replace("\\'", "'")
     assert "no shell" not in prompt
+    assert "Never use it for your own work" in prompt
     assert "no files" not in prompt
     assert (tmp_path / "chat-workspaces" / "c1" / "shell").is_dir() is scratch_shell
 

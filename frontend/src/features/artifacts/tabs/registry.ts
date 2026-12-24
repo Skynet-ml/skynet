@@ -101,15 +101,13 @@ export const PANE_TAB_OPEN_EVENT = "skynet:pane-tab-open";
 export const SETUP_LAUNCH_EVENT = "skynet:setup-launch";
 
 // The tools whose results carry a tab or the launch action (SKY-1149). The terminal
-// tools open the Terminal tab, so the user watches each key the agent types.
+// tools that type open the Terminal tab, so the user watches each key. A read or a stop does not.
 const TAB_TOOLS: ReadonlySet<string> = new Set([
   "open_tab",
   "start_optimization",
   "launch_optimization",
   "terminal_run",
   "terminal_write",
-  "terminal_read",
-  "terminal_stop",
 ]);
 
 // The built-in browser's tools that change what the page shows open the Browser tab, so the

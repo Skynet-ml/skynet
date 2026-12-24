@@ -4673,6 +4673,9 @@ _LOCAL_NO_MODELS = (
 # Only a turn that offers ``terminal_run`` gets this rule.
 _LOCAL_TERMINAL = (
     "* The user's terminal: a real login shell on this Mac, shown in the Terminal tab beside the chat. "
+    "It is only for a step that the user must do or watch there, or when the user asks for the terminal. "
+    "Never use it for your own work, such as a script, a calculation, a download, a search, git or tests: "
+    "run those with your own command tool, or with your other tools when you have no command tool. "
     "When a step needs the user's hands (a sign-in such as ``aws login``, a browser approval, a password "
     "prompt, a server that must keep running), do not ask the user to run a command: run it with "
     "``terminal_run``, which types one command line, presses Enter and opens the tab. Then tell the user "
@@ -5054,8 +5057,9 @@ _PENDING_SKIP = frozenset({"submit", "finish", SHARE_PLAN_TOOL, TODO_WRITE_TOOL,
 # ``set_environment`` change the turn's shared flag: a subagent's question would block the
 # parent's, and a subagent must not move the parent's chat. The folder and secret tools
 # ask the user through a card, and ``use_folder`` would also move the parent's chat.
-# A subagent's to-do list would replace the parent's list in the card.
-SUBAGENT_EXCLUDED_TOOLS = frozenset(
+# A subagent's to-do list would replace the parent's list in the card. The terminal is the one
+# shell that the user watches, so subagents in parallel must not type in it.
+SUBAGENT_EXCLUDED_TOOLS = _TERMINAL_TOOLS | frozenset(
     {
         SHARE_PLAN_TOOL,
         TODO_WRITE_TOOL,

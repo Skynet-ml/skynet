@@ -5,6 +5,10 @@ the prompt shows (with the last exit code). The other prints a mark when a comma
 Each mark carries a random nonce that only the shell knows (the variable is not exported),
 so a program's output cannot fake one. Other shells run with no hooks; the caller then
 asks ``ps`` whether a command holds the terminal.
+
+The hooks also make the environment name (``(base)``) and the folder in the user's own prompt
+bold. The prompt goes back to the user's text while a command runs, because ``conda activate``
+and Python virtual environments read and change it.
 """
 
 from __future__ import annotations
@@ -37,12 +41,49 @@ ZDOTDIR=${{{env}:-$HOME}}
 {env}=$ZDOTDIR
 ZDOTDIR={here}
 """
+# ``22`` ends only bold, so the prompt's colors stay. A prompt with code (``${``) or a date in it
+# can use ``%d`` or ``%c`` for something else, so its folder stays as it is.
+_ZSH_BOLD = r"""__sk_bold() {
+  emulate -L zsh; setopt extendedglob
+  [[ -n $__sk_bolded && $PROMPT == "$__sk_bolded" ]] && return
+  __sk_plain=$PROMPT
+  local on=$'%{\e[1m%}' off=$'%{\e[22m%}' p=$PROMPT
+  local -a match mbegin mend
+  [[ $p == *('%D{'|'$(date'|'${')* ]] || p=${p/(#b)(%(-|)[0-9]#[cC.~\/d])/$on$match[1]$off}
+  [[ $p == (#b)((\([^\(\)]##\) ##)##)(*) ]] && p=$on$match[1]$off$match[3]
+  __sk_bolded=$p
+  PROMPT=$p
+}
+__sk_unbold() {
+  [[ -n $__sk_bolded && $PROMPT == "$__sk_bolded" ]] && PROMPT=$__sk_plain
+  __sk_bolded=
+}
+"""
+_BASH_BOLD = r"""__sk_bold() {
+  [ -n "$__sk_bolded" ] && [ "$PS1" = "$__sk_bolded" ] && return
+  __sk_plain=$PS1
+  local on='\[\e[1m\]' off='\[\e[22m\]' p=$PS1 re='^((\([^()]*\) +)+)(.*)$'
+  case "$p" in
+    *'\w'*) p="${p%%'\w'*}$on\\w$off${p#*'\w'}" ;;
+    *'\W'*) p="${p%%'\W'*}$on\\W$off${p#*'\W'}" ;;
+  esac
+  [[ $p =~ $re ]] && p="$on${BASH_REMATCH[1]}$off${BASH_REMATCH[3]}"
+  __sk_bolded=$p
+  PS1=$p
+}
+__sk_unbold() {
+  if [ -n "$__sk_bolded" ] && [ "$PS1" = "$__sk_bolded" ]; then PS1=$__sk_plain; fi
+  __sk_bolded=
+}
+"""
+
 _ZSH_HOOKS = f"""\
 __sk_nonce=${_NONCE_ENV}
 unset {_NONCE_ENV}
 __sk_precmd() {{ {_PROMPT.replace('"$1"', '"$?"')}; }}
-__sk_preexec() {{ {_START}; }}
-precmd_functions=(__sk_precmd $precmd_functions)
+__sk_preexec() {{ {_START}; __sk_unbold; }}
+{_ZSH_BOLD}
+precmd_functions=(__sk_precmd $precmd_functions __sk_bold)
 preexec_functions+=(__sk_preexec)
 """
 _ZSH_LOGIN = f"""\
@@ -66,6 +107,7 @@ unset {_NONCE_ENV}
 __sk_armed=
 __sk_prompt() {{ local s=$?; __sk_armed=; {_PROMPT.replace('"$1"', '"$s"')}; }}
 __sk_arm() {{ __sk_armed=1; }}
+{_BASH_BOLD}
 __sk_prev_trap() {{ __sk_prev=${{3-}}; }}
 eval "__sk_prev_trap $(trap -p DEBUG)"
 unset -f __sk_prev_trap
@@ -75,9 +117,10 @@ __sk_debug() {{
   case "$BASH_COMMAND" in __sk_prompt*|__sk_arm*) return 0 ;; esac
   __sk_armed=
   {_START}
+  __sk_unbold
 }}
 trap '__sk_debug "$_"' DEBUG
-PROMPT_COMMAND="__sk_prompt${{PROMPT_COMMAND:+; $PROMPT_COMMAND}}; __sk_arm"
+PROMPT_COMMAND="__sk_prompt${{PROMPT_COMMAND:+; $PROMPT_COMMAND}}; __sk_bold; __sk_arm"
 """
 
 

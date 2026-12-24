@@ -84,6 +84,8 @@ const taken = new Set<string>();
 /** The test's name for each draft key, in the order they reach the backend: draft, draft2, ... */
 const draftNames = new Map<string, string>();
 let started = 0;
+/** How many of the next shells end at once. */
+let endAtOnce = 0;
 
 const nameOf = (owner: string) => {
   if (!owner.startsWith("draft-")) return owner;
@@ -136,7 +138,13 @@ async function backend(url: URL, method: string): Promise<Response> {
   }
   if (taken.has(chat)) return json({}, 503);
   if (!shells.has(key)) shells.set(key, `shell-${++started}`);
-  return json(shell(shells.get(key) as string));
+  const id = shells.get(key) as string;
+  if (endAtOnce > 0) {
+    endAtOnce--;
+    shells.delete(key);
+    return json({ id, status: "exited", exit_code: 0 });
+  }
+  return json(shell(id));
 }
 
 const { createRoot } = await import("react-dom/client");
@@ -162,6 +170,7 @@ afterEach(async () => {
   calls.length = 0;
   hold = null;
   failAdopts = 0;
+  endAtOnce = 0;
   taken.clear();
   draftNames.clear();
   phoneNow = false;
@@ -517,4 +526,20 @@ void it("a closed first shell stays closed when a new chat is saved and shown ag
   await p.show("tasks");
   await p.more();
   assert.equal(calls.at(-1), "POST D#1");
+});
+
+void it("starts a new shell when one ends, and shows no exit line", async () => {
+  endAtOnce = 1;
+  const view = await pane("chat-end");
+  await view.show("terminal");
+  assert.equal(calls.filter((c) => c === "POST chat-end#0").length, 2);
+  assert.ok(!view.host.textContent?.includes(msg("agent.terminal.restart")));
+});
+
+void it("stops after shells that end at once, and offers a restart", async () => {
+  endAtOnce = 100;
+  const view = await pane("chat-loop");
+  await view.show("terminal");
+  assert.equal(calls.filter((c) => c === "POST chat-loop#0").length, 3);
+  assert.ok(view.host.textContent?.includes(msg("agent.terminal.restart")));
 });

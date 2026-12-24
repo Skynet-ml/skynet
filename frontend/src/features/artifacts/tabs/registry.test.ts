@@ -146,6 +146,14 @@ test("a history replay, an error or another tool opens nothing", () => {
   );
 });
 
+test("only the terminal tools that type open the Terminal tab", () => {
+  const result = { status: "queued", tab: { kind: "terminal" } };
+  const open = { type: "open", tab: { kind: "terminal", ref: null, preview: false } };
+  assert.deepEqual(paneTabAction("terminal_run", "ok", result, true), open);
+  assert.equal(paneTabAction("terminal_read", "ok", result, true), null);
+  assert.equal(paneTabAction("terminal_stop", "ok", result, true), null);
+});
+
 test("a browser tool that changes the page opens the Browser tab", () => {
   const open = { type: "open", tab: { kind: "browser", ref: null, preview: false, usedPage: true } };
   assert.deepEqual(paneTabAction("navigate", "ok", "Opened https://example.com/", true), open);

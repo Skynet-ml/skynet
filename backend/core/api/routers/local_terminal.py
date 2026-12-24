@@ -437,7 +437,9 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
 
         The Terminal tab opens beside the chat, so the user sees the command run and can take
         over: a browser sign-in, a password prompt, a long-running server. Use it in place of
-        asking the user to run a command themselves. Skynet types the line only when the shell
+        asking the user to run a command themselves, or when the user asks for the terminal.
+        Do not use it for your own work (a script, a download, a search, git, tests): run that
+        with your own command tool. Skynet types the line only when the shell
         waits at a prompt and the user has no half-typed line, and it checks the syntax first.
 
         Args:
