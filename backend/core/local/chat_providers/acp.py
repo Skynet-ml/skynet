@@ -29,7 +29,7 @@ import signal
 import sys
 import tempfile
 import threading
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -39,12 +39,14 @@ import httpx
 
 from core.async_tasks import log_failure
 from core.local.chat_providers.base import (
+    COMMAND_LIST_MISSING,
     COMMAND_NOTE_REFUSED,
     ApprovalDecision,
     ApprovalKind,
     ApprovalRequested,
     Attachment,
     ChatMode,
+    CommandsListed,
     ContextCompacted,
     FileChange,
     InputOption,
@@ -71,6 +73,7 @@ from core.local.chat_providers.base import (
 )
 from core.local.chat_providers.kept_clis import record_cli
 from core.local.claude_code import find_cli, search_path
+from core.local.cli_commands import CliCommand, LiveCommands, acp_command_rows, command_word
 from core.local.cli_probe import cli_env
 
 Disposition = Literal["allow", "ask", "deny"]
@@ -82,6 +85,8 @@ _REQUEST_TIMEOUT_SECONDS = 60.0
 # T3's cancelBehavior "wait-for-prompt" bound: some agents never answer the cancelled prompt.
 _CANCEL_GRACE_SECONDS = 10.0
 _LATE_MODEL_OPTION_SECONDS = 5.0
+# An agent sends its command list some time after it opened the session.
+_COMMANDS_SECONDS = 3.0
 _STOP_GRACE_SECONDS = 3.0
 # The error code of the ACP specification for "sign in first".
 AUTH_REQUIRED = -32000
@@ -1465,6 +1470,7 @@ class AcpChatProvider:
         self._modes: dict[str, Any] = {}
         self._models: dict[str, Any] = {}
         self._options_changed = asyncio.Event()
+        self._commands = LiveCommands()
         self._mode = ChatMode.SUPERVISED
         self._cwd = Path.cwd()
         self._prompting = False
@@ -1650,6 +1656,10 @@ class AcpChatProvider:
             self._options_changed.set()
         elif parent is None and kind == "current_mode_update":
             self._modes["currentModeId"] = update.get("currentModeId")
+        elif parent is None and kind == "available_commands_update":
+            rows = acp_command_rows(update)
+            self._commands.take(rows)
+            self._events.put_nowait(CommandsListed(rows))
         if self._replaying or _record(params.get("_meta")).get("isReplay") is True:
             return
         content = _record(update.get("content"))
@@ -2135,9 +2145,12 @@ class AcpChatProvider:
             await self._apply_interaction_mode(config.interaction_mode, config.plan_required)
             await self._apply_model(config.model)
             await self._apply_effort(config.options.effort)
-            text = self._wrap_prompt(prompt, config.interaction_mode, config.resume_id is not None)
+            prompt, known = await self._commands.resolve(prompt, _COMMANDS_SECONDS)
+            # A listed `$name` skill is a command too, so it also goes out with no text around it.
+            typed = known == "command" or prompt.startswith("/")
+            text = prompt if typed else self._wrap_prompt(prompt, config.interaction_mode, config.resume_id is not None)
             # A replay puts the earlier messages in front of the command, so there the note is plain text.
-            if config.command_note and not text.startswith("/"):
+            if config.command_note and not typed:
                 text = f"{text}\n\n{config.command_note}"
             blocks = self.attachment_prompt(text, config.attachments)
         except (AcpError, OSError, KeyError, TypeError) as exc:
@@ -2153,8 +2166,13 @@ class AcpChatProvider:
             # A Stop during the setup sends no prompt, so no tool runs after it.
             yield TurnCompleted(self._session_id or config.resume_id, "interrupted")
             return
+        if known == "unknown":
+            yield TurnCompleted(self._session_id, "error", unknown_command=command_word(prompt))
+            return
+        if known == "unlisted":
+            yield COMMAND_LIST_MISSING
         # Only a new session takes the instructions, and only from an agent that has a field for them.
-        if config.command_note and text.startswith("/") and (config.resume_id or not self.session_meta(config)):
+        if config.command_note and typed and (config.resume_id or not self.session_meta(config)):
             yield COMMAND_NOTE_REFUSED
         self._plan_turn, self._proposed, self._turn_text = config.interaction_mode == "plan", False, []
         self._prompting = True
@@ -2415,6 +2433,24 @@ class AcpChatProvider:
         await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks = []
 
+    async def list_commands(self, folder: Path) -> list[CliCommand] | None:
+        """Open a throwaway session in a folder and wait for the agent's command list; no prompt goes out.
+
+        Args:
+            folder: The folder whose own commands count.
+
+        Returns:
+            The commands, or ``None`` when the agent sent no list in time.
+        """
+        try:
+            await self._start(folder, {})
+            params = {"cwd": str(folder), "mcpServers": []}
+            result = _record(await self._request("session/new", params, self.opening_seconds))
+            self._session_id = str(result["sessionId"])
+            return await self._commands.wait(_COMMANDS_SECONDS) or None
+        finally:
+            await self.close()
+
     async def list_models(self) -> list[ProviderModel]:
         """Open a throwaway session in a temp folder and read its models.
 
@@ -2471,6 +2507,19 @@ class AcpProviderFactory:
             The models, or ``[]``.
         """
         return await self._session_class().list_models()
+
+    async def list_commands(self, folder: Path | None, env: Mapping[str, str]) -> list[CliCommand] | None:
+        """Return the CLI's slash commands, read from a throwaway session.
+
+        Args:
+            folder: The chat's folder, or ``None`` for a neutral one.
+            env: Not used: these CLIs have one account.
+
+        Returns:
+            The commands, or ``None`` when the CLI gave no list.
+        """
+        with tempfile.TemporaryDirectory(prefix=f"skynet-{self.provider_id}-") as empty:
+            return await self._session_class().list_commands(folder or Path(empty))
 
     def create(self) -> AcpChatProvider:
         """Return a new session.

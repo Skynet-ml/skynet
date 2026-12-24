@@ -421,29 +421,26 @@ async def test_a_stop_before_the_command_leaves_no_note(fake_opencode: Path, tmp
         tmp_path: The test's folder.
     """
     session = opencode.OpenCodeSession(str(fake_opencode))
-    find_command = session._find_command
+    command_rows = session._command_rows
 
-    async def find_then_stop(prompt: str) -> tuple[str, str] | None:
-        """Take the user's Stop while the setup looks for the command.
-
-        Args:
-            prompt: The user's message.
+    async def read_then_stop() -> tuple[dict[str, Any], ...]:
+        """Take the user's Stop while the setup reads the commands.
 
         Returns:
-            The command.
+            The commands.
         """
-        found = await find_command(prompt)
+        rows = await command_rows()
         await session.interrupt()
-        return found
+        return rows
 
-    session._find_command = find_then_stop  # type: ignore[method-assign]
+    session._command_rows = read_then_stop  # type: ignore[method-assign]
     try:
         events = await asyncio.wait_for(
             _collect(session, _config(tmp_path, "text", command_note="ask GPT"), "/review main"), 10
         )
     finally:
         await session.close()
-    assert [event.stop_reason for event in events] == ["interrupted"]
+    assert [event.stop_reason for event in events if isinstance(event, TurnCompleted)] == ["interrupted"]
     assert not [
         e
         for e in _log(tmp_path)
@@ -487,7 +484,7 @@ async def test_a_rewind_drops_the_note_of_the_command(monkeypatch: pytest.Monkey
 
 
 async def test_a_known_slash_command_runs_as_an_opencode_command(fake_opencode: Path, tmp_path: Path) -> None:
-    """Send a known ``/name args`` through ``/command`` and an unknown one as a prompt, as T3 does.
+    """Send a known ``/name args`` through ``/command``; an unknown one never becomes a prompt.
 
     Args:
         fake_opencode: The fake ``opencode`` executable.
@@ -513,9 +510,8 @@ async def test_a_known_slash_command_runs_as_an_opencode_command(fake_opencode: 
         events = await _collect(other, _config(tmp_path, "text"), "/unknown x")
     finally:
         await other.close()
-    assert events[-1] == TurnCompleted("ses_new", "end_turn")
-    prompt = _request(tmp_path, "POST", "/session/ses_new/prompt_async")["body"]
-    assert prompt["parts"] == [{"type": "text", "text": "/unknown x"}]
+    assert events[-1] == TurnCompleted("ses_new", "error", unknown_command="unknown")
+    assert not [e for e in _log(tmp_path) if str(e.get("path", "")).endswith("/prompt_async")]
 
 
 def test_permission_rules_follow_the_t3_runtime_policy() -> None:

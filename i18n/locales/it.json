@@ -204,6 +204,7 @@
     "agent.approval.unknown_call_id": "Nessuna approvazione in sospeso per il call_id indicato.",
     "agent.cli.rollback_unavailable": "Questo provider non supporta il ripristino della cronologia della conversazione. Avvia invece una nuova chat.",
     "agent.cli.command_needs_code_mode": "Questa chat è iniziata in modalità codice, quindi il comando non è stato eseguito. Attiva la Modalità codice ed esci dalla modalità “Automatico”, oppure invia prima un messaggio normale.",
+    "agent.cli.unknown_command": "{cli} non ha un comando {command} che Skynet può eseguire qui, quindi non è stato inviato nulla. Se è un comando del terminale di {cli}, apri {cli} in un terminale ed eseguilo lì.",
     "agent.cli.account_paused": "L'account {cli} “{name}” è in pausa. Scegli un altro account nel menu dei modelli o riprendi questo nelle impostazioni.",
     "agent.cli.account_removed": "L'account {cli} di questa chat è stato rimosso. Scegli un altro account nel menu dei modelli.",
     "agent.cli.account_signed_out": "L'account {cli} “{name}” è disconnesso. Accedi in Impostazioni > Provider.",

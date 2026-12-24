@@ -22,6 +22,7 @@ from core.local.chat_providers.base import (
     ApprovalRequested,
     Attachment,
     ChatMode,
+    CommandsListed,
     ContextCompacted,
     FileChange,
     InputOption,
@@ -139,6 +140,9 @@ _FAKE = textwrap.dedent(
         elif method in ("session/new", "session/load", "session/resume"):
             state["session"] = params.get("sessionId", state["session"])
             send({"id": message["id"], "result": session_result()})
+            if "FAKE_FX_COMMANDS" in os.environ:
+                update(sessionUpdate="available_commands_update",
+                       availableCommands=[{"name": n} for n in os.environ["FAKE_FX_COMMANDS"].split()])
         elif method == "session/set_config_option":
             for option in options:
                 if option["id"] == params["configId"]:
@@ -1202,3 +1206,20 @@ async def test_a_command_note_never_joins_the_command(tmp_path: Path, fake_fx: P
     [call] = _calls(tmp_path, "session/prompt")
     assert call["prompt"][0]["text"] == sent
     assert (COMMAND_NOTE_REFUSED in events) == (prompt == "/review")
+
+
+async def test_fx_gets_only_the_commands_it_listed(tmp_path: Path, fake_fx: Path) -> None:
+    """A listed command goes out unchanged with its arguments, and a name outside the list never does."""
+    session = fx.FxChatSession(str(fake_fx))
+    config = _config(tmp_path, "text")
+    config.env["FAKE_FX_COMMANDS"] = "compact deploy"
+    try:
+        events = await _run(session, config, prompt="/deploy prod")
+        assert [row["name"] for e in events if isinstance(e, CommandsListed) for row in e.rows] == ["compact", "deploy"]
+        events = await _run(session, config, prompt="/gone")
+        assert events[-1].unknown_command == "gone"
+    finally:
+        await session.close()
+    assert [call["prompt"] for call in _calls(tmp_path, "session/prompt")] == [
+        [{"type": "text", "text": "/deploy prod"}]
+    ]

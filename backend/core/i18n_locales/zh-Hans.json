@@ -204,6 +204,7 @@
     "agent.approval.unknown_call_id": "没有与该 call_id 对应的待审批项。",
     "agent.cli.rollback_unavailable": "此提供方不支持回退对话历史。请改为新建对话。",
     "agent.cli.command_needs_code_mode": "此聊天以代码模式开始，因此命令未运行。请打开“代码模式”并退出“自动”模式，或先发送一条普通消息。",
+    "agent.cli.unknown_command": "{cli} 没有 Skynet 可以在此运行的 {command} 命令，因此未发送任何内容。如果这是 {cli} 终端的命令，请在终端中打开 {cli} 并运行。",
     "agent.cli.account_paused": "{cli} 账户“{name}”已暂停。请在模型菜单中选择其他账户，或在设置中恢复此账户。",
     "agent.cli.account_removed": "此对话的 {cli} 账户已移除。请在模型菜单中选择其他账户。",
     "agent.cli.account_signed_out": "{cli} 账户“{name}”已退出登录。请在 设置 > 提供商 中登录。",

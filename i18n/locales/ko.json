@@ -204,6 +204,7 @@
     "agent.approval.unknown_call_id": "지정된 call_id에 대해 대기 중인 승인이 없습니다.",
     "agent.cli.rollback_unavailable": "이 공급자는 대화 기록 되돌리기를 지원하지 않습니다. 대신 새 채팅을 시작하세요.",
     "agent.cli.command_needs_code_mode": "이 채팅은 코드 모드로 시작되어 명령이 실행되지 않았습니다. 코드 모드를 켜고 “자동” 모드에서 나오거나, 먼저 일반 메시지를 보내세요.",
+    "agent.cli.unknown_command": "{cli}에는 Skynet이 여기에서 실행할 수 있는 {command} 명령이 없어 아무것도 보내지 않았습니다. {cli} 터미널 명령이라면 터미널에서 {cli}을(를) 열고 실행하세요.",
     "agent.cli.account_paused": "{cli} 계정 “{name}”이(가) 일시 중지되었습니다. 모델 메뉴에서 다른 계정을 선택하거나 설정에서 다시 시작하세요.",
     "agent.cli.account_removed": "이 채팅의 {cli} 계정이 제거되었습니다. 모델 메뉴에서 다른 계정을 선택하세요.",
     "agent.cli.account_signed_out": "{cli} 계정 “{name}”이(가) 로그아웃되어 있습니다. 설정 > 공급자에서 로그인하세요.",

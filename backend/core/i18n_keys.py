@@ -52,6 +52,7 @@ class I18nKey(StrEnum):
     AGENT_CLI_COMMAND_NEEDS_CODE_MODE = 'agent.cli.command_needs_code_mode'
     AGENT_CLI_ROLLBACK_UNAVAILABLE = 'agent.cli.rollback_unavailable'
     AGENT_CLI_SIGN_IN_UNFINISHED = 'agent.cli.sign_in_unfinished'
+    AGENT_CLI_UNKNOWN_COMMAND = 'agent.cli.unknown_command'
     AGENT_CLI_UPDATING = 'agent.cli.updating'
     AGENT_CONVERSATION_FORK_ACCOUNTS = 'agent.conversation.fork_accounts'
     AGENT_MEDIA_CHANGED = 'agent.media.changed'

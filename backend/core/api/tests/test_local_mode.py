@@ -197,6 +197,59 @@ def test_local_skills_lists_the_chat_folder_skills(
     assert folders == [str(repo)]
 
 
+def test_cli_commands_list_the_chat_folder_commands(
+    local_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The route lists a CLI's commands for a picked folder only, and none for an unknown CLI or account.
+
+    Args:
+        local_client: Client over the local routes.
+        monkeypatch: Pytest fixture used to turn on local mode and fake the listing.
+        tmp_path: Pytest's temporary directory, used as the state folder.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (tmp_path / PICKED_FOLDERS_FILE).write_text(json.dumps([str(repo)]), encoding="utf-8")
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    row = {"name": "deploy", "description": "Ship it", "hint": "target", "aliases": []}
+    asked: list[tuple[str, Path | None]] = []
+
+    async def fake_listing(provider: Any, folder: Path | None, _env: Any) -> list[dict[str, Any]]:
+        """Record what the route asks for and return one fixed command.
+
+        Args:
+            provider: The provider's factory.
+            folder: The chat's folder.
+            _env: Unused.
+
+        Returns:
+            One ``deploy`` command.
+        """
+        asked.append((provider.provider_id, folder))
+        return [row]
+
+    monkeypatch.setattr("core.api.routers.local_runtime.listing", fake_listing)
+
+    def get(**params: str) -> Any:
+        """Call the route.
+
+        Args:
+            **params: The query.
+
+        Returns:
+            The response.
+        """
+        return local_client.get("/local/host-cli/commands", params=params)
+
+    assert get(provider="kiro").status_code == 404
+    monkeypatch.setattr(settings, "local_mode", True)
+    assert get(provider="kiro", folder=str(tmp_path / "other")).status_code == 403
+    assert get(provider="gone").json() == {"label": "gone", "commands": []}
+    assert get(provider="claude-code", account="../x").json() == {"label": "Claude Code", "commands": []}
+    assert get(provider="kiro", folder=str(repo)).json() == {"label": "Kiro", "commands": [row]}
+    assert asked == [("kiro", repo)]
+
+
 def test_local_session_signs_in_the_local_user(local_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     """The right secret returns the local account; the first call creates it.
 

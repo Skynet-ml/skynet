@@ -204,6 +204,7 @@
     "agent.approval.unknown_call_id": "指定された call_id に対する保留中の承認はありません。",
     "agent.cli.rollback_unavailable": "このプロバイダーは会話履歴の巻き戻しに対応していません。代わりに新しいチャットを開始してください。",
     "agent.cli.command_needs_code_mode": "このチャットはコードモードで開始されたため、コマンドは実行されませんでした。コードモードをオンにして「自動」モードを解除するか、先に通常のメッセージを送信してください。",
+    "agent.cli.unknown_command": "{cli} には、Skynet がここで実行できる {command} コマンドがないため、何も送信していません。{cli} のターミナル用コマンドの場合は、ターミナルで {cli} を開いて実行してください。",
     "agent.cli.account_paused": "{cli} のアカウント「{name}」は一時停止中です。モデルメニューで別のアカウントを選ぶか、設定で再開してください。",
     "agent.cli.account_removed": "このチャットの {cli} アカウントは削除されました。モデルメニューで別のアカウントを選んでください。",
     "agent.cli.account_signed_out": "{cli} のアカウント「{name}」はサインアウトしています。設定 > プロバイダー でサインインしてください。",

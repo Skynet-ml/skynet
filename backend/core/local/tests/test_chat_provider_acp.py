@@ -26,7 +26,8 @@ from typing import Any, Literal
 import httpx
 import pytest
 
-from core.local.chat_providers import acp_registry, antigravity, copilot, kiro
+from core.local import cli_commands
+from core.local.chat_providers import acp, acp_registry, antigravity, copilot, kiro
 from core.local.chat_providers.acp import (
     AcpChatProvider,
     AcpProviderFactory,
@@ -39,11 +40,13 @@ from core.local.chat_providers.acp import (
     tool_changes,
 )
 from core.local.chat_providers.base import (
+    COMMAND_LIST_MISSING,
     COMMAND_NOTE_REFUSED,
     ApprovalDecision,
     ApprovalRequested,
     Attachment,
     ChatMode,
+    CommandsListed,
     ContextCompacted,
     FileChange,
     InputOption,
@@ -89,6 +92,7 @@ models = json.loads(os.environ.get("FAKE_MODELS", "null"))
 late = json.loads(os.environ.get("FAKE_LATE_OPTIONS", "null"))
 modes = json.loads(os.environ.get("FAKE_MODES", "null"))
 info = json.loads(os.environ.get("FAKE_AGENT_INFO", "null"))
+commands = json.loads(os.environ.get("FAKE_COMMANDS", "null"))
 state = {}
 
 
@@ -144,6 +148,8 @@ for line in sys.stdin:
         if modes is not None:
             result["modes"] = modes
         send({"id": rpc_id, "result": result})
+        if commands is not None:
+            update({"sessionUpdate": "available_commands_update", "availableCommands": commands})
         if late is not None:
             options = options + late
             update({"sessionUpdate": "config_option_update", "configOptions": options})
@@ -156,6 +162,8 @@ for line in sys.stdin:
         if modes is not None:
             loaded["modes"] = modes
         send({"id": rpc_id, "result": loaded})
+        if commands is not None:
+            update({"sessionUpdate": "available_commands_update", "availableCommands": commands})
     elif method == "session/set_config_option":
         for option in options:
             if option["id"] == params["configId"]:
@@ -265,7 +273,7 @@ for line in sys.stdin:
             send({"id": state.pop("first"), "result": {"stopReason": "end_turn"}})
             chunk("agent_message_chunk", "steered")
             send({"id": rpc_id, "result": {"stopReason": "end_turn"}})
-        elif text.startswith(("<skynet_instructions>", "<conversation>", "hello\n\n", "/review")):
+        elif text.startswith(("<skynet_instructions>", "<conversation>", "hello\n\n", "/", "$style")):
             chunk("agent_message_chunk", "1. Do it")
             send({"id": rpc_id, "result": {"stopReason": "end_turn"}})
         elif text == "devin-sub":
@@ -399,7 +407,7 @@ def _fake_env(**values: Any) -> dict[str, str]:
     """Build the session env that configures the fake agent.
 
     Args:
-        **values: ``caps``, ``options``, ``models`` or ``late_options``.
+        **values: ``caps``, ``options``, ``models``, ``commands`` or ``late_options``.
 
     Returns:
         The env for ``SessionConfig.env``.
@@ -1836,3 +1844,60 @@ async def test_a_steer_after_the_turn_end_is_queued_is_refused() -> None:
     provider._queue_end(TurnCompleted("s1"))
     assert provider.steer_with_prompt("late") is False
     assert provider._prompt_tasks == []
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+@pytest.mark.parametrize("factory", [antigravity.PROVIDER, kiro.PROVIDER, copilot.PROVIDER])
+async def test_a_listed_command_goes_out_alone(
+    factory: AcpProviderFactory, resumed: bool, agent: Path, tmp_path: Path
+) -> None:
+    """The agent's own list reaches the chat, and a command of it is the whole first text, also in a resumed session."""
+    commands = [{"name": "deploy", "description": "Ship it", "input": {"hint": "target"}}, {"name": "$style"}]
+    env = _fake_env(commands=commands, caps={"loadSession": True, "sessionCapabilities": {"resume": {}}})
+    for typed, sent in (("/deploy prod now", "/deploy prod now"), ("/$style a.py", "$style a.py")):
+        provider = factory._session_class(str(agent))
+        config = _config(tmp_path, env=env, resume_id="s1" if resumed else None, command_note="Note")
+        events = await asyncio.wait_for(_turn(provider, config, typed), 20)
+        await provider.close()
+        listed = next(event for event in events if isinstance(event, CommandsListed))
+        assert [row["name"] for row in listed.rows] == ["deploy", "$style"]
+        assert _requests(tmp_path, "session/prompt")[-1]["prompt"][0]["text"] == sent
+
+
+async def test_an_agent_never_gets_an_unknown_command(
+    agent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a list, a name outside it ends the turn before a prompt; with no list, the user sees a notice."""
+    provider = kiro.PROVIDER._session_class(str(agent))
+    config = _config(tmp_path, env=_fake_env(commands=[{"name": "deploy"}]))
+    events = await asyncio.wait_for(_turn(provider, config, "/gone x"), 20)
+    assert events[-1] == TurnCompleted("s1", "error", unknown_command="gone")
+    assert _requests(tmp_path, "session/prompt") == []
+    await _turn(provider, config, "/usr/bin is a path")
+    assert "/usr/bin is a path" in _requests(tmp_path, "session/prompt")[-1]["prompt"][0]["text"]
+    await provider.close()
+    monkeypatch.setattr(acp, "_COMMANDS_SECONDS", 0.0)
+    silent = kiro.PROVIDER._session_class(str(agent))
+    events = await asyncio.wait_for(_turn(silent, _config(tmp_path, env=_fake_env()), "/gone x"), 20)
+    await silent.close()
+    assert COMMAND_LIST_MISSING in events
+    assert _requests(tmp_path, "session/prompt")[-1]["prompt"][0]["text"] == "/gone x"
+
+
+async def test_antigravity_keeps_the_commands_of_a_model_listing(
+    agent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``agy`` never starts for its commands; the model listing that the user started supplies them."""
+    monkeypatch.setattr(cli_commands, "_lists", type(cli_commands._lists)())
+    fake = tmp_path / "agy-with-commands"
+    commands = json.dumps([{"name": "goal"}])
+    fake.write_text(
+        f"#!/bin/sh\nexport FAKE_LOG={tmp_path}/log.jsonl FAKE_COMMANDS='{commands}'\nexec {agent} \"$@\"\n"
+    )
+    fake.chmod(0o755)
+    monkeypatch.setattr(acp, "find_cli", lambda _name: str(fake))
+    assert await cli_commands.listing(antigravity.PROVIDER, None, {}) == []
+    assert not (tmp_path / "log.jsonl").exists()
+    await antigravity.PROVIDER.list_models()
+    assert [row["name"] for row in await cli_commands.listing(antigravity.PROVIDER, None, {})] == ["goal"]
+    assert _requests(tmp_path, "session/prompt") == []

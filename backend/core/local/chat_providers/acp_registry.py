@@ -33,7 +33,7 @@ import stat
 import sys
 import tempfile
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit
@@ -44,6 +44,7 @@ from core.config import settings
 from core.local.chat_providers.acp import AcpChatProvider, AcpError, prompt_usage
 from core.local.chat_providers.base import Notice, ProviderEvent, ProviderModel, ToolKind, UsageUpdated
 from core.local.claude_code import find_cli, search_path
+from core.local.cli_commands import CliCommand
 from core.local.cli_probe import cli_env
 
 logger = logging.getLogger(__name__)
@@ -1464,6 +1465,21 @@ class RegistryProviderFactory:
         if not self._catalog.installed(agent):
             return [ProviderModel("default", "Default (installs on first use)")]
         return await self._session_class().list_models()
+
+    async def list_commands(self, folder: Path | None, env: Mapping[str, str]) -> list[CliCommand] | None:
+        """Return the installed agent's slash commands; like the model list, this never installs the agent.
+
+        Args:
+            folder: The chat's folder, or ``None`` for a neutral one.
+            env: Not used: an agent has one account.
+
+        Returns:
+            The commands, or ``None`` when the agent is not installed or gave no list.
+        """
+        if not self.installed():
+            return None
+        with tempfile.TemporaryDirectory(prefix="skynet-acp-") as empty:
+            return await self._session_class().list_commands(folder or Path(empty))
 
     def create(self) -> RegistryChatProvider:
         """Return a new session.

@@ -1,0 +1,379 @@
+"""Tests for the slash command lists of the host CLIs, also across an update of the CLI.
+
+One small script plays each CLI in its own protocol. No test starts a real CLI.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import textwrap
+from collections.abc import Iterator, Mapping
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from .. import cli_busy, cli_commands, cli_update
+from ..chat_providers import kept_clis, registry
+from ..chat_providers.base import ProviderFactory
+from ..cli_commands import CliCommand, LiveCommands, clean, resolve_command
+
+_FAKE = textwrap.dedent(
+    """
+    import json, os, sys
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    version_file = os.path.join(here, "version")
+    args = sys.argv[2:]
+    with open(os.path.join(here, "starts"), "a") as log:
+        log.write(json.dumps(args) + "\\n")
+    version = open(version_file).read().strip()
+    if args == ["--version"]:
+        print(version)
+        sys.exit(0)
+    if args == ["update"]:
+        if os.path.exists(os.path.join(here, "no-update")):
+            sys.exit(1)
+        open(version_file, "w").write("2.0.0")
+        sys.exit(0)
+    if os.path.exists(os.path.join(here, "broken")):
+        sys.exit(1)
+    names = {"1.0.0": ["alpha", "beta"], "2.0.0": ["beta", "gamma"]}[version]
+    if os.path.exists("custom"):
+        names = names + [open("custom").read()]
+    account = os.environ.get("CLAUDE_CONFIG_DIR")
+    if account and os.path.exists(os.path.join(account, "custom")):
+        names = names + [open(os.path.join(account, "custom")).read()]
+    rows = [{"name": name, "description": f"Does {name}"} for name in names]
+
+    def send(message):
+        print(json.dumps(message), flush=True)
+
+    def rpc(message, result):
+        send({"jsonrpc": "2.0", "id": message["id"], "result": result})
+
+    kind = sys.argv[1]
+    if kind == "opencode":
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                page = self.path.startswith("/api/info")
+                body = b"<html></html>" if page else json.dumps(rows).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html" if page else "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        port = int(next(a for a in args if a.startswith("--port=")).split("=")[1])
+        server = HTTPServer(("127.0.0.1", port), Handler)
+        print(f"opencode server listening on http://127.0.0.1:{port}", flush=True)
+        server.serve_forever()
+    for line in sys.stdin:
+        message = json.loads(line)
+        method = message.get("method") or message.get("type")
+        if "id" not in message and method != "control_request":
+            continue
+        if kind == "claude":
+            answer = {"subtype": "success", "request_id": message["request_id"], "response": {"commands": rows}}
+            send({"type": "control_response", "response": answer})
+        elif kind == "pi":
+            listed = [{**row, "source": "prompt"} for row in rows]
+            data = {"commands": listed} if method == "get_commands" else {}
+            send({"type": "response", "id": message["id"], "command": method, "success": True, "data": data})
+        elif method == "skills/list":
+            rpc(message, {"data": [{"cwd": os.getcwd(), "errors": [], "skills": rows}]})
+        elif method == "skill/list":
+            rpc(message, {"skills": [{**row, "selector": row["name"]} for row in rows]})
+        elif method == "initialize" and kind == "muse":
+            rpc(message, {"grantedCapabilities": message["params"]["capabilities"]["requestedCapabilities"],
+                          "schema": {"version": 1}})
+        elif method == "initialize":
+            rpc(message, {"protocolVersion": 1, "agentCapabilities": {}, "authMethods": []})
+        elif method == "session/new":
+            rpc(message, {"sessionId": "s1"})
+            update = {"sessionUpdate": "available_commands_update", "availableCommands": rows}
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": update}})
+        else:
+            rpc(message, {})
+    """
+)
+# Each provider whose list comes from a throwaway CLI, by its provider id.
+_BINARIES = {
+    "claude-code": "claude",
+    "codex-cli": "codex",
+    "opencode": "opencode",
+    "pi": "pi",
+    "muse": "muse",
+    "kiro": "kiro-cli",
+    "copilot": "copilot",
+}
+
+
+@pytest.fixture(autouse=True)
+def state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+    """Give each test an own HOME and PATH, and no list of another test.
+
+    Args:
+        monkeypatch: Replaces the environment and the module state.
+        tmp_path: Holds the HOME.
+
+    Yields:
+        Nothing.
+    """
+    (tmp_path / "home").mkdir()
+    (tmp_path / "bin").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}/usr/bin{os.pathsep}/bin")
+    monkeypatch.setattr(cli_update, "_jobs", {})
+    monkeypatch.setattr(cli_update, "_latest", {})
+    monkeypatch.setattr(cli_update, "_download_size", lambda *_a: None)
+    monkeypatch.setattr(cli_update, "_count_bytes", lambda *_a: None)
+    monkeypatch.setattr(cli_update, "_fetch_latest", lambda *_a: None)
+    monkeypatch.setattr(kept_clis, "updates", type(kept_clis.updates)())
+    for name in ("_lists", "_failed", "_reads"):
+        getattr(cli_commands, name).clear()
+    yield
+    for name in ("_lists", "_failed", "_reads"):
+        getattr(cli_commands, name).clear()
+
+
+def _install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider_id: str) -> tuple[Any, Path]:
+    """Install version 1.0.0 of a fake CLI that updates itself with its ``update`` command.
+
+    Args:
+        tmp_path: The test's folder.
+        monkeypatch: Replaces the update command of the real install.
+        provider_id: The CLI.
+
+    Returns:
+        The provider, and the folder that holds the fake's version.
+    """
+    folder = tmp_path / "cli"
+    folder.mkdir()
+    (folder / "fake.py").write_text(_FAKE)
+    (folder / "version").write_text("1.0.0")
+    binary = _BINARIES[provider_id]
+    path = tmp_path / "bin" / binary
+    path.write_text(f'#!/bin/sh\nexec {sys.executable} {folder / "fake.py"} {binary} "$@"\n')
+    path.chmod(0o755)
+    monkeypatch.setattr(cli_update, "_plan", lambda *_a: cli_update._Plan("", None, (str(path), "update")))
+    if provider_id == "muse":
+        monkeypatch.setattr(cli_update, "_installed_version", lambda *_a: (folder / "version").read_text())
+    return registry.PROVIDERS[provider_id], folder
+
+
+async def _names(provider: ProviderFactory, folder: Path | None = None, env: Mapping[str, str] | None = None) -> set:
+    """Return the names of the fake's commands in a list, without the built-ins that the adapter adds.
+
+    Args:
+        provider: The provider.
+        folder: The chat's folder.
+        env: The account's folder variable.
+
+    Returns:
+        The names.
+    """
+    built_in = {"compact", "goal", "review", "init"}
+    return {row["name"] for row in await cli_commands.listing(provider, folder, env or {})} - built_in
+
+
+async def _update(provider_id: str) -> str:
+    """Update a CLI through Skynet's own update path.
+
+    Args:
+        provider_id: The CLI.
+
+    Returns:
+        How the update ended.
+    """
+    await cli_update.start_update(provider_id)
+    await asyncio.gather(*cli_update._tasks)
+    return cli_update.read_update(provider_id)["status"]
+
+
+@pytest.mark.parametrize("provider_id", _BINARIES)
+async def test_an_update_through_skynet_replaces_the_list(
+    provider_id: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Version 1 has alpha and beta; after the update every folder's list has beta and gamma."""
+    provider, _ = _install(tmp_path, monkeypatch, provider_id)
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "custom").write_text("deploy")
+    assert await _names(provider) == {"alpha", "beta"}
+    assert await _names(provider, project) == {"alpha", "beta", "deploy"}
+    assert await _update(provider_id) == "updated"
+    assert await _names(provider) == {"beta", "gamma"}
+    assert await _names(provider, project) == {"beta", "gamma", "deploy"}
+
+
+async def test_an_update_outside_skynet_shows_at_the_next_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A changed program file is a new version, so the fresh list of the old one does not count."""
+    provider, folder = _install(tmp_path, monkeypatch, "claude-code")
+    assert await _names(provider) == {"alpha", "beta"}
+    (folder / "version").write_text("2.0.0")
+    assert await _names(provider) == {"alpha", "beta"}
+    path = tmp_path / "bin" / "claude"
+    path.write_text(path.read_text())
+    assert await _names(provider) == {"beta", "gamma"}
+
+
+async def test_a_failure_keeps_the_last_good_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed update, and a failed read after an update, both leave the menu full; the next read tries again."""
+    provider, folder = _install(tmp_path, monkeypatch, "claude-code")
+    assert await _names(provider) == {"alpha", "beta"}
+    (folder / "no-update").touch()
+    assert await _update("claude-code") == "error"
+    assert await _names(provider) == {"alpha", "beta"}
+    (folder / "no-update").unlink()
+    (folder / "broken").touch()
+    assert await _update("claude-code") == "updated"
+    assert await _names(provider) == {"alpha", "beta"}
+    (folder / "broken").unlink()
+    starts = (folder / "starts").read_text()
+    assert await _names(provider) == {"alpha", "beta"}
+    assert (folder / "starts").read_text() == starts
+    monkeypatch.setattr(cli_commands, "_RETRY_SECONDS", 0.0)
+    assert await _names(provider) == {"beta", "gamma"}
+
+
+async def test_no_cli_starts_for_a_fresh_list_or_during_an_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two readers share one start, a fresh list needs none, and an update is left alone."""
+    provider, folder = _install(tmp_path, monkeypatch, "claude-code")
+    assert await asyncio.gather(_names(provider), _names(provider)) == [{"alpha", "beta"}] * 2
+    assert await _names(provider) == {"alpha", "beta"}
+    assert len((folder / "starts").read_text().splitlines()) == 1
+    kept_clis.updates["claude-code"] += 1
+    monkeypatch.setattr(cli_busy, "is_updating", lambda _id: True)
+    assert await _names(provider) == {"alpha", "beta"}
+    assert len((folder / "starts").read_text().splitlines()) == 1
+
+
+async def test_each_account_has_its_own_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A command of one account's folder never shows for another account."""
+    provider, _ = _install(tmp_path, monkeypatch, "claude-code")
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "custom").write_text("ship")
+    assert await _names(provider, env={"CLAUDE_CONFIG_DIR": str(work)}) == {"alpha", "beta", "ship"}
+    assert await _names(provider) == {"alpha", "beta"}
+
+
+async def test_an_answer_of_the_old_version_never_counts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read that an update overtakes, and a chat that started before it, do not supply the list."""
+    provider, _ = _install(tmp_path, monkeypatch, "claude-code")
+    old = cli_commands.version_stamp(provider)
+    await _update("claude-code")
+    assert await _names(provider) == {"beta", "gamma"}
+    cli_commands.remember(provider, "", None, [CliCommand("alpha")], old)
+    assert await _names(provider) == {"beta", "gamma"}
+
+    async def slow(_folder: Path | None, _env: Mapping[str, str]) -> list[CliCommand]:
+        """Answer with the old list while an update ends.
+
+        Args:
+            _folder: Unused.
+            _env: Unused.
+
+        Returns:
+            The old list.
+        """
+        kept_clis.updates["claude-code"] += 1
+        return [CliCommand("alpha")]
+
+    kept_clis.updates["claude-code"] += 1
+    monkeypatch.setattr(type(provider), "list_commands", lambda _self, folder, env: slow(folder, env))
+    assert await _names(provider) == {"beta", "gamma"}
+
+
+async def test_a_cli_that_must_not_start_shows_what_its_chat_reported() -> None:
+    """Antigravity and fx have no list read; after an update a new neutral list beats a folder's old one."""
+    for name in ("antigravity", "fx"):
+        provider = registry.PROVIDERS[name]
+        assert await _names(provider, Path("/work")) == set()
+        cli_commands.remember(provider, "", None, [CliCommand("alpha")], cli_commands.version_stamp(provider))
+        assert await _names(provider, Path("/work")) == {"alpha"}
+        stamp = cli_commands.version_stamp(provider)
+        cli_commands.remember(provider, "", Path("/work"), [CliCommand("alpha"), CliCommand("deploy")], stamp)
+        assert await _names(provider, Path("/work")) == {"alpha", "deploy"}
+        kept_clis.updates[name] += 1
+        assert await _names(provider, Path("/work")) == {"alpha", "deploy"}
+        cli_commands.remember(provider, "", None, [CliCommand("gamma")], cli_commands.version_stamp(provider))
+        assert await _names(provider, Path("/work")) == {"gamma"}
+
+
+def test_the_oldest_list_goes_above_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lists of many folders do not grow without an end."""
+    monkeypatch.setattr(cli_commands, "_MAX_LISTS", 2)
+    provider: Any = SimpleNamespace(provider_id="demo", binary="demo", installed_versions=lambda: {"1"})
+    for name in "abc":
+        cli_commands.remember(provider, "", Path(f"/{name}"), [], cli_commands.version_stamp(provider))
+    assert [key[2] for key in cli_commands._lists] == ["/b", "/c"]
+
+
+def test_the_texts_of_a_repository_are_made_safe() -> None:
+    """Control and bidirectional characters go, long texts are cut, and a name that a user cannot type is left out."""
+    rows = [
+        {"name": "/ok", "description": "a\u202eb\u0000c\n d", "hint": "[x]", "aliases": ["o", "\u200bz", 5]},
+        {"name": "OK"},
+        {"name": "ev\u202eil"},
+        {"name": "two words"},
+        {"name": ""},
+        {"name": 7},
+        "junk",
+        {"name": "long", "description": "x" * 5000, "hint": 3},
+        {"name": "n" * 101},
+    ]
+    ok, long = clean(rows)
+    assert ok == CliCommand("ok", "abc d", "[x]", ("o",))
+    assert (len(long.description), long.hint) == (300, "")
+    assert len(clean({"name": f"c{n}"} for n in range(900))) == cli_commands.MAX_COMMANDS
+
+
+@pytest.mark.parametrize(
+    ("prompt", "sent", "known"),
+    [
+        ("/review the diff\nnow", "/review the diff\nnow", "command"),
+        ("/REVIEW x", "/review x", "command"),
+        ("/r x", "/r x", "command"),
+        ("/ship now", "$ship now", "command"),
+        ("/$ship now", "$ship now", "command"),
+        ("/team/lint a", "/team/lint a", "command"),
+        ("/usr/bin is a path", "/usr/bin is a path", "text"),
+        ("/gone x", "/gone x", "unknown"),
+        ("/ review", "/ review", "text"),
+        ("/", "/", "text"),
+        (" /review", " /review", "text"),
+        ("review", "review", "text"),
+    ],
+)
+def test_a_message_is_checked_against_the_list(prompt: str, sent: str, known: str) -> None:
+    """A listed command goes out as the CLI writes it, a path is text, and another name is unknown."""
+    commands = [CliCommand("review", aliases=("r",)), CliCommand("$ship"), CliCommand("team/lint")]
+    if prompt.startswith("/ship"):
+        commands = [CliCommand("ship"), *commands]
+        sent = prompt
+    assert resolve_command(commands, prompt) == (sent, known)
+
+
+async def test_a_running_agent_can_send_its_list_late() -> None:
+    """A command waits a short time for the list; an agent with no list is not "unknown command"."""
+    live = LiveCommands()
+    assert await live.resolve("/deploy", 0) == ("/deploy", "unlisted")
+    waiting = asyncio.create_task(live.resolve("/deploy now", 5))
+    await asyncio.sleep(0)
+    live.take([{"name": "other"}])
+    await asyncio.sleep(0)
+    live.take([{"name": "deploy"}])
+    assert await waiting == ("/deploy now", "command")
+    live.take([{"name": "other"}])
+    assert await live.resolve("/deploy", 0) == ("/deploy", "unknown")

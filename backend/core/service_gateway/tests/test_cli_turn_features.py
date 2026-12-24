@@ -1025,8 +1025,16 @@ async def test_a_command_in_a_model_text_never_starts_a_message(
         sent = await _reaches(monkeypatch, tmp_path, host, path, message.format("/deploy"))
         assert not sent.lstrip().startswith("/"), place
         assert "/deploy" in _read(sent), place
+    if path == "steer":
+        # A steer is text for the model, so the user's own command waits for its own turn.
+        provider, returned = _Provider(_events(), True), []
+        inbox = _inbox([], [])
+        monkeypatch.setattr(inbox.store, "return_unread", lambda _owner, _key, taken: returned.extend(taken))
+        await cli_turn._send_steer(provider, inbox, [("m1", "/deploy now")])
+        assert (provider.steers, returned) == ([], [("m1", "/deploy now")])
+        return
     sent = await _reaches(monkeypatch, tmp_path, host, path, "/deploy now")
-    assert sent.startswith("/deploy now") if path != "replay" else "user: /deploy now\n" in sent
+    assert sent.startswith("/deploy now") if path == "send" else "user: /deploy now\n" in sent
 
 
 @pytest.mark.parametrize("host", _HOSTS)

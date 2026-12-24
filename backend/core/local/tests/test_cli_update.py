@@ -637,6 +637,28 @@ async def test_a_registry_agent_updates_through_skynets_install(monkeypatch: pyt
     assert (result["status"], result["reason"]) == ("error", "The checksum is wrong.")
 
 
+@pytest.mark.parametrize(("installed", "error", "stops"), [(False, False, 1), (True, False, 0), (False, True, 0)])
+async def test_a_registry_agent_update_stops_the_kept_processes(
+    installed: bool, error: bool, stops: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An open chat must not keep the old version of an agent; a failed or needless update stops nothing."""
+    agent = _Agent(error=error)
+    agent.is_new = installed
+    stopped: list[tuple[str, bool]] = []
+
+    async def stop(provider_id: str) -> None:
+        """Record the provider, and whether its new version is installed at the stop.
+
+        Args:
+            provider_id: The provider whose kept CLIs stop.
+        """
+        stopped.append((provider_id, agent.is_new))
+
+    monkeypatch.setattr(kept_clis, "retire_provider", stop)
+    await cli_update._update_acp(agent)
+    assert stopped == [("acp:demo", True)] * stops
+
+
 @pytest.mark.parametrize(
     ("line", "found"),
     [("21:17:10.196379,curl.29064,10185066,", (29064, 10185066)), ("time,,bytes_in,", None), ("", None)],
