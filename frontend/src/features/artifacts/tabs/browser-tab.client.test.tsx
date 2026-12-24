@@ -678,6 +678,7 @@ class FakePage {
   title = () => (this.current === "about:blank" ? this.current : "");
   icon = () => null;
   loading = () => false;
+  failed = () => "";
   canGoBack = () => false;
   canGoForward = () => false;
   load = async (url: string) => {
