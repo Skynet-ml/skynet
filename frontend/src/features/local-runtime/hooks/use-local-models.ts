@@ -184,8 +184,8 @@ function forgetHostCliLists(cli?: string): void {
 /** The CLI whose lists an accounts event ends: undefined for every CLI, null for none. */
 function changedCli(event: Event): string | null | undefined {
   const cli = (event as CustomEvent<string | null>).detail ?? undefined;
-  // Settings signs Antigravity in and out only for runs, in Skynet's own login folder. A chat uses the
-  // Mac's own sign-in, so its models stay, and only a pick lists them again (`listPickedCli`).
+  // Settings signs Antigravity in and out only for runs, in Skynet's own login folder. A chat has a
+  // profile of its own (antigravity.py), so its models stay, and only a pick lists them again (`listPickedCli`).
   return cli === ANTIGRAVITY ? null : cli;
 }
 
