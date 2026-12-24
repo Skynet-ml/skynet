@@ -171,10 +171,15 @@ async function compose(commands: readonly SlashCommand[], streaming = false) {
         );
         view.dispatch(tr.setSelection(TextSelection.atEnd(tr.doc)));
       }),
-    press: (key: string) =>
+    press: (key: string, ctrlKey = false) =>
       React.act(async () => {
         editor.dispatchEvent(
-          new dom.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+          new dom.window.KeyboardEvent("keydown", {
+            key,
+            ctrlKey,
+            bubbles: true,
+            cancelable: true,
+          }),
         );
       }),
     pick: (index: number) =>
@@ -242,9 +247,12 @@ void test("a command of the CLI's terminal says so and stays in the box", async 
 
 void test("a CLI's command waits for the end of a running turn", async () => {
   const chat = await compose(claude([row("deploy")]), true);
+  // Ctrl+Enter steers a message, but not a command.
+  await chat.type("hello");
+  await chat.press("Enter", true);
   await chat.type("/deploy prod");
-  await chat.press("Enter");
-  assert.deepEqual(chat.sent, ["queue:/deploy prod"]);
+  await chat.press("Enter", true);
+  assert.deepEqual(chat.sent, ["steer:hello", "queue:/deploy prod"]);
 });
 
 void test("an open menu takes the list of the new version", async () => {
