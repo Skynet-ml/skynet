@@ -1,6 +1,6 @@
-"""Run the SKY-1407 migration in a real PostgreSQL database.
+"""Run the SKY-1407 migrations in a real PostgreSQL database.
 
-The migrated schema must equal the ORM's: the test drops what the revision adds,
+The migrated schema must equal the ORM's: each test drops what a revision adds,
 runs it, and compares the table. It needs a disposable database in
 ``APP_BUDGET_TEST_DB_URL`` and skips without one. It works in its own schema and
 drops it afterwards. Never point the URL at staging or production.
@@ -29,16 +29,19 @@ pytestmark = pytest.mark.skipif(
     reason="Set APP_BUDGET_TEST_DB_URL to an explicitly disposable PostgreSQL database.",
 )
 
-_FILE = Path(__file__).resolve().parents[3] / "alembic" / "versions" / "d8f1a6c3b9e2_add_account_skill_deletions.py"
+_VERSIONS = Path(__file__).resolve().parents[3] / "alembic" / "versions"
 
 
-def _load() -> ModuleType:
-    """Load the migration module from its file.
+def _load(name: str) -> ModuleType:
+    """Load a migration module from its file.
+
+    Args:
+        name: The file's name without its suffix.
 
     Returns:
         The migration module.
     """
-    spec = importlib.util.spec_from_file_location("sky1407_migration", _FILE)
+    spec = importlib.util.spec_from_file_location("sky1407_migration", _VERSIONS / f"{name}.py")
     assert spec
     assert spec.loader
     module = importlib.util.module_from_spec(spec)
@@ -95,7 +98,7 @@ def _shape(connection: Connection) -> dict[str, Any] | None:
 def test_the_migration_gives_the_schema_of_the_models_and_goes_back(conn: Connection) -> None:
     """Downgrade removes the table; upgrade gives back the ORM's shape."""
     wanted = _shape(conn)
-    migration = _load()
+    migration = _load("d8f1a6c3b9e2_add_account_skill_deletions")
 
     with Operations.context(MigrationContext.configure(conn)):
         migration.downgrade()
@@ -104,3 +107,35 @@ def test_the_migration_gives_the_schema_of_the_models_and_goes_back(conn: Connec
 
     assert wanted is not None
     assert _shape(conn) == wanted
+
+
+def test_the_writer_column_gives_the_schema_of_the_models_and_goes_back(conn: Connection) -> None:
+    """Downgrade removes the column; upgrade gives it back, and an older row counts as written on the web."""
+
+    def writer() -> list[tuple[str, bool]]:
+        """Reflect the column.
+
+        Returns:
+            Its type and whether it can be null, or nothing without the column.
+        """
+        columns = inspect(conn).get_columns("account_skills")
+        return [(str(column["type"]), column["nullable"]) for column in columns if column["name"] == "written_by"]
+
+    wanted = writer()
+    migration = _load("e6b2d9f4a7c1_add_account_skill_writer")
+
+    with Operations.context(MigrationContext.configure(conn)):
+        migration.downgrade()
+        assert writer() == []
+        conn.execute(
+            text(
+                "INSERT INTO account_skills (id, username, name, name_key, description, enabled, listed, instructions,"
+                " archive, digest, byte_size, file_count, created_at, updated_at)"
+                " VALUES ('1', 'a', 'n', 'n', '', true, true, '', '', '', 0, 0, now(), now())"
+            )
+        )
+        migration.upgrade()
+
+    assert wanted == [("VARCHAR(36)", True)]
+    assert writer() == wanted
+    assert conn.execute(text("SELECT written_by FROM account_skills")).all() == [(None,)]

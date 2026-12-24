@@ -11,6 +11,14 @@ so the other side's change or deletion goes to it. When both sides changed,
 the later action wins. The sync keeps a copy before it replaces or deletes a
 version that the user did not replace himself, and the user can restore it.
 
+A version that another Mac's token wrote waits until the user approves these
+exact files on this Mac, because a stolen token could plant a script here. A
+version of the web session, or of this Mac's own token, comes in directly.
+
+The on or off switch of the web chat covers only the web chat. A skill that is
+off there does not come to a Mac that does not hold it. A Mac that holds it
+keeps it, active and in sync, and the settings say so.
+
 Files reach the skills folder with a rename, after a check of every path, and
 the sync never runs one. Logs hold no name and no text of a skill.
 """
@@ -45,6 +53,7 @@ from ..service_gateway.agents.web_skills import (
     SKILL_FILES_MAX,
     UploadedSkill,
     _name_key,
+    is_leftover,
     is_skill_name,
     read_upload,
 )
@@ -58,8 +67,6 @@ _STATE_FOLDER = "skills-sync"
 _STAGE_PREFIX = ".skynet-sync-"
 # The CLI keeps its own downloaded skills in this folder of the skills folder.
 _NOT_OURS = frozenset({"synced"})
-# Files that tools leave behind. They are no part of a skill.
-_LEFTOVERS = frozenset({".DS_Store", "__MACOSX", ".git", "__pycache__"})
 _ENTRIES_MAX = 5_000
 _FIELDS = frozenset({"key", "account", "approved", "synced_at", "error", "waiting", "skipped"})
 _FULL_CODES = frozenset({"agent.skill.limit", "agent.skill.account_full", "user.storage.quota_exceeded"})
@@ -124,12 +131,14 @@ class LocalSkill:
 
 @dataclass(frozen=True)
 class HostedSkill:
-    """One skill of the account, as the hosted list names it."""
+    """One skill of the account, as the hosted list names it. ``trusted`` files need no approval on this Mac."""
 
     id: str
     name: str
     digest: str
     updated_at: float
+    enabled: bool
+    trusted: bool
 
 
 @dataclass(frozen=True)
@@ -264,7 +273,7 @@ def _walk(folder: Path) -> tuple[list[tuple[str, str, os.stat_result]], float]:
         prefix, path = waiting.pop()
         with os.scandir(path) as listing:
             for entry in listing:
-                if entry.name in _LEFTOVERS:
+                if is_leftover(entry.name):
                     continue
                 entries += 1
                 info = entry.stat(follow_symlinks=False)
@@ -449,7 +458,15 @@ def _read_account(engine: Engine, username: str) -> _Account:
     answer = hosted_link.hosted_get(engine, username, f"{SKILLS_PATH}/sync")
     try:
         skills = [
-            HostedSkill(str(row["id"]), str(row["name"]), str(row["digest"]), _epoch(row["updated_at"]))
+            HostedSkill(
+                str(row["id"]),
+                str(row["name"]),
+                str(row["digest"]),
+                _epoch(row["updated_at"]),
+                enabled=row.get("enabled") is not False,
+                # A server that does not name the writer, or names one that this version does not know, is not trusted.
+                trusted=row.get("written_by") in ("web", "this_mac"),
+            )
             for row in answer["skills"]
         ]
         return _Account(
@@ -458,7 +475,7 @@ def _read_account(engine: Engine, username: str) -> _Account:
             deletions={str(row["skill_id"]): _epoch(row["deleted_at"]) for row in answer["deletions"]},
             offset=_epoch(answer["now"]) - time.time(),
         )
-    except (KeyError, TypeError, ValueError) as exc:
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
         raise DomainError("hosted_link.failed", status=502) from exc
 
 
@@ -637,7 +654,7 @@ class _Run:
             pair: The state at the last sync.
         """
         if local.secret and self.approved.get(key) != local.digest:
-            self.waiting.append({"name": local.name, "digest": local.digest})
+            self.waiting.append({"name": local.name, "digest": local.digest, "side": "mac"})
             return
         files = _read(_walk(self.root / local.name)[0])
         if _checked(local.name, files).digest != local.digest:
@@ -652,7 +669,7 @@ class _Run:
         self.pair(key, str(answer["id"]), local.digest)
 
     def pull(self, key: str, local: LocalSkill | None, hosted: HostedSkill, pair: Mapping[str, Any] | None) -> None:
-        """Bring a skill of the account to the Mac.
+        """Bring a skill of the account to the Mac, or let it wait for the user's approval.
 
         Args:
             key: The skill's name key.
@@ -660,6 +677,9 @@ class _Run:
             hosted: The skill.
             pair: The state at the last sync.
         """
+        if not hosted.trusted and self.approved.get(key) != hosted.digest:
+            self.waiting.append({"name": hosted.name, "digest": hosted.digest, "side": "web"})
+            return
         files = self.download(hosted)
         if local is not None:
             if pair is None or pair["digest"] != local.digest:
@@ -973,6 +993,12 @@ def _sync(engine: Engine, username: str, state: Mapping[str, Any]) -> _Run | Non
             deleted_at=account.deletions.get(pair["id"]) if pair else None,
             folder_changed_at=folder_changed_at,
         )
+        if theirs is not None and not theirs.enabled:
+            if mine is not None:
+                run.skipped.append({"name": theirs.name, "reason": "web_off"})
+            elif action == "pull":
+                run.skipped.append({"name": theirs.name, "reason": "off"})
+                continue
         steps.append((action, key, mine, theirs, pair))
     # Deletions make room in the account for the additions.
     for step in sorted(steps, key=lambda step: not step[0].startswith("delete")):
@@ -1066,7 +1092,7 @@ def turn_on(engine: Engine, username: str, approved: Mapping[str, str]) -> None:
     Args:
         engine: The local database.
         username: The local user.
-        approved: The names of skills that look like they hold a secret, with the digests that the user agreed to send.
+        approved: The names of waiting skills, with the digests that the user agreed to send or to add to this Mac.
 
     Raises:
         DomainError: When the Mac has no link, or the server cannot be reached.
@@ -1149,10 +1175,14 @@ def restore(engine: Engine, username: str, copy_id: str) -> None:
                 if local.refusal is not None:
                     raise _MovedError
                 _keep_local(state["account"], root, local)
-            # The restored files are new, so without the pair they are the later change.
+            # Without the pair, a stop between the two renames does not read as a deletion.
             with _state(engine, username, state["key"]) as current:
-                current["pairs"].pop(key, None)
+                pair = current["pairs"].pop(key, None)
+            with _state(engine, username, state["key"]) as current:
                 _place(root, copy["name"], files, local)
+                # With the pair, the restored files are the Mac's change, and no clock decides.
+                if pair is not None and pair["digest"] != copy.get("digest"):
+                    current["pairs"][key] = pair
         except (_MovedError, _StoppedError, _RefusedError, OSError) as exc:
             raise DomainError("agent.skill.changed", status=409) from exc
 

@@ -2,8 +2,8 @@
 export const SKILL_FILES_MAX = 200;
 export const SKILL_MB_MAX = 5;
 
-/** Files that Finder, archives and Git leave in a folder; they are no part of a skill. */
-const LEFTOVERS = new Set([".DS_Store", "__MACOSX", ".git"]);
+/** Files that Finder, archives, Git and Python leave in a folder; the server refuses them in any case. */
+const LEFTOVERS = new Set([".ds_store", "__macosx", ".git", "__pycache__"]);
 
 /** What the browser's file input gives for each file; the path is empty for a single file. */
 type PickedFile = Pick<File, "name" | "size" | "webkitRelativePath">;
@@ -17,7 +17,7 @@ export type SkillUpload<T> =
 export function skillUpload<T extends PickedFile>(picked: readonly T[]): SkillUpload<T> {
   const files = picked
     .map((file) => ({ path: file.webkitRelativePath || file.name, file }))
-    .filter(({ path }) => !path.split("/").some((part) => LEFTOVERS.has(part)));
+    .filter(({ path }) => !path.split("/").some((part) => LEFTOVERS.has(part.toLowerCase())));
   if (files.length === 0) return { refusal: "agent.skill.no_skill_file" };
   if (files.length > SKILL_FILES_MAX) {
     return { refusal: "agent.skill.too_many_files", limit: SKILL_FILES_MAX };

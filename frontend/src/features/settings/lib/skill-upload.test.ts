@@ -18,6 +18,8 @@ void test("a folder keeps its paths and loses only the leftovers", () => {
     "פריסה/scripts/.DS_Store",
     "פריסה/.git/config",
     "פריסה/__MACOSX/SKILL.md",
+    "פריסה/.GIT/config",
+    "פריסה/scripts/__pycache__/run.pyc",
   ].map((path) => file(path));
   const upload = skillUpload(picked);
   assert.ok("files" in upload);

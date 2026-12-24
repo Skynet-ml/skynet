@@ -52,7 +52,7 @@ class HostedEmailVerifyRequest(BaseModel):
     recovery_code: str = Field(default="", max_length=64)
 
 
-# One skill that looks like it holds a secret and that the user agreed to send, with the digest of that version.
+# One waiting skill that the user agreed to send or to add to this Mac, with the digest of that version.
 class ApprovedSkill(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     digest: str = Field(min_length=1, max_length=64)

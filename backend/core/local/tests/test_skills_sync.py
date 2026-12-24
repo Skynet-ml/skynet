@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from uuid import NAMESPACE_URL, uuid5
 
 import httpx
 import pytest
@@ -74,6 +75,8 @@ class Web:
         self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
         Base.metadata.create_all(self.engine)
         self.user = "dana@example.test"
+        # The link of the Mac whose request runs now; ``None`` is the web session.
+        self.link: str | None = None
         self.calls: list[tuple[str, str]] = []
         self.before: Callable[[str, str], None] = lambda _method, _path: None
         server = FastAPI()
@@ -98,7 +101,7 @@ class Web:
         )
         server.include_router(create_skills_router(job_store=store))
         server.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
-            username=self.user, role="user", groups=()
+            username=self.user, role="user", groups=(), desktop=self.link is not None, link_id=self.link
         )
         self.client = TestClient(server, raise_server_exceptions=False)
 
@@ -113,12 +116,17 @@ class Web:
         """
         self.calls.append((request.method, request.url.path))
         self.before(request.method, request.url.path)
-        answer = self.client.request(
-            request.method,
-            request.url.raw_path.decode(),
-            content=request.read(),
-            headers={k: v for k, v in request.headers.items() if k in {"content-type", "authorization"}},
-        )
+        # Each fake Mac has its own configuration folder, so the folder can name its link.
+        self.link = str(uuid5(NAMESPACE_URL, os.environ["CLAUDE_CONFIG_DIR"]))
+        try:
+            answer = self.client.request(
+                request.method,
+                request.url.raw_path.decode(),
+                content=request.read(),
+                headers={k: v for k, v in request.headers.items() if k in {"content-type", "authorization"}},
+            )
+        finally:
+            self.link = None
         return httpx.Response(answer.status_code, content=answer.content, headers={"content-type": "application/json"})
 
     def skills(self) -> dict[str, dict[str, bytes]]:
@@ -277,6 +285,18 @@ class Mac:
         self.use()
         skills_sync.turn_on(self.engine, _USER, approved or {})
         return self.sync()
+
+    def approve_all(self, status: dict[str, Any]) -> dict[str, Any]:
+        """Approve each skill that waits, and sync.
+
+        Args:
+            status: The status that shows them.
+
+        Returns:
+            The status after it.
+        """
+        assert status["waiting"]
+        return self.on({row["name"]: row["digest"] for row in status["waiting"]})
 
     def status(self) -> dict[str, Any]:
         """Read the status.
@@ -444,6 +464,37 @@ def test_conflict_keeps_the_newest_and_a_copy(mac: Mac, web: Web, mac_newer: boo
     assert len(status["copies"]) == 2
 
 
+def test_a_restore_wins_with_a_slow_server(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The time that an answer needs does not make the replaced version the later one."""
+    mac.write("greet", "one")
+    mac.on()
+    mac.write("greet", "from mac", age=_HOUR)
+    web.put("greet", "from web", age=2 * _HOUR)
+    [copy] = mac.sync()["copies"]
+    real = web.handle
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        """Answer with a server time that is 30 seconds old on arrival.
+
+        Args:
+            request: The request.
+
+        Returns:
+            The answer.
+        """
+        answer = real(request)
+        if not request.url.path.endswith("/sync"):
+            return answer
+        body = answer.json()
+        body["now"] = (datetime.fromisoformat(body["now"]) - timedelta(seconds=30)).isoformat()
+        return httpx.Response(200, json=body)
+
+    monkeypatch.setattr(web, "handle", handle)
+    skills_sync.restore(mac.engine, _USER, copy["id"])
+    mac.sync()
+    _same(mac, web, greet="from web")
+
+
 @pytest.mark.parametrize("edit_newer", [True, False])
 @pytest.mark.parametrize("deleted_on", ["mac", "web"])
 def test_delete_against_edit_the_later_action_wins(mac: Mac, web: Web, edit_newer: bool, deleted_on: str) -> None:
@@ -485,7 +536,7 @@ def test_a_wrong_mac_clock_does_not_choose_the_winner(
 def test_a_file_time_in_the_future_counts_as_now() -> None:
     """A file from the future does not win against a change that comes later."""
     local = skills_sync.LocalSkill("greet", digest="m", edited=9e9)
-    hosted = skills_sync.HostedSkill("1", "greet", "w", 2_000.0)
+    hosted = skills_sync.HostedSkill("1", "greet", "w", 2_000.0, enabled=True, trusted=True)
     assert skills_sync.decide(local, hosted, None, offset=0, now=1_000.0) == "pull"
 
 
@@ -494,11 +545,11 @@ def test_two_macs(mac: Mac, web: Web, hosted: FakeHosted, tmp_path: Path, monkey
     mac.write("greet", "one")
     mac.on()
     other = Mac(tmp_path / "other", hosted, monkeypatch)
-    other.on()
+    other.approve_all(other.on())
     _same(other, web, greet="one")
     other.write("greet", "two")
     other.sync()
-    mac.sync()
+    mac.approve_all(mac.sync())
     _same(mac, web, greet="two")
     mac.remove("greet")
     mac.sync()
@@ -506,6 +557,140 @@ def test_two_macs(mac: Mac, web: Web, hosted: FakeHosted, tmp_path: Path, monkey
     mac.sync()
     _same(mac, web)
     _same(other, web)
+
+
+def test_a_skill_of_another_mac_waits_for_an_approval(
+    mac: Mac, web: Web, hosted: FakeHosted, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stolen token of one Mac cannot put a skill on another Mac: each version waits for its own approval."""
+    mac.write("greet", "one", extra={"run.sh": b"#!/bin/sh\n"})
+    mac.on()
+    other = Mac(tmp_path / "other", hosted, monkeypatch)
+    web.calls.clear()
+    status = other.on()
+    assert other.skills() == {}
+    assert status["copies"] == []
+    assert not any(path.endswith("/files") for _method, path in web.calls)
+    first = web._id("greet")[1]
+    assert status["waiting"] == [{"name": "greet", "digest": first, "side": "web"}]
+
+    status = other.on({"greet": first})
+    assert status["waiting"] == []
+    _same(other, web, greet="one")
+
+    mac.write("greet", "two")
+    mac.sync()
+    status = other.on({"greet": first})
+    assert other.skills()["greet"]["SKILL.md"] == _text("one")
+    assert status["waiting"] == [{"name": "greet", "digest": web._id("greet")[1], "side": "web"}]
+    other.approve_all(status)
+    _same(other, web, greet="two")
+
+
+def test_a_skill_of_the_web_or_of_this_mac_does_not_wait(mac: Mac, web: Web) -> None:
+    """Only the version of another Mac waits, also when this Mac lost its folder of pairs."""
+    web.put("greet", "one")
+    mac.write("mine", "one")
+    assert mac.on()["waiting"] == []
+    _same(mac, web, greet="one", mine="one")
+    mac.age_pairs(_HOUR)
+    web.put("mine", "two")
+    assert mac.sync()["waiting"] == []
+    _same(mac, web, greet="one", mine="two")
+    mac.write("mine", "three")
+    mac.sync()
+    mac.use()
+    skills_sync.turn_off()
+    skills_sync.shutil.rmtree(mac.root / "mine")
+    assert mac.on()["waiting"] == []
+    _same(mac, web, greet="one", mine="three")
+
+
+@pytest.mark.parametrize("value", [None, "future", 1])
+def test_a_server_that_does_not_name_the_writer_makes_the_skill_wait(
+    mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch, value: object
+) -> None:
+    """Without a known writer the Mac does not trust the version."""
+    web.put("greet", "one")
+    real = web.handle
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        """Change the writer in the list.
+
+        Args:
+            request: The request.
+
+        Returns:
+            The answer.
+        """
+        answer = real(request)
+        if not request.url.path.endswith("/sync"):
+            return answer
+        body = answer.json()
+        for row in body["skills"]:
+            row.pop("written_by")
+            if value is not None:
+                row["written_by"] = value
+        return httpx.Response(200, json=body)
+
+    monkeypatch.setattr(web, "handle", handle)
+    assert [row["side"] for row in mac.on()["waiting"]] == ["web"]
+    assert mac.skills() == {}
+
+
+def test_the_web_switch_does_not_clear_the_writer(
+    mac: Mac, web: Web, hosted: FakeHosted, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Off and on again in the web settings is no approval for another Mac."""
+    mac.write("greet", "one")
+    mac.on()
+    for enabled in (False, True):
+        path = f"/agent/skills/{web._id('greet')[0]}"
+        assert web.client.patch(path, json={"enabled": enabled}).status_code == 200
+    other = Mac(tmp_path / "other", hosted, monkeypatch)
+    assert [row["name"] for row in other.on()["waiting"]] == ["greet"]
+    assert other.skills() == {}
+
+
+def _switch(web: Web, name: str, enabled: bool) -> None:
+    """Turn a skill of the account on or off, as the web settings do.
+
+    Args:
+        web: The account.
+        name: The skill's name.
+        enabled: The new state.
+    """
+    assert web.client.patch(f"/agent/skills/{web._id(name)[0]}", json={"enabled": enabled}).status_code == 200
+
+
+def test_a_skill_that_is_off_on_the_web_does_not_come_to_the_mac(mac: Mac, web: Web) -> None:
+    """The Mac has no switch, so a skill that is off would become active there."""
+    web.put("greet", "one")
+    _switch(web, "greet", False)
+    status = mac.on()
+    assert mac.skills() == {}
+    assert status["skipped"] == [{"name": "greet", "reason": "off"}]
+    assert list(web.skills()) == ["greet"]
+    _switch(web, "greet", True)
+    assert mac.sync()["skipped"] == []
+    _same(mac, web, greet="one")
+
+
+def test_off_on_the_web_does_not_touch_the_skill_of_the_mac(mac: Mac, web: Web) -> None:
+    """The switch covers the web chat only. The status says so, and the files stay in sync."""
+    mac.write("greet", "one")
+    mac.on()
+    _switch(web, "greet", False)
+    note = [{"name": "greet", "reason": "web_off"}]
+    assert mac.sync()["skipped"] == note
+    _same(mac, web, greet="one")
+    mac.age_pairs(_HOUR)
+    web.put("greet", "two")
+    assert mac.sync()["skipped"] == note
+    _same(mac, web, greet="two")
+    mac.remove("greet")
+    assert mac.sync()["skipped"] == []
+    _same(mac, web)
 
 
 def test_a_skill_that_was_deleted_and_added_again_on_the_web(mac: Mac, web: Web) -> None:
@@ -715,7 +900,24 @@ def test_a_folder_that_became_a_link_is_neither_written_nor_deleted(mac: Mac, we
     assert status["skipped"] == [{"name": "greet", "reason": "link"}]
 
 
-@pytest.mark.parametrize("path", ["../evil.md", "/etc/evil", "a/../../evil", "..", "a\\..\\b", ".git/hooks/x\0"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "../evil.md",
+        "/etc/evil",
+        "a/../../evil",
+        "..",
+        "a\\..\\b",
+        ".git/hooks/x\0",
+        # The digest does not cover these names, so the user would never see such a file.
+        ".git/hooks/evil",
+        "a/.GIT/evil",
+        ".g\u200cit/evil",
+        "__macosx/evil",
+        "a/__PyCache__/evil.pyc",
+        ".ds_store",
+    ],
+)
 def test_a_path_that_leaves_the_folder_is_refused(
     mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch, path: str
 ) -> None:
@@ -744,6 +946,24 @@ def test_a_path_that_leaves_the_folder_is_refused(
     assert mac.skills() == {}
     assert status["skipped"] == [{"name": "greet", "reason": "refused"}]
     assert not list(mac.config.parent.rglob("evil*"))
+
+
+def test_leftovers_in_any_case_do_not_go_to_the_web(mac: Mac, web: Web) -> None:
+    """The Mac skips the same names that the server refuses."""
+    names = [".GIT/config", "sub/.Ds_Store", "sub/__PYCACHE__/x.pyc", "__macosx/x"]
+    mac.write("greet", "one", extra={**dict.fromkeys(names, b"x"), "sub/a.txt": b"a"})
+    assert mac.on()["skipped"] == []
+    assert sorted(web.skills()["greet"]) == ["SKILL.md", "sub/a.txt"]
+
+
+def test_unusual_names_that_a_mac_can_hold_go_both_ways(mac: Mac, web: Web) -> None:
+    """Final dots and spaces, and names that only Windows reserves, are the same files on both sides."""
+    extra = {"a.": b"1", "b ": b"2", "con": b"3", "nul.txt": b"4", ".hidden": b"5"}
+    mac.write("greet", "one", extra=extra)
+    web.put("other", "one", extra=extra)
+    assert mac.on()["skipped"] == []
+    assert mac.skills() == web.skills()
+    assert set(extra) < set(mac.skills()["other"])
 
 
 @pytest.mark.parametrize("name", ["../up", "a/b", ".ssh", "synced"])

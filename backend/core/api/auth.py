@@ -56,6 +56,8 @@ class AuthenticatedUser:
     groups: tuple[str, ...]
     # True for a Mac link token (SKY-223); such a caller is never an admin.
     desktop: bool = False
+    # The Mac link of that token.
+    link_id: str | None = None
 
 
 def _decode_base64url(value: str) -> bytes:
@@ -307,11 +309,13 @@ def _authenticate_desktop_token(request: Request, token: str) -> AuthenticatedUs
             or the desktop token errors of :func:`resolve_desktop_principal`.
     """
     route_path = getattr(request.scope.get("route"), "path", None)
-    if route_path is None or not desktop_sync_route_allowed(route_path):
+    if route_path is None or not desktop_sync_route_allowed(route_path, request.method):
         raise DomainError("auth.desktop_token_not_allowed", status=401)
     principal = resolve_desktop_principal(request, token, "sync")
     request.state.auth_channel = "desktop"
-    return AuthenticatedUser(username=principal.username, role="user", groups=(), desktop=True)
+    return AuthenticatedUser(
+        username=principal.username, role="user", groups=(), desktop=True, link_id=principal.link_id
+    )
 
 
 def get_authenticated_user(request: Request, authorization: str | None = Header(default=None)) -> AuthenticatedUser:

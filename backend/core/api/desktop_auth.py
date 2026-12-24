@@ -86,10 +86,12 @@ _SYNC_ROUTE_PREFIXES: tuple[str, ...] = (
 # token can then read and write those keys; that is the accepted cost of
 # two-way sync. A key's routing mode moves spend, so it stays web only.
 #
-# ``/agent/skills`` is open for the same reason (SKY-1407): the Mac app syncs
-# the user's own skills with the account. A stolen Mac token can then read,
-# change and delete the account's skills, scripts included. The web chat runs
-# a skill's scripts only in its sandbox.
+# The Mac app also syncs the user's own skills with the account (SKY-1407).
+# Below ``/agent/skills`` only the calls of ``_SKILL_SYNC_CALLS`` are open. A
+# stolen Mac token can then read, change and delete the account's skills,
+# scripts included. The web chat runs a skill's scripts only in its sandbox.
+# The server marks a version that a Mac token wrote. Another Mac does not add
+# that version to its skills folder until its user approves it there.
 _SYNC_ROUTE_EXCLUDED_PREFIXES: tuple[str, ...] = (
     "/account/byok-routing",
     "/account/delete",
@@ -112,6 +114,17 @@ _SYNC_ROUTE_EXCLUDED_PREFIXES: tuple[str, ...] = (
 )
 
 
+_SKILL_SYNC_CALLS = frozenset(
+    {
+        ("GET", "/agent/skills/sync"),
+        ("GET", "/agent/skills/{skill_id}/files"),
+        ("POST", "/agent/skills"),
+        ("PUT", "/agent/skills/{skill_id}"),
+        ("DELETE", "/agent/skills/{skill_id}"),
+    }
+)
+
+
 def _under(path: str, prefixes: tuple[str, ...]) -> bool:
     """Return whether ``path`` is one of ``prefixes`` or below one of them.
 
@@ -125,16 +138,19 @@ def _under(path: str, prefixes: tuple[str, ...]) -> bool:
     return any(path == prefix or path.startswith(f"{prefix}/") for prefix in prefixes)
 
 
-def desktop_sync_route_allowed(path: str) -> bool:
+def desktop_sync_route_allowed(path: str, method: str = "") -> bool:
     """Return whether a ``sync`` desktop token may call this session route.
 
     Args:
         path: The matched route template, never the raw URL, so path
             parameters cannot change the decision.
+        method: The HTTP method. The skill routes are open only to some methods, and closed without one.
 
     Returns:
         True when a web session may call the route and it is not excluded.
     """
+    if _under(path, ("/agent/skills",)):
+        return (method, path) in _SKILL_SYNC_CALLS
     return _under(path, _SYNC_ROUTE_PREFIXES) and not _under(path, _SYNC_ROUTE_EXCLUDED_PREFIXES)
 
 

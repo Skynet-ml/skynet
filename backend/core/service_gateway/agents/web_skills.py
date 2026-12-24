@@ -54,6 +54,8 @@ NAME_MAX_CHARS = 64
 PATH_MAX_BYTES = 512
 PATH_MAX_PARTS = 16
 _PART_MAX_BYTES = 255
+# Files that tools leave behind. They are no part of a skill, and the Mac app does not look at them.
+_LEFTOVERS = frozenset({".ds_store", "__macosx", ".git", "__pycache__"})
 # An error repeats at most this much of a refused path.
 _PATH_SHOWN_CHARS = 100
 
@@ -112,6 +114,18 @@ def _name_key(name: str) -> str:
     return unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold())
 
 
+def is_leftover(name: str) -> bool:
+    """Tell whether a tool left this file or folder behind.
+
+    Args:
+        name: One part of a path.
+
+    Returns:
+        True in any spelling that a Mac disk can read as the same name. Some disks ignore invisible characters.
+    """
+    return _name_key("".join(char for char in name if unicodedata.category(char) != "Cf")) in _LEFTOVERS
+
+
 def is_skill_name(name: str) -> bool:
     """Tell whether a name is safe as a skill name, in any language.
 
@@ -152,7 +166,8 @@ def checked_paths(paths: Sequence[str]) -> list[str]:
         The paths in NFC form, in the same order.
 
     Raises:
-        DomainError: For a path that leaves the folder, that no system can store, or that meets another one.
+        DomainError: For a path that leaves the folder, that no system can store, that meets another one, or that
+            the Mac app would not see.
     """
     # Each folder and file by its key: a Mac cannot hold ``A/x`` and ``a/y``, or a file and a folder of one name.
     seen: dict[str, tuple[str, bool]] = {}
@@ -165,6 +180,7 @@ def checked_paths(paths: Sequence[str]) -> list[str]:
             or any(unicodedata.category(char) in ("Cc", "Cs", "Zl", "Zp") for char in path)
             or len(path.encode("utf-8", "replace")) > PATH_MAX_BYTES
             or len(parts) > PATH_MAX_PARTS
+            or any(is_leftover(part) for part in parts)
             or any(part in ("", ".", "..") or len(part.encode("utf-8", "replace")) > _PART_MAX_BYTES for part in parts)
         ):
             raise _refused_path(raw)
@@ -332,13 +348,14 @@ def _check_room(session: Session, username: str, skill: UploadedSkill, replaced_
         raise DomainError("agent.skill.account_full", status=409, limit=ACCOUNT_BYTES_MAX // (1024 * 1024))
 
 
-def store_skill(engine: Any, username: str, skill: UploadedSkill) -> str:
+def store_skill(engine: Any, username: str, skill: UploadedSkill, written_by: str | None = None) -> str:
     """Add a skill to an account.
 
     Args:
         engine: The SQLAlchemy engine.
         username: The account.
         skill: The checked skill.
+        written_by: The token that sent it, or ``None`` for the web session.
 
     Returns:
         The new skill's id.
@@ -362,6 +379,7 @@ def store_skill(engine: Any, username: str, skill: UploadedSkill) -> str:
                     instructions=skill.instructions,
                     archive=skill.archive,
                     digest=skill.digest,
+                    written_by=written_by,
                     byte_size=skill.byte_size,
                     file_count=skill.file_count,
                     created_at=now,
@@ -396,7 +414,9 @@ def _check_version(session: Session, username: str, skill_id: str, digest: str) 
         raise DomainError("agent.skill.changed", status=409)
 
 
-def replace_skill(engine: Any, username: str, skill_id: str, digest: str, skill: UploadedSkill) -> None:
+def replace_skill(
+    engine: Any, username: str, skill_id: str, digest: str, skill: UploadedSkill, written_by: str | None = None
+) -> None:
     """Give a skill new files. It keeps its id, its name and its on or off state.
 
     Args:
@@ -405,6 +425,7 @@ def replace_skill(engine: Any, username: str, skill_id: str, digest: str, skill:
         skill_id: The skill's id.
         digest: The digest of the files that this version replaces.
         skill: The checked new version.
+        written_by: The token that sent it, or ``None`` for the web session.
 
     Raises:
         DomainError: When the account is full, or the skill is gone or changed.
@@ -421,6 +442,7 @@ def replace_skill(engine: Any, username: str, skill_id: str, digest: str, skill:
                 instructions=skill.instructions,
                 archive=skill.archive,
                 digest=skill.digest,
+                written_by=written_by,
                 byte_size=skill.byte_size,
                 file_count=skill.file_count,
                 updated_at=datetime.now(UTC),

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from hashlib import sha256
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -61,10 +61,14 @@ class AccountSkillSwitch(BaseModel):
 
 
 # One skill as the Mac sync compares it. ``digest`` names the paths and the contents of the files.
+# ``enabled`` is the switch of the web chat. ``written_by`` is relative to the caller: a Mac takes
+# files that its own token or the web session wrote, and asks its user about ``other``.
 class SyncedSkill(BaseModel):
     id: str
     name: str
     digest: str
+    enabled: bool
+    written_by: Literal["web", "this_mac", "other"]
     updated_at: datetime
 
 
@@ -106,6 +110,20 @@ def _utc(moment: datetime) -> datetime:
         The time in UTC.
     """
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+def _writer(request: Request, user: AuthenticatedUser) -> str | None:
+    """Name the token that sends files. Nothing in the request itself can set it.
+
+    Args:
+        request: The upload, with the channel that the sign-in check recorded.
+        user: The authenticated caller.
+
+    Returns:
+        The link of a Mac token, ``api_token``, or ``None`` for the web session.
+    """
+    channel = getattr(request.state, "auth_channel", None)
+    return user.link_id or ("api_token" if channel == "api_token" else None)
 
 
 def _account_id(session: Session, username: str) -> str:
@@ -215,11 +233,12 @@ def create_skills_router(*, job_store) -> APIRouter:
             raise DomainError("agent.skill.not_found", status=404)
         return AccountSkillView.model_validate(dict(row._mapping))
 
-    def add(username: str, files: list[tuple[str, bytes]]) -> AccountSkillView:
+    def add(username: str, writer: str | None, files: list[tuple[str, bytes]]) -> AccountSkillView:
         """Check and store an upload.
 
         Args:
             username: The caller.
+            writer: The answer of :func:`_writer`.
             files: The paths with their bytes.
 
         Returns:
@@ -227,15 +246,18 @@ def create_skills_router(*, job_store) -> APIRouter:
         """
         skill = read_upload(files)
         enforce_storage_quota(job_store, username, skill.byte_size)
-        skill_id = store_skill(job_store.engine, username, skill)
+        skill_id = store_skill(job_store.engine, username, skill, writer)
         with Session(job_store.engine) as session:
             return read_view(session, username, skill_id)
 
-    def replace(username: str, skill_id: str, digest: str, files: list[tuple[str, bytes]]) -> AccountSkillView:
+    def replace(
+        username: str, writer: str | None, skill_id: str, digest: str, files: list[tuple[str, bytes]]
+    ) -> AccountSkillView:
         """Check an upload and put it in the place of a skill's files.
 
         Args:
             username: The caller.
+            writer: The answer of :func:`_writer`.
             skill_id: The skill's id.
             digest: The files that the skill must still have.
             files: The paths with their bytes.
@@ -245,7 +267,7 @@ def create_skills_router(*, job_store) -> APIRouter:
         """
         skill = read_upload(files)
         enforce_storage_quota(job_store, username, skill.byte_size)
-        replace_skill(job_store.engine, username, skill_id, digest, skill)
+        replace_skill(job_store.engine, username, skill_id, digest, skill, writer)
         with Session(job_store.engine) as session:
             return read_view(session, username, skill_id)
 
@@ -314,7 +336,7 @@ def create_skills_router(*, job_store) -> APIRouter:
         if account is not None:
             await run_in_threadpool(check_account, user.username, account)
         files = await limited_files(request, user.username)
-        return await run_in_threadpool(add, user.username, files)
+        return await run_in_threadpool(add, user.username, _writer(request, user), files)
 
     @router.get("/agent/skills/sync", response_model=SkillSyncState, summary="State of the skills for the Mac sync")
     def sync_state(user: AuthenticatedUserDep, response: Response) -> SkillSyncState:
@@ -336,7 +358,20 @@ def create_skills_router(*, job_store) -> APIRouter:
             return SkillSyncState(
                 account=_account_id(session, user.username),
                 skills=[
-                    SyncedSkill(id=row.id, name=row.name, digest=row.digest, updated_at=_utc(row.updated_at))
+                    SyncedSkill(
+                        id=row.id,
+                        name=row.name,
+                        digest=row.digest,
+                        enabled=row.enabled,
+                        written_by=(
+                            "web"
+                            if row.written_by is None
+                            else "this_mac"
+                            if row.written_by == user.link_id
+                            else "other"
+                        ),
+                        updated_at=_utc(row.updated_at),
+                    )
                     for row in rows
                 ],
                 deletions=[DeletedSkill(skill_id=row.skill_id, deleted_at=_utc(row.deleted_at)) for row in deleted],
@@ -385,7 +420,7 @@ def create_skills_router(*, job_store) -> APIRouter:
             The changed skill.
         """
         files = await limited_files(request, user.username)
-        return await run_in_threadpool(replace, user.username, skill_id, digest, files)
+        return await run_in_threadpool(replace, user.username, _writer(request, user), skill_id, digest, files)
 
     @router.patch("/agent/skills/{skill_id}", response_model=AccountSkillView, summary="Turn a skill on or off")
     def switch_skill(skill_id: str, body: AccountSkillSwitch, user: AuthenticatedUserDep) -> AccountSkillView:
