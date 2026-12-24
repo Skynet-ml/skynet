@@ -90,9 +90,8 @@ EXEC_COMMAND_TOOL = "exec_command"
 WRITE_STDIN_TOOL = "write_stdin"
 MAX_SANDBOX_LIFETIME_SECONDS = 12 * 3600
 COMMAND_TIMEOUT_SECONDS = 600
-# The size, the image and the network of a chat's box, in one place.
+# The size of a chat's box, in one place.
 CHAT_BOX_RESOURCES = ResourceRequest(cpus=8, memory_mb=16 * 1024)
-CHAT_BOX_IMAGE: str | None = None
 # A box that is busy, or that could not save its files, is looked at again after this time.
 _IDLE_RECHECK_SECONDS = 60
 # A box whose files are not saved (the setup chat, or a server without storage) loses what commands made, so it
@@ -315,6 +314,15 @@ def sandbox_lifetime_seconds() -> float:
     return min(MAX_SANDBOX_LIFETIME_SECONDS, settings.vercel_sandbox_max_lifetime_seconds)
 
 
+def chat_machine_image() -> str:
+    """Name the image of a chat's sandbox when the user has no image of their own.
+
+    Returns:
+        The image with the tools of a web chat, or the runtime image on a server that has none.
+    """
+    return settings.chat_sandbox_image or settings.vercel_sandbox_image
+
+
 def _vercel_environment(
     conversation_id: str,
     snapshot_id: str | None = None,
@@ -335,7 +343,7 @@ def _vercel_environment(
     spec = SandboxSpec(
         lifetime_seconds=sandbox_lifetime_seconds(),
         resources=CHAT_BOX_RESOURCES,
-        image=image_options["source_image"] if image_options else CHAT_BOX_IMAGE,
+        image=image_options["source_image"] if image_options else settings.chat_sandbox_image,
         network_disabled=not allowed_hosts,
         allowed_hosts=allowed_hosts,
         tags={"purpose": "chat-files"},
@@ -1959,7 +1967,7 @@ def environment_setup(engine: Any, username: str, load: Callable[[], ChatEnviron
         factory=lambda environment, image_options: _vercel_environment(
             "setup", allowed_hosts=environment.allowed_hosts, image_options=image_options
         ),
-        images=ChatBoxImages(engine, username, CHAT_BOX_IMAGE or settings.vercel_sandbox_image),
+        images=ChatBoxImages(engine, username, chat_machine_image()),
         snapshots=PaidSnapshots(engine, username),
         hold=partial(BoxHold, engine, username, CHAT_BOX_RESOURCES.cpus),
         lifetime=sandbox_lifetime_seconds(),
