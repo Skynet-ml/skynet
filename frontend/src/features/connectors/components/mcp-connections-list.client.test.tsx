@@ -1971,7 +1971,10 @@ void test("web: an import previews first, skips what exists and opens no tab", a
   assert.equal(calls.filter((c) => c.method === "POST").length, 0, "nothing before the confirm");
   assert.match(importRow("mine").textContent ?? "", /already have a server with this name/);
   assert.match(importRow("tool").textContent ?? "", /only in the Mac app/);
-  assert.match(importRow("keyed").textContent ?? "", /holds a key/);
+  assert.match(
+    importRow("keyed").textContent ?? "",
+    /https:\/\/mcp\.keyed\.com\/mcp\?•••.*can hold a secret/,
+  );
   for (const name of ["mine", "tool", "keyed"]) assert.equal(checkbox(name).disabled, true);
   assert.doesNotMatch(document.body.innerHTML, /fake-secret/);
 
@@ -2022,6 +2025,27 @@ void test("mac: an imported command runs only after the user selects it", async 
     env: ["TOOL_KEY"],
   });
   assert.match(importRow("tool").textContent ?? "", /Added on this Mac/);
+});
+
+void test("mac: an import shows the borders and the invisible characters of a command, and hides a value", async () => {
+  testWindow.__APP_ENV__ = { localMode: true };
+  linkMac();
+  connections = [];
+  presets = DIRECTORY;
+  extra = (call) => (call.path === "/local/mcp/servers" ? { body: { servers: [] } } : undefined);
+  await mount();
+  await openImport(
+    JSON.stringify({
+      odd: { command: "npx", args: ["/my files", "/a\u202eb"] },
+      flagged: { command: "npx", args: ["tool", "-H", "X-Any: fake-secret", "--port", "1"] },
+    }),
+  );
+  const odd = importRow("odd").querySelector("code")!;
+  assert.equal(odd.textContent, 'npx "/my files" "/a\\u{202e}b"');
+  assert.equal(odd.dir, "ltr");
+  assert.equal(importRow("flagged").querySelector("code")!.textContent, "npx tool -H ••• --port 1");
+  assert.equal(checkbox("flagged").disabled, true);
+  assert.doesNotMatch(document.body.innerHTML, /fake-secret/);
 });
 
 void test("an import with no server list says so and sends nothing", async () => {

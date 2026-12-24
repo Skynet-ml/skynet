@@ -54,7 +54,7 @@ void test("the VS Code form and a bare map also work, and other text does not", 
     assert.equal(parseMcpConfig(text), null, text);
 });
 
-void test("a server with a key in its address or command keeps nothing but its name", () => {
+void test("a server with a key in its address or command keeps only its name and the shown text", () => {
   const entries = [
     { command: "npx", args: ["server", "--api-key", "abc"] },
     { command: "npx", args: ["server", "--api-key=abc"] },
@@ -65,13 +65,19 @@ void test("a server with a key in its address or command keeps nothing but its n
     { command: "npx", args: ["server", "a1b2c3d4e5f6a7b8c9d0e1f2a3b4"] },
     // A token in three parts, each split off by a dot.
     { command: "npx", args: ["server", "a1b2c3d4e5f6.a1b2c3d4e5f6a7b8c9d0e1f2.a1b2c3"] },
+    { command: "npx", args: ["server", "--api-key", "-abc"] },
+    { command: "npx", args: ["server", "-p", "abc"] },
+    { command: "npx", args: ["server", "--pat", "abc"] },
+    { command: "npx", args: ["server", "X-Key: abc"] },
+    { url: "https://x.example/abc/mcp" },
     { url: "https://x.example/mcp?key=abc" },
     { url: "https://x.example/s/a1b2c3d4e5f6a7b8c9d0e1f2a3b4/mcp" },
   ];
-  for (const entry of entries)
-    assert.deepEqual(
-      parseMcpConfig(JSON.stringify({ mcpServers: { it: entry } })),
-      [{ name: "it", label: "it", kind: "secret" }],
-      JSON.stringify(entry),
-    );
+  for (const entry of entries) {
+    const [server] = parseMcpConfig(JSON.stringify({ mcpServers: { it: entry } }))!;
+    assert.equal(server!.kind, "secret", JSON.stringify(entry));
+    assert.deepEqual(Object.keys(server!).sort(), ["kind", "label", "name", "shown"]);
+    assert.match(JSON.stringify(server), /•••/);
+    assert.doesNotMatch(JSON.stringify(server), /abc|a1b2/);
+  }
 });

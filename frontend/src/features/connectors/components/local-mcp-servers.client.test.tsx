@@ -273,8 +273,11 @@ void test("the list shows each server with its status, command or URL, and error
     }),
     server({ name: "broken", status: "failed", error: "mcp_connection.exchange_failed" }),
     server({ name: "off", enabled: false, status: "disabled" }),
+    server({ name: "odd", args: ["/my files", "/a\u202eb", "--api-key", "fake-secret"] }),
   ];
   await mount();
+  assert.ok(row("odd").textContent?.includes('npx "/my files" "/a\\u{202e}b" --api-key •••'));
+  assert.doesNotMatch(document.body.innerHTML, /fake-secret/);
   assert.match(row("files").textContent ?? "", /Connected/);
   assert.match(row("files").textContent ?? "", /npx -y @acme\/files-mcp/);
   assert.match(row("notes").textContent ?? "", /Needs sign-in/);

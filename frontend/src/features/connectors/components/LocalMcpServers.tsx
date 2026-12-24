@@ -43,6 +43,7 @@ import { Switch } from "@/shared/ui/primitives/switch";
 import { Textarea } from "@/shared/ui/primitives/textarea";
 import { CONNECTORS_CHANGED_EVENT } from "../hooks/use-connectors";
 import { ENV_NAME_RE, NAME_RE, isValidLocalUrl } from "../lib/mcp-servers";
+import { shownCommand, shownUrl } from "../lib/shown-command";
 import { McpImportForm } from "./McpImportForm";
 import { McpToolList, ToolsReveal } from "./McpToolApprovals";
 
@@ -188,7 +189,9 @@ function LocalServerRow({
         msg("connectors.toast.failed"))
       : null;
   const target =
-    server.type === "stdio" ? [server.command, ...server.args].join(" ") : (server.url ?? "");
+    server.type === "stdio"
+      ? shownCommand(server.command ?? "", server.args)
+      : shownUrl(server.url ?? "");
 
   const run = async (action: () => Promise<void>) => {
     setWorking(true);
@@ -236,9 +239,9 @@ function LocalServerRow({
           </span>
           <span
             dir="ltr"
-            className="min-w-0 break-all text-start font-mono text-xs text-muted-foreground"
+            className="min-w-0 whitespace-pre-wrap break-all text-start font-mono text-xs text-muted-foreground"
           >
-            {target}
+            {target.text}
           </span>
         </div>
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">

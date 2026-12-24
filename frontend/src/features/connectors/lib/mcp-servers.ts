@@ -1,3 +1,6 @@
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { shownCommand, shownUrl } from "./shown-command.ts";
+
 /** The backend's rule for a connector name. */
 export const NAME_RE = /^[a-z][a-z0-9_-]{0,39}$/;
 export const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -74,30 +77,10 @@ export function nameFromUrl(raw: string, taken: ReadonlySet<string>): string {
 export type ImportedServer = { name: string; label: string } & (
   | { kind: "url"; url: string }
   | { kind: "command"; command: string; args: string[]; env: string[] }
-  /** Its address or command holds what looks like a key, so the user adds it by hand. */
-  | { kind: "secret" }
+  /** Its address or command can hold a secret, so only the shown text stays and the user adds it by hand. */
+  | { kind: "secret"; shown: string }
   | { kind: "unsupported" }
 );
-
-const SECRET_FLAG = /^--?[\w-]*(key|token|secret|password|passwd|auth|credential|header)[\w-]*$/i;
-const RANDOM_TEXT = /^(?=.*\d)(?=.*[a-z])[\w-]{24,}$/i;
-
-/** True when a command line holds what looks like a key. It may refuse too much, never show a key. */
-function holdsSecret(parts: readonly string[]): boolean {
-  const words = parts.flatMap((part) => part.split(/\s+/)).filter(Boolean);
-  return words.some((word, i) => {
-    const next = words[i + 1];
-    return (
-      (SECRET_FLAG.test(word) && next !== undefined && !next.startsWith("-")) ||
-      (word.includes("=") && SECRET_FLAG.test(word.split("=")[0]!)) ||
-      /^[A-Za-z_]\w*=./.test(word) ||
-      /^(authorization:|bearer$)/i.test(word) ||
-      /:\/\/[^/]*@/.test(word) ||
-      /[?&][^=]+=/.test(word) ||
-      word.split(/[/=:,.]/).some((piece) => RANDOM_TEXT.test(piece))
-    );
-  });
-}
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -108,7 +91,8 @@ function readServer(label: string, entry: Record<string, unknown>): ImportedServ
   const url = [entry.url, entry.serverUrl, entry.httpUrl].find((v) => typeof v === "string");
   if (typeof url === "string") {
     if (!isValidLocalUrl(url)) return { ...base, kind: "unsupported" };
-    return holdsSecret([url]) ? { ...base, kind: "secret" } : { ...base, kind: "url", url };
+    const { text, hidden } = shownUrl(url);
+    return hidden ? { ...base, kind: "secret", shown: text } : { ...base, kind: "url", url };
   }
   const args = entry.args ?? [];
   if (
@@ -118,7 +102,8 @@ function readServer(label: string, entry: Record<string, unknown>): ImportedServ
     !args.every((arg): arg is string => typeof arg === "string")
   )
     return { ...base, kind: "unsupported" };
-  if (holdsSecret([entry.command, ...args])) return { ...base, kind: "secret" };
+  const { text, hidden } = shownCommand(entry.command, args);
+  if (hidden) return { ...base, kind: "secret", shown: text };
   const env = isObject(entry.env) ? Object.keys(entry.env).filter((n) => ENV_NAME_RE.test(n)) : [];
   return { ...base, kind: "command", command: entry.command, args, env };
 }

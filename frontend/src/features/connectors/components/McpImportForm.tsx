@@ -17,7 +17,8 @@ import { DownloadSimple } from "@/shared/ui/icons";
 import { Label } from "@/shared/ui/primitives/label";
 import { Textarea } from "@/shared/ui/primitives/textarea";
 import { CONNECTORS_CHANGED_EVENT, mcpClientApp } from "../hooks/use-connectors";
-import { isValidMcpUrl, parseMcpConfig, serverHost, type ImportedServer } from "../lib/mcp-servers";
+import { isValidMcpUrl, parseMcpConfig, type ImportedServer } from "../lib/mcp-servers";
+import { shownCommand, shownUrl, visibleText } from "../lib/shown-command";
 
 /** One server of the preview: where it goes, or why it cannot be added. */
 interface PreviewRow {
@@ -29,6 +30,13 @@ interface PreviewRow {
   note: string | null;
   picked: boolean;
   result: { ok: boolean; text: string } | null;
+}
+
+/** The address or command of a server, with each value that can be a secret hidden. */
+function shownTarget(server: ImportedServer): string | null {
+  if (server.kind === "url") return shownUrl(server.url).text;
+  if (server.kind === "command") return shownCommand(server.command, server.args).text;
+  return server.kind === "secret" ? server.shown : null;
 }
 
 /** Read what already exists and decide for each server where it goes. */
@@ -191,22 +199,14 @@ export function McpImportForm({ onClose }: { onClose: () => void }) {
                   />
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <span dir="auto" className="break-all text-start font-medium">
-                      {server.label}
+                      {visibleText(server.label)}
                     </span>
-                    {server.kind === "url" && (
-                      <span
-                        dir="ltr"
-                        className="break-all text-start text-xs text-muted-foreground"
-                      >
-                        {serverHost(server.url)}
-                      </span>
-                    )}
-                    {server.kind === "command" && (
+                    {server.kind !== "unsupported" && (
                       <code
                         dir="ltr"
-                        className="break-all text-start text-xs text-muted-foreground"
+                        className="whitespace-pre-wrap break-all text-start text-xs text-muted-foreground"
                       >
-                        {[server.command, ...server.args].join(" ")}
+                        {shownTarget(server)}
                       </code>
                     )}
                     {server.kind === "command" && target && server.env.length > 0 && (
