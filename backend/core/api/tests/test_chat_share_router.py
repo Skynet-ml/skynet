@@ -249,6 +249,24 @@ def test_chat_link_grants_only_viewer() -> None:
     assert carol.get(f"/agent/conversations/{chat_id}").status_code == 403
 
 
+def test_an_old_editor_link_becomes_viewer_when_only_the_role_changes() -> None:
+    """A stored editor link takes the viewer role although its access stays the same (SCH-r-1)."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice = _client(store, _ALICE)
+    _share_anyone(alice, chat_id)
+    with Session(store.engine) as session:
+        session.execute(update(ChatShareLinkModel).values(general_role="editor"))
+        session.commit()
+    resp = alice.put(
+        f"/agent/conversations/{chat_id}/sharing", json={"general_access": "anyone", "general_role": "viewer"}
+    )
+    assert resp.status_code == 200
+    assert resp.json()["general_role"] == "viewer"
+    with Session(store.engine) as session:
+        assert session.scalars(select(ChatShareLinkModel.general_role)).all() == ["viewer"]
+
+
 def test_share_view_reports_editor_only_when_the_caller_may_continue() -> None:
     """An admin and a link visitor get viewer; a named editor and the owner may continue."""
     store = _MemStore()
