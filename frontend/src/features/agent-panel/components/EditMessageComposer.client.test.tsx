@@ -462,7 +462,9 @@ void test("an edit of a message with no tag keeps the path of a mention", async 
   for (const [content, written = content] of [
     ["read @src/__init__.py"],
     ["read @lib/_x_/y.ts"],
-    ["__see @src/_components__ ok", "**see @src/_components** ok"],
+    ["__see @src/_components__ ok", String.raw`\_\_see @src/_components__ ok`],
+    ["_see @src/foo_ ok", String.raw`\_see @src/foo_ ok`],
+    ["*see @src/foo_* ok"],
     ["_see @src/foo_/_bar.py now_ ok", "*see @src/foo_/_bar.py now* ok"],
   ]) {
     const chat = await mountChat({ content });

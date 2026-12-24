@@ -309,45 +309,45 @@ test("a mention keeps its path when the user adds a word to the text, in each wa
     }
 });
 
-test("a sign that closes a format after a mention closes it, and the signs of a path stay", () => {
+test("a star closes a format after a mention, and each other sign at a mention stays", () => {
   const tag = TAGS["@GPT-6"];
   // Each row: the stored text, the text that the editor writes, and that text with a tag if it differs.
   const rows: ReadonlyArray<readonly [string, string, string?]> = [
-    ["_see @src/a.py_", "*see @src/a.py*"],
-    ["_see @src/a.py_ ok", "*see @src/a.py* ok"],
-    ["_see @src/a.py_, ok", "*see @src/a.py*, ok"],
-    ["(_see @src/a.py_)", "(*see @src/a.py*)"],
-    ["a/__b _see @bob_ ok", "a/\\_\\_b *see @bob* ok"],
-    ["__ask @bob__", "**ask @bob**"],
-    ["__ask @bob__ ok", "**ask @bob** ok"],
-    ["__ask @bob__. Ok", "**ask @bob**. Ok"],
-    ["__ask @bob__'s", "**ask @bob**'s"],
-    ["_see @src/__init__.py_ ok", "*see @src/__init__.py* ok"],
-    ["_see @src/_base.scss_ ok", "*see @src/_base.scss* ok"],
-    ["_see @src/__tests__ ok_", "*see @src/__tests__ ok*"],
-    ["_see @src/__tests___ ok", "*see @src/__tests__* ok"],
-    ["__see @src/_components__ ok", "**see @src/_components** ok"],
-    ["__see @app/_lib__, ok", "**see @app/_lib**, ok"],
-    ["_see @src/foo_/_bar.py now_ ok", "*see @src/foo_/_bar.py now* ok"],
-    ["_@src/__init__.py_ ok", "*@src/__init__.py* ok"],
-    ["_see @src/__tests__?_ ok", "*see @src/__tests__?* ok"],
-    ["_see @src/__tests__!_ ok", "*see @src/__tests__!* ok"],
-    ["_see @src/__tests__,_ ok", "*see @src/__tests__,* ok"],
-    ["_see @src/__tests__:_ ok", "*see @src/__tests__:* ok"],
-    ["_see @src/__tests__-_ ok", "*see @src/__tests__-* ok"],
-    ["_**see @src/__tests__**_ ok", "***see @src/__tests__*** ok"],
-    ["_see @src/foo_ now_ ok", "*see @src/foo_ now* ok"],
+    ["*see @src/a.py*", "*see @src/a.py*"],
     ["*see @src/a.py* ok", "*see @src/a.py* ok"],
+    ["*see @src/a.py*, ok", "*see @src/a.py*, ok"],
+    ["(*see @src/a.py*)", "(*see @src/a.py*)"],
+    ["a/**b *see @bob* ok", "a/\\*\\*b *see @bob* ok"],
+    ["**ask @bob**", "**ask @bob**"],
+    ["**ask @bob**. Ok", "**ask @bob**. Ok"],
+    ["**ask @bob**'s", "**ask @bob**'s"],
+    ["*see @src/__init__.py* ok", "*see @src/__init__.py* ok"],
+    ["*see @src/__tests__* ok", "*see @src/__tests__* ok"],
+    ["*see @src/__tests__?* ok", "*see @src/__tests__?* ok"],
+    ["*see @src/foo_* ok", "*see @src/foo_* ok"],
+    ["**see @src/_components_** ok", "**see @src/_components_** ok"],
+    ["***see @src/__tests__*** ok", "***see @src/__tests__*** ok"],
+    ["*@src/__init__.py* ok", "*@src/__init__.py* ok"],
     ["**see @src/*.ts** ok", "**see @src/*.ts** ok"],
+    ["*see @src/a.py* and **ask @bob** ok", "*see @src/a.py* and **ask @bob** ok"],
+    ["*see @src/a.py* and *ask @bob* ok", "*see @src/a.py* and *ask @bob* ok"],
     ["read @a*b*.md and @c/*d* ok", "read @a*b*.md and @c/*d* ok"],
-    ["_see @src/a.py_ and __ask @bob__ ok", "*see @src/a.py* and **ask @bob** ok"],
-    ["_see @src/a.py_ and _ask @bob_ ok", "*see @src/a.py* and *ask @bob* ok"],
-    // It is not clear if the sign is a part of the path, so the signs stay.
+    // It is not clear if the star is a part of the path, so the stars stay.
     ["***see @src/a.py** now* ok", "\\*\\**see @src/a.py** now* ok"],
     ["*see @src/a.* ok", "\\*see @src/a.* ok"],
-    // `.*` reads as a part of the path, so a draft with a tag loses the format.
-    ["_see @src/__tests__._ ok", "*see @src/__tests__.* ok", "see @src/__tests__. ok"],
+    // A `_` that touches a mention is always a part of its path, so it closes no format.
+    ["_see @src/foo_ ok", "\\_see @src/foo_ ok"],
+    ["_see @src/a.py_", "\\_see @src/a.py_"],
+    ["_see @src/a.py_, ok", "\\_see @src/a.py_, ok"],
+    ["(_see @src/a.py_)", "(\\_see @src/a.py_)"],
+    ["__ask @bob__ ok", "\\_\\_ask @bob__ ok"],
+    ["__ask @bob__'s", "\\_\\_ask @bob__'s"],
+    ["__see @src/_components__ ok", "\\_\\_see @src/_components__ ok"],
     ["_see @src/_components_ ok", "\\_see @src/_components_ ok"],
+    ["_see @src/__tests___ ok", "\\_see @src/__tests___ ok"],
+    ["_see @src/__tests__?_ ok", "\\_see @src/__tests__?_ ok"],
+    ["_see @src/__tests__._ ok", "\\_see @src/__tests__._ ok"],
+    ["_**see @src/__tests__**_ ok", "\\_**see @src/__tests__**\\_ ok"],
     ["_see @src/foo_ and @src/bar_ ok", "\\_see @src/foo_ and @src/bar_ ok"],
     ["_see @src/foo_ and __init__ of @src/bar_ ok", "\\_see @src/foo_ and **init** of @src/bar_ ok"],
     ["_see @src/a.py_-style ok", "\\_see @src/a.py_-style ok"],
@@ -355,6 +355,14 @@ test("a sign that closes a format after a mention closes it, and the signs of a 
     ["_see @bob_(x) ok", "\\_see @bob_(x) ok"],
     ["_see @bob_[l](http://x.co) ok", "\\_see @bob_[l](http://x.co) ok"],
     ["_see @bob_**now** ok", "\\_see @bob_**now** ok"],
+    ["_now_ read @src/foo_ ok", "*now* read @src/foo_ ok"],
+    ["*now* read @src/a.* ok", "*now* read @src/a.* ok"],
+    // Right after a plain sign, the editor writes a mention as other text, with escapes.
+    ["_@src/__init__.py_ ok", "\\_@src/\\_\\_init\\_\\_.py\\_ ok"],
+    ["_see @src/foo_ now_ ok", "\\_see @src/foo_ now\\_ ok"],
+    ["_see @src/__tests__ ok_", "\\_see @src/__tests__ ok\\_"],
+    // A `_` inside a path leaves the format open, and a later word can close it.
+    ["_see @src/foo_/_bar.py now_ ok", "*see @src/foo_/_bar.py now* ok"],
     ["@src/__init__.py ok", "@src/__init__.py ok"],
     ["@src/__init__.py_ ok", "@src/__init__.py_ ok"],
     ["@src/__init__.py, ok", "@src/__init__.py, ok"],
@@ -396,7 +404,8 @@ test("the path of a mention stays as typed in a random text, also after an edit 
       return `${pick(["", "", "("])}${format}${text.join(" ")}${inner}${[...format].reverse().join("")}${after}`;
     };
     const typed = Array.from({ length: 1 + below(3) }, part).join(pick([" ", " ", "\n"]));
-    // Each mention starts with its path, and only the signs after it can change. Right after a plain
+    // With no `*` in it, a mention stays as typed to its end. With one, only the signs after its path
+    // can change. A `~~` is a sign of a format in each place. Right after a plain
     // sign, as in `(@a`, the editor writes a mention as other text, so its signs have escapes there.
     const mentionsIn = (text: string) =>
       [...text.matchAll(/@\S+/g)].map(({ 0: word, index }) =>
@@ -408,6 +417,9 @@ test("the path of a mention stays as typed in a random text, also after an edit 
       assert.equal(written.length, paths.length, about);
       paths.forEach((path, at) => {
         assert.ok(written[at]!.startsWith(path) && seen[at]!.startsWith(path), about);
+        if (!before[at]!.includes("*"))
+          for (const word of [written[at]!, seen[at]!])
+            assert.equal(before[at]!.includes("~") ? plain(word) : word, before[at]!.includes("~") ? plain(before[at]!) : before[at], about);
         assert.equal(plain(written[at]!.slice(path.length)), plain(before[at]!.slice(path.length)), about);
       });
     };
