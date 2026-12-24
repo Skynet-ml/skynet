@@ -33,14 +33,16 @@ These cases stay open. The rules of the runtime, which Claude Code uses, leave e
 - A program that the user or a git config starts also starts other code of the project: ``npm run``, ``npx``,
   ``make``, a script that calls a script.
 - A git config names a program in a way that shows no path: ``python3 -m pkg.mod``, ``node tools/x`` for
-  ``tools/x.js``, a folder name with a space, ``cd tools && ./x.sh``, or the chat's folder itself (``python3 .``).
+  ``tools/x.js``, a folder name with a space, ``cd tools && ./x.sh``, or the repository itself or a folder
+  above it (``python3 .``).
   After Python, Node, Bun and the shells, each later word is closed. After another program (``ruby hook``), a word with
   no dot and no slash is closed only when it is a file.
-- A folder, or a missing file with a plain name, that only an alias of git names (``!bun run build``), and a folder or a
-  plain name in the value of a key that is not in ``_GIT_KEYS``. The other files that they name are closed.
-- A program in the name of a key: ``url."ext::./x.sh".insteadOf``. git starts it only for a fetch or a push, and only
-  when the user allows it with ``protocol.ext.allow``.
-- The system config of git, which is not read.
+- A folder, or a missing file with a plain name, that only an alias of git names (``!bun run build``), and a missing
+  place with a plain name in the value of a key that is not in ``_GIT_KEYS``. The other places that they name are closed.
+- Git settings that the app cannot see: the environment of the user's own terminal, and the system config of a git that
+  is not in ``_SYSTEM_CONFIGS``. The app reads the ``GIT_CONFIG_*`` and ``XDG_CONFIG_HOME`` of its own environment, but
+  not ``GIT_CONFIG_PARAMETERS`` or the variables that name a program, such as ``GIT_SSH_COMMAND``.
+- A repository that no git config names: the user types its path after ``git fetch``.
 - A repository that a command writes into a subfolder with a plain name and no ``.git``. git in the chat's folder does
   not look at it. A program that its config names starts when the user, a shell prompt or a chat runs git inside that
   subfolder. Claude Code also cleans up after a command. Its docs do not say if that covers a subfolder.
@@ -56,9 +58,12 @@ These cases stay open. The rules of the runtime, which Claude Code uses, leave e
   often that each of the ``_MAX_READS`` reads misses it. The rules of each command close the protected names themselves,
   also in a new folder.
 
-Two limits are on normal work. git takes a folder with a file ``HEAD`` for a repository, and macOS compares names without
+Some limits are on normal work. git takes a folder with a file ``HEAD`` for a repository, and macOS compares names without
 case. So a command cannot make, move or delete a folder ``head`` at the top of the chat's folder. It can change the
-files in one that is there.
+files in one that is there. A folder that a git config names as a repository, such as the source of a local clone,
+cannot be moved or deleted, and one that is missing cannot be made. The same goes for a folder or a file that the value
+of an unknown key names, and there a command cannot write at all: ``gitflow.prefix.feature = feature/`` closes the
+folder ``feature``, and ``branch.x.vscode-merge-base = origin/main`` closes the place ``origin/main``.
 
 On a disk that is not APFS (HFS+, exFAT, a server), each command reads each folder ``_MAX_READS`` times and keeps
 nothing, because the times there do not prove that a folder is the same. That is slower in a very large folder.
@@ -90,6 +95,7 @@ import unicodedata
 from collections.abc import Callable, Collection, Iterable, Sequence
 from pathlib import Path
 from typing import NamedTuple
+from urllib.parse import unquote
 
 from ...config import SECRETS_FILE_ENV, app_env, settings
 from .local_command_runner import SANDBOX_EXEC
@@ -281,49 +287,64 @@ _INTERPRETER = re.compile(
 )
 # What the value of each git key holds, from git-config(1) and the man page of each command. A key has its section and
 # its last name here, in lower case, as git prints them. The name between them (remote.<name>.url) can be anything.
+# A key that is not here can hold a path of any kind, so it closes the most.
 _GIT_KEYS = {
     key: kind
     for kind, keys in {
         # A program, a command line for the shell, or a folder with modules that a program loads.
         "program": """
             browser.cmd browser.path core.alternaterefscommand core.askpass core.editor core.fsmonitor core.gitproxy
-            core.pager core.sshcommand credential.helper diff.command diff.external diff.textconv difftool.cmd
-            difftool.path filter.clean filter.process filter.smudge gc.recentobjectshook gpg.defaultkeycommand
-            gpg.program guitool.cmd hook.command imap.tunnel instaweb.httpd instaweb.modulepath
-            interactive.difffilter man.cmd man.path merge.driver mergetool.cmd mergetool.path pager.*
-            remote.receivepack remote.uploadpack remote.vcs sendemail.cccmd sendemail.headercmd
-            sendemail.sendmailcmd sendemail.smtpserver sendemail.tocmd sequence.editor submodule.update
-            svn.authorsprog tar.command trailer.cmd trailer.command uploadpack.packobjectshook
+            core.pager core.sshcommand credential.helper diff.command diff.external diff.guitool diff.textconv diff.tool
+            difftool.cmd difftool.path filter.clean filter.process filter.smudge gc.recentobjectshook
+            gpg.defaultkeycommand gpg.program guitool.cmd help.browser hook.command imap.tunnel instaweb.browser
+            instaweb.httpd instaweb.modulepath interactive.difffilter man.cmd man.path man.viewer merge.driver
+            merge.guitool merge.tool mergetool.cmd mergetool.path pager.* remote.receivepack remote.uploadpack
+            remote.vcs sendemail.cccmd sendemail.headercmd sendemail.sendmailcmd sendemail.smtpserver sendemail.tocmd
+            sequence.editor submodule.update svn.authorsprog tar.command trailer.cmd trailer.command
+            uploadpack.packobjectshook web.browser
         """,
         # A program that the user starts by the name of the alias.
         "alias": "alias.*",
         # A folder with hooks. git init and git clone copy those of a template into each new repository.
         "hooks": "core.hookspath init.templatedir",
         "include": "include.path includeif.path",
-        # A folder, a ref, a URL, a file that starts nothing, a date or a text. A key of git that takes only a number or
-        # one word (true, auto) is not here: the rule for an unknown key closes nothing for it.
+        # A repository, whose own config and hooks git uses: by its path, or by a URL or the name of a remote.
+        "repository": "gui.recentrepo maintenance.repo safe.directory scalar.repo submodule.gitdir",
+        "url": """
+            branch.pushremote branch.remote extensions.partialclone remote.pushdefault remote.pushurl remote.url
+            remotes.* submodule.url
+        """,
+        # The name in the middle of the key takes the place of the value at the start of a URL.
+        "rewrite": "url.insteadof url.pushinsteadof",
+        # git's documentation says that these hold a ref, a pattern, a name, a text, one word of a list, or a file or
+        # folder that git reads or writes as data. Only keys whose value can look like a path or a folder's name.
         "data": """
-            attr.* author.* blame.* branch.* bundle.* checkout.* clone.* color.* commit.* committer.* completion.*
-            core.alternaterefsprefixes core.attributesfile core.commentchar core.commentstring core.excludesfile
-            core.notesref credential.username diff.dirstat diff.dstprefix diff.funcname diff.orderfile diff.srcprefix
-            diff.wordregex diff.xfuncname extensions.* fetch.* format.* fsck.* fsmonitor.* gc.logexpiry
-            gc.pruneexpire gc.reflogexpire gc.reflogexpireunreachable gc.repackfilter gc.repackfilterto
-            gc.worktreepruneexpire gitcvs.* gitweb.* gpg.allowedsignersfile gpg.revocationfile gui.*
-            guitool.argprompt guitool.prompt guitool.revprompt guitool.title help.htmlpath http.* i18n.* imap.folder
-            imap.host imap.pass imap.user init.defaultbranch log.* mailmap.* maintenance.* merge.name
-            merge.suppressdest mergetool.layout notes.* pack.* pretty.* promisor.* push.* rebase.* receive.*
-            remote.fetch remote.followremotehead remote.partialclonefilter remote.proxy remote.push remote.pushdefault
-            remote.pushurl remote.serveroption remote.tagopt remote.url remotes.* safe.* sendemail.aliasesfile
-            sendemail.bcc sendemail.blob sendemail.cc sendemail.envelopesender sendemail.file sendemail.from
-            sendemail.identity sendemail.imapsentfolder sendemail.mailmap sendemail.smtpdomain sendemail.smtppass
-            sendemail.smtpserveroption sendemail.smtpserverport sendemail.smtpsslcertpath sendemail.smtpsslclientcert
-            sendemail.smtpsslclientkey sendemail.smtpuser sendemail.to showbranch.* splitindex.* status.* submodule.active
-            submodule.branch submodule.gitdir submodule.path submodule.url svn-remote.* svn.authorsfile tag.* trace2.*
-            trailer.key trailer.separators transfer.* uploadpack.hiderefs url.* user.* versionsort.*
+            attr.tree author.* blame.coloring blame.date blame.ignorerevsfile branch.autosetupmerge
+            branch.autosetuprebase branch.description branch.merge branch.rebase branch.sort checkout.defaultremote
+            clone.defaultremotename color.* column.* commit.cleanup commit.template committer.*
+            core.alternaterefsprefixes core.autocrlf core.commentchar core.commentstring core.eol core.excludesfile
+            core.notesref core.whitespace credential.username diff.algorithm diff.colormoved diff.dirstat diff.dstprefix
+            diff.srcprefix diff.submodule diff.wordregex diff.xfuncname fetch.output format.attach
+            format.cc format.from format.headers format.notes format.outputdirectory format.pretty format.signature
+            format.subjectprefix format.suffix format.to gpg.format http.extraheader http.proxy http.useragent i18n.*
+            imap.folder imap.host imap.pass imap.user init.defaultbranch log.date log.decorate log.diffmerges
+            log.excludedecoration mailmap.blob mailmap.file merge.conflictstyle merge.name notes.* pretty.* pull.rebase
+            push.default push.pushoption rebase.instructionformat receive.hiderefs remote.fetch remote.followremotehead
+            remote.partialclonefilter remote.proxy remote.push remote.serveroption remote.tagopt safe.barerepository
+            sendemail.bcc sendemail.cc sendemail.from sendemail.smtppass sendemail.smtpuser sendemail.to
+            showbranch.default status.comparebranches status.showuntrackedfiles submodule.active submodule.branch
+            submodule.ignore tag.sort trailer.key trailer.separators transfer.hiderefs uploadpack.hiderefs user.email
+            user.name versionsort.suffix
         """,
     }.items()
     for key in keys.split()
 }
+# git runs the program git-remote-<helper> for such a URL, and git-remote-ext runs the text after it as a command.
+_URL_HELPER = re.compile(r"(?:[A-Za-z0-9][A-Za-z0-9+.-]*::)+")
+# git reads these in each repository. Homebrew's git has its own.
+_SYSTEM_CONFIGS = ("/etc/gitconfig", "/opt/homebrew/etc/gitconfig", "/usr/local/etc/gitconfig")
+# Stands for the settings that git takes from GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>. No such file is there.
+_ENV_CONFIG = "/GIT_CONFIG_COUNT"
 # No file has such a path. Any other error can hide one.
 _MISSING = (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG)
 # How often one command reads a folder that changes all the time.
@@ -947,14 +968,25 @@ def _every_path(names: Iterable[str], roots: Sequence[str], deep: bool = True) -
     }
 
 
-def _place(base: str, name: str) -> str:
-    """Return the path that a git config names.
+def _places(base: str, name: str) -> list[str]:
+    """Return each path that a text of a git config can name: the only way from such a text to a path.
+
+    git takes ``:(optional)`` before a path, ``~`` and ``~user``, and ``file://`` in a URL, each only for some keys.
+    So the text as written counts too. ``%(prefix)/`` is the folder of git itself, where no command can write.
 
     Args:
         base: The folder of a relative name.
-        name: The name, which can start with ~.
+        name: The name. An empty one gives no path.
     """
-    return os.path.join(base, os.path.expanduser(name))  # noqa: PTH111, PTH118 - Path.expanduser raises for an unknown user.
+    names = {name, name.removeprefix(":(optional)")}
+    for text in list(names):
+        if text.startswith("file://"):
+            # git takes the text after // as the path, and curl leaves out the host.
+            for rest in {text[7:], unquote(text[7:], errors="surrogateescape")}:
+                names |= {f"/{rest}", f"/{rest.partition('/')[2]}"}
+        elif text.startswith("~"):
+            names.add(os.path.expanduser(text))  # noqa: PTH111 - Path.expanduser raises for an unknown user.
+    return [os.path.join(base, text) for text in names if text]  # noqa: PTH118
 
 
 def _config_values(files: Collection[str]) -> dict[str, list[tuple[str, str]]]:
@@ -1060,9 +1092,8 @@ def _named_places(key: str, value: str, worktree: str) -> list[str]:
     """Return the places that a value of a git config can start or load.
 
     The key decides, never the look of the value: ``d:e/x.sh`` is a program for one key and a ref for another. A key
-    that is not in ``_GIT_KEYS`` belongs to another tool or to a newer git. Its value closes only what can be a
-    program: a word with a dot or a slash, or a word after an interpreter. A plain word is a program on the PATH.
-    An existing folder and a name with a slash at its end (``feature/``) are no program.
+    that is not in ``_GIT_KEYS`` belongs to another tool or to a newer git. Its value can be a program, or a folder that
+    holds programs. Only a plain word for which nothing is there closes nothing: it is a word like ``true``.
 
     Args:
         key: The key.
@@ -1071,28 +1102,152 @@ def _named_places(key: str, value: str, worktree: str) -> list[str]:
 
     Returns:
         Nothing for a key that holds data. Else each existing file whose path is in the value. Also each word that
-        looks like a path to a missing file, which a command could make, and for a program each folder in it
+        looks like a path to a missing file, which a command could make, and but for an alias each folder in it
         (``x ./tools``). After an interpreter, each word: which one it starts depends on its options. A place that
         cannot be read counts too: ``_every_path`` decides about it.
     """
     kind = _key_kind(key)
-    # git runs the text after ext:: in a URL (git-remote-ext).
-    command = value.removeprefix("ext::")
-    if kind == "data" and command == value:
+    if kind == "data":
         return []
-    words, parts = _value_words(_HOME_VARIABLE.sub(lambda _: str(Path.home()), command))
+    words, parts = _value_words(_HOME_VARIABLE.sub(lambda _: str(Path.home()), value))
     paths = {word for word in words if re.search(r"[/.]", word)}
-    files = words | parts if kind else paths | {part for part in parts if re.search(r"[/.]", part)}
-    places = [place for text in files if _may_be(stat.S_ISREG, place := _place(worktree, text))]
+    places = [place for text in words | parts for place in _places(worktree, text) if _may_be(stat.S_ISREG, place)]
+    if not kind:
+        places += [place for place in _places(worktree, value) if _may_be(bool, place)]
     # The user starts an alias by its name.
-    if kind != "alias" and (match := _INTERPRETER.search(command)):
-        later = {*re.split(r"[\s\"';|&]+", match[1]), *_VALUE_PIECE.findall(match[1])} - {""}
-        places += [_place(worktree, word) for word in later]
+    if kind != "alias" and (match := _INTERPRETER.search(value)):
+        later = {*re.split(r"[\s\"';|&]+", match[1]), *_VALUE_PIECE.findall(match[1])}
+        places += [place for word in later for place in _places(worktree, word)]
     for word in paths:
-        place = _place(worktree, word)
-        if (kind == "program" and "/" in word) or ((kind or not word.endswith("/")) and _may_be(_is_no_folder, place)):
-            places.append(place)
-    return places
+        places += [place for place in _places(worktree, word) if kind != "alias" or _may_be(_is_no_folder, place)]
+    # The repository itself, or a folder above it: "run .", or a variable. Normal work there goes on.
+    own = f"{worktree}/."
+    return [place for place in places if not _inside(own, [os.path.normpath(place)])]
+
+
+def _head(folder: str) -> str:
+    """Return the place that keeps a folder from becoming a git repository.
+
+    git takes a folder with HEAD, objects and refs for a repository, also with no .git in it. HEAD is no folder there,
+    and the rule for a name in such a folder keeps the folder in place.
+
+    Args:
+        folder: The folder. It can be missing.
+    """
+    return f"{folder}/HEAD" if _may_be(_is_no_folder, f"{folder}/HEAD", follow=False) else f"{folder}/HEAD/.git"
+
+
+def _repository(place: str, roots: Sequence[str]) -> tuple[list[str], set[tuple[str, str]]]:
+    """Return what git reads as control in a repository that a git config names.
+
+    Only that is closed, also when no repository is there yet: work in the other files of the folder goes on.
+
+    Args:
+        place: The path. git also looks at it with ``.git`` behind it, and at the ``.git`` in both.
+        roots: The folders that a command may write in.
+
+    Returns:
+        The places to close, and the configs, each with the folder that git starts its programs in.
+
+    Raises:
+        OSError: When a part of the way cannot be read.
+    """
+    places: list[str] = []
+    configs = set()
+    place = place.rstrip("/")
+    for name in (place, f"{place}.git", f"{place}/.git", f"{place}.git/.git"):
+        links, *gits = _git_folders(name, roots)
+        places += links
+        if _may_be(stat.S_ISREG, name):
+            # It can name the git folder.
+            places.append(name)
+        for git in set(gits):
+            # git starts the programs in the folder of a .git, and in a bare repository itself.
+            worktrees = {folder.removesuffix("/.git") or "/" for folder in (name, git)}
+            configs |= {(f"{git}/{file}", tree) for file in ("config", "config.worktree") for tree in worktrees}
+            # The rules for .git close these names already. A checkout writes the HEAD there.
+            if ".git" in _key(git).split("/"):
+                continue
+            places.append(_head(git))
+            if _may_be(lambda mode: bool(mode) and _is_no_folder(mode), f"{git}/HEAD", follow=False):
+                # A file or a link: the rest of the repository can be there, or a command can add it.
+                places += [f"{git}/{file}" for file in _GIT_FILES]
+    return places, configs
+
+
+def _env_values() -> list[tuple[str, str]]:
+    """Return the settings that git takes from the app's environment, with the keys as git writes them."""
+    values = []
+    for name, key in os.environ.items():
+        if name.startswith("GIT_CONFIG_KEY_"):
+            section, _, rest = key.partition(".")
+            middle, dot, last = rest.rpartition(".")
+            value = os.environ.get(name.replace("KEY", "VALUE"), "")
+            values.append((f"{section.lower()}.{middle}{dot}{last.lower()}", value))
+    return values
+
+
+def _url_paths(url: str, worktree: str) -> list[str]:
+    """Return the paths on this Mac that a URL of a repository can name.
+
+    Args:
+        url: A path, a URL, or ``host:path`` of ssh.
+        worktree: The folder that git runs in.
+    """
+    # git takes a text with a colon before each slash for a host.
+    if not re.match(r"[^/]*:", url):
+        return _places(worktree, url)
+    # The host can be this Mac: file:///path, ssh://localhost/path, localhost:path. ssh starts in the home folder, and ~
+    # also counts after a slash.
+    path = re.sub(r"^(?:[^/:]+://[^/]*|[^/]*:)(?:/(?=~))?", "", url)
+    return [
+        place for text in {path, unquote(path, errors="surrogateescape")} for place in _places(str(Path.home()), text)
+    ]
+
+
+def _url_places(
+    urls: Iterable[tuple[str, str, str, str]],
+    rewrites: Collection[tuple[str, str]],
+    remotes: Collection[tuple[str, str]],
+    helpers: Collection[str],
+    places: list[str],
+    roots: Sequence[str],
+) -> set[tuple[str, str]]:
+    """Add what some git configs name as repositories to the places.
+
+    Args:
+        urls: Each config file, the key, the path or URL, and the folder that git runs in.
+        rewrites: Each new start of a URL, and the start that it replaces.
+        remotes: The folder that git runs in and the name of each remote with a URL.
+        helpers: The remotes whose URL goes to a program.
+        places: The list that gets the places.
+        roots: The folders that a command may write in.
+
+    Returns:
+        The configs of the repositories, each with the folder that git starts its programs in.
+
+    Raises:
+        OSError: When a part of the way to a repository cannot be read.
+    """
+    configs = set()
+    for config, key, value, worktree in urls:
+        found = len(places)
+        is_path = _key_kind(key) == "repository"
+        is_name = not is_path and not key.endswith("url") and (worktree, value) in remotes
+        for url in {value, *(new + value.removeprefix(old) for new, old in rewrites if value.startswith(old))}:
+            if not is_path and (helper := _URL_HELPER.match(url)):
+                places += _named_places("", url[helper.end() :], worktree)
+            elif key.rpartition(".")[0].partition(".")[2] in helpers:
+                places += _named_places("", url, worktree)
+            elif url != "." and not is_name:
+                for place in _places(worktree, url) if is_path else _url_paths(url, worktree):
+                    more, its_configs = _repository(place, roots)
+                    places += more
+                    configs |= its_configs
+        if any(place.startswith(f"{worktree}/") for place in places[found:]):
+            # As in _config_places: the path can be relative.
+            places.append(config)
+    return configs
 
 
 def _config_places(configs: Iterable[tuple[str, str]], roots: Sequence[str]) -> list[str]:
@@ -1110,39 +1265,62 @@ def _config_places(configs: Iterable[tuple[str, str]], roots: Sequence[str]) -> 
     """
     places: list[str] = []
     seen: set[tuple[str, str]] = set()
+    urls: set[tuple[str, str, str, str]] = set()
+    rewrites: set[tuple[str, str]] = set()
+    # The remotes with a URL, each with its worktree, and those with a program of their own for it.
+    remotes: set[tuple[str, str]] = set()
+    helpers: set[str] = set()
     level = set(configs)
     depth = 0
     while level := level - seen:
         if depth > _MAX_INCLUDE_LEVELS:
-            raise OSError(f"the git settings of the folder have more than {_MAX_INCLUDE_LEVELS} levels of includes")
+            raise OSError(
+                f"the git settings of the folder have more than {_MAX_INCLUDE_LEVELS} levels of includes and repositories"
+            )
         depth += 1
         seen |= level
-        values = _config_values({config for config, _ in level})
+        values = _config_values({config for config, _ in level}) | {_ENV_CONFIG: _env_values()}
         includes = set()
         for config, worktree in level:
             found = len(places)
+            folder = os.path.dirname(config)  # noqa: PTH120
             for key, value in values[config]:
                 kind = _key_kind(key)
+                middle = key.partition(".")[2].rpartition(".")[0]
                 if kind == "include":
                     # Also with a condition that is false now: a checkout can make it true. git takes the folder
                     # of the path as written, not of a link's target.
-                    base, name = os.path.split(_place(os.path.dirname(config), value))  # noqa: PTH120
-                    places.append(f"{base}/{name}")
-                    includes.add((f"{_follow(base, roots)[1]}/{name}", worktree))
+                    for base, name in map(os.path.split, _places(folder, value)):
+                        places.append(f"{base}/{name}")
+                        includes.add((f"{_follow(base, roots)[1]}/{name}", worktree))
                 elif key == "core.worktree":
                     # git starts the programs there, so read this config once more for that folder.
-                    includes.add((config, _follow(_place(os.path.dirname(config), value), roots)[1]))  # noqa: PTH120
+                    includes |= {(config, _follow(place, roots)[1]) for place in _places(folder, value)}
                 elif kind == "hooks":
-                    hooks = _place(worktree, value)
-                    if value and _is_root(_follow(hooks, roots)[1], roots):
+                    hooks = _places(worktree, value)
+                    if any(_is_root(_follow(place, roots)[1], roots) for place in hooks):
                         raise OSError(f"git runs hooks from this folder itself ({config}: {key})")
-                    places.append(hooks)
+                    places += hooks
+                elif kind == "rewrite":
+                    rewrites.add((middle, value))
+                    urls.add((config, key, middle, worktree))
+                elif kind in ("repository", "url"):
+                    names = value.split() if key.startswith("remotes.") else [value]
+                    urls |= {(config, key, name, worktree) for name in names}
+                    if key == f"remote.{middle}.url":
+                        remotes.add((worktree, middle))
                 else:
                     places += _named_places(key, value, worktree)
+                    if key == f"remote.{middle}.vcs":
+                        helpers.add(middle)
             if len(places) > found:
                 # A repository that a command moves would find its programs in another place.
                 places.append(config)
-        level = includes
+        level = includes - seen
+        if not level:
+            # Now each rewrite and each remote is known. git also uses the config of a repository that it enters.
+            level = _url_places(urls, rewrites, remotes, helpers, places, roots)
+            urls.clear()
     return places
 
 
@@ -1220,6 +1398,19 @@ def _search(
     return tools, gits, bare, unreadable
 
 
+def _user_configs(home: str) -> list[str]:
+    """Return the git configs that count in each repository, from the usual places and from the app's environment.
+
+    Args:
+        home: The home folder.
+    """
+    named = [os.environ.get(name) for name in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM")]
+    if folder := os.environ.get("XDG_CONFIG_HOME"):
+        named.append(f"{folder}/git/config")
+    usual = (f"{home}/.gitconfig", f"{home}/.config/git/config", *_SYSTEM_CONFIGS, _ENV_CONFIG)
+    return [*usual, *filter(None, named)]
+
+
 def _protected(folder: Path, tmp: Path, shared_git: Sequence[Path]) -> tuple[list[str], set[str]]:
     """List what a command must not change in the folders that it may write in.
 
@@ -1259,9 +1450,7 @@ def _protected(folder: Path, tmp: Path, shared_git: Sequence[Path]) -> tuple[lis
     known += [f"{home}/{name}" for name in _TOOL_NAMES]
     named: list[str] = []
     configs = [(f"{entry}/config.worktree", top) for git in shared_git for entry in _worktree_entries(git)]
-    # git takes a folder with HEAD, objects and refs for a repository, also with no .git in it. HEAD is no folder there,
-    # and the rule for a name in such a folder keeps the folder in place.
-    rules.append(f"{top}/HEAD" if _may_be(_is_no_folder, f"{top}/HEAD", follow=False) else f"{top}/HEAD/.git")
+    rules.append(_head(top))
     worktrees = set(bare)
     for repository in bare:
         # git starts the programs of a bare repository in it.
@@ -1288,9 +1477,11 @@ def _protected(folder: Path, tmp: Path, shared_git: Sequence[Path]) -> tuple[lis
         if worktree == top and _inside(git, [top]) and _may_be(stat.S_ISDIR, git):
             rules += _git_rules(Path(git), shared=False)
         worktrees.add(worktree)
-    for config in (f"{home}/.gitconfig", f"{home}/.config/git/config"):
-        named.append(config)
-        configs += [(config, worktree) for worktree in worktrees]
+    for config in _user_configs(home):
+        # git finds a relative one from the folder that it runs in.
+        files = {worktree: os.path.join(worktree, config) for worktree in worktrees}  # noqa: PTH118
+        named += files.values()
+        configs += [(file, worktree) for worktree, file in files.items()]
     named += _config_places(configs, roots)
     files = _every_path(known, roots, not in_home)
     files -= {name for name in known if not _may_be(stat.S_ISLNK, name, follow=False)}

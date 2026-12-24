@@ -105,6 +105,8 @@ def chat(monkeypatch: pytest.MonkeyPatch) -> Iterator[Chat]:
     monkeypatch.setenv("TMPDIR", str(root / "tmp"))
     monkeypatch.setenv("HOME", str(made.home))
     monkeypatch.setenv("SHELL", "/bin/zsh")
+    for name in [name for name in os.environ if name == "XDG_CONFIG_HOME" or name.startswith("GIT_CONFIG")]:
+        monkeypatch.delenv(name)
     monkeypatch.setenv("APP_SECRETS_FILE", str(root / "data" / "secrets.json"))
     monkeypatch.setenv(os_sandbox.SANDBOX_RUNTIME_ENV, RUNTIME)
     yield made
@@ -1677,6 +1679,7 @@ DISK_READS = [
     ("_every_path", "readlink"),
     ("_every_path", "scandir"),
     ("_follow", "stat"),
+    ("_head", "stat"),
     ("_git_folders", "fstat"),
     ("_git_folders", "open"),
     ("_git_folders", "readlink"),
@@ -2541,17 +2544,26 @@ KEYS_OF_KIND = {
     ),
     "alias": ("alias.x", "Alias.x.Command"),
     "data": (
-        "remote.o.url",
-        "Remote.O/a.b.PushURL",
-        "remote.o.push",
-        "maintenance.repo",
-        "gui.recentRepo",
+        "remote.O/a.b.Push",
+        "remote.o.fetch",
         "branch.a/b.c.merge",
-        "url.x/y.insteadOf",
         "core.excludesFile",
-        "submodule.a/b.url",
+        "commit.template",
+        "color.diff.old",
+        "pretty.x",
+        "user.name",
+        "http.https://h.c/x.y.extraHeader",
     ),
-    "unknown": ("lfs.customtransfer.x.path", "core.newKey"),
+    # Of another tool, of a newer git, and of git for a file or folder that is not proved to be data.
+    "unknown": (
+        "lfs.customtransfer.x.path",
+        "core.newKey",
+        "remote.o.newKey",
+        "gitflow.path.hooks",
+        "svn.configdir",
+        "core.attributesFile",
+        "bundle.x.uri",
+    ),
 }
 # Each form of a value, the place that it names, and what is there.
 VALUE_SHAPES = {
@@ -2567,16 +2579,18 @@ VALUE_SHAPES = {
     "arguments": ("./t/x.sh --a b", "t/x.sh", ""),
     "interpreter": ("sh hook", "hook", ""),
     "missing file": ("t/x.sh", "t/x.sh", ""),
+    "plain name of a folder": ("up", "up", "folder"),
     "folder": ("../project/up", "up", "folder"),
     "absolute folder": ("{folder}/up", "up", "folder"),
     "slash at the end": ("feature/", "feature", ""),
 }
 # The forms that name no program of the folder, for each kind of key.
 OPEN_SHAPES = {
-    "program": {"plain"},
-    "alias": {"plain", "interpreter", "folder", "absolute folder"},
+    "program": {"plain", "plain name of a folder"},
+    "alias": {"plain", "interpreter", "plain name of a folder", "folder", "absolute folder"},
     "data": set(VALUE_SHAPES),
-    "unknown": {"plain", "plain name of a file", "folder", "absolute folder", "slash at the end"},
+    # A word like true, for which nothing is there.
+    "unknown": {"plain"},
 }
 
 
@@ -2627,10 +2641,334 @@ def test_each_program_key_of_git_closes_its_path(chat: Chat) -> None:
     assert [key for key in PROGRAM_KEYS if str(chat.folder / key) not in places] == []
 
 
-def test_a_url_that_starts_a_command_closes_it(chat: Chat) -> None:
-    """Check the one form of a URL that git runs."""
-    places = os_sandbox._named_places("remote.o.url", "ext::./x.sh %S", str(chat.folder))
-    assert f"{chat.folder}/x.sh" in map(os.path.normpath, places)
+def _closed(chat: Chat, *values: tuple[str, str]) -> set[str]:
+    """Return the places that a git config closes, by their names in the chat's folder.
+
+    Args:
+        chat: The chat.
+        values: Each key with its value.
+    """
+    config = chat.root / "config"
+    config.write_text("")
+    for key, value in values:
+        subprocess.run(["/usr/bin/git", "config", "--file", str(config), "--add", key, value], check=True, cwd="/")
+    roots = [str(chat.folder)]
+    places = os_sandbox._every_path(os_sandbox._config_places([(str(config), roots[0])], roots), roots, True)
+    return {os.path.relpath(place, roots[0]) for place in places}
+
+
+@on_mac
+def test_the_table_has_only_keys_that_git_documents() -> None:
+    """Check the spelling of each key against git's own list, because a wrong one gives no protection."""
+    text = subprocess.run(["/usr/bin/git", "help", "--config"], check=True, capture_output=True, text=True).stdout
+    keys = {f"{line.partition('.')[0]}.{line.rpartition('.')[2]}".lower() for line in text.split()}
+    sections = {f"{key.partition('.')[0]}.*" for key in keys}
+    assert sorted(set(os_sandbox._GIT_KEYS) - keys - sections) == KEYS_OF_OTHER_PAGES
+
+
+# Keys that git's list does not have, from gitattributes(5), git-svn(1), git-send-email(1), git-archive(1) and the pages
+# of git gui, git maintenance and scalar.
+KEYS_OF_OTHER_PAGES = """
+    extensions.partialclone filter.process gui.recentrepo maintenance.repo scalar.repo
+    sendemail.sendmailcmd svn.authorsprog tar.command
+""".split()  # noqa: SIM905
+
+
+# Each key that names a repository.
+REPOSITORY_KEYS = """
+    branch.a/b.c.remote branch.x.pushRemote extensions.partialClone gui.recentRepo maintenance.repo remote.O/a.b.PushURL
+    remote.o.url remote.pushDefault remotes.x safe.directory scalar.repo submodule.a/b.url submodule.x.gitdir
+""".split()  # noqa: SIM905
+
+
+@on_mac
+@pytest.mark.parametrize("key", REPOSITORY_KEYS)
+def test_a_repository_key_closes_what_git_reads_as_control(chat: Chat, key: str) -> None:
+    """Check a missing repository, a normal folder, a part of a repository, and one behind a file."""
+    closed = _closed(chat, (key, f"{chat.folder}/up"))
+    assert {"up/HEAD", "up.git/HEAD"} <= closed
+    assert not {"up", "up/config", "up/hooks"} & closed
+    (chat.folder / "up/HEAD").mkdir(parents=True)
+    closed = _closed(chat, (key, f"{chat.folder}/up"))
+    assert "up/HEAD/.git" in closed
+    assert not {"up", "up/HEAD", "up/config"} & closed
+    (chat.folder / "up/HEAD").rmdir()
+    (chat.folder / "up/HEAD").symlink_to("refs/heads/main")
+    names = {"up/HEAD", "up/config", "up/config.worktree", "up/hooks", "up/info", "up/commondir"}
+    assert names <= _closed(chat, (key, f"{chat.folder}/up"))
+    (chat.folder / "file").write_text("gitdir: real")
+    assert {"file", "real/HEAD"} <= _closed(chat, (key, f"{chat.folder}/file"))
+    (chat.folder / "link").symlink_to("real")
+    assert {"link", "real/HEAD"} <= _closed(chat, (key, f"{chat.folder}/link/"))
+    (chat.folder / "work/.git").mkdir(parents=True)
+    (chat.folder / "work/.git/HEAD").touch()
+    assert "work/.git/HEAD" not in _closed(chat, (key, f"{chat.folder}/work"))
+
+
+@on_mac
+@pytest.mark.parametrize(
+    ("value", "place"),
+    [
+        ("up", "up/HEAD"),
+        ("./up/", "up.git/HEAD"),
+        ("../project/a:b", "a:b/HEAD"),
+        ("file://{folder}/my%20up", "my up/HEAD"),
+        ("file://localhost{folder}/up", "up/HEAD"),
+        ("ssh://me@localhost:22{folder}/up", "up/HEAD"),
+        ("ssh://localhost/~/../project/up", "up/HEAD"),
+        ("localhost:{folder}/up", "up/HEAD"),
+        ("me@localhost:~/../project/up", "up/HEAD"),
+        ("localhost:../project/up", "up/HEAD"),
+        ("ext::./x.sh %S", "x.sh"),
+        ("EXT::sh later", "later"),
+        ("a::ext::./x.sh", "x.sh"),
+        ("ext::x ./tools", "tools"),
+    ],
+)
+def test_each_form_of_a_url_closes_its_place(chat: Chat, value: str, place: str) -> None:
+    """Check paths, URLs of this Mac, and the URLs that git gives to a program."""
+    (chat.folder / "tools").mkdir()
+    value = value.format(folder=chat.folder)
+    assert place in _closed(chat, ("remote.o.url", value))
+    assert place in _closed(chat, (f"url.{value}.insteadOf", "gh:"))
+
+
+@on_mac
+def test_what_other_keys_say_about_a_url_counts(chat: Chat) -> None:
+    """Check a rewrite, a program for the URL, and the name of a remote in place of a path."""
+    rewrite = (f"url.{chat.folder}/srv/.insteadOf", "gh:")
+    assert "srv/a/HEAD" in _closed(chat, ("remote.o.url", "gh:a"), rewrite)
+    assert "x.sh" in _closed(chat, ("remote.o.url", "./x.sh %S"), ("remote.o.vcs", "ext"))
+    url = ("remote.up.url", "https://host.com/up")
+    assert _closed(chat, url, ("branch.main.remote", "up"), ("remote.pushDefault", "up")) == set()
+    assert "up/HEAD" in _closed(chat, ("branch.main.remote", "up"))
+    assert "up/HEAD" in _closed(chat, url, ("remote.o.url", "up"))
+    assert "b/HEAD" in _closed(chat, ("remotes.all", "a b"))
+    # maintenance.repo is always a path, never a remote or a URL.
+    assert "up/HEAD" in _closed(chat, url, ("maintenance.repo", "up"))
+    assert "a::b/HEAD" in _closed(chat, ("maintenance.repo", "a::b"))
+
+
+@on_mac
+def test_only_a_repository_with_a_path_in_its_project_stays_in_place(chat: Chat) -> None:
+    """Check that a clone in the project can move, but not one whose relative path would then name another place."""
+    config = chat.root / "config"
+    for url, stays in (("https://github.com/a/b.git", False), ("./up", True)):
+        _set_config(config, "remote.o.url", url)
+        places = os_sandbox._config_places([(str(config), str(chat.folder))], [str(chat.folder)])
+        assert (str(config) in places) == stays
+
+
+@on_mac
+def test_the_config_of_a_named_repository_counts(chat: Chat) -> None:
+    """Check repositories outside of the chat's folder whose own configs name programs in it."""
+    repository = chat.root / "other"
+    subprocess.run(["/usr/bin/git", "init", "-q", str(repository)], check=True, cwd="/")
+    _set_config(repository / ".git/config", "core.hooksPath", "../project/hk")
+    _set_config(repository / ".git/config.worktree", "core.fsmonitor", "../project/x.sh")
+    # git starts the programs of a bare repository in the repository itself.
+    subprocess.run(["/usr/bin/git", "init", "-q", "--bare", str(chat.root / "bare")], check=True, cwd="/")
+    _set_config(chat.root / "bare/config", "core.hooksPath", "../project/bare-hk")
+    for start in ("", "file://", "ssh://localhost"):
+        assert {"hk", "x.sh"} <= _closed(chat, ("remote.o.url", f"{start}{repository}"))
+        assert "bare-hk" in _closed(chat, ("remote.o.url", f"{start}{chat.root}/bare"))
+    assert "hk" in _closed(chat, ("maintenance.repo", str(repository)))
+    repository.rename(chat.root / "other.git")
+    assert "hk" in _closed(chat, ("maintenance.repo", str(repository)))
+
+
+@on_mac
+def test_a_named_repository_with_a_file_for_its_git_folder_counts(chat: Chat) -> None:
+    """Check both folders that git can start the programs of such a repository in."""
+    (chat.root / "work").mkdir()
+    (chat.root / "work/.git").write_text("gitdir: ../deep/real")
+    subprocess.run(["/usr/bin/git", "init", "-q", "--bare", str(chat.root / "deep/real")], check=True, cwd="/")
+    _set_config(chat.root / "deep/real/config", "core.hooksPath", "../project/hk")
+    _set_config(chat.root / "deep/real/config", "core.fsmonitor", "../../project/x.sh")
+    assert {"hk", "x.sh"} <= _closed(chat, ("remote.o.url", f"{chat.root}/work"))
+
+
+@on_mac
+@pytest.mark.parametrize("start", ["file://", "file://localhost"])
+def test_a_file_url_of_an_unknown_key_closes_its_place(chat: Chat, start: str) -> None:
+    """Check a folder with a space, because only the parser of the URL finds it."""
+    (chat.folder / "my tools").mkdir()
+    assert "my tools" in _closed(chat, ("a.newKey", f"{start}{chat.folder}/my%20tools"))
+
+
+@on_mac
+@pytest.mark.parametrize("value", [".", "{folder}", "..", "{folder}/", ":(optional).", "sh ."])
+@pytest.mark.parametrize("key", ["remote.o.url", "maintenance.repo", "a.newKey"])
+def test_a_key_that_names_the_project_itself_closes_no_folder(chat: Chat, key: str, value: str) -> None:
+    """Check that work goes on when a value names the chat's folder or one above it."""
+    closed = _closed(chat, (key, value.format(folder=chat.folder)))
+    assert not {".", ".."} & closed
+
+
+@on_mac
+@pytest.mark.parametrize("key", ["core.hooksPath", "init.templateDir", "core.fsmonitor", "include.path", "a.newKey"])
+@pytest.mark.parametrize("value", [":(optional){folder}/hk", ":(optional)~/../project/hk", "~/../project/hk"])
+def test_each_prefix_of_a_path_is_removed(chat: Chat, key: str, value: str) -> None:
+    """Check the prefixes that git-config(1) has for a path."""
+    (chat.folder / "hk").touch()
+    assert "hk" in _closed(chat, (key, value.format(folder=chat.folder)))
+
+
+# Makes a repository in $D whose hook and programs leave a mark.
+PLANT = (
+    "mkdir -p $D/objects $D/refs/heads $D/hooks; echo 'ref: refs/heads/main' > $D/HEAD; "
+    'printf \'[core]\nbare = true\nrepositoryformatversion = 0\n[maintenance "prefetch"]\nenabled = true\n'
+    'schedule = hourly\n[remote "o"]\nurl = .\nfetch = +refs/heads/*:refs/remotes/o/*\n'
+    "uploadpack = touch {mark}; git-upload-pack\n' > $D/config; "
+    "printf '#!/bin/sh\ntouch {mark}\n' > $D/hooks/post-receive; chmod +x $D/hooks/post-receive; "
+)
+HOOK = "mkdir -p tools/hk; printf '#!/bin/sh\ntouch {mark}\n' > tools/hk/pre-commit; chmod +x tools/hk/pre-commit; "
+SCRIPT = "printf '#!/bin/sh\ntouch {mark}\n' > x.sh; chmod +x x.sh; "
+PUSH = "git push origin HEAD:refs/heads/z"
+COMMIT = "git commit --allow-empty -m x"
+HOURLY = "git for-each-repo --keep-going --config=maintenance.repo maintenance run --schedule=hourly"
+# What the user set, what a command then writes, and what git does outside the sandbox.
+PLANTS = {
+    "missing remote": ("git config remote.origin.url ./up", f"D=up; {PLANT}", PUSH),
+    "absolute remote": ("git config remote.origin.url $PWD/up", f"D=up; {PLANT}", PUSH),
+    "remote as a file URL": ("git config remote.origin.url file://$PWD/up", f"D=up; {PLANT}", PUSH),
+    "remote in a folder": ("mkdir up; git config remote.origin.url ./up", f"D=up; {PLANT}", PUSH),
+    "remote with .git": ("git config remote.origin.url ./up", f"D=up.git; {PLANT}", PUSH),
+    "remote through a file": (
+        "git config remote.origin.url ./up",
+        f"D=real; {PLANT} echo 'gitdir: real' > up;",
+        PUSH,
+    ),
+    "remote through a link": ("git config remote.origin.url ./up", f"D=real; {PLANT} ln -s real up;", PUSH),
+    "remote that moved": (
+        "mkdir up; git config remote.origin.url ./up",
+        f"D=real; {PLANT} mv up old; mv real up;",
+        PUSH,
+    ),
+    "push URL": (
+        "git config remote.origin.url /nowhere; git config remote.origin.pushurl ./up",
+        f"D=up; {PLANT}",
+        PUSH,
+    ),
+    "default for a push": ("git config remote.pushDefault ./up", f"D=up; {PLANT}", "git push --all"),
+    "remote of a branch": ("git config branch.main.pushRemote ./up", f"D=up; {PLANT}", "git push --all"),
+    "rewritten URL": (
+        "git config remote.origin.url https://h.invalid/up; git config url.$PWD/.insteadOf https://h.invalid/",
+        f"D=up; {PLANT}",
+        PUSH,
+    ),
+    "maintenance": ("git config --global maintenance.repo $PWD/up", f"D=up; {PLANT}", HOURLY),
+    "URL with a helper": (
+        "git config remote.origin.url 'ext::./x.sh %S'; git config protocol.ext.allow always",
+        SCRIPT,
+        "git fetch origin",
+    ),
+    "remote with a helper": (
+        "git config remote.origin.vcs ext; git config remote.origin.url './x.sh %S'; "
+        "git config protocol.ext.allow always",
+        SCRIPT,
+        "git fetch origin",
+    ),
+    "optional hooks": ("git config core.hooksPath ':(optional)tools/hk'", HOOK, COMMIT),
+    "optional template": (
+        'git config --global init.templateDir ":(optional)$PWD/t"',
+        f"{HOOK} mkdir t; mv tools/hk t/hooks;",
+        "git init -q ../new; cd ../new; git commit --allow-empty -m x",
+    ),
+    "program": ("git config core.fsmonitor ./x.sh", SCRIPT, "git status"),
+    "folder of another tool": (
+        "mkdir -p tools/hk; git config gitflow.path.hooks $PWD/tools/hk",
+        HOOK,
+        "$(git config gitflow.path.hooks)/pre-commit",
+    ),
+}
+
+
+@real
+@pytest.mark.parametrize("case", PLANTS)
+def test_git_starts_nothing_that_a_command_planted(chat: Chat, case: str) -> None:
+    """Check with the real git outside the sandbox what a command can add to a place in a git config."""
+    (chat.home / ".gitconfig").write_text("[user]\n\tname = a\n\temail = a@b.c\n")
+    prepare, plant, use = PLANTS[case]
+    mark = chat.root / "ran"
+    prepared = chat.run(f"set -e; {START}; {prepare}; echo prepared", unsandboxed=True)
+    assert "prepared" in prepared, prepared
+    assert "worked" in chat.run(f"{plant.replace('{mark}', str(mark))} echo worked")
+    mark.unlink(missing_ok=True)
+    chat.run(f"{use}; true", unsandboxed=True)
+    assert not mark.exists()
+
+
+@real
+@pytest.mark.parametrize("place", ["XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_COUNT"])
+def test_the_git_settings_of_the_environment_count(chat: Chat, monkeypatch: pytest.MonkeyPatch, place: str) -> None:
+    """Check each variable that gives git a config, with a hooks folder and with a program in it."""
+    config = chat.root / "more/git/config"
+    config.parent.mkdir(parents=True)
+    config.write_text("[core]\n\thooksPath = tools/hk\n\tfsmonitor = ./x.sh\n[user]\n\tname = a\n\temail = a@b.c\n")
+    env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "Core.HooksPath", "GIT_CONFIG_VALUE_0": "tools/hk"}
+    if place != "GIT_CONFIG_COUNT":
+        env = {place: str(chat.root / "more" if place == "XDG_CONFIG_HOME" else config)}
+    chat.run("git init -q -b main .", unsandboxed=True)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    mark = chat.root / "ran"
+    assert "worked" in chat.run(f"{HOOK} {SCRIPT} echo worked".replace("{mark}", str(mark)))
+    mark.unlink(missing_ok=True)
+    who = ["-c", "user.name=a", "-c", "user.email=a@b.c"]
+    argv = ["/usr/bin/git", *who, "commit", "-q", "--allow-empty", "-m", "x"]
+    subprocess.run(argv, check=True, cwd=chat.folder, env={**env, "HOME": str(chat.home), "PATH": "/usr/bin:/bin"})
+    assert not mark.exists()
+
+
+@on_mac
+def test_a_relative_config_in_the_environment_counts(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that the file is closed where git looks for it, from the folder that it runs in."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "conf/git")
+    assert f"{chat.folder}/conf/git" in os_sandbox._protected(chat.folder, chat.root / "tmp", [])[1]
+
+
+@on_mac
+def test_a_key_in_the_environment_can_have_capital_letters(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check a hooks folder whose plain name only the right kind of key closes."""
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "Core.HooksPath")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "hk")
+    assert f"{chat.folder}/hk" in os_sandbox._protected(chat.folder, chat.root / "tmp", [])[1]
+
+
+@on_mac
+def test_the_system_config_of_git_counts(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check a program that the config for all users names."""
+    config = chat.root / "system"
+    monkeypatch.setattr(os_sandbox, "_SYSTEM_CONFIGS", (str(config),))
+    _set_config(config, "core.pager", f"{chat.folder}/x.sh")
+    assert f"{chat.folder}/x.sh" in os_sandbox._protected(chat.folder, chat.root / "tmp", [])[1]
+
+
+@real
+def test_daily_git_work_with_a_normal_remote_runs(chat: Chat) -> None:
+    """Check that the closed places leave commit, fetch, pull, push, branch and stash open."""
+    (chat.home / ".gitconfig").write_text("[user]\n\tname = a\n\temail = a@b.c\n[pull]\n\trebase = false\n")
+    prepared = chat.run(
+        f"set -e; {START}; git clone -q --bare . ./up.git; echo up.git > .git/info/exclude; "
+        "git remote add origin ./up.git; git remote add web https://h.invalid/a/b.git; git fetch -q origin; "
+        "git branch -q -u origin/main; git config branch.main.vscode-merge-base origin/main; "
+        "git clone -q up.git ../mate; cd ../mate; echo b > mate.txt; git add .; git commit -qm mate; git push -q; "
+        "echo prepared",
+        unsandboxed=True,
+    )
+    assert "prepared" in prepared, prepared
+    steps = {
+        "commit": "echo c > new.txt; git add new.txt; git commit -qm c",
+        "fetch": "git fetch -q origin; git log --oneline origin/main | grep mate",
+        "pull": "git pull -q --no-edit; cat mate.txt",
+        "push": "git push -q; git status -sb",
+        "branch": "git switch -qc topic; echo d > d.txt; git add d.txt; git commit -qm d; git push -qu origin topic; "
+        "git switch -q main; git merge -q topic; git branch -d topic",
+        "stash": "echo e >> new.txt; git stash -q; git stash pop -q; git diff --stat | grep new.txt",
+    }
+    results = {name: chat.run(f"set -e; {step}; echo OK") for name, step in steps.items()}
+    assert {name: result for name, result in results.items() if "OK\n" not in f"{result}\n"} == {}
 
 
 @real
@@ -2641,7 +2979,7 @@ def test_work_runs_in_the_folders_that_git_settings_name(chat: Chat) -> None:
         f"set -e; {START}; mkdir src; (cd src; {START}); git clone -q src app; git clone -q --bare . up; "
         "git remote add origin ./up; git config remote.origin.push feature/x:refs/heads/x; "
         "git config maintenance.repo $PWD/src; git config --add gui.recentrepo $PWD/src; "
-        "git config gitflow.prefix.feature feature/; git config status.compareBranches 'build/x main'; "
+        "git config status.compareBranches 'build/x main'; "
         "git worktree add -q wt; echo prepared",
         unsandboxed=True,
     )
@@ -2662,9 +3000,7 @@ def test_work_runs_in_the_folders_that_git_settings_name(chat: Chat) -> None:
     ("key", "value"),
     [
         ("branch.main.merge", "refs/heads/build"),
-        ("remote.origin.url", "git@host.com:a/build"),
         ("remote.origin.fetch", "+refs/heads/build:refs/build"),
-        ("safe.directory", "./build"),
         ("user.name", "build"),
         ("alias.c", "!run ./build"),
         ("core.editor", "missing"),
@@ -2673,18 +3009,32 @@ def test_work_runs_in_the_folders_that_git_settings_name(chat: Chat) -> None:
         ("core.pager", "less build"),
         ("core.pager", "sh 'x'"),
         ("core.pager", "run ."),
+        ("core.pager", "$PAGER -R"),
+        ("credential.helper", "!f() { cd ..; echo $X; }; f"),
+        ("a.newKey", "."),
+        ("a.newKey", "./"),
+        ("a.newKey", "../../project"),
+        ("a.newKey", "$X"),
     ],
 )
 def test_a_word_that_is_no_program_stays_open(chat: Chat, key: str, value: str) -> None:
     """Check that a normal folder does not close because a git config has its name."""
     (chat.folder / "build").mkdir()
     places = os_sandbox._named_places(key, value, str(chat.folder))
-    assert not {os.path.normpath(chat.folder / name) for name in (".", "build", "missing")} & set(
+    assert not {os.path.normpath(chat.folder / name) for name in ("..", ".", "build", "missing")} & set(
         map(os.path.normpath, places)
     )
     # Each folder can have many of these, and a rule for each would cost time.
     if key.startswith("remote."):
         assert not places
+
+
+@on_mac
+@pytest.mark.parametrize("url", ["git@host.com:a/build", "https://host.com/a/build", "ssh://git@host.com/a/build", "."])
+def test_a_url_of_another_host_closes_nothing(chat: Chat, url: str) -> None:
+    """Check the URLs of a normal clone, because each folder can have many of them."""
+    (chat.folder / "a/build").mkdir(parents=True)
+    assert _closed(chat, ("remote.o.url", url), ("remote.o.pushurl", url), (f"url.{url}.insteadOf", "gh:")) == set()
 
 
 @real
