@@ -348,9 +348,10 @@ A manual hold on a change or on a promotion still stops it.
     check.
   `backend-run-once`, which is part of `just ci`, covers the shard-coverage
   step.
-- The `desktop` gate (`desktop.yml`) is not a Dagger check, because it
-  builds the macOS app. Run it by hand on a Mac when the batch head changes
-  `desktop/**`, `frontend/src/shared/ui/wordmark-alphabet.ts` or
+- `just ci` runs the desktop typecheck and unit tests (`desktop-unit`). The
+  other steps of the `desktop` gate (`desktop.yml`) are not a Dagger check,
+  because they build the macOS app. Run the gate by hand on a Mac when the
+  batch head changes `desktop/**`, `frontend/src/shared/ui/wordmark-alphabet.ts` or
   `desktop.yml`. Also run it when the promotion head changes `desktop/**`,
   `backend/**`, `frontend/**` or `desktop.yml`: the app bundles the backend
   and the frontend build, as the old push-to-`main` run checked.
@@ -358,7 +359,8 @@ A manual hold on a change or on a promotion still stops it.
      (`docker buildx create --use --driver docker-container`). Build the
      sandbox image: `node desktop/scripts/build-sandbox-image.mjs <dir>`.
   2. In `desktop/`, run `npm ci --no-audit --no-fund`, `npm run typecheck`
-     and `npm test`.
+     and `npm test`. On a Mac this also runs the tests of macOS commands,
+     which skip in `just ci`.
   3. Run `npm run build:mac` with `CSC_IDENTITY_AUTO_DISCOVERY=false` and
      `SKYNET_SANDBOX_IMAGE_DIR=<dir>`.
   4. Run the bundled Pi and signature steps of the `desktop.yml` job, with

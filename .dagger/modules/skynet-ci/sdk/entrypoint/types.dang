@@ -36,7 +36,12 @@ type ModuleTypes {
         )
         .withFunction(
           function("backend_gates", typeDef.withOptional(true).withKind(TypeDefKind.VOID_KIND))
-            .withDescription("Run ruff, ty, the terraform script tests, requirements sync, Postgres, .agents, SLO and module tests.\n\nRaises:\n    RuntimeError: One or more of the gates failed.")
+            .withDescription("Run ruff, ty, the terraform script tests, requirements sync, .agents, unit, root-only and module tests.\n\nRaises:\n    RuntimeError: One or more of the gates failed.")
+            .withCheck
+        )
+        .withFunction(
+          function("backend_postgres", typeDef.withOptional(true).withKind(TypeDefKind.VOID_KIND))
+            .withDescription("Run each core test file that names a test database, in two groups with one server each.\n\nThe core shards have no database, so these tests skip there. grep picks\nup new files. backend/required_tests.py fails a database test that this\ngrep does not find.\n\nRaises:\n    RuntimeError: One or both of the groups failed.")
             .withCheck
         )
         .withFunction(
@@ -52,6 +57,11 @@ type ModuleTypes {
         .withFunction(
           function("collected", typeDef.withObject("File"))
             .withDescription("Return the full core collection that the shard coverage gate compares against.")
+        )
+        .withFunction(
+          function("desktop_unit", typeDef.withOptional(true).withKind(TypeDefKind.VOID_KIND))
+            .withDescription("Run the TypeScript check and the unit tests of the Mac app.\n\nThey need no Mac: only the app build and its signature do. The tests of\nmacOS commands skip here.")
+            .withCheck
         )
         .withFunction(
           function("dispatched", typeDef.withObject("File"))
@@ -75,7 +85,7 @@ type ModuleTypes {
         )
         .withFunction(
           function("frontend_unit", typeDef.withOptional(true).withKind(TypeDefKind.VOID_KIND))
-            .withDescription("Run the frontend unit tests.")
+            .withDescription("Run the frontend unit tests. ``usercontent_browser`` runs the three that skip here.")
             .withCheck
         )
         .withFunction(
@@ -96,6 +106,11 @@ type ModuleTypes {
           function("summary", typeDef.withKind(TypeDefKind.STRING_KIND))
             .withDescription("Return the pytest output of one core shard, also when tests failed.\n\nCI prints this after ``dagger check`` ran the same shard, so the\nengine serves it from cache. The log shows the failed tests, the\ncounts and the skip reasons.\n\nArgs:\n    shard: The zero-based shard index.\n\nReturns:\n    The stdout of the shard, then its stderr when it is not empty.\n    A failure before collection (for example a conftest import\n    error) writes its cause only to stderr.")
             .withArg("shard", typeDef.withKind(TypeDefKind.INTEGER_KIND))
+        )
+        .withFunction(
+          function("usercontent_browser", typeDef.withOptional(true).withKind(TypeDefKind.VOID_KIND))
+            .withDescription("Attack the user content host page in a real Chromium. The page needs no npm packages.")
+            .withCheck
         )
         .withConstructor(
           function("", typeDef.withObject("SkynetCi"))
