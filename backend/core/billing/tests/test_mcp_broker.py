@@ -6,12 +6,13 @@ import asyncio
 import json
 import socket
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import httpx
 import pytest
 from mcp import types
+from mcp.shared.exceptions import McpError
 
 from core.billing import mcp_broker
 from core.billing.signals import BudgetReached
@@ -420,26 +421,174 @@ def test_only_the_allowed_methods_pass_before_any_work(remote: list[httpx.Reques
     assert remote == []
 
 
+def _answering(
+    monkeypatch: pytest.MonkeyPatch,
+    call: Callable[[Any], httpx.Response],
+    stream: int = 405,
+    initialized: int = 202,
+    later_lists: int = 200,
+) -> tuple[mcp_broker.McpToolsBroker, list[str]]:
+    """Build a broker against a server with a chosen answer to the tool call.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+        call: Builds the answer to ``tools/call`` from the request id.
+        stream: The status of the session's event stream.
+        initialized: The status of the ``notifications/initialized`` answer.
+        later_lists: The status of a ``tools/list`` that follows the call.
+
+    Returns:
+        The broker, and the methods that reached the server in order.
+    """
+    seen: list[str] = []
+    streamed = asyncio.Event()
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        """Answer one request; the call waits until the event stream got its answer."""
+        if request.method != "POST":
+            seen.append(request.method)
+            streamed.set()
+            return httpx.Response(stream if request.method == "GET" else 200)
+        body = json.loads(request.content)
+        method = body["method"]
+        seen.append(method)
+        if method == "notifications/initialized":
+            return httpx.Response(initialized)
+        result: dict[str, Any] = {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}
+        if method == "initialize":
+            result = {
+                "protocolVersion": types.LATEST_PROTOCOL_VERSION,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "answering", "version": "1"},
+            }
+        elif method == "tools/call":
+            await asyncio.wait_for(streamed.wait(), 5)
+            return call(body["id"])
+        elif "tools/call" in seen and later_lists != 200:
+            return httpx.Response(later_lists)
+        answer = {"jsonrpc": "2.0", "id": body["id"], "result": result}
+        return httpx.Response(200, headers={"mcp-session-id": "s-1"}, json=answer)
+
+    monkeypatch.setattr(
+        mcp_broker.socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("8.8.8.8", 443))],
+    )
+    monkeypatch.setattr(mcp_broker.httpx, "AsyncHTTPTransport", lambda **_kwargs: httpx.MockTransport(respond))
+    broker = mcp_broker.McpToolsBroker(
+        "https://tools.example/mcp", check_admission=lambda: None, token_source=lambda: "parent-only-secret"
+    )
+    return broker, seen
+
+
+_CALL = {"name": "echo", "arguments": {"value": "x"}}
+
+
+@pytest.mark.parametrize(
+    ("servers", "expected"),
+    [
+        ({"stream": 401}, mcp_broker.McpNoAnswerError),
+        ({"stream": 403}, mcp_broker.McpNoAnswerError),
+        ({"call": lambda _id: httpx.Response(401)}, mcp_broker.McpEndpointAuthError),
+        ({"stream": 401, "call": lambda _id: httpx.Response(403)}, mcp_broker.McpEndpointAuthError),
+        ({"initialized": 401}, mcp_broker.McpEndpointAuthError),
+    ],
+    ids=["stream-401", "stream-403", "call-401", "stream-and-call", "before-the-call"],
+)
+def test_after_a_call_left_only_its_own_refusal_reads_as_a_refused_sign_in(
+    monkeypatch: pytest.MonkeyPatch, servers: dict[str, Any], expected: type[Exception]
+) -> None:
+    """A 401 to another request of the session says nothing about a call that may have run."""
+    page = {"call": lambda _id: httpx.Response(200, headers={"Content-Type": "text/html"}, text="<html></html>")}
+    options: dict[str, Any] = {**page, **servers}
+    broker, seen = _answering(monkeypatch, **options)
+    # Without the roster the call is the first request of its own session.
+    broker._tool_names = {"echo"}
+
+    with pytest.raises(ValueError) as raised:
+        broker._run_request("tools/call", _CALL)
+
+    assert type(raised.value) is expected
+    assert seen.count("tools/call") == (0 if "initialized" in servers else 1)
+
+
+def test_nothing_after_a_call_can_lose_its_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The broker sends no request that could fail between the tool's result and the caller."""
+    result = {"content": [{"type": "text", "text": "created"}], "isError": False}
+    broker, seen = _answering(
+        monkeypatch,
+        lambda identity: httpx.Response(200, json={"jsonrpc": "2.0", "id": identity, "result": result}),
+        later_lists=401,
+    )
+    broker._tool_names = {"echo"}
+
+    assert broker._run_request("tools/call", _CALL)["content"][0]["text"] == "created"
+    assert "tools/list" not in seen
+
+
+@pytest.mark.parametrize(
+    ("message", "words"),
+    [
+        ("field title is required", "field title is required"),
+        ("bad token parent-only-secret", "bad token [REDACTED]"),
+        ("bad token parent-only\u200b-secret", "bad token [REDACTED]"),
+        ("sent Authorization: Bearer abcdef123456 here", "sent Authorization: Bearer [REDACTED] here"),
+        ("mac skyl_at_abc-DEF_1", "mac [REDACTED]"),
+        ('a "quoted"\n\tline\u202e end\x00', "a 'quoted' line end"),
+        ("x" * 400, "x" * 300 + "…"),
+    ],
+    ids=["plain", "token", "split-token", "bearer", "desktop-token", "control", "long"],
+)
+def test_a_server_error_keeps_its_own_safe_words(monkeypatch: pytest.MonkeyPatch, message: str, words: str) -> None:
+    """The caller reads why the server refused, with no credential and no hidden character."""
+    error = {"code": -32602, "message": message}
+    broker, _ = _answering(
+        monkeypatch, lambda identity: httpx.Response(200, json={"jsonrpc": "2.0", "id": identity, "error": error})
+    )
+
+    with pytest.raises(mcp_broker.McpServerError) as raised:
+        broker._run_request("tools/call", _CALL)
+
+    assert raised.value.words == words
+    assert f'"{words}"' in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [
+        (408, "Timed out while waiting for response to CallToolRequest. Waited 1.0 seconds."),
+        (32600, "Session terminated"),
+        (-32000, "Connection closed"),
+        (-32603, str(mcp_broker.McpNoAnswerError())),
+        (-32602, " \u200b"),
+    ],
+    ids=["timeout", "gone", "closed", "proxy", "blank"],
+)
+def test_an_error_that_the_server_did_not_word_is_no_answer(code: int, message: str) -> None:
+    """The SDK's own errors, and the proxy's relayed one, are never quoted as the server's words."""
+    assert mcp_broker.server_words(McpError(types.ErrorData(code=code, message=message)), ()) == ""
+
+
 def test_a_tool_call_shares_one_deadline_with_its_roster_listing(
     remote: list[httpx.Request],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Stop a tools/call at one total deadline when its roster listing used part of it."""
     original_list = mcp_broker.ClientSession.list_tools
-    original_call = mcp_broker.ClientSession.call_tool
+    original_call = mcp_broker.call_tool_once
 
     async def slow_list(self: Any) -> Any:
         """List the tools after most of the deadline passes."""
         await asyncio.sleep(0.9)
         return await original_list(self)
 
-    async def slow_call(self: Any, *args: Any, **kwargs: Any) -> Any:
+    async def slow_call(*args: Any) -> Any:
         """Call the tool after a wait shorter than the deadline."""
         await asyncio.sleep(0.9)
-        return await original_call(self, *args, **kwargs)
+        return await original_call(*args)
 
     monkeypatch.setattr(mcp_broker.ClientSession, "list_tools", slow_list)
-    monkeypatch.setattr(mcp_broker.ClientSession, "call_tool", slow_call)
+    monkeypatch.setattr(mcp_broker, "call_tool_once", slow_call)
     broker = mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: None, deadline_seconds=1.0)
 
     started = time.monotonic()

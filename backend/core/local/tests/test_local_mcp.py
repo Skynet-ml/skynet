@@ -85,7 +85,7 @@ ERROR_SERVER = textwrap.dedent(
             schema = {"type": "object", "properties": {}}
             answer["result"] = {"tools": [{"name": name, "inputSchema": schema} for name in ("pid", "fail")]}
         elif method == "tools/call" and message["params"]["name"] == "fail":
-            answer["error"] = {"code": -32000, "message": "busy"}
+            answer["error"] = {"code": -32000, "message": "busy with " + str(os.environ.get("NOTES_KEY"))}
         else:
             answer["result"] = {"content": [{"type": "text", "text": str(os.getpid())}]}
         print(json.dumps(answer), flush=True)
@@ -583,18 +583,27 @@ def test_a_stdio_server_that_fails_to_start_waits_for_the_backoff(
 def test_a_json_rpc_error_from_a_live_stdio_server_keeps_the_server(
     tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A JSON-RPC error with code -32000 fails only that call; the same server answers the next one."""
+    """A JSON-RPC error with code -32000 fails only that call, in the server's words without its secrets."""
     script = tmp_path / "error_server.py"
     script.write_text(ERROR_SERVER)
-    manager = _manager(tmp_path, security)
-    manager.add_server({"name": "error", "type": "stdio", "command": sys.executable, "args": [str(script)]})
+    manager = _manager(tmp_path, security, environ={"NOTES_KEY": "fake-value-of-the-key"})
+    manager.add_server(
+        {
+            "name": "error",
+            "type": "stdio",
+            "command": sys.executable,
+            "args": [str(script)],
+            "env": ["NOTES_KEY"],
+        }
+    )
     broker = manager.run_broker("error", check_admission=lambda: None, authorize_tool=None)
     assert isinstance(broker, local_mcp.LocalStdioBroker)
     starts = _counted_starts(monkeypatch)
     try:
         first = broker._run_request("tools/call", {"name": "pid"})["content"][0]["text"]
-        with pytest.raises(ValueError, match="could not complete"):
+        with pytest.raises(mcp_broker.McpServerError) as raised:
             broker._run_request("tools/call", {"name": "fail"})
+        assert raised.value.words == "busy with [REDACTED]"
         assert broker._run_request("tools/call", {"name": "pid"})["content"][0]["text"] == first
         assert len(starts) == 1
     finally:

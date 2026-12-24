@@ -67,6 +67,7 @@ from ...billing.mcp_broker import (
     DEFAULT_TIMEOUT_SECONDS,
     McpEndpointAuthError,
     McpNoAnswerError,
+    McpServerError,
     McpToolRefusalError,
     McpToolsBroker,
 )
@@ -527,19 +528,46 @@ def _auth_failure(result: Mapping[str, Any]) -> Mapping[str, Any] | None:
     return failure if isinstance(failure, Mapping) else None
 
 
-def _ask_first(connection: Connection, name: str) -> RuntimeError:
-    """Build the error of a call that ran without a card but now needs one.
+def _check_mode(approvals: dict[str, str], gate: str, mode: str, connector: str, tool: str) -> None:
+    """Stop a call that ran without a card when its tool now needs one.
+
+    Every cause comes here: the user or the server changed something, or the
+    modes cannot be read. The text names no cause, because no caller knows it.
+
+    Args:
+        approvals: The turn's approval modes, by chat tool name.
+        gate: The chat tool whose approval covers the call.
+        mode: The mode that applies now.
+        connector: The connector name.
+        tool: The tool name on the server.
+
+    Raises:
+        RuntimeError: When the call must ask first; the agent calls the tool
+            again and the chat then asks.
+    """
+    if mode == _AUTO or approvals.get(gate, _AUTO) != _AUTO:
+        return
+    approvals[gate] = mode
+    raise RuntimeError(
+        f"approval_required: the tool {tool} of the connector {connector} now asks first. "
+        "Call it again to ask the user."
+    )
+
+
+def _server_error(connection: Connection, name: str, words: str) -> str:
+    """Quote the error a server answered a call with.
 
     Args:
         connection: The connection.
         name: The tool name on the server.
+        words: The server's own words, already safe to show.
 
     Returns:
-        The error; the agent calls the tool again and the chat then asks.
+        The error text; it does not say that nothing ran, because the server can fail half-way.
     """
-    return RuntimeError(
-        f"approval_required: the tool {name} of the connector {connection.name} now asks first. "
-        "Call it again to ask the user."
+    return (
+        f"The connector {connection.name} answered the tool {name} with an error. The server's own words: "
+        f'"{words}". The call may have run. Check what changed before you call it again.'
     )
 
 
@@ -624,10 +652,7 @@ def _check_local_mode(connection: Connection, name: str, approvals: dict[str, st
     if connection.name not in manager.run_server_names():
         raise RuntimeError(_off(connection))
     mode = tool_approval_mode(manager.tool_approvals(connection.name), name)
-    chat_name = tool_name(connection.name, name)
-    if approvals.get(chat_name, _AUTO) == _AUTO and mode != _AUTO:
-        approvals[chat_name] = mode
-        raise _ask_first(connection, name)
+    _check_mode(approvals, tool_name(connection.name, name), mode, connection.name, name)
 
 
 def _call_result(
@@ -665,9 +690,7 @@ def _call_result(
         mode = _current_mode(username, connection.name, name)
         if mode is None:
             raise RuntimeError(_off(connection))
-        if approvals.get(chat_name, _AUTO) == _AUTO and mode != _AUTO:
-            approvals[chat_name] = mode
-            raise _ask_first(connection, name)
+        _check_mode(approvals, chat_name, mode, connection.name, name)
     if connection.kind == KIND_LOCAL:
         _check_local_mode(connection, name, approvals)
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
@@ -678,7 +701,10 @@ def _call_result(
     except McpToolRefusalError as error:
         if error.reason in _AUTH_REASONS:
             raise RuntimeError(_reconnect_message(connection)) from error
-        raise RuntimeError(f"The connector {connection.name} refused the call: {error.reason}.") from error
+        if connection.through_proxy:
+            raise RuntimeError(f"The connector {connection.name} refused the call: {error.reason}.") from error
+        # Only the hosted proxy refuses before the tool runs; another server can name any reason after it.
+        raise RuntimeError(_server_error(connection, name, error.words or error.reason)) from error
     except DatasetCredentialError as error:
         raise RuntimeError(_credential_message(connection.name)) from error
     except McpEndpointAuthError as error:
@@ -692,6 +718,8 @@ def _call_result(
         if error.code in _NEEDS_AUTH_CODES:
             raise RuntimeError(_reconnect_message(connection)) from error
         raise RuntimeError(error.message) from error
+    except McpServerError as error:
+        raise RuntimeError(_server_error(connection, name, error.words)) from error
     except McpNoAnswerError as error:
         raise RuntimeError(
             f"The connector {connection.name} gave no readable answer for the tool {name}. The call may have run, "
@@ -704,9 +732,9 @@ def _call_result(
                 f"approval_required: the Skynet account did not accept the approval for the tool {name} of the "
                 f"connector {connection.name}. Nothing ran. Call it again to ask the user."
             )
-        # The user changed the mode, or the server changed its annotations, after the turn listed the tool.
-        approvals[chat_name] = mark[1] if mark[1] != _AUTO else LEGACY_TOOL_APPROVAL
-        raise _ask_first(connection, name)
+        # The proxy did not run the call, so it must ask now, whatever mode the turn listed.
+        approvals.pop(chat_name, None)
+        _check_mode(approvals, chat_name, mark[1] if mark[1] != _AUTO else LEGACY_TOOL_APPROVAL, connection.name, name)
     result = json.loads(answer.body).get("result") or {}
     if _auth_failure(result) is not None:
         raise RuntimeError(_reconnect_message(connection))
@@ -1066,12 +1094,7 @@ def _vault_gate(
     removed = listed and connections is not None and not any(_provider(c) == provider for c in connections)
     if modes is None or removed:
         raise RuntimeError(f"The connector {provider} is off or removed. Do not call its tools.")
-    if approvals.get(gate, _AUTO) == _AUTO and modes[tool] != _AUTO:
-        approvals[gate] = modes[tool]
-        raise RuntimeError(
-            f"approval_required: the user changed the tool {tool} of the connector {provider} "
-            "to ask first. Call it again to ask the user."
-        )
+    _check_mode(approvals, gate, modes[tool], provider, tool)
 
 
 def _vault_call(

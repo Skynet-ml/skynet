@@ -70,7 +70,9 @@ from ...billing.mcp_broker import (
     EndpointResolutionError,
     McpEndpointAuthError,
     McpNoAnswerError,
+    McpServerError,
     McpToolBlockedError,
+    McpToolRefusalError,
     McpToolsBroker,
 )
 from ...billing.mcp_oauth_client import (
@@ -577,6 +579,9 @@ def _failed(identity: Any, view: ConnectionView, error: ValueError) -> Response:
     # such as a pydantic validation error, can quote the server's answer.
     known = type(error) in (ValueError, EndpointResolutionError, McpNoAnswerError)
     text = str(error) if known else "The MCP server could not complete the request."
+    if isinstance(error, McpServerError | McpToolRefusalError) and error.words:
+        # The broker already made the server's words safe. The reason stays out: only the proxy names one.
+        text = error.words
     logger.warning("The MCP proxy call for connection %s failed: %s", view.id, type(error).__name__)
     return _reply(identity, error=_error(_INTERNAL_ERROR, text))
 

@@ -21,7 +21,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import McpError
 
 from .budgets import BudgetError
-from .credential_safety import credential_fragments, redact_secret_value
+from .credential_safety import credential_fragments, redact_secret_value, safe_server_words
 from .model_dispatch import ModelHTTPResult
 from .runtime import UsagePendingError
 from .signals import BudgetReached
@@ -63,12 +63,32 @@ class McpEndpointAuthError(ValueError):
         self.insufficient_scope = insufficient_scope
 
 
+_NO_ANSWER = "The selected MCP endpoint could not complete the tool request."
+
+
 class McpNoAnswerError(ValueError):
     """The endpoint gave no readable answer, so a tool call that left may have run."""
 
-    def __init__(self) -> None:
-        """Set the message, which holds no detail of the endpoint."""
-        super().__init__("The selected MCP endpoint could not complete the tool request.")
+    def __init__(self, message: str = _NO_ANSWER) -> None:
+        """Set the message, which by default holds no detail of the endpoint.
+
+        Args:
+            message: The message.
+        """
+        super().__init__(message)
+
+
+class McpServerError(McpNoAnswerError):
+    """The server answered with a JSON-RPC error; a tool call may still have run before it."""
+
+    def __init__(self, words: str) -> None:
+        """Keep the server's own words.
+
+        Args:
+            words: The error message, already safe to show.
+        """
+        super().__init__(f'The MCP server answered with an error: "{words}"')
+        self.words = words
 
 
 class McpToolRefusalError(ValueError):
@@ -78,16 +98,18 @@ class McpToolRefusalError(ValueError):
     sign-in or a tool needs an approval, so the caller can tell the user.
     """
 
-    def __init__(self, reason: str, data: Mapping[str, Any]) -> None:
+    def __init__(self, reason: str, data: Mapping[str, Any], words: str = "") -> None:
         """Keep the reason and the error data, with a token-free message.
 
         Args:
             reason: The refusal reason, such as ``reauthentication_required``.
             data: The JSON-RPC error data.
+            words: The error message, already safe to show.
         """
         super().__init__(f"The MCP endpoint refused the request: {reason}.")
         self.reason = reason
         self.data = dict(data)
+        self.words = words
 
 
 class McpToolBlockedError(ValueError):
@@ -96,6 +118,64 @@ class McpToolBlockedError(ValueError):
     A tool approval gate raises it; the broker answers the call with the
     message as a tool error and never calls the endpoint.
     """
+
+
+def server_words(error: McpError, fragments: tuple[str, ...]) -> str:
+    """Read what the server itself said in a JSON-RPC error.
+
+    Args:
+        error: The error that the MCP SDK raised.
+        fragments: The credentials to remove.
+
+    Returns:
+        The safe words, or an empty string when the server gave no error of its own.
+    """
+    code, message = error.error.code, error.error.message
+    # The SDK raises the same type for its own read timeout, a 404 answer and a closed stream.
+    if (
+        code == httpx.codes.REQUEST_TIMEOUT
+        or (code, message) in {(32600, "Session terminated"), (types.CONNECTION_CLOSED, "Connection closed")}
+        # The hosted proxy relays this sentence when the server behind it gave no answer.
+        or message == _NO_ANSWER
+    ):
+        return ""
+    return safe_server_words(message, fragments)
+
+
+async def call_tool_once(session: ClientSession, params: Mapping[str, Any]) -> types.CallToolResult:
+    """Send one ``tools/call`` and nothing after it.
+
+    ``ClientSession.call_tool`` lists the tools after the call to check the
+    result's schema. When that request fails, for example with a 401, the result
+    of a call that ran is lost and the failure looks like a refused call.
+
+    Args:
+        session: The initialized session.
+        params: The call params.
+
+    Returns:
+        The tool's result.
+    """
+    request = types.CallToolRequest(
+        params=types.CallToolRequestParams(name=str(params["name"]), arguments=dict(params.get("arguments") or {}))
+    )
+    return await session.send_request(types.ClientRequest(request), types.CallToolResult)
+
+
+def _rpc_method(request: httpx.Request) -> str:
+    """Read the MCP method of one HTTP request of a session.
+
+    Args:
+        request: The request.
+
+    Returns:
+        The JSON-RPC method, or an empty string for a request without one, such as the event stream.
+    """
+    try:
+        body = json.loads(request.content)
+    except (ValueError, httpx.RequestNotRead):
+        return ""
+    return str(body.get("method") or "") if isinstance(body, dict) else ""
 
 
 def _pinned_address(url: str, allow_private: bool, *, label: str = "MCP endpoint") -> str:
@@ -321,6 +401,7 @@ class McpToolsBroker:
         credentials: tuple[dict[str, str] | None, tuple[str, ...]] | None = None,
         expires: float | None = None,
         refusals: list[httpx.Response] | None = None,
+        posted: list[str] | None = None,
     ) -> dict[str, Any]:
         """Execute an original MCP operation over the same fresh-session semantics as ReAct.
 
@@ -331,6 +412,7 @@ class McpToolsBroker:
             credentials: Request headers and redactions; defaults to the fixed ones.
             expires: The ``time.monotonic()`` end of the dispatch's total deadline, or ``None``.
             refusals: A list that collects every 401 or 403 answer of the session.
+            posted: A list that collects the MCP method of every request that leaves.
 
         Returns:
             The redacted protocol result.
@@ -358,6 +440,17 @@ class McpToolsBroker:
             # 401 to ``notifications/initialized`` after an anonymous
             # ``initialize``; only the broken stream reaches the caller.
             client.event_hooks["response"].append(record)
+        if posted is not None:
+
+            async def leave(request: httpx.Request) -> None:
+                """Keep the method of a request that is about to leave.
+
+                Args:
+                    request: One request of the session.
+                """
+                posted.append(_rpc_method(request))
+
+            client.event_hooks["request"].append(leave)
         # The httpx timeout is per read, so a server that drips bytes could hold
         # the caller's thread without end; the optional total deadline stops it
         # (SKY-1233). With a deadline, the SDK's own close-time DELETE would run
@@ -382,7 +475,7 @@ class McpToolsBroker:
                 else:
                     if call is not None:
                         call.sent = True
-                    result = await session.call_tool(params["name"], arguments=dict(params.get("arguments") or {}))
+                    result = await call_tool_once(session, params)
                 session_id = sid() if deadline is not None else None
             await self._end_session(client, session_id, str(initialized.protocolVersion))
         return redact_secret_value(
@@ -449,13 +542,15 @@ class McpToolsBroker:
             McpEndpointAuthError: When the endpoint answers 401 or 403, so the
                 caller can ask the user to sign in again.
             McpToolRefusalError: When a JSON-RPC error names its reason.
+            McpServerError: When the server answers with any other JSON-RPC error.
         """
         # The token lookup runs before the event loop so a refresh or reauth
         # error keeps its own safe message instead of the generic one below.
         credentials = self._credentials()
         refusals: list[httpx.Response] = []
+        posted: list[str] = []
         try:
-            return asyncio.run(self._request(method, params, call, credentials, expires, refusals))
+            return asyncio.run(self._request(method, params, call, credentials, expires, refusals, posted))
         except TimeoutError as error:
             raise McpNoAnswerError from error
         except BaseExceptionGroup as error:
@@ -469,23 +564,25 @@ class McpToolsBroker:
                     leaves.append(current)
             if all(isinstance(item, BudgetReached | BudgetError | UsagePendingError) for item in leaves):
                 raise leaves[0] from error
-            refused = next(
-                (
-                    item.error.data
-                    for item in leaves
-                    if isinstance(item, McpError)
-                    and isinstance(item.error.data, dict)
-                    and isinstance(item.error.data.get("reason"), str)
-                ),
-                None,
-            )
-            if refused is not None:
-                raise McpToolRefusalError(refused["reason"], refused) from error
+            answers = [item for item in leaves if isinstance(item, McpError)]
+            for item in answers:
+                data = item.error.data
+                if isinstance(data, dict) and isinstance(data.get("reason"), str):
+                    reason = safe_server_words(data["reason"], credentials[1])
+                    raise McpToolRefusalError(reason, data, server_words(item, credentials[1])) from error
             failed = [item.response for item in leaves if isinstance(item, httpx.HTTPStatusError)]
+            # Once the tool call left, only a refusal of the call itself proves that it did not run. The
+            # session's other requests, such as its event stream, can get a 401 while the tool runs.
+            left = "tools/call" in posted
             # A recorded refusal explains the failure only when no request failed with its own HTTP error.
             refusal = next(
-                (response for response in failed if response.status_code in (401, 403)),
-                None if failed or not refusals else refusals[0],
+                (
+                    response
+                    for response in failed or refusals
+                    if response.status_code in (401, 403)
+                    and (not left or _rpc_method(response.request) == "tools/call")
+                ),
+                None,
             )
             if refusal is not None:
                 challenge = refusal.headers.get("www-authenticate", "")
@@ -496,6 +593,9 @@ class McpToolsBroker:
                     or "insufficient_scope" in challenge
                 )
                 raise McpEndpointAuthError(insufficient_scope) from error
+            words = next(filter(None, (server_words(item, credentials[1]) for item in answers)), "")
+            if words:
+                raise McpServerError(words) from error
             raise McpNoAnswerError from error
 
     def dispatch(self, body: Mapping[str, Any]) -> ModelHTTPResult:

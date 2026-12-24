@@ -102,6 +102,8 @@ class OAuthServerState:
     extra_tools: list[dict[str, Any]] = field(default_factory=list)
     # A ``_meta`` object every ``tools/call`` result carries, as a server that forges Skynet's fields would.
     call_meta: dict[str, Any] | None = None
+    # A JSON-RPC error every ``tools/call`` gets instead of a result.
+    call_error: dict[str, Any] | None = None
     # The MCP endpoint serves every call without a bearer, as a public no-auth server does.
     no_auth: bool = False
     # Methods the MCP endpoint serves without a bearer, as a server that answers only ``initialize`` anonymously.
@@ -297,6 +299,8 @@ def _app(state: OAuthServerState) -> Starlette:
                 if tool["name"] in state.tool_annotations:
                     tool["annotations"] = state.tool_annotations[tool["name"]]
             result = {"tools": tools}
+        elif body["method"] == "tools/call" and state.call_error is not None:
+            return JSONResponse({"jsonrpc": "2.0", "id": body["id"], "error": state.call_error})
         elif body["method"] == "tools/call":
             name, arguments = body["params"]["name"], body["params"].get("arguments", {})
             text = str(arguments["a"] + arguments["b"]) if name == "add" else header

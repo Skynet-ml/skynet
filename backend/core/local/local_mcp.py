@@ -55,10 +55,19 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import OAuthMetadata, ProtectedResourceMetadata
 from mcp.shared.auth_utils import check_resource_allowed, resource_url_from_server_url
+from mcp.shared.exceptions import McpError
 from mcp.types import LATEST_PROTOCOL_VERSION
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from ..billing.mcp_broker import McpNoAnswerError, McpToolsBroker, ToolCall
+from ..billing.credential_safety import credential_fragments
+from ..billing.mcp_broker import (
+    McpNoAnswerError,
+    McpServerError,
+    McpToolsBroker,
+    ToolCall,
+    call_tool_once,
+    server_words,
+)
 from ..billing.mcp_oauth_client import (
     NAME_PATTERN,
     McpOAuthError,
@@ -513,10 +522,7 @@ class _StdioSession:
         session = self._session
         if session is None:
             raise ValueError(_TOOL_FAILED)
-        if method == "tools/list":
-            work = session.list_tools()
-        else:
-            work = session.call_tool(str(params["name"]), arguments=dict(params.get("arguments") or {}))
+        work = session.list_tools() if method == "tools/list" else call_tool_once(session, params)
         future = asyncio.run_coroutine_threadsafe(work, self._loop)
         try:
             result = future.result(timeout=timeout)
@@ -642,6 +648,12 @@ class LocalStdioBroker(McpToolsBroker):
             call.sent = True
         try:
             result = session.request(method, params, self.config.tool_timeout_sec)
+        except McpError as error:
+            values = [*(self.parameters.env or {}).values(), *self.parameters.args]
+            # A short value, such as a flag, is no secret, and its removal would garble the words.
+            secrets = {part for value in values for part in credential_fragments(value) if len(part) >= 8}
+            words = server_words(error, tuple(sorted(secrets, key=len, reverse=True)))
+            raise (McpServerError(words) if words else McpNoAnswerError()) from error
         except Exception as error:
             if session.dropped:
                 self._drop(session)
