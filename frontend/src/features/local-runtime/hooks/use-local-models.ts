@@ -181,6 +181,24 @@ function forgetHostCliLists(cli?: string): void {
   for (const key of hostCliRecords.keys()) if (!cli || cliOf(key) === cli) hostCliRecords.set(key, newRecord(since));
 }
 
+/** The CLI whose lists an accounts event ends: undefined for every CLI, null for none. */
+function changedCli(event: Event): string | null | undefined {
+  const cli = (event as CustomEvent<string | null>).detail ?? undefined;
+  // Settings signs Antigravity in and out only for runs, in Skynet's own login folder. A chat uses the
+  // Mac's own sign-in, so its models stay, and only a pick lists them again (`listPickedCli`).
+  return cli === ANTIGRAVITY ? null : cli;
+}
+
+// Not in the hook: a sign-in or an update can end while no menu is on screen, for example on the
+// Terms page. These listeners come before the hook's, so the hook always loads into new records.
+if (typeof window !== "undefined") {
+  window.addEventListener(PROVIDERS_CHANGED_EVENT, () => forgetHostCliLists());
+  window.addEventListener(ACCOUNTS_CHANGED_EVENT, (event) => {
+    const cli = changedCli(event);
+    if (cli !== null) forgetHostCliLists(cli);
+  });
+}
+
 /**
  * Load what the list of `accounts` lacks and no load brings, and also the CLIs whose account differs
  * from `before`. This never starts Antigravity: its record has no list only while EVERY_CLI has none.
@@ -401,17 +419,11 @@ export function useLocalAgentMenuModels(
   const askedRef = React.useRef<{ changes: number; accounts: string } | null>(null);
   React.useEffect(() => {
     if (!local) return;
-    const reload = () => {
-      forgetHostCliLists();
-      setProviderChanges((n) => n + 1);
-    };
+    const reload = () => setProviderChanges((n) => n + 1);
     const onAccounts = (event: Event) => {
-      const cli = (event as CustomEvent<string | undefined>).detail;
-      if (!cli) return reload();
-      // Only a pick lists Antigravity (`listPickedCli`).
-      if (cli === ANTIGRAVITY) return;
-      forgetHostCliLists(cli);
-      if (shownAccounts !== null) loadHostCliModels(shownAccounts, cli);
+      const cli = changedCli(event);
+      if (cli === undefined) reload();
+      else if (cli !== null && shownAccounts !== null) loadHostCliModels(shownAccounts, cli);
     };
     hostCliListeners.add(showCliChange);
     window.addEventListener(PROVIDERS_CHANGED_EVENT, reload);

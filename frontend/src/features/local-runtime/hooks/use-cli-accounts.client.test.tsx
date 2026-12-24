@@ -3,7 +3,7 @@
  * through jiti inside `npm run test:unit`.
  */
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { after, beforeEach, test as nodeTest } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -59,12 +59,22 @@ const { createRoot } = await import("react-dom/client");
 const { useChatCliAccount, useChatCliAccounts } = await import("./use-cli-accounts");
 const { listPickedCli, localAgentModel, ModelNotSentError, useLocalAgentMenuModels } = await import("./use-local-models");
 const { tellAccountsChanged } = await import("../lib/cli-accounts");
+const { setUpClis } = await import("@/features/local-usage/hooks/use-local-cli-usage");
+const { runUpdate } = await import("@/features/local-usage/lib/update-store");
 const { useLocalSkills } = await import("./use-local-skills");
 const { ComposerModelMenu } = await import("@/shared/ui/agent/composer-model-menu");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { act } = React;
 
 after(() => dom.window.close());
+
+// A send that never ends must fail its own test, not hang the run.
+const test = (name: string, run: () => Promise<void>) => nodeTest(name, { timeout: 30_000 }, run);
+const MOST_LISTS = 50;
+let lists = 0;
+beforeEach(() => {
+  lists = 0;
+});
 
 const row = (id: string, isDefault = false) => ({ id, name: id, default: isDefault, paused: false });
 const two = { "claude-code": [row("first", true), row("work")], "codex-cli": [row("first", true), row("work")] };
@@ -75,12 +85,16 @@ let answer: (chat: string) => Response | Promise<Response> = () => json({});
 /** The query of each model list, with the provider first. */
 let modelCalls: string[] = [];
 let models: (account: string, only: string) => Promise<Response> = async () => json({ models: [] });
+/** The first Claude Code account's sign-in, as Settings > Usage reads it. */
+let claudeFolder = "signed_out";
 /** How often the menu cancelled the Antigravity list. */
 let cancels = 0;
 globalThis.fetch = async (input, init) => {
   const url = new URL(String(input), "http://api.test");
   if (url.pathname === "/local/host-cli/accounts") return answer(url.searchParams.get("chat") ?? "");
   if (url.pathname === "/local/host-cli/models") {
+    // A send that asks without end leaves no turn for the timeout, so its request gets no answer.
+    if (++lists > MOST_LISTS) return new Promise(() => {});
     const account = url.searchParams.get("codex_account") ?? "";
     const only = url.searchParams.get("provider") ?? "";
     const claude = url.searchParams.get("claude_account");
@@ -95,6 +109,12 @@ globalThis.fetch = async (input, init) => {
     cancels += 1;
     return new Response(null, { status: 204 });
   }
+  if (url.pathname === "/local/cli-usage/claude/login-folder") return json({ status: claudeFolder });
+  if (url.pathname === "/local/cli-usage/claude/login") {
+    claudeFolder = "signed_in";
+    return json({ status: "started", url: "https://example.test/sign-in", seconds_left: 60 });
+  }
+  if (url.pathname.endsWith("/kiro/update")) return json({ status: "updated", version: "2" });
   if (url.pathname === "/local/skills") {
     const account = url.searchParams.get("claude_account");
     if (account === "broken") return json({}, 500);
@@ -1083,6 +1103,97 @@ for (const [change, name, make] of CHANGES)
           }
         });
       }
+
+/** Changes that end while no menu is on screen, for example on the Terms page. */
+const UNSEEN: typeof CHANGES = [
+  ...CHANGES,
+  ["CLI update", "update", () => window.dispatchEvent(new Event("skynet:host-cli-providers-changed"))],
+];
+for (const [change, name, make] of UNSEEN)
+  for (const during of [false, true])
+    for (const [n, [list, response, gives, seen]] of NEW_LISTS.entries())
+      void test(`${change} with no menu${during ? ", during a load" : ""}: the old list is gone, and the new one ${list}`, async () => {
+        const b = backend();
+        const own = name && `unseen-${name}-${Number(during)}${n}`;
+        answer = () =>
+          json({ accounts: { ...two, "codex-cli": [...two["codex-cli"], row(own || "unused")] }, chat: {} });
+        const before = await openMenu(own, OLD);
+        if (!during) await b.all(OLD);
+        await before.unmount();
+        modelCalls = [];
+        await act(async () => make(`codex-cli@${own}`));
+        await flush();
+        assert.deepEqual(modelCalls, [], "no menu, no request");
+        if (during) await b.all(OLD);
+        const m = await openMenu(own, OLD);
+        try {
+          await m.open();
+          assert.deepEqual(m.view("codex-cli"), { ...QUIET, list: [], says: [LOADING] });
+          assert.equal(m.refusal(), null);
+          let result: string | null = "waits";
+          void localAgentModel(OLD, false, false, { chat: null, picks: own ? { "codex-cli": own } : {} }).then(
+            (model) => (result = model),
+            (error: Error) => (result = error.message),
+          );
+          await flush();
+          assert.equal(result, "waits");
+          // The list of every CLI has the other CLIs too.
+          const body = await response().json();
+          const every = [...(body.models ?? []), cliModel("kiro/auto")];
+          await b.reply("", body.models ? json({ ...body, models: every }) : response());
+          if (gives instanceof RegExp) assert.match(result, gives);
+          else assert.equal(result, gives);
+          assert.deepEqual(m.view("codex-cli"), seen);
+          assert.equal(m.refusal()?.message ?? OLD, result);
+          assert.deepEqual(modelCalls, [own && `codex_account=${own}`]);
+          if (seen.retry) {
+            await m.press("Try again");
+            await b.all(OLD);
+            assert.deepEqual(m.view("codex-cli"), { ...QUIET, list: [OLD] });
+          }
+        } finally {
+          while (b.waits("")) await b.reply("", b.ok([AGY, "kiro/auto"]));
+          await m.unmount();
+        }
+      });
+
+const ENDS: Array<[what: string, run: () => Promise<void>]> = [
+  ["a Claude Code sign-in", () => setUpClis(["claude"])],
+  ["a CLI update", () => runUpdate("kiro")],
+];
+for (const [what, run] of ENDS)
+  void test(`${what} from Settings that ends with no menu forgets the old list`, async () => {
+    const b = backend();
+    const before = await openMenu("settings");
+    await b.reply("", b.ok(["claude-code/old", "kiro/auto"]));
+    assert.deepEqual(before.view("claude-code").list, ["claude-code/old"]);
+    await before.unmount();
+    await act(run);
+    const m = await openMenu("settings", "claude-code/old");
+    await b.reply("", json({}, 500));
+    await m.open();
+    assert.deepEqual(m.view("claude-code"), { ...QUIET, list: [], says: [LOAD_FAILED], retry: 1 });
+    await m.press("Try again");
+    await b.reply("", b.ok(["claude-code/new", "kiro/auto"]));
+    assert.deepEqual(m.view("claude-code"), { ...QUIET, list: ["claude-code/new"] });
+    assert.match(m.refusal()!.message, GONE);
+    await m.unmount();
+  });
+
+void test("an Antigravity sign-out in Settings keeps the menu's Antigravity models", async () => {
+  const b = backend();
+  const m = await openMenu("agy-out", PRO);
+  await b.all(NEW);
+  await pickAntigravity();
+  await b.antigravity(PRO);
+  await tell("antigravity", true);
+  modelCalls = [];
+  await tell("antigravity", false);
+  assert.deepEqual(m.view("antigravity"), { ...QUIET, list: [AGY, PRO] });
+  assert.equal(m.refusal(), null);
+  assert.deepEqual(modelCalls, []);
+  await m.unmount();
+});
 
 void test("a change of the providers forgets the list of every CLI", async () => {
   const b = backend();
