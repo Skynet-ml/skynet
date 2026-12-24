@@ -99,6 +99,8 @@ const NO_MODELS: readonly ModelMention[] = [];
 const NO_TAGS: readonly ModelTag[] = [];
 /** The part of a draft that the editor shows; the rest are cards. */
 const typedPart = (draft: string) => splitPastes(draft).text;
+/** The text after a command's name. */
+const afterName = (text: string) => text.replace(/^\s*\/\S+\s*/, "");
 /** A change of the typed text only; the cards stay after it. */
 const inTypedText = (change: (typed: string) => Message) => (draft: string) => {
   const parts = splitPastes(draft);
@@ -112,6 +114,9 @@ const COMPOSER_ACTION =
   "size-7 [@media(hover:none)_and_(pointer:coarse)]:size-11 shrink-0 rounded-[8px] p-0 transition-[box-shadow] duration-[60ms] ease-[cubic-bezier(0.165,0.84,0.44,1)] active:scale-100";
 
 const NO_CURSOR: CursorBlock = { text: "", offset: 0, base: 1, inTag: false };
+
+/** A text of the user with the places of its model tags and of the words the user did not write. */
+export type TypedText = { text: string; modelTags: readonly ModelTag[]; modelParts: ModelParts };
 
 interface ComposerProps {
   /**
@@ -206,10 +211,11 @@ interface ComposerProps {
   dictation?: boolean;
   /** Opts the chat into slash commands: "/" lists `commands`, and a sent
    *  draft that calls one runs `run` instead of going out as a message.
-   *  `fromMenu` is true when `arg` is the value of a menu row, not typed text. */
+   *  `fromMenu` is true when `arg` is the value of a menu row, not typed text.
+   *  `typed` is the text after the name as the user typed it, with its tags. */
   slash?: {
     commands: readonly SlashCommand[];
-    run: (command: SlashCommand, arg: string, fromMenu: boolean) => void;
+    run: (command: SlashCommand, arg: string, fromMenu: boolean, typed: TypedText) => void;
     /** The text a command leaves in the draft; empty without it. */
     rest?: string;
     /** The models that `rest` tags. */
@@ -487,6 +493,9 @@ export function Composer({
   };
   // Send during a take: it waits for the take's words, then sends the draft with them.
   const sendAfterTake = React.useRef(false);
+  // The draft that a `prefix` command left. It goes out once it is on screen, so the host sends it
+  // with the setting that the command turned on.
+  const prefixDraft = React.useRef<string | null>(null);
   // The draft with the take's words, so the send waits until the host shows it.
   const takeDraft = React.useRef<string | null>(null);
   const dropTakeSend = () => {
@@ -614,7 +623,10 @@ export function Composer({
   // The CLI's command that the user picked in the menu. A command of this app can have the same
   // name, so the pick decides which one runs, until the first word changes.
   const [cliPick, setCliPick] = React.useState<string | null>(null);
-  const cliPicked = cliPick !== null && /^\S*/.exec(draft.text)![0] === `/${cliPick}`;
+  const cliPicked =
+    cliPick !== null &&
+    /^\S*/.exec(draft.text)![0] === `/${cliPick}` &&
+    !!slash?.commands.some((c) => c.send && c.name === cliPick);
   React.useEffect(() => {
     if (cliPick !== null && !cliPicked) setCliPick(null);
   }, [cliPick, cliPicked]);
@@ -745,6 +757,8 @@ export function Composer({
     // In a picker the draft is only the options' filter, not a message to keep.
     if (picker && onUpdate) updateLeft(() => "");
     setPicker(null);
+    setCliPick(null);
+    prefixDraft.current = null;
     setSlashIndex(0);
     setSlashDismissed(null);
     setMentionIndex(0);
@@ -834,24 +848,50 @@ export function Composer({
     }
   }, [dictationKind]);
 
+  const micRef = React.useRef<HTMLButtonElement>(null);
+
   /** Run the draft as a command, when the user wrote its name. */
   const runDraft = () => ownSlash && !cliPicked && runSlash(draft.text);
 
   /** Run a command that the user typed or picked. */
   const runSlash = (text: string, fromMenu = false): boolean => {
-    if (!slash || !plainDraft) return false;
+    if (!slash) return false;
     const call = parseSlashCommand(text, slash.commands);
     if (!call) return false;
-    if (call.command.notice) {
-      toast.info(call.command.notice);
+    const { command } = call;
+    // This app's own command takes no attachment, so with one it is a message. The CLI must never
+    // get its own command as a message when this app runs or refuses it.
+    if (!plainDraft && !command.cli && !command.claimed) return false;
+    if (command.notice) {
+      toast.info(command.notice);
+      return true;
+    }
+    // The isolates keep "/name" whole between right-to-left words.
+    const name = `\u2066/${command.name}\u2069`;
+    if (!plainDraft && (command.hidden || !command.prefix)) {
+      if (command.hidden) toast.error(msg("agent.slash.unavailable", { command: name }));
+      else toast.info(msg("agent.slash.no_attachments", { command: name }));
+      return true;
+    }
+    const typed: TypedText = {
+      text: afterName(draft.text),
+      modelTags: moveTags(draft.text, draftTags, afterName),
+      modelParts: movedParts(draft.text, draftParts, afterName),
+    };
+    if (command.prefix && !command.hidden && (call.arg || !plainDraft)) {
+      const next = joinPastes({ ...draft, text: typed.text });
+      prefixDraft.current = next;
+      putDraft(next, typed.modelTags, typed.modelParts);
+      slash.run(command, call.arg, fromMenu, typed);
       return true;
     }
     // Clear first: a command may set the draft itself (a /fork at the first message restores it).
     onChange(slash.rest ?? "", slash.restTags, slash.restParts);
-    if (call.command.hidden)
-      // The isolates keep "/name" whole between right-to-left words.
-      toast.error(msg("agent.slash.unavailable", { command: `\u2066/${call.command.name}\u2069` }));
-    else slash.run(call.command, call.arg, fromMenu);
+    if (command.hidden || (command.as === "voice" && (!micRef.current || micRef.current.disabled)))
+      toast.error(msg("agent.slash.unavailable", { command: name }));
+    // The button owns the start of a take, so the command starts one only when the button can.
+    else if (command.as === "voice") micRef.current!.click();
+    else slash.run(command, call.arg, fromMenu, typed);
     setSlashIndex(0);
     setSlashDismissed(null);
     setPicking(null);
@@ -989,6 +1029,17 @@ export function Composer({
     // draft; a Send the host refuses keeps the draft and its height.
     onSubmit();
   };
+
+  const submitPrefixed = React.useEffectEvent(() => {
+    // Not a steer: the running turn keeps the setting that it started with.
+    if (streaming) sendMidTurn("queue");
+    else handleSubmit({ preventDefault() {} });
+  });
+  React.useEffect(() => {
+    const waiting = prefixDraft.current;
+    prefixDraft.current = null;
+    if (waiting !== null && waiting === value) submitPrefixed();
+  }, [value]);
 
   const submitAfterTake = React.useEffectEvent(() => handleSubmit({ preventDefault() {} }));
   React.useEffect(() => {
@@ -1373,7 +1424,7 @@ export function Composer({
                           icon={Icon ? <Icon className="size-4" /> : null}
                         >
                           {/* The name reads left to right inside a row that follows the page direction. */}
-                          <span className="shrink-0 text-start font-mono text-xs text-foreground">
+                          <span className="max-w-[60%] shrink-0 truncate text-start font-mono text-xs text-foreground">
                             <bdi dir="ltr">/{c.name}</bdi>
                           </span>
                           {c.cli && c.argHint ? (
@@ -1853,6 +1904,7 @@ export function Composer({
               {showMic && !recording && (
                 <TooltipButton tooltip={msg("agent.composer.record")} side="top">
                   <Button
+                    ref={micRef}
                     type="button"
                     size={null}
                     variant="ghost"

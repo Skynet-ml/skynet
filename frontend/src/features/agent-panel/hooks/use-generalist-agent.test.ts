@@ -92,7 +92,7 @@ registerHooks({
   },
 });
 
-const { LIVE_OUTPUT_MAX_CHARS, tailOutput, useGeneralistAgent } = await import(
+const { LIVE_OUTPUT_MAX_CHARS, cliTurnOptions, tailOutput, useGeneralistAgent } = await import(
   "./use-generalist-agent.ts"
 );
 const { BACKGROUND_WAKE } = await import("../lib/screen-agent.ts");
@@ -1166,6 +1166,28 @@ test("a turn with no pick keeps the first model row after a later pick", async (
   }
 });
 
+test("a stored chat keeps its plan mode after a switch to another chat and back", async () => {
+  const { agent, act, unmount } = await mount();
+  const loaded = [
+    { role: "user", content: "x" },
+    { role: "assistant", content: "y" },
+  ] as never;
+  try {
+    await act(() => agent().openConversation("local:a", loaded));
+    await act(() => agent().setInteractionMode("plan"));
+    await act(() => agent().openConversation("local:b", [] as never));
+    assert.equal(agent().interactionMode, "default");
+    let back = false;
+    await act(() => {
+      back = agent().activateConversation("local:a");
+    });
+    assert.equal(back, true);
+    assert.equal(agent().interactionMode, "plan");
+  } finally {
+    await unmount();
+  }
+});
+
 test("a chat keeps its Codex goal after a switch to another chat and back", async () => {
   const { agent, calls, act, unmount } = await mount();
   try {
@@ -1904,6 +1926,57 @@ for (const end of ["error", "stop"] as const) {
     }
   });
 }
+
+test("a turn's plan is a proposal only when that turn was sent in plan mode", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  Object.assign(globalThis, { cliCaps: new Set(["plan_mode"]), cliModel: "cli" });
+  try {
+    await act(() => agent().setInteractionMode("plan"));
+    await act(() => agent().send("plan it"));
+    await React.act(async () => {
+      while (calls.length < 1) await new Promise((r) => setTimeout(r, 0));
+    });
+    assert.equal(calls[0]!.req.interaction_mode, "plan");
+    // The user leaves plan mode while the turn still runs.
+    await act(() => agent().setInteractionMode("default"));
+    await act(() => calls[0]!.handlers.onPlan!("1. Fix it"));
+    assert.equal(agent().messages.at(-1)?.proposedPlan, true);
+    await act(() => {
+      calls[0]!.handlers.onDone!(done);
+      calls[0]!.close();
+    });
+
+    await act(() => agent().send("just do it"));
+    await React.act(async () => {
+      while (calls.length < 2) await new Promise((r) => setTimeout(r, 0));
+    });
+    assert.equal(calls[1]!.req.interaction_mode, undefined);
+    await act(() => agent().setInteractionMode("plan"));
+    await act(() => calls[1]!.handlers.onPlan!("1. Fix it"));
+    assert.equal(agent().messages.at(-1)?.proposedPlan, undefined);
+
+    // Plan mode belongs to its chat, so a new chat starts without it.
+    assert.equal(agent().interactionMode, "plan");
+    await act(() => agent().newSession());
+    assert.equal(agent().interactionMode, "default");
+  } finally {
+    Object.assign(globalThis, { cliCaps: undefined, cliModel: undefined });
+    await unmount();
+  }
+});
+
+test("a turn sends plan mode only to a CLI that declares it", () => {
+  assert.deepEqual(cliTurnOptions(null, "plan"), {});
+  Object.assign(globalThis, { cliCaps: new Set(["fork"]) });
+  try {
+    assert.deepEqual(cliTurnOptions("cli", "plan"), {});
+    Object.assign(globalThis, { cliCaps: new Set(["rollback", "plan_mode"]) });
+    assert.deepEqual(cliTurnOptions("cli", "default"), {});
+    assert.deepEqual(cliTurnOptions("cli", "plan"), { interaction_mode: "plan" });
+  } finally {
+    Object.assign(globalThis, { cliCaps: undefined });
+  }
+});
 
 test("a live turn's plan is no proposal and the turn sends no plan mode", async () => {
   const { agent, calls, act, unmount } = await mount();

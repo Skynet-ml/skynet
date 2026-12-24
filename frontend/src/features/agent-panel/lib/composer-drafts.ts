@@ -11,9 +11,9 @@ import type { ModelTag } from "@/shared/ui/agent/types";
 import { DRAFT_KEY_PREFIX, clearStoredDrafts } from "../../../shared/lib/composer-draft-storage.ts";
 import type { DraftStorage } from "@/shared/lib/composer-draft-storage";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-import { NO_PARTS, asWritten, movedParts, partsIn, updatedParts, type Message, type ModelParts } from "../../../shared/ui/agent/model-parts.ts";
+import { NO_PARTS, asWritten, joinWritten, movedParts, partsIn, updatedParts, type Message, type ModelParts } from "../../../shared/ui/agent/model-parts.ts";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-import { moveTags, restoreTags } from "../../../shared/ui/agent/model-tags.ts";
+import { moveTags, placedTags, restoreTags, shiftTags, tagRecords } from "../../../shared/ui/agent/model-tags.ts";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { joinPastes, splitPastes } from "../../../shared/ui/agent/pasted-text.ts";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
@@ -275,6 +275,17 @@ export function withText({ text, modelTags, modelParts }: ComposerDraft, message
     text: next,
     modelTags: keeps ? restoreTags(next, moveTags(text, modelTags, typedIn), typedIn) : [],
     modelParts: updatedParts({ text, modelParts }, message),
+  };
+}
+
+/** Two drafts as one, a blank line between them. The cards of a draft stay at its end, so the one with cards comes last. */
+export function joinDrafts(first: ComposerDraft, last: ComposerDraft): ComposerDraft {
+  const { text, modelParts } = joinWritten([first, last], "\n\n");
+  const moved = shiftTags(last.modelTags, text.length - last.text.length);
+  return {
+    text,
+    modelTags: tagRecords(placedTags(text, [...first.modelTags, ...moved])),
+    modelParts,
   };
 }
 

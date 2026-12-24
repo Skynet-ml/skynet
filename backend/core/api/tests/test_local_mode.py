@@ -20,6 +20,8 @@ from ...billing.service import GRANT_CENTS, grant_cents
 from ...config import settings
 from ...connectors.github_repo import RepoFetchError
 from ...local import cli_accounts, git_access
+from ...local.chat_providers import registry
+from ...local.cli_commands import CliHook
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...models.blackbox import BlackboxProposer
 from ...registry.core import ServiceRegistry
@@ -248,6 +250,67 @@ def test_cli_commands_list_the_chat_folder_commands(
     assert get(provider="claude-code", account="../x").json() == {"label": "Claude Code", "commands": []}
     assert get(provider="kiro", folder=str(repo)).json() == {"label": "Kiro", "commands": [row]}
     assert asked == [("kiro", repo)]
+
+
+def test_cli_hooks_need_a_picked_folder_and_a_cli_that_lists_them(
+    local_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The route has the guards of the command list, and tells a failed read from an empty list.
+
+    Args:
+        local_client: Client over the local routes.
+        monkeypatch: Pytest fixture used to turn on local mode and fake Codex.
+        tmp_path: Pytest's temporary directory, used as the state folder.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (tmp_path / PICKED_FOLDERS_FILE).write_text(json.dumps([str(repo)]), encoding="utf-8")
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    asked: list[Path] = []
+    answers: list[list[CliHook] | Exception] = [[CliHook("stop", "", "lint", "/a", True)], OSError("no CLI")]
+
+    async def list_hooks(_self: Any, folder: Path, _env: Any) -> list[CliHook]:
+        """Record the folder and give the next answer.
+
+        Args:
+            _self: The factory.
+            folder: The chat's folder.
+            _env: Unused.
+
+        Returns:
+            The hooks.
+        """
+        asked.append(folder)
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(type(registry.PROVIDERS["codex-cli"]), "list_hooks", list_hooks)
+
+    def get(**params: str) -> Any:
+        """Call the route.
+
+        Args:
+            **params: The query.
+
+        Returns:
+            The response.
+        """
+        return local_client.get("/local/host-cli/hooks", params=params)
+
+    failed = {"hooks": [], "failed": True}
+    assert get(provider="codex-cli", folder=str(repo)).status_code == 404
+    monkeypatch.setattr(settings, "local_mode", True)
+    assert get(provider="codex-cli", folder=str(tmp_path / "other")).status_code == 403
+    assert get(provider="gone", folder=str(repo)).json() == failed
+    assert get(provider="kiro", folder=str(repo)).json() == failed
+    assert get(provider="codex-cli", folder=str(repo), account="../x").json() == failed
+    assert asked == []
+    row = {"event": "stop", "matcher": "", "runs": "lint", "source": "/a", "enabled": True}
+    assert get(provider="codex-cli", folder=str(repo)).json() == {"hooks": [row], "failed": False}
+    assert get(provider="codex-cli", folder=str(repo)).json() == failed
+    assert asked == [repo, repo]
 
 
 def test_local_session_signs_in_the_local_user(local_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:

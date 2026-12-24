@@ -65,6 +65,7 @@ import {
   stopCliSubagent,
   stopTurn,
   submitUserInput,
+  type GeneralistAgentRequest,
   type ReconnectProgress,
   type SavedTimes,
   type SteerApplied,
@@ -102,6 +103,7 @@ import type {
   ChatMode,
   ChatTurn,
   GoalUpdate,
+  InteractionMode,
   PendingApprovalPayload,
   ProviderNotice,
   ToolEndPayload,
@@ -180,6 +182,9 @@ export interface GeneralistAgentState {
   /** Ultrafast tier for the next turns on an OpenRouter model that has it. */
   ultrafastMode: boolean;
   setUltrafastMode: (on: boolean) => void;
+  /** Plan mode for the displayed chat's next turns, on a local CLI model with `plan_mode`. */
+  interactionMode: InteractionMode;
+  setInteractionMode: (mode: InteractionMode) => void;
   /** The CLI account the user picked in the displayed chat, by CLI provider; the next message uses it. */
   cliAccounts: Readonly<Record<string, string>>;
   setCliAccount: (provider: string, account: string) => void;
@@ -353,6 +358,8 @@ interface SessionView {
   promptSuggestions: string[];
   goal: GoalUpdate | null;
   compacting: ChatCompacting | null;
+  /** Plan mode for the chat's next turns. */
+  interactionMode: InteractionMode;
   /** The picked CLI account by provider. The server keeps the one that ran; this is the user's newer choice. */
   cliAccounts: Record<string, string>;
 }
@@ -464,6 +471,16 @@ function turnFastMode(fast: boolean, sent: string | null): boolean {
   return sentFastMode(fast, sent) || (fast && !!hostCliCapabilities(sent)?.has("fast_mode"));
 }
 
+/** The plan-mode field of a turn, sent only to a local CLI that declares `plan_mode`; another model would refuse it. */
+export function cliTurnOptions(
+  sent: string | null,
+  mode: InteractionMode,
+): Pick<GeneralistAgentRequest, "interaction_mode"> {
+  return mode === "plan" && hostCliCapabilities(sent)?.has("plan_mode")
+    ? { interaction_mode: "plan" }
+    : {};
+}
+
 /** The server's refusal of a turn while a scheduled run works, or whose history lacks that run's reply. */
 export const SCHEDULE_RUNNING_CODE = "agent.schedule.running";
 
@@ -541,6 +558,7 @@ function blankSession(key: string): SessionView {
     promptSuggestions: [],
     goal: null,
     compacting: null,
+    interactionMode: "default",
     cliAccounts: {},
   };
 }
@@ -808,6 +826,17 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   const dropLateInputs = React.useCallback(
     (key: string) => patchInputs(key, (inputs) => inputs.filter((entry) => entry.state !== "late")),
     [patchInputs],
+  );
+
+  const setInteractionMode = React.useCallback(
+    (next: InteractionMode) => {
+      // A chat that the user did not send in yet has no session; the choice starts it.
+      const key = activeKeyRef.current;
+      commit((draft) => {
+        draft.set(key, { ...(draft.get(key) ?? blankSession(key)), interactionMode: next });
+      });
+    },
+    [commit],
   );
 
   const patchApprovals = React.useCallback(
@@ -1193,6 +1222,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // The model list can take a while, and the turn keeps what the user chose when they sent it.
       const [pickedEffort, pickedFast, pickedUltrafast] = [effortRef.current, fastRef.current, ultrafastRef.current];
       const cliAccounts = sessionsRef.current.get(key)?.cliAccounts ?? {};
+      const pickedMode = sessionsRef.current.get(key)?.interactionMode ?? "default";
       let turnLists: TurnLists | null = null;
       const listed = (lists: TurnLists) => (turnLists = lists);
       const of = { chat: saved?.id ?? null, picks: cliAccounts, listed };
@@ -1204,6 +1234,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         // A turn whose model is not known ends as a failed turn, so its message stays and can go again.
         const stream: typeof streamGeneralistAgent =
           refusal === null ? streamGeneralistAgent : async (_request, handlers) => handlers.onError(refusal);
+        const turnOptions = cliTurnOptions(sentModel, pickedMode);
         return stream(
           {
             user_message: run.message,
@@ -1223,6 +1254,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               undefined,
             fast_mode: turnFastMode(pickedFast, sentModel) || undefined,
             ultrafast_mode: sentFastMode(pickedUltrafast, sentModel) || undefined,
+            ...turnOptions,
             code_mode: readPref("agentCodeMode") || undefined,
             cli_account: pickedCliAccount(cliAccounts, sentModel),
             steer_key: steerKey,
@@ -1335,7 +1367,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             },
             onPlan: (text) => {
               if (ended()) return;
-              patchLast((last) => ({ ...last, plan: text }));
+              // The plan of a turn in plan mode is a proposal that the user can run.
+              const proposed = turnOptions.interaction_mode === "plan";
+              patchLast((last) => ({
+                ...last,
+                plan: text,
+                ...(proposed ? { proposedPlan: true } : {}),
+              }));
             },
             onUserInputRequest: (ev) => {
               if (ended()) return;
@@ -2388,6 +2426,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         if (steerQueues.get(key)?.hasPending()) continue;
         // Only this session holds a late question or an answer on its way.
         if (session.inputs.length > 0) continue;
+        // Only this session knows that the chat is in plan mode.
+        if (session.conversationId !== null && session.interactionMode === "plan") continue;
         // T3 keeps a thread's goal; a reload of a saved chat would lose it. The CLI sends a goal
         // again only when it changes. A chat with no id can never open again, and a cleared goal shows nothing.
         if (session.conversationId !== null && session.goal?.objective.trim()) continue;
@@ -2822,6 +2862,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     setFastMode,
     ultrafastMode,
     setUltrafastMode,
+    interactionMode: active.interactionMode,
+    setInteractionMode,
     cliAccounts,
     setCliAccount,
     answerInput,

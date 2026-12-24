@@ -66,6 +66,7 @@ test("the bar under the box shows context, permissions and the model, in the set
     React,
     agent: { contextUsage: usage },
     contextCompact,
+    inPlanMode: false,
     trustMode: "auto",
     setTrustMode: () => {},
     ChatContextUsage: (props: unknown) => {

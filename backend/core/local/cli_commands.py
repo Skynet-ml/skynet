@@ -67,6 +67,25 @@ class CliCommand:
     aliases: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class CliHook:
+    """One hook that a CLI has for a folder, as text to show.
+
+    Attributes:
+        event: The event that starts it, as the CLI names it.
+        matcher: What the event must match, or an empty text for all.
+        runs: The command, the MCP tool or the kind of the hook.
+        source: The file that sets it.
+        enabled: Whether the CLI runs it.
+    """
+
+    event: str
+    matcher: str
+    runs: str
+    source: str
+    enabled: bool
+
+
 @dataclass
 class _Listed:
     """The last good list of one key, and when the CLI gave it."""
@@ -148,6 +167,29 @@ def clean(rows: Iterable[object]) -> list[CliCommand]:
         if len(found) == MAX_COMMANDS:
             break
     return found
+
+
+def clean_hooks(rows: Iterable[object]) -> list[CliHook]:
+    """Turn a CLI's hook rows into hooks to show; nothing here runs one.
+
+    Args:
+        rows: ``{event, matcher, runs, source, enabled}`` rows; other rows are left out.
+
+    Returns:
+        The hooks in the CLI's order, at most ``MAX_COMMANDS``.
+    """
+    found = [
+        CliHook(
+            _text(row.get("event"), _MAX_NAME),
+            _text(row.get("matcher"), _MAX_HINT),
+            _text(row.get("runs"), _MAX_DESCRIPTION),
+            _text(row.get("source"), _MAX_DESCRIPTION),
+            row.get("enabled") is not False,
+        )
+        for row in rows
+        if isinstance(row, Mapping)
+    ]
+    return found[:MAX_COMMANDS]
 
 
 def split_command(text: str) -> tuple[str, str] | None:
@@ -450,3 +492,24 @@ async def listing(provider: ProviderFactory, folder: Path | None, env: Mapping[s
             # Whatever a project holds, the CLI's own commands stay.
             logger.warning("The project's %s commands cannot be read", provider.provider_id, exc_info=True)
     return [{**asdict(command), "aliases": list(command.aliases)} for command in clean(rows)]
+
+
+async def hook_listing(provider: ProviderFactory, folder: Path, env: Mapping[str, str]) -> list[dict[str, Any]] | None:
+    """Return the hooks that a CLI has for a chat's folder, and start none of them.
+
+    Args:
+        provider: The provider.
+        folder: The chat's folder.
+        env: The account's folder variable, or nothing for the first account.
+
+    Returns:
+        ``{event, matcher, runs, source, enabled}`` rows, or ``None`` when the CLI cannot list them now.
+    """
+    if getattr(provider, "list_hooks", None) is None or cli_busy.is_updating(provider.provider_id):
+        return None
+    try:
+        hooks = await asyncio.wait_for(provider.list_hooks(folder, env), _READ_TIMEOUT_SECONDS)  # ty: ignore[missing-attribute]
+    except Exception:
+        logger.warning("The %s hook list failed", provider.provider_id, exc_info=True)
+        return None
+    return [asdict(hook) for hook in hooks]

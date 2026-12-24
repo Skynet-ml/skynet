@@ -15,9 +15,26 @@ const own: SlashCommand[] = [
   .map((name) => ({ name, description: `own ${name}` }));
 const texts = {
   described: { compact: "Compact" },
-  screens: { fast: "Model", usage: "Usage", mcp: "MCP" },
+  screens: {
+    fast: "Model",
+    usage: "Usage",
+    mcp: "MCP",
+    plan: "Plan",
+    changes: "Changes",
+    background: "Background tasks",
+    terminal: "Terminal",
+    theme: "Theme",
+    sound: "Sound",
+    providers: "Providers",
+    voice: "Voice",
+    folder: "Folder",
+    hooks: "Hooks",
+    stop_terminals: "Stop terminals",
+    delete: "Delete",
+  },
   instead: { permissions: "menu", attach: "type @", rewind: "edit" },
   terminalOnly: (command: string) => `terminal ${command}`,
+  noControl: (command: string) => `no control ${command}`,
 };
 const row = (name: string, aliases: string[] = []): CliCommandRow => ({
   name,
@@ -35,7 +52,14 @@ void test("each mapped command has a control, and no table names a command twice
     const groups = table.mapped.split(" ").filter(Boolean);
     for (const group of groups)
       assert.ok(Object.hasOwn(CLI_CONTROLS, group.split("/")[0]!), `${provider} ${group}`);
-    const names = `${table.mapped} ${table.terminal}`.split(/[ /]/).filter(Boolean);
+    for (const name of Object.keys(table.controls ?? {}))
+      assert.ok(
+        groups.some((group) => group.split("/")[0] === name),
+        `${provider} ${name}`,
+      );
+    const names = `${table.mapped} ${table.terminal} ${table.noControl ?? ""}`
+      .split(/[ /]/)
+      .filter(Boolean);
     assert.deepEqual(names, [...new Set(names)], provider);
   }
 });
@@ -55,12 +79,136 @@ void test("a CLI's own name for a command runs this app's control", () => {
 });
 
 void test("a command of the terminal is not in the menu but has its notice under each name", () => {
-  const [found] = byName(merge("codex-cli"), "clean");
-  assert.deepEqual([found!.name, found!.hidden, found!.notice], ["stop", true, "terminal stop"]);
+  const [found] = byName(merge("codex-cli"), "quit");
+  assert.deepEqual([found!.name, found!.hidden, found!.notice], ["exit", true, "terminal exit"]);
+});
+
+// The names that the CLI's protocol can run, or that this app has a screen for.
+// `null` is a name with no control here, so its notice must not say "only in the terminal".
+const CONTROLS: Record<string, Record<string, string | null>> = {
+  "claude-code": {
+    diff: "changes",
+    theme: "theme",
+    voice: "voice",
+    stop: "background",
+    workflows: "background",
+    tasks: "background",
+    bashes: "background",
+    keybindings: "hotkeys",
+    update: "providers",
+    plan: "plan",
+  },
+  "codex-cli": {
+    plan: "plan",
+    ps: "background",
+    stop: "stop_terminals",
+    clean: "stop_terminals",
+    hooks: "hooks",
+    delete: "delete",
+    pwd: "folder",
+    cwd: "folder",
+    diff: "changes",
+    theme: "theme",
+    voice: "voice",
+    agents: "background",
+    keymap: "hotkeys",
+    archive: null,
+    approve: null,
+    apps: null,
+    "debug-config": null,
+    experimental: null,
+    feedback: null,
+    import: null,
+    memories: null,
+    plugins: null,
+    rc: null,
+  },
+  opencode: {
+    diff: "changes",
+    themes: "theme",
+    update: "providers",
+    terminal: "terminal",
+    agents: null,
+    redo: null,
+  },
+  fx: {
+    agents: "background",
+    theme: "theme",
+    sound: "sound",
+    undo: null,
+    version: null,
+    workspace: null,
+  },
+  kiro: { load: "resume", save: "export", theme: "theme", voice: "voice", "session-id": null },
+  copilot: {
+    diff: "changes",
+    theme: "theme",
+    voice: "voice",
+    tasks: "background",
+    workflows: "background",
+    update: "providers",
+    upgrade: "providers",
+    user: "providers",
+  },
+  antigravity: {
+    diff: "changes",
+    theme: "theme",
+    voice: "voice",
+    record: "voice",
+    agents: "background",
+    tasks: "background",
+    keybindings: "hotkeys",
+  },
+  muse: {
+    theme: "theme",
+    voice: "voice",
+    subagents: "background",
+    tasks: "background",
+    ps: "background",
+    keymap: "hotkeys",
+  },
+};
+
+void test("a name with a control or a protocol method never says that only the terminal has it", () => {
+  for (const [provider, names] of Object.entries(CONTROLS))
+    for (const [name, control] of Object.entries(names)) {
+      const [found, ...more] = byName(merge(provider), name);
+      assert.ok(found, `${provider} /${name}`);
+      assert.equal(more.length, 0, `${provider} /${name}`);
+      assert.deepEqual(
+        [found.as, found.notice],
+        control ? [control, undefined] : [undefined, `no control ${found.name}`],
+        `${provider} /${name}`,
+      );
+    }
+});
+
+void test("a name that means something else, or nothing here, is not an update", () => {
+  for (const provider of ["claude-code", "muse"])
+    assert.equal(byName(merge(provider), "upgrade")[0]!.notice, "terminal upgrade");
+});
+
+void test("this app's own command takes any text when the CLI has a command of that name", () => {
+  const claimed = (commands: SlashCommand[], name: string) =>
+    !!commands.find((c) => c.name === name && !c.cli)!.claimed;
+  assert.equal(claimed(merge("claude-code"), "new"), true);
+  assert.equal(claimed(merge("claude-code"), "copy"), true);
+  // The CLI listed it, so a call with text is the CLI's.
+  assert.equal(claimed(merge("claude-code", [row("copy")]), "copy"), false);
+  assert.equal(claimed(merge("claude-code"), "hotkeys"), false);
+  assert.equal(claimed(merge("acp:some-agent"), "new"), true);
+});
+
+void test("the text after /plan is a message in plan mode", () => {
+  const [plan] = byName(merge("codex-cli", [row("plan")]), "plan");
+  assert.deepEqual(
+    [plan!.as, plan!.prefix, plan!.argHint, plan!.send],
+    ["plan", true, "<message>", undefined],
+  );
 });
 
 void test("the list of the CLI wins over the table", () => {
-  const [found, ...more] = byName(merge("claude-code", [row("voice")]), "voice");
+  const [found, ...more] = byName(merge("claude-code", [row("theme")]), "theme");
   assert.deepEqual([found!.send, found!.notice, more], [true, undefined, []]);
 });
 

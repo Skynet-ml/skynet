@@ -3,7 +3,7 @@
 import * as React from "react";
 
 import { msg } from "@/shared/lib/messages";
-import { Composer } from "@/shared/ui/agent/composer";
+import { Composer, type TypedText } from "@/shared/ui/agent/composer";
 import { pairOriginals } from "@/shared/ui/agent/file-originals";
 import {
   carryLineCommentId,
@@ -14,7 +14,7 @@ import {
 import type { MediaAttachment } from "@/shared/ui/agent/media-attachments";
 import type { Message, ModelParts } from "@/shared/ui/agent/model-parts";
 import { joinPastes, splitPastes } from "@/shared/ui/agent/pasted-text";
-import type { SlashCommand } from "@/shared/ui/agent/slash-commands";
+import { sentCommand, type SlashCommand } from "@/shared/ui/agent/slash-commands";
 import { typedParts, typedTags } from "@/shared/ui/agent/tagged-content";
 import type { AgentMessage, ModelTag } from "@/shared/ui/agent/types";
 
@@ -30,8 +30,19 @@ import {
 } from "./DatasetUploadCard";
 import { QueuedComments } from "./QueuedComments";
 
-// These leave, copy or replace the chat, so they would drop the edit under them.
-const NOT_IN_EDIT = new Set(["fork", "clone", "new", "compact", "resume", "reload", "quit"]);
+// These leave, copy, delete or replace the chat, so they would drop the edit under them. "plan" sends
+// the text after it, but an edit keeps its message until Save.
+const NOT_IN_EDIT = new Set([
+  "fork",
+  "clone",
+  "new",
+  "compact",
+  "resume",
+  "reload",
+  "quit",
+  "delete",
+  "plan",
+]);
 
 /** What a sent message puts back in a composer. */
 function sentDraft(message: AgentMessage): {
@@ -105,7 +116,7 @@ export function EditMessageComposer({
   stageDataset: (dataset: ConfirmedDataset) => Promise<string | undefined>;
   wizard: ReturnType<typeof useWizardStateOptional>;
   commands: readonly SlashCommand[];
-  runCommand: (command: SlashCommand, arg: string, fromMenu: boolean) => void;
+  runCommand: (command: SlashCommand, arg: string, fromMenu: boolean, typed: TypedText) => void;
 } & Pick<
   React.ComponentProps<typeof Composer>,
   "mentions" | "skills" | "models" | "claimsFile" | "barEnd"
@@ -167,16 +178,24 @@ export function EditMessageComposer({
     onClose();
   };
 
+  const again = React.useMemo(() => {
+    const command = sentCommand(sent.text, commands);
+    return command ? [command.name, ...(command.aliases ?? [])] : [];
+  }, [commands, sent]);
   const slash = React.useMemo(
     () => ({
-      commands: commands.map((c) => (NOT_IN_EDIT.has(c.name) ? { ...c, hidden: true } : c)),
+      commands: commands
+        // The edit of a command that went to the CLI goes there too, not to this app's command of
+        // the same name.
+        .filter((c) => c.send || !again.some((n) => n === c.name || c.aliases?.includes(n)))
+        .map((c) => (!c.send && NOT_IN_EDIT.has(c.as ?? c.name) ? { ...c, hidden: true } : c)),
       run: runCommand,
       // The user types a command over the message, so the message comes back after it.
       rest: sent.text,
       restTags: sent.tags,
       restParts: sent.parts,
     }),
-    [commands, runCommand, sent],
+    [commands, runCommand, sent, again],
   );
 
   return (

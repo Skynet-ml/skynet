@@ -63,6 +63,13 @@ export interface SlashCommand {
   send?: boolean;
   /** The control of this app that runs a CLI's command; its `name` stays as the CLI spells it. */
   as?: string;
+  /**
+   * The chat's CLI has a command of this name too, so a call matches with any text and with
+   * attachments. As a message, it would run the CLI's command.
+   */
+  claimed?: boolean;
+  /** The command only turns a setting on, so the text after it goes out as a message. */
+  prefix?: boolean;
   /** Why the command cannot run here. A typed call shows it and keeps the draft. */
   notice?: string;
 }
@@ -79,8 +86,8 @@ const CALL = /^\/(\S+)(?:\s+([\s\S]*))?$/;
  * not start with the name of an offered command. Other text that starts with
  * a slash (a path, say) stays a normal message. A command that takes no
  * argument matches only alone, as in Pi's terminal, so "/new idea" is a message.
- * A CLI's command that this app runs or refuses matches with any text: the CLI
- * must never get it as a message. One that the CLI runs (`send`) is a message.
+ * A CLI's command that this app runs or refuses, by the CLI's name or by the
+ * same name of this app (`claimed`), matches with any text: the CLI must never get it as a message. One that the CLI runs (`send`) is a message.
  */
 export function parseSlashCommand(
   text: string,
@@ -91,7 +98,7 @@ export function parseSlashCommand(
   const command = findCommand(commands, match[1]!.toLowerCase());
   if (!command) return null;
   const arg = (match[2] ?? "").trim();
-  return arg && !command.argHint && !command.cli ? null : { command, arg };
+  return arg && !command.argHint && !command.cli && !command.claimed ? null : { command, arg };
 }
 
 /** The command a typed name calls, by its name or one of its aliases. */

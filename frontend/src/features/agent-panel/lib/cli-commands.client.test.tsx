@@ -11,6 +11,7 @@ import type { EditorView } from "prosemirror-view";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import type { SlashCommand } from "@/shared/ui/agent/slash-commands";
 import { SteerQueue, midTurnOf } from "@/shared/ui/agent/steer-queue";
+import { attachedFile, joinPastes } from "@/shared/ui/agent/pasted-text";
 import { parseMarkdown, serializeMarkdown } from "@/shared/ui/agent/rich-markdown/markdown";
 import { show } from "@/shared/ui/agent/__fixtures__/written";
 import { cliCommands, type CliCommandRow } from "./cli-commands";
@@ -92,9 +93,26 @@ const own: SlashCommand[] = [
 ];
 const texts = {
   described: {},
-  screens: { fast: "Model", usage: "Usage", mcp: "MCP" },
+  screens: {
+    fast: "Model",
+    usage: "Usage",
+    mcp: "MCP",
+    plan: "Plan mode",
+    changes: "Changes",
+    background: "Background tasks",
+    terminal: "Terminal",
+    theme: "Theme",
+    sound: "Sound",
+    providers: "Providers",
+    voice: "Dictate",
+    folder: "Folder",
+    hooks: "Hooks",
+    stop_terminals: "Stop",
+    delete: "Delete",
+  },
   instead: { permissions: "Use the menu.", attach: "Type @.", rewind: "Edit a message." },
   terminalOnly: (command: string) => `${command} works only in the terminal.`,
+  noControl: (command: string) => `${command} has no control here.`,
 };
 const claude = (rows: readonly CliCommandRow[]) =>
   cliCommands(own, "claude-code", "Claude Code", rows, texts);
@@ -118,15 +136,20 @@ async function compose(commands: readonly SlashCommand[], streaming = false) {
   const ran: string[] = [];
   const sent: string[] = [];
   const store = new SteerQueue();
+  const rest: string[] = [];
   let shown = commands;
+  let chat = "a";
+  let put = (_text: string) => {};
   let update = () => {};
   function Chat() {
     const [draft, setDraft] = React.useState("");
     const [, redraw] = React.useReducer((n: number) => n + 1, 0);
     update = redraw;
+    put = setDraft;
     return (
       <Composer
         value={draft}
+        chatKey={chat}
         onChange={(text) => setDraft(text)}
         onSubmit={() => sent.push(draft)}
         streaming={streaming}
@@ -136,7 +159,13 @@ async function compose(commands: readonly SlashCommand[], streaming = false) {
           steer: (m) => sent.push(`steer:${show(m)}`),
           queue: (m) => sent.push(`queue:${show(m)}`),
         }}
-        slash={{ commands: shown, run: (c, arg) => ran.push(`${c.as ?? c.name}:${arg}`) }}
+        slash={{
+          commands: shown,
+          run: (c, arg, _menu, typed) => {
+            ran.push(`${c.as ?? c.name}:${arg}`);
+            rest.push(typed.text);
+          },
+        }}
       />
     );
   }
@@ -148,12 +177,22 @@ async function compose(commands: readonly SlashCommand[], streaming = false) {
       </UserPrefsProvider>
     </LocaleProvider>,
   );
-  const editor = container.querySelector(".ProseMirror") as HTMLElement & { pmView: EditorView };
-  await React.act(async () => editor.focus());
+  // A chat change mounts a new editor.
+  const box = () => container.querySelector(".ProseMirror") as HTMLElement & { pmView: EditorView };
+  await React.act(async () => box().focus());
   return {
     ran,
     sent,
-    value: () => serializeMarkdown(editor.pmView.state.doc),
+    rest,
+    /** A draft with a card, which the editor does not hold. */
+    put: (text: string) => React.act(async () => put(text)),
+    open: (key: string, draft: string) =>
+      React.act(async () => {
+        chat = key;
+        put(draft);
+        update();
+      }),
+    value: () => serializeMarkdown(box().pmView.state.doc),
     rows: () =>
       [...document.querySelectorAll('[role="option"]')].map((option) => option.textContent),
     replace: (next: readonly SlashCommand[]) =>
@@ -163,7 +202,7 @@ async function compose(commands: readonly SlashCommand[], streaming = false) {
       }),
     type: (text: string) =>
       React.act(async () => {
-        const view = editor.pmView;
+        const view = box().pmView;
         const tr = view.state.tr.replaceWith(
           0,
           view.state.doc.content.size,
@@ -173,7 +212,7 @@ async function compose(commands: readonly SlashCommand[], streaming = false) {
       }),
     press: (key: string, ctrlKey = false) =>
       React.act(async () => {
-        editor.dispatchEvent(
+        box().dispatchEvent(
           new dom.window.KeyboardEvent("keydown", {
             key,
             ctrlKey,
@@ -237,12 +276,12 @@ void test("the pick decides between two commands with one name; typed text runs 
 
 void test("a command of the CLI's terminal says so and stays in the box", async () => {
   const chat = await compose(claude([]));
-  await chat.type("/vo");
+  await chat.type("/sandb");
   assert.deepEqual(chat.rows(), []);
-  await chat.type("/voice on");
+  await chat.type("/sandbox on");
   await chat.press("Enter");
-  assert.deepEqual([chat.sent, chat.ran, chat.value()], [[], [], "/voice on"]);
-  assert.match(document.body.textContent!, /voice works only in the terminal/);
+  assert.deepEqual([chat.sent, chat.ran, chat.value()], [[], [], "/sandbox on"]);
+  assert.match(document.body.textContent!, /sandbox works only in the terminal/);
 });
 
 void test("a CLI's command waits for the end of a running turn", async () => {
@@ -262,6 +301,114 @@ void test("an open menu takes the list of the new version", async () => {
   assert.deepEqual(names(), ["/alpha", "/beta"]);
   await chat.replace(claude([row("beta"), row("gamma")]));
   assert.deepEqual(names(), ["/beta", "/gamma"]);
+});
+
+void test("a pick of one chat does not change a typed command of the next chat", async () => {
+  const chat = await compose(claude([row("compact")]));
+  await chat.type("/compact");
+  await chat.pick(1);
+  await chat.open("b", "/compact");
+  await chat.press("Enter");
+  assert.deepEqual([chat.sent, chat.ran], [[], ["compact:"]]);
+});
+
+void test("a pick ends when the list no longer has the command", async () => {
+  const chat = await compose(claude([row("compact")]));
+  await chat.type("/compact");
+  await chat.pick(1);
+  await chat.replace(own);
+  await chat.press("Enter");
+  assert.deepEqual([chat.sent, chat.ran], [[], ["compact:"]]);
+});
+
+const withPaste = (text: string) =>
+  joinPastes({ text, pastes: ["pasted ".repeat(200)], files: [] });
+const notes = attachedFile("notes.txt", "notes");
+const withFile = (text: string) => joinPastes({ text, pastes: [], files: [notes] });
+
+for (const [kind, attach] of [
+  ["a paste", withPaste],
+  ["a file", withFile],
+] as const) {
+  void test(`with ${kind}, a command of this app or the terminal never goes to the CLI`, async () => {
+    const chat = await compose(claude([row("deploy")]));
+    for (const [text, notice] of [
+      ["/clear", /Remove the pasted text and files to use .*\/clear/],
+      ["/new", /Remove the pasted text and files to use .*\/new/],
+      ["/theme dark", /Remove the pasted text and files to use .*\/theme/],
+      ["/permissions", /Use the menu\./],
+      ["/sandbox", /sandbox works only in the terminal/],
+    ] as const) {
+      await chat.put(attach(text));
+      await chat.press("Enter");
+      assert.deepEqual([chat.sent, chat.ran], [[], []], text);
+      assert.equal(chat.value().trim(), text);
+      assert.match(document.body.textContent!, notice);
+    }
+    // The CLI's own command and a message still take the card.
+    await chat.put(attach("/deploy"));
+    await chat.press("Enter");
+    assert.deepEqual(chat.sent, [attach("/deploy")]);
+  });
+
+  void test(`/plan with ${kind} sends the text and the card without the command`, async () => {
+    const chat = await compose(claude([]));
+    await chat.put(attach("/plan look at this"));
+    await chat.press("Enter");
+    assert.deepEqual([chat.ran, chat.sent], [["plan:look at this"], [attach("look at this")]]);
+  });
+}
+
+void test("/plan alone sends nothing, and with text it sends the text", async () => {
+  const chat = await compose(claude([]));
+  await chat.type("/plan");
+  await chat.press("Enter");
+  assert.deepEqual([chat.ran, chat.sent, chat.value().trim()], [["plan:"], [], ""]);
+  await chat.type("/plan add a test");
+  await chat.press("Enter");
+  assert.deepEqual([chat.ran.at(-1), chat.sent], ["plan:add a test", ["add a test"]]);
+});
+
+void test("during a reply, the text after /plan waits in the queue", async () => {
+  const chat = await compose(claude([]), true);
+  await chat.type("/plan add a test");
+  await chat.press("Enter", true);
+  assert.deepEqual([chat.ran, chat.sent], [["plan:add a test"], ["queue:add a test"]]);
+});
+
+void test("/new and /clear with text both run this app's command and give it the text", async () => {
+  const chat = await compose(claude([]));
+  for (const name of ["new", "clear"]) {
+    await chat.type(`/${name} an idea`);
+    await chat.press("Enter");
+  }
+  assert.deepEqual([chat.sent, chat.ran], [[], ["new:an idea", "new:an idea"]]);
+  assert.deepEqual(
+    chat.rest.map((text) => text.trim()),
+    ["an idea", "an idea"],
+  );
+});
+
+void test("/voice does what the microphone button does", async () => {
+  const chat = await compose(claude([]));
+  const mic = document.querySelector<HTMLButtonElement>('[aria-label="Dictate"]');
+  assert.ok(mic);
+  let clicks = 0;
+  mic.addEventListener("click", (e) => {
+    clicks += 1;
+    e.stopPropagation();
+  });
+  await chat.type("/voice");
+  await chat.press("Enter");
+  assert.deepEqual([clicks, chat.ran, chat.sent], [1, [], []]);
+});
+
+void test("a very long name does not push the description out of the row", async () => {
+  const chat = await compose(claude([row("x".repeat(100), { description: "Long" })]));
+  await chat.type("/xx");
+  const name = document.querySelector('[role="option"] bdi')!.parentElement!;
+  assert.match(name.className, /truncate/);
+  assert.match(name.className, /max-w-/);
 });
 
 /** Answers each load with the next step of `answers`; a string is one command, null a failure. */

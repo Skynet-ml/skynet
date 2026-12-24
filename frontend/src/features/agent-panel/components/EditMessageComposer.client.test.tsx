@@ -764,6 +764,42 @@ void test("a command runs in an edit and the message comes back; one that leaves
   await chat.unmount();
 });
 
+/** The list of a chat with a CLI: `/compact` is a command of both, `/clear` is this app's `/new`. */
+const cliList: SlashCommand[] = [
+  ...commands,
+  { name: "compact", description: "Compact", claimed: true },
+  { name: "clear", description: "New chat", cli: "Claude Code", as: "new" },
+  { name: "plan", description: "Plan", cli: "Claude Code", as: "plan", prefix: true },
+  { name: "sandbox", description: "", cli: "Claude Code", hidden: true, notice: "Only a terminal." },
+  { name: "compact", description: "Claude's", cli: "Claude Code", send: true },
+];
+
+void test("an edit knows the CLI's commands: none that this app runs or refuses goes as text", async () => {
+  const chat = await mountChat({ content: "old words" }, { commands: cliList });
+  for (const [typed, note] of [
+    ["/clear", /\/clear/],
+    ["/plan add a test", /\/plan/],
+    ["/compact now", /\/compact/],
+    ["/sandbox", /Only a terminal/],
+  ] as const) {
+    notes.length = 0;
+    await chat.type(typed);
+    await chat.press("Enter");
+    assert.match(notes.join(), note);
+  }
+  assert.deepEqual([chat.saved.length, chat.ran], [0, []]);
+  await chat.unmount();
+});
+
+void test("a sent CLI command is edited and sent again as a command", async () => {
+  const chat = await mountChat({ content: "/compact keep the API" }, { commands: cliList });
+  await chat.type("/compact keep the tests");
+  await chat.press("Enter");
+  assert.equal(chat.saved.length, 1);
+  assert.match(JSON.stringify(chat.saved[0]), /\/compact keep the tests/);
+  await chat.unmount();
+});
+
 void test("a removed file stays out, and a pasted one goes with the edit", async () => {
   const chat = await mountChat({ content: "look", media: [image("old")] });
   const remove = [...chat.form()!.querySelectorAll("button")].find((b) =>

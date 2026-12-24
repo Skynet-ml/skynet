@@ -69,7 +69,15 @@ from core.local.chat_providers.base import (
     UserInputRequested,
 )
 from core.local.cli_accounts import AccountError, listing_env
-from core.local.cli_commands import CliCommand, clean, command_word, resolve_command, split_command
+from core.local.cli_commands import (
+    CliCommand,
+    CliHook,
+    clean,
+    clean_hooks,
+    command_word,
+    resolve_command,
+    split_command,
+)
 from core.local.codex_cli import TOKEN_ENV, codex_env, find_codex
 
 PROVIDER_ID = "codex-cli"
@@ -327,6 +335,35 @@ def _skill_rows(result: Any) -> list[dict[str, Any]]:
         for skill in entry.get("skills") or []
         if isinstance(skill, dict) and skill.get("name") and skill.get("enabled") is not False
     ]
+
+
+def _hook_rows(result: Any) -> list[dict[str, Any]]:
+    """Read the hooks of a ``hooks/list`` answer.
+
+    Args:
+        result: The answer, with one entry per folder.
+
+    Returns:
+        The rows for :func:`clean_hooks`.
+    """
+    entries = result.get("data") if isinstance(result, dict) else None
+    rows = []
+    for entry in entries or []:
+        for hook in (entry.get("hooks") if isinstance(entry, dict) else None) or []:
+            if not isinstance(hook, dict):
+                continue
+            kind = hook.get("handlerType")
+            runs = f"{hook.get('server')}: {hook.get('tool')}" if kind == "mcpTool" else kind
+            rows.append(
+                {
+                    "event": hook.get("eventName"),
+                    "matcher": hook.get("matcher"),
+                    "runs": hook.get("command") if kind == "command" else runs,
+                    "source": hook.get("sourcePath"),
+                    "enabled": hook.get("enabled"),
+                }
+            )
+    return rows
 
 
 def command_rows(skills: Sequence[dict[str, Any]]) -> tuple[dict[str, Any], ...]:
@@ -2247,6 +2284,24 @@ class CodexChatSession:
         finally:
             await self.close()
 
+    async def list_hooks(self, folder: Path, env: Mapping[str, str]) -> list[CliHook]:
+        """Read the hooks of a folder with ``hooks/list``, which starts none of them.
+
+        Args:
+            folder: The project's folder. It goes as data only: the process runs in an empty folder, because a
+                CLI can run what its own folder holds.
+            env: The account's folder variable.
+
+        Returns:
+            The hooks.
+        """
+        try:
+            with tempfile.TemporaryDirectory(prefix="skynet-codex-") as empty:
+                await self._start(Path(empty), {**codex_env(), **env})
+                return clean_hooks(_hook_rows(await self._request("hooks/list", {"cwds": [str(folder)]})))
+        finally:
+            await self.close()
+
     async def list_models(self, account: str | None = None) -> list[ProviderModel]:
         """Read the CLI's models with ``model/list``, page by page (T3 ``CodexProvider.ts``).
 
@@ -2370,6 +2425,18 @@ class _CodexFactory:
         """
         with tempfile.TemporaryDirectory(prefix="skynet-codex-") as empty:
             return await CodexChatSession().list_commands(Path(empty), env)
+
+    async def list_hooks(self, folder: Path, env: Mapping[str, str]) -> list[CliHook]:
+        """Return the hooks that the CLI has for a folder.
+
+        Args:
+            folder: The project's folder.
+            env: The account's folder variable.
+
+        Returns:
+            The hooks.
+        """
+        return await CodexChatSession().list_hooks(folder, env)
 
     def create(self) -> CodexChatSession:
         """Return a new session.

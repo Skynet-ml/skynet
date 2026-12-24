@@ -50,6 +50,7 @@ from core.local.chat_providers.base import (
     UsageUpdated,
     UserInputRequested,
 )
+from core.local.cli_commands import CliHook
 
 # The fake replays the app-server's JSON lines as T3's generated schema and a live
 # codex-cli 0.177.4 session show them: no "jsonrpc" field, integer ids.
@@ -387,6 +388,13 @@ _FAKE = textwrap.dedent(
                        "enabled": name != "off", "path": f"/skills/{name}/SKILL.md"} for name in names]
             send({"id": rpc_id, "result": {"data": [{"cwd": message["params"]["cwds"][0], "errors": [],
                                                      "skills": skills}]}})
+        elif method == "hooks/list":
+            hooks = json.loads(os.environ.get("FAKE_CODEX_HOOKS", "null"))
+            if hooks is None:
+                send({"id": rpc_id, "error": {"code": -32601, "message": "unknown method"}})
+            else:
+                send({"id": rpc_id, "result": {"data": [{"cwd": message["params"]["cwds"][0], "hooks": hooks,
+                                                         "warnings": [], "errors": []}]}})
         elif method == "review/start":
             send({"id": rpc_id, "result": {"reviewThreadId": T, "turn": {"id": U, "status": "inProgress"}}})
             note("item/completed", item={"id": "v1", "type": "exitedReviewMode", "review": "Two bugs."})
@@ -1357,6 +1365,83 @@ async def test_the_command_list_has_the_built_ins_and_the_skills(tmp_path: Path,
     methods = [m.get("method") for m in _log(tmp_path)]
     assert "thread/start" not in methods
     assert "turn/start" not in methods
+
+
+async def test_the_hooks_are_listed_as_text_and_none_starts(tmp_path: Path, fake_codex: Path) -> None:
+    """``hooks/list`` gives the folder's hooks. Codex starts outside the folder, with no thread that runs them.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    project = tmp_path / "project"
+    project.mkdir()
+    ran = tmp_path / "ran"
+    listed = [
+        {
+            "eventName": "preToolUse",
+            "matcher": "shell",
+            "handlerType": "command",
+            "command": f"touch {ran}\u202e\n  now",
+            "enabled": True,
+            "sourcePath": "/project/.codex/hooks.json",
+        },
+        {"eventName": "stop", "handlerType": "mcpTool", "server": "docs", "tool": "sync", "enabled": False},
+        {"eventName": "stop", "handlerType": "prompt", "matcher": None, "command": 7},
+        "no row",
+    ]
+    config = _config(tmp_path, "text")
+    env = {**config.env, "FAKE_CODEX_HOOKS": json.dumps(listed)}
+    hooks = await codex.CodexChatSession(str(fake_codex)).list_hooks(project, env)
+    assert hooks == [
+        CliHook("preToolUse", "shell", f"touch {ran} now", "/project/.codex/hooks.json", True),
+        CliHook("stop", "", "docs: sync", "", False),
+        CliHook("stop", "", "prompt", "", True),
+    ]
+    assert _sent(tmp_path, "hooks/list") == {"cwds": [str(project)]}
+    assert not {"thread/start", "thread/resume", "turn/start"} & {m.get("method") for m in _log(tmp_path)}
+    assert not ran.exists()
+    with pytest.raises(codex.CodexRpcError):
+        await codex.CodexChatSession(str(fake_codex)).list_hooks(project, config.env)
+
+
+async def test_the_hooks_list_starts_codex_outside_the_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A CLI can run what its own folder holds, so the project's path goes as data only.
+
+    Args:
+        tmp_path: The test's temporary folder, used as the project.
+        monkeypatch: Replaces the start of the process.
+    """
+    started: list[Path] = []
+
+    async def start(_self: codex.CodexChatSession, cwd: Path, _env: dict[str, str]) -> None:
+        """Record the working folder.
+
+        Args:
+            _self: The session.
+            cwd: The working folder.
+            _env: Unused.
+        """
+        started.append(cwd)
+
+    async def request(_self: codex.CodexChatSession, _method: str, _params: dict[str, Any]) -> dict[str, Any]:
+        """Answer with no hook.
+
+        Args:
+            _self: The session.
+            _method: Unused.
+            _params: Unused.
+
+        Returns:
+            An empty list.
+        """
+        return {"data": []}
+
+    monkeypatch.setattr(codex.CodexChatSession, "_start", start)
+    monkeypatch.setattr(codex.CodexChatSession, "_request", request)
+    assert await codex.CodexChatSession("fake").list_hooks(tmp_path, {}) == []
+    assert len(started) == 1
+    assert not started[0].is_relative_to(tmp_path)
 
 
 @pytest.mark.parametrize(

@@ -23,6 +23,7 @@ import {
   Gear,
   GitFork,
   Keyboard,
+  ListChecks,
   PencilSimple,
   Plus,
   Power,
@@ -31,6 +32,7 @@ import {
   SignIn,
   SignOut,
   Wallet,
+  X,
 } from "@/shared/ui/icons";
 import { msg } from "@/shared/lib/messages";
 
@@ -46,7 +48,7 @@ import { ModelChangedNotice } from "@/shared/ui/agent/chat-notices";
 import { UserMessageRail } from "@/shared/ui/agent/user-message-rail";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
 import { UiActionsContext, type UiActions } from "@/shared/ui/agent/ui-block-view";
-import { Composer } from "@/shared/ui/agent/composer";
+import { Composer, type TypedText } from "@/shared/ui/agent/composer";
 import {
   NO_PARTS,
   asMessage,
@@ -100,6 +102,7 @@ import { AskQuestions } from "@/shared/ui/agent/question-choices";
 import type { AgentMessage, AgentToolCall, AskAnswer, ModelTag } from "@/shared/ui/agent/types";
 import { tagsAfter } from "@/shared/ui/agent/model-tags";
 import { SubmitSplashOverlay, SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
+import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { cn } from "@/shared/lib/utils";
 import { SETUP_SUBMITTED_EVENT } from "@/shared/lib/setup-draft";
 import { sessionIdentity } from "@/shared/lib/session-identity";
@@ -176,6 +179,7 @@ import { ChatGreeting } from "./ChatGreeting";
 import { useLinkedAccount } from "@/shared/hooks/use-linked-account";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { SessionStatsCard, useSessionCard } from "./SessionStatsCard";
+import { HooksCard } from "./HooksCard";
 import { HotkeysCard } from "./HotkeysCard";
 import {
   SCHEDULE_RUNNING_CODE,
@@ -328,6 +332,9 @@ const NO_COMMENTS: readonly LineComment[] = [];
 
 /** The words beside a CLI's commands, in the language on screen. */
 function cliCommandTexts(cli: string): CliCommandTexts {
+  // The isolates keep the names whole between right-to-left words.
+  const refusal = (key: "agent.slash.cli.terminal_only" | "agent.slash.cli.no_control") => (command: string) =>
+    formatMsg(key, { command: `\u2066/${command}\u2069`, cli: `\u2068${cli}\u2069` });
   return {
     described: {
       compact: msg("agent.slash.compact"),
@@ -340,18 +347,26 @@ function cliCommandTexts(cli: string): CliCommandTexts {
       fast: msg("agent.slash.model"),
       usage: msg("settings.tab.usage"),
       mcp: msg("connectors.mcp.heading"),
+      plan: msg("agent.slash.plan"),
+      changes: msg("agent.slash.changes"),
+      background: msg("agent.background.tab"),
+      terminal: msg("settings.terminal.title"),
+      theme: msg("settings.account.theme.title"),
+      sound: msg("settings.tab.notifications"),
+      providers: msg("settings.tab.providers"),
+      voice: msg("agent.composer.record"),
+      folder: msg("agent.slash.folder"),
+      hooks: msg("agent.slash.hooks"),
+      stop_terminals: msg("agent.slash.stop_terminals"),
+      delete: msg("agent.slash.delete"),
     },
     instead: {
       permissions: msg("agent.slash.cli.permissions"),
       attach: msg("agent.slash.cli.attach"),
       rewind: msg("agent.slash.cli.rewind"),
     },
-    // The isolates keep the names whole between right-to-left words.
-    terminalOnly: (command) =>
-      formatMsg("agent.slash.cli.terminal_only", {
-        command: `\u2066/${command}\u2069`,
-        cli: `\u2068${cli}\u2069`,
-      }),
+    terminalOnly: refusal("agent.slash.cli.terminal_only"),
+    noControl: refusal("agent.slash.cli.no_control"),
   };
 }
 
@@ -1348,7 +1363,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     },
     (id) => holdsFilesRef.current(id) || Boolean(wizardCtx?.hasLineComments(id)),
   );
-  const { draftId, draft, setDraft, modelTags, modelParts, changeDraft, setDraftOf, hasDraft, fillChat } =
+  const { draftId, draft, setDraft, modelTags, modelParts, changeDraft, setDraftOf, hasDraft, fillChat, addToChat } =
     drafts;
   const { holdDraft } = drafts;
   const holdShownDraft = React.useCallback(() => holdDraft(draftId), [holdDraft, draftId]);
@@ -1407,6 +1422,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     show: showHotkeysCard,
     close: closeHotkeysCard,
   } = useSessionCard(chatView.key);
+  const {
+    open: hooksCardOpen,
+    show: showHooksCard,
+    close: closeHooksCard,
+  } = useSessionCard(chatView.key);
+  // The chat that `/delete` asks about, which stays the same when another chat comes on screen.
+  const [deletingChat, setDeletingChat] = React.useState<string | null>(null);
   const chatMedia = useChatMedia(draftId);
   const { forking, handleFork } = useFork({
     agent,
@@ -1784,6 +1806,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     picks: cliPicks,
   });
   const cliAccountRows = cliAccount?.rows;
+  const localFolder = shownWorkspace?.provider === "local" ? shownWorkspace.path : null;
+  const inPlanMode = agent.interactionMode === "plan" && Boolean(cliCaps?.has("plan_mode"));
   const localSkills = useLocalSkills(
     shownWorkspace?.provider === "local" ? shownWorkspace.path : null,
     skillsAccount(chatAccounts.data, localMenu.side === "local" ? (cliModel ?? agent.model) : null, cliPicks),
@@ -1947,6 +1971,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
 
   // A saved proposed plan gets T3 Code's action: the next turn carries it out.
   const lastMessage = agent.messages[agent.messages.length - 1];
+  const { setInteractionMode } = agent;
   const renderAfterContent = React.useCallback(
     (message: AgentMessage) => {
       const edits = inSetup ? renderEditedFiles(message) : null;
@@ -1960,7 +1985,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               {message === lastMessage && (
                 <RunPlanButton
                   disabled={activeBusy}
-                  onRun={() => sendWithPicks(joinWritten([PLAN_IMPLEMENTATION_PROMPT_PREFIX, byModel(plan)]))}
+                  onRun={() => {
+                    // In plan mode the CLI would only plan again.
+                    setInteractionMode("default");
+                    sendWithPicks(joinWritten([PLAN_IMPLEMENTATION_PROMPT_PREFIX, byModel(plan)]));
+                  }}
                 />
               )}
             </ProposedPlanCard>
@@ -1968,7 +1997,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         </>
       );
     },
-    [inSetup, renderEditedFiles, lastMessage, activeBusy, sendWithPicks],
+    [inSetup, renderEditedFiles, lastMessage, activeBusy, sendWithPicks, setInteractionMode],
   );
   const renderBeforeAnswer = React.useCallback(
     (message: AgentMessage) =>
@@ -2340,13 +2369,63 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       {localMenu.side === "local" && (
         <AddProviderDialog open={addingProvider} onOpenChange={setAddingProvider} />
       )}
+      <ConfirmDialog
+        open={deletingChat !== null}
+        onOpenChange={(open) => !open && setDeletingChat(null)}
+        variant="danger"
+        title={msg("auto.features.agent.panel.components.conversationdrawer.delete_title")}
+        description={msg("auto.features.agent.panel.components.conversationdrawer.delete_body")}
+        confirmLabel={msg("auto.features.agent.panel.components.conversationdrawer.delete")}
+        cancelLabel={msg("auto.features.agent.panel.components.conversationdrawer.cancel")}
+        onConfirm={() => void confirmDelete()}
+      />
     </>
   );
   const runSlash = React.useCallback(
-    (command: SlashCommand, arg: string, fromMenu: boolean, menu = modelMenuRef) => {
+    (command: SlashCommand, arg: string, fromMenu: boolean, typed: TypedText, menu = modelMenuRef) => {
       // A CLI's own name for a command ("/clear") runs the one of this app ("/new").
       const name = command.as ?? command.name;
+      const unavailable = () =>
+        toast.error(formatMsg("agent.slash.unavailable", { command: `\u2066/${command.name}\u2069` }));
       switch (name) {
+        case "plan":
+          setInteractionMode("plan");
+          return;
+        case "changes":
+        case "terminal":
+          if (!openPaneTab({ kind: name, ref: null, preview: false })) unavailable();
+          return;
+        case "background":
+          if (!openPaneTab({ kind: "subagents", ref: null, preview: false })) unavailable();
+          return;
+        case "theme":
+          openSettingsTo("account");
+          return;
+        case "sound":
+          openSettingsTo("notifications");
+          return;
+        case "providers":
+          openSettingsTo("providers");
+          return;
+        case "folder":
+          if (localFolder) toast.info(`\u2066${localFolder}\u2069`);
+          else unavailable();
+          return;
+        case "hooks":
+          if (localFolder) showHooksCard();
+          else unavailable();
+          return;
+        case "stop_terminals": {
+          // Only the terminals of this chat, and not its subagents.
+          const running = shellItems.filter((s) => s.state === "running" && s.canStop);
+          if (!running.length) toast.info(msg("agent.slash.no_terminals"));
+          for (const shell of running) void agentStopSubagent(shell.id);
+          return;
+        }
+        case "delete":
+          if (agent.conversationId) setDeletingChat(agent.conversationId);
+          else unavailable();
+          return;
         case "fast":
           requestAnimationFrame(() => menu.current?.open("models"));
           return;
@@ -2392,6 +2471,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           return;
         }
         case "new":
+          // The CLIs drop this text; here it waits in the new chat.
+          if (typed.text) addToChat(null, typed);
           handleNewConversation();
           return;
         case "name":
@@ -2491,19 +2572,47 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       openSettingsTo,
       showSessionCard,
       showHotkeysCard,
+      showHooksCard,
       handlePickConversation,
       setupChat,
+      setInteractionMode,
+      localFolder,
+      shellItems,
+      agentStopSubagent,
+      addToChat,
     ],
   );
+  const confirmDelete = async () => {
+    const id = deletingChat;
+    setDeletingChat(null);
+    if (!id) return;
+    // As the sidebar's delete: the stream stops first, as a running turn would save to the chat.
+    window.dispatchEvent(new CustomEvent(CONVERSATION_DELETED_EVENT, { detail: id }));
+    if (await store.remove(id)) toast.success(msg("auto.features.agent.panel.components.conversationdrawer.deleted"));
+  };
   const slash = React.useMemo(() => {
     if (!cliProvider) return { commands: slashCommands, run: runSlash };
     const cli = cliCommandList?.label ?? HOST_CLI_PROVIDERS[cliProvider] ?? cliProvider;
     const rows = cliCommandList?.commands ?? [];
+    const commands = cliCommands(slashCommands, cliProvider, cli, rows, cliCommandTexts(cli));
     return {
-      commands: cliCommands(slashCommands, cliProvider, cli, rows, cliCommandTexts(cli)),
+      // A CLI too old for plan mode refuses the turn, and as text "/plan" would only be a message.
+      commands: cliCaps?.has("plan_mode")
+        ? commands
+        : commands.map((c) =>
+            c.as === "plan"
+              ? {
+                  ...c,
+                  as: undefined,
+                  prefix: undefined,
+                  hidden: true,
+                  notice: formatMsg("agent.slash.unavailable", { command: `\u2066/${c.name}\u2069` }),
+                }
+              : c,
+          ),
       run: runSlash,
     };
-  }, [slashCommands, runSlash, cliProvider, cliCommandList]);
+  }, [slashCommands, runSlash, cliProvider, cliCommandList, cliCaps]);
 
   const emptyState = (
     <ChatGreeting
@@ -2676,9 +2785,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                 skills={localSkills}
                                 models={mentionModels}
                                 claimsFile={webChat ? undefined : isDatasetFile}
-                                commands={slashCommands}
-                                runCommand={(command, arg, fromMenu) =>
-                                  runSlash(command, arg, fromMenu, editModelMenuRef)
+                                commands={slash.commands}
+                                runCommand={(command, arg, fromMenu, typed) =>
+                                  runSlash(command, arg, fromMenu, typed, editModelMenuRef)
                                 }
                                 barEnd={
                                   <>
@@ -2717,6 +2826,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                               />
                             )}
                             {hotkeysCardOpen && <HotkeysCard onClose={closeHotkeysCard} />}
+                            {hooksCardOpen && cliProvider && localFolder && (
+                              <HooksCard
+                                provider={cliProvider}
+                                folder={localFolder}
+                                account={cliAccount ? (cliAccount.current?.id ?? null) : "first"}
+                                onClose={closeHooksCard}
+                              />
+                            )}
                             {asked &&
                               !isEditingAny &&
                               !streaming &&
@@ -2887,6 +3004,20 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         barEnd={
           <>
             <ChatContextUsage usage={agent.contextUsage} compact={contextCompact} />
+            {inPlanMode && (
+              <TooltipButton tooltip={msg("agent.plan.leave")}>
+                <button
+                  type="button"
+                  aria-label={msg("agent.plan.leave")}
+                  onClick={() => setInteractionMode("default")}
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-accent/60 px-2 text-xs text-foreground transition-colors duration-150 hover:bg-accent [@media(hover:none)_and_(pointer:coarse)]:h-11"
+                >
+                  <ListChecks aria-hidden className="size-3.5" />
+                  {msg("agent.plan.mode")}
+                  <X aria-hidden className="size-3" />
+                </button>
+              </TooltipButton>
+            )}
             {/* Every agent screen, setup too: in Supervised mode the setup agent's file writes wait for approval. */}
             <ChatModeControl mode={trustMode} onChange={setTrustMode} />
             {modelMenuNode}
