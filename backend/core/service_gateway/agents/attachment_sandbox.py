@@ -873,18 +873,29 @@ class SandboxCommandRunner(SessionTable):
                 continue
             self._copied.add(file.id)
 
-    def _start(self, env: SandboxEnvironment) -> SandboxEnvironment:
-        """Start a new box.
+    def _start(self, env: SandboxEnvironment, hold: BoxHold | None, *, network: bool) -> SandboxEnvironment:
+        """Start a new box on a fresh wallet hold.
 
         Args:
             env: The stopped box.
+            hold: The box's hold, which this opens.
+            network: Whether the box can reach any host.
 
         Returns:
             The running box.
+
+        Raises:
+            BoxHoldError: When the wallet cannot pay, or the hold did not live until the box ran.
         """
         try:
             with image_start_errors():
+                # The image copy can take long, and it is no box time, so the hold opens after it.
+                sync_bridge.run(env.prepare)
+                if hold is not None:
+                    hold.open(network=network)
                 sync_bridge.run(env.start)
+            if hold is not None:
+                hold.confirm()
         except Exception:
             # The provider can make the box before its start fails, so stop it here.
             self._stop(env)
@@ -911,10 +922,10 @@ class SandboxCommandRunner(SessionTable):
             finally:
                 self._billed += self._environment.take_cents()
         hold = None if self._make_hold is None else self._make_hold(self._lifetime)
-        if hold is not None:
-            hold.open(network=bool(options.get("allowed_hosts")))
         try:
-            env = self._start(self._factory(self._conversation_id, **options))
+            env = self._start(
+                self._factory(self._conversation_id, **options), hold, network=bool(options.get("allowed_hosts"))
+            )
         except Exception as error:
             if hold is not None:
                 self._ended.append((hold, 0.0, None))
@@ -927,7 +938,7 @@ class SandboxCommandRunner(SessionTable):
         self._box_started = self._active = self._clock()
         self._copied, self._failed = set(), set()
         if self._environment is not None:
-            # The image copy runs inside the start, so its cost is known only now.
+            # The image copy runs right before the start, so its cost is known only now.
             self._billed += self._environment.take_cents()
             self._notice += self._environment.started(env)
         return env

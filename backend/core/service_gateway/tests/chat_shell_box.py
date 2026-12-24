@@ -23,9 +23,8 @@ from core.storage.models import (
     AgentConversationModel,
     Base,
     BillingCustomerModel,
-    ConversationEmbeddingModel,
     ExecutionOperationModel,
-    JobEmbeddingModel,
+    UserModel,
     WalletLedgerModel,
 )
 
@@ -87,6 +86,16 @@ class ShellBox:
         # How many of the next cuts fail, and how many were asked for.
         self.cut_failures = 0
         self.cut_calls = 0
+        # Run inside the image copy and inside the start, as a slow provider gives other work time to run.
+        self.on_prepare: Callable[[], None] | None = None
+        self.on_start: Callable[[], None] | None = None
+        self.prepared = False
+
+    async def prepare(self) -> None:
+        """Pretend to copy the box's image, once."""
+        if not self.prepared and self.on_prepare is not None:
+            self.on_prepare()
+        self.prepared = True
 
     def network_use(self) -> NetworkUse:
         """Return the provider's count of the transfer."""
@@ -142,6 +151,10 @@ class ShellBox:
 
     async def start(self) -> None:
         """Make the folder."""
+        # The provider copies the image here when nobody asked for it before.
+        await self.prepare()
+        if self.on_start is not None:
+            self.on_start()
         if self.image is not None:
             shutil.copytree(self.image, self.root, symlinks=True)
         else:
@@ -287,10 +300,11 @@ def chat_database(tmp_path: Path) -> Engine:
         The engine.
     """
     engine = create_engine(f"sqlite:///{tmp_path / 'chat.sqlite'}")
-    embedding = {JobEmbeddingModel.__table__, ConversationEmbeddingModel.__table__}
-    Base.metadata.create_all(engine, tables=[table for table in Base.metadata.sorted_tables if table not in embedding])
+    Base.metadata.create_all(engine)
     with Session(engine) as session:
         session.add(AgentConversationModel(id="chat-1", username="alice", title="one"))
+        for name in ("alice", "bob"):
+            session.add(UserModel(email=name, name=name, password_hash="x"))
         session.commit()
     return engine
 

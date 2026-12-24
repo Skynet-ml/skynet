@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import threading
+import time
 from collections.abc import Callable
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
@@ -24,7 +25,13 @@ from core.sandbox.environment import ExecResult
 from core.service_gateway.agents import attachment_sandbox
 from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner
 from core.service_gateway.agents.chat_box_environment import ChatBoxEnvironment, start_docker
-from core.service_gateway.agents.chat_box_hold import BoxHold, BoxHoldError, BoxUnpaidError
+from core.service_gateway.agents.chat_box_hold import (
+    HOLD_SECONDS,
+    BoxHold,
+    BoxHoldError,
+    BoxUnpaidError,
+    settle_lost_holds,
+)
 from core.service_gateway.agents.chat_box_image import ChatBoxImages
 from core.service_gateway.agents.chat_environment import environment_of_chat, new_default, seal_variables
 from core.service_gateway.agents.chat_environment_setup import (
@@ -249,6 +256,133 @@ def run(runner: SandboxCommandRunner, command: str) -> str:
         What the agent reads.
     """
     return runner.exec_command(command, yield_time_ms=20_000)
+
+
+def hook(rig: Rig, **hooks: Callable[[], None]) -> None:
+    """Run other work inside the image copy or the start of each new box.
+
+    Args:
+        rig: The rig whose boxes get the hooks.
+        **hooks: ``on_prepare`` and ``on_start``.
+    """
+    open_box = rig.open_box
+
+    def hooked(_name: str, snapshot_id: str | None = None, **options: Any) -> Any:
+        """Make a box with the hooks.
+
+        Args:
+            _name: The chat, or the setup.
+            snapshot_id: The image.
+            **options: The other options.
+
+        Returns:
+            The box.
+        """
+        box = open_box(_name, snapshot_id, **options)
+        for hook_name, action in hooks.items():
+            setattr(box, hook_name, action)
+        return box
+
+    rig.open_box = hooked
+
+
+def start_box(rig: Rig, place: str) -> str:
+    """Start the box of a chat or of a setup.
+
+    Args:
+        rig: The rig; its script is empty for a chat, so no setup runs first.
+        place: ``chat`` or ``setup``.
+
+    Returns:
+        The reason why no box opened, or the output of the first command.
+    """
+    if place == "chat":
+        return run(rig.runner(), "echo works")
+    try:
+        rig.setup().prepare()
+    except BoxHoldError as error:
+        return str(error)
+    return "works"
+
+
+PLACES = [("chat", ""), ("setup", "true")]
+
+
+@pytest.mark.parametrize(("place", "script"), PLACES)
+def test_the_hold_opens_after_the_image_copy_and_before_the_box(tmp_path: Path, place: str, script: str) -> None:
+    """A slow copy uses no box time, and the provider makes no box without a hold."""
+    rig = Rig(tmp_path, script=script)
+    holds: list[tuple[str, int]] = []
+    hook(
+        rig,
+        on_prepare=lambda: holds.append(("copy", open_holds(rig.engine))),
+        on_start=lambda: holds.append(("start", open_holds(rig.engine))),
+    )
+    assert "works" in start_box(rig, place)
+    assert holds == [("copy", 0), ("start", 1)]
+
+
+@pytest.mark.parametrize("cause", ["swept", "aged"])
+@pytest.mark.parametrize(("place", "script"), PLACES)
+def test_a_box_whose_hold_died_while_it_started_is_closed(tmp_path: Path, place: str, script: str, cause: str) -> None:
+    """No command runs in a box that nobody pays, and nothing is charged for it."""
+    rig = Rig(tmp_path, script=script)
+
+    def spoil() -> None:
+        """End the hold, or make it older than the time that it covers."""
+        if cause == "swept":
+            settle_lost_holds(rig.engine, datetime.now(UTC) + timedelta(hours=1))
+            return
+        with Session(rig.engine) as session:
+            old = datetime.now(UTC) - timedelta(seconds=HOLD_SECONDS)
+            session.execute(update(ExecutionOperationModel).values(updated_at=old))
+            session.commit()
+
+    hook(rig, on_start=spoil)
+    assert "took too long to start" in start_box(rig, place)
+    assert [(box.stopped, box.seen) for box in rig.boxes] == [(True, [])]
+    assert (open_holds(rig.engine), wallet_charges(rig.engine)) == (0, [])
+
+
+def test_a_start_that_the_wallet_stops_keeps_the_saved_copy(tmp_path: Path) -> None:
+    """An empty wallet says nothing about the copy, so the user does not pay the setup again."""
+    rig = Rig(tmp_path)
+    rig.setup().prepare()
+    kept = rig.row().saved_copy
+    fund(rig.engine, 0)
+    assert "did not run" in run(rig.runner(), "echo works")
+    assert rig.row().saved_copy == kept is not None
+    assert not [event for event in rig.snapshots.events if event.startswith("drop")]
+
+
+def test_a_long_image_copy_keeps_the_claim_of_the_setup(tmp_path: Path) -> None:
+    """Another chat must not take the setup while this one still copies the image."""
+    rig = Rig(tmp_path)
+    signed: list[bool] = []
+
+    def copy_slowly() -> None:
+        """Let two minutes pass, and wait for a sign of life."""
+        rig.today += timedelta(minutes=2)
+        rig.seconds += 120
+        until = time.monotonic() + 5
+        while time.monotonic() < until and (rig.row().setup or {}).get("at") != rig.today.isoformat():
+            time.sleep(0.02)
+        signed.append((rig.row().setup or {}).get("at") == rig.today.isoformat())
+
+    hook(rig, on_prepare=copy_slowly)
+    rig.setup().prepare()
+    assert signed == [True]
+
+
+def test_a_chat_that_closes_during_the_image_copy_opens_no_box(tmp_path: Path) -> None:
+    """The user left, so no box and no hold follow the copy."""
+    rig = Rig(tmp_path)
+    stopped = threading.Event()
+    hook(rig, on_prepare=stopped.set)
+    with pytest.raises(SetupStoppedError):
+        rig.setup().prepare(stopped=stopped)
+    assert [box.seen for box in rig.boxes] == [[]]
+    assert (open_holds(rig.engine), wallet_charges(rig.engine)) == (0, [])
 
 
 def test_the_setup_runs_first_and_a_second_chat_starts_from_its_copy(tmp_path: Path) -> None:
@@ -557,7 +691,8 @@ def test_an_empty_wallet_starts_no_setup(tmp_path: Path) -> None:
     with pytest.raises(BoxHoldError):
         rig.setup().prepare()
 
-    assert rig.boxes == []
+    # The object of the box exists for the copy of its image, but nothing started at the provider.
+    assert [box.root.exists() for box in rig.boxes] == [False]
 
 
 def test_an_edit_while_the_script_runs_makes_the_new_copy(tmp_path: Path) -> None:

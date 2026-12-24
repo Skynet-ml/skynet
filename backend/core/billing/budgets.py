@@ -14,7 +14,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import uuid4
@@ -65,6 +65,9 @@ CHAT_STORAGE_KEY_PREFIX = "chat-storage:"
 # The creation key prefix of the budget of one image build or copy for a chat sandbox
 # (core/service_gateway/agents/chat_box_image.py).
 CHAT_IMAGE_KEY_PREFIX = "chat-image:"
+# An image build or copy never moves its hold, and each ends within an hour. An older open one belongs
+# to a backend process that is gone.
+CHAT_IMAGE_LOST_AFTER = timedelta(hours=2)
 # The wallet text of every model call of an artifact; AI help and the judge share it (SKY-1073).
 ARTIFACT_LEDGER_DESCRIPTION = "Artifact: AI help"
 # A context variable, not a service field: concurrent calls on one service each see only their own settles.
@@ -1924,6 +1927,33 @@ class BudgetService:
             budget.job_id = None
             budget.updated_at = now
         return len(owned)
+
+    def chat_image_active(self, username: str, *, session: Session) -> bool:
+        """Tell if an image build or copy of the account's chats still runs, or its record is not stored yet.
+
+        The budget of each one is committed before the work and closes after its record is stored, so it is
+        the durable sign of the work.
+
+        Args:
+            username: Account being deleted in ``session``.
+            session: The caller's delete transaction, which holds the lock of the user row.
+
+        Returns:
+            True when a build or copy can still store an image.
+        """
+        return (
+            session.scalar(
+                select(ExecutionBudgetModel.id)
+                .where(
+                    ExecutionBudgetModel.username == username,
+                    ExecutionBudgetModel.creation_key.startswith(CHAT_IMAGE_KEY_PREFIX, autoescape=True),
+                    ExecutionBudgetModel.state != "closed",
+                    ExecutionBudgetModel.created_at > datetime.now(UTC) - CHAT_IMAGE_LOST_AFTER,
+                )
+                .limit(1)
+            )
+            is not None
+        )
 
     def close_for_deleted_account(self, username: str, *, session: Session) -> int:
         """Close every budget of an account being deleted and release all of its open holds.

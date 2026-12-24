@@ -361,14 +361,19 @@ class EnvironmentSetup:
             WorkspaceError: When the wallet cannot pay or nobody waits.
         """
         hold = self.hold(self.lifetime)
-        hold.open(network=bool(environment.allowed_hosts))
         env: SandboxEnvironment | None = None
         started: float | None = None
         try:
             env = self.factory(environment, self.images.options(image))
             try:
                 with image_start_errors():
+                    # The image copy can take long, and it is no box time, so the hold opens after it.
+                    self._copy_image(env, environment, token, stopped, output)
+                    hold.open(network=bool(environment.allowed_hosts))
                     sync_bridge.run(env.start)
+                hold.confirm()
+            except SetupStoppedError:
+                raise
             except Exception as error:
                 self.images.start_failed(image, error)
                 raise
@@ -393,6 +398,45 @@ class EnvironmentSetup:
             except Exception as error:
                 logger.warning("A setup sandbox was not settled: %s", type(error).__name__)
             self._cents += hold.take_cents()
+
+    def _copy_image(
+        self,
+        env: SandboxEnvironment,
+        environment: ChatEnvironment,
+        token: str,
+        stopped: threading.Event,
+        output: _Output,
+    ) -> None:
+        """Copy the sandbox's image, and sign the claim while the copy runs.
+
+        Args:
+            env: The sandbox, which did not start yet.
+            environment: The environment.
+            token: This caller's claim.
+            stopped: Set when nobody waits any more.
+            output: The script's output, which is still empty.
+
+        Raises:
+            SetupStoppedError: When nobody waits any more.
+        """
+        self._signed = self.clock()
+        future = sync_bridge.submit(env.prepare)
+        try:
+            while not future.done():
+                with suppress(TimeoutError):
+                    future.result(self.tick)
+                if stopped.is_set():
+                    raise SetupStoppedError("This chat closed while its environment was prepared.")
+                if not future.done() and self.clock() - self._signed >= _CLAIM_SIGN_SECONDS:
+                    self._signed = self.clock()
+                    try:
+                        self._sign(environment, token, output)
+                    except Exception as error:
+                        # The claim holds for some minutes, so the next sign can still come in time.
+                        logger.warning("A running setup was not signed: %s", type(error).__name__)
+            future.result()
+        finally:
+            future.cancel()
 
     def _follow(
         self,

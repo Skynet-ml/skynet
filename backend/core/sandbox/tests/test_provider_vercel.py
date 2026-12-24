@@ -3926,6 +3926,24 @@ def _user_env(client: FakeClient, log: list[str], copier: Any, **options: Any) -
     return make_env(client, log, image=None, options={"source_image": _USER_IMAGE, "copy_image": copier, **options})
 
 
+async def test_a_prepared_box_copies_its_image_before_the_start_and_only_once(
+    client: FakeClient, log: list[str]
+) -> None:
+    """The caller can take funds between the copy and the box.
+
+    Args:
+        client: The fake client.
+        log: The shared call log.
+    """
+    copier = FakeCopier(log)
+    env = _user_env(client, log, copier)
+    await env.prepare()
+    assert log == ["copy"]
+    await env.start()
+    await env.stop()
+    assert len(copier.calls) == 1
+
+
 async def test_a_user_image_is_copied_before_the_box_is_reserved_and_created(
     client: FakeClient, log: list[str]
 ) -> None:

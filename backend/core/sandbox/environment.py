@@ -116,6 +116,13 @@ class SandboxEnvironment(ABC):
         # calls can leave a cache that differs from the provider state.
         self._policy_lock = asyncio.Lock()
 
+    async def prepare(self) -> None:  # noqa: B027 - most providers have nothing to prepare
+        """Do the slow work that needs no sandbox, such as an image copy.
+
+        :meth:`start` does it too, so only a caller that takes funds for the
+        sandbox's time between the two calls this method.
+        """
+
     @abstractmethod
     async def start(self) -> None:
         """Create the sandbox and make it ready for commands."""

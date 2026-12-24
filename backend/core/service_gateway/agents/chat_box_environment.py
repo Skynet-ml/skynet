@@ -9,6 +9,7 @@ from typing import Any
 
 from ...sandbox import sync_bridge
 from ...sandbox.environment import SandboxEnvironment
+from .chat_box_hold import BoxHoldError
 from .chat_box_image import BoxImage
 from .chat_environment import ChatEnvironment
 from .chat_environment_setup import EnvironmentSetup
@@ -115,6 +116,9 @@ class ChatBoxEnvironment:
         Args:
             error: The failure of the start.
         """
+        if isinstance(error, BoxHoldError):
+            # The wallet stopped the start, so nothing is wrong with what the sandbox starts from.
+            return
         if self._copy_id is None:
             if self._image is not None:
                 self._setup.images.start_failed(self._image, error)

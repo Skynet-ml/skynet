@@ -66,6 +66,9 @@ class FakeBox:
         self.gate: asyncio.Event | None = None
         self.dead = False
 
+    async def prepare(self) -> None:
+        """Do nothing, because this box has no image to copy."""
+
     async def start(self) -> None:
         """Mark the box as started."""
         self.started = True

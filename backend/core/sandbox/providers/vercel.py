@@ -1181,12 +1181,16 @@ class VercelEnvironment(SandboxEnvironment):
         except Exception as error:
             logger.warning("Could not record the egress requests of %s: %s", self.name, type(error).__name__)
 
-    async def _start(self) -> None:
-        """Copy a user image, make the client, then wait for capacity, reserve and create the box."""
+    async def prepare(self) -> None:
+        """Copy the user image, when the box needs a copy and has none yet."""
         # A snapshot already holds the image's files, so its box needs no copy.
         if self._source_image is not None and self.snapshot_id is None and self._copied_image is None:
             with self.timings.phase("copy"):
                 self._copied_image = await self._copy_source_image()
+
+    async def _start(self) -> None:
+        """Copy a user image, make the client, then wait for capacity, reserve and create the box."""
+        await self.prepare()
         with self.timings.phase("create"):
             if self._client is None:
                 self._client = self._client_factory(self._capture)

@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from ...billing.budgets import (
     CHAT_BOX_KEY_PREFIX,
     CHAT_IMAGE_KEY_PREFIX,
+    CHAT_IMAGE_LOST_AFTER,
     AccountFundsError,
     BudgetConflictError,
     BudgetError,
@@ -45,8 +46,6 @@ HOLD_MARGIN_SECONDS = 60
 CHAT_BOX_PROVIDER = "vercel_chat"
 # A live box moves its hold each interval, so an older one belongs to a backend process that is gone.
 _LOST_AFTER = timedelta(seconds=3 * HOLD_SECONDS)
-# An image build or copy never moves its hold, and each ends within an hour.
-_IMAGE_LOST_AFTER = timedelta(hours=2)
 LIVE_STATES = ("dispatched", "pending")
 
 UNPAID_TEXT = "The wallet balance cannot pay for more sandbox time. Tell the user to add credit."
@@ -212,6 +211,27 @@ class BoxHold:
             with contextlib.suppress(Exception):
                 self._service.stop_admission(self._budget_id, self._username, reason="box_not_started")
 
+    def confirm(self) -> None:
+        """Check, after the box started, that the hold still covers its first interval.
+
+        A start can wait long for the provider, and the sweep ends a hold that nobody moved.
+
+        Raises:
+            BoxHoldError: When the hold ended or is too old, so the box must close.
+        """
+        with Session(self._engine) as session:
+            found = session.execute(
+                select(ExecutionOperationModel.state, ExecutionOperationModel.updated_at).where(
+                    ExecutionOperationModel.id == self._operation_id
+                )
+            ).one_or_none()
+        if found is not None and found.state in LIVE_STATES:
+            # SQLite gives a time with no zone.
+            moved = found.updated_at if found.updated_at.tzinfo else found.updated_at.replace(tzinfo=UTC)
+            if datetime.now(UTC) - moved < timedelta(seconds=HOLD_SECONDS):
+                return
+        raise BoxHoldError("The sandbox took too long to start, so it closed. Try again.")
+
     def _live(self) -> bool:
         """Tell whether the hold can still take a settle.
 
@@ -299,6 +319,9 @@ class BoxHold:
         Args:
             seconds: The box's live time at its end; 0 for a box that did not start.
         """
+        if not self._operation_id:
+            # The image copy or the wallet failed first, so there is nothing to pay or release.
+            return
         if self._end is None:
             if seconds > 0 and self.overrun() and self._live():
                 # The box moved more than its funds cover between two looks. The user pays as far as the
@@ -369,7 +392,7 @@ def settle_lost_holds(engine: Any, now: datetime | None = None) -> int:
                         )
                         for prefix, lost_after in (
                             (CHAT_BOX_KEY_PREFIX, _LOST_AFTER),
-                            (CHAT_IMAGE_KEY_PREFIX, _IMAGE_LOST_AFTER),
+                            (CHAT_IMAGE_KEY_PREFIX, CHAT_IMAGE_LOST_AFTER),
                         )
                     )
                 ),
