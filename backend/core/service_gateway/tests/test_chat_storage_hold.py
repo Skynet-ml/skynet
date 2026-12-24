@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import math
+import shutil
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -29,9 +30,21 @@ from core.service_gateway.agents.chat_storage_hold import (
     settle_ended_storage,
     settle_storage,
 )
-from core.service_gateway.agents.chat_workspace import IDLE_CLOSE_SECONDS, VercelSnapshots, drop_snapshots
+from core.service_gateway.agents.chat_workspace import (
+    IDLE_CLOSE_SECONDS,
+    VercelSnapshots,
+    WorkspaceStore,
+    drop_snapshots,
+)
 from core.service_gateway.tests.chat_repo_rig import RepoChat
-from core.service_gateway.tests.chat_shell_box import box_cents, chat_database, fund, open_holds, wallet_charges
+from core.service_gateway.tests.chat_shell_box import (
+    box_cents,
+    chat_database,
+    fund,
+    open_holds,
+    wait_for_deletes,
+    wallet_charges,
+)
 from core.storage.models import (
     AgentConversationModel,
     Base,
@@ -658,6 +671,124 @@ def test_an_image_costs_nothing_after_newer_files_are_saved(
     chat.select("dev")
     assert ("x\n" if "older files" in end else "y\n") in chat.run("cat repo/new.txt")
     assert chat.boxes[-1].image is None
+
+
+@pytest.mark.parametrize(
+    "step", ["a command ends", "the box is idle", "the wallet is empty", "the workspace changes", "no image opens"]
+)
+def test_no_step_waits_for_the_delete_of_an_image(chat: RepoChat, monkeypatch: pytest.MonkeyPatch, step: str) -> None:
+    """Check that each step ends while the provider still deletes, and that the cost shows once after that."""
+    chat.run("echo x > repo/new.txt")
+    chat.advance(IDLE_CLOSE_SECONDS)
+    if step != "no image opens":
+        chat.run("true")
+    _age(chat.engine, 1)
+    go, late, ids = threading.Event(), [], []
+    delete = chat.snapshots.drop
+
+    def drop(snapshot: Mapping[str, Any]) -> bool:
+        """Delete an image only after the step ended.
+
+        Args:
+            snapshot: The image.
+
+        Returns:
+            What the provider returns.
+        """
+        ids.append(snapshot["id"])
+        if not go.wait(10):
+            late.append(snapshot["id"])
+        return delete(snapshot)
+
+    monkeypatch.setattr(chat.snapshots, "drop", drop)
+    run, now = chat.runner.exec_command, chat.boxes[-1].root
+    steps: dict[str, Callable[[], object]] = {
+        "a command ends": lambda: run("echo y > repo/new.txt"),
+        "the box is idle": lambda: chat.advance(IDLE_CLOSE_SECONDS, wait=False),
+        "the wallet is empty": lambda: chat.advance(HOLD_SECONDS, wait=False),
+        "the workspace changes": lambda: run("true"),
+        "no image opens": lambda: run("true"),
+    }
+    if step == "no image opens":
+        shutil.rmtree(chat.snapshots.root / "snap-1")
+    elif step == "the wallet is empty":
+        # The old image's week stays held, and the box gets no second interval.
+        fund(chat.engine, math.ceil(WEEK_CENTS) + 7)
+        run("echo y > repo/new.txt; while [ ! -e go ]; do sleep 0.02; done", None, 250)
+    elif step != "a command ends":
+        (now / "repo/new.txt").write_text("y\n")
+        # The close keeps no new image, so only its save can delete the old one.
+        chat.snapshots.fails = True
+    if step == "the workspace changes":
+        chat.runner.set_workspace(None)
+
+    steps[step]()
+
+    assert late == []
+    assert not go.is_set()
+    paid: Any = chat.runner._snapshots
+    assert paid.take_cents() == 0
+    if step == "a command ends":
+        assert "y\n" in run("cat repo/new.txt; echo z > repo/new.txt")
+    (now / "go").touch()
+    go.set()
+    wait_for_deletes()
+    assert (late, ids) == ([], ["snap-1"])
+    assert (_storage_holds(chat.engine), _kept(chat)) == (0, 0)
+    assert _storage_charges(chat.engine) == _cents(1)
+    assert (paid.take_cents(), paid.take_cents()) == (_cents(1), 0)
+
+
+def test_an_image_that_the_chat_could_not_forget_shows_its_cost_once(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check that the next save deletes the image again without a second cost in the turn."""
+    chat.run("echo x > repo/new.txt")
+    chat.advance(IDLE_CLOSE_SECONDS)
+    _age(chat.engine, 1)
+    with monkeypatch.context() as patch:
+        patch.setattr(WorkspaceStore, "forget_image", _fail)
+        chat.run("echo y > repo/new.txt")
+    chat.run("echo z > repo/new.txt")
+
+    assert chat.snapshots.events == ["take", "drop snap-1", "drop snap-1"]
+    paid: Any = chat.runner._snapshots
+    assert paid.take_cents() == _storage_charges(chat.engine) == _cents(1)
+    chat.run("echo last > repo/new.txt")
+    assert len(chat.snapshots.events) == 3
+
+
+def test_the_job_leaves_a_newer_image_that_the_chat_took_during_the_delete(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check that a chat that closes while the job deletes its old image returns from the new one."""
+    chat.run("echo x > repo/new.txt")
+    chat.advance(IDLE_CLOSE_SECONDS)
+    with monkeypatch.context() as patch:
+        patch.setattr(PaidSnapshots, "drop", _dead_drop)
+        chat.run("echo y > repo/new.txt")
+
+    class Late(Images):
+        """A provider that is so slow that the chat closes first."""
+
+        def drop(self, snapshot: Any) -> bool:
+            """Close the chat, then delete the old image.
+
+            Args:
+                snapshot: The old image.
+
+            Returns:
+                What the provider returns.
+            """
+            chat.advance(IDLE_CLOSE_SECONDS)
+            return chat.snapshots.drop(snapshot)
+
+    assert settle_ended_storage(chat.engine, keeper=Late()) == 1
+
+    chat.runner = chat.open_runner()
+    chat.select("dev")
+    assert "y\n" in chat.run("cat repo/new.txt")
+    assert chat.boxes[-1].image is not None
 
 
 @pytest.mark.parametrize("opens", [True, False])

@@ -70,6 +70,7 @@ class PaidSnapshots:
         self._keeper = keeper or VercelSnapshots()
         self._lock = threading.Lock()
         self._billed = 0
+        self._counted: set[str] = set()
 
     def take(self, env: SandboxEnvironment) -> dict[str, Any]:
         """Stop a sandbox and keep a paid image of it.
@@ -117,7 +118,10 @@ class PaidSnapshots:
             logger.warning("The storage of a chat sandbox image was not settled: %s", type(error).__name__)
             return False
         with self._lock:
-            self._billed += billed
+            # An image that its workspace could not forget comes here again, and its cost shows only once.
+            if snapshot["id"] not in self._counted:
+                self._counted.add(snapshot["id"])
+                self._billed += billed
         return True
 
     def take_cents(self) -> int:

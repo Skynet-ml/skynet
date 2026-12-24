@@ -22,7 +22,14 @@ from core.service_gateway.agents.chat_box_hold import BoxHold
 from core.service_gateway.agents.chat_repo_publish import approved_change, prepare_change, pull_request_tool
 from core.service_gateway.agents.chat_storage_hold import PaidSnapshots
 from core.service_gateway.agents.chat_workspace import RepoChoice, WorkspaceStore
-from core.service_gateway.tests.chat_shell_box import FolderSnapshots, ShellBox, chat_database, fund, wallet_charges
+from core.service_gateway.tests.chat_shell_box import (
+    FolderSnapshots,
+    ShellBox,
+    chat_database,
+    fund,
+    wait_for_deletes,
+    wallet_charges,
+)
 from core.storage.models import AgentConversationModel
 from core.storage.object_store import LocalObjectStore
 
@@ -443,11 +450,12 @@ class RepoChat:
             RepoChoice(repository, ref, state, commit=commit, fetch=fetch, gaps=gaps, problem=problem)
         )
 
-    def advance(self, seconds: float) -> None:
+    def advance(self, seconds: float, *, wait: bool = True) -> None:
         """Move the clock, and call each timer when its time comes.
 
         Args:
             seconds: How much time passes.
+            wait: Whether to wait for the image deletes that a timer starts.
         """
         end = self.now + seconds
         while due := [timer for timer in self.timers if timer.started and timer.at <= end]:
@@ -455,6 +463,8 @@ class RepoChat:
             timer.started = False
             self.now = max(self.now, timer.at)
             timer.callback()
+            if wait:
+                wait_for_deletes()
         self.now = end
 
     @property
@@ -476,7 +486,9 @@ class RepoChat:
         Returns:
             What the agent reads.
         """
-        return str(self.runner.exec_command(command))
+        result = str(self.runner.exec_command(command))
+        wait_for_deletes()
+        return result
 
     def prepare(self, **arguments: Any) -> chat_repo_publish.PreparedChange:
         """Prepare the chat's change.
