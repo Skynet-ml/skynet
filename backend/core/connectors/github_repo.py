@@ -367,7 +367,9 @@ def limited_git(
     memory = f"ulimit -v {_LIMITED_GIT_MEMORY_BYTES // 1024} && " if sys.platform == "linux" else ""
     # Without the signal, git names the file limit as its error; a killed child looks like a lost connection.
     ignore = f"trap '' {signal.SIGXFSZ.value} && "
-    script = f'{ignore}{memory}ulimit -f {_LIMITED_GIT_FILE_BYTES // 512} && exec "$@"'
+    # The sh of macOS counts blocks of 1024 bytes; POSIX and the sh of Linux count 512.
+    blocks = _LIMITED_GIT_FILE_BYTES // (1024 if sys.platform == "darwin" else 512)
+    script = f'{ignore}{memory}ulimit -f {blocks} && exec "$@"'
     command = ["/bin/sh", "-c", script, "sh", "git", *_LIMITED_GIT_SETTINGS, *arguments]
     if not _LIMITED_GIT_SLOTS.acquire(timeout=_LIMITED_GIT_WAIT_SECONDS):
         raise RepoFetchError("Skynet is busy with other repositories. Try again in a minute.")

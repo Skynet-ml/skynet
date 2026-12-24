@@ -806,7 +806,7 @@ def test_a_repository_above_gits_limits_opens_nothing(
     chat: RepoChat, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Check the clear error, and that no box, hold, charge or saved file stays and the commit is not read again."""
-    monkeypatch.setattr(github_repo, "_LIMITED_GIT_FILE_BYTES", 512)
+    monkeypatch.setattr(github_repo, "_LIMITED_GIT_FILE_BYTES", 1024)
 
     assert "could not be copied: The repository is too large" in chat.run("true")
     assert "could not be copied: The repository is too large" in chat.run("true")
@@ -822,7 +822,7 @@ def test_a_repository_above_gits_limits_gets_no_card(chat: RepoChat, monkeypatch
     """Check that the check before the card has the same limits, and that the edits stay."""
     chat.run("echo x > repo/new.txt")
     with monkeypatch.context() as patch:
-        patch.setattr(github_repo, "_LIMITED_GIT_FILE_BYTES", 512)
+        patch.setattr(github_repo, "_LIMITED_GIT_FILE_BYTES", 1024)
         with pytest.raises(ChangeRefusedError, match="too large"):
             chat.prepare()
     assert chat.branches() == ["dev"]
@@ -834,7 +834,7 @@ def test_a_push_above_gits_limits_changes_nothing_on_github(chat: RepoChat, monk
     chat.run("echo x > repo/new.txt")
     change = chat.prepare()
     with monkeypatch.context() as patch:
-        patch.setattr(github_repo, "_LIMITED_GIT_FILE_BYTES", 512)
+        patch.setattr(github_repo, "_LIMITED_GIT_FILE_BYTES", 1024)
         assert "too large" in chat.send(change)["error"]
     assert chat.branches() == ["dev"]
     assert chat.pulls == []
