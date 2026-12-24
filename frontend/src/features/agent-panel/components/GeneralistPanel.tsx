@@ -135,6 +135,7 @@ import { latestCompactionIndex } from "../lib/compaction";
 import { rollbackRefused } from "../lib/edit-turn";
 import { chatNeedsUser, expandOnAttention } from "../lib/float-attention";
 import { forkPoints } from "../lib/fork";
+import { isGuestChat, watchGuestChats } from "../lib/guest-chats";
 import { modelChanges } from "../lib/model-changes";
 import { adoptPaneTabs } from "../lib/pane-tabs-api";
 import { railItemsOf } from "../lib/rail-items";
@@ -1007,9 +1008,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         : workspaceOverride?.id === agentConversationId
           ? workspaceOverride.workspace
           : null;
+  const guestChat = React.useSyncExternalStore(
+    watchGuestChats,
+    () => isGuestChat(agentConversationId),
+    () => false,
+  );
   const localSkills = useLocalSkills(
     shownWorkspace?.provider === "local" ? shownWorkspace.path : null,
-    setupChat,
+    setupChat || guestChat,
   );
   const shownSkills = React.useMemo(() => localSkills ?? [], [localSkills]);
   const changeWorkspace = (workspace: ChatWorkspace | null) => {

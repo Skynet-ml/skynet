@@ -30,6 +30,8 @@ registerHooks({
 
 const { deleteConversation, getSharedChat, toSummary } = await import("./conversation-api.ts");
 
+const { isGuestChat, watchGuestChats } = await import("./guest-chats.ts");
+
 const { BACKGROUND_WAKE } = await import("./screen-agent.ts");
 
 const ROW = {
@@ -286,6 +288,30 @@ test("the saved start of a sandbox shows on the turn's reply, also when the turn
       assert.deepEqual(await shown([user("a", none)]), [["user", "a", undefined]]);
     }
   } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a load tells a guest's chat from the reader's own", async () => {
+  const realFetch = globalThis.fetch;
+  let told = 0;
+  const stop = watchGuestChats(() => (told += 1));
+  const load = async (id: string, more: Record<string, unknown>) => {
+    globalThis.fetch = async () => Response.json({ ...ROW, messages: [], ...more });
+    await loadConversation(id);
+    return isGuestChat(id);
+  };
+  try {
+    assert.equal(isGuestChat("c-shared"), false);
+    assert.equal(await load("c-shared", { owned: false }), true);
+    assert.equal(told, 1);
+    assert.equal(await load("c-own", { owned: true }), false);
+    // An older server does not send the field.
+    assert.equal(await load("c-old", {}), false);
+    assert.equal(isGuestChat("c-shared"), true);
+    assert.equal(isGuestChat(null), false);
+  } finally {
+    stop();
     globalThis.fetch = realFetch;
   }
 });

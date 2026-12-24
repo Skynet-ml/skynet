@@ -13,11 +13,12 @@ const noAccountSkills = () => Promise.resolve({ skills: [] as AccountSkill[] });
  * The skills for the composer's "@" menu, as Codex lists them. The Mac app
  * lists the installed ones; `folder` is the chat's local folder, whose project
  * skills join the list. The web lists the account's skills that are on, except
- * in a setup chat, whose agent loads no skills.
+ * in a chat whose agent does not load them (`noSkills`): a setup chat, or a
+ * chat of another user.
  */
 export function useLocalSkills(
   folder: string | null,
-  setupChat: boolean,
+  noSkills: boolean,
 ): SkillMention[] | undefined {
   const local = isLocalMode();
   const { data } = useCachedResource(
@@ -42,5 +43,5 @@ export function useLocalSkills(
     };
   }, [local, folder]);
   if (local) return skills;
-  return setupChat ? undefined : accountSkills;
+  return noSkills ? undefined : accountSkills;
 }
