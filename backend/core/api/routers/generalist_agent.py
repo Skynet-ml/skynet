@@ -4291,20 +4291,14 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 yield event
 
         async def _charge_sandbox() -> int:
-            """Debit the chat's file workspace for this turn.
+            """Settle the chat's file workspace for this turn.
 
             Returns:
                 The cents charged.
             """
             if file_runner is None or not conversation_id:
                 return 0
-            return await _finish_in_thread(
-                charge_chat_sandbox,
-                engine,
-                current_user.username,
-                file_runner,
-                settlement_key=f"chat-sandbox:{conversation_id}:{user_message_id}",
-            )
+            return await _finish_in_thread(charge_chat_sandbox, file_runner)
 
         async def _with_sandbox_charge(events: AsyncIterator[dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:
             """Debit the chat's file workspace after the turn, also when the turn stops early.

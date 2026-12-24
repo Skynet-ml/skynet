@@ -14,14 +14,14 @@ import tarfile
 import threading
 import time
 from collections.abc import Iterator
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session
 
-from core.billing.pricing import cents_for_usage
 from core.billing.vercel_usage import sandbox_hold_cents
 from core.sandbox.environment import ExecResult
 from core.service_gateway.agents import attachment_sandbox as module
@@ -36,12 +36,14 @@ from core.service_gateway.agents.attachment_sandbox import (
     command_tools,
     rewrite_paths,
 )
+from core.service_gateway.agents.chat_box_hold import HOLD_SECONDS, BoxHold
 from core.service_gateway.agents.generalist import (
     ApprovalRegistry,
     _needs_approval,
     _wrap_tool_with_approval,
     chat_rule_allowed,
 )
+from core.service_gateway.tests.chat_shell_box import chat_database, fund, wallet_charges
 from core.storage.models import Base, ChatMediaModel
 
 on_mac = pytest.mark.skipif(
@@ -139,13 +141,16 @@ class Clock:
         return self.now
 
 
-def make_runner(files: list[ChatFile], boxes: list[FakeBox], clock: Clock) -> SandboxCommandRunner:
+def make_runner(
+    files: list[ChatFile], boxes: list[FakeBox], clock: Clock, engine: Engine | None = None
+) -> SandboxCommandRunner:
     """Build a runner on fake boxes and a fixed file list.
 
     Args:
         files: The chat's files.
         boxes: Takes each box the runner opens.
         clock: The test clock.
+        engine: The database with the owner's wallet; None for a box that nobody pays for.
 
     Returns:
         The runner.
@@ -175,7 +180,24 @@ def make_runner(files: list[ChatFile], boxes: list[FakeBox], clock: Clock) -> Sa
         boxes.append(box)
         return box
 
-    return SandboxCommandRunner("chat-1", load, environment_factory=factory, clock=clock)
+    hold = None if engine is None else partial(BoxHold, engine, "alice", 2)
+    return SandboxCommandRunner("chat-1", load, environment_factory=factory, clock=clock, hold=hold)
+
+
+@pytest.fixture
+def wallet(tmp_path: Path) -> Iterator[Engine]:
+    """Give a database where ``alice`` has a wallet with credit.
+
+    Args:
+        tmp_path: The test's folder.
+
+    Yields:
+        The engine.
+    """
+    engine = chat_database(tmp_path)
+    fund(engine, 100_000)
+    yield engine
+    engine.dispose()
 
 
 def test_attachment_path_and_rewrite() -> None:
@@ -319,31 +341,29 @@ def _cents(seconds: float) -> int:
     return math.ceil(sandbox_hold_cents(lifetime_ms=int(seconds * 1000), vcpus=2))
 
 
-def test_charge_counts_live_time_once_per_box() -> None:
+def test_charge_counts_live_time_once_per_box(wallet: Engine) -> None:
     """Check that each charge takes only the new cents and the creation cost once."""
     clock = Clock()
     boxes: list[FakeBox] = []
-    runner = make_runner([], boxes, clock)
+    runner = make_runner([], boxes, clock, wallet)
     assert runner.take_charge_cents() == 0
     runner.exec_command("true")
-    clock.now = 600
+    clock.now = 100
     first = runner.take_charge_cents()
-    assert first == _cents(600)
-    clock.now = 1800
+    assert first == _cents(100)
+    clock.now = 280
     second = runner.take_charge_cents()
-    assert second == _cents(1800) - _cents(600)
+    assert second == _cents(280) - _cents(100)
     assert runner.take_charge_cents() == 0
-    runner.owe_back(5)
-    assert runner.take_charge_cents() == 5
     runner.close()
 
 
-def test_box_reopens_near_its_end_and_keeps_old_cents() -> None:
+def test_box_reopens_near_its_end_and_keeps_old_cents(wallet: Engine) -> None:
     """Check that a box near its lifetime end closes and the next command opens a new one."""
     clock = Clock()
     boxes: list[FakeBox] = []
     files = [ChatFile("m1", "a.txt", b"a")]
-    runner = make_runner(files, boxes, clock)
+    runner = make_runner(files, boxes, clock, wallet)
     lifetime = module.sandbox_lifetime_seconds()
     runner.exec_command("true")
     clock.now = lifetime - 60
@@ -352,7 +372,8 @@ def test_box_reopens_near_its_end_and_keeps_old_cents() -> None:
     assert boxes[0].stopped
     assert boxes[1].written == {"attachments/m1/a.txt": b"a"}
     clock.now = lifetime
-    assert runner.take_charge_cents() == _cents(lifetime - 60) + _cents(60)
+    # No timer ran in this test, so the wallet held only the first interval of the first box.
+    assert runner.take_charge_cents() == _cents(HOLD_SECONDS) + _cents(60)
     runner.close()
 
 
@@ -416,12 +437,12 @@ def test_file_loader_reads_one_file_at_a_time(tmp_path: Path) -> None:
     engine.dispose()
 
 
-def test_dead_box_reopens_and_keeps_its_cents() -> None:
+def test_dead_box_reopens_and_keeps_its_cents(wallet: Engine) -> None:
     """Check that a box that stopped early is dropped, and the next command opens a new one."""
     clock = Clock()
     boxes: list[FakeBox] = []
     files = [ChatFile("m1", "a.txt", b"a")]
-    runner = make_runner(files, boxes, clock)
+    runner = make_runner(files, boxes, clock, wallet)
     runner.exec_command("true")
     clock.now = 300
     boxes[0].dead = True
@@ -556,83 +577,23 @@ def test_stop_chat_runner_closes_the_box(monkeypatch: pytest.MonkeyPatch) -> Non
     assert boxes[0].stopped
 
 
-def test_a_chat_deleted_mid_turn_still_charges_the_turn(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Check that a box closed by a chat delete keeps its live time for the turn's charge."""
+def test_a_chat_deleted_mid_turn_still_charges_the_turn(monkeypatch: pytest.MonkeyPatch, wallet: Engine) -> None:
+    """Check that a box closed by a chat delete keeps its live time for the turn's cost."""
     clock = Clock()
-    runner = make_runner([], [], clock)
+    runner = make_runner([], [], clock, wallet)
     runner.exec_command("true")
-    clock.now = 600
+    clock.now = 200
     monkeypatch.setitem(module._RUNNERS, "chat-1", runner)
     _stop_and_wait("chat-1")
     clock.now = 900
-    assert runner.take_charge_cents() == _cents(600)
-    assert runner.take_charge_cents() == 0
+    assert module.charge_chat_sandbox(runner) == _cents(200)
+    assert module.charge_chat_sandbox(runner) == 0
+    assert sum(wallet_charges(wallet)) == _cents(200)
 
 
-def test_charge_debits_exact_cents(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Check that the debit asks for the owed cents and gives them back on failure."""
-    clock = Clock()
-    runner = make_runner([], [], clock)
-    runner.exec_command("true")
-    clock.now = 600
-    calls: list[dict[str, Any]] = []
-
-    class Billing:
-        """Record a debit and price it with the billing code that ``debit_run`` uses."""
-
-        def __init__(self, engine: Any) -> None:
-            """Keep nothing.
-
-            Args:
-                engine: Not used.
-            """
-
-        def debit_run(self, username: str, usages: list[Any], **kwargs: Any) -> int:
-            """Record the debit.
-
-            Args:
-                username: The owner.
-                usages: The usages.
-                **kwargs: The debit options.
-
-            Returns:
-                The charged cents.
-            """
-            calls.append({"username": username, **kwargs})
-            return cents_for_usage(usages)
-
-    monkeypatch.setattr(module, "StripeBillingService", Billing)
-    charged = module.charge_chat_sandbox(object(), "ann", runner, settlement_key="k1")
-    assert charged == _cents(600)
-    for owed in (1, 2, 7, 99, 1000, 123457):
-        monkeypatch.setattr(runner, "take_charge_cents", lambda owed=owed: owed)
-        assert module.charge_chat_sandbox(object(), "ann", runner, settlement_key="k") == owed
-    monkeypatch.undo()
-    monkeypatch.setattr(module, "StripeBillingService", Billing)
-    assert calls[0]["settlement_key"] == "k1"
-    assert calls[0]["token_source"] == "managed"
-
-    class Broken(Billing):
-        """Fail every debit."""
-
-        def debit_run(self, username: str, usages: list[Any], **kwargs: Any) -> int:
-            """Fail.
-
-            Args:
-                username: The owner.
-                usages: The usages.
-                **kwargs: The debit options.
-
-            Raises:
-                RuntimeError: Always.
-            """
-            raise RuntimeError("down")
-
-    clock.now = 1200
-    monkeypatch.setattr(module, "StripeBillingService", Broken)
-    assert module.charge_chat_sandbox(object(), "ann", runner, settlement_key="k2") == 0
-    assert runner.take_charge_cents() == _cents(1200) - _cents(600)
-    runner.close()
+def test_a_runner_without_a_box_costs_nothing(tmp_path: Path) -> None:
+    """Check that the Mac app's runner, which has no cloud sandbox, has no charge."""
+    assert module.charge_chat_sandbox(module._LocalFilesRunner(tmp_path, lambda skip: (set(), []))) == 0
 
 
 def test_commands_ask_only_in_ask_mode() -> None:

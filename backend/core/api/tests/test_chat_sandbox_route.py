@@ -65,19 +65,16 @@ def charges(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     monkeypatch.setattr(agent_mod, "chat_command_tools", lambda engine, username, conversation_id: (_RUNNER, ["tool"]))
     calls: list[dict[str, Any]] = []
 
-    def charge(engine: Engine, username: str, runner: object, *, settlement_key: str) -> int:
+    def charge(runner: object) -> int:
         """Record one charge.
 
         Args:
-            engine: The wallet engine.
-            username: The chat's owner.
             runner: The runner that the turn used.
-            settlement_key: The charge's idempotency key.
 
         Returns:
             No cents.
         """
-        calls.append({"username": username, "runner": runner, "key": settlement_key})
+        calls.append({"runner": runner})
         return 0
 
     monkeypatch.setattr(agent_mod, "charge_chat_sandbox", charge)
@@ -108,7 +105,7 @@ def _post(engine: Engine) -> str:
 def test_a_turn_with_file_tools_gets_one_sandbox_charge(
     monkeypatch: pytest.MonkeyPatch, engine: Engine, charges: list[dict[str, Any]]
 ) -> None:
-    """A finished turn passes the tools to the agent and charges the box once, keyed by the turn."""
+    """A finished turn passes the tools to the agent and charges the box once."""
     seen: list[Any] = []
 
     async def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
@@ -124,13 +121,10 @@ def test_a_turn_with_file_tools_gets_one_sandbox_charge(
         yield {"event": "done", "data": {"assistant_message": "ok", "model": "test-model"}}
 
     monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
-    conversation_id = _post(engine)
+    _post(engine)
     assert seen == [["tool"]]
     assert len(charges) == 1
-    assert charges[0]["username"] == _USER
     assert charges[0]["runner"] is _RUNNER
-    assert charges[0]["key"].startswith(f"chat-sandbox:{conversation_id}:")
-    assert charges[0]["key"] != f"chat-sandbox:{conversation_id}:"
 
 
 def test_a_turn_that_fails_early_still_gets_its_sandbox_charge(
@@ -158,7 +152,6 @@ def test_a_turn_that_fails_early_still_gets_its_sandbox_charge(
         _post(engine)
     assert len(charges) == 1
     assert charges[0]["runner"] is _RUNNER
-    assert charges[0]["key"].startswith("chat-sandbox:")
 
 
 def test_a_sandbox_charge_adds_its_cents_to_the_turn_cost(

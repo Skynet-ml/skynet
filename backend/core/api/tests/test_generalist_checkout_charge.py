@@ -82,14 +82,11 @@ def turn(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         seen["opened"].append((username, conversation_id))
         return _RUNNER
 
-    def charge(engine: Engine, username: str, runner: object, *, settlement_key: str) -> int:
+    def charge(runner: object) -> int:
         """Record one charge.
 
         Args:
-            engine: The wallet engine.
-            username: The chat's owner.
             runner: The runner that the turn used.
-            settlement_key: The charge's idempotency key.
 
         Returns:
             Seven cents.

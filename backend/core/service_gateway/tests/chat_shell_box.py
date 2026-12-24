@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import math
 import re
 import shutil
 import subprocess
@@ -12,16 +13,20 @@ from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from core.billing.vercel_usage import sandbox_hold_cents
 from core.sandbox.environment import ExecResult
 from core.storage.models import (
     AgentConversationModel,
     Base,
+    BillingCustomerModel,
     ConversationEmbeddingModel,
+    ExecutionOperationModel,
     JobEmbeddingModel,
+    WalletLedgerModel,
 )
 
 _TAG = re.compile(r"SKYNET_COMMAND_ID=([0-9a-f]{32})")
@@ -253,3 +258,61 @@ def chat_database(tmp_path: Path) -> Engine:
         session.add(AgentConversationModel(id="chat-1", username="alice", title="one"))
         session.commit()
     return engine
+
+
+def fund(engine: Engine, cents: int, username: str = "alice") -> None:
+    """Set the balance of a user's wallet.
+
+    Args:
+        engine: The database.
+        cents: The new balance.
+        username: The user.
+    """
+    with Session(engine) as session:
+        session.merge(
+            BillingCustomerModel(
+                username=username, stripe_customer_id=f"local-{username}", balance_cents=cents, grant_remaining=0
+            )
+        )
+        session.commit()
+
+
+def wallet_charges(engine: Engine, username: str = "alice") -> list[int]:
+    """List what each charge took from a user's wallet.
+
+    Args:
+        engine: The database.
+        username: The user.
+
+    Returns:
+        The cents, oldest first.
+    """
+    with Session(engine) as session:
+        rows = session.scalars(select(WalletLedgerModel).filter_by(username=username).order_by(WalletLedgerModel.id))
+        return [-row.delta_cents for row in rows]
+
+
+def open_holds(engine: Engine) -> int:
+    """Count the wallet holds that did not end.
+
+    Args:
+        engine: The database.
+
+    Returns:
+        The number of holds.
+    """
+    with Session(engine) as session:
+        states = session.scalars(select(ExecutionOperationModel.state)).all()
+    return sum(state in ("reserved", "dispatched", "pending") for state in states)
+
+
+def box_cents(seconds: float) -> int:
+    """Price a chat box's live time.
+
+    Args:
+        seconds: The live time.
+
+    Returns:
+        The whole cents.
+    """
+    return math.ceil(sandbox_hold_cents(lifetime_ms=int(seconds * 1000), vcpus=2))

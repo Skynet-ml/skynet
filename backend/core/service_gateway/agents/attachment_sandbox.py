@@ -5,8 +5,9 @@ type, size and path (``attachments/<media id>/<name>``). The agent reads the
 file with ``exec_command``, as in Codex. On the web app each chat gets one
 Vercel Sandbox with the network off. It opens on the chat's first command,
 gets copies of the chat's files, and lives until its lifetime ends; the
-next command then opens a new one. After each turn the chat pays for the
-box's live time as managed usage. The Mac app runs the commands on the
+next command then opens a new one. The wallet holds the funds of a box's next
+minutes before they start (:mod:`.chat_box_hold`), and every way a box ends
+settles the time it used. The Mac app runs the commands on the
 user's own machine (:mod:`.local_command_runner`), with no sandbox charge.
 
 A setup chat for a GitHub repository also gets the chosen ref at ``repo/``
@@ -26,7 +27,6 @@ import base64
 import contextlib
 import io
 import logging
-import math
 import os
 import posixpath
 import re
@@ -49,16 +49,13 @@ import dspy
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ...billing.pricing import CENT_USD_VALUE, ModelUsage, usage_markup
-from ...billing.service import StripeBillingService
-from ...billing.vercel_usage import sandbox_hold_cents
 from ...config import settings
-from ...constants import TOKEN_SOURCE_MANAGED
 from ...sandbox import sync_bridge
 from ...sandbox.environment import ExecResult, SandboxEnvironment
 from ...sandbox.factory import create_environment
 from ...sandbox.resources import ResourceRequest, SandboxSpec
 from ...storage.models import ChatMediaModel
+from .chat_box_hold import HOLD_MARGIN_SECONDS, BoxHold, BoxHoldError, BoxUnpaidError
 from .chat_workspace import (
     IDLE_CLOSE_SECONDS,
     REPO_FOLDER,
@@ -84,7 +81,6 @@ logger = logging.getLogger(__name__)
 
 EXEC_COMMAND_TOOL = "exec_command"
 WRITE_STDIN_TOOL = "write_stdin"
-SANDBOX_USAGE_MODEL = "vercel-sandbox"
 MAX_SANDBOX_LIFETIME_SECONDS = 12 * 3600
 COMMAND_TIMEOUT_SECONDS = 600
 # The size, the image and the network of a chat's box, in one place.
@@ -93,6 +89,10 @@ CHAT_BOX_IMAGE: str | None = None
 CHAT_BOX_NETWORK_DISABLED = True
 # A box that is busy, or that could not save its files, is looked at again after this time.
 _IDLE_RECHECK_SECONDS = 60
+# A box without a repository loses the files that commands made when it closes, so it waits longer.
+PLAIN_IDLE_CLOSE_SECONDS = 1800
+# A wallet that did not answer is asked again after this time.
+_COVER_RETRY_SECONDS = 15
 # ``upload_files`` writes text only, so a file goes in as base64 parts of this many chars.
 _UPLOAD_PART_CHARS = 4_000_000
 # The time a new box needs to start and take the chat's files.
@@ -343,6 +343,12 @@ _BACK_TEXT = (
 )
 _STOPPED_TEXT = f"\nThe sandbox stopped while this command ran, so its result is unknown. {_BACK_TEXT}"
 
+_UNPAID_STOP_TEXT = (
+    "\nThe wallet balance could not pay for more sandbox time, so Skynet closed the sandbox while this command ran and "
+    f"its result is unknown. Tell the user to add credit. {_BACK_TEXT}"
+)
+_UNPAID_NOTE = "Note: the wallet balance could not pay for more sandbox time, so Skynet closed the last sandbox. "
+
 # The key of a Mac workspace that an earlier app process may have left a checkout in.
 _UNKNOWN_REPO = ""
 
@@ -421,7 +427,7 @@ class SandboxCommandRunner(SessionTable):
         clock: Callable[[], float] = time.monotonic,
         open_store: Callable[[], WorkspaceStore | None] = lambda: None,
         snapshots: SnapshotKeeper | None = None,
-        settle: Callable[[SandboxCommandRunner, str], object] | None = None,
+        hold: Callable[[float], BoxHold] | None = None,
         timer: Callable[[float, Callable[[], None]], threading.Timer] = threading.Timer,
     ) -> None:
         """Prepare the runner; the box opens on the first command.
@@ -433,8 +439,8 @@ class SandboxCommandRunner(SessionTable):
             clock: The monotonic clock of the box's live time.
             open_store: Opens the store of the chat's repository copies; None when the server has none.
             snapshots: Keeps an image of a durable box that closes.
-            settle: Charges the runner's owed cents with a settlement key, when a box closes outside a turn.
-            timer: Builds the timer of the idle close.
+            hold: Makes the wallet hold of a new box, from its lifetime.
+            timer: Builds the timer that looks after an open box.
         """
         super().__init__()
         self._conversation_id = conversation_id
@@ -444,8 +450,14 @@ class SandboxCommandRunner(SessionTable):
         self._box_lock = threading.Lock()
         self._env: SandboxEnvironment | None = None
         self._box_started = 0.0
-        self._box_charged = 0
-        self._owed = 0
+        self._make_hold = hold
+        self._hold: BoxHold | None = None
+        # The hold and live time of each ended box whose last settle did not work yet.
+        self._ended: list[tuple[BoxHold, float]] = []
+        # The cents that left the wallet and that no turn showed yet.
+        self._billed = 0
+        # The box that closed because the wallet could not pay; a command that ran in it names the reason.
+        self._unpaid: SandboxEnvironment | None = None
         self._copied: set[str] = set()
         # Files that failed to copy into this box; they are not tried again until a new box opens.
         self._failed: set[str] = set()
@@ -454,7 +466,6 @@ class SandboxCommandRunner(SessionTable):
         self._open_store = open_store
         self._store: WorkspaceStore | None = None
         self._snapshots = snapshots or VercelSnapshots()
-        self._settle = settle
         self._timer_factory = timer
         self._timer: threading.Timer | None = None
         # The repository that a plain chat edits, and the open copy of it (SKY-1403).
@@ -465,6 +476,7 @@ class SandboxCommandRunner(SessionTable):
         # A commit above a size limit, and why; no turn downloads it again.
         self._unfit: tuple[str, str, str] | None = None
         self._closed = False
+        self._shutdown = False
         self._lifetime = sandbox_lifetime_seconds()
         # A command may run for its whole timeout, so a box opens again before a command could outlive it.
         self._reopen_after = max(self._lifetime - COMMAND_TIMEOUT_SECONDS, self._lifetime / 2)
@@ -588,7 +600,7 @@ class SandboxCommandRunner(SessionTable):
                     )
                     return "Error: the storage did not answer, so the command did not run. Try again later."
                 command = tag_command(command, command_id)
-                self._active = self._clock()
+            self._active = self._clock()
             future = sync_bridge.submit(
                 partial(env.exec, command, timeout_sec=COMMAND_TIMEOUT_SECONDS, on_output=sink),
             )
@@ -690,28 +702,22 @@ class SandboxCommandRunner(SessionTable):
         return copy.skipped
 
     def take_charge_cents(self) -> int:
-        """Take the cents the box's live time owes since the last charge.
+        """Settle the live time so far, and take the cents that left the wallet since the last call.
 
         Returns:
-            The cents to debit now; 0 when no box ran.
+            The cents to show for the turn; 0 when no box ran.
         """
         with self._box_lock:
-            owed = self._owed
-            self._owed = 0
-            if self._env is not None:
-                total = self._box_cents(self._clock())
-                owed += total - self._box_charged
-                self._box_charged = total
-            return max(owed, 0)
-
-    def owe_back(self, cents: int) -> None:
-        """Keep cents that a failed debit did not take, for the next charge.
-
-        Args:
-            cents: The cents to charge again later.
-        """
-        with self._box_lock:
-            self._owed += cents
+            self._settle_ended()
+            if self._hold is not None:
+                try:
+                    self._hold.settle(self._live())
+                except Exception as error:
+                    # The amount is cumulative, so the next settle takes these cents too.
+                    self._log_wallet(error)
+                self._billed += self._hold.take_cents()
+            billed, self._billed = self._billed, 0
+            return billed
 
     def close(self) -> None:
         """Stop every command and the box, and open no box again."""
@@ -720,7 +726,17 @@ class SandboxCommandRunner(SessionTable):
         with self._box_lock:
             # A turn that is still running holds this runner, so a later command must not open a box nobody stops.
             self._closed = True
-            # A chat deleted mid-turn closes the box; the turn still charges its live time.
+            env = self._detach()
+        if env is not None:
+            self._stop(env)
+        with self._box_lock:
+            self._settle_ended()
+
+    def shutdown(self) -> None:
+        """Settle and stop the box because this backend process ends; the saved files stay for the next one."""
+        self._shutdown = True
+        with self._box_lock:
+            self._closed = True
             env = self._detach()
         if env is not None:
             self._stop(env)
@@ -741,23 +757,24 @@ class SandboxCommandRunner(SessionTable):
                 self._leave_box()
             if choice is not None:
                 return self._ready_copy(choice)
-            now = self._clock()
-            age = now - self._box_started
+            age = self._clock() - self._box_started
             if self._env is not None and age >= self._reopen_after and (not self._futures or age >= self._reopen_by):
-                old, self._env = self._env, None
-                self._owed += self._box_cents(now) - self._box_charged
+                old = self._env
+                self._detach()
                 self._stop(old)
             prefetched: tuple[str, bytes] | None = None
             if self._env is None:
                 self._repo.held = self._repo.failed = None
                 # The backend downloads the checkout before the box starts, so the user pays no box time for it.
                 prefetched = self._fetch_repo()
-                env = self._start(self._factory(self._conversation_id))
-                self._env, self._box_started, self._box_charged = env, self._clock(), 0
-                self._copied, self._failed = set(), set()
-            self._sync_files(self._env)
-            self._sync_repo(self._env, prefetched)
-            return self._env
+                self._open_env()
+                self._arm(PLAIN_IDLE_CLOSE_SECONDS)
+            env = self._env
+            if env is None:
+                raise WorkspaceError("The sandbox did not open.")
+            self._sync_files(env)
+            self._sync_repo(env, prefetched)
+            return env
 
     def _sync_files(self, env: SandboxEnvironment) -> None:
         """Copy the chat's new files into the box and remove the ones that left it; the caller holds ``_box_lock``.
@@ -816,18 +833,77 @@ class SandboxCommandRunner(SessionTable):
             raise
         return env
 
+    def _open_env(self, **options: Any) -> SandboxEnvironment:
+        """Hold wallet funds, and then start a new box; the caller holds ``_box_lock``.
+
+        Args:
+            **options: Extra arguments of the environment factory.
+
+        Returns:
+            The running box.
+
+        Raises:
+            BoxHoldError: When the wallet cannot pay, so no box starts.
+        """
+        self._settle_ended()
+        hold = None if self._make_hold is None else self._make_hold(self._lifetime)
+        if hold is not None:
+            hold.open()
+        try:
+            env = self._start(self._factory(self._conversation_id, **options))
+        except Exception:
+            if hold is not None:
+                self._ended.append((hold, 0.0))
+                self._settle_ended()
+            raise
+        self._env, self._hold = env, hold
+        self._box_started = self._active = self._clock()
+        self._copied, self._failed = set(), set()
+        return env
+
+    def _live(self) -> float:
+        """Return the open box's live time.
+
+        Returns:
+            The seconds, at most the box's lifetime.
+        """
+        return min(max(self._clock() - self._box_started, 0.0), self._lifetime)
+
+    def _log_wallet(self, error: Exception) -> None:
+        """Log a wallet failure without the row's values.
+
+        Args:
+            error: The failure.
+        """
+        logger.warning("A chat sandbox was not settled for %s: %s", self._conversation_id, type(error).__name__)
+
+    def _settle_ended(self) -> None:
+        """Settle each ended box that is not settled yet; the caller holds ``_box_lock``."""
+        waiting, self._ended = self._ended, []
+        for hold, live in waiting:
+            try:
+                hold.end(live)
+            except Exception as error:
+                self._log_wallet(error)
+                self._ended.append((hold, live))
+            self._billed += hold.take_cents()
+
     def _detach(self) -> SandboxEnvironment | None:
-        """Forget the open box and keep its live time owed; the caller holds ``_box_lock`` and stops the box.
+        """Forget the open box and settle its live time; the caller holds ``_box_lock`` and stops the box.
+
+        Every way a box ends goes through here, so each box gets one last settle.
 
         Returns:
             The box, or None when none is open.
         """
-        env, self._env, self._copy = self._env, None, None
+        env, hold, live = self._env, self._hold, self._live()
+        self._env = self._copy = self._hold = None
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
-        if env is not None:
-            self._owed += self._box_cents(self._clock()) - self._box_charged
+        if hold is not None:
+            self._ended.append((hold, live))
+        self._settle_ended()
         return env
 
     def _leave_box(self) -> None:
@@ -939,6 +1015,9 @@ class SandboxCommandRunner(SessionTable):
                 self._fill_box(copy, lambda _env: copy.resume(), str(image["id"]))
                 self._copied = {str(media_id) for media_id in image.get("files", [])}
                 return
+            except BoxHoldError:
+                # The wallet refused the box, so the image is still good.
+                raise
             except Exception as error:
                 logger.info("A chat sandbox image did not open for %s: %s", self._conversation_id, type(error).__name__)
                 copy.forget_snapshot(self._snapshots)
@@ -978,9 +1057,8 @@ class SandboxCommandRunner(SessionTable):
             snapshot_id: The image to start from.
         """
         options = {} if snapshot_id is None else {"snapshot_id": snapshot_id}
-        env = self._start(self._factory(self._conversation_id, **options))
-        self._env, self._copy, self._box_started, self._box_charged = env, copy, self._clock(), 0
-        self._copied, self._failed = set(), set()
+        env = self._open_env(**options)
+        self._copy = copy
         try:
             copy.attach(env)
             fill(env)
@@ -995,63 +1073,145 @@ class SandboxCommandRunner(SessionTable):
         self._arm(IDLE_CLOSE_SECONDS)
 
     def _arm(self, seconds: float) -> None:
-        """Look at the idle time again later; the caller holds ``_box_lock``.
+        """Look at the open box again later, and before its hold ends; the caller holds ``_box_lock``.
 
         Args:
-            seconds: How much later.
+            seconds: How much later at most.
         """
-        self._timer = self._timer_factory(seconds, self._close_when_idle)
+        if self._hold is not None and self._hold.covered < self._lifetime:
+            due = self._hold.covered - HOLD_MARGIN_SECONDS - self._live()
+            seconds = min(seconds, max(due, _COVER_RETRY_SECONDS))
+        if self._timer is not None:
+            self._timer.cancel()
+        self._timer = self._timer_factory(seconds, self._on_timer)
         self._timer.daemon = True
         self._timer.start()
 
-    def _close_when_idle(self) -> None:
-        """Save and close a durable box that no command uses, so the user does not pay for it."""
+    def _on_timer(self) -> None:
+        """Close the open box when it is idle or the wallet cannot pay for it; else hold its next minutes."""
         with self._box_lock:
-            env, copy = self._env, self._copy
-            if env is None or copy is None:
+            if self._env is None:
                 return
-            now = self._clock()
-            age = now - self._box_started
-            if self._futures:
-                self._arm(_IDLE_RECHECK_SECONDS)
+            stop, wait = self._close_idle(self._env, self._copy)
+            if stop is None:
+                stop = self._cover(self._env, self._copy)
+            if stop is None:
+                self._arm(wait)
                 return
-            idle_left = self._active + IDLE_CLOSE_SECONDS - now
-            if idle_left > 0 and age < self._reopen_by:
-                self._arm(idle_left)
-                return
-            kept, notice = True, ""
+        stop()
+
+    def _close_idle(self, env: SandboxEnvironment, copy: DurableCopy | None) -> tuple[Callable[[], None] | None, float]:
+        """Save and close a box that no command uses, so the user does not pay for it; the caller holds ``_box_lock``.
+
+        Args:
+            env: The open box.
+            copy: Its saved copy; None for a box without a repository.
+
+        Returns:
+            What stops the closed box, or None and the seconds until the next look.
+        """
+        now = self._clock()
+        age = now - self._box_started
+        if self._futures:
+            return None, _IDLE_RECHECK_SECONDS
+        idle_left = self._active + (PLAIN_IDLE_CLOSE_SECONDS if copy is None else IDLE_CLOSE_SECONDS) - now
+        if idle_left > 0 and age < self._reopen_by:
+            return None, idle_left
+        if copy is None:
+            self._notice = (
+                "Note: the last sandbox was idle and closed, so this is a new one. The attached files are here, but "
+                "files that earlier commands made are not.\n\n"
+            )
+            return self._end_box(env, None), 0
+        kept, notice = True, ""
+        try:
+            copy.save()
+        except SaveError as error:
+            if age < self._lifetime:
+                self._notice = (
+                    "Note: the idle sandbox stays open and costs wallet credit, because its files could not be "
+                    f"saved: {error} Tell the user.\n\n"
+                )
+                return None, _IDLE_RECHECK_SECONDS
+            kept, notice = False, _unsaved_note(copy)
+        except WorkspaceError:
+            kept, notice = False, _unsaved_note(copy)
+        self._notice = notice
+        if kept and copy.background and age < self._reopen_by:
+            self._active = now
+            return None, _IDLE_RECHECK_SECONDS
+        self._notice = notice or _unsaved_note(copy)
+        return self._end_box(env, copy if kept else None), 0
+
+    def _cover(self, env: SandboxEnvironment, copy: DurableCopy | None) -> Callable[[], None] | None:
+        """Hold the box's next minutes when the last ones end soon; the caller holds ``_box_lock``.
+
+        Args:
+            env: The open box.
+            copy: Its saved copy; None for a box without a repository.
+
+        Returns:
+            What stops the box when the wallet cannot pay, or None when the box stays.
+        """
+        hold = self._hold
+        if hold is None or hold.covered >= self._lifetime or self._live() < hold.covered - HOLD_MARGIN_SECONDS:
+            return None
+        try:
+            hold.cover(self._live())
+            return None
+        except BoxUnpaidError:
+            pass
+        except Exception as error:
+            # The box keeps its files, and the user pays only for time that the wallet confirms.
+            self._log_wallet(error)
+            return None
+        finally:
+            self._billed += hold.take_cents()
+        kept, lost = copy is not None and not self._futures, ""
+        if copy is not None:
             try:
                 copy.save()
-            except SaveError as error:
-                if age < self._lifetime:
-                    self._notice = (
-                        "Note: the idle sandbox stays open and costs wallet credit, because its files could not be "
-                        f"saved: {error} Tell the user.\n\n"
-                    )
-                    self._arm(_IDLE_RECHECK_SECONDS)
-                    return
-                kept, notice = False, _unsaved_note(copy)
+            except SaveError:
+                if self._live() + _COVER_RETRY_SECONDS < hold.covered:
+                    # The rest of the paid time is left to save the files.
+                    return None
+                kept, lost = False, _unsaved_note(copy)
             except WorkspaceError:
-                kept, notice = False, _unsaved_note(copy)
-            self._notice = notice
-            if kept and copy.background and age < self._reopen_by:
-                self._active = now
-                self._arm(_IDLE_RECHECK_SECONDS)
-                return
-            self._notice = notice or _unsaved_note(copy)
-            copied = set(self._copied)
-            self._detach()
-        if kept:
-            try:
-                # The provider stops the box when it keeps an image of it.
-                copy.close(self._snapshots, copied)
-            except Exception as error:
-                logger.warning("No image of a chat sandbox for %s: %s", self._conversation_id, type(error).__name__)
-                self._stop(env)
-        else:
+                kept, lost = False, _unsaved_note(copy)
+        self._unpaid = env
+        self._notice = lost + _UNPAID_NOTE
+        if copy is None:
+            self._notice += "The attached files are here, but files that earlier commands made are not. "
+        elif not lost:
+            self._notice += "The files were saved first. "
+        self._notice += "Tell the user to add credit.\n\n"
+        return self._end_box(env, copy if kept else None)
+
+    def _end_box(self, env: SandboxEnvironment, copy: DurableCopy | None) -> Callable[[], None]:
+        """Settle the open box; the caller holds ``_box_lock``.
+
+        Args:
+            env: The open box.
+            copy: The saved copy to keep an image of, or None for no image.
+
+        Returns:
+            What stops the box, for the caller to call without the lock.
+        """
+        copied = set(self._copied)
+        self._detach()
+
+        def stop() -> None:
+            """Stop the box, with an image of it when its files are saved."""
+            if copy is not None:
+                try:
+                    # The provider stops the box when it keeps an image of it.
+                    copy.close(self._snapshots, copied)
+                    return
+                except Exception as error:
+                    logger.warning("No image of a chat sandbox for %s: %s", self._conversation_id, type(error).__name__)
             self._stop(env)
-        if self._settle is not None:
-            self._settle(self, f"chat-sandbox:{self._conversation_id}:idle:{copy.box_id}")
+
+        return stop
 
     def _fetch_repo(self) -> tuple[str, bytes] | None:
         """Build the chosen checkout's archive for a new box; the caller holds ``_box_lock``.
@@ -1156,18 +1316,6 @@ class SandboxCommandRunner(SessionTable):
         if not result.ok:
             raise RuntimeError(f"Could not copy {file.name} into the workspace: {result.stderr[-500:]}")
 
-    def _box_cents(self, now: float) -> int:
-        """Price the open box's live time so far at the sandbox hold rate (``sandbox_hold_cents``).
-
-        Args:
-            now: The clock's time now.
-
-        Returns:
-            The whole cents of the box's live time, at most its lifetime.
-        """
-        live = min(max(now - self._box_started, 0.0), self._lifetime)
-        return math.ceil(sandbox_hold_cents(lifetime_ms=int(live * 1000), vcpus=CHAT_BOX_RESOURCES.cpus))
-
     def _finish(
         self, env: SandboxEnvironment, session: CommandSession, streamed: list[bool], future: Future[ExecResult]
     ) -> None:
@@ -1180,12 +1328,17 @@ class SandboxCommandRunner(SessionTable):
             future: The command's future.
         """
         self._futures.pop(session.id, None)
+        self._active = self._clock()
         if future.cancelled():
             session.finish(130)
             return
         error = future.exception()
         if error is not None:
-            session.append(f"\nThe command failed in the workspace: {type(error).__name__}: {error}")
+            session.append(
+                _UNPAID_STOP_TEXT
+                if self._unpaid is env
+                else f"\nThe command failed in the workspace: {type(error).__name__}: {error}"
+            )
             session.finish(1)
             # A box that stopped early fails every later command, so the next one opens a new box.
             # This callback can run on the bridge's loop thread, which must never wait on
@@ -1246,6 +1399,9 @@ class SandboxCommandRunner(SessionTable):
         """
         code = 1
         try:
+            if self._shutdown:
+                # The next backend process tells the agent that this command's result is unknown.
+                return
             if future.cancelled():
                 code = 130
                 copy.forget(command_id)
@@ -1254,7 +1410,7 @@ class SandboxCommandRunner(SessionTable):
                 # The box stops too, so a command that still runs there cannot go on unseen.
                 self._drop_box(env)
                 copy.forget(command_id)
-                session.append(_STOPPED_TEXT)
+                session.append(_UNPAID_STOP_TEXT if self._unpaid is env else _STOPPED_TEXT)
                 return
             result = future.result()
             if not streamed:
@@ -1290,7 +1446,7 @@ class SandboxCommandRunner(SessionTable):
             session.finish(code)
 
     def _drop_box(self, env: SandboxEnvironment) -> None:
-        """Forget a failed box and stop it; its live time so far stays owed.
+        """Settle a failed box and stop it.
 
         Args:
             env: The box whose command failed.
@@ -1661,7 +1817,7 @@ def chat_runner(engine: Any, username: str, conversation_id: str) -> CommandRunn
                     conversation_id,
                     load,
                     open_store=partial(workspace_store, engine, username, conversation_id),
-                    settle=partial(_settle_idle, engine, username),
+                    hold=partial(BoxHold, engine, username, CHAT_BOX_RESOURCES.cpus),
                 )
             )
             _RUNNERS[conversation_id] = runner
@@ -1670,18 +1826,6 @@ def chat_runner(engine: Any, username: str, conversation_id: str) -> CommandRunn
     if stale:
         threading.Thread(target=_close_all, args=(stale,), name="chat-sandbox-sweep", daemon=True).start()
     return runner
-
-
-def _settle_idle(engine: Any, username: str, runner: SandboxCommandRunner, settlement_key: str) -> None:
-    """Charge the live time of a box that closed outside a turn.
-
-    Args:
-        engine: The SQLAlchemy engine of the wallet.
-        username: The chat's owner.
-        runner: The chat's runner.
-        settlement_key: The idempotency key of this charge.
-    """
-    charge_chat_sandbox(engine, username, runner, settlement_key=settlement_key)
 
 
 def write_local_chat_files(engine: Any, username: str, conversation_id: str) -> Path:
@@ -1717,7 +1861,7 @@ def held_chat_runner(conversation_id: str) -> CommandRunner | None:
 def _take_stale_runners(now: float) -> list[CommandRunner]:
     """Remove the web runners that no turn used for a whole box lifetime.
 
-    Their box ended by then and every turn already paid for it, so only the
+    Their box closed and was settled long before, so only the
     sessions' output stays, which would grow a long-lived worker's memory.
     The Mac app keeps its runners, as Codex CLI does, until the chat is
     deleted or the app quits. The caller holds ``_RUNNERS_LOCK``.
@@ -1797,47 +1941,34 @@ def _close_chat(conversation_id: str, runner: CommandRunner | None) -> None:
     stop_host_runner(conversation_id)
 
 
-def charge_chat_sandbox(engine: Any, username: str, runner: CommandRunner, *, settlement_key: str) -> int:
-    """Debit the live time of the chat's box since its last charge.
+def close_all_chat_boxes() -> None:
+    """Settle and stop every web chat's box, because this backend process ends.
+
+    A box lives on at the provider when its process ends, and nobody would
+    use it. The Mac runners stay out: their close deletes the user's workspace.
+    """
+    with _RUNNERS_LOCK:
+        runners = [runner for runner in _RUNNERS.values() if isinstance(runner, SandboxCommandRunner)]
+    threads = [threading.Thread(target=runner.shutdown, name="chat-sandbox-exit", daemon=True) for runner in runners]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+
+def charge_chat_sandbox(runner: CommandRunner) -> int:
+    """Settle the live time of the chat's box after a turn.
 
     The turn passes the runner it used, because a chat deleted during the turn
     is no longer in the runner table.
 
     Args:
-        engine: The SQLAlchemy engine of the wallet.
-        username: The chat's owner.
         runner: The chat's command runner that the turn used.
-        settlement_key: The idempotency key of this turn's charge.
 
     Returns:
-        The cents charged; 0 when the chat has no box or nothing to pay.
+        The cents that left the wallet since the last turn; 0 when the chat has no box.
     """
-    if not isinstance(runner, SandboxCommandRunner) or engine is None:
-        return 0
-    cents = runner.take_charge_cents()
-    if cents <= 0:
-        return 0
-    # ``debit_run`` marks up a usage's cost and rounds it up to whole cents,
-    # so half a cent below the target lands on exactly ``cents``.
-    usage = ModelUsage(
-        model=SANDBOX_USAGE_MODEL,
-        input_tokens=0,
-        output_tokens=0,
-        reported_cost_usd=(cents - 0.5) * CENT_USD_VALUE / usage_markup(),
-    )
-    try:
-        return StripeBillingService(engine=engine).debit_run(
-            username,
-            [usage],
-            model=SANDBOX_USAGE_MODEL,
-            description="Agent chat file workspace",
-            token_source=TOKEN_SOURCE_MANAGED,
-            settlement_key=settlement_key,
-        )
-    except Exception:
-        logger.exception("Chat sandbox charge failed for %s", username)
-        runner.owe_back(cents)
-        return 0
+    return runner.take_charge_cents() if isinstance(runner, SandboxCommandRunner) else 0
 
 
 def command_tools(runner: CommandRunner) -> list[dspy.Tool]:
@@ -1956,6 +2087,7 @@ __all__: Iterable[str] = (
     "charge_chat_sandbox",
     "chat_command_tools",
     "chat_runner",
+    "close_all_chat_boxes",
     "command_tools",
     "held_chat_runner",
     "local_workspace",

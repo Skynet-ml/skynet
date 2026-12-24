@@ -15,6 +15,7 @@ from core.service_gateway.agents import attachment_sandbox
 from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner
 from core.service_gateway.agents.chat_workspace import IDLE_CLOSE_SECONDS, WorkspaceStore
 from core.service_gateway.tests.chat_repo_rig import RepoChat
+from core.service_gateway.tests.chat_shell_box import box_cents, open_holds
 from core.storage.models import AgentConversationModel
 
 EDIT = (
@@ -306,7 +307,7 @@ def test_a_repository_above_the_size_cap_opens_no_sandbox(chat: RepoChat) -> Non
 
 
 def test_an_idle_sandbox_closes_after_five_minutes_and_comes_back_from_its_image(chat: RepoChat) -> None:
-    """Check the limit, one charge for the time until then, and a return with every file and no download."""
+    """Check the limit, that only the time until then is charged, and a return with every file and no download."""
     assert IDLE_CLOSE_SECONDS == 300
     chat.run(EDIT)
     before = _files(chat)
@@ -316,11 +317,11 @@ def test_an_idle_sandbox_closes_after_five_minutes_and_comes_back_from_its_image
     chat.advance(1)
 
     assert chat.open_boxes == []
-    [(key, cents)] = chat.charges
-    assert key.startswith("chat-sandbox:chat-1:idle:")
-    assert cents > 0
+    assert sum(chat.charges) == box_cents(IDLE_CLOSE_SECONDS)
+    assert open_holds(chat.engine) == 0
     chat.advance(3600)
-    assert len(chat.charges) == 1
+    assert sum(chat.charges) == box_cents(IDLE_CLOSE_SECONDS)
+    assert chat.runner.take_charge_cents() == box_cents(IDLE_CLOSE_SECONDS)
     assert chat.runner.take_charge_cents() == 0
     result = chat.run("cat repo/app.py")
     assert "print('new')" in result
@@ -407,7 +408,6 @@ def test_a_failed_save_keeps_the_idle_sandbox_and_tells_the_agent(chat: RepoChat
     chat.advance(IDLE_CLOSE_SECONDS + 120)
 
     assert len(chat.open_boxes) == 1
-    assert chat.charges == []
     assert "idle sandbox stays open and costs wallet credit" in chat.run("true")
     chat.objects.down = False
     chat.advance(IDLE_CLOSE_SECONDS + 120)
@@ -474,18 +474,14 @@ def test_a_deleted_chat_opens_no_sandbox_again(chat: RepoChat) -> None:
     assert chat.snapshots.events == []
 
 
-def test_the_idle_charge_goes_to_the_owner_of_the_chat(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Check that the runner of a real chat pays through the chat sandbox's wallet charge."""
-    charged: list[tuple[Any, ...]] = []
+def test_the_box_of_a_real_chat_is_held_in_its_owners_wallet(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that the runner table gives each runner the wallet of the chat's owner."""
     monkeypatch.setattr(attachment_sandbox.settings, "local_mode", False)
-    monkeypatch.setattr(
-        attachment_sandbox,
-        "charge_chat_sandbox",
-        lambda engine, username, runner, settlement_key: charged.append((engine, username, runner, settlement_key)),
-    )
-    runner: Any = attachment_sandbox.chat_runner("engine", "alice", "chat-idle")
+    runner: Any = attachment_sandbox.chat_runner(chat.engine, "alice", "chat-idle")
     try:
-        runner._settle(runner, "key-1")
+        hold = runner._make_hold(600)
+        hold.open()
+        hold.end(100)
     finally:
         attachment_sandbox.stop_chat_runner("chat-idle", "alice")
-    assert charged == [("engine", "alice", runner, "key-1")]
+    assert chat.charges == [box_cents(100)]

@@ -68,6 +68,7 @@ from ..local import app_terminal, cli_update
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
 from ..notifications import configure_notification_preferences, start_notification_hold_sweeper
 from ..registry import ServiceRegistry
+from ..service_gateway.agents.attachment_sandbox import close_all_chat_boxes
 from ..service_gateway.agents.folder_workspace import sweep_stale_copies
 from ..service_gateway.embedding_pipeline import (
     backfill_missing_conversation_embeddings,
@@ -531,6 +532,8 @@ html[data-app-sidebar="hidden"] .app-sidebar-header {
 # The Mac app kills a backend that still runs 15 s after the stop signal. Uvicorn may wait 5 s
 # (``main.run_server``), so the judge scores and the worker get this long each, in local mode only.
 _LOCAL_STOP_STEP_SECONDS = 3.0
+# A provider that does not answer may not take the worker's part of the time that ECS gives a stopping task.
+_CHAT_BOX_STOP_SECONDS = 10.0
 
 _OPENAPI_TAGS = [
     {
@@ -965,6 +968,8 @@ def create_app(
             # First, because the Mac app kills a backend that takes too long to stop.
             await asyncio.to_thread(app_terminal.close_all)
             await asyncio.to_thread(cli_update.stop_updates)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(asyncio.to_thread(close_all_chat_boxes), timeout=_CHAT_BOX_STOP_SECONDS)
             # A background judge score needs the app's database to store its outcome, so it ends first.
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(

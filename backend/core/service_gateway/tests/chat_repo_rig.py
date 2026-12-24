@@ -15,9 +15,10 @@ from core.connectors import github_publish
 from core.connectors.github_publish import PublishedChange
 from core.service_gateway.agents import chat_repo_publish, chat_workspace, repo_browser
 from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner
+from core.service_gateway.agents.chat_box_hold import BoxHold
 from core.service_gateway.agents.chat_repo_publish import approved_change, prepare_change, pull_request_tool
 from core.service_gateway.agents.chat_workspace import RepoChoice, WorkspaceStore
-from core.service_gateway.tests.chat_shell_box import FolderSnapshots, ShellBox, chat_database
+from core.service_gateway.tests.chat_shell_box import FolderSnapshots, ShellBox, chat_database, fund, wallet_charges
 from core.storage.object_store import LocalObjectStore
 
 TOKEN = "gho_secret-test-token"
@@ -148,7 +149,7 @@ class RepoChat:
         self.engine = chat_database(tmp_path)
         self.store = WorkspaceStore(self.engine, self.objects, "alice", "chat-1")
         self.snapshots = FolderSnapshots(tmp_path)
-        self.charges: list[tuple[str, int]] = []
+        fund(self.engine, 100_000)
         self.timers: list[FakeTimer] = []
         self.now = 1000.0
         self.downloads = 0
@@ -215,7 +216,7 @@ class RepoChat:
             clock=lambda: self.now,
             open_store=lambda: self.store,
             snapshots=self.snapshots,
-            settle=lambda runner, key: self.charges.append((key, runner.take_charge_cents())),
+            hold=partial(BoxHold, self.engine, "alice", 2),
             timer=timer,
         )
         monkeypatch.setattr(chat_workspace, "_CALL_WAIT_SECONDS", 0)
@@ -273,6 +274,11 @@ class RepoChat:
             self.now = max(self.now, timer.at)
             timer.callback()
         self.now = end
+
+    @property
+    def charges(self) -> list[int]:
+        """List what each charge took from the owner's wallet."""
+        return wallet_charges(self.engine)
 
     @property
     def open_boxes(self) -> list[ShellBox]:

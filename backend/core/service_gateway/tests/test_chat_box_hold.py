@@ -1,0 +1,446 @@
+"""Tests for the wallet holds of chat sandboxes and the one settle of every way a box ends (SKY-1403)."""
+
+from __future__ import annotations
+
+import threading
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sqlalchemy import func, select
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
+
+from core.billing.budgets import BudgetService
+from core.service_gateway.agents import attachment_sandbox
+from core.service_gateway.agents.chat_box_hold import (
+    HOLD_SECONDS,
+    BoxHold,
+    BoxHoldError,
+    BoxUnpaidError,
+    settle_lost_holds,
+)
+from core.service_gateway.agents.chat_workspace import IDLE_CLOSE_SECONDS
+from core.service_gateway.tests.chat_repo_rig import RepoChat
+from core.service_gateway.tests.chat_shell_box import box_cents, chat_database, fund, open_holds, wallet_charges
+from core.storage.models import BillingCustomerModel, WalletLedgerModel
+
+LIFETIME = 43_200
+
+
+@pytest.fixture
+def chat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RepoChat:
+    """Give one chat whose owner has credit.
+
+    Args:
+        tmp_path: The test's folder.
+        monkeypatch: Replaces the GitHub calls.
+
+    Returns:
+        The chat.
+    """
+    return RepoChat(tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def engine(tmp_path: Path) -> Engine:
+    """Give a database where ``alice`` has 100 cents.
+
+    Args:
+        tmp_path: The test's folder.
+
+    Returns:
+        The engine.
+    """
+    database = chat_database(tmp_path)
+    fund(database, 100)
+    return database
+
+
+def _hold(engine: Engine, username: str = "alice") -> BoxHold:
+    """Open a hold for a two-CPU box.
+
+    Args:
+        engine: The database.
+        username: Who pays.
+
+    Returns:
+        The hold.
+    """
+    hold = BoxHold(engine, username, 2, LIFETIME)
+    hold.open()
+    return hold
+
+
+def _balance(engine: Engine) -> int:
+    """Read the balance of ``alice``.
+
+    Args:
+        engine: The database.
+
+    Returns:
+        The cents.
+    """
+    with Session(engine) as session:
+        customer = session.get(BillingCustomerModel, "alice")
+        assert customer is not None
+        return customer.balance_cents
+
+
+def _serve(chat: RepoChat) -> None:
+    """Start a background process in the chat's box, so no idle close ends it.
+
+    Args:
+        chat: The chat.
+    """
+    chat.run("true")
+    chat.boxes[0].serves_after = "serve"
+    chat.run("serve &")
+
+
+def test_the_used_time_is_paid_and_the_rest_is_released(engine: Engine) -> None:
+    """Check the exact cents, and that all other credit is free again."""
+    hold = _hold(engine)
+    hold.settle(100)
+    hold.end(200)
+
+    assert sum(wallet_charges(engine)) == box_cents(200)
+    assert hold.take_cents() == box_cents(200)
+    assert open_holds(engine) == 0
+    assert BudgetService(engine=engine).create("alice", 100 - box_cents(200), idempotency_key="rest")
+
+
+def test_a_second_end_charges_nothing_more(engine: Engine) -> None:
+    """Check that a repeated end with a later time keeps the first amount."""
+    hold = _hold(engine)
+    hold.end(100)
+    hold.end(290)
+
+    assert wallet_charges(engine) == [box_cents(100)]
+
+
+def test_time_above_the_hold_is_not_charged(engine: Engine) -> None:
+    """Check that the user never pays for time that no reserve covered."""
+    hold = _hold(engine)
+    hold.end(5000)
+
+    assert sum(wallet_charges(engine)) == box_cents(HOLD_SECONDS)
+
+
+def test_a_box_that_did_not_start_costs_nothing(engine: Engine) -> None:
+    """Check the release after a failed start."""
+    hold = _hold(engine)
+    hold.end(0)
+
+    assert wallet_charges(engine) == []
+    assert open_holds(engine) == 0
+
+
+def test_no_credit_opens_no_hold(engine: Engine) -> None:
+    """Check the clear error at a balance below one interval, and at zero."""
+    for cents in (2, 0):
+        fund(engine, cents)
+        with pytest.raises(BoxUnpaidError, match="add credit"):
+            _hold(engine)
+    assert open_holds(engine) == 0
+
+
+def test_a_wallet_that_does_not_answer_opens_no_hold(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that an outage is not told as missing credit."""
+
+    def fail(*_args: Any, **_kwargs: Any) -> None:
+        """Fail like a database that is gone.
+
+        Raises:
+            ConnectionError: Always.
+        """
+        raise ConnectionError("no database")
+
+    monkeypatch.setattr(BudgetService, "reserve", fail)
+    with pytest.raises(BoxHoldError, match="did not answer") as caught:
+        _hold(engine)
+    assert not isinstance(caught.value, BoxUnpaidError)
+
+
+def test_two_chats_at_once_cannot_spend_more_than_the_balance(engine: Engine) -> None:
+    """Check that parallel starts and extensions on one balance hold no more than it has."""
+    fund(engine, 12)
+    holds: list[BoxHold] = []
+    refused: list[Exception] = []
+    ready = threading.Barrier(4)
+
+    def start() -> None:
+        """Open a hold and extend it, at the same time as the other chats."""
+        ready.wait()
+        try:
+            hold = _hold(engine)
+            holds.append(hold)
+            hold.cover(HOLD_SECONDS - 10)
+        except BoxHoldError as error:
+            refused.append(error)
+
+    threads = [threading.Thread(target=start) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    for hold in holds:
+        hold.end(LIFETIME)
+
+    assert holds
+    assert refused
+    assert sum(wallet_charges(engine)) <= 12
+    assert _balance(engine) == 12 - sum(wallet_charges(engine))
+    assert open_holds(engine) == 0
+
+
+def test_a_lost_process_gives_the_hold_back(engine: Engine) -> None:
+    """Check that only an old hold ends, at the time that was paid already."""
+    hold = _hold(engine)
+    hold.settle(100)
+
+    assert settle_lost_holds(engine) == 0
+    assert open_holds(engine) == 1
+    later = datetime.now(UTC) + timedelta(hours=1)
+    assert settle_lost_holds(engine, now=later) == 1
+    assert settle_lost_holds(engine, now=later) == 0
+
+    assert wallet_charges(engine) == [box_cents(100)]
+    assert open_holds(engine) == 0
+    hold.end(200)
+    assert wallet_charges(engine) == [box_cents(100)]
+
+
+def test_a_deleted_account_gets_no_new_wallet_row(engine: Engine) -> None:
+    """Check that the end of a box after the account delete leaves no billing data."""
+    hold = _hold(engine)
+    service = BudgetService(engine=engine)
+    service.settle(hold._operation_id, "alice", evidence_key="gone", actual_cents=0, evidence={})
+    with Session(engine) as session:
+        session.delete(session.get(BillingCustomerModel, "alice"))
+        session.commit()
+
+    hold.end(100)
+
+    with Session(engine) as session:
+        assert session.scalar(select(func.count()).select_from(BillingCustomerModel)) == 0
+        assert session.scalar(select(func.count()).select_from(WalletLedgerModel)) == 0
+
+
+def test_a_chat_deleted_between_two_turns_pays_its_time_once(chat: RepoChat) -> None:
+    """Check the live time since the last turn."""
+    chat.run("true")
+    chat.advance(100)
+    chat.runner.take_charge_cents()
+    chat.advance(100)
+
+    chat.runner.close()
+    chat.runner.close()
+
+    assert chat.open_boxes == []
+    assert sum(chat.charges) == box_cents(200)
+    assert open_holds(chat.engine) == 0
+
+
+def test_a_lost_sandbox_pays_until_it_is_found(chat: RepoChat) -> None:
+    """Check one settle for the lost box and one hold for the new one."""
+    chat.run("true")
+    chat.advance(100)
+    chat.boxes[0].lost = True
+    chat.run("true")
+
+    assert sum(chat.charges) == box_cents(100)
+    assert open_holds(chat.engine) == 1
+
+
+def test_a_replaced_sandbox_pays_once(chat: RepoChat) -> None:
+    """Check that each of two boxes pays its own time."""
+    chat.run("true")
+    chat.advance(100)
+    chat.runner.set_workspace(None)
+    chat.run("true")
+    chat.advance(50)
+    chat.runner.close()
+
+    assert sum(chat.charges) == box_cents(100) + box_cents(50)
+    assert open_holds(chat.engine) == 0
+
+
+def test_a_failed_start_gives_the_hold_back(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that a provider error costs nothing."""
+
+    def fail(*_args: Any, **_kwargs: Any) -> None:
+        """Fail like a provider that is down.
+
+        Raises:
+            ConnectionError: Always.
+        """
+        raise ConnectionError("no provider")
+
+    monkeypatch.setattr(chat.runner, "_start", fail)
+
+    assert "rror" in chat.run("true")
+    assert chat.charges == []
+    assert open_holds(chat.engine) == 0
+
+
+def test_a_background_process_is_paid_between_turns(chat: RepoChat) -> None:
+    """Check that a server which runs for half an hour is charged while it runs, and stays covered."""
+    _serve(chat)
+    chat.advance(1800)
+
+    assert len(chat.open_boxes) == 1
+    assert box_cents(1800 - HOLD_SECONDS) <= sum(chat.charges) <= box_cents(1800)
+    assert chat.runner._hold is not None
+    assert chat.runner._hold.covered > 1800
+    assert chat.runner.take_charge_cents() == box_cents(1800)
+    assert sum(chat.charges) == box_cents(1800)
+
+
+def test_a_settle_that_fails_is_done_again(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that an end during a wallet outage is charged by the next call, once."""
+    chat.run("true")
+    chat.advance(100)
+    settle = BudgetService.settle
+
+    def fail(*_args: Any, **_kwargs: Any) -> None:
+        """Fail like a database that is gone.
+
+        Raises:
+            ConnectionError: Always.
+        """
+        raise ConnectionError("no database")
+
+    monkeypatch.setattr(BudgetService, "settle", fail)
+    chat.runner.close()
+    assert chat.charges == []
+    monkeypatch.setattr(BudgetService, "settle", settle)
+
+    assert chat.runner.take_charge_cents() == box_cents(100)
+    assert chat.runner.take_charge_cents() == 0
+    assert sum(chat.charges) == box_cents(100)
+
+
+def test_a_balance_that_ends_saves_the_files_and_closes_the_sandbox(chat: RepoChat) -> None:
+    """Check the saved work, the charge, and that the agent reads the reason at the next command."""
+    fund(chat.engine, 7)
+    _serve(chat)
+    (chat.boxes[0].root / "repo/late.txt").write_text("late\n")
+
+    chat.advance(HOLD_SECONDS)
+
+    assert chat.open_boxes == []
+    assert 0 < sum(chat.charges) <= 7
+    assert open_holds(chat.engine) == 0
+    refused = chat.run("true")
+    assert "cannot pay" in refused
+    assert "did not run" in refused
+    fund(chat.engine, 500)
+    result = chat.run("cat repo/late.txt")
+    assert "late" in result
+    assert "wallet balance could not pay" in result
+    assert "wallet balance" not in chat.run("true")
+
+
+def test_a_balance_that_ends_stops_a_running_command_with_the_reason(chat: RepoChat) -> None:
+    """Check that the agent does not read the stop as a lost sandbox."""
+    fund(chat.engine, 7)
+    started = chat.runner.exec_command("echo x > repo/new.txt; while [ ! -e go ]; do sleep 0.02; done", None, 250)
+    session_id = next(session.id for session in chat.runner._sessions.values())
+    assert "x" not in started.splitlines()
+
+    chat.advance(HOLD_SECONDS)
+    assert chat.open_boxes == []
+    (chat.boxes[0].root / "go").touch()
+
+    result = chat.runner.write_stdin(session_id, yield_time_ms=10_000)
+    assert "wallet balance could not pay" in result
+    assert "result is unknown" in result
+    fund(chat.engine, 500)
+    assert "x" in chat.run("cat repo/new.txt")
+
+
+def test_a_failed_save_uses_the_rest_of_the_paid_time(chat: RepoChat) -> None:
+    """Check that the box stays until its hold ends, and that the agent then reads what was lost."""
+    fund(chat.engine, 7)
+    _serve(chat)
+    (chat.boxes[0].root / "repo/late.txt").write_text("late\n")
+    chat.objects.down = True
+
+    chat.advance(HOLD_SECONDS - 30)
+    assert len(chat.open_boxes) == 1
+    chat.advance(30)
+    assert chat.open_boxes == []
+
+    chat.objects.down = False
+    fund(chat.engine, 500)
+    result = chat.run("ls repo")
+    assert "wallet balance could not pay" in result
+    assert "could not be saved before the sandbox ended" in result
+
+
+def test_a_wallet_outage_does_not_close_the_sandbox(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that only a missing balance closes the box, and that the next look covers it."""
+    _serve(chat)
+    cover = BoxHold.cover
+    failures = [ConnectionError("no database"), ConnectionError("no database")]
+
+    def flaky(hold: BoxHold, seconds: float) -> None:
+        """Fail twice, and then work.
+
+        Args:
+            hold: The hold.
+            seconds: The live time.
+
+        Raises:
+            ConnectionError: The first two times.
+        """
+        if failures:
+            raise failures.pop()
+        cover(hold, seconds)
+
+    monkeypatch.setattr(BoxHold, "cover", flaky)
+    chat.advance(HOLD_SECONDS)
+
+    assert len(chat.open_boxes) == 1
+    assert chat.runner._hold is not None
+    assert chat.runner._hold.covered > HOLD_SECONDS
+
+
+def test_a_plain_box_closes_when_it_is_idle(chat: RepoChat) -> None:
+    """Check the longer limit of a box without a repository, its charge, and the note about lost files."""
+    chat.runner.set_workspace(None)
+    chat.run("echo x > made.txt")
+
+    chat.advance(attachment_sandbox.PLAIN_IDLE_CLOSE_SECONDS - 1)
+    assert len(chat.open_boxes) == 1
+    chat.advance(1)
+
+    assert chat.open_boxes == []
+    assert sum(chat.charges) == box_cents(attachment_sandbox.PLAIN_IDLE_CLOSE_SECONDS)
+    assert "files that earlier commands made are not" in chat.run("true")
+
+
+def test_the_end_of_the_backend_settles_and_stops_every_box(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check the charge, and that the next process finds the files."""
+    chat.run("echo x > repo/new.txt")
+    chat.advance(100)
+    monkeypatch.setattr(attachment_sandbox, "_RUNNERS", {"chat-1": chat.runner})
+
+    attachment_sandbox.close_all_chat_boxes()
+
+    assert chat.open_boxes == []
+    assert sum(chat.charges) == box_cents(100)
+    assert open_holds(chat.engine) == 0
+    assert chat.store.load("acme/shop", "dev") is not None
+
+
+def test_the_idle_close_releases_the_hold(chat: RepoChat) -> None:
+    """Check that no credit stays reserved for a box that is closed."""
+    fund(chat.engine, 20)
+    chat.run("true")
+    chat.advance(IDLE_CLOSE_SECONDS)
+
+    assert open_holds(chat.engine) == 0
+    assert _balance(chat.engine) == 20 - box_cents(IDLE_CLOSE_SECONDS)
