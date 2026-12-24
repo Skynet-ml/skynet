@@ -2341,6 +2341,40 @@ def _fork_source(state_file: Path | None) -> Path | None:
     return Path(source) if isinstance(source, str) else None
 
 
+class _ReplacedReply:
+    """Keep a reply on screen until the text that replaces it begins."""
+
+    def __init__(self, emit: Callable[[dict], None], reply: str) -> None:
+        """Start with the earlier reply on screen.
+
+        Args:
+            emit: Sends one stream event.
+            reply: The earlier reply.
+        """
+        self._emit = emit
+        self._reply = reply
+        self._shown = bool(reply)
+
+    def send(self, event: dict) -> None:
+        """Send an event of the new turn, and take the earlier reply away before new text.
+
+        Args:
+            event: The stream event.
+        """
+        if event["event"] == "message_reset":
+            self._shown = False
+        elif self._shown and event["event"] == "message_patch":
+            self._shown = False
+            self._emit({"event": "message_reset", "data": {}})
+        self._emit(event)
+
+    def restore(self) -> None:
+        """Show the earlier reply again when the new turn wrote none."""
+        if self._reply and not self._shown:
+            self._emit({"event": "message_patch", "data": {"chunk": self._reply}})
+            self._shown = True
+
+
 async def _run_host_cli_turn(
     react: AgentProgram,
     factory: ProviderFactory,
@@ -2451,6 +2485,7 @@ async def _run_host_cli_turn(
     deleted = False
     resumed = False
     typed = False
+    followed = 0
     trace = _SessionTrace()
 
     def write_early_end(resume: str | None, stopped: bool) -> None:
@@ -2468,6 +2503,65 @@ async def _run_host_cli_turn(
             # The CLI may hold part of the turn, and a failed resume would fail every later turn the same way,
             # so the next turn replays the chat in a new session.
             _write_resume_id(state_file, factory.provider_id, cwd, None, conversation_id=conversation_id)
+
+    async def run_session(
+        config: SessionConfig, text: str, send: Callable[[dict], None]
+    ) -> tuple[str, TurnCompleted | None]:
+        """Send one prompt to the CLI and stream its turn.
+
+        Args:
+            config: The session.
+            text: The prompt.
+            send: Sends one stream event.
+
+        Returns:
+            The reply and how the turn ended; no end when the chat was deleted before the prompt.
+        """
+        nonlocal trace, deleted
+        provider = factory.create()
+        trace = _SessionTrace()
+        running = _RunningCli(
+            asyncio.get_running_loop(),
+            provider,
+            background_work="background_work" in capabilities,
+        )
+        if conversation_id is not None and not _add_running_cli(conversation_id, running):
+            deleted = True
+            return "", None
+        ended: TurnCompleted | None = None
+        try:
+            said, ended = await _stream_turn(
+                provider,
+                config,
+                text,
+                set(server.names),
+                send,
+                approve,
+                ask_input=ask_input,
+                steer_inbox=steer_inbox if "steer" in capabilities else None,
+                stop_owner=owner if "stop_subagent" in capabilities else None,
+                on_event=on_event,
+                allowed=_SESSION_ALLOWED.setdefault(json.dumps([str(state_file), str(cwd), mode]), set())
+                if state_file
+                else None,
+                on_title=turn.on_title,
+                trace=trace,
+                lost_reason=LOST_CLI_CLOSED if "background_work" in capabilities else LOST_ENDS_WITH_REPLY,
+            )
+            return said, ended
+        except asyncio.CancelledError:
+            await asyncio.shield(asyncio.to_thread(write_early_end, config.resume_id, True))
+            raise
+        except Exception:
+            await asyncio.to_thread(write_early_end, config.resume_id, False)
+            raise
+        finally:
+            if conversation_id is not None:
+                _remove_running_cli(conversation_id, running)
+            # A stop must still end the CLI's process group.
+            if ended is not None and ended.resume_id:
+                kept.append(ended.resume_id)
+            await asyncio.shield(_close_cli(provider, conversation_id, kept))
 
     with tempfile.TemporaryDirectory(prefix="skynet-cli-files-") as folder:
         attachments = await asyncio.to_thread(_write_files, Path(folder), turn.files)
@@ -2513,52 +2607,39 @@ async def _run_host_cli_turn(
                     on_wake=turn.on_wake if state_file is not None else None,
                     on_background_end=turn.on_background_end if state_file is not None else None,
                 )
-                provider = factory.create()
-                trace = _SessionTrace()
-                running = _RunningCli(
-                    asyncio.get_running_loop(),
-                    provider,
-                    background_work="background_work" in capabilities,
-                )
-                if conversation_id is not None and not _add_running_cli(conversation_id, running):
-                    deleted = True
+                reply, completed = await run_session(config, f"{prompt}\n\n{note}" if note else prompt, emit)
+                if deleted:
                     break
-                try:
-                    reply, completed = await _stream_turn(
-                        provider,
-                        config,
-                        f"{prompt}\n\n{note}" if note else prompt,
-                        set(server.names),
-                        emit,
-                        approve,
-                        ask_input=ask_input,
-                        steer_inbox=steer_inbox if "steer" in capabilities else None,
-                        stop_owner=owner if "stop_subagent" in capabilities else None,
-                        on_event=on_event,
-                        allowed=_SESSION_ALLOWED.setdefault(json.dumps([str(state_file), str(cwd), mode]), set())
-                        if state_file
-                        else None,
-                        on_title=turn.on_title,
-                        trace=trace,
-                        lost_reason=LOST_CLI_CLOSED if "background_work" in capabilities else LOST_ENDS_WITH_REPLY,
-                    )
-                except asyncio.CancelledError:
-                    await asyncio.shield(asyncio.to_thread(write_early_end, resume, True))
-                    raise
-                except Exception:
-                    await asyncio.to_thread(write_early_end, resume, False)
-                    raise
-                finally:
-                    if conversation_id is not None:
-                        _remove_running_cli(conversation_id, running)
-                    # A stop must still end the CLI's process group.
-                    if completed is not None and completed.resume_id:
-                        kept.append(completed.resume_id)
-                    await asyncio.shield(_close_cli(provider, conversation_id, kept))
                 resumed = resume is not None
                 if completed is None or not completed.resume_failed or turn.wake:
                     break
                 logger.warning("%s could not resume its session: %s", factory.label, completed.error)
+            # A tagged model that did not start keeps the turn open: the same session gets one more prompt. No CLI
+            # has a hook that all of them share, so this works the same for each one.
+            while (
+                react.owed is not None
+                and not turn.wake
+                and completed is not None
+                and completed.stop_reason == "end_turn"
+                and (more := react.owed(bool(completed.resume_id))) is not None
+            ):
+                followed += 1
+                resume = completed.resume_id
+                first = reply
+                replacing = _ReplacedReply(emit, first)
+                config = dataclasses.replace(
+                    config,
+                    resume_id=resume,
+                    fork=False,
+                    rollback_turns=0,
+                    attachments=(),
+                    title_message="",
+                    command_note="",
+                )
+                reply, completed = await run_session(config, _user_text(model_text(more)), replacing.send)
+                if not reply.strip():
+                    reply = first
+                    replacing.restore()
     if deleted:
         # The delete had no CLI to interrupt yet, so the turn ends before its prompt runs.
         raise TurnInterruptedError("")
@@ -2585,6 +2666,9 @@ async def _run_host_cli_turn(
         logger.warning("%s turn failed: %s", factory.label, detail)
         raise ServiceError(f"{factory.label} could not answer: {detail}")
     session, turns = _session_count(start, resumed, own_rollback)
+    if turns is not None:
+        # Each prompt about a missing tagged model is one more turn of the CLI's session.
+        turns += followed
     if lost_steer or typed or turn.wake or completed.joined:
         # A steer the CLI holds with no stored row would make a later rewind or fork cut one message too
         # few, and a slash command may start no CLI turn. A turn that the CLI began by itself holds one prompt

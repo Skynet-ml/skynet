@@ -208,6 +208,7 @@ from .subagents import (
     subagent_tool,
     tag_parent,
 )
+from .tagged_models import TaggedModels
 from .todo_tools import TODO_WRITE_TOOL, todo_tool
 from .tool_output import ToolOutputStream, tool_stream
 from .workspace_tools import (
@@ -6656,7 +6657,9 @@ async def _drive_generalist_agent(
 
         has_subagents = subagents is not None and subagent_lm is not None and screen is None
         runs = SubagentRuns(emit)
+        tagged: TaggedModels | None = None
         if subagents is not None and subagent_lm is not None and has_subagents:
+            tagged = TaggedModels(model_tags or (), subagents.catalog.efforts, runs, emit)
             dspy_tools += [
                 subagent_tasks_tool(
                     runs, models=partial(subagents.models_now, outer_loop), earlier=subagents.report_of
@@ -6675,6 +6678,7 @@ async def _drive_generalist_agent(
                     runs=runs,
                     plan=PlanLimits(can_plan, plan_reads) if planning else None,
                     tags=model_tags or (),
+                    tagged=tagged,
                 ),
             ]
         # The Mac app's built-in browser; it is there only while the desktop app serves it.
@@ -6785,7 +6789,7 @@ async def _drive_generalist_agent(
         screen_guard = screen_turn_guard(wizard_state, authoring_flag, user_message, emit)
 
         def reply_guard(outputs: dict[str, Any]) -> str | None:
-            """Keep the turn open for the screen, or for the results of subagents that still work.
+            """Keep the turn open for the screen, or for a tagged model that did not start.
 
             Args:
                 outputs: The submit call's outputs.
@@ -6794,13 +6798,14 @@ async def _drive_generalist_agent(
                 The refusal for the agent, or ``None``.
             """
             refusal = screen_guard(outputs) if screen_guard is not None else None
-            return refusal or runs.late_results()
+            return refusal or (tagged.refuse() if tagged is not None else None) or runs.late_results()
 
         react = AgentProgram(
             signature,
             tools=dspy_tools,
             max_iters=_METRIC_MAX_ITERS if screen == "metric" else 12,
             submit_guard=reply_guard if has_subagents else screen_guard,
+            owed=tagged.refuse if tagged is not None else None,
         )
         inbox = (
             SteerInbox(

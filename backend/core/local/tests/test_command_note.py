@@ -282,7 +282,7 @@ async def test_a_tag_beside_a_command_reaches_the_main_model_or_the_user_sees_it
         transcript.write_text("")
     shown: list[dict[str, Any]] = []
     submit = dspy.Tool(func=lambda: "done", name=SUBMIT_TOOL, desc="end", args={}, arg_types={}, arg_desc={})
-    program: Any = SimpleNamespace(tools={SUBMIT_TOOL: submit})
+    program: Any = SimpleNamespace(tools={SUBMIT_TOOL: submit}, owed=None)
 
     await cli_turn.run_host_cli_turn(
         program,

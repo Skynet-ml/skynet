@@ -43,6 +43,7 @@ from core.service_gateway.agents.subagents import (
     subagent_tool,
     tag_parent,
 )
+from core.service_gateway.agents.tagged_models import TaggedModels
 from core.service_gateway.tests.test_cli_turn_features import _events, _install, _program, _Provider
 from core.service_gateway.tests.test_generalist_agent import _make_fake_tool
 from core.service_gateway.tests.test_subagents import _ENTRIES, _report, _Turn
@@ -174,6 +175,8 @@ class _Helpers:
         earlier: tuple[HelperTask, ...] = (),
         plan: bool = False,
         tags: tuple[dict[str, str], ...] = (),
+        hold: Any = None,
+        route: Any = None,
     ) -> None:
         """Build the tool.
 
@@ -182,6 +185,8 @@ class _Helpers:
             earlier: The stored chat's finished tasks.
             plan: Whether the chat is in plan mode.
             tags: The tagged models of the message.
+            hold: Reserves the credit of a subagent, or ``None`` for no reserve.
+            route: Routes a pick, or ``None`` for the fake turn's route.
         """
         self.turn = _Turn()
         self.cli_efforts: list[str | None] = []
@@ -202,8 +207,11 @@ class _Helpers:
             _CATALOG.parent_model,
             cli_models=frozenset({"codex-cli/gpt"}),
         )
+        self.tagged = TaggedModels(tags, catalog.efforts, self.runs, self.turn.events.append)
         self.tool = subagent_tool(
-            routing=SubagentRouting(catalog, route=self.turn.route, earlier=earlier),
+            routing=SubagentRouting(
+                catalog, route=route or self.turn.route, earlier=earlier, **({"hold": hold} if hold is not None else {})
+            ),
             tools=[],
             build_lm=self.turn.build_lm,
             emit=tag_parent(self.turn.events.append),
@@ -214,6 +222,7 @@ class _Helpers:
             owner="ada",
             plan=PlanLimits(lambda model: True, frozenset()) if plan else None,
             tags=tags,
+            tagged=self.tagged,
         )
 
     async def _work(self, emit: Any) -> None:

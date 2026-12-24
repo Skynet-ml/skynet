@@ -256,7 +256,7 @@ def _program() -> Any:
         An object with a ``tools`` mapping, which is all the runner reads.
     """
     submit = dspy.Tool(func=lambda: "done", name=SUBMIT_TOOL, desc="end", args={}, arg_types={}, arg_desc={})
-    return SimpleNamespace(tools={SUBMIT_TOOL: submit})
+    return SimpleNamespace(tools={SUBMIT_TOOL: submit}, owed=None)
 
 
 async def _turn(

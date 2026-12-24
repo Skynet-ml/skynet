@@ -156,6 +156,8 @@ export interface ToolEndPayload {
   background?: boolean;
   /** False when no stop reaches that work alone: its CLI ends it with the reply. */
   stoppable?: false;
+  /** Why a model that the user tagged got no subagent; the row stands for that model. */
+  startFailure?: string;
 }
 
 /** One choice of a local CLI question. */

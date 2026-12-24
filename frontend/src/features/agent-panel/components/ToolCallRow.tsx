@@ -7,7 +7,7 @@ import { CopyButton } from "@/shared/ui/copy-button";
 import { looksLikeMarkdown } from "@/shared/lib/markdown-hint";
 
 import { StepRow } from "@/shared/ui/agent/activity-steps";
-import { backgroundOf, subagentEnd, type BackgroundWork } from "@/shared/lib/subagent-transcript";
+import { backgroundOf, startFailureLabel, subagentEnd, type BackgroundWork } from "@/shared/lib/subagent-transcript";
 import { BackgroundStateLabel } from "@/shared/ui/agent/background-state";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 import {
@@ -181,7 +181,11 @@ export function ToolCallRow({
         : nativeView?.type === "questions"
           ? nativeView.items[0]?.question
           : "";
-  const triggerText = summary ?? (call.reason || viewDetail || null);
+  // A tagged model that got no subagent has no work to name, so the line says why.
+  const startFailure = startFailureLabel(call);
+  const triggerText = startFailure
+    ? msg(startFailure)
+    : (summary ?? (call.reason || viewDetail || null));
   const showReasonInBody = call.reason && call.reason !== triggerText;
   // A subagent's report is text; a host that answers with data shows as rows instead.
   const dataReport = nativeView?.type === "subagent" && hasResult && !resultText(result).trim();

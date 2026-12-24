@@ -610,6 +610,12 @@ class PiEventTranslator:
         """Return the plain text of the last assistant message that ended the run."""
         return self._text_reply
 
+    def reopen(self) -> None:
+        """Get ready for one more Pi run of the same turn, which writes the reply again."""
+        self.retract()
+        self._text_reply = ""
+        self.settled = False
+
     def retract(self) -> None:
         """Take back the reply streamed so far, if any."""
         if self._streamed:

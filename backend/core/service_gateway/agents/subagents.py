@@ -42,7 +42,7 @@ from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import quote
 
 import dspy
@@ -71,6 +71,9 @@ from .subagent_runs import (
     quoted,
 )
 
+if TYPE_CHECKING:
+    from .tagged_models import StartFailure, TaggedModels
+
 logger = logging.getLogger(__name__)
 
 SUBAGENT_TOOL = "subagent"
@@ -97,7 +100,7 @@ _DURABLE_STOP_KEEP_SECONDS = 60.0
 _STOP_KEY_PREFIX = "subagent-stop:"
 _SEEN_KEY_PREFIX = "command-stop-seen:"
 # Thinking off: ``none`` in a remote chat, ``off`` in a Mac app Pi chat. No
-# effort ladder lists it, yet a subagent on the parent's model keeps it.
+# effort ladder lists it, so it is no level that a subagent can take.
 _THINKING_OFF = frozenset({"none", "off"})
 
 # The subagent call that a nested tool runs under. The turn's emitter reads
@@ -542,6 +545,9 @@ def stored_helpers(calls: Iterable[Any]) -> tuple[HelperTask, ...]:
         payload = call.get("payload")
         # Codex names its own subagent calls the same; those have no ``subagent`` payload of Skynet.
         if not isinstance(payload, dict) or payload.get("kind") != "subagent":
+            continue
+        # A tagged model that never started has a row, but no subagent to continue.
+        if payload.get("startFailure"):
             continue
         arguments = payload.get("arguments")
         report = payload.get("result")
@@ -1337,6 +1343,7 @@ def subagent_tool(
     runs: SubagentRuns | None = None,
     plan: PlanLimits | None = None,
     tags: Sequence[Mapping[str, str]] = (),
+    tagged: TaggedModels | None = None,
 ) -> dspy.Tool:
     """Build the ``subagent`` tool of one chat turn.
 
@@ -1362,6 +1369,7 @@ def subagent_tool(
             settle and close it. ``None`` keeps them only here.
         plan: The limits of a chat in plan mode; ``None`` for a chat that may make changes.
         tags: The models the user tagged in this message. A call for one runs at its tagged effort.
+        tagged: The check that each tagged model starts. It shows a tagged model that fails to start.
 
     Returns:
         The tool.
@@ -1721,30 +1729,49 @@ def subagent_tool(
                 "The agent turn stopped before the subagent started",
             )
         try:
+            if tagged is not None:
+                tagged.keep_available(current.catalog.efforts)
             picked, picked_effort = resolve_pick(current.catalog, model, effort)
         except SubagentPickError as error:
             if routing.refresh is None:
                 raise
             raise SubagentPickError(f"{error} The models now: {_listed_models(current.catalog)}.") from error
+
+        def starting(failure: StartFailure) -> contextlib.AbstractContextManager[None]:
+            """Show a tagged model that fails in this step, because then it gets no row of its own.
+
+            Args:
+                failure: The kind of a failure in this step.
+
+            Returns:
+                The context of the step.
+            """
+            if tagged is None:
+                return contextlib.nullcontext()
+            return tagged.starting(picked, picked_effort, failure, task, started)
+
         # Checked on every start, so a follow-up obeys the mode that the chat has now.
         if plan is not None and picked in current.catalog.cli_models and not plan.can_plan(picked):
-            raise SubagentPickError(
-                f"This chat is in plan mode, and {picked!r} has no plan mode, so it could change files. "
-                "Pick another model."
-            )
+            with starting("plan"):
+                raise SubagentPickError(
+                    f"This chat is in plan mode, and {picked!r} has no plan mode, so it could change files. "
+                    "Pick another model."
+                )
         run_picked = partial(run_one, task, picked, picked_effort, helper, title, started)
         if picked in current.catalog.cli_models:
-            if run_cli is None:
-                raise SubagentPickError(f"Model {picked!r} runs on a coding CLI, which this chat cannot start.")
-            # A host CLI bills the user's own CLI account, so it holds no wallet headroom.
-            return run_picked(partial(run_on_cli, run_cli, task, picked, picked_effort))
+            with starting("start"):
+                if run_cli is None:
+                    raise SubagentPickError(f"Model {picked!r} runs on a coding CLI, which this chat cannot start.")
+                # A host CLI bills the user's own CLI account, so it holds no wallet headroom.
+                return run_picked(partial(run_on_cli, run_cli, task, picked, picked_effort))
         # Route and hold the headroom before the row: a refused pick or an empty wallet
-        # is a result for the model, not a failed call on screen.
-        config = _wait_unless_stopped(
-            asyncio.run_coroutine_threadsafe(current.route(picked, picked_effort), outer_loop),
-            "The agent turn stopped before the subagent started",
-        )
-        with current.hold(config) as before_call:
+        # is a result for the model, and a failed call on screen only for a tagged model.
+        with starting("start"):
+            config = _wait_unless_stopped(
+                asyncio.run_coroutine_threadsafe(current.route(picked, picked_effort), outer_loop),
+                "The agent turn stopped before the subagent started",
+            )
+        with starting("credit"), current.hold(config) as before_call:
             return run_picked(partial(run_nested, task, config, before_call))
 
     async def in_turn(

@@ -98,6 +98,27 @@ export function backgroundReasonLabel(reason: string | null): MessageKey | null 
   return (reason && REASON_LABEL[reason]) || null;
 }
 
+const START_FAILURE_LABEL: Record<string, MessageKey> = {
+  credit: "agent.subagent.start_failure.credit",
+  not_started: "agent.subagent.start_failure.not_started",
+  plan: "agent.subagent.start_failure.plan",
+  start: "agent.subagent.start_failure.start",
+};
+
+/**
+ * Name why a model that the user tagged got no subagent.
+ *
+ * Args:
+ *   call: The subagent call.
+ *
+ * Returns:
+ *   The reason's message key; null for a call whose subagent started.
+ */
+export function startFailureLabel(call: AgentToolCall): MessageKey | null {
+  const failure = str(call.payload?.startFailure);
+  return failure ? (START_FAILURE_LABEL[failure] ?? "agent.subagent.start_failure.start") : null;
+}
+
 /**
  * Read the state of the background work that a call started.
  *

@@ -3071,7 +3071,7 @@ def _card_end(data: dict[str, Any]) -> dict[str, Any]:
         data: The ``tool_end`` data.
 
     Returns:
-        ``changes``, ``exitCode``, ``background`` and ``stoppable`` when the event has them.
+        ``changes``, ``exitCode``, ``background``, ``stoppable`` and ``startFailure`` when the event has them.
     """
     fields: dict[str, Any] = {}
     changes = [
@@ -3093,6 +3093,8 @@ def _card_end(data: dict[str, Any]) -> dict[str, Any]:
         fields["background"] = True
     if data.get("stoppable") is False:
         fields["stoppable"] = False
+    if isinstance(data.get("startFailure"), str):
+        fields["startFailure"] = data["startFailure"]
     return fields
 
 

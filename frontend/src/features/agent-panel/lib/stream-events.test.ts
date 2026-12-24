@@ -383,6 +383,18 @@ test("tool_end says when work that goes on has no stop of its own", () => {
   );
 });
 
+test("tool_end says why a tagged model got no subagent", () => {
+  const end = { tool: "subagent", status: "error" };
+  const calls = dispatch([
+    ["tool_end", { ...end, id: "c1", startFailure: "credit" }],
+    ["tool_end", { ...end, id: "c2" }],
+  ]);
+  assert.deepEqual(
+    calls.map(([, data]) => (data as { startFailure?: string }).startFailure),
+    ["credit", undefined],
+  );
+});
+
 test("tool_start says whether a stop reaches the subagent", () => {
   const start = { tool: "Agent", kind: "subagent" };
   const calls = dispatch([

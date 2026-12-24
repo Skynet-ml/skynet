@@ -189,17 +189,18 @@ def _events(*events: ProviderEvent) -> Script:
     return script
 
 
-def _program(*tools: dspy.Tool) -> Any:
+def _program(*tools: dspy.Tool, owed: Callable[[bool], str | None] | None = None) -> Any:
     """Build a program double with the given tools and a ``submit`` tool.
 
     Args:
         *tools: The program's tools.
+        owed: Returns the work that the turn must still do.
 
     Returns:
-        An object with a ``tools`` mapping, which is all the runner reads.
+        An object with the ``tools`` mapping and the ``owed`` check, which is all the runner reads.
     """
     submit = dspy.Tool(func=lambda: "done", name=SUBMIT_TOOL, desc="end", args={}, arg_types={}, arg_desc={})
-    return SimpleNamespace(tools={tool.name: tool for tool in (*tools, submit)})
+    return SimpleNamespace(tools={tool.name: tool for tool in (*tools, submit)}, owed=owed)
 
 
 def _tool(name: str) -> dspy.Tool:

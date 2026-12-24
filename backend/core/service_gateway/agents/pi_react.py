@@ -840,6 +840,8 @@ class ReactOnPi:
         # forced submit (SKY-1165).
         self.dropped_call = False
         self._tail: list[dict[str, Any]] = []
+        # The messages of the turn's earlier Pi runs, which a later run does not send back.
+        self._earlier: list[dict[str, Any]] = []
         # The inline thinking of each reply of this turn, in order; "" for none.
         self._inline_thoughts: list[str] = []
         # Turned off for the rest of the turn when the host refuses the
@@ -1032,7 +1034,7 @@ class ReactOnPi:
         self._calls += 1
         raw = body.get("messages") or []
         first_user = next((i for i, message in enumerate(raw) if message.get("role") == "user"), len(raw))
-        tail = []
+        tail = list(self._earlier)
         replies = 0
         for message in raw[first_user + 1 :]:
             thought = ""
@@ -1051,6 +1053,10 @@ class ReactOnPi:
             self._inline_thoughts.append("")
             yield stop_chunk()
             return
+        if self._calls == self._react.max_iters + 1 and (more := self._owed()):
+            # The forced submit is never refused, so the missing work gets its own step before it.
+            self._react.max_iters += 1
+            self._steers.append((len(tail), {"role": "user", "content": more}))
         self._forcing = self._calls == self._react.max_iters + 1
         await self._take_steers(len(tail))
         messages = self._messages(tail)
@@ -1114,6 +1120,32 @@ class ReactOnPi:
         self._last_tools = [names[index] for index in sorted(names) if not self._forcing or names[index] == SUBMIT_TOOL]
         if self._forcing and streamed:
             self.dropped_call = any(name != SUBMIT_TOOL for name in names.values())
+
+    def _owed(self) -> str | None:
+        """Ask the program for work that this turn must still do.
+
+        Returns:
+            The text for the model, or ``None``.
+        """
+        return self._react.owed(True) if self._react.owed is not None else None
+
+    def go_on(self, final_text: str) -> str | None:
+        """Prepare one more Pi run when the model ended in text and its turn still has work.
+
+        Args:
+            final_text: The text of the model's final message.
+
+        Returns:
+            The first message of the next run, or ``None`` when the turn can end.
+        """
+        if self.outputs is not None or (more := self._owed()) is None:
+            return None
+        said = [{"role": "assistant", "content": final_text}] if final_text else []
+        self._earlier = [*self._tail, *said, {"role": "user", "content": more}]
+        self._inline_thoughts = []
+        self.dropped_call = False
+        self._react.max_iters = max(self._react.max_iters, self._calls + 1)
+        return more
 
     async def force_submit(self, final_text: str) -> None:
         """Make one ``submit`` call with the guard off after a plain-text final message.
@@ -1369,13 +1401,18 @@ async def _run_program(
     """
     translator = PiEventTranslator(emit, reply_tool=SUBMIT_TOOL, reply_arg=output_field, pending_skip=pending_skip)
     handlers = ReactOnPi(react, inputs, lm, translator=translator, output_field=output_field, steer_inbox=steer_inbox)
-    await run_pi_turn(
-        binary=binary,
-        handlers=handlers,
-        translator=translator,
-        prompt=str(inputs.get(input_field) or ""),
-        image_input=handlers.image_input,
-    )
+    prompt: str | None = str(inputs.get(input_field) or "")
+    while prompt is not None:
+        await run_pi_turn(
+            binary=binary,
+            handlers=handlers,
+            translator=translator,
+            prompt=prompt,
+            image_input=handlers.image_input,
+        )
+        prompt = handlers.go_on(translator.text_reply)
+        if prompt is not None:
+            translator.reopen()
     # A single output is the final text itself; with several, plain text would
     # leave the other fields empty. A turn that ends with no text has no reply
     # at all, so it also gets the forced submit: some models end a step after

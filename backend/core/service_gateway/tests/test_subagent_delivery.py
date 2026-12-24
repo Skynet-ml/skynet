@@ -83,7 +83,7 @@ async def _main_cli(helpers: _Helpers) -> AsyncGenerator[_MainCli]:
         The CLI's client.
     """
     tasks = subagent_tasks_tool(helpers.runs, models=str)
-    react: Any = SimpleNamespace(tools={SUBAGENT_TOOL: helpers.tool, SUBAGENT_TASKS_TOOL: tasks})
+    react: Any = SimpleNamespace(tools={SUBAGENT_TOOL: helpers.tool, SUBAGENT_TASKS_TOOL: tasks}, owed=None)
     async with (
         cli_turn._serve(cli_turn._ToolServer(react, "tok")) as url,
         httpx.AsyncClient(headers=_HEADERS, timeout=20) as http,
