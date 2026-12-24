@@ -502,6 +502,8 @@ def test_after_a_call_left_only_its_own_refusal_reads_as_a_refused_sign_in(
     page = {"call": lambda _id: httpx.Response(200, headers={"Content-Type": "text/html"}, text="<html></html>")}
     options: dict[str, Any] = {**page, **servers}
     broker, seen = _answering(monkeypatch, **options)
+    # The SDK gives no answer for an HTML page, so the call waits for its read timeout.
+    monkeypatch.setattr(mcp_broker, "RESPONSE_TIMEOUT_SECONDS", 2)
     # Without the roster the call is the first request of its own session.
     broker._tool_names = {"echo"}
 
