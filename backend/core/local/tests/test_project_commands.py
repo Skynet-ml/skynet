@@ -94,6 +94,12 @@ def test_a_link_out_of_the_project_is_not_read(project: Path, tmp_path: Path) ->
     other.mkdir()
     (other / ".claude").symlink_to(tmp_path / "secret")
     assert _names("claude-code", other) == []
+    _write(other / "docs/SKILL.md", "---\nname: docs\n---\n")
+    (tmp_path / "secret/skills").mkdir()
+    (tmp_path / "secret/skills/back").symlink_to(other / "docs")
+    (other / ".agents").mkdir()
+    (other / ".agents/skills").symlink_to(tmp_path / "secret/skills")
+    assert _names("codex-cli", other) == []
 
 
 def test_hostile_files_have_limits(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -122,11 +128,13 @@ def test_a_small_file_cannot_grow(project: Path) -> None:
     _write(folder / "a-lists.md", f"---\na0: &a0 [x]\n{lists}\ndescription: x\n---\n")
     _write(folder / "b-merges.md", f"---\nm0: &m0 {{k: v}}\n{merges}\ndescription: x\n---\n")
     _write(folder / "c-merge.md", "---\nbase: &b {description: x}\n<<: *b\n---\n")
+    _write(folder / "c-nested.md", f"---\ndescription: x\na: {'[' * 3000}{']' * 3000}\n---\n")
     _write(folder / "d-inline.md", "---\n<<: {description: hidden}\nargument-hint: [a, b]\n---\n")
     assert [(row["name"], row["description"], row["hint"]) for row in read_project_commands("opencode", project)] == [
         ("a-lists", None, None),
         ("b-merges", None, None),
         ("c-merge", None, None),
+        ("c-nested", None, None),
         ("d-inline", None, "[a, b]"),
         ("web/build", "Ships it", "[where]"),
     ]
