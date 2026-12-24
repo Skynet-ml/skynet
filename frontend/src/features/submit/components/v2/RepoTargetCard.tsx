@@ -711,7 +711,6 @@ export function RepoTargetCard({
           }}
           title={t("submit.v2.repo.source.new")}
           desc={t("submit.v2.repo.source.new_desc")}
-          gesture="add"
           icon={<NewRepoIcon className="size-5" />}
         />
         {offerFolder && (
@@ -745,13 +744,7 @@ export function RepoTargetCard({
             }}
             title={t("submit.v2.repo.source.new_folder")}
             desc={t("submit.v2.repo.source.new_folder_desc")}
-            gesture="add"
-            icon={
-              <FolderPlus
-                className="size-5 transition-transform duration-300 ease-out motion-safe:group-hover:scale-110 motion-reduce:transition-none"
-                aria-hidden="true"
-              />
-            }
+            icon={<FolderPlus className="size-5" aria-hidden="true" />}
           />
         )}
       </div>
@@ -1184,10 +1177,7 @@ function NewRepoIcon({ className }: { className?: string }) {
   return (
     <span
       aria-hidden="true"
-      className={cn(
-        "relative inline-flex transition-transform duration-300 ease-out motion-safe:group-hover:scale-110 motion-reduce:transition-none",
-        className,
-      )}
+      className={cn("relative inline-flex", className)}
     >
       <GitBranch className="size-full" />
       {/* GitBranch keeps its bottom-right corner empty and does not mirror in RTL. */}
@@ -1199,7 +1189,8 @@ function NewRepoIcon({ className }: { className?: string }) {
 /**
  * One way to start: a wide pressable row. Hover lifts it, lights a
  * glow under the cursor side and animates its icon; the chosen card keeps a primary
- * border, and its icon tile pops and sends out one ring.
+ * border, and its icon tile pops and sends out one ring. A card without a gesture
+ * shows a plus icon: it lifts like the others, but its icon has no motion of its own.
  */
 function SourceCard({
   selected,
@@ -1215,7 +1206,7 @@ function SourceCard({
   title: string;
   desc: string;
   icon: ReactNode;
-  gesture: ChoiceIconGesture;
+  gesture?: ChoiceIconGesture;
   disabled?: boolean;
 }) {
   return (

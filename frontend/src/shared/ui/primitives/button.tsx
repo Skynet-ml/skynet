@@ -47,6 +47,7 @@ const buttonVariants = cva(
     compoundVariants: [
       // Every icon button shows the hover box, fades it in over 150ms, and plays the icon motion (SKY-1330). An icon with
       // its own group-hover/btn motion, or a scale-x flip for RTL, keeps only its own transform.
+      // X, + and - icons stay still: see data-still-icon in globals.css.
       {
         size: ["icon", "icon-xs", "icon-sm", "icon-lg"],
         className:

@@ -282,6 +282,17 @@ function bold(Base: Icon): Icon {
   return Bold;
 }
 
+const STILL_PROPS = { "data-still-icon": "" };
+
+/** Like `bold`, for the X, + and - icons: globals.css keeps them from moving on hover, whatever their button does. */
+function still(Base: Icon): Icon {
+  const Still = forwardRef<SVGSVGElement, IconProps>((props, ref) =>
+    createElement(Base, { ref, weight: "bold", ...STILL_PROPS, ...props }),
+  );
+  Still.displayName = Base.displayName;
+  return Still;
+}
+
 export const AppWindow = /* @__PURE__ */ bold(AppWindowBase);
 export const AppleLogo = /* @__PURE__ */ bold(AppleLogoBase);
 export const Archive = /* @__PURE__ */ bold(ArchiveBase);
@@ -489,7 +500,7 @@ export const MagnifyingGlassMinus = /* @__PURE__ */ bold(MagnifyingGlassMinusBas
 export const MagnifyingGlassPlus = /* @__PURE__ */ bold(MagnifyingGlassPlusBase);
 export const Megaphone = /* @__PURE__ */ bold(MegaphoneBase);
 export const Microphone = /* @__PURE__ */ bold(MicrophoneBase);
-export const Minus = /* @__PURE__ */ bold(MinusBase);
+export const Minus = /* @__PURE__ */ still(MinusBase);
 export const MinusCircle = /* @__PURE__ */ bold(MinusCircleBase);
 export const Moon = /* @__PURE__ */ bold(MoonBase);
 export const Package = /* @__PURE__ */ bold(PackageBase);
@@ -501,7 +512,7 @@ export const PencilSimpleLine = /* @__PURE__ */ bold(PencilSimpleLineBase);
 export const Play = /* @__PURE__ */ bold(PlayBase);
 export const PlayPause = /* @__PURE__ */ bold(PlayPauseBase);
 export const Plug = /* @__PURE__ */ bold(PlugBase);
-export const Plus = /* @__PURE__ */ bold(PlusBase);
+export const Plus = /* @__PURE__ */ still(PlusBase);
 export const PlusMinus = /* @__PURE__ */ bold(PlusMinusBase);
 export const Pulse = /* @__PURE__ */ bold(PulseBase);
 export const PushPin = /* @__PURE__ */ bold(PushPinBase);
@@ -565,9 +576,9 @@ export const Warning = /* @__PURE__ */ bold(WarningBase);
 export const WarningCircle = /* @__PURE__ */ bold(WarningCircleBase);
 export const WarningOctagon = /* @__PURE__ */ bold(WarningOctagonBase);
 export const Wrench = /* @__PURE__ */ bold(WrenchBase);
-export const X = /* @__PURE__ */ bold(XBase);
-export const XCircle = /* @__PURE__ */ bold(XCircleBase);
-export const XSquare = /* @__PURE__ */ bold(XSquareBase);
+export const X = /* @__PURE__ */ still(XBase);
+export const XCircle = /* @__PURE__ */ still(XCircleBase);
+export const XSquare = /* @__PURE__ */ still(XSquareBase);
 
 // Phosphor has one robot only, so the agent and its subagents share this own drawing: a humanoid
 // bust with a visor. It is drawn at Phosphor's bold stroke, and every weight draws the same shape.
