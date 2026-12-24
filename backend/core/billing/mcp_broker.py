@@ -470,10 +470,10 @@ class McpToolsBroker:
             call: Optional metered call whose ``sent`` flag marks the remote tool request.
             credentials: Request headers and redactions; defaults to the fixed ones.
             expires: The ``time.monotonic()`` end of the dispatch's total deadline, or ``None``.
-            refusals: A list that collects every 401 or 403 answer of the session.
+            refusals: A list that collects every 401 or 403 answer to a POST request of the session.
             posted: A set that collects the MCP method of every request that can have left.
             marks: A list that collects the MCP method and the origin mark of every
-                other HTTP error, which the SDK raises without its body.
+                other HTTP error of a POST request, which the SDK raises without its body.
 
         Returns:
             The redacted protocol result.
@@ -489,11 +489,14 @@ class McpToolsBroker:
         if refusals is not None:
 
             async def record(response: httpx.Response) -> None:
-                """Keep a 401 or 403 answer, and the origin mark of another HTTP error, for the caller.
+                """Keep a POST request's 401 or 403 answer, or the origin mark of its other HTTP error.
 
                 Args:
                     response: One answer of the session.
                 """
+                # The event stream is optional and has its own answer, so it never explains why a request failed.
+                if response.request.method != "POST":
+                    return
                 if response.status_code in (401, 403):
                     refusals.append(response)
                 elif marks is not None and response.is_error:

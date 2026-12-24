@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import datetime as dt
 import ipaddress
 import json
@@ -436,6 +437,7 @@ def _answering(
     initialized: int = 202,
     later_lists: int = 200,
     stream_body: Any = None,
+    initialize: int = 200,
 ) -> tuple[mcp_broker.McpToolsBroker, list[str]]:
     """Build a broker against a server with a chosen answer to the tool call.
 
@@ -446,6 +448,7 @@ def _answering(
         initialized: The status of the ``notifications/initialized`` answer.
         later_lists: The status of a ``tools/list`` that follows the call.
         stream_body: The JSON body of the event stream's answer.
+        initialize: The status of the ``initialize`` answer.
 
     Returns:
         The broker, and the methods that reached the server in order.
@@ -464,6 +467,8 @@ def _answering(
         seen.append(method)
         if method == "notifications/initialized":
             return httpx.Response(initialized)
+        if method == "initialize" and initialize != 200:
+            return httpx.Response(initialize)
         result: dict[str, Any] = {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}
         if method == "initialize":
             result = {
@@ -502,8 +507,9 @@ _CALL = {"name": "echo", "arguments": {"value": "x"}}
         ({"call": lambda _id: httpx.Response(401)}, mcp_broker.McpEndpointAuthError),
         ({"stream": 401, "call": lambda _id: httpx.Response(403)}, mcp_broker.McpEndpointAuthError),
         ({"initialized": 401}, mcp_broker.McpEndpointAuthError),
+        ({"initialize": 401}, mcp_broker.McpEndpointAuthError),
     ],
-    ids=["stream-401", "stream-403", "call-401", "stream-and-call", "before-the-call"],
+    ids=["stream-401", "stream-403", "call-401", "stream-and-call", "before-the-call", "initialize-401"],
 )
 def test_after_a_call_left_only_its_own_refusal_reads_as_a_refused_sign_in(
     monkeypatch: pytest.MonkeyPatch, servers: dict[str, Any], expected: type[Exception]
@@ -521,7 +527,7 @@ def test_after_a_call_left_only_its_own_refusal_reads_as_a_refused_sign_in(
         broker._run_request("tools/call", _CALL)
 
     assert type(raised.value) is expected
-    assert seen.count("tools/call") == (0 if "initialized" in servers else 1)
+    assert seen.count("tools/call") == (0 if servers.keys() & {"initialize", "initialized"} else 1)
 
 
 @pytest.mark.parametrize(("initialized", "left"), [(500, False), (202, True)], ids=["handshake", "call"])
@@ -577,14 +583,15 @@ def _read_method(connection: socket.socket) -> str:
         connection: The accepted connection.
 
     Returns:
-        The request's JSON-RPC method.
+        The request's JSON-RPC method, or its HTTP method when it has no body.
     """
     with connection.makefile("rb") as reader:
+        verb = reader.readline().split(b" ")[0].decode()
         length = 0
         while (line := reader.readline().strip()) != b"":
             if line.lower().startswith(b"content-length:"):
                 length = int(line.split(b":")[1])
-        return json.loads(reader.read(length))["method"]
+        return json.loads(reader.read(length))["method"] if length else verb
 
 
 @pytest.fixture
@@ -685,6 +692,85 @@ def test_a_call_left_only_when_its_connection_was_ready(
     assert seen == ["initialize", "notifications/initialized", *(["tools/call"] if left else [])]
     assert raised.value.sent is left
     assert call.sent is left
+
+
+@pytest.mark.parametrize("hosted_proxy", [False, True], ids=["direct", "proxy"])
+@pytest.mark.parametrize(
+    ("stream", "tls"),
+    [(401, False), (403, False), (401, True), (429, False)],
+    ids=["401-refused", "403-refused", "401-tls", "busy-refused"],
+)
+def test_a_refused_stream_does_not_explain_a_failed_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stream: int, tls: bool, hosted_proxy: bool
+) -> None:
+    """The session's POST requests worked, so the user does not have to sign in again."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    listener.settimeout(10)
+    port = listener.getsockname()[1]
+    seen: list[str] = []
+    server, client = _tls_contexts(tmp_path) if tls else (None, None)
+    if client is not None:
+        original = httpx.AsyncHTTPTransport
+        monkeypatch.setattr(
+            mcp_broker.httpx, "AsyncHTTPTransport", lambda **options: original(verify=client, **options)
+        )
+
+    def read() -> tuple[str, socket.socket]:
+        """Accept one connection and read its request."""
+        connection = listener.accept()[0]
+        connection.settimeout(10)
+        if server is not None:
+            connection = server.wrap_socket(connection, server_side=True)
+        seen.append(_read_method(connection))
+        return seen[-1], connection
+
+    def answer(connection: socket.socket, status: int, body: str = "") -> None:
+        """Answer one request, and wait until the client closed the connection."""
+        connection.sendall(
+            f"HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nmcp-session-id: s-1\r\n"
+            f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n{body}".encode()
+        )
+        with contextlib.suppress(OSError):
+            connection.recv(1)
+        connection.close()
+
+    def serve() -> None:
+        """Answer the handshake and the stream, then fail the call's connection."""
+        result = {
+            "protocolVersion": types.LATEST_PROTOCOL_VERSION,
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "refusing", "version": "1"},
+        }
+        answer(read()[1], 200, json.dumps({"jsonrpc": "2.0", "id": 0, "result": result}))
+        opened = dict([read(), read()])
+        busy = {"code": -32004, "message": "Busy.", "data": {"skynet_origin": "not_sent"}}
+        # The stream's refusal arrives before the call starts.
+        answer(opened["GET"], stream, json.dumps({"jsonrpc": "2.0", "id": None, "error": busy}))
+        if not tls:
+            listener.close()
+        answer(opened["notifications/initialized"], 202)
+        if tls:
+            listener.accept()[0].close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    broker = mcp_broker.McpToolsBroker(
+        f"http{'s' if tls else ''}://127.0.0.1:{port}/mcp",
+        check_admission=lambda: None,
+        allow_private=True,
+        token_source=lambda: "parent-only-secret",
+    )
+    broker.hosted_proxy = hosted_proxy
+
+    with pytest.raises(ValueError) as raised:
+        broker._run_request("tools/call", _CALL)
+    thread.join(15)
+    listener.close()
+
+    assert not thread.is_alive()
+    assert sorted(seen) == ["GET", "initialize", "notifications/initialized"]
+    assert type(raised.value) is mcp_broker.McpNoAnswerError
+    assert raised.value.sent is False
 
 
 def test_nothing_after_a_call_can_lose_its_result(monkeypatch: pytest.MonkeyPatch) -> None:
