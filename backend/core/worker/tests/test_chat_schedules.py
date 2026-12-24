@@ -1438,6 +1438,84 @@ def test_a_new_time_counts_as_a_run_by_hand(engine: Engine) -> None:
     assert refused.value.code == "hour_limit"
 
 
+def _by_hand(engine: Engine, schedule_id: str) -> int:
+    """Count the starts by hand of a schedule.
+
+    Args:
+        engine: The database.
+        schedule_id: The schedule.
+
+    Returns:
+        How many count for the hourly limit.
+    """
+    with Session(engine) as session:
+        records = session.scalars(select(ScheduleRunModel).where(ScheduleRunModel.schedule_id == schedule_id))
+        return sum(record.trigger in ("manual", "rerun") for record in records)
+
+
+@pytest.mark.parametrize("end", ["failed", "balance", "stopped", "lost", "paused"])
+def test_a_resume_after_a_single_run_counts_as_a_run_by_hand(engine: Engine, end: str) -> None:
+    """A run that did not finish never starts again by itself, and each start again counts once."""
+    at = _START + timedelta(minutes=5)
+    schedule_id = _add(engine, kind="once", interval=None, first_at=at)
+    run = _claim(engine, schedule_id, at)
+    assert run is not None
+    if end == "lost":
+        at += LEASE + timedelta(minutes=1)
+        assert _claim(engine, schedule_id, at) is None
+    else:
+        if end == "paused":
+            _change(engine, schedule_id, lambda session, row: pause_schedule(session, row, at))
+        _settle(engine, run, at, outcome="failed" if end == "paused" else end)
+    with Session(engine) as session:
+        assert due_schedules(session, at + timedelta(days=1), 10) == []
+    assert _by_hand(engine, schedule_id) == 0
+
+    def resume(now: datetime) -> None:
+        """Resume the run.
+
+        Args:
+            now: The current time.
+        """
+        _change(engine, schedule_id, lambda session, row: resume_schedule(session, row, now))
+
+    now = at + timedelta(minutes=2)
+    resume(now)
+    assert _next(engine, schedule_id) == now + timedelta(minutes=1)
+    _change(engine, schedule_id, lambda session, row: pause_schedule(session, row, now))
+    resume(now)
+    assert _by_hand(engine, schedule_id) == 1
+
+    now += timedelta(minutes=1)
+    second = _claim(engine, schedule_id, now)
+    assert second is not None
+    _settle(engine, second, now, outcome="failed")
+    _fill_hour(engine, "manual", now, 29, schedule_id)
+    with pytest.raises(ScheduleRefusedError) as refused:
+        resume(now + timedelta(minutes=1))
+    assert refused.value.code == "hour_limit"
+    assert (_row(engine, schedule_id).status, _by_hand(engine, schedule_id)) == ("ended", 30)
+
+
+@pytest.mark.parametrize("how", ["pause", "stop", "missed"])
+def test_a_resume_of_a_single_run_that_never_started_is_free(engine: Engine, how: str) -> None:
+    """The user did not get that run yet, so a full hour of runs by hand does not refuse it."""
+    at = _START + timedelta(minutes=5)
+    schedule_id = _add(engine, kind="once", interval=None, first_at=at)
+    now = at + timedelta(minutes=1)
+    if how == "missed":
+        now = at + MISSED_LIFE + timedelta(days=1)
+        assert _claim(engine, schedule_id, now) is None
+        assert _row(engine, schedule_id).reason == "missed"
+    else:
+        halt = pause_schedule if how == "pause" else stop_schedule
+        _change(engine, schedule_id, lambda session, row: halt(session, row, _START))
+    _fill_hour(engine, "manual", now, 30, schedule_id)
+    _change(engine, schedule_id, lambda session, row: resume_schedule(session, row, now))
+    assert _next(engine, schedule_id) == now + timedelta(minutes=1)
+    assert _by_hand(engine, schedule_id) == 30
+
+
 def test_the_history_forgets_after_thirty_days(engine: Engine) -> None:
     """A start removes the account's old records, so the table does not grow for ever."""
     schedule_id = _add(engine)

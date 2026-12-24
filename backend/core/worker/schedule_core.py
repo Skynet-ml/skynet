@@ -51,6 +51,8 @@ TRIGGER_RERUN = "rerun"
 
 # Repeats of a schedule that no open chat drives are at least this far apart.
 MIN_GAP = timedelta(hours=1)
+# The shortest wait before a run that the schedule starts by itself.
+MIN_WAIT = timedelta(minutes=1)
 RUNS_PER_HOUR = 100
 RUN_NOW_PER_SCHEDULE = 30
 RUN_NOW_PER_ACCOUNT = 100
@@ -126,20 +128,68 @@ def earliest_next(
     )
     if last is None or settings.local_mode:
         return now
-    if single and session.scalar(
-        select(ScheduleRunModel.id)
-        .where(
-            ScheduleRunModel.schedule_id == schedule_id,
-            ScheduleRunModel.trigger == TRIGGER_RERUN,
-            ScheduleRunModel.created_at > last,
-        )
-        .limit(1)
-    ):
+    if single and _started_again(session, schedule_id, last):
         return now
     earliest = as_utc(last) + MIN_GAP - _START_DELAY
     if pending is not None:
         earliest = min(earliest, as_utc(pending) - timedelta(microseconds=1))
     return max(now, earliest)
+
+
+def _started_again(session: Session, schedule_id: str, last: datetime) -> bool:
+    """Tell whether the user started a single run again after its last run.
+
+    Args:
+        session: The open session.
+        schedule_id: The schedule.
+        last: When that run started.
+
+    Returns:
+        Whether a start by hand is counted for the next run already.
+    """
+    again = select(ScheduleRunModel.id).where(
+        ScheduleRunModel.schedule_id == schedule_id,
+        ScheduleRunModel.trigger == TRIGGER_RERUN,
+        ScheduleRunModel.created_at > last,
+    )
+    return session.scalar(again.limit(1)) is not None
+
+
+def resume_counts(session: Session, schedule_id: str) -> bool:
+    """Tell whether Resume of a single run starts it once more, so that it counts as a start by hand.
+
+    Args:
+        session: The open session.
+        schedule_id: The schedule.
+
+    Returns:
+        False when the run never started, or when its next start is counted already.
+    """
+    last = session.scalar(
+        select(func.max(ScheduleRunModel.created_at)).where(
+            ScheduleRunModel.schedule_id == schedule_id,
+            ScheduleRunModel.trigger == TRIGGER_SCHEDULE,
+            func.coalesce(ScheduleRunModel.outcome, "") != "skipped",
+        )
+    )
+    return last is not None and not _started_again(session, schedule_id, last)
+
+
+def single_resume(session: Session, schedule_id: str, now: datetime) -> datetime:
+    """Return the first moment at which a resumed single run may start.
+
+    A run whose time passed starts then. The wait lets the user take a wrong Resume back before the
+    run costs money.
+
+    Args:
+        session: The open session.
+        schedule_id: The schedule.
+        now: The current time.
+
+    Returns:
+        A minute from now, or later inside the hour of a repeating rule's last run.
+    """
+    return earliest_next(session, schedule_id, now, single=True) + MIN_WAIT
 
 
 def may_run_now(session: Session, username: str, schedule_id: str, now: datetime) -> bool:

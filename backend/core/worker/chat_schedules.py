@@ -44,6 +44,7 @@ from .schedule_core import (
     ACTIVE,
     ENDED,
     MIN_GAP,
+    MIN_WAIT,
     PAUSED,
     TRIGGER_LOOP,
     TRIGGER_MANUAL,
@@ -58,6 +59,8 @@ from .schedule_core import (
     next_room,
     record_run,
     renew_lease,
+    resume_counts,
+    single_resume,
     start_lease,
     take_lease,
 )
@@ -71,7 +74,6 @@ TARGET_NEW_CHAT = "new_chat"
 
 MIN_INTERVAL = timedelta(minutes=1)
 MAX_INTERVAL = timedelta(days=30)
-MIN_WAIT = timedelta(minutes=1)
 MAX_WAIT = timedelta(hours=1)
 MAX_ONCE_AHEAD = timedelta(days=366)
 LOOP_LIFE = timedelta(days=30)
@@ -714,7 +716,8 @@ def resume_schedule(session: Session, row: ChatScheduleModel, now: datetime) -> 
         now: The current time.
 
     Raises:
-        ScheduleRefusedError: When the chat has an editor, the schedule is over, or the chat has too many loops.
+        ScheduleRefusedError: When the chat has an editor, the schedule is over, the chat has too many loops,
+            or a single run starts once more and the hour has no room.
     """
     if row.status == ACTIVE:
         return
@@ -725,10 +728,12 @@ def resume_schedule(session: Session, row: ChatScheduleModel, now: datetime) -> 
     if end is not None and now >= end:
         raise ScheduleRefusedError("finished", "A loop ends after 30 days. Create a new one.")
     if row.kind == KIND_ONCE:
-        # A waiting run keeps its time; one that was lost or cut starts again soon, once.
+        # A waiting run keeps its time; one that was lost or cut starts again soon, once, and counts again.
         if row.reason == "done":
             raise ScheduleRefusedError("finished", "The run is done. The user can set a new time on its card.")
-        next_at: datetime | None = max(as_utc(row.anchor_at), now + MIN_WAIT)
+        if resume_counts(session, row.id):
+            _count_manual(session, row, TRIGGER_RERUN, now)
+        next_at: datetime | None = max(as_utc(row.anchor_at), single_resume(session, row.id, now))
     else:
         earliest = now if is_loop(row) else earliest_next(session, row.id, now)
         next_at = now + MIN_WAIT if row.kind == KIND_SELF_PACED else _next_slot(row, earliest)

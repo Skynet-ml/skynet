@@ -36,7 +36,7 @@ from ...storage.models import ContinuousCycleModel, ContinuousPlanModel
 from ...worker import continuous as engine_mod
 from ...worker.continuous_schedule import ScheduleRule, drop_past_slots, next_runs, runs_too_close
 from ...worker.repo_staging import is_repo_payload
-from ...worker.schedule_core import MIN_GAP, TRIGGER_RERUN, count_manual, earliest_next
+from ...worker.schedule_core import MIN_GAP, TRIGGER_RERUN, count_manual, earliest_next, single_resume
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..converters import job_owner
 from ..errors import DomainError
@@ -511,22 +511,23 @@ def create_continuous_router(*, job_store) -> APIRouter:
         summary="Pause a continuous plan",
     )
     def pause_continuous(plan_id: str, current_user: AuthenticatedUserDep) -> ContinuousPlanItem:
-        """Stop scheduled checks until the customer resumes them.
+        """Stop scheduled checks until the customer resumes them; an ended plan stays as it is.
 
         Args:
             plan_id: The plan.
             current_user: The caller.
 
         Returns:
-            The paused plan.
+            The paused or ended plan.
         """
         with _session() as session:
             plan = _owned_plan(session, plan_id, current_user, lock=True)
-            if plan.status in (engine_mod.PLAN_WAITING, engine_mod.PLAN_ENDED):
+            if plan.status == engine_mod.PLAN_WAITING:
                 raise DomainError("continuous.not_eligible", status=409)
-            plan.status = engine_mod.PLAN_PAUSED
-            plan.pause_reason = engine_mod.PAUSE_USER
-            plan.next_check_at = None
+            if plan.status != engine_mod.PLAN_ENDED:
+                plan.status = engine_mod.PLAN_PAUSED
+                plan.pause_reason = engine_mod.PAUSE_USER
+                plan.next_check_at = None
             plan.updated_at = datetime.now(UTC)
             engine_mod.drop_run_now(session, plan)
             item = _plan_item(session, plan)
@@ -539,7 +540,7 @@ def create_continuous_router(*, job_store) -> APIRouter:
         summary="Resume a paused continuous plan",
     )
     def resume_continuous(plan_id: str, current_user: AuthenticatedUserDep) -> ContinuousPlanItem:
-        """Resume checks; the next one is the schedule's first time after now, or now when its one time passed.
+        """Resume checks; the next one is the schedule's first time after now, or in a minute when its one time passed.
 
         An allowance or funds limit still applies at that check.
 
@@ -563,7 +564,7 @@ def create_continuous_router(*, job_store) -> APIRouter:
             plan.status = engine_mod.PLAN_ACTIVE
             plan.pause_reason = None
             single = engine_mod.plan_rule(plan).frequency == "once"
-            earliest = earliest_next(session, plan.id, now, single=single)
+            earliest = single_resume(session, plan.id, now) if single else earliest_next(session, plan.id, now)
             plan.next_check_at = engine_mod.next_check_after(plan, earliest)
             if plan.next_check_at is None and single:
                 # Its check never ran: a one-time plan ends when it runs.

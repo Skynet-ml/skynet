@@ -3786,10 +3786,11 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
         kind: What the schedule starts, ``optimization`` or ``chat``.
         first: The first rule, as in a step.
         steps: Minutes on the clock, and what happens then: ``once 45`` and ``daily 45`` edit the rule to
-            that minute, ``start`` lets the sweep start and end what is due, and any other word is the route.
+            that minute, ``start`` lets the sweep start and end what is due, ``fail`` does the same with a
+            chat run that fails (a check ends its plan when it starts), and any other word is the route.
 
     Returns:
-        After each step the status code (0 for a start), the state, and the minute of the next run.
+        After each step the status code (0 for a start or a fail), the state, and the minute of the next run.
     """
     zero = (datetime.now(UTC) + timedelta(days=1)).replace(hour=12, minute=0, second=0, microsecond=0)
     engine = env.store.engine
@@ -3836,14 +3837,15 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
         now = zero + timedelta(minutes=minute)
         _at(env, now)
         code = 0
-        if step == "start" and kind == "optimization":
+        if step in ("start", "fail") and kind == "optimization":
             env.sweep(now)
-        elif step == "start":
+        elif step in ("start", "fail"):
             with Session(engine) as session:
                 run = claim_run(session, schedule_id, now, lambda _chat: False)
                 if run is not None:
                     assert start_run(session, schedule_id, run.token, now)
-                    assert settle_run(session, schedule_id, run.token, RunResult(outcome="ok"), now)
+                    result = RunResult(outcome="ok" if step == "start" else "failed")
+                    assert settle_run(session, schedule_id, run.token, result, now)
                 session.commit()
         elif step == "delete":
             code = env.client.delete(path).status_code
@@ -3981,18 +3983,46 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
             "once 0",
             [
                 (-30, "pause", 200, "paused", None),
-                (10, "resume", 200, "active", 10),
-                (11, "start", 0, "ended", None),
+                (10, "resume", 200, "active", 11),
+                (10, "pause", 200, "paused", None),
+                (11, "start", 0, "paused", None),
+                (12, "resume", 200, "active", 13),
+                (12, "start", 0, "active", 13),
+                (13, "start", 0, "ended", None),
             ],
-            {1: (200, "active", 11)},
+            {},
         ),
         (
             "once 0",
             [
                 (0, "start", 0, "ended", None),
-                (1, "pause", 409, "ended", None),
+                (1, "pause", 200, "ended", None),
+                (2, "run", 200, "ended", None),
+                (3, "pause", 200, "ended", None),
+                (4, "run", 200, "ended", None),
             ],
-            {1: (200, "ended", None)},
+            {},
+        ),
+        (
+            "once 0",
+            [
+                (0, "fail", 0, "ended", None),
+                (30, "start", 0, "ended", None),
+                (31, "once 40", 200, "active", 40),
+                (32, "pause", 200, "paused", None),
+                (45, "resume", 200, "active", 46),
+                (46, "fail", 0, "ended", None),
+                (90, "start", 0, "ended", None),
+            ],
+            {},
+        ),
+        (
+            "once 0",
+            [
+                (0, "fail", 0, "ended", None),
+                (1, "resume", 409, "ended", None),
+            ],
+            {1: (200, "active", 2)},
         ),
         (
             "daily 0",
@@ -4046,8 +4076,10 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
         "a repeating rule moves, but not into the hour of its last run",
         "a paused repeating rule keeps the hour too",
         "a run by hand keeps the times of a repeating rule",
-        "differs: a passed time runs at once, a chat takes a minute",
-        "differs: only a chat accepts pause after its end",
+        "a single run whose time passed starts a minute after Resume, once",
+        "pause after the end changes nothing, and drops a run by hand",
+        "a single run that failed never starts again by itself",
+        "differs: only a chat resumes a single run that failed",
         "differs: only an optimization becomes a single run",
         "differs: only an optimization starts to repeat",
         "differs: an ended optimization repeats, but not in the hour",
