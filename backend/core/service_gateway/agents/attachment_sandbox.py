@@ -379,6 +379,10 @@ _NO_IMAGE_NOTE = (
     "Note: the wallet could not pay for the storage of the last sandbox, so Skynet kept only its saved files. They are "
     "all here. Programs that earlier commands installed outside the workspace folder are not. Tell the user.\n\n"
 )
+_IMAGE_OUTAGE_NOTE = (
+    "Note: Skynet kept only the saved files of the last sandbox. They are all here. Programs that earlier commands "
+    "installed outside the workspace folder are not.\n\n"
+)
 
 # The key of a Mac workspace that an earlier app process may have left a checkout in.
 _UNKNOWN_REPO = ""
@@ -1017,19 +1021,6 @@ class SandboxCommandRunner(SessionTable):
         env = self._detach()
         if env is not None:
             self._stop(env)
-        if copy is not None:
-            self._drop_stale(copy)
-
-    def _drop_stale(self, copy: DurableCopy) -> None:
-        """Delete the image of an earlier sandbox that no longer has the saved files.
-
-        Args:
-            copy: The saved copy.
-        """
-        try:
-            copy.drop_stale(self._snapshots)
-        except Exception as error:
-            logger.warning("An old image was not deleted for %s: %s", self._conversation_id, type(error).__name__)
 
     def _ready_copy(self, choice: RepoChoice) -> SandboxEnvironment:
         """Open the durable box of a workspace, or keep the open one; the caller holds ``_box_lock``.
@@ -1098,10 +1089,8 @@ class SandboxCommandRunner(SessionTable):
         if self._store is None:
             raise WorkspaceError("This server has no storage for the files of a chat, so the repository cannot open.")
         box_id = uuid4().hex
-        copy = DurableCopy(self._store, choice, box_id)
-        self._drop_stale(copy)
-        image = copy.saved.snapshot
-        if image and image.get("state") == copy.saved.state():
+        copy = DurableCopy(self._store, choice, box_id, self._snapshots)
+        if image := copy.saved.image:
             try:
                 self._fill_box(copy, lambda _env: copy.resume(), str(image["id"]))
                 self._copied = {str(media_id) for media_id in image.get("files", [])}
@@ -1111,7 +1100,7 @@ class SandboxCommandRunner(SessionTable):
                 raise
             except Exception as error:
                 logger.info("A chat sandbox image did not open for %s: %s", self._conversation_id, type(error).__name__)
-                copy.forget_snapshot(self._snapshots)
+                copy.forget_snapshot()
         if not choice.repository:
             self._fill_box(copy, lambda _env: copy.restore())
             return
@@ -1353,17 +1342,15 @@ class SandboxCommandRunner(SessionTable):
             if copy is not None:
                 try:
                     # The provider stops the box when it keeps an image of it.
-                    copy.close(self._snapshots, copied)
+                    copy.close(copied)
                     self._stop(env)
                     return
                 except Exception as error:
                     logger.warning("No image of a chat sandbox for %s: %s", self._conversation_id, type(error).__name__)
                     if isinstance(error, BoxHoldError):
                         with self._box_lock:
-                            self._notice += _NO_IMAGE_NOTE
+                            self._notice += _NO_IMAGE_NOTE if isinstance(error, BoxUnpaidError) else _IMAGE_OUTAGE_NOTE
             self._stop(env)
-            if copy is not None:
-                self._drop_stale(copy)
 
         return stop
 

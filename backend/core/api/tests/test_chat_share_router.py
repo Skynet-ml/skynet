@@ -450,7 +450,7 @@ def test_the_owner_stops_paying_for_the_image_of_a_chat_that_goes(
     for name in ("alice", "bob"):
         fund(store.engine, 1_000, name)
     chat_id = _chat(store)
-    PaidSnapshots(store.engine, "alice", images)._hold("snap-1", 100_000_000_000)
+    PaidSnapshots(store.engine, "alice", images)._hold({"id": "snap-1", "builder": "box"}, 100_000_000_000)
     with Session(store.engine) as session:
         session.add(
             ChatWorkspaceModel(

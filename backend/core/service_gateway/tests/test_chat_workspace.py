@@ -114,7 +114,7 @@ class Rig:
         self.count += 1
         box = ShellBox(self.tmp_path / f"box-{self.count}", self.tmp_path / image if image else None)
         sync_bridge.run(box.start)
-        copy = DurableCopy(self.store, choice, f"box-{self.count}")
+        copy = DurableCopy(self.store, choice, f"box-{self.count}", self.snapshots)
         copy.attach(cast(Any, box))
         if image:
             copy.resume()
@@ -678,7 +678,7 @@ def test_no_image_is_kept_of_a_box_with_unread_files(rig: Rig) -> None:
     (box.root / "repo/app.py").chmod(0)
     copy.save()
     with pytest.raises(WorkspaceError):
-        copy.close(rig.snapshots, [])
+        copy.close([])
     assert rig.snapshots.events == []
 
 
@@ -1099,7 +1099,7 @@ def test_a_box_resumes_from_its_snapshot(rig: Rig) -> None:
     box, copy = rig.open()
     change_everything(box)
     copy.save()
-    copy.close(rig.snapshots, ["file-1"])
+    copy.close(["file-1"])
     entry = rig.row().snapshot
     assert entry is not None
     assert entry["files"] == ["file-1"]
@@ -1113,8 +1113,9 @@ def test_a_box_resumes_from_its_snapshot(rig: Rig) -> None:
     third, _ = rig.open()
     assert files_of(third) == files_of(second)
     again = rig.open()[1]
-    again.close(rig.snapshots, [])
-    assert rig.snapshots.events == ["take", "take", f"drop {entry['id']}"]
+    again.close([])
+    # The image went with the save of newer files, before the next one.
+    assert rig.snapshots.events == ["take", f"drop {entry['id']}", "take"]
 
 
 def test_a_snapshot_with_other_files_is_refused(rig: Rig) -> None:
@@ -1126,7 +1127,7 @@ def test_a_snapshot_with_other_files_is_refused(rig: Rig) -> None:
     box, copy = rig.open()
     change_everything(box)
     copy.save()
-    copy.close(rig.snapshots, [])
+    copy.close([])
     entry = rig.row().snapshot
     assert entry is not None
     (rig.tmp_path / entry["id"] / "repo/extra").write_text("x")
@@ -1142,6 +1143,6 @@ def test_a_snapshot_for_a_newer_box_is_deleted(rig: Rig) -> None:
     """
     _, copy = rig.open()
     rig.open()
-    copy.close(rig.snapshots, [])
+    copy.close([])
     assert rig.snapshots.events == ["take", "drop snap-1"]
     assert rig.row().snapshot is None

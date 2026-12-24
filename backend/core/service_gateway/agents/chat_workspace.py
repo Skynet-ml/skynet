@@ -190,6 +190,15 @@ class SavedWorkspace:
         parts = [self.commit, self.tree_id, sorted(self.deleted), sorted(self.left_out)]
         return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
+    @property
+    def image(self) -> Mapping[str, Any] | None:
+        """Return the image that a return can use: it holds exactly the saved files, and always did.
+
+        The user pays for an image only while this names it.
+        """
+        image = self.snapshot
+        return image if image and "ended" not in image and image.get("state") == self.state() else None
+
 
 @dataclass(frozen=True)
 class SavedFile:
@@ -807,6 +816,7 @@ class WorkspaceStore:
                     session.add(row)
                 elif choice.commit and row.tree_id is None and not row.deleted and not row.left_out:
                     row.commit = choice.commit
+                self._end_useless_image(row)
                 row.box_id = box_id
                 saved = self._saved(row, [(item.get("state", ""), item["command"]) for item in row.commands])
                 try:
@@ -815,6 +825,18 @@ class WorkspaceStore:
                     continue
                 return saved
         raise SupersededError("Another sandbox of this chat opened.")
+
+    @classmethod
+    def _end_useless_image(cls, row: ChatWorkspaceModel) -> None:
+        """Record when a return can no longer use the row's image, in the transaction that causes it.
+
+        The charge ends at this time, also when the process stops before it deletes the image.
+
+        Args:
+            row: The locked row, with its new files or commit.
+        """
+        if row.snapshot and "ended" not in row.snapshot and cls._saved(row).image is None:
+            row.snapshot = {**row.snapshot, "ended": datetime.now(UTC).isoformat()}
 
     def _held(self, session: Session, workspace_id: str, box_id: str) -> ChatWorkspaceModel:
         """Lock a workspace that this sandbox may write.
@@ -870,6 +892,15 @@ class WorkspaceStore:
             session.commit()
             return old
 
+    def forget_image(self, workspace_id: str, snapshot_id: str) -> None:
+        """Forget an image that is deleted and paid.
+
+        Args:
+            workspace_id: The workspace.
+            snapshot_id: The image.
+        """
+        forget_image(self._engine, workspace_id, snapshot_id)
+
     def save(
         self,
         saved: SavedWorkspace,
@@ -905,6 +936,8 @@ class WorkspaceStore:
             row.tree_id, row.deleted, row.left_out = state.tree_id, list(state.deleted), list(state.left_out)
             row.commands = commands()
             row.updated_at = datetime.now(UTC)
+            self._end_useless_image(row)
+            state = replace(state, snapshot=row.snapshot)
             drop_unused_objects(session, saved.id, keep)
             session.commit()
         return state
@@ -1019,6 +1052,21 @@ class WorkspaceStore:
         return files, dirs
 
 
+def forget_image(engine: Any, workspace_id: str, snapshot_id: str) -> None:
+    """Remove an image from its workspace, when the workspace still names it.
+
+    Args:
+        engine: The SQLAlchemy engine.
+        workspace_id: The workspace.
+        snapshot_id: The image.
+    """
+    with Session(engine) as session:
+        row = session.scalar(select(ChatWorkspaceModel).where(ChatWorkspaceModel.id == workspace_id).with_for_update())
+        if row is not None and row.snapshot and row.snapshot["id"] == snapshot_id:
+            row.snapshot = None
+            session.commit()
+
+
 class SnapshotKeeper(Protocol):
     """Make and delete the provider's images of closed sandboxes."""
 
@@ -1030,11 +1078,14 @@ class SnapshotKeeper(Protocol):
         """
         ...
 
-    def drop(self, snapshot: Mapping[str, Any]) -> None:
+    def drop(self, snapshot: Mapping[str, Any]) -> bool:
         """Delete an image; a failure is only logged, because the image also expires.
 
         Args:
-            snapshot: What :meth:`take` returned.
+            snapshot: What :meth:`take` returned; ``ended`` is the time when it became useless, if it did before now.
+
+        Returns:
+            Whether nobody pays for the image any more.
         """
         ...
 
@@ -1065,11 +1116,14 @@ class VercelSnapshots:
         built = sync_bridge.run(partial(env.snapshot, run_deadline=deadline))
         return {"id": built.snapshot_id, "builder": built.builder_name, "size": built.size_bytes}
 
-    def drop(self, snapshot: Mapping[str, Any]) -> None:
+    def drop(self, snapshot: Mapping[str, Any]) -> bool:
         """Delete a snapshot and the stopped box that made it.
 
         Args:
             snapshot: What :meth:`take` returned.
+
+        Returns:
+            True, because nobody pays for these images.
         """
         try:
             sync_bridge.run(
@@ -1077,6 +1131,7 @@ class VercelSnapshots:
             )
         except Exception as error:
             logger.warning("Could not delete a chat sandbox snapshot: %s", type(error).__name__)
+        return True
 
     def take_cents(self) -> int:
         """Return 0, because nobody pays for these images."""
@@ -1124,16 +1179,18 @@ class _Known:
 class DurableCopy:
     """Link one open sandbox to its saved workspace."""
 
-    def __init__(self, store: WorkspaceStore, choice: RepoChoice, box_id: str) -> None:
+    def __init__(self, store: WorkspaceStore, choice: RepoChoice, box_id: str, snapshots: SnapshotKeeper) -> None:
         """Take over the workspace for a new sandbox, which :meth:`attach` gives.
 
         Args:
             store: The chat's store.
             choice: The selected repository.
             box_id: The sandbox's id.
+            snapshots: Makes and deletes the images.
         """
         self.box_id = box_id
         self.saved = store.claim(choice, box_id)
+        self._snapshots = snapshots
         self._store = store
         self._box: SandboxEnvironment | None = None
         self._lock = threading.RLock()
@@ -1449,6 +1506,7 @@ class DurableCopy:
                     # A new sandbox must not call these commands unfinished.
                     with suppress(Exception):
                         self._store.set_commands(self.saved.id, self.box_id, self._open_commands())
+            self._drop_useless_image()
 
     def _save(self) -> None:
         """Save once, and again when the files move during the read.
@@ -1617,11 +1675,10 @@ class DurableCopy:
             roots.add(next(folder for folder in reversed(folders) if folder not in kept))
         return roots
 
-    def close(self, snapshots: SnapshotKeeper, copied: Iterable[str]) -> None:
+    def close(self, copied: Iterable[str]) -> None:
         """Keep an image of the saved sandbox, stop it, and delete the image that this one replaces.
 
         Args:
-            snapshots: Makes and deletes the images.
             copied: The chat's attached files that the sandbox holds.
 
         Raises:
@@ -1632,39 +1689,36 @@ class DurableCopy:
             listing = self._known.listing
             if listing is None or listing.shut:
                 raise WorkspaceError("The sandbox does not hold exactly the saved files.")
-            image = snapshots.take(self._env)
+            image = self._snapshots.take(self._env)
             entry = {**image, "state": self.saved.state(), "shape": listing.shape(), "files": sorted(copied)}
             try:
                 old = self._store.set_snapshot(self.saved.id, self.box_id, entry)
             except Exception:
                 # The chat is gone or has a newer sandbox, so nothing would ever name this image.
-                snapshots.drop(image)
+                self._snapshots.drop(image)
                 return
         if old:
-            snapshots.drop(old)
+            self._snapshots.drop(old)
 
-    def forget_snapshot(self, snapshots: SnapshotKeeper) -> None:
-        """Delete an image that did not open.
-
-        Args:
-            snapshots: Deletes the image.
-        """
+    def forget_snapshot(self) -> None:
+        """Delete an image that did not open."""
         old = self._store.set_snapshot(self.saved.id, self.box_id, None)
         self.saved = replace(self.saved, snapshot=None)
         if old:
-            snapshots.drop(old)
+            self._snapshots.drop(old)
 
-    def drop_stale(self, snapshots: SnapshotKeeper) -> None:
-        """Delete the last sandbox's image when newer files are saved, so the user does not pay for it.
-
-        Args:
-            snapshots: Deletes the image.
-        """
-        image = self.saved.snapshot
-        if image and image.get("state") != self.saved.state():
-            # A newer sandbox decides about its own image.
-            with suppress(SupersededError):
-                self.forget_snapshot(snapshots)
+    def _drop_useless_image(self) -> None:
+        """Delete the last sandbox's image when no return can use it. A failure leaves it to the usage job."""
+        with self._lock:
+            image = self.saved.snapshot
+            if not image or self.saved.image is not None:
+                return
+            self.saved = replace(self.saved, snapshot=None)
+            try:
+                if self._snapshots.drop(image):
+                    self._store.forget_image(self.saved.id, str(image["id"]))
+            except Exception as error:
+                logger.warning("An old image was not deleted: %s", type(error).__name__)
 
 
 _UNSAVED = "unsaved"
