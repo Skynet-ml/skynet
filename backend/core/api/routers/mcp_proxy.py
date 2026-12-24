@@ -10,12 +10,19 @@ for the whole request, also for a ``tools/call`` that first lists the roster.
 The route applies the same body cap as the model gateway.
 
 The connection's policy applies here. A disabled connection answers an error.
-``tools/list`` hides no tool. No caller of this route can show a prompt, so a
+``tools/list`` hides no tool. This route cannot show a prompt, so a
 ``tools/call`` that needs an approval is refused, with a tool result with
 ``isError`` that says why: a tool in ``approve`` or ``prompt`` mode, and a tool
 in ``auto`` mode whose MCP annotations do not mark it as safe, as Codex's
 ``requires_mcp_tool_approval`` does. The model gateway applies the same policy
 function and broker (SKY-1253).
+
+A chat on the Mac asks the person itself. After the click, the Mac app gets a
+one-call approval from ``POST /desktop/v1/connectors/{connection_id}/approvals``
+and sends it with the call (:mod:`core.billing.mcp_call_approvals`). A call
+with a valid approval skips the two checks above, but not the check for a
+disabled connection. Only a desktop token can get or send an approval.
+Optimization runs send none.
 
 When the token is not usable, a ``tools/call`` answers a tool result with
 ``isError`` and Codex's ``_meta._codex_apps.connector_auth_failure`` object,
@@ -47,13 +54,15 @@ from __future__ import annotations
 import json
 import logging
 from collections import Counter
-from typing import Any
+from typing import Annotated, Any, NamedTuple
 from urllib.parse import urlencode
 
 import anyio.to_thread
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
+from ...billing import mcp_call_approvals
 from ...billing.mcp_broker import (
     ALLOWED_METHODS,
     DEFAULT_TIMEOUT_SECONDS,
@@ -91,6 +100,7 @@ from ...connectors.dataset_mcp import (
 )
 from ...i18n_en import t_en
 from ..auth import AuthenticatedUser
+from ..desktop_auth import DesktopPrincipal, get_desktop_principal
 from ..errors import DomainError
 from .mcp_connections import UserDep
 
@@ -121,6 +131,25 @@ AUTH_REASONS = {
     "mcp_connection.reauth_required": REAUTHENTICATION_REQUIRED,
     "mcp_connection.vault_key_changed": REAUTHENTICATION_REQUIRED,
 }
+
+DesktopDep = Annotated[DesktopPrincipal, Depends(get_desktop_principal("connectors"))]
+
+
+class CallApprovalRequest(BaseModel):
+    conversation_id: str = Field(min_length=1, max_length=64)
+    tool: str = Field(min_length=1, max_length=1024)
+    arguments_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class CallApprovalResponse(BaseModel):
+    approval: str
+
+
+class _CallApproval(NamedTuple):
+    """The approval secret and the chat that a Mac sent with a call."""
+
+    secret: str
+    conversation_id: str
 
 
 def _reply(identity: Any, result: dict[str, Any] | None = None, *, error: dict[str, Any] | None = None) -> Response:
@@ -292,7 +321,9 @@ def _disabled(identity: Any, view: ConnectionView) -> Response:
     return _reply(identity, error=_error(_DISABLED, message, {"reason": "disabled"}))
 
 
-def _policy_refusal(identity: Any, view: ConnectionView, method: str, params: dict[str, Any]) -> Response | None:
+def _policy_refusal(
+    identity: Any, view: ConnectionView, method: str, params: dict[str, Any], approved: bool = False
+) -> Response | None:
     """Apply the connection's policy: a disabled connection, or a tool that is not in ``auto`` mode.
 
     An ``auto`` tool passes here; the broker's gate then checks its annotations.
@@ -302,6 +333,7 @@ def _policy_refusal(identity: Any, view: ConnectionView, method: str, params: di
         view: The connection, as one read saw it.
         method: The JSON-RPC method.
         params: The JSON-RPC params.
+        approved: A person approved this call, so the tool's mode does not stop it.
 
     Returns:
         The JSON-RPC error answer for a disabled connection, a tool result with
@@ -311,7 +343,7 @@ def _policy_refusal(identity: Any, view: ConnectionView, method: str, params: di
     if not view.enabled:
         return _disabled(identity, view)
     tool = str(params.get("name") or "")
-    if method != "tools/call" or tool_approval_mode(view.tool_approvals, tool) == "auto":
+    if approved or method != "tools/call" or tool_approval_mode(view.tool_approvals, tool) == "auto":
         return None
     # The tools are not listed yet, so the text cannot say whether Auto would help.
     title = connector_title(view.title, view.name)
@@ -409,7 +441,13 @@ async def _read_body(request: Request) -> bytes | None:
     return bytes(body)
 
 
-def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes, whole_reads: bool = False) -> Response:
+def _serve(
+    user: AuthenticatedUser,
+    connection_id: str,
+    raw: bytes,
+    whole_reads: bool = False,
+    approval: _CallApproval | None = None,
+) -> Response:
     """Check one JSON-RPC request against the connection's policy and forward it.
 
     Args:
@@ -418,6 +456,7 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes, whole_reads:
         raw: The request body.
         whole_reads: Answer a dataset read with ``"all": true`` with every row;
             only a Mac import request sets it.
+        approval: The one-call approval that a Mac sent, or ``None``.
 
     Returns:
         The JSON-RPC answer, or an empty 202 for a notification.
@@ -440,7 +479,23 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes, whole_reads:
         return _reply(identity, error=_error(_METHOD_NOT_FOUND, "Method not found."))
     if not isinstance(params, dict):
         return _reply(identity, error=_error(_INVALID_PARAMS, "The request params must be a JSON object."))
-    refusal = _policy_refusal(identity, view, method, params)
+    arguments = params.get("arguments")
+    # An approval that does not match counts as none, so the normal checks below decide.
+    approved = (
+        approval is not None
+        and view.enabled
+        and method == "tools/call"
+        and (arguments is None or isinstance(arguments, dict))
+        and mcp_call_approvals.consume(
+            approval.secret,
+            user.username,
+            approval.conversation_id,
+            view.id,
+            str(params.get("name") or ""),
+            arguments,
+        )
+    )
+    refusal = _policy_refusal(identity, view, method, params, approved)
     if refusal is not None:
         return refusal
     provider = dataset_provider(view.kind, view.preset)
@@ -458,7 +513,7 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes, whole_reads:
         )
         # A remote connection stamps it when it reads its token.
         touch_connection(user.username, view.id)
-        return _dispatch(message, view, broker, user.username)
+        return _dispatch(message, view, broker, user.username, approved=approved)
     try:
         # One row read gives the token and the server that issued it, so the
         # token never goes to another URL. It also stamps ``last_used_at``.
@@ -477,7 +532,7 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes, whole_reads:
     current = get_connection(user.username, connection_id)
     if current is None or token_url != view.server_url or current.server_url != view.server_url:
         return _reply(identity, error=_error(_INTERNAL_ERROR, "The connection changed. Send the request again."))
-    refusal = _policy_refusal(identity, current, method, params)
+    refusal = _policy_refusal(identity, current, method, params, approved)
     if refusal is not None:
         return refusal
     try:
@@ -503,7 +558,7 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes, whole_reads:
             reconnect_errors=True,
             whole_reads=whole_reads,
         )
-    return _dispatch(message, current, broker, user.username, token)
+    return _dispatch(message, current, broker, user.username, token, approved=approved)
 
 
 def _failed(identity: Any, view: ConnectionView, error: ValueError) -> Response:
@@ -531,6 +586,8 @@ def _dispatch(
     broker: McpToolsBroker,
     username: str,
     token: str | None = None,
+    *,
+    approved: bool = False,
 ) -> Response:
     """Send one checked JSON-RPC request through a broker and answer it.
 
@@ -540,13 +597,14 @@ def _dispatch(
         broker: The connection's broker.
         username: The caller.
         token: The provider token that the broker sends, or ``None`` for a dataset connection.
+        approved: A person approved this call, so the tool's annotations do not stop it.
 
     Returns:
         The JSON-RPC answer, or an empty 202 for a notification.
     """
     identity, method = message.get("id"), message["method"]
     refused: list[dict[str, Any]] = []
-    broker.authorize_tool = _annotation_gate(view, broker, refused)
+    broker.authorize_tool = None if approved else _annotation_gate(view, broker, refused)
     try:
         answer = broker.dispatch(message)
     except DatasetCredentialError as error:
@@ -594,10 +652,11 @@ def _dispatch(
 
 
 def create_mcp_proxy_router() -> APIRouter:
-    """Build the hosted MCP proxy route.
+    """Build the hosted MCP proxy route and the route for its one-call approvals.
 
     Returns:
-        A router with ``POST /v1/mcp/{connection_id}``.
+        A router with ``POST /v1/mcp/{connection_id}`` and
+        ``POST /desktop/v1/connectors/{connection_id}/approvals``.
     """
     router = APIRouter()
     limiter = anyio.CapacityLimiter(PROXY_THREADS)
@@ -640,10 +699,43 @@ def create_mcp_proxy_router() -> APIRouter:
             # for each import. A model's call through the same desktop token
             # sends no import header, so it keeps the paged answers.
             whole = user.desktop and request.headers.get(WHOLE_READ_HEADER) == WHOLE_READ_VALUE
-            return await anyio.to_thread.run_sync(_serve, user, connection_id, raw, whole, limiter=limiter)
+            secret = request.headers.get(mcp_call_approvals.APPROVAL_HEADER)
+            chat = request.headers.get(mcp_call_approvals.CHAT_HEADER)
+            approval = _CallApproval(secret, chat) if user.desktop and secret and chat else None
+            return await anyio.to_thread.run_sync(_serve, user, connection_id, raw, whole, approval, limiter=limiter)
         finally:
             active[user.username] -= 1
             if not active[user.username]:
                 del active[user.username]
+
+    @router.post(
+        "/desktop/v1/connectors/{connection_id}/approvals",
+        response_model=CallApprovalResponse,
+        summary="Approve one connector tool call that a person allowed in a chat on the Mac",
+    )
+    def approve_call(connection_id: str, payload: CallApprovalRequest, principal: DesktopDep) -> CallApprovalResponse:
+        """Issue one approval, bound to the caller, the chat, the connection, the tool and the arguments.
+
+        Args:
+            connection_id: Connection id.
+            payload: The chat, the tool and the hash of the exact arguments.
+            principal: The Mac's desktop token.
+
+        Returns:
+            The approval secret, to send with the call.
+
+        Raises:
+            DomainError: 401 or 403 without a desktop token with ``connectors``;
+                404 for an unknown or foreign connection; 409 for a disabled one.
+        """
+        view = get_connection(principal.username, connection_id)
+        if view is None:
+            raise DomainError("mcp_connection.not_found", status=404)
+        if not view.enabled:
+            raise DomainError("mcp_connection.disabled", status=409, name=connector_title(view.title, view.name))
+        secret = mcp_call_approvals.issue(
+            principal.username, payload.conversation_id, view.id, payload.tool, payload.arguments_hash
+        )
+        return CallApprovalResponse(approval=secret)
 
     return router

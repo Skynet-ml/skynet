@@ -5147,12 +5147,13 @@ def _linked_chat(monkeypatch: pytest.MonkeyPatch, imported: list[str] | None = N
         imported.append(ref)
         return {"status": "queued", "tab": {"kind": "data", "ref": "ds1", "preview": True}}
 
-    async def toolset(engine: Any, username: str) -> mcp_connector_tools.ConnectorToolset:
+    async def toolset(engine: Any, username: str, conversation_id: str) -> mcp_connector_tools.ConnectorToolset:
         """Return the Hugging Face browse and import tools, both in ``auto`` mode.
 
         Args:
             engine: Ignored.
             username: Ignored.
+            conversation_id: Ignored.
 
         Returns:
             The toolset.
@@ -5260,7 +5261,7 @@ async def test_every_chat_screen_gets_the_account_mcp_connector_tools(
 ) -> None:
     """The plain chat and a wizard screen chat both get the account's connector tools; ``auto`` runs unasked (SKY-1242)."""
     target = _linked_chat(monkeypatch)
-    seen: list[tuple[Any, str]] = []
+    seen: list[tuple[Any, str, str]] = []
 
     async def list_issues() -> str:
         """Answer as a connector tool.
@@ -5270,17 +5271,18 @@ async def test_every_chat_screen_gets_the_account_mcp_connector_tools(
         """
         return "SKY-1"
 
-    async def toolset(engine: Any, username: str) -> mcp_connector_tools.ConnectorToolset:
+    async def toolset(engine: Any, username: str, conversation_id: str) -> mcp_connector_tools.ConnectorToolset:
         """Return one ``auto`` connector tool.
 
         Args:
             engine: The chat's engine.
             username: The chat's owner.
+            conversation_id: The chat's id.
 
         Returns:
             The toolset.
         """
-        seen.append((engine, username))
+        seen.append((engine, username, conversation_id))
         tool = dspy.Tool(func=list_issues, name="linear__list_issues", desc="List issues.", args={})
         return mcp_connector_tools.ConnectorToolset([tool], {"linear__list_issues": "auto"})
 
@@ -5294,7 +5296,7 @@ async def test_every_chat_screen_gets_the_account_mcp_connector_tools(
         wizard_state=wizard_state,
     )
 
-    assert seen == [(target.engine, "bob")]
+    assert seen == [(target.engine, "bob", target.conversation_id)]
     allowed = events[0]["data"]["allowed_tools"]
     assert len(allowed) == len(set(allowed))
     assert [name for name in allowed if "__" in name] == ["linear__list_issues"]
@@ -5316,12 +5318,13 @@ async def test_connector_toolset_closes_when_the_turn_ends(monkeypatch: pytest.M
             """Record the close."""
             closed.append(True)
 
-    async def toolset(engine: Any, username: str) -> mcp_connector_tools.ConnectorToolset:
+    async def toolset(engine: Any, username: str, conversation_id: str) -> mcp_connector_tools.ConnectorToolset:
         """Return the recording toolset.
 
         Args:
             engine: Ignored.
             username: Ignored.
+            conversation_id: Ignored.
 
         Returns:
             The toolset.

@@ -150,7 +150,7 @@ from .host_shell import (
     scratch_host_runner,
     use_folder_tool,
 )
-from .mcp_connector_tools import ConnectorToolset, account_connector_tools
+from .mcp_connector_tools import ConnectorToolset, account_connector_tools, approved_tool
 from .pi_bridge import PI_CONTEXT_WINDOW, turn_stopped
 from .pi_react import run_react_turn_on_pi
 from .repo_browser import checkout_commit, checkout_fetcher
@@ -1671,6 +1671,8 @@ class _ApprovalGatedTool:
             current_token = checked_secret_hosts.set(set_hosts_current) if set_hosts_current is not None else None
             # The tool sends the change that the card showed, not what the sandbox holds after the approval.
             change_token = approved_change.set(change) if change is not None else None
+            # Set for each call, so a call inside an approved one never counts as approved.
+            approved_token = approved_tool.set(self._tool_name if gated else None)
             try:
                 result = await self._original(*args, **kwargs)
             except Exception as exc:
@@ -1688,6 +1690,7 @@ class _ApprovalGatedTool:
                     checked_secret_hosts.reset(current_token)
                 if change_token is not None:
                     approved_change.reset(change_token)
+                approved_tool.reset(approved_token)
                 stream.close()
             shown = self._keep_existing_job_name(_serialize_tool_result(result))
             if self._tool_name == "update_wizard_state":
@@ -6476,7 +6479,9 @@ async def _drive_generalist_agent(
             files_prompt = f"{files_prompt}\n\n{request_prompt}" if files_prompt else request_prompt
         # Every screen of a stored chat gets the account's MCP connectors, as runs do (SKY-1242).
         account_connectors = (
-            await account_connector_tools(feedback_target.engine, feedback_target.username)
+            await account_connector_tools(
+                feedback_target.engine, feedback_target.username, feedback_target.conversation_id
+            )
             if feedback_target is not None
             else ConnectorToolset()
         )

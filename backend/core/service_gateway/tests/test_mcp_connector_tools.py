@@ -23,6 +23,7 @@ from sqlalchemy.pool import StaticPool
 from core.api.errors import DomainError
 from core.billing import mcp_oauth_client, model_gateway
 from core.billing.mcp_broker import McpToolRefusalError
+from core.billing.mcp_call_approvals import APPROVAL_HEADER, CHAT_HEADER, arguments_hash
 from core.billing.mcp_oauth_client import (
     KIND_DATASET,
     KIND_REMOTE,
@@ -43,9 +44,14 @@ from core.billing.tests.test_mcp_oauth_client import (  # noqa: F401
 from core.config import settings
 from core.connectors.dataset_mcp import READ_MAX_ROWS, TOO_LARGE_KEY, DatasetCredentialError, link_connection
 from core.local import keychain, local_mcp
+from core.local.chat_providers.base import USER_AWAY
 from core.local.tests.test_keychain import FakeSecurity
 from core.service_gateway.agents import mcp_connector_tools as module
-from core.service_gateway.agents.generalist import ApprovalRegistry, _wrap_tool_with_approval
+from core.service_gateway.agents.generalist import (
+    ApprovalRegistry,
+    _TurnAuthoringFlag,
+    _wrap_tool_with_approval,
+)
 from core.storage.models import Base, McpServerConnectionModel
 
 # The annotations mark both tools as safe without a person, so their modes alone decide (SKY-1253).
@@ -91,6 +97,7 @@ class _FakeBroker:
         self.options = _kwargs
         self.list_deadlines: list[float | None] = []
         self.calls: list[dict[str, Any]] = []
+        self._tool_names: set[str] | None = None
         _FakeBroker.made.append(self)
 
     def dispatch(self, body: dict[str, Any]) -> ModelHTTPResult:
@@ -108,7 +115,7 @@ class _FakeBroker:
             result: dict[str, Any] = {"tools": type(self).listing}
         else:
             # The real broker lists its roster before its first call.
-            if not self.list_deadlines:
+            if self._tool_names is None:
                 self._list()
             self.calls.append(body["params"])
             result = type(self).call(body["params"])
@@ -120,6 +127,38 @@ class _FakeBroker:
         """Count one ``tools/list`` sent to the server and its deadline."""
         _FakeBroker.listings += 1
         self.list_deadlines.append(self.deadline_seconds)
+        self._tool_names = {tool["name"] for tool in type(self).listing}
+
+
+_APPROVAL = "one-call-approval-value"
+
+
+def _ran(params: dict[str, Any]) -> dict[str, Any]:
+    """Answer a call with its tool name.
+
+    Args:
+        params: The call params.
+
+    Returns:
+        The tool result.
+    """
+    return {"content": [{"type": "text", "text": f"ran {params['name']}"}]}
+
+
+def _proxy_refusal(params: dict[str, Any]) -> dict[str, Any]:
+    """Answer as the hosted proxy does for a tool that needs an approval.
+
+    Args:
+        params: The call params.
+
+    Returns:
+        The refused tool result.
+    """
+    return {
+        "content": [{"type": "text", "text": "The tool needs an approval, and no person can approve it here."}],
+        "isError": True,
+        "_meta": {"skynet": {"approval_required": {"tool": params["name"], "approval": "prompt"}}},
+    }
 
 
 def _calls(brokers: list[_FakeBroker]) -> list[dict[str, Any]]:
@@ -212,7 +251,7 @@ def _toolset(views: list[Any], monkeypatch: pytest.MonkeyPatch) -> module.Connec
         The toolset.
     """
     monkeypatch.setattr(module, "list_connections", lambda username: views)
-    return asyncio.run(module.account_connector_tools(None, "bob"))
+    return asyncio.run(module.account_connector_tools(None, "bob", "chat-1"))
 
 
 def test_hosted_chat_gets_only_the_enabled_connection_tools(
@@ -275,7 +314,7 @@ def test_local_mode_calls_the_hosted_proxy_with_the_desktop_token(monkeypatch: p
     )
     monkeypatch.setattr(module.hosted_link, "access_token", lambda engine, username: "desktop-token")
 
-    toolset = asyncio.run(module.account_connector_tools(None, "bob"))
+    toolset = asyncio.run(module.account_connector_tools(None, "bob", "chat-1"))
 
     assert {broker.url for broker in _FakeBroker.made} == {"https://api.hosted.example/v1/mcp/c1"}
     assert _FakeBroker.made[0].token_source() == "desktop-token"
@@ -292,7 +331,9 @@ def test_approval_follows_the_connection_record(hosted: list[_FakeBroker], monke
     assert unset.needs_approval("linear__list_issues", "full_access")
 
 
-async def _gated_call(tool: Any, events: list[dict], registry: ApprovalRegistry, approve: bool) -> Any:
+async def _gated_call(
+    tool: Any, events: list[dict], registry: ApprovalRegistry, approve: bool, **arguments: Any
+) -> Any:
     """Call a wrapped tool and answer its approval card.
 
     Args:
@@ -300,11 +341,12 @@ async def _gated_call(tool: Any, events: list[dict], registry: ApprovalRegistry,
         events: The turn's events.
         registry: The approval registry.
         approve: The user's answer.
+        **arguments: The tool arguments.
 
     Returns:
         The tool's result.
     """
-    call = asyncio.create_task(tool.func._async_body())
+    call = asyncio.create_task(tool.func._async_body(**arguments))
     for _ in range(200):
         await asyncio.sleep(0.01)
         if any(event["event"] == "pending_approval" for event in events):
@@ -322,7 +364,7 @@ async def test_a_gated_connector_tool_asks_in_yolo_and_runs_after_approval(
     monkeypatch.setattr(
         module, "list_connections", lambda username: [_view("linear", approvals={"create_issue": mode})]
     )
-    toolset = await module.account_connector_tools(None, "bob")
+    toolset = await module.account_connector_tools(None, "bob", "chat-1")
     events: list[dict] = []
     registry = ApprovalRegistry()
     tool = _wrap_tool_with_approval(
@@ -345,7 +387,7 @@ async def test_a_declined_connector_call_returns_the_declined_result(
     monkeypatch.setattr(
         module, "list_connections", lambda username: [_view("linear", approvals={"create_issue": "prompt"})]
     )
-    toolset = await module.account_connector_tools(None, "bob")
+    toolset = await module.account_connector_tools(None, "bob", "chat-1")
     events: list[dict] = []
     registry = ApprovalRegistry()
     tool = _wrap_tool_with_approval(
@@ -534,7 +576,7 @@ def test_a_server_given_reconnect_url_never_reaches_the_user(
             ],
         )
         monkeypatch.setattr(module.hosted_link, "access_token", lambda engine, username: "desktop-token")
-        toolset = asyncio.run(module.account_connector_tools(None, "bob"))
+        toolset = asyncio.run(module.account_connector_tools(None, "bob", "chat-1"))
     else:
         toolset = _toolset([_view("linear")], monkeypatch)
 
@@ -561,7 +603,7 @@ def test_a_connector_failure_never_breaks_the_chat_turn(
         raise LookupError("no bind")
 
     monkeypatch.setattr(module, "list_connections", broken)
-    assert asyncio.run(module.account_connector_tools(None, "bob")).tools == []
+    assert asyncio.run(module.account_connector_tools(None, "bob", "chat-1")).tools == []
 
     monkeypatch.setattr(module, "list_connections", lambda username: [_view("linear"), _view("notion")])
     monkeypatch.setattr(
@@ -569,42 +611,265 @@ def test_a_connector_failure_never_breaks_the_chat_turn(
         "connected_server_url",
         lambda username, name: broken() if name == "linear" else f"https://{name}.example/mcp",
     )
-    toolset = asyncio.run(module.account_connector_tools(None, "bob"))
+    toolset = asyncio.run(module.account_connector_tools(None, "bob", "chat-1"))
     assert [tool.name for tool in toolset.tools] == ["notion__list_issues", "notion__create_issue", "save_as_dataset"]
 
 
-def test_the_mac_refuses_a_non_auto_tool_at_once_without_asking(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The hosted proxy runs only ``auto`` tools, so the Mac does not ask for a call that must fail."""
-    _FakeBroker.made = []
-    monkeypatch.setattr(settings, "local_mode", True)
-    monkeypatch.setattr(settings, "hosted_api_url", "https://api.hosted.example")
-    monkeypatch.setattr(module, "McpToolsBroker", _FakeBroker)
-    monkeypatch.setattr(
-        module.hosted_link,
-        "mcp_connections",
-        lambda engine, username: [
-            {
-                "id": "c1",
-                "name": "linear",
-                "status": "connected",
-                "enabled": True,
-                "tool_approvals": {"list_issues": "auto", "create_issue": "prompt"},
-            }
-        ],
+@pytest.fixture
+def approvals(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
+    """Stand in for hosted's approval route.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+
+    Returns:
+        The ``(username, method, path, body)`` of each request.
+    """
+    asked: list[tuple[Any, ...]] = []
+
+    def issue(engine: Any, username: str, method: str, path: str, body: Any) -> dict[str, str]:
+        """Record one request and give its approval.
+
+        Args:
+            engine: Ignored.
+            username: The account.
+            method: The HTTP verb.
+            path: The hosted path.
+            body: The JSON body.
+
+        Returns:
+            The approval.
+        """
+        asked.append((username, method, path, body))
+        return {"approval": f"{_APPROVAL}-{len(asked)}"}
+
+    monkeypatch.setattr(module.hosted_link, "hosted_request", issue)
+    return asked
+
+
+def _asking(
+    toolset: module.ConnectorToolset, name: str, trust_mode: Any = "full_access", **flags: Any
+) -> tuple[Any, list[dict], ApprovalRegistry]:
+    """Wrap one connector tool as a chat turn does.
+
+    Args:
+        toolset: The turn's connector tools.
+        name: The chat name of the tool.
+        trust_mode: The chat's approval mode.
+        **flags: Fields of the turn state.
+
+    Returns:
+        The wrapped tool, the turn's events and the approval registry.
+    """
+    events: list[dict] = []
+    registry = ApprovalRegistry()
+    flag = _TurnAuthoringFlag()
+    for key, value in flags.items():
+        setattr(flag, key, value)
+    tool = _wrap_tool_with_approval(
+        next(tool for tool in toolset.tools if tool.name == name),
+        trust_mode=trust_mode,
+        registry=registry,
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        authoring_flag=flag,
+        needs_approval=toolset.needs_approval,
     )
-    monkeypatch.setattr(module.hosted_link, "access_token", lambda engine, username: "desktop-token")
+    return tool, events, registry
 
-    toolset = asyncio.run(module.account_connector_tools(None, "bob"))
 
-    assert not toolset.needs_approval("linear__create_issue", "supervised")
-    with pytest.raises(RuntimeError, match="auto") as raised:
-        asyncio.run(toolset.tools[1].func(title="Bug"))
-    assert "approval_required" in str(raised.value)
+def _sent_approvals() -> list[dict[str, str]]:
+    """Return the approval headers of each broker that sent a call.
+
+    Returns:
+        The headers, in broker order; empty for a call with no approval.
+    """
+    return [dict(broker.options.get("headers") or {}) for broker in _FakeBroker.made if broker.calls]
+
+
+@pytest.mark.parametrize("trust_mode", ["supervised", "auto_safe", "full_access"])
+async def test_a_mac_chat_asks_and_one_click_permits_one_call(
+    monkeypatch: pytest.MonkeyPatch,
+    approvals: list[tuple[Any, ...]],
+    caplog: pytest.LogCaptureFixture,
+    trust_mode: str,
+) -> None:
+    """In each approval mode the card asks, and the Mac then sends an approval for exactly that call."""
+    caplog.set_level("DEBUG")
+    monkeypatch.setattr(_FakeBroker, "call", staticmethod(_ran))
+    toolset = await _mac_turn(monkeypatch, {"list_issues": "auto", "create_issue": "prompt"})
+    tool, events, registry = _asking(toolset, "linear__create_issue", trust_mode)
+
+    first = await _gated_call(tool, events, registry, approve=True, title="Bug")
+    events.clear()
+    second = await _gated_call(tool, events, registry, approve=True, title="Other")
+
+    assert (first, second) == ("ran create_issue", "ran create_issue")
+    assert approvals == [
+        (
+            "bob",
+            "POST",
+            "/desktop/v1/connectors/c1/approvals",
+            {"conversation_id": "chat-1", "tool": "create_issue", "arguments_hash": arguments_hash({"title": title})},
+        )
+        for title in ("Bug", "Other")
+    ]
+    assert _sent_approvals() == [{APPROVAL_HEADER: f"{_APPROVAL}-{number}", CHAT_HEADER: "chat-1"} for number in (1, 2)]
+    assert [call["arguments"] for call in _calls(_FakeBroker.made)] == [{"title": "Bug"}, {"title": "Other"}]
+    # Only the turn listed the tools.
+    assert _FakeBroker.listings == 1
+    assert _APPROVAL not in f"{first}{second}{events}{caplog.text}"
+
+
+async def test_a_mac_chat_runs_an_auto_tool_as_before(
+    monkeypatch: pytest.MonkeyPatch, approvals: list[tuple[Any, ...]]
+) -> None:
+    """A safe ``auto`` tool shows no card and sends no approval."""
+    toolset = await _mac_turn(monkeypatch, {"list_issues": "auto"})
+    tool, events, _ = _asking(toolset, "linear__list_issues", "supervised")
+
+    assert await tool.func._async_body() == "ran list_issues"
+    assert not any(event["event"] == "pending_approval" for event in events)
+    assert approvals == []
+    assert _sent_approvals() == [{}]
+
+
+@pytest.mark.parametrize("end", ["deny", "stop", "away"])
+async def test_a_mac_call_that_nobody_approves_never_leaves_the_mac(
+    monkeypatch: pytest.MonkeyPatch, approvals: list[tuple[Any, ...]], end: str
+) -> None:
+    """A deny, a stopped turn and a background reply with no user send neither an approval nor the call."""
+    toolset = await _mac_turn(monkeypatch, {"create_issue": "prompt"})
+    tool, events, registry = _asking(toolset, "linear__create_issue", away=end == "away")
+
+    if end == "deny":
+        assert "declined" in str(await _gated_call(tool, events, registry, approve=False, title="Bug")).lower()
+    elif end == "away":
+        assert await tool.func._async_body(title="Bug") == USER_AWAY
+        assert not any(event["event"] == "pending_approval" for event in events)
+    else:
+        call = asyncio.create_task(tool.func._async_body(title="Bug"))
+        for _ in range(200):
+            await asyncio.sleep(0.01)
+            if any(event["event"] == "pending_approval" for event in events):
+                break
+        assert any(event["event"] == "pending_approval" for event in events)
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+
+    assert approvals == []
     assert _calls(_FakeBroker.made) == []
-    assert asyncio.run(toolset.tools[0].func()) == "ran list_issues"
 
 
-def _mac_toolset(monkeypatch: pytest.MonkeyPatch, approvals: dict[str, str]) -> module.ConnectorToolset:
+async def test_a_mac_call_without_its_own_card_sends_no_approval(
+    monkeypatch: pytest.MonkeyPatch, approvals: list[tuple[Any, ...]]
+) -> None:
+    """A call that no card covers, also one inside the approved call of another tool, gets no approval."""
+    toolset = await _mac_turn(monkeypatch, {"create_issue": "prompt"})
+    create = next(tool for tool in toolset.tools if tool.name == "linear__create_issue")
+
+    await create.func(title="Bug")
+    token = module.approved_tool.set("linear__list_issues")
+    try:
+        await create.func(title="Bug")
+    finally:
+        module.approved_tool.reset(token)
+
+    assert approvals == []
+    assert _sent_approvals() == [{}]
+
+
+async def test_the_chat_marks_only_the_call_that_its_card_approved(
+    monkeypatch: pytest.MonkeyPatch, approvals: list[tuple[Any, ...]]
+) -> None:
+    """A tool with no card that runs inside an approved call does not inherit the approval."""
+    seen: list[str | None] = []
+    toolset = await _mac_turn(monkeypatch, {"list_issues": "auto", "create_issue": "prompt"})
+    inner, *_ = _asking(toolset, "linear__list_issues")
+    listed = inner.func._original
+
+    async def list_issues() -> Any:
+        """Record the mark, then run the tool.
+
+        Returns:
+            The tool's text.
+        """
+        seen.append(module.approved_tool.get())
+        return await listed()
+
+    inner.func._original = list_issues
+    outer, events, registry = _asking(toolset, "linear__create_issue")
+
+    async def nested(**_kwargs: Any) -> Any:
+        """Record the mark, then call the other tool, as a subagent does.
+
+        Args:
+            **_kwargs: Ignored.
+
+        Returns:
+            The inner tool's text.
+        """
+        seen.append(module.approved_tool.get())
+        result = await inner.func._async_body()
+        seen.append(module.approved_tool.get())
+        return result
+
+    outer.func._original = nested
+    await _gated_call(outer, events, registry, approve=True)
+
+    assert seen == ["linear__create_issue", None, "linear__create_issue"]
+    assert module.approved_tool.get() is None
+
+
+@pytest.mark.parametrize(
+    "answer", [DomainError("hosted_link.failed", status=502), {}, None], ids=["refused", "no-field", "empty"]
+)
+async def test_a_mac_call_with_no_approval_from_hosted_runs_nothing(
+    monkeypatch: pytest.MonkeyPatch, answer: Any
+) -> None:
+    """When hosted gives no approval, the call never leaves and the agent reads that nothing ran."""
+
+    def issue(*_args: Any) -> Any:
+        """Give the test's answer.
+
+        Args:
+            *_args: Ignored.
+
+        Returns:
+            The answer.
+
+        Raises:
+            DomainError: When the answer is one.
+        """
+        if isinstance(answer, DomainError):
+            raise answer
+        return answer
+
+    toolset = await _mac_turn(monkeypatch, {"create_issue": "prompt"})
+    monkeypatch.setattr(module.hosted_link, "hosted_request", issue)
+    tool, events, registry = _asking(toolset, "linear__create_issue")
+
+    with pytest.raises(RuntimeError, match="Nothing ran"):
+        await _gated_call(tool, events, registry, approve=True, title="Bug")
+    assert _calls(_FakeBroker.made) == []
+
+
+async def test_a_mac_approval_that_hosted_refuses_says_that_nothing_ran(
+    monkeypatch: pytest.MonkeyPatch, approvals: list[tuple[Any, ...]]
+) -> None:
+    """An approval that expired on the way gives a clear error without the approval in it."""
+    toolset = await _mac_turn(monkeypatch, {"create_issue": "prompt"})
+    monkeypatch.setattr(_FakeBroker, "call", staticmethod(_proxy_refusal))
+    tool, events, registry = _asking(toolset, "linear__create_issue")
+
+    with pytest.raises(RuntimeError, match="did not accept the approval") as raised:
+        await _gated_call(tool, events, registry, approve=True, title="Bug")
+    assert "Nothing ran" in str(raised.value)
+    assert _APPROVAL not in str(raised.value)
+
+
+async def _mac_turn(monkeypatch: pytest.MonkeyPatch, approvals: dict[str, str]) -> module.ConnectorToolset:
     """Build bob's Mac connector tools for one hosted connection named linear.
 
     Args:
@@ -626,7 +891,20 @@ def _mac_toolset(monkeypatch: pytest.MonkeyPatch, approvals: dict[str, str]) -> 
         ],
     )
     monkeypatch.setattr(module.hosted_link, "access_token", lambda engine, username: "desktop-token")
-    return asyncio.run(module.account_connector_tools(None, "bob"))
+    return await module.account_connector_tools(None, "bob", "chat-1")
+
+
+def _mac_toolset(monkeypatch: pytest.MonkeyPatch, approvals: dict[str, str]) -> module.ConnectorToolset:
+    """Run :func:`_mac_turn` in a test that has no event loop.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+        approvals: The connection's tool approval modes.
+
+    Returns:
+        The toolset.
+    """
+    return asyncio.run(_mac_turn(monkeypatch, approvals))
 
 
 def test_the_connection_default_sets_the_mode_of_a_tool_with_no_saved_mode(
@@ -644,7 +922,7 @@ def test_the_connection_default_sets_the_mode_of_a_tool_with_no_saved_mode(
 def test_an_auto_tool_that_its_server_does_not_mark_as_safe_asks(
     hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Hosted chat asks for an ``auto`` tool without safe annotations; the Mac refuses it at once."""
+    """Hosted chat and the Mac ask for an ``auto`` tool without safe annotations."""
     monkeypatch.setattr(
         _FakeBroker, "listing", [{"name": "drop_all", "inputSchema": {"type": "object", "properties": {}}}]
     )
@@ -652,10 +930,7 @@ def test_an_auto_tool_that_its_server_does_not_mark_as_safe_asks(
     assert toolset.needs_approval("linear__drop_all", "full_access")
 
     mac = _mac_toolset(monkeypatch, {"*": "auto"})
-    assert not mac.needs_approval("linear__drop_all", "supervised")
-    with pytest.raises(RuntimeError, match="does not mark it as safe"):
-        asyncio.run(mac.tools[0].func())
-    assert _calls(_FakeBroker.made) == []
+    assert mac.needs_approval("linear__drop_all", "full_access")
 
 
 def test_a_tool_named_like_the_connection_default_never_reaches_the_chat(
@@ -670,31 +945,15 @@ def test_a_tool_named_like_the_connection_default_never_reaches_the_chat(
     assert "linear___" not in toolset.approvals
 
 
-def test_the_mac_reads_the_proxy_approval_result_as_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The proxy answers a refused call as a tool result with Skynet's mark; the Mac chat tells the user why."""
-
-    def refused(params: dict[str, Any]) -> dict[str, Any]:
-        """Answer as the hosted proxy does for a tool the user changed to ask first.
-
-        Args:
-            params: The call params.
-
-        Returns:
-            The refused tool result.
-        """
-        return {
-            "content": [{"type": "text", "text": "The tool needs an approval, and no person can approve it here."}],
-            "isError": True,
-            "_meta": {"skynet": {"approval_required": {"tool": params["name"], "approval": "prompt"}}},
-        }
-
-    monkeypatch.setattr(_FakeBroker, "call", staticmethod(refused))
+def test_a_mac_tool_that_hosted_now_refuses_asks_at_the_next_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The proxy marks a tool that the user changed to ask first; the Mac chat then asks at the next call."""
     toolset = _mac_toolset(monkeypatch, {"*": "auto"})
+    monkeypatch.setattr(_FakeBroker, "call", staticmethod(_proxy_refusal))
+    assert not toolset.needs_approval("linear__list_issues", "full_access")
 
-    with pytest.raises(RuntimeError, match="approval_required") as raised:
+    with pytest.raises(RuntimeError, match="Call it again to ask the user"):
         asyncio.run(toolset.tools[0].func())
-    assert "Set it to run automatically" in str(raised.value)
-    assert _calls(_FakeBroker.made) == [{"name": "list_issues", "arguments": {}}]
+    assert toolset.needs_approval("linear__list_issues", "full_access")
 
 
 def test_each_turn_lists_again_with_a_short_deadline(
@@ -743,7 +1002,7 @@ async def test_a_slow_connection_list_on_the_mac_gives_no_tools_at_the_deadline(
     monkeypatch.setattr(module, "_LIST_TOTAL_SECONDS", 0.3)
     started = time.monotonic()
     try:
-        toolset = await module.account_connector_tools(None, "bob")
+        toolset = await module.account_connector_tools(None, "bob", "chat-1")
     finally:
         release.set()
 
@@ -779,7 +1038,7 @@ async def test_a_connection_gone_after_the_listing_refuses_at_once_without_a_car
     monkeypatch.setattr(
         module, "list_connections", lambda username: [_view("linear", approvals={"list_issues": "auto"})]
     )
-    toolset = await module.account_connector_tools(None, "bob")
+    toolset = await module.account_connector_tools(None, "bob", "chat-1")
     monkeypatch.setattr(module, "list_connections", lambda username: now)
     events: list[dict] = []
     tool: Any = _wrap_tool_with_approval(
@@ -844,10 +1103,10 @@ async def test_one_account_cannot_take_every_connector_thread(
         "list_connections",
         lambda username: [_view(f"slow{index}") for index in range(8)] if username == "alice" else [_view("linear")],
     )
-    alice = asyncio.create_task(module.account_connector_tools(None, "alice"))
+    alice = asyncio.create_task(module.account_connector_tools(None, "alice", "chat-2"))
     await asyncio.sleep(0.2)
     try:
-        bob = await asyncio.wait_for(module.account_connector_tools(None, "bob"), 2)
+        bob = await asyncio.wait_for(module.account_connector_tools(None, "bob", "chat-1"), 2)
     finally:
         release.set()
         await alice
@@ -866,7 +1125,7 @@ async def test_a_slow_connector_is_skipped_at_the_listing_deadline(
     monkeypatch.setattr(module, "list_connections", lambda username: [_view("linear"), _view("slow")])
     started = time.monotonic()
     try:
-        toolset = await module.account_connector_tools(None, "bob")
+        toolset = await module.account_connector_tools(None, "bob", "chat-1")
     finally:
         release.set()
 
@@ -893,7 +1152,7 @@ def test_the_connection_list_is_read_off_the_connector_pool(
         return [_view("linear")]
 
     monkeypatch.setattr(module, "list_connections", views)
-    asyncio.run(module.account_connector_tools(None, "bob"))
+    asyncio.run(module.account_connector_tools(None, "bob", "chat-1"))
 
     assert not threads[0].startswith("chat-connectors")
 
@@ -1185,7 +1444,7 @@ def test_a_new_link_runs_the_reads_unasked_and_a_mode_set_to_ask_asks(
     connection_id = _linked_hf(app_db)
     assert set_tool_approval("bob", connection_id, "dataset_browse", "prompt") is True
 
-    toolset = asyncio.run(module.account_connector_tools(app_db, "bob"))
+    toolset = asyncio.run(module.account_connector_tools(app_db, "bob", "chat-1"))
 
     assert toolset.needs_approval("huggingface__dataset_browse", "full_access")
     assert not toolset.needs_approval("huggingface__dataset_read", "full_access")
@@ -1198,7 +1457,7 @@ def test_an_in_process_call_reads_the_mode_again_before_it_runs(
 ) -> None:
     """A mode set to Ask after the listing asks at the next call, as the hosted proxy does."""
     connection_id = _linked_hf(app_db)
-    toolset = asyncio.run(module.account_connector_tools(app_db, "bob"))
+    toolset = asyncio.run(module.account_connector_tools(app_db, "bob", "chat-1"))
     func = {str(item.name): item for item in toolset.tools}[tool].func
     assert not toolset.needs_approval(tool, "full_access")
 
@@ -1217,7 +1476,7 @@ def test_an_in_process_call_refuses_after_the_connection_is_turned_off_or_remove
 ) -> None:
     """A connection turned off or removed after the listing stops the provider's next in-process call."""
     connection_id = _linked_hf(app_db)
-    toolset = asyncio.run(module.account_connector_tools(app_db, "bob"))
+    toolset = asyncio.run(module.account_connector_tools(app_db, "bob", "chat-1"))
     func = {str(item.name): item for item in toolset.tools}[tool].func
 
     if change == "off":
@@ -1321,7 +1580,7 @@ def _mac_tools() -> dict[str, Any]:
     Returns:
         The toolset and its tools by name.
     """
-    toolset = asyncio.run(module.account_connector_tools(None, "bob"))
+    toolset = asyncio.run(module.account_connector_tools(None, "bob", "chat-1"))
     return {"set": toolset, **{str(tool.name): tool for tool in toolset.tools}}
 
 
@@ -1364,7 +1623,6 @@ def test_the_mac_asks_for_in_process_tools_when_the_hosted_modes_are_unknown(
     assert all(
         tools["set"].needs_approval(name, "full_access") is asks for name in _VAULT_TOOLS | {"huggingface_import"}
     )
-    assert not tools["set"].refused
 
 
 def test_the_mac_proxy_import_saves_a_one_page_item_after_one_read(
@@ -1430,16 +1688,24 @@ def test_a_mac_read_error_result_keeps_its_code_and_reconnect_flag(
     assert mac["saves"] == []
 
 
-def test_the_mac_does_not_ask_for_an_import_it_refuses_at_once(mac: dict[str, Any]) -> None:
-    """A proxy import whose read is not ``auto`` fails before dispatch, so Ask mode shows no card for it."""
+async def test_a_mac_import_that_must_ask_sends_an_approval_for_its_read(
+    mac: dict[str, Any], approvals: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The import's card approves the one ``dataset_read`` that the import sends."""
     mac["rows"] = [_row("huggingface", approvals={"dataset_read": "prompt"})]
-    tools = _mac_tools()
+    monkeypatch.setattr(_FakeBroker, "call", staticmethod(lambda params: _page([{"q": 1}], 1)))
+    toolset = await module.account_connector_tools(None, "bob", "chat-1")
+    tool, events, registry = _asking(toolset, "huggingface_import")
 
-    assert not tools["set"].needs_approval("huggingface_import", "supervised")
-    assert not tools["set"].needs_approval("huggingface__dataset_read", "supervised")
-    with pytest.raises(RuntimeError, match="approval_required"):
-        asyncio.run(tools["huggingface_import"].func(ref="x"))
-    assert _calls(_FakeBroker.made) == []
+    await _gated_call(tool, events, registry, approve=True, ref="o/s")
+
+    read = {"ref": "o/s", "offset": 0, "limit": READ_MAX_ROWS}
+    assert [body for *_, body in approvals] == [
+        {"conversation_id": "chat-1", "tool": "dataset_read", "arguments_hash": arguments_hash(read)}
+    ]
+    assert _sent_approvals() == [{APPROVAL_HEADER: f"{_APPROVAL}-1", CHAT_HEADER: "chat-1"}]
+    assert [call["arguments"] for call in _calls(_FakeBroker.made)] == [read]
+    assert len(mac["saves"]) == 1
 
 
 def test_the_mac_gives_the_import_only_to_a_real_provider_connection(mac: dict[str, Any]) -> None:
@@ -1718,7 +1984,7 @@ def test_a_turn_that_stops_during_the_listing_stops_the_servers_of_this_mac(
 
     async def cancelled_turn() -> None:
         """Cancel the build while the server lists its tools."""
-        turn = asyncio.ensure_future(module.account_connector_tools(None, "bob"))
+        turn = asyncio.ensure_future(module.account_connector_tools(None, "bob", "chat-1"))
         assert await asyncio.to_thread(listing.wait, 10)
         turn.cancel()
         with pytest.raises(asyncio.CancelledError):

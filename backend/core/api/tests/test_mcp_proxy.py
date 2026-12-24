@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 import time
-from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -17,9 +19,11 @@ from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from core.billing import mcp_broker, model_gateway
+from core.billing import mcp_broker, mcp_call_approvals, model_gateway
+from core.billing.mcp_call_approvals import APPROVAL_HEADER, CHAT_HEADER, arguments_hash
 from core.billing.mcp_oauth_client import KIND_DATASET, configure_mcp_connections, get_connection, set_tool_approval
 from core.billing.mcp_server_presets import DATASET_AUTO_APPROVALS
+from core.billing.model_dispatch import ModelHTTPResult
 from core.billing.tests.test_mcp_oauth_client import (  # noqa: F401
     OAuthServerState,
     connections,
@@ -29,9 +33,11 @@ from core.config import settings
 from core.connectors import dataset_mcp, registry
 from core.connectors.tests.test_dataset_mcp import _fake_provider
 from core.connectors.vault import ConnectorVault
-from core.storage.models import McpServerConnectionModel, UserConnectorModel
+from core.service_gateway.agents import mcp_connector_tools
+from core.storage.models import McpCallApprovalModel, McpServerConnectionModel, UserConnectorModel
 
 from ..auth import AuthenticatedUser
+from ..desktop_auth import DesktopPrincipal, as_utc
 from ..errors import DomainError
 from ..routers import mcp_connections as mcp_connections_router
 from ..routers import mcp_proxy
@@ -1265,3 +1271,352 @@ def test_deleting_a_custom_row_under_a_linked_provider_name_gives_the_provider_i
     with Session(connections) as session:
         row = session.query(McpServerConnectionModel).filter_by(username=TEST_USER.username).one()
         assert (row.status, row.tool_approvals) == ("connected", {})
+
+
+_ADD = {"a": 2, "b": 3}
+
+
+def _mac(username: str = TEST_USER.username) -> TestClient:
+    """Open a client that calls with the desktop token of one account.
+
+    Args:
+        username: The account.
+
+    Returns:
+        The client.
+    """
+    app = _app(AuthenticatedUser(username=username, role="user", groups=(), desktop=True))
+    principal = DesktopPrincipal(
+        username=username, link_id="link-1", scopes=frozenset({"connectors"}), device_name="Test Mac"
+    )
+    app.dependency_overrides[mcp_proxy.DesktopDep.__metadata__[0].dependency] = lambda: principal
+    return TestClient(app)
+
+
+def _approve(
+    mac: TestClient, connection_id: str, tool: str = "add", arguments: Any = None, chat: str = "chat-1"
+) -> dict[str, str]:
+    """Get one approval, as the Mac app does after a click.
+
+    Args:
+        mac: The Mac's client.
+        connection_id: Connection id.
+        tool: The tool name.
+        arguments: The arguments that the person saw; by default ``_ADD``.
+        chat: The chat id.
+
+    Returns:
+        The headers of the approved call.
+    """
+    answer = mac.post(
+        f"/desktop/v1/connectors/{connection_id}/approvals",
+        json={
+            "conversation_id": chat,
+            "tool": tool,
+            "arguments_hash": arguments_hash(_ADD if arguments is None else arguments),
+        },
+    )
+    assert answer.status_code == 200, answer.text
+    return {APPROVAL_HEADER: answer.json()["approval"], CHAT_HEADER: chat}
+
+
+def _asking_connection(api: TestClient, server: OAuthServerState) -> str:
+    """Connect the test server with every tool set to ask first.
+
+    Args:
+        api: The client.
+        server: The test server.
+
+    Returns:
+        The connection id.
+    """
+    connection_id = _connect(api, server)
+    api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"add": "prompt", "whoami": "approve"}})
+    return connection_id
+
+
+@pytest.mark.parametrize(
+    ("change", "works"),
+    [
+        ({}, True),
+        ({"secret": "another-value"}, False),
+        ({"username": "bob"}, False),
+        ({"conversation_id": "chat-2"}, False),
+        ({"connection_id": "c-2"}, False),
+        ({"tool": "whoami"}, False),
+        ({"arguments": {"a": 2, "b": 4}}, False),
+        ({"arguments": {"a": 2, "b": 3, "c": 1}}, False),
+        ({"arguments": {"a": 2, "b": "3"}}, False),
+        ({"arguments": None}, False),
+        ({"arguments": {"b": 3, "a": 2}}, True),
+    ],
+    ids=[
+        "same",
+        "secret",
+        "user",
+        "chat",
+        "connection",
+        "tool",
+        "value",
+        "extra-argument",
+        "type",
+        "no-arguments",
+        "key-order",
+    ],
+)
+def test_an_approval_is_bound_to_every_field_and_works_once(
+    connections: Any,  # noqa: F811
+    change: dict[str, Any],
+    works: bool,
+) -> None:
+    """Any changed field refuses the call and leaves the approval for the right call, which can use it once."""
+    right: dict[str, Any] = {
+        "username": "alice",
+        "conversation_id": "chat-1",
+        "connection_id": "c-1",
+        "tool": "add",
+        "arguments": _ADD,
+    }
+    right["secret"] = mcp_call_approvals.issue("alice", "chat-1", "c-1", "add", arguments_hash(_ADD))
+
+    assert mcp_call_approvals.consume(**{**right, **change}) is works
+    assert mcp_call_approvals.consume(**right) is not works
+    assert not mcp_call_approvals.consume(**right)
+
+
+def test_an_approval_expires_and_is_stored_only_as_a_hash(connections: Any) -> None:  # noqa: F811
+    """An approval past its time does not work, and the next approval removes its row."""
+    fields = ("alice", "chat-1", "c-1", "add")
+    secret = mcp_call_approvals.issue(*fields, arguments_hash(_ADD))
+    with Session(connections) as session:
+        row = session.query(McpCallApprovalModel).one()
+        assert secret not in {str(getattr(row, column.name)) for column in McpCallApprovalModel.__table__.columns}
+        assert as_utc(row.expires_at) <= datetime.now(UTC) + timedelta(seconds=60)
+        row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        session.commit()
+
+    assert not mcp_call_approvals.consume(secret, *fields, _ADD)
+    mcp_call_approvals.issue(*fields, arguments_hash(_ADD))
+    with Session(connections) as session:
+        assert session.query(McpCallApprovalModel).count() == 1
+
+
+def test_a_tool_named_like_the_connection_default_takes_no_approval(connections: Any) -> None:  # noqa: F811
+    """No click can run a tool named ``*``."""
+    secret = mcp_call_approvals.issue("alice", "chat-1", "c-1", "*", arguments_hash({}))
+
+    assert not mcp_call_approvals.consume(secret, "alice", "chat-1", "c-1", "*", {})
+
+
+def test_only_one_of_parallel_uses_of_an_approval_passes(connections: Any) -> None:  # noqa: F811
+    """Of eight uses that arrive together, one passes."""
+    fields = ("alice", "chat-1", "c-1", "add")
+    start = threading.Barrier(8)
+
+    def use(secret: str) -> bool:
+        """Use the approval at the same time as the others.
+
+        Args:
+            secret: The approval.
+
+        Returns:
+            Whether this use passed.
+        """
+        start.wait(5)
+        return mcp_call_approvals.consume(secret, *fields, _ADD)
+
+    with ThreadPoolExecutor(8) as pool:
+        for _ in range(5):
+            secret = mcp_call_approvals.issue(*fields, arguments_hash(_ADD))
+            assert list(pool.map(use, [secret] * 8)).count(True) == 1
+
+
+@pytest.mark.parametrize("change", ["none", "arguments", "chat", "tool", "second-use", "not-a-mac", "no-chat"])
+def test_the_proxy_runs_an_approved_call_only_as_it_was_approved(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    caplog: pytest.LogCaptureFixture,
+    change: str,
+) -> None:
+    """A tool that asks runs with its approval; any other call reads as one that needs an approval."""
+    caplog.set_level(logging.DEBUG)
+    connection_id = _asking_connection(api, oauth_server)
+    mac = _mac()
+    headers = _approve(mac, connection_id)
+    secret = headers[APPROVAL_HEADER]
+    params: dict[str, Any] = {"name": "add", "arguments": _ADD}
+    if change == "arguments":
+        params["arguments"] = {"a": 2, "b": 4}
+    elif change == "chat":
+        headers[CHAT_HEADER] = "chat-2"
+    elif change == "tool":
+        params = {"name": "whoami", "arguments": {}}
+    elif change == "no-chat":
+        del headers[CHAT_HEADER]
+    elif change == "second-use":
+        mac.post(f"/v1/mcp/{connection_id}", json=_rpc("tools/call", params), headers=headers)
+        oauth_server.mcp_methods.clear()
+
+    caller = api if change == "not-a-mac" else mac
+    answer = caller.post(f"/v1/mcp/{connection_id}", json=_rpc("tools/call", params), headers=headers)
+
+    if change == "none":
+        assert answer.json()["result"] == {"content": [{"type": "text", "text": "5"}], "isError": False}
+        assert oauth_server.mcp_methods.count("tools/call") == 1
+    else:
+        assert "approval" in _approval_result(answer.json())
+        assert "tools/call" not in oauth_server.mcp_methods
+    assert secret not in answer.text
+    assert secret not in caplog.text
+
+
+def test_an_approval_runs_an_auto_tool_that_its_server_does_not_mark_as_safe(
+    api: TestClient,
+    connections: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The click also covers the annotation check, and a call with no approval still meets it."""
+    _link_provider(connections, monkeypatch, "kaggle")
+    connection_id = _dataset_row(connections, "kaggle")
+    monkeypatch.setattr(mcp_proxy, "unattended_tool_refusal", lambda *_args: ("auto", "Not marked as safe."))
+    mac = _mac()
+    message = _rpc("tools/call", {"name": "dataset_read", "arguments": {"ref": "a"}})
+
+    refused = _call(mac, connection_id, message)
+    headers = _approve(mac, connection_id, "dataset_read", {"ref": "a"})
+    ran = mac.post(f"/v1/mcp/{connection_id}", json=message, headers=headers).json()
+
+    assert _approval_result(refused)
+    assert ran["result"]["isError"] is False
+
+
+def test_a_disabled_connection_takes_no_approval(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
+    """A connection that is off gives no approval, and an approval from before does not open it."""
+    connection_id = _asking_connection(api, oauth_server)
+    mac = _mac()
+    headers = _approve(mac, connection_id)
+    api.patch(f"/mcp/connections/{connection_id}", json={"enabled": False})
+
+    issued = mac.post(
+        f"/desktop/v1/connectors/{connection_id}/approvals",
+        json={"conversation_id": "chat-1", "tool": "add", "arguments_hash": arguments_hash(_ADD)},
+    )
+    called = mac.post(
+        f"/v1/mcp/{connection_id}", json=_rpc("tools/call", {"name": "add", "arguments": _ADD}), headers=headers
+    )
+
+    assert (issued.status_code, issued.json()["code"]) == (409, "mcp_connection.disabled")
+    assert called.json()["error"]["data"] == {"reason": "disabled"}
+    assert "tools/call" not in oauth_server.mcp_methods
+
+
+def test_another_account_gets_no_approval_for_a_connection(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
+    """Bob's Mac cannot approve a call on the test user's connection."""
+    connection_id = _asking_connection(api, oauth_server)
+
+    answer = _mac("bob").post(
+        f"/desktop/v1/connectors/{connection_id}/approvals",
+        json={"conversation_id": "chat-1", "tool": "add", "arguments_hash": arguments_hash(_ADD)},
+    )
+
+    assert (answer.status_code, answer.json()["code"]) == (404, "mcp_connection.not_found")
+
+
+def test_only_a_desktop_token_with_the_connectors_scope_gets_an_approval(harness: Any) -> None:  # noqa: F811
+    """A web session, no token and a Mac token without ``connectors`` cannot approve; the right token can ask."""
+    client, engine, _ = harness
+    client.app.include_router(mcp_proxy.create_mcp_proxy_router())
+    configure_mcp_connections(engine)
+    path = f"/desktop/v1/connectors/{UNKNOWN_ID}/approvals"
+    body = {"conversation_id": "chat-1", "tool": "add", "arguments_hash": arguments_hash(_ADD)}
+    try:
+        session = client.post(path, json=body)
+        without = _link(client, scope="identity sync")
+        scoped = _link(client, scope="identity connectors")
+        refused = client.post(path, json=body, headers=_bearer(without["access_token"]))
+        allowed = client.post(path, json=body, headers=_bearer(scoped["access_token"]))
+    finally:
+        configure_mcp_connections(None)
+
+    assert (session.status_code, _code(session)) == (401, "auth.missing_token")
+    assert refused.status_code == 403
+    assert (allowed.status_code, _code(allowed)) == (404, "mcp_connection.not_found")
+
+
+async def test_a_click_in_a_mac_chat_runs_the_call_on_the_server(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Mac's hash and headers match what hosted checks, from the card to the server's answer."""
+    connection_id = _asking_connection(api, oauth_server)
+    mac = _mac()
+
+    class _Wire:
+        """Send a Mac broker's messages to the hosted app of this test."""
+
+        def __init__(self, url: str, **options: Any) -> None:
+            """Keep the path and the headers.
+
+            Args:
+                url: The proxy URL.
+                **options: The broker options.
+            """
+            self.path = urlsplit(url).path
+            self.headers = options.get("headers") or {}
+            self._tool_names: set[str] | None = None
+
+        def dispatch(self, body: dict[str, Any]) -> ModelHTTPResult:
+            """Post one message.
+
+            Args:
+                body: The JSON-RPC message.
+
+            Returns:
+                Hosted's answer.
+            """
+            answer = mac.post(self.path, json=body, headers=self.headers)
+            return ModelHTTPResult(answer.status_code, "application/json", answer.content)
+
+    def hosted(_engine: Any, _username: str, method: str, path: str, body: Any) -> Any:
+        """Call a hosted route with the Mac's token.
+
+        Args:
+            _engine: Ignored.
+            _username: Ignored.
+            method: The HTTP verb.
+            path: The path.
+            body: The JSON body.
+
+        Returns:
+            The JSON answer.
+        """
+        return mac.request(method, path, json=body).json()
+
+    rows = [
+        {
+            "id": connection_id,
+            "name": "tracker",
+            "status": "connected",
+            "enabled": True,
+            "tool_approvals": {"add": "prompt"},
+        }
+    ]
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "hosted_api_url", "https://api.hosted.example")
+    monkeypatch.setattr(mcp_connector_tools, "McpToolsBroker", _Wire)
+    monkeypatch.setattr(mcp_connector_tools, "linked_providers", lambda engine, username: frozenset())
+    monkeypatch.setattr(mcp_connector_tools.hosted_link, "hosted_request", hosted)
+    monkeypatch.setattr(mcp_connector_tools.hosted_link, "mcp_connections", lambda engine, username: rows)
+    toolset = await mcp_connector_tools.account_connector_tools(None, TEST_USER.username, "chat-1")
+    add = next(tool for tool in toolset.tools if tool.name == "tracker__add")
+
+    with pytest.raises(RuntimeError, match="approval_required"):
+        await add.func(**_ADD)
+    assert "tools/call" not in oauth_server.mcp_methods
+    token = mcp_connector_tools.approved_tool.set("tracker__add")
+    try:
+        assert await add.func(**_ADD) == "5"
+    finally:
+        mcp_connector_tools.approved_tool.reset(token)
+    assert oauth_server.mcp_methods.count("tools/call") == 1
