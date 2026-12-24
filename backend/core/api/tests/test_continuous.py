@@ -9,7 +9,7 @@ import os
 import re
 import threading
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -53,9 +53,10 @@ from core.storage.models import (
     JobModel,
     ScheduleRunModel,
     SetupBillingPreferenceModel,
+    UserModel,
 )
 from core.worker import continuous
-from core.worker.schedule_core import start_lease, take_lease
+from core.worker.schedule_core import lock_account, next_room, record_run, start_lease, take_lease
 
 # The same local server as the chat schedule tests; the races below also run there.
 _PG = os.environ.get("SKYNET_SCHEDULE_TEST_DB_URL")
@@ -2821,6 +2822,24 @@ def test_a_slow_worker_cannot_take_over_a_start_it_did_not_see(env: _Env) -> Non
         assert start_lease(session, ContinuousCycleModel, claimed, newest, length, third)
 
 
+def test_only_the_worker_with_the_lease_starts_a_run(env: _Env) -> None:
+    """The lease alone keeps a second worker out, also when nothing else about the row changed.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env))
+    now, length = _due(env), continuous.CYCLE_LEASE
+    [(claimed, first)] = continuous._claim_due(env.store.engine, now)
+    with Session(env.store.engine) as session, session.begin():
+        # This worker read the row while it was still free.
+        assert take_lease(session, ContinuousCycleModel, claimed, None, length, now) is None
+        second = take_lease(session, ContinuousCycleModel, claimed, first, length, now + length)
+        assert second is not None
+        assert not start_lease(session, ContinuousCycleModel, claimed, first, length, now + length)
+        assert start_lease(session, ContinuousCycleModel, claimed, second, length, now + length)
+
+
 def test_a_pause_during_the_claim_stops_the_check(env: _Env) -> None:
     """A plan paused after a worker read it as due is not claimed, and stays without a next check.
 
@@ -3276,6 +3295,57 @@ def test_two_workers_at_once_give_the_last_place_of_the_hour_once(env: _Env) -> 
 
     assert len(claimed) == 1
     assert len(env.cycles()) == 1
+
+
+@pytest.mark.parametrize("store", ["postgres"], indirect=True)
+def test_a_check_and_a_chat_run_do_not_share_the_last_place_of_the_hour(env: _Env) -> None:
+    """A scheduled chat of the account starts right after the check counted the hour: only one of them fits.
+
+    Args:
+        env: Test environment.
+    """
+    with Session(env.store.engine) as session, session.begin():
+        # The row that both kinds of run lock.
+        session.add(UserModel(email="alice", name="alice", password_hash="x"))
+    _enable(env, _incumbent(env), schedule=DAILY)
+    now = _due(env)
+    _fill_hour(env, 99, "schedule", now - timedelta(minutes=1))
+    chat_runs: list[Future[bool]] = []
+
+    def start_chat_run() -> bool:
+        """Take a place of the hour the way a scheduled chat does.
+
+        Returns:
+            Whether there was one.
+        """
+        with Session(env.store.engine) as session, session.begin():
+            lock_account(session, "alice")
+            if next_room(session, "alice", now) is not None:
+                return False
+            record_run(session, "alice", "chat", "schedule", now)
+            return True
+
+    def after(_connection: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        """Start the chat run after the check's count, and give it time to end if nothing holds it.
+
+        Args:
+            _connection: Not used.
+            _cursor: Not used.
+            statement: The SQL.
+            *_rest: Not used.
+        """
+        if chat_runs or not re.search(r"SELECT schedule_runs\.created_at", statement):
+            return
+        chat_runs.append(pool.submit(start_chat_run))
+        wait(chat_runs, timeout=1)
+
+    event.listen(env.store.engine, "after_cursor_execute", after)
+    try:
+        with ThreadPoolExecutor(1) as pool:
+            claimed = continuous._claim_due(env.store.engine, now)
+    finally:
+        event.remove(env.store.engine, "after_cursor_execute", after)
+    assert (len(claimed), [run.result() for run in chat_runs]) == (1, [False])
 
 
 @pytest.mark.parametrize("reason", ["funds", "allowance"])
