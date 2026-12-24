@@ -211,7 +211,7 @@ void test("the card says what runs, how often, when, and when it ends", async ()
 
 void test("a refusal shows no schedule card", async () => {
   const { container, unmount } = await mount(<ScheduleCard call={call({ error: "no" })} />);
-  assert.equal(toggle(container), undefined);
+  assert.ok(!toggle(container));
   await unmount();
 });
 
@@ -258,7 +258,7 @@ void test("a turn that a schedule started is labelled and is not the user's mess
     <UserBubble content="Check the build" scheduled={{ title: "Build check" }} editable />,
   );
   assert.ok(container.textContent?.includes("Scheduled: Build check"));
-  assert.equal(button(container, "Edit"), undefined);
+  assert.ok(!button(container, "Edit"));
   await unmount();
 });
 
@@ -539,7 +539,7 @@ void test("a finished one-time run takes a new time, and nothing but one", async
   await refreshSchedules("local");
   const { container, unmount } = await mount(<ScheduleCard call={call({ schedule: once })} />);
   await click(button(container, "Edit"));
-  assert.equal(container.querySelector("[role=combobox][aria-label='Schedule']"), null);
+  assert.ok(!container.querySelector("[role=combobox][aria-label='Schedule']"));
   await click(button(container, "Save schedule"));
   assert.equal(sent[0]?.path, "/chat-schedules/s1/schedule");
   const body = sent[0]?.body as { frequency: string; extra: string[] };

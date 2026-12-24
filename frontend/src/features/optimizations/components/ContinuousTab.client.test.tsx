@@ -60,7 +60,6 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
   buildActiveCatalog("en");
 
-
 registerHooks({
   load(url, context, nextLoad) {
     if (url.endsWith(".css")) return { format: "module", source: "export {};", shortCircuit: true };
@@ -191,7 +190,7 @@ void test("a finished one-time plan says Completed and can take a new time or ru
   });
   assert.match(container.textContent ?? "", /Completed/);
   assert.doesNotMatch(container.textContent ?? "", /Did not start/);
-  assert.equal(container.querySelector("[role=switch]"), null);
+  assert.ok(!container.querySelector("[role=switch]"));
   assert.ok(button(container, "Run now"));
   assert.ok(button(container, "Edit"));
   await unmount();
@@ -206,6 +205,6 @@ void test("a plan whose first run failed still says that it did not start", asyn
     upcoming_checks: [],
   });
   assert.match(container.textContent ?? "", /Did not start/);
-  assert.equal(button(container, "Run now"), undefined);
+  assert.ok(!button(container, "Run now"));
   await unmount();
 });
