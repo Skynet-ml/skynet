@@ -25,6 +25,7 @@ under which its own run may start, and applies the result to its own row.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any, TypeVar, cast
 from uuid import uuid4
@@ -54,6 +55,8 @@ RUN_NOW_PER_SCHEDULE = 30
 RUN_NOW_PER_ACCOUNT = 100
 _HOUR = timedelta(hours=1)
 _HISTORY_LIFE = timedelta(days=30)
+# A time missed longer ago than this is not caught up.
+MISSED_LIFE = timedelta(days=7)
 
 
 def lock_account(session: Session, username: str) -> None:
@@ -138,6 +141,44 @@ def record_run(
     row = ScheduleRunModel(username=username, schedule_id=schedule_id, trigger=trigger, token=token, created_at=now)
     session.add(row)
     return row
+
+
+def count_manual(session: Session, username: str, schedule_id: str, trigger: str, now: datetime) -> bool:
+    """Count one start by hand, unless the hour has no room for it.
+
+    Args:
+        session: The open session, which locks no owner or schedule row after this.
+        username: The account.
+        schedule_id: The schedule.
+        trigger: ``manual`` or ``rerun``.
+        now: The current time.
+
+    Returns:
+        False at the hourly limit of the schedule or of the account; nothing is counted then.
+    """
+    lock_account(session, username)
+    if not may_run_now(session, username, schedule_id, now):
+        return False
+    record_run(session, username, schedule_id, trigger, now)
+    return True
+
+
+def missed_too_long(due: datetime, next_slot: Callable[[datetime], datetime | None], now: datetime) -> bool:
+    """Tell whether even the latest missed time of a schedule is too old to catch up.
+
+    Args:
+        due: The time that waits.
+        next_slot: Returns the schedule's first time after a moment, or ``None``.
+        now: The current time.
+
+    Returns:
+        True when no time of the last seven days waits.
+    """
+    oldest = now - MISSED_LIFE
+    if as_utc(due) >= oldest:
+        return False
+    later = next_slot(oldest)
+    return later is None or later > now
 
 
 def write_if(session: Session, model: type[Any], row_id: str, *conditions: ColumnElement[bool], **values: Any) -> bool:

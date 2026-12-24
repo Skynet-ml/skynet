@@ -51,6 +51,7 @@ from core.storage.models import (
     ContinuousPlanModel,
     ExecutionBudgetModel,
     JobModel,
+    ScheduleRunModel,
     SetupBillingPreferenceModel,
 )
 from core.worker import continuous
@@ -1035,8 +1036,8 @@ def test_check_waits_while_a_cycle_runs_or_awaits_review(env: _Env) -> None:
     assert (third.status, third.detail_code) == ("skipped", "continuous.skip_review_pending")
 
 
-def test_allowance_exhaustion_pauses_and_rollover_keeps_history(env: _Env) -> None:
-    """A spent allowance pauses paid work; the next month resumes it and keeps every record.
+def test_a_spent_allowance_refuses_the_run_and_rollover_keeps_history(env: _Env) -> None:
+    """A spent allowance starts no paid work; the next month does again, and every record stays.
 
     Args:
         env: Test environment.
@@ -1058,7 +1059,7 @@ def test_allowance_exhaustion_pauses_and_rollover_keeps_history(env: _Env) -> No
     jobs_before = env.count(JobModel)
     env.sweep(october + timedelta(days=5, seconds=1))
     plan = env.plan()
-    assert (plan.status, plan.pause_reason) == ("paused", "allowance")
+    assert (plan.status, plan.pause_reason) == ("active", None)
     assert env.cycles()[-1].detail_code == "continuous.paused_allowance"
     assert env.count(JobModel) == jobs_before
 
@@ -1203,8 +1204,8 @@ def test_rollover_never_resumes_a_user_pause(env: _Env) -> None:
     assert env.count(JobModel) == jobs_before
 
 
-def test_wallet_exhaustion_pauses_without_buying_credit(env: _Env) -> None:
-    """An empty wallet pauses paid work and the balance is never topped up.
+def test_an_empty_wallet_refuses_the_run_and_the_next_check_tries_again(env: _Env) -> None:
+    """An empty wallet starts no paid work and is never topped up; with credit the next check runs.
 
     Args:
         env: Test environment.
@@ -1216,10 +1217,14 @@ def test_wallet_exhaustion_pauses_without_buying_credit(env: _Env) -> None:
     jobs_before = env.count(JobModel)
     env.sweep(_due(env))
     plan = env.plan()
-    assert (plan.status, plan.pause_reason) == ("paused", "funds")
+    assert (plan.status, plan.pause_reason) == ("active", None)
     assert env.cycles()[-1].detail_code == "continuous.paused_funds"
     assert env.count(JobModel) == jobs_before
     assert env.balance() == 5
+
+    env.set_balance(BALANCE)
+    env.sweep(_due(env))
+    assert env.cycles()[-1].status == "optimizing"
 
 
 @pytest.mark.parametrize(
@@ -1670,8 +1675,8 @@ def test_a_refused_preflight_counts_its_charge_toward_the_monthly_limit(env: _En
         assert continuous.month_committed(session, env.plan(), cycle.month) >= 3
 
 
-def test_a_refused_run_for_funds_pauses_and_keeps_its_charge(env: _Env) -> None:
-    """A run refused for funds pauses the plan for funds and still records what its preflight billed.
+def test_a_refused_run_for_funds_keeps_its_charge(env: _Env) -> None:
+    """A run refused for funds leaves the plan active and still records what its preflight billed.
 
     Args:
         env: Test environment.
@@ -1684,7 +1689,7 @@ def test_a_refused_run_for_funds_pauses_and_keeps_its_charge(env: _Env) -> None:
 
     [cycle] = env.cycles()
     assert (cycle.status, cycle.detail_code, cycle.spent_cents) == ("paused", "continuous.paused_funds", 4)
-    assert (env.plan().status, env.plan().pause_reason) == ("paused", "funds")
+    assert (env.plan().status, env.plan().pause_reason) == ("active", None)
 
 
 def test_a_deleted_incumbent_fails_the_cycle_without_wedging_the_plan(env: _Env) -> None:
@@ -2305,41 +2310,44 @@ def test_a_check_claimed_before_leases_had_tokens_is_tried_again(env: _Env) -> N
     assert cycle.status == "optimizing"
 
 
-def test_failing_checks_in_a_row_pause_the_plan_until_resumed(env: _Env) -> None:
-    """Runs that keep being refused pause the plan after a few checks instead of failing forever.
+def test_failing_checks_never_pause_the_plan(env: _Env) -> None:
+    """A refused run shows its reason in the history, and the next check runs as usual.
 
     Args:
         env: Test environment.
     """
-    source_id = _incumbent(env)
-    plan = _enable(env, source_id, schedule=DAILY)
+    plan = _enable(env, _incumbent(env), schedule=DAILY)
     env.better()
     _refuse_after_charging(env, "submission.validation_failed", 0)
-    for _ in range(continuous.FAILURE_STREAK):
+    for _ in range(5):
         env.sweep(_due(env))
 
-    current = env.plan()
-    assert (current.status, current.pause_reason, current.next_check_at) == ("paused", "failing", None)
-    assert [c.status for c in env.cycles()] == ["failed"] * continuous.FAILURE_STREAK
+    current = env.client.get(f"/optimizations/{plan['source_optimization_id']}/continuous").json()["plan"]
+    assert (current["status"], current["pause_reason"]) == ("active", None)
+    assert [(c["status"], c["detail_code"]) for c in current["cycles"]] == [("failed", "continuous.run_rejected")] * 5
+    assert all(c["detail_params"]["reason"] for c in current["cycles"])
+
+
+def test_a_plan_that_paused_for_failures_before_waits_for_resume(env: _Env) -> None:
+    """The update starts no check of a plan that an earlier version paused.
+
+    Args:
+        env: Test environment.
+    """
+    plan = _enable(env, _incumbent(env), schedule=DAILY)
+    env.edit_plan(status="paused", pause_reason="failing", next_check_at=None)
     assert env.sweep(datetime.now(UTC) + timedelta(days=30)) == []
+    assert (env.plan().status, env.plan().pause_reason) == ("paused", "failing")
 
     resumed = env.client.post(f"/continuous/{plan['id']}/resume").json()
     assert (resumed["status"], resumed["pause_reason"]) == ("active", None)
     assert resumed["next_check_at"] is not None
 
-    # The test's clock ran ahead, so the old checks move out of the slots that come again.
-    for day, cycle in enumerate(env.cycles(), start=1):
-        env.edit_cycle(cycle.id, slot=f"2020-01-0{day}T09:00")
-    # Resume starts a new count, as it does for a chat schedule.
-    for status in ("active", "active", "paused"):
-        env.sweep(_due(env))
-        assert env.plan().status == status
 
-
-def test_an_old_plan_with_a_run_budget_below_one_lease_stops_after_a_streak(
+def test_an_old_plan_with_a_run_budget_below_one_lease_fails_each_check_for_free(
     env: _Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A plan enabled before the lease floor fails each check for free, then pauses as failing (SKY-923).
+    """A plan enabled before the lease floor fails each check for free (SKY-923).
 
     Args:
         env: Test environment.
@@ -2351,18 +2359,14 @@ def test_an_old_plan_with_a_run_budget_below_one_lease_stops_after_a_streak(
     monkeypatch.setattr(execution_budgets, "CHUNK_CENTS", budgets.CHUNK_CENTS)
     env.better()
     jobs, run_budgets = env.count(JobModel), env.count(ExecutionBudgetModel)
-    for _ in range(continuous.FAILURE_STREAK):
+    for _ in range(4):
         env.sweep(_due(env))
 
-    current = env.plan()
     cycles = env.cycles()
-    assert (current.status, current.pause_reason, current.next_check_at) == ("paused", "failing", None)
-    assert [(c.status, c.detail_code) for c in cycles] == [
-        ("failed", "continuous.run_rejected")
-    ] * continuous.FAILURE_STREAK
+    assert env.plan().status == "active"
+    assert [(c.status, c.detail_code) for c in cycles] == [("failed", "continuous.run_rejected")] * 4
     assert all("below the minimum" in c.detail_params["reason"] for c in cycles)
     assert (env.count(JobModel), env.count(ExecutionBudgetModel)) == (jobs, run_budgets)
-    assert env.sweep(datetime.now(UTC) + timedelta(days=30)) == []
 
 
 def test_a_waiting_check_is_reported_as_busy(env: _Env) -> None:
@@ -2824,22 +2828,22 @@ def test_a_pause_during_the_claim_stops_the_check(env: _Env) -> None:
         env: Test environment.
     """
     _enable(env, _incumbent(env))
-    now, following = _due(env), continuous.next_check_after
+    now, write_if = _due(env), continuous.write_if
 
-    def paused_meanwhile(plan: ContinuousPlanModel, at: datetime) -> datetime:
-        """Pause the plan while the worker works out its next check.
+    def paused_meanwhile(*args: Any, **values: Any) -> bool:
+        """Pause the plan right before the worker takes it.
 
         Args:
-            plan: The plan the worker read.
-            at: The worker's time.
+            *args: The write's arguments.
+            **values: The write's values.
 
         Returns:
-            The next check the worker works out.
+            Whether the worker got the plan.
         """
         env.edit_plan(status="paused", pause_reason="user", next_check_at=None)
-        return following(plan, at)
+        return write_if(*args, **values)
 
-    env.monkeypatch.setattr(continuous, "next_check_after", paused_meanwhile)
+    env.monkeypatch.setattr(continuous, "write_if", paused_meanwhile)
     assert continuous._claim_due(env.store.engine, now) == []
     assert (env.cycles(), env.plan().next_check_at) == ([], None)
 
@@ -2898,7 +2902,9 @@ def test_a_pause_or_delete_before_the_start_stops_the_check(env: _Env, action: s
 
 
 @pytest.mark.parametrize("store", ["postgres"], indirect=True)
-@pytest.mark.parametrize("step", ["start", "take over", "record", "finish", "pause", "resume", "schedule", "delete"])
+@pytest.mark.parametrize(
+    "step", ["start", "take over", "record", "finish", "pause", "resume", "schedule", "run", "delete"]
+)
 def test_every_change_of_a_check_locks_its_plan_first(env: _Env, step: str) -> None:
     """While someone holds the plan, no step holds the check, so two of them never wait for each other.
 
@@ -2927,6 +2933,7 @@ def test_every_change_of_a_check_locks_its_plan_first(env: _Env, step: str) -> N
         "pause": lambda: env.client.post(f"{path}/pause"),
         "resume": lambda: env.client.post(f"{path}/resume"),
         "schedule": lambda: env.client.put(f"{path}/schedule", json=DAILY),
+        "run": lambda: env.client.post(f"{path}/run"),
         "delete": lambda: env.client.delete(path),
     }
     with ThreadPoolExecutor(1) as pool:
@@ -2956,7 +2963,7 @@ def test_the_lease_migration_keeps_existing_plans_and_checks(env: _Env) -> None:
     assert spec.loader is not None
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
-    added = {"continuous_plans": {"resumed_at"}, "continuous_cycles": {"lease_token", "started_at"}}
+    added = {"continuous_plans": set(), "continuous_cycles": {"lease_token", "started_at"}}
 
     def rows(connection: Any, table: str) -> list[dict[str, Any]]:
         """Read a table without the new columns.
@@ -3065,3 +3072,264 @@ def test_a_worker_and_the_owner_lock_the_plan_before_its_check(
     finally:
         event.remove(env.store.engine, "after_cursor_execute", after)
     assert len(paused) == 2
+
+
+def _fill_hour(env: _Env, count: int, trigger: str, at: datetime, schedule_id: str = "other") -> None:
+    """Record runs that count for alice's hourly limits.
+
+    Args:
+        env: Test environment.
+        count: How many.
+        trigger: What started them.
+        at: When they started.
+        schedule_id: The schedule they belong to.
+    """
+    with Session(env.store.engine) as session:
+        session.add_all(
+            ScheduleRunModel(username="alice", schedule_id=schedule_id, trigger=trigger, created_at=at)
+            for _ in range(count)
+        )
+        session.commit()
+
+
+def test_a_check_over_the_hourly_limit_waits_until_the_hour_has_room(env: _Env) -> None:
+    """The 101st scheduled run of an hour is not lost; it starts when the oldest one is an hour old.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env), schedule=DAILY)
+    env.better()
+    now = _due(env)
+    first = now - timedelta(minutes=20)
+    _fill_hour(env, 100, "schedule", first)
+
+    assert env.sweep(now) == []
+    assert (env.cycles(), env.plan().status) == ([], "active")
+    room = _due(env)
+    assert timedelta(0) <= room - (first + timedelta(hours=1)) <= timedelta(seconds=2)
+
+    env.sweep(room)
+    assert [cycle.status for cycle in env.cycles()] == ["optimizing"]
+
+
+def test_the_desktop_app_has_no_hourly_limit(env: _Env) -> None:
+    """On the user's own computer a full hour holds nothing back.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env), schedule=DAILY)
+    now = _due(env)
+    _fill_hour(env, 100, "schedule", now)
+    env.monkeypatch.setattr(continuous.settings, "local_mode", True)
+    assert len(continuous._claim_due(env.store.engine, now)) == 1
+
+
+@pytest.mark.parametrize("store", ["postgres"], indirect=True)
+def test_two_workers_at_once_give_the_last_place_of_the_hour_once(env: _Env) -> None:
+    """Two plans of one account are due together and one place is left: one check starts, one waits.
+
+    Args:
+        env: Test environment.
+    """
+    for name in ("first", "second"):
+        _enable(env, _incumbent(env, name=name), schedule=DAILY)
+    with Session(env.store.engine) as session:
+        now = max(at for at in session.scalars(select(ContinuousPlanModel.next_check_at)) if at)
+    now += timedelta(seconds=1)
+    _fill_hour(env, 99, "schedule", now - timedelta(minutes=1))
+
+    claimed = [item for items in _race(4, lambda: continuous._claim_due(env.store.engine, now)) for item in items]
+
+    assert len(claimed) == 1
+    assert len(env.cycles()) == 1
+
+
+@pytest.mark.parametrize("reason", ["funds", "allowance"])
+def test_a_plan_an_earlier_version_paused_for_money_recovers_by_itself(env: _Env, reason: str) -> None:
+    """The next check of a plan stored as paused for money runs, and the plan is active again.
+
+    Args:
+        env: Test environment.
+        reason: The stored pause.
+    """
+    _enable(env, _incumbent(env), schedule=DAILY)
+    env.better()
+    env.edit_plan(status="paused", pause_reason=reason)
+    env.sweep(_due(env))
+    assert (env.plan().status, env.plan().pause_reason) == ("active", None)
+    assert [cycle.status for cycle in env.cycles()] == ["optimizing"]
+
+
+@pytest.mark.parametrize(("late", "status"), [(6, "optimizing"), (9, "skipped")])
+def test_a_missed_check_is_caught_up_for_seven_days(env: _Env, late: int, status: str) -> None:
+    """After a long stop only the latest missed check runs, and none that is older than a week.
+
+    Args:
+        env: Test environment.
+        late: Days after the missed check.
+        status: What the history shows for it.
+    """
+    plan = _enable(env, _incumbent(env), schedule={**WEEKLY, "every": 4})
+    env.better()
+    now = _due(env) + timedelta(days=late)
+    env.sweep(now)
+
+    [cycle] = env.cycles()
+    assert cycle.status == status
+    assert cycle.detail_code == ("continuous.skip_missed" if status == "skipped" else cycle.detail_code)
+    assert _due(env) > now
+    shown = env.client.get(f"/optimizations/{plan['source_optimization_id']}/continuous").json()["plan"]["cycles"]
+    assert [item["id"] for item in shown] == [cycle.id]
+
+
+def _once(at: datetime) -> dict[str, Any]:
+    """Return a rule with one run.
+
+    Args:
+        at: When it runs, in UTC.
+
+    Returns:
+        The rule.
+    """
+    return {"frequency": "once", "time": "09:00", "timezone": "UTC", "extra": [at.strftime("%Y-%m-%dT%H:%M")]}
+
+
+def test_a_one_time_plan_completes_and_starts_again_with_a_new_time(env: _Env) -> None:
+    """A single check runs once; only a new time or Run now starts it again.
+
+    Args:
+        env: Test environment.
+    """
+    today = datetime.now(UTC)
+    plan = _enable(env, _incumbent(env), schedule=_once(today + timedelta(days=2)))
+    env.sweep(_due(env))
+    assert (env.plan().status, env.plan().pause_reason, env.plan().next_check_at) == ("ended", "completed", None)
+    assert len(env.cycles()) == 1
+    assert env.sweep(today + timedelta(days=60)) == []
+
+    path = f"/continuous/{plan['id']}"
+    refused = env.client.put(f"{path}/schedule", json=_once(today - timedelta(days=1)))
+    assert (refused.status_code, env.plan().status) == (422, "ended")
+
+    changed = env.client.put(f"{path}/schedule", json=_once(today + timedelta(days=5)))
+    assert (changed.status_code, changed.json()["status"], changed.json()["pause_reason"]) == (200, "active", None)
+    env.sweep(_due(env))
+    assert (env.plan().status, len(env.cycles())) == ("ended", 2)
+
+
+def test_a_waiting_one_time_plan_checks_once_after_its_first_run(env: _Env) -> None:
+    """The time passed while the first run still worked, so its check comes right after that run."""
+    plan = ContinuousPlanModel(
+        status="waiting", schedule="once", schedule_rule=_once(datetime.now(UTC) - timedelta(hours=1))
+    )
+    now = datetime.now(UTC)
+    continuous.settle_waiting(plan, "success", now)
+    assert (plan.status, plan.next_check_at) == ("active", now)
+
+
+def test_run_now_checks_at_once_and_keeps_the_schedule(env: _Env) -> None:
+    """Run now starts one check; a second one waits for the first, and the next time stays.
+
+    Args:
+        env: Test environment.
+    """
+    plan = _enable(env, _incumbent(env), schedule=DAILY)
+    env.better()
+    planned = env.plan().next_check_at
+    path = f"/continuous/{plan['id']}/run"
+    assert env.client.post(path).status_code == 200
+    busy = env.client.post(path)
+    assert (busy.status_code, busy.json()["code"]) == (409, "continuous.run_busy")
+
+    env.sweep(datetime.now(UTC) + timedelta(seconds=1))
+    assert [cycle.status for cycle in env.cycles()] == ["optimizing"]
+    assert (env.plan().status, env.plan().next_check_at) == ("active", planned)
+
+
+@pytest.mark.parametrize("state", [("paused", "user"), ("ended", "completed")])
+def test_run_now_works_on_a_paused_or_completed_plan(env: _Env, state: tuple[str, str]) -> None:
+    """The one check runs and the plan stays off.
+
+    Args:
+        env: Test environment.
+        state: The plan's status and reason.
+    """
+    plan = _enable(env, _incumbent(env), schedule=DAILY)
+    env.better()
+    env.edit_plan(status=state[0], pause_reason=state[1], next_check_at=None)
+    assert env.client.post(f"/continuous/{plan['id']}/run").status_code == 200
+    env.sweep(datetime.now(UTC) + timedelta(seconds=1))
+    assert [cycle.status for cycle in env.cycles()] == ["optimizing"]
+    assert (env.plan().status, env.plan().pause_reason, env.plan().next_check_at) == (*state, None)
+
+
+def test_run_now_is_refused_for_a_plan_that_never_started(env: _Env) -> None:
+    """A plan whose first run failed has no version to check.
+
+    Args:
+        env: Test environment.
+    """
+    plan = _enable(env, _incumbent(env))
+    env.edit_plan(status="ended", pause_reason="failed", next_check_at=None)
+    answer = env.client.post(f"/continuous/{plan['id']}/run")
+    assert (answer.status_code, answer.json()["code"], env.cycles()) == (409, "continuous.not_eligible", [])
+
+
+@pytest.mark.parametrize(("own", "count"), [(True, 30), (False, 100)])
+@pytest.mark.parametrize("action", ["run", "schedule"])
+def test_run_now_and_a_new_one_time_run_share_the_hourly_limits(env: _Env, own: bool, count: int, action: str) -> None:
+    """The 31st of one schedule and the 101st of the account fail, and nothing changes.
+
+    Args:
+        env: Test environment.
+        own: Whether the earlier runs are of this plan.
+        count: How many fill the limit.
+        action: Run now, or a new time for a completed plan.
+    """
+    plan = _enable(env, _incumbent(env), schedule=_once(datetime.now(UTC) + timedelta(days=1)))
+    env.edit_plan(status="ended", pause_reason="completed", next_check_at=None)
+    _fill_hour(env, count, "rerun" if action == "run" else "manual", datetime.now(UTC), plan["id"] if own else "other")
+    path = f"/continuous/{plan['id']}/{action}"
+    new_time = _once(datetime.now(UTC) + timedelta(days=3))
+    answer = env.client.post(path) if action == "run" else env.client.put(path, json=new_time)
+    assert (answer.status_code, answer.json()["code"]) == (429, "continuous.hour_limit")
+    assert (env.cycles(), env.plan().status) == ([], "ended")
+    assert (env.plan().schedule_rule or {})["extra"] != new_time["extra"]
+
+
+def test_pause_drops_a_run_now_that_did_not_start(env: _Env) -> None:
+    """Pause also stops a check the customer asked for a moment ago, and the history says so.
+
+    Args:
+        env: Test environment.
+    """
+    plan = _enable(env, _incumbent(env))
+    env.better()
+    jobs = env.count(JobModel)
+    env.client.post(f"/continuous/{plan['id']}/run")
+    shown = env.client.post(f"/continuous/{plan['id']}/pause").json()
+    assert [(c["status"], c["detail_code"]) for c in shown["cycles"]] == [("skipped", "continuous.skip_paused")]
+    env.sweep(datetime.now(UTC) + timedelta(minutes=5))
+    assert env.count(JobModel) == jobs
+
+
+def test_a_plan_that_checks_more_than_hourly_keeps_its_times_until_an_edit(env: _Env) -> None:
+    """The one-hour rule holds for new timing only; a stored plan keeps every check it has.
+
+    Args:
+        env: Test environment.
+    """
+    plan = _enable(env, _incumbent(env), schedule=DAILY)
+    day = _due(env).strftime("%Y-%m-%d")
+    close = {**DAILY, "extra": [f"{day}T09:30"]}
+    answer = env.client.put(f"/continuous/{plan['id']}/schedule", json=close)
+    assert (answer.status_code, answer.json()["code"]) == (422, "continuous.invalid_schedule")
+
+    env.edit_plan(schedule_rule={**(env.plan().schedule_rule or {}), "extra": close["extra"]})
+    now = _due(env)
+    env.sweep(now)
+    assert _due(env) - now <= timedelta(minutes=30)
+    env.sweep(_due(env))
+    assert len(env.cycles()) == 2

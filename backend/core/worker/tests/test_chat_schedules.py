@@ -40,7 +40,6 @@ from ..chat_schedules import (
     LEASE,
     LOOP_LIFE,
     MAX_LOOPS_PER_CHAT,
-    MISSED_LIFE,
     ClaimedRun,
     NewSchedule,
     RunResult,
@@ -68,6 +67,7 @@ from ..chat_schedules import (
     wider_mode,
 )
 from ..continuous_schedule import ScheduleRule
+from ..schedule_core import MISSED_LIFE
 
 _USER = "alice@example.com"
 _START = datetime(2027, 3, 1, 8, 0, tzinfo=UTC)

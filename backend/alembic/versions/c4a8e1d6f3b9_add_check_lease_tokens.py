@@ -39,7 +39,6 @@ def upgrade() -> None:
     """Change the tables idempotently."""
     op.execute("ALTER TABLE continuous_cycles ADD COLUMN IF NOT EXISTS lease_token VARCHAR(36)")
     op.execute("ALTER TABLE continuous_cycles ADD COLUMN IF NOT EXISTS started_at TIMESTAMP WITH TIME ZONE")
-    op.execute("ALTER TABLE continuous_plans ADD COLUMN IF NOT EXISTS resumed_at TIMESTAMP WITH TIME ZONE")
     op.execute("ALTER TABLE chat_schedules ADD COLUMN IF NOT EXISTS run_now_at TIMESTAMP WITH TIME ZONE")
     for column in _OLD_LIMITS:
         op.execute(f"ALTER TABLE chat_schedules DROP COLUMN IF EXISTS {column}")
@@ -72,6 +71,5 @@ def downgrade() -> None:
     for column, kind in _OLD_LIMITS.items():
         op.execute(f"ALTER TABLE chat_schedules ADD COLUMN IF NOT EXISTS {column} {kind}")
     op.execute("ALTER TABLE chat_schedules DROP COLUMN IF EXISTS run_now_at")
-    op.execute("ALTER TABLE continuous_plans DROP COLUMN IF EXISTS resumed_at")
     op.execute("ALTER TABLE continuous_cycles DROP COLUMN IF EXISTS started_at")
     op.execute("ALTER TABLE continuous_cycles DROP COLUMN IF EXISTS lease_token")

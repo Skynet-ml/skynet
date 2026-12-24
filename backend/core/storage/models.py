@@ -2433,8 +2433,6 @@ class ContinuousPlanModel(Base):
     monthly reset may lift only the latter. ``schedule_rule`` is the repeat rule
     (``core.worker.continuous_schedule.ScheduleRule``); ``schedule`` keeps its
     frequency name, and plans saved before rules existed have only that.
-    ``resumed_at`` is the customer's last Resume; failed checks before it no
-    longer count towards a pause.
     """
 
     __tablename__ = "continuous_plans"
@@ -2454,7 +2452,6 @@ class ContinuousPlanModel(Base):
     baseline_snapshot: Mapped[dict[str, Any]] = mapped_column(JSON_STORE, nullable=False, default=dict)
     monthly_limit_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
     cycle_budget_cents: Mapped[int] = mapped_column(Integer, nullable=False)
-    resumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )

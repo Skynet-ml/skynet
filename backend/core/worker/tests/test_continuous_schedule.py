@@ -19,7 +19,7 @@ from core.models import BlackboxRunRequest
 from core.storage.models import Base, ContinuousCycleModel, ContinuousPlanModel
 from core.worker import continuous
 from core.worker.continuous import _swapped, find_better_models
-from core.worker.continuous_schedule import ScheduleRule, legacy_rule, next_runs
+from core.worker.continuous_schedule import ScheduleRule, legacy_rule, next_runs, runs_too_close
 
 BERLIN = ZoneInfo("Europe/Berlin")
 
@@ -413,3 +413,25 @@ def test_same_model_swap_keeps_its_provider_routing() -> None:
     """A swap that keeps the model keeps the owner's routing for it."""
     block = {"name": "deepseek/deepseek-v4", "token_source": "managed", "provider_routing": {"only": ["together"]}}
     assert _swapped(block, {"name": "deepseek/deepseek-v4"}) == block
+
+
+def test_a_one_time_rule_runs_once_at_its_wall_clock_time() -> None:
+    """The single time is read in the rule's zone, and nothing follows it."""
+    rule = ScheduleRule(frequency="once", timezone="Asia/Jerusalem", extra=["2026-12-05T08:30"])
+    at = datetime(2026, 12, 5, 6, 30, tzinfo=UTC)
+    assert next_runs(rule, at - timedelta(days=3), count=5) == [at]
+    assert next_runs(rule, at) == []
+
+
+@pytest.mark.parametrize(("slot", "close"), [("08:01", True), ("08:00", False), ("09:59", True), ("10:00", False)])
+def test_an_added_run_keeps_one_hour_from_the_others(slot: str, close: bool) -> None:
+    """Exactly one hour before or after a planned run is allowed, one minute less is not.
+
+    Args:
+        slot: The added run's time; the planned run is at 09:00.
+        close: Whether it is refused.
+    """
+    rule = ScheduleRule(frequency="daily", time="09:00", timezone="UTC", extra=[f"2026-12-05T{slot}"])
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    assert runs_too_close(rule, now, timedelta(hours=1)) is close
+    assert not runs_too_close(rule, now + timedelta(days=10), timedelta(hours=1))

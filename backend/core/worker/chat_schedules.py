@@ -49,10 +49,11 @@ from .schedule_core import (
     TRIGGER_MANUAL,
     TRIGGER_RERUN,
     TRIGGER_SCHEDULE,
+    count_manual,
     free_lease,
     leased_row,
     lock_account,
-    may_run_now,
+    missed_too_long,
     next_room,
     record_run,
     renew_lease,
@@ -74,8 +75,6 @@ MAX_WAIT = timedelta(hours=1)
 MAX_ONCE_AHEAD = timedelta(days=366)
 LOOP_LIFE = timedelta(days=30)
 MAX_LOOPS_PER_CHAT = 50
-# After a break only the latest missed time runs, and only when it is not older than this.
-MISSED_LIFE = timedelta(days=7)
 LEASE = timedelta(seconds=120)
 # A provider quota or an empty wallet rarely changes within minutes, and each try of a loop writes to its chat.
 LIMIT_WAIT = timedelta(hours=1)
@@ -752,10 +751,8 @@ def _count_manual(session: Session, row: ChatScheduleModel, trigger: str, now: d
     Raises:
         ScheduleRefusedError: At the hourly limit of the schedule or of the account.
     """
-    lock_account(session, row.username)
-    if not may_run_now(session, row.username, row.id, now):
+    if not count_manual(session, row.username, row.id, trigger, now):
         raise ScheduleRefusedError("hour_limit", "Too many runs were started by hand in this hour.")
-    record_run(session, row.username, row.id, trigger, now)
 
 
 def stop_schedule(session: Session, row: ChatScheduleModel, now: datetime) -> None:
@@ -1157,7 +1154,7 @@ def _check_row(
         return None
     manual = _manual_due(row, now)
     if not manual and not is_loop(row):
-        if _missed_too_long(row, now):
+        if row.next_at is not None and missed_too_long(row.next_at, lambda after: _next_slot(row, after), now):
             _skip_missed(session, row, now)
             return None
         if _wait_for_room(session, row, now):
@@ -1185,23 +1182,6 @@ def _check_row(
         timezone=row.timezone,
         run_number=row.run_count + 1,
     )
-
-
-def _missed_too_long(row: ChatScheduleModel, now: datetime) -> bool:
-    """Tell whether even the latest missed time is too old to catch up.
-
-    Args:
-        row: The due schedule.
-        now: The current time.
-
-    Returns:
-        True when no slot of the last seven days waits.
-    """
-    oldest = now - MISSED_LIFE
-    if row.next_at is None or as_utc(row.next_at) >= oldest:
-        return False
-    later = _next_slot(row, oldest)
-    return later is None or later > now
 
 
 def _skip_missed(session: Session, row: ChatScheduleModel, now: datetime) -> None:

@@ -12,13 +12,13 @@ compares with the current version's saved test score. A candidate that beats
 the current version waits for the customer's approval; nothing is ever
 deployed automatically.
 
-Each check spends against a monthly allowance and the existing wallet only.
-A new month resets the allowance, keeps every recorded cycle and its spend,
-leaves in-flight budgets untouched, never buys credit, and never lifts a
-customer's own pause.
+Each check spends from the existing wallet only and never buys credit. A plan
+saved with a monthly limit keeps it. A check that fails or finds no money
+records that, and the plan's next check runs as usual.
 
-The lease of a check, and the rule that one check never starts a run twice,
-come from :mod:`core.worker.schedule_core`, which chat schedules use too.
+The lease of a check, the rule that one check never starts a run twice, and
+the hourly limits come from :mod:`core.worker.schedule_core`, which chat
+schedules use too.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ import logging
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 from uuid import uuid4
 
@@ -51,10 +52,12 @@ from ..billing.operation_pricing import json_fingerprint
 from ..billing.protected_credentials import scrub_execution_credentials
 from ..billing.provider_routing import provider_body
 from ..billing.service import StripeBillingService
+from ..config import settings
 from ..constants import PAYLOAD_OVERVIEW_NAME
 from ..models import BlackboxRunRequest
 from ..models.blackbox import STORED_PAYLOAD_CONTEXT
 from ..models.common import ModelConfig, OptimizationStatus, ProviderRouting
+from ..service_gateway.agents.background_calls import as_utc
 from ..service_gateway.optimization.blackbox.repo_constraints import MINIMIZE
 from ..service_gateway.optimization.blackbox.service import legacy_case_splits
 from ..storage.models import ContinuousCycleModel, ContinuousPlanModel, ExecutionBudgetModel
@@ -64,7 +67,14 @@ from .schedule_core import (
     ACTIVE,
     ENDED,
     PAUSED,
+    TRIGGER_MANUAL,
+    TRIGGER_SCHEDULE,
+    count_manual,
     free_lease,
+    lock_account,
+    missed_too_long,
+    next_room,
+    record_run,
     start_lease,
     take_lease,
     write_if,
@@ -85,15 +95,16 @@ PLAN_WAITING = "waiting"
 PAUSE_USER = "user"
 PAUSE_ALLOWANCE = "allowance"
 PAUSE_FUNDS = "funds"
-# Checks kept failing; only the customer resumes, so a broken source stops costing checks.
+# No check sets this now. A plan that an earlier version paused for its failures waits for the customer's Resume.
 PAUSE_FAILING = "failing"
 # An ended plan whose first run kept no test cases apart, so no check could ever replace it.
 END_NO_TEST_SPLIT = "no_test_split"
+# A one-time plan whose run was claimed; the customer can set a new time.
+END_COMPLETED = "completed"
+# No check sets these now either. A plan paused so by an earlier version turns active at its next check.
 SYSTEM_PAUSES = frozenset({PAUSE_ALLOWANCE, PAUSE_FUNDS})
-# A waiting plan whose first run did not succeed; kept so the owner sees why it never started.
+# A waiting plan whose first run did not succeed, kept so the owner sees why it never started, or a completed one.
 PLAN_ENDED = ENDED
-# This many failed checks in a row pause the plan.
-FAILURE_STREAK = 3
 # A check that lost its worker this many times before it started a run is closed as failed.
 MAX_CHECK_ATTEMPTS = 3
 # A candidate must beat the incumbent by this much on a 0..1 score, so scoring noise cannot win.
@@ -706,6 +717,18 @@ def _name_and_fund(copy: dict[str, Any], plan: ContinuousPlanModel, incumbent: d
     copy["max_cost_cents"] = plan.cycle_budget_cents
 
 
+def _by_hand(cycle: ContinuousCycleModel) -> bool:
+    """Say whether the customer started a check with Run now.
+
+    Args:
+        cycle: The cycle.
+
+    Returns:
+        ``True`` for a check started by hand.
+    """
+    return bool((cycle.detail_params or {}).get("by_hand"))
+
+
 def _finish_cycle(session: Session, cycle: ContinuousCycleModel, status: str, code: str | None, **params: Any) -> None:
     """Record a cycle's outcome and release its lease.
 
@@ -718,60 +741,9 @@ def _finish_cycle(session: Session, cycle: ContinuousCycleModel, status: str, co
     """
     cycle.status = status
     cycle.detail_code = code
-    cycle.detail_params = params
+    cycle.detail_params = {**params, "by_hand": True} if _by_hand(cycle) else params
     free_lease(cycle)
     cycle.updated_at = datetime.now(UTC)
-
-
-def _pause(plan: ContinuousPlanModel, reason: str) -> None:
-    """Pause a plan for a recorded reason.
-
-    Args:
-        plan: The plan.
-        reason: ``user``, ``allowance``, ``funds`` or ``failing``.
-    """
-    if plan.pause_reason == PAUSE_USER and reason != PAUSE_USER:
-        # Only the customer lifts their own pause, so a funds or allowance pause never replaces it.
-        return
-    plan.status = PLAN_PAUSED
-    plan.pause_reason = reason
-    if reason == PAUSE_FAILING:
-        # Unlike a funds or allowance pause, nothing a later check sees can lift this one.
-        plan.next_check_at = None
-    plan.updated_at = datetime.now(UTC)
-
-
-_STREAK_NEUTRAL = frozenset({"continuous.skip_busy", "continuous.skip_review_pending", "continuous.skip_paused"})
-
-
-def _fail_cycle(
-    session: Session, plan: ContinuousPlanModel, cycle: ContinuousCycleModel, code: str, **params: Any
-) -> None:
-    """Record a failed cycle and pause the plan after a streak of failures.
-
-    Checks skipped only because another check, a run or a review was in the
-    way say nothing about the source, so they neither count nor break a streak.
-    Checks from before the customer's last Resume do not count.
-
-    Args:
-        session: Open session that owns ``plan`` and ``cycle``.
-        plan: The cycle's plan.
-        cycle: The cycle.
-        code: I18n key explaining the failure.
-        **params: Substitution params for ``code``.
-    """
-    _finish_cycle(session, cycle, CYCLE_FAILED, code, **params)
-    session.flush()
-    since = [ContinuousCycleModel.created_at > plan.resumed_at] if plan.resumed_at is not None else []
-    recent = session.scalars(
-        select(ContinuousCycleModel)
-        .where(ContinuousCycleModel.plan_id == plan.id, ContinuousCycleModel.status != CYCLE_CHECKING, *since)
-        .order_by(ContinuousCycleModel.created_at.desc(), ContinuousCycleModel.slot.desc())
-        .limit(FAILURE_STREAK * 4)
-    ).all()
-    counted = [item for item in recent if item.detail_code not in _STREAK_NEUTRAL][:FAILURE_STREAK]
-    if len(counted) == FAILURE_STREAK and all(item.status == CYCLE_FAILED for item in counted):
-        _pause(plan, PAUSE_FAILING)
 
 
 def _run_key(cycle_id: str) -> str:
@@ -858,7 +830,7 @@ def process_cycle(
     now: datetime | None = None,
     pick_model: ModelPicker = better_model,
 ) -> None:
-    """Run one claimed check to its outcome: skip, pause, fail or start a run.
+    """Run one claimed check to its outcome: skip, refuse, fail or start a run.
 
     The plan stays locked from the first look at its state until the check is
     marked as started, so a run never starts after a customer's pause or
@@ -880,7 +852,7 @@ def process_cycle(
             return
         if _link_accepted(job_store, session, plan.username, cycle):
             return
-        if plan.status == PLAN_PAUSED and plan.pause_reason in (PAUSE_USER, PAUSE_FAILING):
+        if plan.status == PLAN_PAUSED and plan.pause_reason in (PAUSE_USER, PAUSE_FAILING) and not _by_hand(cycle):
             _finish_cycle(session, cycle, CYCLE_SKIPPED, "continuous.skip_paused")
             return
         busy = session.scalar(
@@ -899,7 +871,9 @@ def process_cycle(
             incumbent = _incumbent(job_store, plan.incumbent_optimization_id)
         except KeyError:
             # Uncaught, the cycle would stay ``checking`` and hold back every later check.
-            _fail_cycle(session, plan, cycle, "continuous.run_rejected", reason="the incumbent run was deleted")
+            _finish_cycle(
+                session, cycle, CYCLE_FAILED, "continuous.run_rejected", reason="the incumbent run was deleted"
+            )
             return
         previous = cycle.snapshot or {}
         current_models = run_models(incumbent["payload"])
@@ -911,15 +885,19 @@ def process_cycle(
             new_models = find_better_models(job_store, plan, current_models, pick_model, blocked)
         if missing := sorted(role for role in new_models if not (current_models.get(role) or {}).get("name")):
             # Only a retry can name a role the incumbent lacks; uncaught, it would stay ``checking``.
-            _fail_cycle(
-                session, plan, cycle, "continuous.run_rejected", reason=f"the incumbent has no {', '.join(missing)}"
+            _finish_cycle(
+                session,
+                cycle,
+                CYCLE_FAILED,
+                "continuous.run_rejected",
+                reason=f"the incumbent has no {', '.join(missing)}",
             )
             return
         old_models = previous.get("old_models") or {role: current_models[role]["name"] for role in new_models}
         cycle.changes = sorted(new_models)
         gate = None
         # A retry after ``budget.pending`` already holds this cycle's budget; gating it again
-        # would demand a second full cycle budget of headroom and pause a check that is covered.
+        # would demand a second full cycle budget of headroom and refuse a check that is covered.
         if cycle.execution_budget_id is None:
             if (
                 plan.monthly_limit_cents is not None
@@ -928,7 +906,7 @@ def process_cycle(
                 gate = PAUSE_ALLOWANCE
             elif StripeBillingService(engine=engine).spendable_cents(plan.username) < plan.cycle_budget_cents:
                 gate = PAUSE_FUNDS
-        if gate is None and plan.status == PLAN_PAUSED and plan.pause_reason in SYSTEM_PAUSES:
+        if plan.status == PLAN_PAUSED and plan.pause_reason in SYSTEM_PAUSES:
             plan.status, plan.pause_reason = PLAN_ACTIVE, None
         if not new_models and blocked:
             reason = f"the provider routing ignore list leaves no host for {', '.join(blocked)}"
@@ -940,10 +918,9 @@ def process_cycle(
         if held_out_fingerprint(incumbent["payload"]) is None:
             # Without the incumbent's own test cases the new run's score could never be compared,
             # so it would be paid for and never judged.
-            _fail_cycle(session, plan, cycle, "continuous.no_test_split")
+            _finish_cycle(session, cycle, CYCLE_FAILED, "continuous.no_test_split")
             return
         if gate is not None:
-            _pause(plan, gate)
             _finish_cycle(session, cycle, CYCLE_PAUSED, f"continuous.paused_{gate}")
             return
         started = session.scalars(
@@ -956,7 +933,7 @@ def process_cycle(
         except ValidationError as error:
             # A model the run contract rejects fails this cycle instead of wedging the plan.
             reason = "; ".join(str(item.get("msg")) for item in error.errors())
-            _fail_cycle(session, plan, cycle, "continuous.run_rejected", reason=reason)
+            _finish_cycle(session, cycle, CYCLE_FAILED, "continuous.run_rejected", reason=reason)
             return
         plan_username = plan.username
         cycle.snapshot = {
@@ -1050,10 +1027,9 @@ def _submit_run(job_store: Any, cycle_id: str, token: str, username: str, payloa
             cycle.detail_params = {**(cycle.detail_params or {}), "attempts": 0}
             return
         if refused.code in {"billing.insufficient_funds", "budget.insufficient"}:
-            _pause(plan, PAUSE_FUNDS)
             _finish_cycle(session, cycle, CYCLE_PAUSED, "continuous.paused_funds")
         else:
-            _fail_cycle(session, plan, cycle, "continuous.run_rejected", reason=str(refused.detail))
+            _finish_cycle(session, cycle, CYCLE_FAILED, "continuous.run_rejected", reason=str(refused.detail))
 
 
 def _mark_tried(plan: ContinuousPlanModel, incumbent_id: str | None, new_models: dict[str, Any]) -> None:
@@ -1093,14 +1069,14 @@ def review_cycle(job_store: Any, cycle_id: str) -> None:
         try:
             job = job_store.get_job(cycle.optimization_id, include_payload=True)
         except KeyError:
-            _fail_cycle(session, plan, cycle, "continuous.run_failed", reason="missing")
+            _finish_cycle(session, cycle, CYCLE_FAILED, "continuous.run_failed", reason="missing")
             return
         if job["status"] not in _TERMINAL_JOB:
             return
         cycle.spent_cents = _billed_cents(job_store, cycle.execution_budget_id, plan.username)
         plan.updated_at = datetime.now(UTC)
         if job["status"] != OptimizationStatus.success.value:
-            _fail_cycle(session, plan, cycle, "continuous.run_failed", reason=job["status"])
+            _finish_cycle(session, cycle, CYCLE_FAILED, "continuous.run_failed", reason=job["status"])
             return
         snapshot = cycle.snapshot or {}
         incumbent_id = snapshot.get("compared_against") or plan.incumbent_optimization_id
@@ -1119,8 +1095,7 @@ def review_cycle(job_store: Any, cycle_id: str) -> None:
             or fingerprint is None
             or fingerprint != held_out_fingerprint(incumbent.get("payload"))
         ):
-            # A failure, so a streak of runs that can never be compared pauses the plan instead of paying forever.
-            _fail_cycle(session, plan, cycle, "continuous.review_unscored")
+            _finish_cycle(session, cycle, CYCLE_FAILED, "continuous.review_unscored")
             return
         _mark_tried(plan, incumbent_id, snapshot.get("new_models") or {})
         split = result.get("split_counts") or {}
@@ -1163,7 +1138,7 @@ def plan_anchor(plan: ContinuousPlanModel) -> datetime | None:
     return aware(plan.created_at)
 
 
-def next_check_after(plan: ContinuousPlanModel, after: datetime) -> datetime:
+def next_check_after(plan: ContinuousPlanModel, after: datetime) -> datetime | None:
     """Return the plan's first scheduled check strictly after ``after``.
 
     Args:
@@ -1171,9 +1146,62 @@ def next_check_after(plan: ContinuousPlanModel, after: datetime) -> datetime:
         after: Reference time.
 
     Returns:
-        The next check time in UTC.
+        The next check time in UTC, or ``None`` when the rule has no later one.
     """
-    return next_runs(plan_rule(plan), after, anchor=plan_anchor(plan) or after)[0]
+    found = next_runs(plan_rule(plan), after, anchor=plan_anchor(plan) or after)
+    return found[0] if found else None
+
+
+def run_check_now(session: Session, plan: ContinuousPlanModel, now: datetime) -> None:
+    """Queue one check at the customer's request; the plan's state and times stay as they are.
+
+    The next sweep takes the check over like any check that waits for a worker.
+
+    Args:
+        session: Open session with the plan locked.
+        plan: The plan.
+        now: Current time.
+
+    Raises:
+        DomainError: 409 when the plan never started or something of it is still open; 429 at the hourly limit.
+    """
+    if plan.status == PLAN_ENDED and plan.pause_reason != END_COMPLETED:
+        raise DomainError("continuous.not_eligible", status=409)
+    still_open = select(ContinuousCycleModel.id).where(
+        ContinuousCycleModel.plan_id == plan.id,
+        ContinuousCycleModel.status.in_((CYCLE_CHECKING, CYCLE_OPTIMIZING, CYCLE_AWAITING_REVIEW)),
+    )
+    if plan.status == PLAN_WAITING or session.scalar(still_open.limit(1)) is not None:
+        raise DomainError("continuous.run_busy", status=409)
+    if not count_manual(session, plan.username, plan.id, TRIGGER_MANUAL, now):
+        raise DomainError("continuous.hour_limit", status=429)
+    session.add(
+        ContinuousCycleModel(
+            plan_id=plan.id,
+            slot=now.isoformat(),
+            month=month_key(now),
+            status=CYCLE_CHECKING,
+            detail_params={"by_hand": True, "attempts": 0},
+            lease_until=now,
+        )
+    )
+
+
+def drop_run_now(session: Session, plan: ContinuousPlanModel) -> None:
+    """Close a check that the customer queued and then paused before it started.
+
+    Args:
+        session: Open session with the plan locked.
+        plan: The plan.
+    """
+    waiting = select(ContinuousCycleModel).where(
+        ContinuousCycleModel.plan_id == plan.id,
+        ContinuousCycleModel.status == CYCLE_CHECKING,
+        ContinuousCycleModel.started_at.is_(None),
+    )
+    for cycle in session.scalars(waiting.with_for_update()).all():
+        if _by_hand(cycle):
+            _finish_cycle(session, cycle, CYCLE_SKIPPED, "continuous.skip_paused")
 
 
 def settle_waiting(plan: ContinuousPlanModel, job_status: str | None, now: datetime, *, held_out: bool = True) -> None:
@@ -1197,7 +1225,8 @@ def settle_waiting(plan: ContinuousPlanModel, job_status: str | None, now: datet
         plan.updated_at = now
     elif job_status == OptimizationStatus.success.value:
         plan.status = PLAN_ACTIVE
-        plan.next_check_at = next_check_after(plan, now)
+        # A one-time plan whose time passed during its first run gets that check now.
+        plan.next_check_at = next_check_after(plan, now) or now
         plan.updated_at = now
     elif job_status is None or job_status in _TERMINAL_JOB:
         plan.status = PLAN_ENDED
@@ -1228,11 +1257,13 @@ def _settle_waiting_plans(job_store: Any, now: datetime) -> None:
 def _claim_due(engine: Any, now: datetime) -> list[tuple[str, str]]:
     """Claim every due check exactly once.
 
-    The plan's ``next_check_at`` is advanced with a compare-and-set and the
-    cycle is inserted under the unique ``(plan_id, slot)`` pair in the same
+    The plan is written with a compare on ``next_check_at`` and the cycle is
+    inserted under the unique ``(plan_id, slot)`` pair in the same
     transaction, so a second worker or an overlapping sweep claims nothing.
     The next check is the rule's first time after now, so checks missed while
-    the service was down collapse into this one.
+    the service was down collapse into this one; when all of them are older
+    than seven days, none runs. Outside local mode a check over the account's
+    hourly limit waits until the hour has room.
 
     Args:
         engine: Database engine.
@@ -1241,31 +1272,41 @@ def _claim_due(engine: Any, now: datetime) -> list[tuple[str, str]]:
     Returns:
         Id and lease of each cycle this call claimed.
     """
-    query = select(ContinuousPlanModel).where(
+    query = select(ContinuousPlanModel.id, ContinuousPlanModel.next_check_at).where(
         ContinuousPlanModel.next_check_at.is_not(None),
         ContinuousPlanModel.next_check_at <= now,
     )
     with Session(engine) as session:
-        due = session.scalars(query).all()
-        plans = [(plan.id, plan.next_check_at, next_check_after(plan, now)) for plan in due]
+        due = session.execute(query.order_by(ContinuousPlanModel.next_check_at, ContinuousPlanModel.id)).all()
     claimed = []
-    for plan_id, slot_at, following in plans:
-        slot = aware(slot_at)
+    for plan_id, slot_at in due:
         try:
             with Session(engine) as session, session.begin():
                 same_slot = ContinuousPlanModel.next_check_at == slot_at
-                if not write_if(session, ContinuousPlanModel, plan_id, same_slot, next_check_at=following):
+                # Locks the plan before the account; a second worker waits here and then finds another time.
+                if not write_if(session, ContinuousPlanModel, plan_id, same_slot, updated_at=now):
                     continue
-                token = str(uuid4())
+                plan = session.get_one(ContinuousPlanModel, plan_id)
+                missed = missed_too_long(slot_at, partial(next_check_after, plan), now)
+                if not missed and not settings.local_mode:
+                    lock_account(session, plan.username)
+                    room = next_room(session, plan.username, now)
+                    if room is not None:
+                        plan.next_check_at = room
+                        continue
+                plan.next_check_at = next_check_after(plan, now)
+                if plan.next_check_at is None:
+                    plan.status, plan.pause_reason = PLAN_ENDED, END_COMPLETED
                 cycle = ContinuousCycleModel(
-                    plan_id=plan_id,
-                    slot=slot.isoformat(),
-                    month=month_key(now),
-                    status=CYCLE_CHECKING,
-                    lease_token=token,
-                    lease_until=now + CYCLE_LEASE,
+                    plan_id=plan_id, slot=as_utc(slot_at).isoformat(), month=month_key(now), status=CYCLE_CHECKING
                 )
                 session.add(cycle)
+                if missed:
+                    _finish_cycle(session, cycle, CYCLE_SKIPPED, "continuous.skip_missed")
+                    continue
+                token = str(uuid4())
+                cycle.lease_token, cycle.lease_until = token, now + CYCLE_LEASE
+                record_run(session, plan.username, plan_id, TRIGGER_SCHEDULE, now, token)
                 session.flush()
                 claimed.append((cycle.id, token))
         except IntegrityError:
@@ -1324,7 +1365,7 @@ def _reclaim_stale(job_store: Any, now: datetime) -> list[tuple[str, str]]:
                 _finish_cycle(session, cycle, CYCLE_FAILED, "continuous.check_stuck", attempts=attempts - 1)
             elif started or attempts > MAX_CHECK_ATTEMPTS:
                 if not _link_accepted(job_store, session, plan.username, cycle):
-                    _fail_cycle(session, plan, cycle, "continuous.check_stuck", attempts=attempts - 1)
+                    _finish_cycle(session, cycle, CYCLE_FAILED, "continuous.check_stuck", attempts=attempts - 1)
             else:
                 cycle.detail_params = {**(cycle.detail_params or {}), "attempts": attempts}
                 taken.append((cycle_id, token))
