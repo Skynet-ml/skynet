@@ -83,7 +83,12 @@ globalThis.fetch = async (input, init) => {
   if (url.pathname === "/local/host-cli/models") {
     const account = url.searchParams.get("codex_account") ?? "";
     const only = url.searchParams.get("provider") ?? "";
-    modelCalls.push([only && `provider=${only}`, account && `codex_account=${account}`].filter(Boolean).join("&"));
+    const claude = url.searchParams.get("claude_account");
+    modelCalls.push(
+      [only && `provider=${only}`, account && `codex_account=${account}`, claude && `claude_account=${claude}`]
+        .filter(Boolean)
+        .join("&"),
+    );
     return models(account, only);
   }
   if (url.pathname === "/local/host-cli/antigravity/listing" && init?.method === "DELETE") {
@@ -986,6 +991,138 @@ for (const place of ["on screen", "off screen", "off screen, with the menu on th
       }
     });
   }
+
+/** What a change to a Codex account does. The first account is the default one, which a chat does not name. */
+const CHANGES: Array<[change: string, own: string, make: (login: string) => void]> = [
+  ["default-account change", "", () => tellAccountsChanged(undefined, undefined, "codex-cli")],
+  ["new sign-in", "in", (login) => tellAccountsChanged(login, true)],
+  ["sign-out", "out", (login) => tellAccountsChanged(login, false)],
+];
+/** The new list, what a send of a model from the old list gives, and what the menu then shows. */
+const NEW_LISTS: Array<[list: string, response: () => Response, send: string | RegExp, menu: View]> = [
+  ["has the model", () => json({ models: [cliModel(OLD)] }), OLD, { ...QUIET, list: [OLD] }],
+  ["lacks the model", () => json({ models: [cliModel(NEW)] }), GONE, { ...QUIET, list: [NEW] }],
+  [
+    "is signed out",
+    () => json({ models: [], ...signedOut("codex-cli") }),
+    GONE,
+    { ...QUIET, list: [], signedOut: true },
+  ],
+  ["fails", () => json({}, 500), /Could not load/, { ...QUIET, list: [], says: [LOAD_FAILED], retry: 1 }],
+];
+for (const [change, name, make] of CHANGES)
+  for (const onScreen of [true, false])
+    for (const during of [false, true])
+      for (const [n, [list, response, gives, seen]] of NEW_LISTS.entries()) {
+        const title = `${change} ${onScreen ? "on" : "off"} screen${during ? " while Claude Code loads" : ""}`;
+        void test(`${title}: the old list is gone, and the new one ${list}`, async () => {
+          const b = backend();
+          const id = `${name}-${Number(onScreen)}${Number(during)}${n}`;
+          const own = name && id;
+          answer = () =>
+            json({
+              accounts: {
+                "claude-code": [...two["claude-code"], row(`claude-${id}`)],
+                "codex-cli": [...two["codex-cli"], row(own || "unused")],
+              },
+              chat: {},
+            });
+          const m = await openMenu(own, OLD);
+          try {
+            await b.all(OLD);
+            // A failed refresh of the same sign-in keeps its list.
+            await m.account(`codex_account=other-${id}`);
+            await b.codex("codex-cli/other");
+            await m.account(`codex_account=${own}`);
+            await b.reply("codex-cli", json({}, 500));
+            assert.deepEqual(m.view("codex-cli"), { ...QUIET, list: [OLD] });
+            const claude = during ? `&claude_account=claude-${id}` : "";
+            if (!onScreen) {
+              await m.account(`codex_account=other-${id}`);
+              await b.codex("codex-cli/other");
+            } else if (during) await m.account(`codex_account=${own}${claude}`);
+
+            let result: string | null = "waits";
+            const send = async () => {
+              const picks = { ...(own && { "codex-cli": own }), ...(during && { "claude-code": `claude-${id}` }) };
+              void localAgentModel(OLD, false, false, { chat: null, picks }).then(
+                (model) => (result = model),
+                (error: Error) => (result = error.message),
+              );
+              await flush();
+            };
+            if (during) await send();
+            modelCalls = [];
+            await act(async () => make(`codex-cli@${own}`));
+            await flush();
+            if (onScreen) {
+              await m.open();
+              assert.deepEqual(m.view("codex-cli"), { ...QUIET, list: [], says: [LOADING] });
+              assert.equal(m.refusal(), null);
+            } else await b.codex("codex-cli/other");
+            if (!during) await send();
+            else await b.reply("claude-code", b.ok(["claude-code/opus"]));
+            assert.equal(result, "waits");
+            await b.reply("codex-cli", response());
+            if (gives instanceof RegExp) assert.match(result, gives);
+            else assert.equal(result, gives);
+            const asked = own ? `provider=codex-cli&codex_account=${own}` : "provider=codex-cli";
+            assert.equal(modelCalls.filter((call) => call.replace(claude, "") === asked).length, 1);
+            assert.ok(!modelCalls.some((call) => call.includes("antigravity")));
+            assert.deepEqual(m.view("codex-cli"), onScreen ? seen : { ...QUIET, list: ["codex-cli/other"] });
+            if (onScreen) assert.equal(m.refusal()?.message ?? OLD, result);
+            if (onScreen && seen.retry) {
+              await m.press("Try again");
+              await b.all(OLD);
+              assert.deepEqual(m.view("codex-cli"), { ...QUIET, list: [OLD] });
+            }
+          } finally {
+            for (const only of ["", "codex-cli", "claude-code"])
+              while (b.waits(only)) await b.reply(only, b.ok([AGY, "kiro/auto"]));
+            await m.unmount();
+          }
+        });
+      }
+
+void test("a change of the providers forgets the list of every CLI", async () => {
+  const b = backend();
+  answer = () => json({ accounts: { ...two, "codex-cli": [...two["codex-cli"], row("providers")] }, chat: {} });
+  const m = await openMenu("providers");
+  const change = () => act(async () => window.dispatchEvent(new Event("skynet:host-cli-providers-changed")));
+  const loading = { ...QUIET, list: [], says: [LOADING] };
+  const failed = { ...QUIET, list: [], says: [LOAD_FAILED], retry: 1 };
+  await m.open();
+  await b.all(OLD);
+  await change();
+  assert.deepEqual(m.view("kiro"), loading);
+  await b.reply("", json({}, 500));
+  assert.deepEqual(m.view("kiro"), failed);
+
+  // A send asks for every CLI in one list, so it never lists Antigravity by itself.
+  modelCalls = [];
+  let result = "waits";
+  void localAgentModel(OLD, false, false, { chat: null, picks: { "codex-cli": "providers" } }).catch(
+    (error: Error) => (result = error.message),
+  );
+  await flush();
+  assert.deepEqual(modelCalls, ["codex_account=providers"]);
+  assert.deepEqual(m.view("kiro"), loading);
+  assert.equal(result, "waits");
+  await b.reply("", json({}, 500));
+  assert.match(result, /Could not load/);
+  assert.deepEqual(m.view("kiro"), failed);
+
+  await m.press("Try again");
+  assert.deepEqual(m.view("kiro"), loading);
+  // A list from before a change cannot bring back a CLI that is gone.
+  await change();
+  await b.reply("", b.ok([NEW, "kiro/auto"]), -1);
+  await b.reply("", b.ok([OLD, "kiro/auto", "muse/auto"]));
+  assert.deepEqual(m.view("kiro"), { ...QUIET, list: ["kiro/auto"] });
+  assert.deepEqual(m.view("codex-cli").list, [NEW]);
+  assert.deepEqual(m.view("muse").list, []);
+  await m.unmount();
+});
 
 void test("a new sign-in's list answers a waiting send, however late the old list ends", async () => {
   const b = backend();
