@@ -10,7 +10,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine, func, select, text
+from sqlalchemy import create_engine, func, select, text, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -24,7 +24,7 @@ from core.service_gateway.agents.chat_box_hold import (
     BoxUnpaidError,
     settle_lost_holds,
 )
-from core.service_gateway.agents.chat_workspace import IDLE_CLOSE_SECONDS
+from core.service_gateway.agents.chat_workspace import IDLE_CLOSE_SECONDS, DurableCopy
 from core.service_gateway.tests.chat_repo_rig import RepoChat
 from core.service_gateway.tests.chat_shell_box import box_cents, chat_database, fund, open_holds, wallet_charges
 from core.storage.models import Base, BillingCustomerModel, WalletLedgerModel
@@ -243,6 +243,76 @@ def test_a_lost_process_gives_the_hold_back(engine: Engine) -> None:
     assert wallet_charges(engine) == [box_cents(100)]
 
 
+class ProcessEnd(BaseException):
+    """The end of the backend process, which no error handler sees."""
+
+
+def test_a_process_lost_between_the_reserve_and_the_start_gives_the_hold_back(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check that a hold that no box used yet does not keep the funds (WC-c-2)."""
+
+    def die(*_args: Any, **_kwargs: Any) -> None:
+        """End like the process.
+
+        Raises:
+            ProcessEnd: Always.
+        """
+        raise ProcessEnd
+
+    with monkeypatch.context() as patch:
+        patch.setattr(BudgetService, "mark_dispatched", die)
+        with pytest.raises(ProcessEnd):
+            _hold(engine)
+    assert open_holds(engine) == 1
+
+    assert settle_lost_holds(engine) == 0
+    assert settle_lost_holds(engine, now=datetime.now(UTC) + timedelta(hours=1)) == 1
+
+    assert open_holds(engine) == 0
+    assert wallet_charges(engine) == []
+    assert BudgetService(engine=engine).create("alice", 100, idempotency_key="all")
+
+
+def test_a_hold_whose_box_cannot_be_marked_is_released(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that a wallet outage after the reserve leaves no hold."""
+
+    def fail(*_args: Any, **_kwargs: Any) -> None:
+        """Fail like a database that is gone.
+
+        Raises:
+            ConnectionError: Always.
+        """
+        raise ConnectionError("no database")
+
+    monkeypatch.setattr(BudgetService, "mark_dispatched", fail)
+    with pytest.raises(BoxHoldError, match="did not answer"):
+        _hold(engine)
+
+    assert open_holds(engine) == 0
+    assert wallet_charges(engine) == []
+
+
+@pytest.mark.parametrize("database", ["engine", "postgres"])
+def test_a_balance_that_fell_under_the_hold_still_ends_it(database: str, request: pytest.FixtureRequest) -> None:
+    """Check that the user pays only what earlier settles took, and that a repeated end changes nothing (WC-c-2)."""
+    engine: Engine = request.getfixturevalue(database)
+    fund(engine, 100)
+    hold = _hold(engine)
+    hold.settle(120)
+    paid = wallet_charges(engine)
+    with Session(engine) as session:
+        session.execute(update(BillingCustomerModel).values(balance_cents=0))
+        session.commit()
+
+    hold.end(290)
+    hold.end(290)
+
+    assert open_holds(engine) == 0
+    assert wallet_charges(engine) == paid
+    assert _balance(engine) == 0
+
+
 def test_a_deleted_account_gets_no_new_wallet_row(engine: Engine) -> None:
     """Check that the end of a box after the account delete leaves no billing data."""
     hold = _hold(engine)
@@ -314,6 +384,43 @@ def test_a_failed_start_gives_the_hold_back(chat: RepoChat, monkeypatch: pytest.
     assert "rror" in chat.run("true")
     assert chat.charges == []
     assert open_holds(chat.engine) == 0
+
+
+def test_a_failed_restore_stops_the_sandbox_and_ends_its_hold(chat: RepoChat) -> None:
+    """Check that a new box without the saved files does not stay open, and that the files come back later (WC-c-2)."""
+    chat.run("echo x > repo/n.txt")
+    chat.boxes[0].lost = True
+    chat.objects.down = True
+
+    assert "Error:" in chat.run("touch ran")
+
+    assert len(chat.boxes) > 1
+    assert chat.open_boxes in ([], [chat.boxes[0]])
+    assert open_holds(chat.engine) == 0
+    chat.objects.down = False
+    assert "x" in chat.run("cat repo/n.txt").splitlines()
+
+
+def test_an_image_that_opens_without_its_files_ends_its_hold(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that the box of a bad image stops, and that only the next box holds funds."""
+    chat.run("echo x > repo/n.txt")
+    chat.advance(IDLE_CLOSE_SECONDS)
+    assert open_holds(chat.engine) == 0
+
+    def fail(_copy: DurableCopy) -> None:
+        """Fail like an image that lacks the files.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("no files")
+
+    monkeypatch.setattr(DurableCopy, "resume", fail)
+
+    assert "x" in chat.run("cat repo/n.txt").splitlines()
+    assert len(chat.boxes) == 3
+    assert chat.open_boxes == [chat.boxes[2]]
+    assert open_holds(chat.engine) == 1
 
 
 def test_a_background_process_is_paid_between_turns(chat: RepoChat) -> None:
