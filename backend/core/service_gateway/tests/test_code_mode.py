@@ -3194,7 +3194,7 @@ async def _drive(
         seen["prompt"] = react.signature.instructions
         seen["options"] = options
         if subagent_task is not None:
-            seen["report"] = await asyncio.to_thread(react.tools["subagent"], task=subagent_task)
+            seen["report"] = await asyncio.to_thread(react.tools["subagent"], task=subagent_task, wait=True)
         return "Done."
 
     monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)

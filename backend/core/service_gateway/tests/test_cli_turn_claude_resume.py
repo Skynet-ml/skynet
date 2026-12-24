@@ -237,7 +237,7 @@ async def _turn(
     # The base of the switch has no such setting, so the off rows also run on its code.
     switch: dict[str, Any] = {"code_mode": True} if code_mode else {}
     submit = dspy.Tool(func=lambda: "done", name=SUBMIT_TOOL, desc="end", args={}, arg_types={}, arg_desc={})
-    program: Any = SimpleNamespace(tools={SUBMIT_TOOL: submit})
+    program: Any = SimpleNamespace(tools={SUBMIT_TOOL: submit}, owed=None)
     return await cli_turn.run_host_cli_turn(
         program,
         model=f"{claude.PROVIDER.provider_id}/{model}",
