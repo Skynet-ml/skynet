@@ -1406,14 +1406,26 @@ async def _run_program(
     translator = PiEventTranslator(emit, reply_tool=SUBMIT_TOOL, reply_arg=output_field, pending_skip=pending_skip)
     handlers = ReactOnPi(react, inputs, lm, translator=translator, output_field=output_field, steer_inbox=steer_inbox)
     prompt: str | None = str(inputs.get(input_field) or "")
+    finished = ""
     while prompt is not None:
-        await run_pi_turn(
-            binary=binary,
-            handlers=handlers,
-            translator=translator,
-            prompt=prompt,
-            image_input=handlers.image_input,
-        )
+        try:
+            await run_pi_turn(
+                binary=binary,
+                handlers=handlers,
+                translator=translator,
+                prompt=prompt,
+                image_input=handlers.image_input,
+            )
+        except Exception:
+            # A run for a missing tagged model fails after a finished reply, so that reply is the turn's reply.
+            if not finished.strip() or react.owed is None or turn_stopped():
+                raise
+            logger.warning("A follow-up run failed; the earlier reply stays", exc_info=True)
+            react.owed(False)
+            if handlers.outputs is None:
+                translator.keep(finished)
+            break
+        finished = "" if handlers.dropped_call else translator.text_reply
         prompt = handlers.go_on(translator.text_reply)
         if prompt is not None:
             translator.reopen()

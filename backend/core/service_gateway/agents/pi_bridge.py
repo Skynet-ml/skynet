@@ -616,6 +616,17 @@ class PiEventTranslator:
         self._text_reply = ""
         self.settled = False
 
+    def keep(self, reply: str) -> None:
+        """End the turn with the reply of an earlier run, because the last one failed.
+
+        Args:
+            reply: The earlier run's reply.
+        """
+        self.retract()
+        self._text_reply = reply
+        self._patch(reply)
+        self.error = None
+
     def retract(self) -> None:
         """Take back the reply streamed so far, if any."""
         if self._streamed:

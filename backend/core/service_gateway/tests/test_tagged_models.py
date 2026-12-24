@@ -11,8 +11,9 @@ import dspy
 import pytest
 
 from core.api.routers.generalist_agent import _card_end
-from core.local.chat_providers.base import ProviderEvent, SessionConfig, TextDelta, TurnCompleted
-from core.service_gateway.agents import pi_react, tagged_models
+from core.exceptions import ServiceError
+from core.local.chat_providers.base import ProviderEvent, SessionConfig, TextDelta, TurnCompleted, UsageUpdated
+from core.service_gateway.agents import cli_turn, pi_react, tagged_models
 from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.subagents import SubagentPickError, stored_helpers
 from core.service_gateway.agents.tagged_models import MAX_TAG_REFUSALS, TaggedModels
@@ -296,6 +297,158 @@ async def test_a_cli_turn_ends_when_the_model_never_starts(
     assert await _turn(_cli_program(owed=check.refuse), tmp_path, events) == "First."
     assert len(factory.sessions) == prompts
     assert [e["data"].get("chunk") for e in events if e["event"] in ("message_patch", "message_reset")] == ["First."]
+    assert _failed(rows) == [("a", None, "not_started")]
+
+
+def _cli_prompts(prompts: list[list[Any]]) -> Callable[..., AsyncIterator[ProviderEvent]]:
+    """Script the events of each prompt.
+
+    Args:
+        prompts: The events of each prompt, in order; an exception breaks the CLI off.
+
+    Returns:
+        The script.
+    """
+
+    async def script(_config: Any, _provider: Any) -> AsyncIterator[ProviderEvent]:
+        """Send the next prompt's events.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The events.
+        """
+        for event in prompts.pop(0):
+            if isinstance(event, Exception):
+                raise event
+            yield event
+
+    return script
+
+
+_ERROR = TurnCompleted("s1", "error", "usage limit")
+
+
+@pytest.mark.parametrize(
+    "ends",
+    [
+        [TurnCompleted("s1", joined=True)],
+        [TurnCompleted("s1", joined=True), TurnCompleted("s1")],
+        [TurnCompleted("s1"), TurnCompleted("s1", joined=True)],
+        [TurnCompleted("s1"), _ERROR],
+        [TurnCompleted("s1"), TurnCompleted("s1")],
+    ],
+)
+async def test_a_session_count_covers_each_prompt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ends: list[TurnCompleted]
+) -> None:
+    """One prompt with an unknown count makes the turn's count unknown, so a rewind replays the history."""
+    owes = ["start it"] * (len(ends) - 1)
+    _install(monkeypatch, _cli_prompts([[TextDelta("x"), end] for end in ends]))
+    events: list[dict[str, Any]] = []
+    await _turn(_cli_program(owed=lambda _on: owes.pop() if owes else None), tmp_path, events)
+    counts = [event["data"]["turns"] for event in events if event["event"] == "cli_session"]
+    known = not any(end.joined or end.stop_reason == "error" for end in ends)
+    assert counts == ([len(ends)] if known else [])
+
+
+@pytest.mark.parametrize(
+    ("costs", "shown"), [([0.5], 0.5), ([0.5, 0.25], 0.75), ([0.5, 0.25, 1.0], 1.75), ([None, 0.25], None)]
+)
+async def test_the_last_reply_cost_covers_each_prompt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, costs: list[float | None], shown: float | None
+) -> None:
+    """The app shows the newest cost. A cost that no one knows is not a smaller sum."""
+    owes = ["start it"] * (len(costs) - 1)
+    usage = [UsageUpdated(used_tokens=10, context_window=100, cost_usd=cost) for cost in costs]
+    _install(monkeypatch, _cli_prompts([[TextDelta("x"), one, TurnCompleted("s1")] for one in usage]))
+    events: list[dict[str, Any]] = []
+    await _turn(_cli_program(owed=lambda _on: owes.pop() if owes else None), tmp_path, events)
+    assert [event["data"]["cost_usd"] for event in events if event["event"] == "context_usage"][-1] == shown
+
+
+@pytest.mark.parametrize("partial", ["", "Second, but"])
+@pytest.mark.parametrize("failure", [_ERROR, RuntimeError("the CLI broke off")])
+async def test_a_failed_follow_up_keeps_the_finished_reply(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: Any, partial: str
+) -> None:
+    """The first reply and its session stay, and the model that never started gets its failed row."""
+    check, _, rows = _check(("a", None))
+    second = [TextDelta(partial), failure] if partial else [failure]
+    factory = _install(monkeypatch, _cli_prompts([[TextDelta("First."), TurnCompleted("s1")], second]))
+    events: list[dict[str, Any]] = []
+    assert await _turn(_cli_program(owed=check.refuse), tmp_path, events) == "First."
+    assert _failed(rows) == [("a", None, "not_started")]
+    shown = ""
+    for event in events:
+        if event["event"] == "message_reset":
+            shown = ""
+        elif event["event"] == "message_patch":
+            shown += event["data"]["chunk"]
+    assert shown == "First."
+    assert len(factory.sessions) == 2
+    assert cli_turn.read_session_start(tmp_path / "cli-session.json", "fake", tmp_path).resume_id == "s1"
+
+
+async def test_a_follow_up_that_fails_with_no_finished_reply_fails_the_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Without a reply the user needs the error, and the missing model still gets its row."""
+    check, _, rows = _check(("a", None))
+    _install(monkeypatch, _cli_prompts([[TurnCompleted("s1")], [_ERROR]]))
+    with pytest.raises(ServiceError, match="usage limit"):
+        await _turn(_cli_program(owed=check.refuse), tmp_path, [])
+    assert _failed(rows) == [("a", None, "not_started")]
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+async def test_a_failed_second_run_of_the_own_loop_keeps_the_finished_reply(
+    monkeypatch: pytest.MonkeyPatch, stopped: bool
+) -> None:
+    """The managed and own-key path has the same rule. After the user's Stop nothing is kept that way."""
+    check, _, rows = _check(("a", None))
+    runs: list[str] = []
+
+    async def run(*, translator: Any, prompt: str, **_: Any) -> None:
+        """Answer in the first run and fail in the second.
+
+        Args:
+            translator: Gets Pi's events.
+            prompt: The run's first message.
+            **_: Unused.
+        """
+        runs.append(prompt)
+        text = "First." if len(runs) == 1 else "Second, but"
+        translator.feed({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": text}})
+        if len(runs) == 2:
+            monkeypatch.setattr(pi_react, "turn_stopped", lambda: stopped)
+            raise ServiceError("usage limit")
+        content = [{"type": "text", "text": text}]
+        translator.feed({"type": "message_end", "message": {"role": "assistant", "content": content}})
+
+    monkeypatch.setattr(pi_react, "run_pi_turn", run)
+    program = AgentProgram(
+        cast(Any, dspy.Signature)(f"user_message: str -> {_REPLY}: str"), owed=check.refuse, tools=[]
+    )
+    events: list[dict[str, Any]] = []
+    turn = pi_react.run_react_program_on_pi(
+        program,
+        {"user_message": "hi"},
+        cast(dspy.LM, _ScriptedLM([])),
+        input_field="user_message",
+        binary="pi",
+        emit=events.append,
+    )
+    if stopped:
+        with pytest.raises(ServiceError):
+            await turn
+        assert _failed(rows) == []
+        return
+    assert await turn == "First."
+    shown = [event["data"].get("chunk") for event in events if event["event"] in ("message_patch", "message_reset")]
+    assert shown == ["First.", None, "Second, but", None, "First."]
     assert _failed(rows) == [("a", None, "not_started")]
 
 

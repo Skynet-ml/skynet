@@ -5022,10 +5022,10 @@ def _emit_to_queue_threadsafe(
 
 
 SHARE_PLAN_TOOL = "share_plan"
-# Tools that get no pending row: the reply's ``submit``, the plan, the to-do list and the tool search, which
-# sends no ``tool_start`` to replace the row.
 # How often a turn looks whether its last subagent ended after the reply.
 _LATE_POLL_SECONDS = 0.25
+# Tools that get no pending row: the reply's ``submit``, the plan, the to-do list and the tool search, which
+# sends no ``tool_start`` to replace the row.
 _PENDING_SKIP = frozenset({"submit", "finish", SHARE_PLAN_TOOL, TODO_WRITE_TOOL, SEARCH_TOOL})
 # Parent tools a subagent does not get. Nobody answers a subagent, and ``ask_user`` and
 # ``set_environment`` change the turn's shared flag: a subagent's question would block the

@@ -80,7 +80,7 @@ from ..errors import DomainError
 from ._helpers import enforce_storage_quota
 from .chat_media import attach_media_to_chat
 from .connectors import local_folder
-from .late_subagents import with_lost_ends
+from .late_subagents import AUTHOR_KEY, with_lost_ends, without_author
 
 logger = logging.getLogger(__name__)
 
@@ -1047,7 +1047,7 @@ def conversation_detail(
                 todos=meta.get("todos"),
                 thinking=meta.get("thinking"),
                 notices=meta.get("notices"),
-                compaction=meta.get("compaction"),
+                compaction=without_author(meta.get("compaction")),
                 side_cents=meta.get("side_cents"),
                 media=meta.get("media"),
                 model_tags=meta.get("model_tags"),
@@ -1254,9 +1254,10 @@ def _fork_metadata(meta: Any, held: dict[str, str]) -> dict[str, Any] | None:
     """
     if not isinstance(meta, dict):
         return None
-    copy = {key: value for key, value in meta.items() if key not in ("stats", "side_cents", "helpers", "author")}
+    copy = {key: value for key, value in meta.items() if key not in ("stats", "side_cents", "helpers", AUTHOR_KEY)}
     if isinstance(copy.get("compaction"), dict):
-        copy["compaction"] = {**copy["compaction"], "cents": None}
+        # As for the rows: the marks name the source chat's writers.
+        copy["compaction"] = {**without_author(copy["compaction"]), "cents": None}
     if isinstance(copy.get("media"), list):
         copy["media"] = [
             {**item, "id": held.get(item.get("id"), item.get("id"))} if isinstance(item, dict) else item

@@ -209,15 +209,18 @@ from .late_subagents import (
     AUTHOR_KEY,
     CHAINED_KEY,
     LateSubagents,
+    OwnRow,
     author_mark,
     beat_now,
     bill_late_helper,
+    chat_rows,
     chat_writers,
     forget_deleted_turns,
     late_cents,
-    own_turns,
+    own_rows,
     rows_while_open,
     show_paused,
+    summary_author,
     wake_permit,
     with_lost_ends,
 )
@@ -1652,7 +1655,7 @@ def _chat_helpers(
         conversation_id: The chat's id.
         username: Whose turn asks. The ends of another user's subagents wait for that user's next
             message, unless that user can no longer write in the chat.
-        away: Whether Skynet starts the turn by itself. It then reads only :func:`own_turns`, whether or
+        away: Whether Skynet starts the turn by itself. It then reads only :func:`own_rows`, whether or
             not another user can still write.
 
     Returns:
@@ -1664,48 +1667,42 @@ def _chat_helpers(
     live = open_late_calls(conversation_id)
     try:
         with Session(engine) as session:
-            rows = (
-                session.query(AgentMessageModel.role, AgentMessageModel.tool_calls, AgentMessageModel.router_metadata)
-                .filter(AgentMessageModel.conversation_id == conversation_id)
-                .order_by(AgentMessageModel.created_at, AgentMessageModel.id)
-                .all()
-            )
+            rows = chat_rows(session, conversation_id)
             chat = session.get(AgentConversationModel, conversation_id)
             writers = chat_writers(session, chat) if chat is not None else set()
             others = {author_mark(writer) for writer in writers - {username}}
     except Exception:
         logger.exception("Failed to read the chat's finished subagents")
         return (), ()
+    if away:
+        # An empty row keeps the place of what is left out.
+        rows = [own or OwnRow(row.role, "", None, {}) for row, own in zip(rows, own_rows(rows, username), strict=True)]
     lost = unanswered_helpers(rows)
     calls: list[Any] = []
     told: set[str] = set()
     author: str | None = None
-    own = own_turns(rows, username) if away else [True] * len(rows)
 
-    def add(turn: int, found: list[Any]) -> None:
-        """Take the calls of a turn that this turn may read.
+    def add(found: list[Any]) -> None:
+        """Take the calls of a turn.
 
         Args:
-            turn: The index of one of that turn's rows.
             found: The calls.
         """
-        if not own[turn]:
-            return
         calls.extend(found)
         if author in others:
             told.update(str(call.get("id")) for call in found)
 
     for index, row in enumerate(rows):
         if index in lost:
-            add(index - 1, lost[index])
+            add(lost[index])
         if row.role == "assistant" and isinstance(row.tool_calls, list):
-            add(index, with_lost_ends(row.tool_calls, row.router_metadata, live) or [])
+            add(with_lost_ends(row.tool_calls, row.router_metadata, live) or [])
         elif row.role == "user" and isinstance(row.router_metadata, dict):
             told.update(row.router_metadata.get("helper_notices") or ())
         if row.role == "user" and not (row.router_metadata or {}).get("steer"):
             author = (row.router_metadata or {}).get(AUTHOR_KEY)
     if len(rows) in lost:
-        add(len(rows) - 1, lost[len(rows)])
+        add(lost[len(rows)])
     return stored_helpers(calls), tuple(notice for notice in stored_notices(calls) if notice.call_id not in told)
 
 
@@ -1718,43 +1715,34 @@ def _stored_history(engine: Engine, conversation_id: str, username: str) -> tupl
     Args:
         engine: The database engine.
         conversation_id: The chat.
-        username: Whose rights the turn has. It gets the tool calls of :func:`own_turns` only.
+        username: Whose rights the turn has. It gets the entries of :func:`own_rows` only.
 
     Returns:
         The turns from the latest compaction on, oldest first, and that compaction's summary.
     """
     with Session(engine) as session:
-        rows = (
-            session.query(
-                AgentMessageModel.id,
-                AgentMessageModel.role,
-                AgentMessageModel.content,
-                AgentMessageModel.tool_calls,
-                AgentMessageModel.router_metadata,
-            )
-            .filter(AgentMessageModel.conversation_id == conversation_id)
-            .order_by(AgentMessageModel.created_at, AgentMessageModel.id)
-            .all()
-        )
+        rows = chat_rows(session, conversation_id)
     turns: list[ChatTurn] = []
     summary: str | None = None
-    for row, own in zip(rows, own_turns(rows, username), strict=True):
-        metadata = row.router_metadata or {}
+    for row, own in zip(rows, own_rows(rows, username), strict=True):
+        if own is None:
+            continue
+        metadata = own.router_metadata
         if metadata.get("compaction"):
             turns, summary = [], metadata["compaction"].get("summary")
-        user = row.role == "user"
+        user = own.role == "user"
         media = [{"name": item["name"], "kind": item["kind"]} for item in metadata.get("media") or ()] if user else []
-        if not (row.content or "").strip() and not media:
+        if not (own.content or "").strip() and not media:
             continue
         turns.append(
             ChatTurn(
-                role=row.role,
-                content=row.content,
+                role=own.role,
+                content=own.content,
                 id=row.id,
                 media=media,
                 model_parts=(metadata.get("model_parts") or []) if user else [],
                 tool_calls=[]
-                if user or not own
+                if user
                 else [
                     ChatToolCall(
                         tool=call["tool"],
@@ -1763,7 +1751,7 @@ def _stored_history(engine: Engine, conversation_id: str, username: str) -> tupl
                         if "result" in (call.get("payload") or {})
                         else None,
                     )
-                    for call in row.tool_calls or ()
+                    for call in own.tool_calls or ()
                     if call.get("tool") != "submit" and call.get("status") != "running"
                 ],
             )
@@ -3965,6 +3953,7 @@ def _save_compaction(
     anchor_id: int | None,
     entry: dict[str, Any],
     by_text: tuple[str, int | None, int | None, int, int] | None = None,
+    away: bool = False,
 ) -> None:
     """Store a compaction on the first user message it keeps.
 
@@ -3981,6 +3970,8 @@ def _save_compaction(
             client did not send it.
         entry: The compaction entry, as the ``compaction`` event carries it.
         by_text: The ``_anchor_by_text`` lookup, used when ``anchor_id`` is ``None``.
+        away: Whether Skynet started the turn by itself. Its history leaves out what is not the user's
+            own, so such a summary would lose that part of the chat, and is not stored.
     """
     with Session(job_store.engine) as session:
         owner = session.get(AgentConversationModel, conversation_id)
@@ -4005,7 +3996,11 @@ def _save_compaction(
         if row is None or row.conversation_id != conversation_id or row.role != "user":
             logger.warning("No user message %s to store the compaction on in %s", anchor_id, conversation_id)
             return
-        row.router_metadata = {**(row.router_metadata or {}), "compaction": entry}
+        author = summary_author(chat_rows(session, conversation_id), row, username)
+        if away and author is None:
+            return
+        signed = {**entry, AUTHOR_KEY: author} if author else entry
+        row.router_metadata = {**(row.router_metadata or {}), "compaction": signed}
         session.commit()
 
 
@@ -4391,6 +4386,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         entry: dict[str, Any],
         username: str,
         by_text: tuple[str, int | None, int | None, int, int] | None = None,
+        away: bool = False,
     ) -> None:
         """Store a compaction entry off the event loop; log and go on when the write fails.
 
@@ -4404,9 +4400,12 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             entry: The compaction entry.
             username: The caller.
             by_text: The ``_anchor_by_text`` lookup for a message with no id.
+            away: Whether Skynet started the turn by itself.
         """
         try:
-            await _finish_in_thread(_save_compaction, job_store, conversation_id, username, anchor_id, entry, by_text)
+            await _finish_in_thread(
+                _save_compaction, job_store, conversation_id, username, anchor_id, entry, by_text, away
+            )
         except Exception:
             logger.exception("Failed to save the chat compaction")
 
@@ -5153,6 +5152,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                                     anchor_id,
                                     username=current_user.username,
                                     by_text=by_text,
+                                    away=away,
                                 )
                                 if conversation_id and job_store is not None
                                 else None

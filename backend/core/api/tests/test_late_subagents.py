@@ -17,6 +17,7 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import create_engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import QueuePool
 
@@ -480,16 +481,14 @@ def test_the_wake_reads_the_history_that_the_panel_sends(tmp_path: Any) -> None:
         {"id": "c", "tool": "look", "status": "running", "payload": {}},
         {"id": "d", "tool": "look", "status": "error", "payload": {}},
     ]
+    alice = {late_subagents.AUTHOR_KEY: late_subagents.author_mark("alice")}
     rows: list[dict[str, Any]] = [
-        {"role": "user", "content": "old"},
+        {"role": "user", "content": "old", "router_metadata": alice},
         {"role": "assistant", "content": "old reply"},
         {
             "role": "user",
             "content": "new",
-            "router_metadata": {
-                "compaction": {"summary": "sum"},
-                late_subagents.AUTHOR_KEY: late_subagents.author_mark("alice"),
-            },
+            "router_metadata": {"compaction": {"summary": "sum", **alice}, **alice},
         },
         {"role": "assistant", "content": "new reply", "tool_calls": calls},
         {"role": "assistant", "content": " "},
@@ -551,7 +550,7 @@ _KINDS: dict[str, list[dict[str, Any]]] = {
 @pytest.mark.parametrize("kind", list(_KINDS))
 @pytest.mark.parametrize("author", ["alice", "bob", None])
 def test_what_a_turn_by_itself_reads(tmp_path: Any, author: str | None, kind: str, ended: str) -> None:
-    """It gets the calls of the owner's own turns only, and none runs after another user's late reply.
+    """It gets the owner's own turns only, and none runs after another user's late reply.
 
     The editor has no access any more. The owner's next message gets every end that was held back.
     """
@@ -580,7 +579,7 @@ def test_what_a_turn_by_itself_reads(tmp_path: Any, author: str | None, kind: st
         session.commit()
     mine = author == "alice"
     history, _ = agent_mod._stored_history(engine, "c", "alice")
-    assert [turn.content for turn in history] == ["1", "2", "3", "4"]
+    assert [turn.content for turn in history] == ["1", "2", "3", "4"][0 if mine else 2 :]
     read = [call.result for turn in history for call in turn.tool_calls]
     assert read == [
         json.dumps(f"result of {call['id']}") for call in (*(calls if mine else []), _call(_OWN_HELPER, ""))
@@ -593,6 +592,279 @@ def test_what_a_turn_by_itself_reads(tmp_path: Any, author: str | None, kind: st
     _, ends = agent_mod._chat_helpers(engine, "c", "alice")
     assert [end.call_id for end in ends] == [*late, _OWN_HELPER]
     engine.dispose()
+
+
+def _marked(username: str | None) -> dict[str, str]:
+    """Return the author's mark as a stored entry holds it.
+
+    Args:
+        username: The author, or ``None`` for an entry with no author.
+    """
+    return {late_subagents.AUTHOR_KEY: late_subagents.author_mark(username)} if username else {}
+
+
+# Each kind of stored text with a chat that holds "SECRET" in it: the rows by the author of the message, and
+# of the entry when it has an author of its own.
+_ENTRIES: dict[str, Callable[[dict[str, str]], list[dict[str, Any]]]] = {
+    "message": lambda by: [{"role": "user", "content": "SECRET", "router_metadata": by}],
+    "steer": lambda by: [{"role": "user", "content": "SECRET", "router_metadata": {"steer": True, **by}}],
+    "reply": lambda by: [
+        {"role": "user", "content": "q", "router_metadata": by},
+        {"role": "assistant", "content": "SECRET"},
+    ],
+    "tool result": lambda by: [
+        {"role": "user", "content": "q", "router_metadata": by},
+        {"role": "assistant", "content": "a", "tool_calls": [_call("SECRET", "look")]},
+    ],
+    "subagent": lambda by: [
+        {"role": "user", "content": "q", "router_metadata": by},
+        {"role": "assistant", "content": "a", "tool_calls": [_call("SECRET", SUBAGENT_TOOL, late=True)]},
+    ],
+    "steer mark": lambda by: [{"role": "user", "content": "SECRET", "router_metadata": {"steer": True, **by}}],
+    "wake_chained": lambda by: [{"role": "user", "content": "SECRET", "router_metadata": {"wake_chained": 1, **by}}],
+    "author": lambda by: [{"role": "user", "content": "SECRET", "router_metadata": by}],
+    "helpers": lambda by: [
+        {"role": "user", "content": "q", "router_metadata": {"helpers": [_call("SECRET", SUBAGENT_TOOL)], **by}}
+    ],
+    "helpers_beat": lambda by: [
+        {"role": "user", "content": "q", "router_metadata": by},
+        {"role": "assistant", "content": "SECRET", "router_metadata": {"helpers_beat": {"x": "SECRET"}}},
+    ],
+    "helper_notices": lambda by: [
+        {"role": "user", "content": "SECRET", "router_metadata": {"helper_notices": ["SECRET"], **by}}
+    ],
+    "media": lambda by: [
+        {"role": "user", "content": "", "router_metadata": {"media": [{"name": "SECRET", "kind": "image"}], **by}}
+    ],
+    "model_parts": lambda by: [
+        {"role": "user", "content": "SECRET", "router_metadata": {"model_parts": [[0, 6]], **by}}
+    ],
+    "compaction": lambda by: [
+        {
+            "role": "user",
+            "content": "q",
+            "router_metadata": {"compaction": {"summary": "SECRET", **by}, **_marked("alice")},
+        }
+    ],
+}
+# The columns of a stored message, with the kinds above that they hold. The others hold no text of a person.
+_COLUMNS = {
+    "content": {"message", "steer", "reply"},
+    "tool_calls": {"tool result", "subagent"},
+    "router_metadata": set(late_subagents.ENTRY_KINDS) - {"steer"} | {"steer mark"},
+    "id": set(),
+    "conversation_id": set(),
+    "role": set(),
+    "model": set(),
+    "wizard_state_before": set(),
+    "wizard_state_after": set(),
+    "allowed_tools": set(),
+    "tool_schema_hashes": set(),
+    "created_at": set(),
+}
+
+
+def _chat_with(tmp_path: Any, rows: list[dict[str, Any]]) -> Any:
+    """Store Alice's chat.
+
+    Args:
+        tmp_path: Holds the database.
+        rows: The messages.
+
+    Returns:
+        The engine.
+    """
+    engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        for name in ("alice", "bob"):
+            session.add(UserModel(email=name, name=name, password_hash="-"))
+        session.add(AgentConversationModel(id="c", username="alice", title="t"))
+        session.flush()
+        session.add(ChatShareGrantModel(conversation_id="c", grantee_username="bob", role="editor", created_by="alice"))
+        for row in rows:
+            session.add(AgentMessageModel(conversation_id="c", **row))
+            session.flush()
+        session.commit()
+    return engine
+
+
+def _reads(engine: Any) -> str:
+    """Return all that a turn which Skynet starts for Alice gets from the chat."""
+    return (
+        f"{agent_mod._stored_history(engine, 'c', 'alice')} {agent_mod._chat_helpers(engine, 'c', 'alice', away=True)}"
+    )
+
+
+def test_each_kind_of_stored_entry_has_an_owner_case() -> None:
+    """A new column or a new kind of metadata needs a case below before a turn by itself can read it."""
+    assert set(_COLUMNS) == {column.key for column in AgentMessageModel.__table__.columns}
+    assert set().union(*_COLUMNS.values()) == set(_ENTRIES)
+    # A turn by itself gets these parts of a row and no other column.
+    assert {name for name, kinds in _COLUMNS.items() if kinds} | {"role"} == set(late_subagents.OwnRow._fields)
+
+
+@pytest.mark.parametrize("author", ["alice", "bob", None])
+@pytest.mark.parametrize("kind", list(_ENTRIES))
+def test_a_turn_by_itself_reads_no_entry_of_another_author(tmp_path: Any, kind: str, author: str | None) -> None:
+    """The one rule holds for each kind. An unknown author counts as another user."""
+    own = {"role": "user", "content": "own", "router_metadata": _marked("alice")}
+    engine = _chat_with(tmp_path, [*_ENTRIES[kind](_marked(author)), own])
+    # A list of subagents on a message is never read from there.
+    assert ("SECRET" in _reads(engine)) == (author == "alice" and kind != "helpers")
+    assert "own" in _reads(engine)
+    engine.dispose()
+
+
+def test_a_turn_by_itself_reads_no_unknown_kind_of_metadata() -> None:
+    """A kind with no owner rule is left out, also on the user's own row."""
+    row = SimpleNamespace(role="user", content="q", tool_calls=None, router_metadata={"new": "x", **_marked("alice")})
+    own = late_subagents.own_rows([row], "alice")[0]
+    assert own is not None
+    assert own.router_metadata == _marked("alice")
+
+
+def _summaries(engine: Any) -> list[dict[str, Any] | None]:
+    """Return the stored summary of each message."""
+    with Session(engine) as session:
+        rows = session.query(AgentMessageModel).order_by(AgentMessageModel.id)
+        return [(row.router_metadata or {}).get("compaction") for row in rows]
+
+
+@pytest.mark.parametrize("before", ["alice", "bob", None, "bob's steer", "bob's summary"])
+@pytest.mark.parametrize("by", ["alice", "bob"])
+def test_a_summary_is_own_only_when_all_that_it_covers_is_own(tmp_path: Any, by: str, before: str | None) -> None:
+    """A summary of mixed authors has no author, and a turn by itself then reads the user's own rows."""
+    first: dict[str, Any] = {"role": "user", "content": "old", "router_metadata": _marked("alice")}
+    if before == "bob's steer":
+        first["router_metadata"] = {"steer": True, **_marked("bob")}
+    elif before == "bob's summary":
+        first["router_metadata"] = {"compaction": {"summary": "x", **_marked("bob")}, **_marked("alice")}
+    else:
+        first["router_metadata"] = _marked(before)
+    engine = _chat_with(tmp_path, [first, {"role": "user", "content": "new", "router_metadata": _marked("alice")}])
+    store = SimpleNamespace(engine=engine)
+    agent_mod._save_compaction(store, "c", by, 2, {"summary": "SECRET"})
+    assert _summaries(engine)[1] == {"summary": "SECRET", **_marked(by if before in (by, f"{by}'s steer") else None)}
+    own = by == before == "alice"
+    assert ("SECRET" in _reads(engine)) == own
+    with Session(engine) as session:
+        detail = conversation_detail(session, session.query(AgentConversationModel).one())
+    assert detail.messages[1].compaction == {"summary": "SECRET"}
+    engine.dispose()
+
+
+@pytest.mark.parametrize("replaced", ["alice", "bob", None])
+def test_a_new_summary_does_not_make_the_replaced_one_own(tmp_path: Any, replaced: str | None) -> None:
+    """The new summary was made from the one it replaces, so its author counts too."""
+    old = {"compaction": {"summary": "x", **_marked(replaced)}, **_marked("alice")}
+    engine = _chat_with(tmp_path, [{"role": "user", "content": "new", "router_metadata": old}])
+    agent_mod._save_compaction(SimpleNamespace(engine=engine), "c", "alice", 1, {"summary": "SECRET"})
+    assert ("SECRET" in _reads(engine)) == (replaced == "alice")
+    engine.dispose()
+
+
+@pytest.mark.parametrize("before", ["alice", "bob"])
+def test_a_turn_by_itself_stores_no_summary_that_leaves_out_a_part(tmp_path: Any, before: str) -> None:
+    """It read only the user's own rows, and its summary would replace the others' part for everyone."""
+    rows = [{"role": "user", "content": name, "router_metadata": _marked(name)} for name in (before, "alice")]
+    engine = _chat_with(tmp_path, rows)
+    agent_mod._save_compaction(SimpleNamespace(engine=engine), "c", "alice", 2, {"summary": "s"}, away=True)
+    assert _summaries(engine)[1] == ({"summary": "s", **_marked("alice")} if before == "alice" else None)
+    engine.dispose()
+
+
+@pytest.mark.parametrize("author", ["alice", "bob"])
+def test_an_edit_keeps_the_author_of_the_summary_it_carries(tmp_path: Any, author: str) -> None:
+    """The edited message is the owner's; the summary on it stays its author's."""
+    engine = _chat_with(tmp_path, [])
+    carried = {"summary": "SECRET", **_marked(author)}
+    agent_mod._persist_user_turn(SimpleNamespace(engine=engine), "c", "own", author="alice", compaction=carried)
+    assert ("SECRET" in _reads(engine)) == (author == "alice")
+    engine.dispose()
+
+
+async def test_an_editors_summary_does_not_reach_the_owners_turn(chat: _Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The editor summarizes the owner's chat, loses the access, and then a subagent ends."""
+    if chat.cli:
+        pytest.skip("a CLI chat has no summary of Skynet")
+    monkeypatch.setattr(agent_mod.compaction, "summarize", lambda *a, **k: "BOB SAYS")
+    monkeypatch.setattr(agent_mod.compaction, "manual_cut", lambda history, keep: len(history) - 1)
+    with Session(chat.engine) as session:
+        anchor = session.query(AgentMessageModel.id).filter_by(content="Use subagents.").scalar()
+    history = [{"role": "user", "content": "x"}, {"role": "assistant", "content": "ok"}]
+    history.append({"role": "user", "content": "Use subagents.", "id": anchor})
+    body = {"model": chat.model, "conversation_id": chat.conversation_id, "chat_history": history}
+    chat.share("editor")
+    chat.user = "bob"
+    async with AsyncClient(transport=ASGITransport(app=chat.app), base_url="http://test") as client:
+        answer = await client.post("/optimizations/generalist-agent/compact", json=body)
+    assert "BOB SAYS" in answer.text
+    assert "BOB SAYS" in str(_summaries(chat.engine))
+    chat.share(None)
+    chat.user = "alice"
+    chat.gates["one"].set()
+    await _until(lambda: "answer 2" in chat.rows())
+    assert "report of one" in chat.prompts[1]
+    assert "BOB SAYS" not in chat.prompts[1]
+
+
+@pytest.fixture
+def short_beat(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Retry a failed write soon. The chat's subagents take the time when they start."""
+    monkeypatch.setattr(late_subagents, "BEAT_SECONDS", 0.05)
+
+
+@pytest.mark.usefixtures("short_beat")
+@pytest.mark.parametrize("fails", [0, 1, 3])
+@pytest.mark.parametrize("last", [False, True])
+async def test_a_failed_write_of_an_end_keeps_its_turn(
+    chat: _Chat, monkeypatch: pytest.MonkeyPatch, last: bool, fails: int
+) -> None:
+    """The write that stores the end also starts the one turn for it, marks the chat, and bills once."""
+    if last:
+        for number, task in ((2, "two"), (3, "three")):
+            chat.gates[task].set()
+            await _until(lambda number=number: f"answer {number}" in chat.rows())
+    prompts, bills = len(chat.prompts), len(chat.bills)
+    real = late_subagents.LateSubagents._write
+    left, marked = [fails], []
+
+    def write(self: Any, message_id: int, rows: Any, beat: Any, changed: bool) -> bool:
+        """Fail the first writes of the end."""
+        if "report of one" in str(rows):
+            if left[0]:
+                left[0] -= 1
+                raise OperationalError("x", {}, Exception("connection reset"))
+            marked.append(changed)
+        return real(self, message_id, rows, beat, changed)
+
+    monkeypatch.setattr(late_subagents.LateSubagents, "_write", write)
+    chat.gates["one"].set()
+    await _until(lambda: f"answer {prompts + 1}" in chat.rows())
+    await asyncio.sleep(0.3)
+    assert "report of one" in chat.prompts[prompts]
+    assert len(chat.prompts) == prompts + 1
+    assert marked[0]
+    assert len(chat.bills) - bills == (0 if chat.cli else 1)
+
+
+@pytest.mark.usefixtures("short_beat")
+async def test_an_end_that_no_write_stores_shows_as_lost(chat: _Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The retries end, no turn starts, and the next message reads that the subagent is lost."""
+
+    def write(*_: Any) -> bool:
+        """Fail each write."""
+        raise OperationalError("x", {}, Exception("connection reset"))
+
+    monkeypatch.setattr(late_subagents.LateSubagents, "_write", write)
+    for gate in chat.gates.values():
+        gate.set()
+    await chat.settle()
+    assert len(chat.prompts) == 1
+    # No process beats for them any more.
+    monkeypatch.setattr(late_subagents, "STALE_SECONDS", 0)
+    assert {call["status"] for call in chat.helpers()} == {"error"}
 
 
 @pytest.mark.parametrize(("sender", "permit"), [("alice", "start"), ("bob", "refused"), (None, "refused")])
@@ -853,6 +1125,8 @@ async def test_turns_that_start_each_other_pause_until_the_next_message(
     chat.gates["two"].set()
     await _until(lambda: "answer 5" in chat.rows())
     assert "report of nested 4" in chat.prompts[4]
+    # A message that overlaps the end of this turn holds the chat's mark, and so the next wake, for 90 seconds.
+    await _until(lambda: agent_mod._chat_works(chat.engine, chat.conversation_id) is False)
     chat.nested = True
     await chat.send("Go on.")
     chat.gates["nested 6"].set()

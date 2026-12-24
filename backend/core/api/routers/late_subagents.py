@@ -45,6 +45,19 @@ _BEAT_KEY = "helpers_beat"
 MAX_CHAINED_WAKES = 10
 # Who sent a stored user message, as :func:`author_mark` writes it.
 AUTHOR_KEY = "author"
+# Who owns each kind of row metadata that a turn by itself can read: the author of the row's message, or
+# the author that the entry names. :func:`own_rows` leaves out a kind that is not here.
+ENTRY_KINDS: dict[str, Literal["row", "signed"]] = {
+    "steer": "row",
+    "wake_chained": "row",
+    "author": "row",
+    "helpers": "row",
+    "helpers_beat": "row",
+    "helper_notices": "row",
+    "media": "row",
+    "model_parts": "row",
+    "compaction": "signed",
+}
 # On the hidden row of a turn that counts for ``MAX_CHAINED_WAKES``.
 CHAINED_KEY = "wake_chained"
 # The notice of a reply after which Skynet starts no more turns by itself.
@@ -226,33 +239,111 @@ def chat_writers(session: Session, chat: AgentConversationModel) -> set[str]:
     return {chat.username, *editors}
 
 
-def own_turns(rows: Sequence[Any], username: str) -> list[bool]:
-    """Tell which rows of a chat belong to a turn that a user's message started.
+class OwnRow(NamedTuple):
+    """The parts of a user's own chat row that a turn which Skynet starts by itself can read."""
 
-    A turn that Skynet starts by itself runs with one user's rights while nobody looks. It reads the
-    tool calls of these rows only. The message that started the work decides, not the call, its tool,
-    its parent or its time: a subagent and all that it does stay on the row of that message's reply.
+    role: str
+    content: str
+    tool_calls: list[dict[str, Any]] | None
+    router_metadata: dict[str, Any]
+
+
+def chat_rows(session: Session, conversation_id: str) -> Sequence[Any]:
+    """Read a chat's rows with the parts that :func:`own_rows` needs.
 
     Args:
-        rows: The chat's rows in order, each with ``role`` and ``router_metadata``. A late reply has
-            its place before the newer message.
+        session: The open session.
+        conversation_id: The chat.
+
+    Returns:
+        The rows in order. A late reply has its place before the newer message.
+    """
+    return session.execute(
+        select(
+            AgentMessageModel.id,
+            AgentMessageModel.role,
+            AgentMessageModel.content,
+            AgentMessageModel.tool_calls,
+            AgentMessageModel.router_metadata,
+        )
+        .where(AgentMessageModel.conversation_id == conversation_id)
+        .order_by(AgentMessageModel.created_at, AgentMessageModel.id)
+    ).all()
+
+
+def own_rows(rows: Sequence[Any], username: str) -> list[OwnRow | None]:
+    """Decide what of a chat belongs to a user: the one rule for all that is stored in it.
+
+    A turn that Skynet starts by itself runs with one user's rights while nobody looks. It reads only
+    what this returns. The message that started the work decides, not the call, its tool, its parent or
+    its time: a subagent and all that it does stay on the row of that message's reply. A summary has an
+    author of its own, because an editor can store one on the owner's message.
+
+    Args:
+        rows: The rows of :func:`chat_rows`.
         username: The user.
 
     Returns:
-        One value for each row. A turn with an unknown author is not the user's.
+        One value for each row, ``None`` when it is not the user's. An unknown author is not the user,
+        and metadata of a kind that ``ENTRY_KINDS`` does not name is left out.
     """
-    own, mark, found = False, author_mark(username), []
+    own, mark = False, author_mark(username)
+    found: list[OwnRow | None] = []
     for row in rows:
         metadata = row.router_metadata or {}
         wrote = row.role == "user" and metadata.get(AUTHOR_KEY) == mark
         if metadata.get("steer"):
             # It belongs to its sender's running turn, whose place can be before the last message.
-            found.append(wrote)
+            mine = wrote
+        else:
+            if row.role == "user":
+                own = wrote
+            mine = own
+        if not mine:
+            found.append(None)
             continue
-        if row.role == "user":
-            own = wrote
-        found.append(own)
+        kept = {
+            key: value
+            for key, value in metadata.items()
+            if ENTRY_KINDS.get(key) == "row"
+            or (ENTRY_KINDS.get(key) == "signed" and isinstance(value, dict) and value.get(AUTHOR_KEY) == mark)
+        }
+        found.append(OwnRow(row.role, row.content, row.tool_calls, kept))
     return found
+
+
+def without_author(entry: Any) -> Any:
+    """Return a stored summary without its author's mark, which stays on the server.
+
+    Args:
+        entry: The ``compaction`` entry of a row.
+
+    Returns:
+        A copy, or the value itself when it is no entry.
+    """
+    return {key: value for key, value in entry.items() if key != AUTHOR_KEY} if isinstance(entry, dict) else entry
+
+
+def summary_author(rows: Sequence[Any], anchor: Any, username: str) -> str | None:
+    """Return the author of a new summary of the rows before a message.
+
+    Args:
+        rows: The rows of :func:`chat_rows`.
+        anchor: The first message that the summary does not cover.
+        username: The user who makes the summary.
+
+    Returns:
+        The user's mark, or ``None`` when the summary can hold another or an unknown author's text. An
+        earlier summary is part of the new one, also the one that the new one replaces.
+    """
+    for row, own in zip(rows, own_rows(rows, username), strict=True):
+        if row.id == anchor.id:
+            break
+        if own is None or ("compaction" in (row.router_metadata or {}) and "compaction" not in own.router_metadata):
+            return None
+    replaced = (anchor.router_metadata or {}).get("compaction")
+    mark = author_mark(username)
+    return mark if not replaced or replaced.get(AUTHOR_KEY) == mark else None
 
 
 def wake_permit(engine: Engine, conversation_id: str, owner: str, pending: set[str]) -> WakePermit:
@@ -276,34 +367,23 @@ def wake_permit(engine: Engine, conversation_id: str, owner: str, pending: set[s
         chat = session.get(AgentConversationModel, conversation_id)
         if chat is None or chat_writers(session, chat) != {owner} or session.get(UserModel, owner) is None:
             return "refused"
-        rows = session.execute(
-            select(
-                AgentMessageModel.id,
-                AgentMessageModel.role,
-                AgentMessageModel.content,
-                AgentMessageModel.tool_calls,
-                AgentMessageModel.router_metadata,
-            )
-            .where(AgentMessageModel.conversation_id == conversation_id)
-            .order_by(AgentMessageModel.created_at, AgentMessageModel.id)
-        ).all()
-    own = own_turns(rows, owner)
+        rows = chat_rows(session, conversation_id)
+    own = own_rows(rows, owner)
     by_itself, chained, wrote = False, 0, 0
     asked: set[str] = set()
     for row, mine in zip(rows, own, strict=True):
-        metadata = row.router_metadata or {}
-        if not mine:
+        if mine is None:
             continue
-        if row.role != "user":
+        if mine.role != "user":
             if not by_itself:
-                asked.update(str(call.get("id")) for call in row.tool_calls or ())
-        elif not metadata.get("steer"):
-            by_itself = row.content == WAKE_MARK
-            chained = chained + bool(metadata.get(CHAINED_KEY)) if by_itself else 0
+                asked.update(str(call.get("id")) for call in mine.tool_calls or ())
+        elif not mine.router_metadata.get("steer"):
+            by_itself = mine.content == WAKE_MARK
+            chained = chained + bool(mine.router_metadata.get(CHAINED_KEY)) if by_itself else 0
             if not by_itself:
                 wrote = row.id
     # By id, not by place: a late reply has its place before the newer message.
-    if any(row.id > wrote for row, mine in zip(rows, own, strict=True) if not mine):
+    if any(row.id > wrote for row, mine in zip(rows, own, strict=True) if mine is None):
         return "refused"
     if pending & asked:
         return "start"
@@ -368,6 +448,9 @@ class LateSubagents:
         self._stored: asyncio.Future[_Reply] = asyncio.get_running_loop().create_future()
         self._calls: dict[str, dict[str, Any]] = {}
         self._open: dict[str, None] = {}
+        # What a failed write still owes: the change mark, and the wake for the ends that it did not store.
+        self._owes_change = False
+        self._owes_wake = False
         late.reply.add_done_callback(self._begin)
 
     def open_ids(self) -> tuple[str, ...]:
@@ -482,15 +565,25 @@ class LateSubagents:
             if _parent(call) == call_id and call.get("status") == "running":
                 # A stopped subagent does not end its own open calls.
                 call.update(status="error", endedAt=int(time.time() * 1000))
-        await self._save(changed=True)
+        saved = await self._save(changed=True)
         await self._bill(call_id, self._late.take_lms(call_id))
         payload = (self._calls.get(call_id) or {}).get("payload") or {}
         # After a Stop by the user nothing starts by itself. The main agent reads the end with the next message.
-        if self._late.message_id is not None and payload.get("uncollected") and not payload.get("stopped"):
+        if payload.get("uncollected") and not payload.get("stopped"):
+            self._owes_wake = True
+        if saved:
+            self._wake_if_owed()
+
+    def _wake_if_owed(self) -> None:
+        """Wake the main agent for the stored ends. Before a write succeeds, the wake finds no result."""
+        if self._owes_wake and self._late.message_id is not None:
             self._wake()
+        self._owes_wake = False
 
     async def _save(self, *, changed: bool) -> bool:
         """Write the subagents' calls into the reply; never raise.
+
+        The next write, at the latest at the next beat, also does what a failed one owes.
 
         Args:
             changed: Whether open tabs read the chat again.
@@ -501,9 +594,10 @@ class LateSubagents:
         message_id = self._late.message_id
         if message_id is None:
             return True
+        self._owes_change = self._owes_change or changed
         rows = copy.deepcopy(rows_while_open(self._calls.values(), self._open))
         try:
-            kept = await asyncio.to_thread(self._write, message_id, rows, beat_now(self._open), changed)
+            kept = await asyncio.to_thread(self._write, message_id, rows, beat_now(self._open), self._owes_change)
         except Exception:
             logger.exception("Failed to store the chat's late subagents")
             return False
@@ -511,6 +605,8 @@ class LateSubagents:
             # An edit, a regenerate or a delete took the reply, or the user lost the chat.
             self._late.message_id = None
             self._late.stop()
+        self._owes_change = False
+        self._wake_if_owed()
         return True
 
     def _has_chat(self, session: Session, row: AgentConversationModel) -> bool:

@@ -2341,38 +2341,75 @@ def _fork_source(state_file: Path | None) -> Path | None:
     return Path(source) if isinstance(source, str) else None
 
 
-class _ReplacedReply:
-    """Keep a reply on screen until the text that replaces it begins."""
+class _TurnResult:
+    """The one result of a turn's prompts. A turn has more than one when a tagged model did not start."""
 
-    def __init__(self, emit: Callable[[dict], None], reply: str) -> None:
-        """Start with the earlier reply on screen.
+    def __init__(self, emit: Callable[[dict], None]) -> None:
+        """Start with no prompt.
 
         Args:
             emit: Sends one stream event.
-            reply: The earlier reply.
         """
         self._emit = emit
-        self._reply = reply
-        self._shown = bool(reply)
+        self._shown = self._written = False
+        self._cost: float | None = 0.0
+        self._prompt_cost: float | None = None
+        self.reply = ""
+        self.ended: TurnCompleted | None = None
+        self.prompts = 0
+        self.joined = False
+
+    def _total_cost(self) -> float | None:
+        """Return the cost of all prompts, or ``None`` when one of them is unknown."""
+        return None if self._cost is None or self._prompt_cost is None else self._cost + self._prompt_cost
 
     def send(self, event: dict) -> None:
-        """Send an event of the new turn, and take the earlier reply away before new text.
+        """Send an event of the running prompt.
+
+        The earlier reply stays on screen until new text begins, and a cost covers the turn's earlier prompts.
 
         Args:
             event: The stream event.
         """
         if event["event"] == "message_reset":
-            self._shown = False
-        elif self._shown and event["event"] == "message_patch":
-            self._shown = False
-            self._emit({"event": "message_reset", "data": {}})
+            self._shown = self._written = False
+        elif event["event"] == "message_patch":
+            if self._shown:
+                self._shown = False
+                self._emit({"event": "message_reset", "data": {}})
+            self._written = True
+        elif event["event"] == "context_usage":
+            self._prompt_cost = event["data"]["cost_usd"]
+            event = {**event, "data": {**event["data"], "cost_usd": self._total_cost()}}
         self._emit(event)
 
-    def restore(self) -> None:
-        """Show the earlier reply again when the new turn wrote none."""
-        if self._reply and not self._shown:
-            self._emit({"event": "message_patch", "data": {"chunk": self._reply}})
+    def add(self, reply: str, ended: TurnCompleted | None) -> bool:
+        """Add one prompt that ended.
+
+        Args:
+            reply: Its reply.
+            ended: How it ended, or ``None`` when the CLI broke off.
+
+        Returns:
+            Whether it did not fail. A prompt that fails after a finished reply leaves that reply and its session
+            as the turn's result.
+        """
+        self.prompts += 1
+        self._cost, self._prompt_cost = self._total_cost(), None
+        failed = ended is None or ended.stop_reason == "error"
+        # The session can hold a part of a failed prompt, so its count is not known.
+        self.joined = self.joined or ended is None or failed or ended.joined
+        if not failed and reply.strip():
+            self.reply, self._shown = reply, True
+        elif self.reply and not self._shown:
+            if self._written:
+                self._emit({"event": "message_reset", "data": {}})
+            self._emit({"event": "message_patch", "data": {"chunk": self.reply}})
             self._shown = True
+        if not failed or not self.reply:
+            self.ended = ended
+        self._written = False
+        return not failed
 
 
 async def _run_host_cli_turn(
@@ -2481,11 +2518,11 @@ async def _run_host_cli_turn(
         steer_inbox = dataclasses.replace(steer_inbox, on_taken=on_taken)
     token = secrets.token_urlsafe(32)
     server = _ToolServer(react, token, subagent_excluded, tool_search="tool_search" in capabilities)
+    result = _TurnResult(emit)
     completed: TurnCompleted | None = None
     deleted = False
     resumed = False
     typed = False
-    followed = 0
     trace = _SessionTrace()
 
     def write_early_end(resume: str | None, stopped: bool) -> None:
@@ -2504,15 +2541,12 @@ async def _run_host_cli_turn(
             # so the next turn replays the chat in a new session.
             _write_resume_id(state_file, factory.provider_id, cwd, None, conversation_id=conversation_id)
 
-    async def run_session(
-        config: SessionConfig, text: str, send: Callable[[dict], None]
-    ) -> tuple[str, TurnCompleted | None]:
+    async def run_session(config: SessionConfig, text: str) -> tuple[str, TurnCompleted | None]:
         """Send one prompt to the CLI and stream its turn.
 
         Args:
             config: The session.
             text: The prompt.
-            send: Sends one stream event.
 
         Returns:
             The reply and how the turn ended; no end when the chat was deleted before the prompt.
@@ -2535,7 +2569,7 @@ async def _run_host_cli_turn(
                 config,
                 text,
                 set(server.names),
-                send,
+                result.send,
                 approve,
                 ask_input=ask_input,
                 steer_inbox=steer_inbox if "steer" in capabilities else None,
@@ -2607,7 +2641,7 @@ async def _run_host_cli_turn(
                     on_wake=turn.on_wake if state_file is not None else None,
                     on_background_end=turn.on_background_end if state_file is not None else None,
                 )
-                reply, completed = await run_session(config, f"{prompt}\n\n{note}" if note else prompt, emit)
+                reply, completed = await run_session(config, f"{prompt}\n\n{note}" if note else prompt)
                 if deleted:
                     break
                 resumed = resume is not None
@@ -2616,17 +2650,16 @@ async def _run_host_cli_turn(
                 logger.warning("%s could not resume its session: %s", factory.label, completed.error)
             # A tagged model that did not start keeps the turn open: the same session gets one more prompt. No CLI
             # has a hook that all of them share, so this works the same for each one.
+            going = not deleted and result.add(reply, completed)
             while (
-                react.owed is not None
+                going
+                and react.owed is not None
                 and not turn.wake
-                and completed is not None
-                and completed.stop_reason == "end_turn"
-                and (more := react.owed(bool(completed.resume_id))) is not None
+                and result.ended is not None
+                and result.ended.stop_reason == "end_turn"
+                and (more := react.owed(bool(result.ended.resume_id))) is not None
             ):
-                followed += 1
-                resume = completed.resume_id
-                first = reply
-                replacing = _ReplacedReply(emit, first)
+                resume = result.ended.resume_id
                 config = dataclasses.replace(
                     config,
                     resume_id=resume,
@@ -2636,13 +2669,24 @@ async def _run_host_cli_turn(
                     title_message="",
                     command_note="",
                 )
-                reply, completed = await run_session(config, _user_text(model_text(more)), replacing.send)
-                if not reply.strip():
-                    reply = first
-                    replacing.restore()
+                try:
+                    reply, completed = await run_session(config, _user_text(model_text(more)))
+                except Exception:
+                    if not result.reply:
+                        react.owed(False)
+                        raise
+                    logger.warning("%s broke off in a follow-up prompt", factory.label, exc_info=True)
+                    reply, completed = "", None
+                if deleted:
+                    break
+                going = result.add(reply, completed)
+                if not going:
+                    # Nothing asks for the missing models any more, so each one gets its failed row.
+                    react.owed(False)
     if deleted:
         # The delete had no CLI to interrupt yet, so the turn ends before its prompt runs.
         raise TurnInterruptedError("")
+    reply, completed = result.reply, result.ended
     if completed is not None and completed.stop_reason == "interrupted":
         # The user's Cancel on an approval interrupts the CLI; it ends the turn as a stop does, with no error,
         # as T3 marks the turn interrupted.
@@ -2668,8 +2712,8 @@ async def _run_host_cli_turn(
     session, turns = _session_count(start, resumed, own_rollback)
     if turns is not None:
         # Each prompt about a missing tagged model is one more turn of the CLI's session.
-        turns += followed
-    if lost_steer or typed or turn.wake or completed.joined:
+        turns += result.prompts - 1
+    if lost_steer or typed or turn.wake or result.joined:
         # A steer the CLI holds with no stored row would make a later rewind or fork cut one message too
         # few, and a slash command may start no CLI turn. A turn that the CLI began by itself holds one prompt
         # for each background task that ended, and the stream does not say how many. With no count, a rewind
