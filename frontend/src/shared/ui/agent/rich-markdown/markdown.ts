@@ -60,6 +60,17 @@ export const schema = new Schema({
 type InlineRule = Parameters<ReturnType<typeof MarkdownIt>["inline"]["ruler"]["push"]>[1];
 
 /**
+ * Tell whether the text ends in a mention such as `@src/__init__.py`. A mention starts a word or follows
+ * a `_` or a `lead` sign. An `@` in a mail address, in a URL or before `from` starts none.
+ */
+export function endsInMention(text: string, lead: RegExp, from = 0): boolean {
+  const mention = new RegExp(`(?<=^|${lead.source}|(?:^|[^\\p{L}\\p{N}_])_+)@\\S*$`, "gu");
+  mention.lastIndex = from;
+  const at = mention.exec(text)?.index;
+  return at !== undefined && !/:\/\/[^\s)*~[]*$/.test(text.slice(0, at));
+}
+
+/**
  * Read each `_` in a mention such as `@src/__init__.py` as text, so the path stays as typed. The rest
  * is plain Markdown. This editor writes its own formats with `*`, so it loses none of them.
  */
@@ -73,11 +84,7 @@ const mentionSigns: InlineRule = (state, silent) => {
     if (type !== "text" && type !== "text_special") break;
     from -= type === "text" ? content.length : markup.length;
   }
-  // A mention starts a word or follows a format sign. An `@` in a mail address or a URL starts none.
-  const mention = /(?<=^|[\s*~[]|(?:^|[^\p{L}\p{N}_])_+)@\S*$/gu;
-  mention.lastIndex = Math.max(0, from);
-  const at = mention.exec(near)?.index;
-  if (at === undefined || /:\/\/[^\s)*~[]*$/.test(near.slice(0, at))) return false;
+  if (!endsInMention(near, /[\s*~[]/, Math.max(0, from))) return false;
   state.pending += "_";
   state.pos++;
   return true;

@@ -15,17 +15,29 @@ import {
   wrappingInputRule,
 } from "prosemirror-inputrules";
 import { keymap } from "prosemirror-keymap";
-import type { MarkType } from "prosemirror-model";
+import type { MarkType, Node } from "prosemirror-model";
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirror-schema-list";
 import { Selection, TextSelection, type Command, type EditorState } from "prosemirror-state";
 
-import { schema } from "./markdown";
+import { endsInMention, schema } from "./markdown";
 
 const N = schema.nodes;
 const M = schema.marks;
 
-/** Tell whether the text ends in a mention such as `@src/__init__.py`. A mail address or a URL is none. */
-const endsInMention = (text: string) => /(^|[^\p{L}\p{N}/])@\S*$/u.test(text);
+/** Tell whether the text of a block up to `to` ends in a mention. Code, links and model tags are none. */
+function inMention(block: Node, to: number): boolean {
+  let from = 0;
+  block.forEach(({ marks, nodeSize }, offset) => {
+    const end = offset + nodeSize;
+    if (
+      end <= to &&
+      marks.some(({ type }) => type === M.code || type === M.link || type === M.model_tag)
+    )
+      from = end;
+  });
+  // The reader takes no mention after a sign such as "(", but a typed path must stay as typed there too.
+  return endsInMention(block.textBetween(from, to), /[^\p{L}\p{N}_/]/u);
+}
 
 /**
  * Turn `<open>text<close>` into marked text when the closing delimiter is typed.
@@ -45,12 +57,12 @@ function markRule(pattern: RegExp, type: MarkType): InputRule {
     const $from = state.doc.resolve(start);
     if ($from.parent.type.spec.code) return null;
     if (state.doc.rangeHasMark(start, end, M.code)) return null;
-    const before = $from.parent.textBetween(0, $from.parentOffset, "\n", "\n") + pre;
+    const before = $from.parent.textBetween(0, $from.parentOffset) + pre;
     if (/(^|[^\\])(\\\\)*\\$/.test(before)) return null;
     // A star or a tilde can close a format after a mention. A `_` there is a part of the path.
-    if (type !== M.code && endsInMention(before)) return null;
-    if (all.startsWith("_") && endsInMention(before + all)) return null;
     const from = start + pre.length;
+    if (type !== M.code && inMention($from.parent, from - $from.start())) return null;
+    if (all.startsWith("_") && inMention($from.parent, end - $from.start())) return null;
     const contentFrom = from + (all.length - inner.length) / 2;
     // Only the delimiters go away: the text between them keeps its own marks and its tagged models.
     const tr = state.tr.delete(contentFrom + inner.length, end).delete(from, contentFrom);

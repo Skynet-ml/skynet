@@ -224,11 +224,37 @@ void test("a typed sign in the path of a mention stays text, and each other form
     ["see @src/a_b.py _now_ ok", "see @src/a_b.py *now* ok", /<em>now<\/em>/],
     ["*see @src/a_b.py* ok", "*see @src/a_b.py* ok", /<em>see @src\/a_b\.py<\/em>/],
     ["~~see @src/a_b.py~~ ok", "~~see @src/a_b.py~~ ok", /<s>|<del>/],
-    ["me@x.co _now_ ok", "me@x.co *now* ok", /<em>now<\/em>/],
+    ["read @a~~b~~ and @src/`b` ok", "read @a~~b~~ and @src/`b` ok", /<code>b<\/code>/],
+    ["see\n@src/__init__.py ok", "see\n@src/__init__.py ok"],
+    // An `@` in a mail address, a folder, a URL, code, a link or a model tag is no mention.
+    ["_ask me@x.co_ ok", "*ask me@x.co* ok", /<em>ask me@x\.co<\/em>/],
+    ["src/@a/_b_ ok", "src/@a/*b* ok", /<em>b<\/em>/],
+    ["https://x.co/?q=@a/_b_ ok", "https://x.co/?q=@a/*b* ok", /<em>b<\/em>/],
+    ["_see https://x.co/?q=@a_ ok", "*see https://x.co/?q=@a* ok", /<em>see/],
+    ["`@x`(_word_) ok", "`@x`(*word*) ok", /<em>word<\/em>/],
+    ["`@x`-**b** ok", "`@x`-**b** ok", /<strong>b<\/strong>/],
+    ["`@app.x`/*w* ok", "`@app.x`/*w* ok", /<em>w<\/em>/],
+    ["LINK(_word_) ok", "[@a](https://x.co)(*word*) ok", /<em>word<\/em>/],
+    ["TAG(*fast*) ok", "@GPT-6(*fast*) ok", /<em>fast<\/em>/],
+    ["_ask TAG_ ok", "*ask @GPT-6* ok", /<em>ask/],
   ];
+  const { link, model_tag } = schema.marks;
+  const tag = { value: "gpt-6", label: "GPT-6" };
+  const nodes: Record<string, ReturnType<typeof schema.text>> = {
+    LINK: schema.text("@a", [link.create({ href: "https://x.co" })]),
+    TAG: schema.text("@GPT-6", [model_tag.create({ tag, text: "@GPT-6" })]),
+  };
   for (const [typed, draft, format] of rows) {
     const editor = await mount("");
-    await editor.type(typed);
+    for (const part of typed.split(/(LINK|TAG|\n)/)) {
+      const node = nodes[part];
+      if (part === "\n") await editor.press("Enter", { shiftKey: true });
+      else if (node)
+        await React.act(async () =>
+          editor.view.dispatch(editor.view.state.tr.replaceSelectionWith(node, false)),
+        );
+      else await editor.type(part);
+    }
     const html = editor.editor.innerHTML;
     const written = editor.drafts.at(-1);
     await editor.unmount();
