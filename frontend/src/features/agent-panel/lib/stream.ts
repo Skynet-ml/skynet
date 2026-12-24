@@ -43,6 +43,8 @@ export interface GeneralistAgentRequest {
   edit_user_text?: string;
   /** How many earlier chat user turns have the same text as the edited one. */
   edit_user_occurrence?: number;
+  /** The newest saved message id that the chat showed at the send; the server refuses a view older than a scheduled run. */
+  seen_message_id?: number;
   locale?: string;
   /** LiteLLM id of the catalog model to run the turn on; absent = default. */
   model?: string;
@@ -50,6 +52,8 @@ export interface GeneralistAgentRequest {
   reasoning_effort?: string;
   /** Fast mode for a local CLI model that takes it; the backend drops it elsewhere. */
   fast_mode?: boolean;
+  /** The viewer's IANA zone, so "every day at 9" means the user's 9. */
+  timezone?: string;
   /** Ultrafast tier on an OpenRouter model that has it; it wins over fast mode. */
   ultrafast_mode?: boolean;
   /** Let the model call its tools from a script; a CLI host turns on its own code mode instead, if it has one. */
@@ -215,14 +219,22 @@ interface ErrorBody {
   code?: string;
 }
 
-/** Read the `detail` and `code` of a Skynet JSON error body; an edge page gives neither. */
+/**
+ * Read the `detail` and `code` of a Skynet JSON error body; an edge page gives neither.
+ * A `detail` that is not text (a validation error) is no message for the user.
+ */
 async function readErrorBody(res: Response): Promise<ErrorBody> {
   const text = await res.text().catch(() => "");
   try {
     const body = JSON.parse(text);
     const raw = body?.detail;
     return {
-      detail: typeof raw === "string" ? raw : raw != null ? JSON.stringify(raw) : undefined,
+      detail:
+        typeof raw === "string"
+          ? raw
+          : raw != null
+            ? formatMsg("auto.features.agent.panel.lib.stream.template.1", { p1: res.status })
+            : undefined,
       code: typeof body?.code === "string" ? body.code : undefined,
     };
   } catch {

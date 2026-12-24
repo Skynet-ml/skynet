@@ -651,10 +651,11 @@ async def test_a_helper_keeps_its_true_end_however_the_turn_ends(
 
     def quit_app() -> None:
         """Run the handler that the server has for its stop signal."""
+        loop = asyncio.get_running_loop()
         if kind == "cli":
-            app_module._local_stop_handler(asyncio.get_running_loop(), None, signal.SIGTERM, None)
+            app_module._local_stop_handler(loop, lambda: None, None, signal.SIGTERM, None)
         else:
-            app_module._graceful_shutdown_handler(None, None, signal.SIGTERM, None)
+            app_module._graceful_shutdown_handler(None, loop, lambda **_: None, None, signal.SIGTERM, None)
 
     until = "The reply" if how == "quit after the reply" else "Found one bug."
     end = TurnEnd()

@@ -740,3 +740,77 @@ test("a failed steerable turn returns unread steers to the held tray", async () 
   assert.deepEqual(queue.getSnapshot().queued.map((q) => q.text), ["unread"]);
   assert.equal(queue.getSnapshot().paused, true);
 });
+
+for (const hold of ["failure", "Stop"]) {
+  test(`release ends the hold of a failed turn, not of a Stop (${hold})`, async () => {
+    const { queue, sent } = setup();
+    queue.setBusy(true);
+    queue.enqueue("first");
+    if (hold === "Stop") queue.pause();
+    queue.setBusy(false, true);
+    await flush();
+    assert.deepEqual([sent, queue.getSnapshot().paused], [[], true]);
+    queue.release(true);
+    queue.setBusy(true);
+    queue.setBusy(false);
+    await flush();
+    assert.deepEqual(sent, hold === "Stop" ? [] : ["first"]);
+  });
+}
+
+test("a message with files goes as its own turn with them, never as text only", async () => {
+  const sent: unknown[] = [];
+  const queue = new SteerQueue((text, extra) => void sent.push([text, extra]));
+  const extra = { media: [{ id: "f1", name: "a.png", kind: "image" }] } as never;
+  queue.openTurn({ post: async () => assert.fail("steered"), withdraw: async () => ({ ids: [] }) });
+  queue.enqueue("later");
+  queue.enqueue("", extra, true);
+  queue.enqueue("hidden", { hidden: true });
+  const [first] = queue.getSnapshot().queued;
+  queue.promote(first!.id);
+  assert.equal(queue.recallLast(), null);
+  assert.deepEqual(queue.getSnapshot().queued.map((m) => m.text), ["", "later"]);
+  queue.reorderQueued(queue.getSnapshot().queued.map((m) => m.id).reverse());
+  assert.deepEqual(queue.getSnapshot().queued.map((m) => m.text), ["later", ""]);
+  for (let i = 0; i < 3; i++) {
+    queue.setBusy(false);
+    await flush();
+  }
+  assert.deepEqual(sent, [["hidden", { hidden: true }], ["later", undefined], ["", extra]]);
+});
+
+test("each way that a hold ends or stays", async () => {
+  type Queue = SteerQueue;
+  const HOLDS: Record<string, (q: Queue) => void> = {
+    failure: (q) => q.setBusy(false, true),
+    stop: (q) => (q.pause(), q.setBusy(false)),
+  };
+  const EXITS: Record<string, (q: Queue) => void> = {
+    "the failed message goes again": (q) => q.release(true),
+    "another message goes": (q) => q.release(false),
+    "a new follow-up waits": (q) => (q.setBusy(true), q.enqueue("new")),
+    nothing: () => {},
+  };
+  const rows: Record<string, string[]> = {};
+  for (const [hold, start] of Object.entries(HOLDS)) {
+    for (const tray of ["visible", "hidden"]) {
+      const ended = (rows[`${hold}, ${tray}`] = [] as string[]);
+      for (const [exit, leave] of Object.entries(EXITS)) {
+        const { queue } = setup();
+        queue.setBusy(true);
+        queue.enqueue("first", tray === "hidden" ? { hidden: true } : undefined);
+        start(queue);
+        assert.equal(queue.getSnapshot().paused, true);
+        leave(queue);
+        if (!queue.getSnapshot().paused) ended.push(exit);
+      }
+    }
+  }
+  const any = ["the failed message goes again", "another message goes", "a new follow-up waits"];
+  assert.deepEqual(rows, {
+    "failure, visible": ["the failed message goes again"],
+    "failure, hidden": any,
+    "stop, visible": [],
+    "stop, hidden": any,
+  });
+});

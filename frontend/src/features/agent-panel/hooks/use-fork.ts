@@ -91,8 +91,9 @@ export function useFork({
         const saved = load.detail?.messages;
         // The slice names the source chat's files, not the fork's copies, so a
         // regenerate from it would not replace the stored turn. The fork stays
-        // in the history; opening it there loads the right ids.
-        if (!saved?.length && slice.history.some((m) => m.media?.length)) {
+        // in the history; opening it there loads the right ids. A scheduled run
+        // needs its ids too: the server refuses each send that does not name them.
+        if (!saved?.length && slice.history.some((m) => m.media?.length || m.scheduled)) {
           toast.info(msg("agent.fork.in_history"));
           return;
         }

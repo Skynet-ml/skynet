@@ -1409,11 +1409,14 @@ def _track(key: tuple[Any, ...]) -> tuple[Future[dict[str, Any]], bool]:
     return outcome, True
 
 
-def drain_judge_scores() -> int:
+def drain_judge_scores(waited: float = 0.0) -> int:
     """Wait up to ``_DRAIN_SECONDS`` for the background judge scores to end.
 
     The app shutdown calls this, so a deploy does not kill a score before it
     stores its outcome.
+
+    Args:
+        waited: Seconds of the bound that the shutdown already used.
 
     Returns:
         How many scores still run at the bound.
@@ -1423,7 +1426,7 @@ def drain_judge_scores() -> int:
     if not running:
         return 0
     logger.info("Shutdown waits for %d judge score(s)", len(running))
-    left = len(wait(running, timeout=_DRAIN_SECONDS).not_done)
+    left = len(wait(running, timeout=max(0.0, _DRAIN_SECONDS - waited)).not_done)
     if left:
         logger.warning("Shutdown stopped waiting with %d judge score(s) still running", left)
     return left

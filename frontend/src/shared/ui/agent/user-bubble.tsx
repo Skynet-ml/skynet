@@ -2,11 +2,11 @@
 
 import * as React from "react";
 import dynamic from "next/dynamic";
-import { ChatText, ListChecks, PencilSimple } from "@/shared/ui/icons";
+import { ChatText, Clock, type Icon, ListChecks, PencilSimple } from "@/shared/ui/icons";
 
 import { cn } from "@/shared/lib/utils";
 import { readDevicePrefs } from "@/shared/lib/device-prefs";
-import { msg } from "@/shared/lib/messages";
+import { formatMsg, msg } from "@/shared/lib/messages";
 import { Button } from "@/shared/ui/primitives/button";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { ForkButton } from "./fork-button";
@@ -92,6 +92,8 @@ interface UserBubbleProps {
   media?: readonly MediaAttachment[];
   /** The models the message tags. */
   modelTags?: readonly ModelTag[];
+  /** The loop or schedule that started this turn. */
+  scheduled?: { title: string };
 }
 
 // The user's turns sit at the end side as bubbles; the agent's answers sit
@@ -104,6 +106,7 @@ export function UserBubble({
   onFork,
   media,
   modelTags,
+  scheduled,
 }: UserBubbleProps) {
   const automatic = automaticTurnBody(content);
   // Memoized so the sent file tiles do not parse their text again on every render.
@@ -111,6 +114,16 @@ export function UserBubble({
     const { rest, comments } = splitLineComments(content);
     return { comments, ...splitSent(rest) };
   }, [content]);
+  if (scheduled) {
+    return (
+      <AutomaticBubble
+        body={content}
+        createdAt={createdAt}
+        icon={Clock}
+        label={formatMsg("chat_schedule.turn", { title: scheduled.title })}
+      />
+    );
+  }
   if (automatic !== null) return <AutomaticBubble body={automatic} createdAt={createdAt} />;
   const { comments, text, pastes, files } = parts;
 
@@ -193,11 +206,21 @@ export function UserBubble({
 }
 
 /**
- * A turn the app sent by itself (a failed setup check): it sits where the
+ * A turn the app sent by itself (a failed setup check, a schedule's run): it sits where the
  * user's turns sit, but as an outlined card with an "Automatic" label, and the
  * user cannot edit it.
  */
-function AutomaticBubble({ body, createdAt }: { body: string; createdAt?: number }) {
+function AutomaticBubble({
+  body,
+  createdAt,
+  icon: LabelIcon = ListChecks,
+  label = msg("shared.agent.automatic"),
+}: {
+  body: string;
+  createdAt?: number;
+  icon?: Icon;
+  label?: string;
+}) {
   return (
     <div className="flex justify-end group/user">
       <div className="flex max-w-[80%] flex-col items-end gap-1.5">
@@ -207,8 +230,8 @@ function AutomaticBubble({ body, createdAt }: { body: string; createdAt?: number
           dir="auto"
         >
           <p className="mb-1 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-            <ListChecks className="size-3.5 shrink-0" aria-hidden="true" />
-            {msg("shared.agent.automatic")}
+            <LabelIcon className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 truncate">{label}</span>
           </p>
           <CollapsibleMessage>
             <React.Suspense fallback={<span className="whitespace-pre-wrap">{body}</span>}>

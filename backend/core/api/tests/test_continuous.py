@@ -5,14 +5,19 @@ from __future__ import annotations
 import calendar
 import importlib.util
 import logging
-from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
+import os
+import random
+import re
+import threading
+from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -23,32 +28,67 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from sqlalchemy import JSON, Column, MetaData, String, Table, create_engine, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import JSON, Column, MetaData, String, Table, create_engine, event, func, inspect, select, text
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session, sessionmaker
 
 from core.api import preflight_execution
 from core.api.auth import AuthenticatedUser, get_authenticated_user
 from core.api.errors import DomainError
 from core.api.model_catalog import CatalogModel, ModelCatalogResponse
+from core.api.routers import chat_schedules as chat_schedule_routes
+from core.api.routers import continuous as continuous_routes
 from core.api.routers import execution_budgets, submissions
 from core.api.routers._helpers import automated_run_ids
+from core.api.routers.chat_schedules import _set_rule as set_chat_rule
 from core.api.routers.continuous import _HISTORY_LIMIT, create_continuous_router
 from core.api.tests.test_protected_submissions import _Gateway, _Harness, _SQLiteJobStore
 from core.billing import budgets, byok_vault
 from core.billing.budget_amounts import CENT_SCALE, budget_wallet_hold
 from core.billing.budgets import BudgetService
 from core.billing.byok_vault import ProviderKeyVault
+from core.service_gateway.agents.background_calls import as_utc
 from core.storage.models import (
+    AgentConversationModel,
     Base,
     BillingCustomerModel,
     BillingProviderKeyModel,
+    ChatScheduleModel,
     ContinuousCycleModel,
     ContinuousPlanModel,
     ExecutionBudgetModel,
     JobModel,
+    ProgressEventModel,
+    ScheduleRunModel,
     SetupBillingPreferenceModel,
+    UserModel,
 )
 from core.worker import continuous
+from core.worker.chat_schedules import (
+    LEASE,
+    NewSchedule,
+    RunResult,
+    claim_run,
+    create_schedule,
+    settle_run,
+    start_run,
+)
+from core.worker.continuous_schedule import ScheduleRule
+from core.worker.schedule_core import (
+    RUN_NOW_PER_SCHEDULE,
+    RUNS_PER_HOUR,
+    TRIGGER_RERUN,
+    TRIGGER_SCHEDULE,
+    lock_account,
+    next_room,
+    record_run,
+    start_lease,
+    take_lease,
+)
+
+# The same local server as the chat schedule tests; the races below also run there.
+_PG = os.environ.get("SKYNET_SCHEDULE_TEST_DB_URL")
+_both_databases = pytest.mark.parametrize("store", ["sqlite", "postgres"], indirect=True)
 
 BALANCE = 1000
 WEEKLY = {"frequency": "weekly", "weekdays": [0], "time": "09:00", "timezone": "UTC"}
@@ -284,7 +324,9 @@ def _result(baseline: float, best: float, *, test: int = 2, held_out: bool = Tru
     }
 
 
-def _finish(env: _Env, optimization_id: str, status: str = "success", result: dict | None = None) -> None:
+def _finish(
+    env: _Env, optimization_id: str, status: str = "success", result: dict | None = None, ended: datetime | None = None
+) -> None:
     """Mark a run finished with a result.
 
     Args:
@@ -292,22 +334,87 @@ def _finish(env: _Env, optimization_id: str, status: str = "success", result: di
         optimization_id: The run.
         status: Terminal status.
         result: Stored result.
+        ended: When it ended, if a test needs the time.
     """
-    env.store.update_job(optimization_id, status=status, result=result)
+    at = {} if ended is None else {"completed_at": ended.isoformat()}
+    env.store.update_job(optimization_id, status=status, result=result, **at)
+
+
+def _lose_run(env: _Env, optimization_id: str, found: datetime) -> None:
+    """Fail a run the way the orphan sweep does after a restart.
+
+    Args:
+        env: Test environment.
+        optimization_id: The run that the service lost.
+        found: When the service came back, which is later than the end of the work.
+    """
+    env.store.update_job(optimization_id, status="failed", completed_at=found.isoformat(), stop_reason="interrupted")
+
+
+class _PostgresJobStore(_SQLiteJobStore):
+    """The same store in a schema of its own on the local test server."""
+
+    def __init__(self, url: str) -> None:
+        """Create the schema and its tables.
+
+        Args:
+            url: The test server.
+        """
+        schema = f"checks_{uuid4().hex[:12]}"
+        self._admin = create_engine(url)
+        self._drop = text(f"DROP SCHEMA {schema} CASCADE")
+        with self._admin.begin() as connection:
+            connection.execute(text(f"CREATE SCHEMA {schema}"))
+        self._engine = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
+        # The embedding tables need the vector extension, which no check uses.
+        tables = [table for table in Base.metadata.sorted_tables if not table.name.endswith("_embeddings")]
+        Base.metadata.create_all(self._engine, tables=tables)
+        self._session_factory = sessionmaker(bind=self._engine)
+
+    def close(self) -> None:
+        """Remove the schema."""
+        self._engine.dispose()
+        with self._admin.begin() as connection:
+            connection.execute(self._drop)
+        self._admin.dispose()
 
 
 @pytest.fixture
-def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Env]:
-    """Serve submissions and continuous routes on a real SQLite store.
+def store(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[_SQLiteJobStore]:
+    """Give a real store: SQLite, or PostgreSQL when a test asks for it.
 
     Args:
+        request: Names the database.
         tmp_path: Disposable database directory.
+
+    Yields:
+        The store.
+    """
+    if getattr(request, "param", "sqlite") == "sqlite":
+        built = _SQLiteJobStore(tmp_path / "continuous.db")
+        yield built
+        built.engine.dispose()
+        return
+    if not _PG:
+        pytest.skip("SKYNET_SCHEDULE_TEST_DB_URL is not set")
+    postgres = _PostgresJobStore(_PG)
+    try:
+        yield postgres
+    finally:
+        postgres.close()
+
+
+@pytest.fixture
+def env(store: _SQLiteJobStore, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Env]:
+    """Serve submissions and continuous routes on a real store.
+
+    Args:
+        store: The database.
         monkeypatch: Isolates provider adapters, the model catalog and deployment settings.
 
     Yields:
         The environment.
     """
-    store = _SQLiteJobStore(tmp_path / "continuous.db")
     fixture = _Harness(store)
     with Session(store.engine) as session:
         session.add_all(
@@ -376,7 +483,6 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Env]:
     with TestClient(app) as client:
         fixture.client = client
         yield environment
-    store.engine.dispose()
 
 
 def _incumbent(env: _Env, score: float = INCUMBENT_SCORE, name: str | None = None) -> str:
@@ -429,7 +535,9 @@ def _due(env: _Env) -> datetime:
     Returns:
         A sweep time at which the plan is due.
     """
-    return continuous.aware(env.plan().next_check_at) + timedelta(seconds=1)
+    following = env.plan().next_check_at
+    assert following is not None
+    return as_utc(following) + timedelta(seconds=1)
 
 
 def _started(env: _Env, **overrides: Any) -> tuple[str, dict[str, Any], ContinuousCycleModel]:
@@ -919,6 +1027,7 @@ def test_the_removed_inputs_route_is_gone(env: _Env) -> None:
     assert staged.status_code in {404, 405}
 
 
+@_both_databases
 def test_overlapping_sweeps_and_retries_create_one_cycle_and_one_spend(env: _Env) -> None:
     """Parallel workers and a retried check produce one cycle, one run and one budget.
 
@@ -973,8 +1082,8 @@ def test_check_waits_while_a_cycle_runs_or_awaits_review(env: _Env) -> None:
     assert (third.status, third.detail_code) == ("skipped", "continuous.skip_review_pending")
 
 
-def test_allowance_exhaustion_pauses_and_rollover_keeps_history(env: _Env) -> None:
-    """A spent allowance pauses paid work; the next month resumes it and keeps every record.
+def test_a_spent_allowance_refuses_the_run_and_rollover_keeps_history(env: _Env) -> None:
+    """A spent allowance starts no paid work; the next month does again, and every record stays.
 
     Args:
         env: Test environment.
@@ -988,7 +1097,7 @@ def test_allowance_exhaustion_pauses_and_rollover_keeps_history(env: _Env) -> No
     [first] = env.cycles()
     assert first.month == "2026-10"
     budget_before = BudgetService(engine=env.store.engine).get(first.execution_budget_id, "alice")
-    _finish(env, first.optimization_id, status="failed")
+    _finish(env, first.optimization_id, status="failed", ended=october + timedelta(seconds=2))
     env.sweep(october + timedelta(seconds=2))
     env.edit_cycle(first.id, spent_cents=CYCLE_BUDGET)
 
@@ -996,10 +1105,12 @@ def test_allowance_exhaustion_pauses_and_rollover_keeps_history(env: _Env) -> No
     jobs_before = env.count(JobModel)
     env.sweep(october + timedelta(days=5, seconds=1))
     plan = env.plan()
-    assert (plan.status, plan.pause_reason) == ("paused", "allowance")
+    assert (plan.status, plan.pause_reason) == ("active", None)
     assert env.cycles()[-1].detail_code == "continuous.paused_allowance"
     assert env.count(JobModel) == jobs_before
 
+    # The sweep takes a given time, but a check closes at the real one.
+    env.edit_cycle(env.cycles()[-1].id, updated_at=october + timedelta(days=5, seconds=1))
     balance_before = env.balance()
     november = datetime(2026, 11, 3, tzinfo=UTC)
     env.edit_plan(next_check_at=november)
@@ -1046,7 +1157,7 @@ def test_a_finished_cycle_counts_usage_still_awaiting_reconciliation(env: _Env) 
     env.edit_plan(next_check_at=october)
     env.sweep(october + timedelta(seconds=1))
     [first] = env.cycles()
-    _finish(env, first.optimization_id, status="failed")
+    _finish(env, first.optimization_id, status="failed", ended=october + timedelta(seconds=2))
     continuous.review_cycle(env.store, first.id)
     # Usage the run reported but billing has not settled yet keeps its wallet hold after the run ends.
     with Session(env.store.engine) as session, session.begin():
@@ -1141,8 +1252,8 @@ def test_rollover_never_resumes_a_user_pause(env: _Env) -> None:
     assert env.count(JobModel) == jobs_before
 
 
-def test_wallet_exhaustion_pauses_without_buying_credit(env: _Env) -> None:
-    """An empty wallet pauses paid work and the balance is never topped up.
+def test_an_empty_wallet_refuses_the_run_and_the_next_check_tries_again(env: _Env) -> None:
+    """An empty wallet starts no paid work and is never topped up; with credit the next check runs.
 
     Args:
         env: Test environment.
@@ -1154,10 +1265,14 @@ def test_wallet_exhaustion_pauses_without_buying_credit(env: _Env) -> None:
     jobs_before = env.count(JobModel)
     env.sweep(_due(env))
     plan = env.plan()
-    assert (plan.status, plan.pause_reason) == ("paused", "funds")
+    assert (plan.status, plan.pause_reason) == ("active", None)
     assert env.cycles()[-1].detail_code == "continuous.paused_funds"
     assert env.count(JobModel) == jobs_before
     assert env.balance() == 5
+
+    env.set_balance(BALANCE)
+    env.sweep(_due(env))
+    assert env.cycles()[-1].status == "optimizing"
 
 
 @pytest.mark.parametrize(
@@ -1374,6 +1489,7 @@ def test_pending_setup_usage_retries_the_same_check(env: _Env, monkeypatch: pyte
     [cycle] = env.cycles()
     assert (cycle.status, cycle.optimization_id) == ("checking", None)
     assert cycle.lease_until is not None
+    assert cycle.started_at is None
     assert cycle.execution_budget_id is not None
     assert cycle.detail_params["attempts"] == 0
 
@@ -1457,11 +1573,11 @@ def test_a_crashed_check_never_takes_another_users_budget_with_its_key(env: _Env
         env: Test environment.
     """
     _enable(env, _incumbent(env))
-    [claimed] = continuous._claim_due(env.store.engine, _due(env))
+    [(claimed, token)] = continuous._claim_due(env.store.engine, _due(env))
     env.edit_cycle(claimed, snapshot={"budget_key": "shared-key"})
     BudgetService(engine=env.store.engine).create("bob", CYCLE_BUDGET, idempotency_key="shared-key")
 
-    continuous.process_cycle(env.store, claimed)
+    continuous.process_cycle(env.store, claimed, token)
 
     [cycle] = env.cycles()
     assert (cycle.status, cycle.execution_budget_id) == ("skipped", None)
@@ -1607,8 +1723,8 @@ def test_a_refused_preflight_counts_its_charge_toward_the_monthly_limit(env: _En
         assert continuous.month_committed(session, env.plan(), cycle.month) >= 3
 
 
-def test_a_refused_run_for_funds_pauses_and_keeps_its_charge(env: _Env) -> None:
-    """A run refused for funds pauses the plan for funds and still records what its preflight billed.
+def test_a_refused_run_for_funds_keeps_its_charge(env: _Env) -> None:
+    """A run refused for funds leaves the plan active and still records what its preflight billed.
 
     Args:
         env: Test environment.
@@ -1621,7 +1737,7 @@ def test_a_refused_run_for_funds_pauses_and_keeps_its_charge(env: _Env) -> None:
 
     [cycle] = env.cycles()
     assert (cycle.status, cycle.detail_code, cycle.spent_cents) == ("paused", "continuous.paused_funds", 4)
-    assert (env.plan().status, env.plan().pause_reason) == ("paused", "funds")
+    assert (env.plan().status, env.plan().pause_reason) == ("active", None)
 
 
 def test_a_deleted_incumbent_fails_the_cycle_without_wedging_the_plan(env: _Env) -> None:
@@ -1675,7 +1791,7 @@ def test_another_users_run_with_a_checks_key_is_never_linked(env: _Env) -> None:
     """
     _enable(env, _incumbent(env))
     env.better()
-    [claimed] = continuous._claim_due(env.store.engine, _due(env))
+    [(claimed, token)] = continuous._claim_due(env.store.engine, _due(env))
     env.harness.username = "bob"
     forged = env.client.post(
         "/blackbox/run", json=_incumbent_payload(), headers={"Idempotency-Key": f"continuous:{claimed}"}
@@ -1683,7 +1799,7 @@ def test_another_users_run_with_a_checks_key_is_never_linked(env: _Env) -> None:
     assert forged.status_code == 201, forged.text
     env.harness.username = "alice"
 
-    continuous.process_cycle(env.store, claimed)
+    continuous.process_cycle(env.store, claimed, token)
 
     [cycle] = env.cycles()
     assert cycle.status == "optimizing"
@@ -1765,7 +1881,7 @@ def test_a_plan_saved_before_rules_reads_as_a_rule(env: _Env) -> None:
     _enable(env, source_id)
     env.edit_plan(schedule="daily", schedule_rule=None)
     env.sweep(_due(env))
-    following = continuous.aware(env.plan().next_check_at)
+    following = _due(env) - timedelta(seconds=1)
     assert (following.hour, following.minute) == (9, 0)
     plan = env.client.get(f"/optimizations/{source_id}/continuous").json()["plan"]
     assert (plan["schedule"]["frequency"], plan["schedule"]["time"]) == ("daily", "09:00")
@@ -2007,11 +2123,13 @@ def test_a_check_that_keeps_crashing_is_closed_and_frees_the_plan(env: _Env) -> 
     _enable(env, source_id)
     env.better()
     now = _due(env)
-    [claimed] = continuous._claim_due(env.store.engine, now)
+    [(claimed, _)] = continuous._claim_due(env.store.engine, now)
     for attempt in range(continuous.MAX_CHECK_ATTEMPTS):
         now += continuous.CYCLE_LEASE + timedelta(seconds=1)
         reclaimed = continuous._reclaim_stale(env.store, now)
-        assert reclaimed == ([claimed] if attempt < continuous.MAX_CHECK_ATTEMPTS - 1 else [])
+        assert [cycle_id for cycle_id, _ in reclaimed] == (
+            [claimed] if attempt < continuous.MAX_CHECK_ATTEMPTS - 1 else []
+        )
 
     [cycle] = env.cycles()
     assert (cycle.status, cycle.detail_code) == ("failed", "continuous.check_stuck")
@@ -2049,7 +2167,7 @@ def test_the_last_crash_retry_keeps_a_budget_its_preflight_charged(env: _Env) ->
     """
     _enable(env, _incumbent(env), monthly_limit_cents=CYCLE_BUDGET * 2)
     now = _due(env)
-    [claimed] = continuous._claim_due(env.store.engine, now)
+    [(claimed, _)] = continuous._claim_due(env.store.engine, now)
     budget = BudgetService(engine=env.store.engine).create("alice", CYCLE_BUDGET, idempotency_key="fixture-budget")
     with Session(env.store.engine) as session, session.begin():
         session.get(ExecutionBudgetModel, budget.id).billed_cents = 5
@@ -2076,41 +2194,32 @@ def test_a_worker_that_lost_its_lease_stops_before_it_submits(env: _Env) -> None
     Args:
         env: Test environment.
     """
-    source_id = _incumbent(env)
-    _enable(env, source_id)
-    [claimed] = continuous._claim_due(env.store.engine, _due(env))
-    [cycle] = env.cycles()
-    payload = continuous._cycle_payload(
-        env.plan(),
-        continuous._incumbent(env.store, source_id),
-        {"reflection_model": {"name": "fixture/strong", "byok_provider": None}},
-        1,
-    )
+    _enable(env, _incumbent(env))
+    env.better()
+    now = _due(env)
+    [(claimed, stale)] = continuous._claim_due(env.store.engine, now)
+    [(_, fresh)] = continuous._reclaim_stale(env.store, now + continuous.CYCLE_LEASE)
     jobs = env.count(JobModel)
 
-    continuous._submit_run(env.store, claimed, "alice", payload, cycle.lease_until - timedelta(minutes=1))
+    continuous.process_cycle(env.store, claimed, stale)
 
     [after] = env.cycles()
     assert env.count(JobModel) == jobs
-    assert (after.status, after.optimization_id, after.lease_until) == ("checking", None, cycle.lease_until)
+    assert (after.status, after.optimization_id, after.lease_token) == ("checking", None, fresh)
 
 
-def test_a_worker_that_lost_its_lease_while_submitting_writes_nothing(
-    env: _Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A late worker leaves the outcome to the worker that took over, which links the same run.
+def _submit_then(env: _Env, monkeypatch: pytest.MonkeyPatch, event: Callable[[], Any]) -> None:
+    """Let something happen after a check's run is accepted and before the check records it.
 
     Args:
         env: Test environment.
-        monkeypatch: Installs the submit that loses the lease.
+        monkeypatch: Installs the submit.
+        event: What happens meanwhile.
     """
-    _enable(env, _incumbent(env))
-    env.better()
     submit = continuous.submit_repo_payload
-    taken_over = datetime.now(UTC) + timedelta(hours=1)
 
-    def submit_then_lose_the_lease(*args: Any, **kwargs: Any) -> Any:
-        """Submit as usual, then let another worker take the check over.
+    def submit_first(*args: Any, **kwargs: Any) -> Any:
+        """Submit as usual, then run the event.
 
         Args:
             *args: Forwarded to the real submit.
@@ -2120,49 +2229,173 @@ def test_a_worker_that_lost_its_lease_while_submitting_writes_nothing(
             The real submit's response.
         """
         response = submit(*args, **kwargs)
-        env.edit_cycle(env.cycles()[0].id, lease_until=taken_over)
+        event()
         return response
 
-    monkeypatch.setattr(continuous, "submit_repo_payload", submit_then_lose_the_lease)
-    env.sweep(_due(env))
-    [cycle] = env.cycles()
-    assert (cycle.status, cycle.optimization_id) == ("checking", None)
+    monkeypatch.setattr(continuous, "submit_repo_payload", submit_first)
+
+
+def test_a_sweep_links_the_run_of_a_worker_that_still_submits(env: _Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """When the lease runs out right after the run was accepted, two workers record one and the same run.
+
+    Args:
+        env: Test environment.
+        monkeypatch: Installs the submit that takes too long.
+    """
+    _enable(env, _incumbent(env))
+    env.better()
+    now = _due(env)
     jobs = env.count(JobModel)
+    linked: list[Any] = []
 
-    monkeypatch.setattr(continuous, "submit_repo_payload", submit)
-    env.sweep(taken_over + timedelta(seconds=1))
-    [linked] = env.cycles()
-    assert linked.status == "optimizing"
-    assert env.count(JobModel) == jobs
+    def sweep_after_the_lease() -> None:
+        """Let another worker sweep once the lease ran out."""
+        env.sweep(now + continuous.CYCLE_LEASE)
+        linked.extend(env.cycles())
+
+    _submit_then(env, monkeypatch, sweep_after_the_lease)
+    env.sweep(now)
+
+    [cycle] = env.cycles()
+    assert [item.optimization_id for item in linked] == [cycle.optimization_id]
+    assert (cycle.status, cycle.started_at) == ("optimizing", None)
+    assert env.count(JobModel) == jobs + 1
 
 
-def test_failing_checks_in_a_row_pause_the_plan_until_resumed(env: _Env) -> None:
-    """Runs that keep being refused pause the plan after a few checks instead of failing forever.
+def test_a_started_check_that_lost_its_worker_never_submits_again(env: _Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A worker that dies while it submits may have paid already, so the check is closed, not tried again.
+
+    Args:
+        env: Test environment.
+        monkeypatch: Installs the submit that dies.
+    """
+    _enable(env, _incumbent(env))
+    env.better()
+    submitted: list[int] = []
+
+    def die(*args: Any, **kwargs: Any) -> Any:
+        """Count the try, then die without an answer.
+
+        Args:
+            *args: The request; not read.
+            **kwargs: The submit options; not read.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        submitted.append(1)
+        raise RuntimeError("the worker is gone")
+
+    monkeypatch.setattr(continuous, "submit_repo_payload", die)
+    now = _due(env)
+    env.sweep(now)
+    [cycle] = env.cycles()
+    assert (cycle.status, cycle.started_at is not None) == ("checking", True)
+
+    assert env.sweep(now + continuous.CYCLE_LEASE) == []
+
+    [cycle] = env.cycles()
+    assert (cycle.status, cycle.detail_code, submitted) == ("failed", "continuous.check_stuck", [1])
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_a_late_result_of_a_closed_check_is_kept(env: _Env, monkeypatch: pytest.MonkeyPatch, refused: bool) -> None:
+    """A run accepted after its check was closed as lost is still linked, and a late refusal keeps its cost.
+
+    Args:
+        env: Test environment.
+        monkeypatch: Installs the submit that answers late.
+        refused: Whether the late answer is a refusal.
+    """
+    _enable(env, _incumbent(env))
+    env.better()
+    now = _due(env)
+    if refused:
+        _refuse_after_charging(env, "submission.validation_failed", 2)
+    submit = continuous.submit_repo_payload
+
+    def answer_late(*args: Any, **kwargs: Any) -> Any:
+        """Submit only after another worker closed the check.
+
+        Args:
+            *args: Forwarded to the real submit.
+            **kwargs: Forwarded to the real submit.
+
+        Returns:
+            The real submit's response.
+        """
+        env.sweep(now + continuous.CYCLE_LEASE)
+        assert env.cycles()[0].status == "failed"
+        return submit(*args, **kwargs)
+
+    monkeypatch.setattr(continuous, "submit_repo_payload", answer_late)
+    env.sweep(now)
+
+    [cycle] = env.cycles()
+    assert cycle.execution_budget_id is not None
+    if refused:
+        assert (cycle.status, cycle.detail_code, cycle.spent_cents) == ("failed", "continuous.check_stuck", 2)
+    else:
+        assert (cycle.status, cycle.optimization_id is not None) == ("optimizing", True)
+
+
+def test_a_check_claimed_before_leases_had_tokens_is_tried_again(env: _Env) -> None:
+    """A check left by the previous version of the service has no token and still finishes once.
 
     Args:
         env: Test environment.
     """
-    source_id = _incumbent(env)
-    plan = _enable(env, source_id, schedule=DAILY)
+    _enable(env, _incumbent(env))
+    env.better()
+    now = _due(env)
+    [(claimed, _)] = continuous._claim_due(env.store.engine, now)
+    env.edit_cycle(claimed, lease_token=None)
+
+    assert env.sweep(now + timedelta(minutes=1)) == []
+    assert env.sweep(now + continuous.CYCLE_LEASE) == [claimed]
+
+    [cycle] = env.cycles()
+    assert cycle.status == "optimizing"
+
+
+def test_failing_checks_never_pause_the_plan(env: _Env) -> None:
+    """A refused run shows its reason in the history, and the next check runs as usual.
+
+    Args:
+        env: Test environment.
+    """
+    plan = _enable(env, _incumbent(env), schedule=DAILY)
     env.better()
     _refuse_after_charging(env, "submission.validation_failed", 0)
-    for _ in range(continuous.FAILURE_STREAK):
+    for _ in range(5):
         env.sweep(_due(env))
 
-    current = env.plan()
-    assert (current.status, current.pause_reason, current.next_check_at) == ("paused", "failing", None)
-    assert [c.status for c in env.cycles()] == ["failed"] * continuous.FAILURE_STREAK
+    current = env.client.get(f"/optimizations/{plan['source_optimization_id']}/continuous").json()["plan"]
+    assert (current["status"], current["pause_reason"]) == ("active", None)
+    assert [(c["status"], c["detail_code"]) for c in current["cycles"]] == [("failed", "continuous.run_rejected")] * 5
+    assert all(c["detail_params"]["reason"] for c in current["cycles"])
+
+
+def test_a_plan_that_paused_for_failures_before_waits_for_resume(env: _Env) -> None:
+    """The update starts no check of a plan that an earlier version paused.
+
+    Args:
+        env: Test environment.
+    """
+    plan = _enable(env, _incumbent(env), schedule=DAILY)
+    env.edit_plan(status="paused", pause_reason="failing", next_check_at=None)
     assert env.sweep(datetime.now(UTC) + timedelta(days=30)) == []
+    assert (env.plan().status, env.plan().pause_reason) == ("paused", "failing")
 
     resumed = env.client.post(f"/continuous/{plan['id']}/resume").json()
     assert (resumed["status"], resumed["pause_reason"]) == ("active", None)
     assert resumed["next_check_at"] is not None
 
 
-def test_an_old_plan_with_a_run_budget_below_one_lease_stops_after_a_streak(
+def test_an_old_plan_with_a_run_budget_below_one_lease_fails_each_check_for_free(
     env: _Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A plan enabled before the lease floor fails each check for free, then pauses as failing (SKY-923).
+    """A plan enabled before the lease floor fails each check for free (SKY-923).
 
     Args:
         env: Test environment.
@@ -2174,18 +2407,14 @@ def test_an_old_plan_with_a_run_budget_below_one_lease_stops_after_a_streak(
     monkeypatch.setattr(execution_budgets, "CHUNK_CENTS", budgets.CHUNK_CENTS)
     env.better()
     jobs, run_budgets = env.count(JobModel), env.count(ExecutionBudgetModel)
-    for _ in range(continuous.FAILURE_STREAK):
+    for _ in range(4):
         env.sweep(_due(env))
 
-    current = env.plan()
     cycles = env.cycles()
-    assert (current.status, current.pause_reason, current.next_check_at) == ("paused", "failing", None)
-    assert [(c.status, c.detail_code) for c in cycles] == [
-        ("failed", "continuous.run_rejected")
-    ] * continuous.FAILURE_STREAK
+    assert env.plan().status == "active"
+    assert [(c.status, c.detail_code) for c in cycles] == [("failed", "continuous.run_rejected")] * 4
     assert all("below the minimum" in c.detail_params["reason"] for c in cycles)
     assert (env.count(JobModel), env.count(ExecutionBudgetModel)) == (jobs, run_budgets)
-    assert env.sweep(datetime.now(UTC) + timedelta(days=30)) == []
 
 
 def test_a_waiting_check_is_reported_as_busy(env: _Env) -> None:
@@ -2200,9 +2429,10 @@ def test_a_waiting_check_is_reported_as_busy(env: _Env) -> None:
     now = _due(env)
     continuous._claim_due(env.store.engine, now)
     env.edit_plan(next_check_at=now)
-    [second] = continuous._claim_due(env.store.engine, now + timedelta(seconds=1))
-    continuous.process_cycle(env.store, second, now=now)
-    assert {c.id: c.detail_code for c in env.cycles()}[second] == "continuous.skip_busy"
+    assert continuous._claim_due(env.store.engine, now + timedelta(seconds=1)) == []
+    assert sorted((c.status, c.detail_code) for c in env.cycles() if c.detail_code) == [
+        ("skipped", "continuous.skip_busy")
+    ]
 
 
 def test_a_schedule_change_reaches_a_plan_paused_for_its_allowance(env: _Env) -> None:
@@ -2518,3 +2748,2280 @@ def test_a_minimize_review_wins_only_with_a_lower_score(env: _Env, best: float, 
 
     [cycle] = env.cycles()
     assert (cycle.status, cycle.detail_code) == (status, code)
+
+
+def _race(count: int, work: Callable[[], Any]) -> list[Any]:
+    """Run the same work in several workers that start together.
+
+    Args:
+        count: Number of workers.
+        work: What each one does.
+
+    Returns:
+        Their results.
+    """
+    gate = threading.Barrier(count)
+
+    def one(_: int) -> Any:
+        """Wait for the others, then work.
+
+        Args:
+            _: The worker's number; not used.
+
+        Returns:
+            The work's result.
+        """
+        gate.wait(timeout=30)
+        return work()
+
+    with ThreadPoolExecutor(count) as pool:
+        return list(pool.map(one, range(count)))
+
+
+@_both_databases
+def test_two_workers_at_once_take_over_a_check_once(env: _Env) -> None:
+    """Only one worker gets a check whose worker is gone, so its count of tries grows by one.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env))
+    now = _due(env)
+    [(claimed, stale)] = continuous._claim_due(env.store.engine, now)
+    later = now + continuous.CYCLE_LEASE
+
+    taken = [item for items in _race(4, lambda: continuous._reclaim_stale(env.store, later)) for item in items]
+
+    [cycle] = env.cycles()
+    assert taken == [(claimed, cycle.lease_token)]
+    assert cycle.lease_token != stale
+    assert cycle.detail_params["attempts"] == 2
+
+
+@_both_databases
+def test_one_claim_that_runs_twice_at_once_submits_once(env: _Env) -> None:
+    """The start mark lets one of two tries with the same lease submit.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env))
+    env.better()
+    [(claimed, token)] = continuous._claim_due(env.store.engine, _due(env))
+    submit = continuous.submit_repo_payload
+    submitted: list[str] = []
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        """Count the submit, then do it.
+
+        Args:
+            *args: Forwarded to the real submit.
+            **kwargs: Forwarded to the real submit.
+
+        Returns:
+            The real submit's response.
+        """
+        submitted.append(kwargs["idempotency_key"])
+        return submit(*args, **kwargs)
+
+    env.monkeypatch.setattr(continuous, "submit_repo_payload", counted)
+    _race(3, lambda: continuous.process_cycle(env.store, claimed, token))
+
+    assert submitted == [f"continuous:{claimed}"]
+    assert [cycle.status for cycle in env.cycles()] == ["optimizing"]
+
+
+def test_a_worker_with_an_old_lease_changes_nothing(env: _Env) -> None:
+    """A worker that wakes up after its check was taken over leaves the check to the new worker.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env))
+    now = _due(env)
+    [(claimed, stale)] = continuous._claim_due(env.store.engine, now)
+    [(_, fresh)] = continuous._reclaim_stale(env.store, now + continuous.CYCLE_LEASE)
+
+    continuous.process_cycle(env.store, claimed, stale)
+    assert [(cycle.status, cycle.lease_token) for cycle in env.cycles()] == [("checking", fresh)]
+
+
+def test_a_slow_worker_cannot_take_over_a_start_it_did_not_see(env: _Env) -> None:
+    """A take-over needs the lease its worker read, even when a newer lease ran out too.
+
+    Without it, the slow worker would treat a started and maybe paid run as
+    one that never started.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env))
+    now, length = _due(env), continuous.CYCLE_LEASE
+    [(claimed, seen)] = continuous._claim_due(env.store.engine, now)
+    second, third = now + length, now + 2 * length
+    with Session(env.store.engine) as session, session.begin():
+        lease = take_lease(session, ContinuousCycleModel, claimed, seen, length, second)
+        assert lease is not None
+        assert start_lease(session, ContinuousCycleModel, claimed, lease, length, second)
+        assert take_lease(session, ContinuousCycleModel, claimed, seen, length, third) is None
+        # A worker that read the newer lease decides on it, and its own start is open again.
+        newest = take_lease(session, ContinuousCycleModel, claimed, lease, length, third)
+        assert newest is not None
+        assert start_lease(session, ContinuousCycleModel, claimed, newest, length, third)
+
+
+def test_only_the_worker_with_the_lease_starts_a_run(env: _Env) -> None:
+    """The lease alone keeps a second worker out, also when nothing else about the row changed.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env))
+    now, length = _due(env), continuous.CYCLE_LEASE
+    [(claimed, first)] = continuous._claim_due(env.store.engine, now)
+    with Session(env.store.engine) as session, session.begin():
+        # This worker read the row while it was still free.
+        assert take_lease(session, ContinuousCycleModel, claimed, None, length, now) is None
+        second = take_lease(session, ContinuousCycleModel, claimed, first, length, now + length)
+        assert second is not None
+        assert not start_lease(session, ContinuousCycleModel, claimed, first, length, now + length)
+        assert start_lease(session, ContinuousCycleModel, claimed, second, length, now + length)
+
+
+def test_a_pause_during_the_claim_stops_the_check(env: _Env) -> None:
+    """A plan paused after a worker read it as due is not claimed, and stays without a next check.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env))
+    now, write_if = _due(env), continuous.write_if
+
+    def paused_meanwhile(*args: Any, **values: Any) -> bool:
+        """Pause the plan right before the worker takes it.
+
+        Args:
+            *args: The write's arguments.
+            **values: The write's values.
+
+        Returns:
+            Whether the worker got the plan.
+        """
+        env.edit_plan(status="paused", pause_reason="user", next_check_at=None)
+        return write_if(*args, **values)
+
+    env.monkeypatch.setattr(continuous, "write_if", paused_meanwhile)
+    assert continuous._claim_due(env.store.engine, now) == []
+    assert (env.cycles(), env.plan().next_check_at) == ([], None)
+
+
+def test_a_check_without_a_token_is_not_taken_from_an_older_worker(env: _Env) -> None:
+    """During a deploy, a worker of the old version renews a lease by its time only, and keeps it.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env))
+    now, locked = _due(env), continuous._locked_check
+    [(claimed, _)] = continuous._claim_due(env.store.engine, now)
+    env.edit_cycle(claimed, lease_token=None)
+    later = now + continuous.CYCLE_LEASE
+
+    def renewed_meanwhile(session: Session, cycle_id: str) -> Any:
+        """Let the old worker take the check before this one locks it.
+
+        Args:
+            session: The new worker's session.
+            cycle_id: The check.
+
+        Returns:
+            The locked plan and check.
+        """
+        env.edit_cycle(cycle_id, lease_until=later + continuous.CYCLE_LEASE)
+        return locked(session, cycle_id)
+
+    env.monkeypatch.setattr(continuous, "_locked_check", renewed_meanwhile)
+    assert continuous._reclaim_stale(env.store, later) == []
+    assert [cycle.lease_token for cycle in env.cycles()] == [None]
+
+
+@_both_databases
+@pytest.mark.parametrize("action", ["pause", "delete"])
+def test_a_pause_or_delete_before_the_start_stops_the_check(env: _Env, action: str) -> None:
+    """A plan paused or deleted after the claim starts no run.
+
+    Args:
+        env: Test environment.
+        action: What the customer does.
+    """
+    plan = _enable(env, _incumbent(env))
+    env.better()
+    [(claimed, token)] = continuous._claim_due(env.store.engine, _due(env))
+    jobs = env.count(JobModel)
+    path = f"/continuous/{plan['id']}"
+    answer = env.client.delete(path) if action == "delete" else env.client.post(f"{path}/pause")
+    assert answer.status_code in {200, 204}
+
+    continuous.process_cycle(env.store, claimed, token)
+
+    assert env.count(JobModel) == jobs
+    assert [cycle.detail_code for cycle in env.cycles()] == ([] if action == "delete" else ["continuous.skip_paused"])
+
+
+@pytest.mark.parametrize("store", ["postgres"], indirect=True)
+@pytest.mark.parametrize(
+    "step", ["start", "take over", "record", "finish", "pause", "resume", "schedule", "run", "delete"]
+)
+def test_every_change_of_a_check_locks_its_plan_first(env: _Env, step: str) -> None:
+    """While someone holds the plan, no step holds the check, so two of them never wait for each other.
+
+    Args:
+        env: Test environment.
+        step: The change that waits for the plan.
+    """
+    source_id = _incumbent(env)
+    plan = _enable(env, source_id)
+    env.better()
+    now = _due(env)
+    [(claimed, token)] = continuous._claim_due(env.store.engine, now)
+    path = f"/continuous/{plan['id']}"
+    if step == "finish":
+        env.edit_cycle(claimed, status="optimizing", optimization_id=source_id)
+    owner = AuthenticatedUser("alice", "user", ())
+    payload: Any = SimpleNamespace(optimization_id=source_id)
+    env.monkeypatch.setattr(
+        continuous, "submit_repo_payload", lambda *_args, **_kwargs: SimpleNamespace(optimization_id=source_id)
+    )
+    steps: dict[str, Callable[[], Any]] = {
+        "start": lambda: continuous.process_cycle(env.store, claimed, token),
+        "take over": lambda: continuous._reclaim_stale(env.store, now + continuous.CYCLE_LEASE),
+        "record": lambda: continuous._submit_run(env.store, claimed, token, owner.username, payload),
+        "finish": lambda: continuous.review_cycle(env.store, claimed),
+        "pause": lambda: env.client.post(f"{path}/pause"),
+        "resume": lambda: env.client.post(f"{path}/resume"),
+        "schedule": lambda: env.client.put(f"{path}/schedule", json=DAILY),
+        "run": lambda: env.client.post(f"{path}/run"),
+        "delete": lambda: env.client.delete(path),
+    }
+    with ThreadPoolExecutor(1) as pool:
+        with Session(env.store.engine) as holder:
+            holder.get(ContinuousPlanModel, plan["id"], with_for_update=True)
+            running = pool.submit(steps[step])
+            with pytest.raises(TimeoutError):
+                running.result(timeout=0.7)
+            try:
+                holder.get(ContinuousCycleModel, claimed, with_for_update={"nowait": True})
+            except OperationalError as error:
+                pytest.fail(f"{step} holds the check while it waits for the plan: {error.orig}")
+        running.result(timeout=30)
+
+
+@pytest.mark.parametrize("store", ["postgres"], indirect=True)
+def test_the_lease_migration_keeps_existing_plans_and_checks(env: _Env) -> None:
+    """The upgrade adds empty columns that match the model; the downgrade removes them; all rows stay.
+
+    Args:
+        env: Test environment.
+    """
+    _started(env)
+    path = Path(__file__).parents[3] / "alembic" / "versions" / "c4a8e1d6f3b9_add_check_lease_tokens.py"
+    spec = importlib.util.spec_from_file_location("add_check_lease_tokens", path)
+    assert spec is not None
+    assert spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    added = {"continuous_plans": set(), "continuous_cycles": {"lease_token", "started_at"}}
+
+    def rows(connection: Any, table: str) -> list[dict[str, Any]]:
+        """Read a table without the new columns.
+
+        Args:
+            connection: The open connection.
+            table: The table.
+
+        Returns:
+            Its rows.
+        """
+        found = connection.execute(text(f"SELECT * FROM {table}")).mappings()
+        return [{key: value for key, value in row.items() if key not in added[table]} for row in found]
+
+    with env.store.engine.begin() as connection:
+        before = {table: rows(connection, table) for table in added}
+        assert all(before.values())
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.downgrade()
+            for table, names in added.items():
+                assert not names & {column["name"] for column in inspect(connection).get_columns(table)}
+            migration.upgrade()
+            migration.upgrade()
+        for table in added:
+            columns = {column["name"]: column["nullable"] for column in inspect(connection).get_columns(table)}
+            assert columns == {column.name: column.nullable for column in Base.metadata.tables[table].columns}
+        assert {table: rows(connection, table) for table in added} == before
+
+
+@pytest.mark.parametrize("store", ["postgres"], indirect=True)
+@pytest.mark.parametrize(("change", "answers"), [("delete", {204}), ("approve", {200, 404, 409}), ("schedule", {200})])
+@pytest.mark.parametrize("work", ["review", "reclaim", "claim", "start"])
+def test_a_worker_and_the_owner_lock_the_plan_before_its_check(
+    env: _Env, work: str, change: str, answers: set[int]
+) -> None:
+    """Let both sides hold their first lock at once; the opposite order would make PostgreSQL stop one of them.
+
+    Args:
+        env: Test environment.
+        work: What the worker does.
+        change: What the owner does.
+        answers: The status codes the owner may get.
+    """
+    _, plan, cycle = _started(env)
+    assert cycle.optimization_id is not None
+    now = datetime.now(UTC)
+    if work == "review":
+        _finish(env, cycle.optimization_id, result=_result(0.5, 0.9))
+    elif work == "claim":
+        now = _due(env)
+    elif work == "start":
+        env.better()
+        env.edit_cycle(
+            cycle.id,
+            status=continuous.CYCLE_CHECKING,
+            optimization_id=None,
+            lease_token="mine",
+            lease_until=now + continuous.CYCLE_LEASE,
+            started_at=None,
+        )
+    else:
+        env.edit_cycle(
+            cycle.id,
+            status=continuous.CYCLE_CHECKING,
+            lease_token="dead",
+            lease_until=now - timedelta(minutes=1),
+            started_at=now - timedelta(minutes=40),
+        )
+    both_hold = threading.Barrier(2)
+    paused: set[int] = set()
+    first_lock = re.compile(
+        r"FROM continuous_(plans|cycles)\b.* FOR UPDATE|^(UPDATE|DELETE FROM) continuous_(plans|cycles)\b", re.DOTALL
+    )
+
+    def after(connection: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        """Hold a transaction after its first lock until the other side has one, or for one second.
+
+        Args:
+            connection: Tells the two sides apart.
+            _cursor: Not used.
+            statement: The SQL.
+            *_rest: Not used.
+        """
+        side = id(connection.connection.dbapi_connection)
+        if side in paused or not first_lock.search(statement):
+            return
+        paused.add(side)
+        try:
+            both_hold.wait(1)
+        except threading.BrokenBarrierError:
+            # The other side waits for this lock, as it should.
+            return
+
+    def owner() -> int:
+        """Send the owner's request.
+
+        Returns:
+            The status code.
+        """
+        path = f"/continuous/{plan['id']}"
+        if change == "delete":
+            return env.client.delete(path).status_code
+        if change == "schedule":
+            return env.client.put(f"{path}/schedule", json=DAILY).status_code
+        return env.client.post(f"{path}/cycles/{cycle.id}/approve").status_code
+
+    def worker() -> None:
+        """Do the worker's part."""
+        if work == "review":
+            continuous.review_cycle(env.store, cycle.id)
+        elif work == "claim":
+            continuous._claim_due(env.store.engine, now)
+        elif work == "start":
+            continuous.process_cycle(env.store, cycle.id, "mine")
+        else:
+            continuous._reclaim_stale(env.store, now)
+
+    event.listen(env.store.engine, "after_cursor_execute", after)
+    try:
+        with ThreadPoolExecutor(2) as pool:
+            works, asks = pool.submit(worker), pool.submit(owner)
+            works.result(60)
+            assert asks.result(60) in answers
+    finally:
+        event.remove(env.store.engine, "after_cursor_execute", after)
+    assert len(paused) == 2
+    if change == "delete":
+        with Session(env.store.engine) as session:
+            assert session.scalars(select(ContinuousPlanModel.id)).all() == []
+            assert session.scalars(select(ContinuousCycleModel.id)).all() == []
+    if change == "schedule":
+        kept = env.plan()
+        assert continuous.plan_rule(kept).frequency == "daily"
+        with Session(env.store.engine) as session:
+            ran = session.scalars(select(ScheduleRunModel.created_at)).all()
+        # The worker's clock is ahead of the owner's, who also stays clear of the runs that it made; the last one
+        # sets the time.
+        times = [continuous.next_check_after(kept, as_utc(clock)) for clock in (now, *ran)]
+        assert kept.next_check_at is not None
+        assert as_utc(kept.next_check_at) in times
+
+
+@pytest.mark.parametrize("store", ["postgres"], indirect=True)
+@pytest.mark.parametrize("change", ["delete", "schedule"])
+def test_opening_a_run_page_while_its_waiting_plan_changes(env: _Env, change: str) -> None:
+    """The page starts a waiting plan; a delete or new times right after its first look at the plan win.
+
+    Args:
+        env: Test environment.
+        change: What the owner does in another window.
+    """
+    optimization_id = env.client.post("/blackbox/run", json=_incumbent_payload()).json()["optimization_id"]
+    plan = _enable(env, optimization_id)
+    assert plan["status"] == "waiting"
+    _finish(env, optimization_id, result=_result(0.5, INCUMBENT_SCORE))
+    path = f"/continuous/{plan['id']}"
+    changed: list[int] = []
+
+    def after(_connection: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        """Change the plan, start to end, right after the page read it.
+
+        Args:
+            _connection: Not used.
+            _cursor: Not used.
+            statement: The SQL.
+            *_rest: Not used.
+        """
+        if changed or not re.search(r"FROM continuous_plans\b", statement):
+            return
+        changed.append(0)
+        with ThreadPoolExecutor(1) as pool:
+            if change == "delete":
+                answer = pool.submit(env.client.delete, path)
+            else:
+                answer = pool.submit(env.client.put, f"{path}/schedule", json=DAILY)
+            changed[0] = answer.result(30).status_code
+
+    event.listen(env.store.engine, "after_cursor_execute", after)
+    try:
+        page = env.client.get(f"/optimizations/{optimization_id}/continuous")
+    finally:
+        event.remove(env.store.engine, "after_cursor_execute", after)
+    assert changed == [204 if change == "delete" else 200]
+    assert page.status_code == 200
+    if change == "delete":
+        assert page.json()["plan"] is None
+        return
+    shown = page.json()["plan"]
+    assert (shown["status"], shown["schedule"]["frequency"]) == ("active", "daily")
+    kept = env.plan()
+    assert kept.next_check_at is not None
+    assert as_utc(kept.next_check_at) == continuous.next_check_after(kept, datetime.now(UTC))
+
+
+@pytest.mark.parametrize("store", ["postgres"], indirect=True)
+@pytest.mark.parametrize("action", ["page", "enable", "pause", "resume", "schedule", "run", "approve"])
+def test_a_delete_right_after_an_answered_change(env: _Env, action: str) -> None:
+    """The owner deletes the plan in another window right after a change is stored; the change still answers.
+
+    Args:
+        env: Test environment.
+        action: The change.
+    """
+    source_id = _incumbent(env)
+    page = f"/optimizations/{source_id}/continuous"
+    if action != "enable":
+        path = f"/continuous/{_enable(env, source_id)['id']}"
+    if action == "approve":
+        env.better()
+        env.sweep(_due(env))
+        cycle = env.cycles()[-1]
+        assert cycle.optimization_id is not None
+        _finish(env, cycle.optimization_id, result=_result(0.6, 0.9))
+        env.sweep(datetime.now(UTC))
+        path += f"/cycles/{cycle.id}"
+    if action == "resume":
+        assert env.client.post(f"{path}/pause").status_code == 200
+    deleted: list[int] = []
+
+    def delete_plan(_session: Session) -> None:
+        """Delete the plan, start to end, right after the first commit of the change.
+
+        Args:
+            _session: Not used.
+        """
+        if deleted:
+            return
+        deleted.append(0)
+        with ThreadPoolExecutor(1) as pool:
+            with Session(env.store.engine) as other:
+                plan_id = other.scalar(select(ContinuousPlanModel.id))
+            deleted[0] = pool.submit(env.client.delete, f"/continuous/{plan_id}").result(30).status_code
+
+    sent: dict[str, Callable[[], Any]] = {
+        "page": lambda: env.client.get(page),
+        "enable": lambda: env.client.post(page, json={"schedule": WEEKLY, "permitted": {"task_model": True}}),
+        "schedule": lambda: env.client.put(f"{path}/schedule", json=DAILY),
+    }
+    event.listen(Session, "after_commit", delete_plan)
+    try:
+        answer = sent.get(action, lambda: env.client.post(f"{path}/{action}"))()
+    finally:
+        event.remove(Session, "after_commit", delete_plan)
+    assert deleted == [204]
+    assert answer.status_code == (201 if action == "enable" else 200)
+
+
+def _fill_hour(env: _Env, count: int, trigger: str, at: datetime, schedule_id: str = "other") -> None:
+    """Record runs that count for alice's hourly limits.
+
+    Args:
+        env: Test environment.
+        count: How many.
+        trigger: What started them.
+        at: When they started.
+        schedule_id: The schedule they belong to.
+    """
+    with Session(env.store.engine) as session:
+        session.add_all(
+            ScheduleRunModel(username="alice", schedule_id=schedule_id, trigger=trigger, created_at=at)
+            for _ in range(count)
+        )
+        session.commit()
+
+
+def test_a_check_over_the_hourly_limit_waits_until_the_hour_has_room(env: _Env) -> None:
+    """The 101st scheduled run of an hour is not lost; it starts when the oldest one is an hour old.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env), schedule=DAILY)
+    env.better()
+    now = _due(env)
+    first = now - timedelta(minutes=20)
+    _fill_hour(env, 100, "schedule", first)
+
+    assert env.sweep(now) == []
+    assert (env.cycles(), env.plan().status) == ([], "active")
+    room = _due(env)
+    assert timedelta(0) <= room - (first + timedelta(hours=1)) <= timedelta(seconds=2)
+
+    env.sweep(room)
+    assert [cycle.status for cycle in env.cycles()] == ["optimizing"]
+
+
+def test_the_desktop_app_has_no_hourly_limit(env: _Env) -> None:
+    """On the user's own computer a full hour holds nothing back.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env), schedule=DAILY)
+    now = _due(env)
+    _fill_hour(env, 100, "schedule", now)
+    env.monkeypatch.setattr(submissions.settings, "local_mode", True)
+    assert len(continuous._claim_due(env.store.engine, now)) == 1
+
+
+@pytest.mark.parametrize("store", ["postgres"], indirect=True)
+def test_two_workers_at_once_give_the_last_place_of_the_hour_once(env: _Env) -> None:
+    """Two plans of one account are due together and one place is left: one check starts, one waits.
+
+    Args:
+        env: Test environment.
+    """
+    for name in ("first", "second"):
+        _enable(env, _incumbent(env, name=name), schedule=DAILY)
+    with Session(env.store.engine) as session:
+        now = max(at for at in session.scalars(select(ContinuousPlanModel.next_check_at)) if at)
+    now += timedelta(seconds=1)
+    _fill_hour(env, 99, "schedule", now - timedelta(minutes=1))
+
+    claimed = [item for items in _race(4, lambda: continuous._claim_due(env.store.engine, now)) for item in items]
+
+    assert len(claimed) == 1
+    assert len(env.cycles()) == 1
+
+
+@pytest.mark.parametrize("store", ["postgres"], indirect=True)
+def test_a_check_and_a_chat_run_do_not_share_the_last_place_of_the_hour(env: _Env) -> None:
+    """A scheduled chat of the account starts right after the check counted the hour: only one of them fits.
+
+    Args:
+        env: Test environment.
+    """
+    with Session(env.store.engine) as session, session.begin():
+        # The row that both kinds of run lock.
+        session.add(UserModel(email="alice", name="alice", password_hash="x"))
+    _enable(env, _incumbent(env), schedule=DAILY)
+    now = _due(env)
+    _fill_hour(env, 99, "schedule", now - timedelta(minutes=1))
+    chat_runs: list[Future[bool]] = []
+
+    def start_chat_run() -> bool:
+        """Take a place of the hour the way a scheduled chat does.
+
+        Returns:
+            Whether there was one.
+        """
+        with Session(env.store.engine) as session, session.begin():
+            lock_account(session, "alice")
+            if next_room(session, "alice", now) is not None:
+                return False
+            record_run(session, "alice", "chat", "schedule", now)
+            return True
+
+    def after(_connection: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        """Start the chat run after the check's count, and give it time to end if nothing holds it.
+
+        Args:
+            _connection: Not used.
+            _cursor: Not used.
+            statement: The SQL.
+            *_rest: Not used.
+        """
+        if chat_runs or not re.search(r"SELECT schedule_runs\.created_at", statement):
+            return
+        chat_runs.append(pool.submit(start_chat_run))
+        wait(chat_runs, timeout=1)
+
+    event.listen(env.store.engine, "after_cursor_execute", after)
+    try:
+        with ThreadPoolExecutor(1) as pool:
+            claimed = continuous._claim_due(env.store.engine, now)
+    finally:
+        event.remove(env.store.engine, "after_cursor_execute", after)
+    assert (len(claimed), [run.result() for run in chat_runs]) == (1, [False])
+
+
+@pytest.mark.parametrize("reason", ["funds", "allowance"])
+def test_a_plan_an_earlier_version_paused_for_money_recovers_by_itself(env: _Env, reason: str) -> None:
+    """The next check of a plan stored as paused for money runs, and the plan is active again.
+
+    Args:
+        env: Test environment.
+        reason: The stored pause.
+    """
+    _enable(env, _incumbent(env), schedule=DAILY)
+    env.better()
+    env.edit_plan(status="paused", pause_reason=reason)
+    env.sweep(_due(env))
+    assert (env.plan().status, env.plan().pause_reason) == ("active", None)
+    assert [cycle.status for cycle in env.cycles()] == ["optimizing"]
+
+
+@pytest.mark.parametrize(("late", "status"), [(6, "optimizing"), (9, "skipped")])
+def test_a_missed_check_is_caught_up_for_seven_days(env: _Env, late: int, status: str) -> None:
+    """After a long stop only the latest missed check runs, and none that is older than a week.
+
+    Args:
+        env: Test environment.
+        late: Days after the missed check.
+        status: What the history shows for it.
+    """
+    plan = _enable(env, _incumbent(env), schedule={**WEEKLY, "every": 4})
+    env.better()
+    now = _due(env) + timedelta(days=late)
+    env.sweep(now)
+
+    [cycle] = env.cycles()
+    assert cycle.status == status
+    assert cycle.detail_code == ("continuous.skip_missed" if status == "skipped" else cycle.detail_code)
+    assert _due(env) > now
+    shown = env.client.get(f"/optimizations/{plan['source_optimization_id']}/continuous").json()["plan"]["cycles"]
+    assert [item["id"] for item in shown] == [cycle.id]
+
+
+def _once(at: datetime) -> dict[str, Any]:
+    """Return a rule with one run.
+
+    Args:
+        at: When it runs, in UTC.
+
+    Returns:
+        The rule.
+    """
+    return {"frequency": "once", "time": "09:00", "timezone": "UTC", "extra": [at.strftime("%Y-%m-%dT%H:%M")]}
+
+
+def test_a_one_time_plan_completes_and_starts_again_with_a_new_time(env: _Env) -> None:
+    """A single check runs once; only a new time or Run now starts it again.
+
+    Args:
+        env: Test environment.
+    """
+    today = datetime.now(UTC)
+    plan = _enable(env, _incumbent(env), schedule=_once(today + timedelta(days=2)))
+    env.sweep(_due(env))
+    assert (env.plan().status, env.plan().pause_reason, env.plan().next_check_at) == ("ended", "completed", None)
+    assert len(env.cycles()) == 1
+    assert env.sweep(today + timedelta(days=60)) == []
+
+    path = f"/continuous/{plan['id']}"
+    refused = env.client.put(f"{path}/schedule", json=_once(today - timedelta(days=1)))
+    assert (refused.status_code, env.plan().status) == (422, "ended")
+
+    changed = env.client.put(f"{path}/schedule", json=_once(today + timedelta(days=5)))
+    assert (changed.status_code, changed.json()["status"], changed.json()["pause_reason"]) == (200, "active", None)
+    env.sweep(_due(env))
+    assert (env.plan().status, len(env.cycles())) == ("ended", 2)
+
+
+def test_a_waiting_one_time_plan_checks_once_after_its_first_run(env: _Env) -> None:
+    """The time passed while the first run still worked, so its check comes right after that run."""
+    plan = ContinuousPlanModel(
+        status="waiting", schedule="once", schedule_rule=_once(datetime.now(UTC) - timedelta(hours=1))
+    )
+    now = datetime.now(UTC)
+    continuous.settle_waiting(plan, "success", now)
+    assert (plan.status, plan.next_check_at) == ("active", now)
+
+
+def test_run_now_checks_at_once_and_keeps_the_schedule(env: _Env) -> None:
+    """Run now starts one check; a second one waits for the first, and the next time stays.
+
+    Args:
+        env: Test environment.
+    """
+    plan = _enable(env, _incumbent(env), schedule=DAILY)
+    env.better()
+    planned = env.plan().next_check_at
+    path = f"/continuous/{plan['id']}/run"
+    assert env.client.post(path).status_code == 200
+    busy = env.client.post(path)
+    assert (busy.status_code, busy.json()["code"]) == (409, "continuous.run_busy")
+
+    env.sweep(datetime.now(UTC) + timedelta(seconds=1))
+    assert [cycle.status for cycle in env.cycles()] == ["optimizing"]
+    assert (env.plan().status, env.plan().next_check_at) == ("active", planned)
+
+
+@pytest.mark.parametrize("state", [("paused", "user"), ("ended", "completed")])
+def test_run_now_works_on_a_paused_or_completed_plan(env: _Env, state: tuple[str, str]) -> None:
+    """The one check runs and the plan stays off.
+
+    Args:
+        env: Test environment.
+        state: The plan's status and reason.
+    """
+    plan = _enable(env, _incumbent(env), schedule=DAILY)
+    env.better()
+    env.edit_plan(status=state[0], pause_reason=state[1], next_check_at=None)
+    assert env.client.post(f"/continuous/{plan['id']}/run").status_code == 200
+    env.sweep(datetime.now(UTC) + timedelta(seconds=1))
+    assert [cycle.status for cycle in env.cycles()] == ["optimizing"]
+    assert (env.plan().status, env.plan().pause_reason, env.plan().next_check_at) == (*state, None)
+
+
+def test_run_now_is_refused_for_a_plan_that_never_started(env: _Env) -> None:
+    """A plan whose first run failed has no version to check.
+
+    Args:
+        env: Test environment.
+    """
+    plan = _enable(env, _incumbent(env))
+    env.edit_plan(status="ended", pause_reason="failed", next_check_at=None)
+    answer = env.client.post(f"/continuous/{plan['id']}/run")
+    assert (answer.status_code, answer.json()["code"], env.cycles()) == (409, "continuous.not_eligible", [])
+
+
+def test_a_new_time_does_not_start_a_plan_that_never_started(env: _Env) -> None:
+    """Only a one-time plan that is over takes a new time; a plan without a first version stays ended.
+
+    Args:
+        env: Test environment.
+    """
+    plan = _enable(env, _incumbent(env))
+    env.edit_plan(status="ended", pause_reason="failed", next_check_at=None)
+    answer = env.client.put(f"/continuous/{plan['id']}/schedule", json=DAILY)
+    assert (answer.status_code, answer.json()["code"], env.plan().status) == (409, "continuous.not_eligible", "ended")
+
+
+@pytest.mark.parametrize(("own", "count"), [(True, 30), (False, 100)])
+@pytest.mark.parametrize("action", ["run", "schedule"])
+def test_run_now_and_a_new_one_time_run_share_the_hourly_limits(env: _Env, own: bool, count: int, action: str) -> None:
+    """The 31st of one schedule and the 101st of the account fail, and nothing changes.
+
+    Args:
+        env: Test environment.
+        own: Whether the earlier runs are of this plan.
+        count: How many fill the limit.
+        action: Run now, or a new time for a completed plan.
+    """
+    plan = _enable(env, _incumbent(env), schedule=_once(datetime.now(UTC) + timedelta(days=1)))
+    env.edit_plan(status="ended", pause_reason="completed", next_check_at=None)
+    _fill_hour(env, 1, "schedule", datetime.now(UTC), plan["id"])
+    _fill_hour(env, count, "rerun" if action == "run" else "manual", datetime.now(UTC), plan["id"] if own else "other")
+    path = f"/continuous/{plan['id']}/{action}"
+    new_time = _once(datetime.now(UTC) + timedelta(days=3))
+    answer = env.client.post(path) if action == "run" else env.client.put(path, json=new_time)
+    assert (answer.status_code, answer.json()["code"]) == (429, "continuous.hour_limit")
+    assert (env.cycles(), env.plan().status) == ([], "ended")
+    assert (env.plan().schedule_rule or {})["extra"] != new_time["extra"]
+
+
+def test_pause_drops_a_run_now_that_did_not_start(env: _Env) -> None:
+    """Pause also stops a check the customer asked for a moment ago, and the history says so.
+
+    Args:
+        env: Test environment.
+    """
+    plan = _enable(env, _incumbent(env))
+    env.better()
+    jobs = env.count(JobModel)
+    env.client.post(f"/continuous/{plan['id']}/run")
+    shown = env.client.post(f"/continuous/{plan['id']}/pause").json()
+    assert [(c["status"], c["detail_code"]) for c in shown["cycles"]] == [("skipped", "continuous.skip_paused")]
+    env.sweep(datetime.now(UTC) + timedelta(minutes=5))
+    assert env.count(JobModel) == jobs
+
+
+def test_a_plan_that_checks_more_than_hourly_keeps_its_times_until_an_edit(env: _Env) -> None:
+    """The one-hour rule holds for new timing only; a stored plan keeps every check it has.
+
+    Args:
+        env: Test environment.
+    """
+    plan = _enable(env, _incumbent(env), schedule=DAILY)
+    day = _due(env).strftime("%Y-%m-%d")
+    close = {**DAILY, "extra": [f"{day}T09:30"]}
+    answer = env.client.put(f"/continuous/{plan['id']}/schedule", json=close)
+    assert (answer.status_code, answer.json()["code"]) == (422, "continuous.invalid_schedule")
+
+    env.edit_plan(schedule_rule={**(env.plan().schedule_rule or {}), "extra": close["extra"]})
+    now = _due(env)
+    env.sweep(now)
+    assert _due(env) - now <= timedelta(minutes=30)
+    env.sweep(_due(env))
+    assert len(env.cycles()) == 2
+
+
+def _at(env: _Env, now: datetime) -> None:
+    """Set the clock of the routes and of the checks.
+
+    Args:
+        env: Test environment.
+        now: The time they see.
+    """
+
+    class _Clock(datetime):
+        """A clock that stands still."""
+
+        @classmethod
+        def now(cls, tz: Any = None) -> Any:
+            """Return the set time.
+
+            Args:
+                tz: Not used.
+
+            Returns:
+                The time.
+            """
+            return now
+
+    env.monkeypatch.setattr(continuous, "datetime", _Clock)
+    env.monkeypatch.setattr(continuous_routes, "datetime", _Clock)
+    env.monkeypatch.setattr(chat_schedule_routes, "datetime", _Clock)
+
+
+@_both_databases
+def test_a_single_check_that_waits_for_room_survives_pause_and_resume(env: _Env) -> None:
+    """Its time passed while the hour was full, so Resume starts it now and does not refuse.
+
+    Args:
+        env: Test environment.
+    """
+    plan = _enable(env, _incumbent(env), schedule=_once(datetime.now(UTC) + timedelta(days=1)))
+    env.better()
+    due = _due(env)
+    _fill_hour(env, 100, "schedule", due - timedelta(minutes=5))
+    assert env.sweep(due) == []
+    _at(env, due + timedelta(hours=1))
+
+    assert env.client.post(f"/continuous/{plan['id']}/pause").status_code == 200
+    resumed = env.client.post(f"/continuous/{plan['id']}/resume")
+
+    assert (resumed.status_code, resumed.json()["status"]) == (200, "active")
+    env.sweep(_due(env))
+    assert [cycle.status for cycle in env.cycles()] == ["optimizing"]
+    assert (env.plan().status, env.plan().next_check_at) == ("active", None)
+
+
+def test_a_single_check_too_old_to_catch_up_ends_as_missed(env: _Env) -> None:
+    """It never ran, so it is not completed; the customer can give it a new time or run it.
+
+    Args:
+        env: Test environment.
+    """
+    plan = _enable(env, _incumbent(env), schedule=_once(datetime.now(UTC) + timedelta(days=1)))
+    env.better()
+    late = _due(env) + timedelta(days=9)
+    env.sweep(late)
+    assert [(cycle.status, cycle.detail_code) for cycle in env.cycles()] == [("skipped", "continuous.skip_missed")]
+    assert (env.plan().status, env.plan().pause_reason) == ("ended", "missed")
+
+    _at(env, late)
+    moved = env.client.put(f"/continuous/{plan['id']}/schedule", json=_once(late + timedelta(days=1)))
+    assert (moved.status_code, moved.json()["status"]) == (200, "active")
+    env.sweep(late + timedelta(days=30))
+    assert env.plan().pause_reason == "missed"
+    assert env.client.post(f"/continuous/{plan['id']}/run").status_code == 200
+
+
+def test_edits_after_each_check_never_give_two_in_an_hour(env: _Env) -> None:
+    """A new time inside the hour after the last check is passed over, also after pause and resume.
+
+    Args:
+        env: Test environment.
+    """
+    plan = _enable(env, _incumbent(env), schedule=DAILY)
+    ran = _due(env)
+    env.sweep(ran)
+    _at(env, ran + timedelta(minutes=1))
+    soon = ran + timedelta(minutes=5)
+
+    path = f"/continuous/{plan['id']}"
+    moved = env.client.put(f"{path}/schedule", json={**DAILY, "time": soon.strftime("%H:%M")})
+    assert moved.status_code == 200
+    next_day = (soon + timedelta(days=1)).replace(second=0, microsecond=0)
+    assert _due(env) - timedelta(seconds=1) == next_day
+    env.client.post(f"{path}/pause")
+    assert env.client.post(f"{path}/resume").status_code == 200
+    assert _due(env) - timedelta(seconds=1) == next_day
+
+    refused = env.client.put(f"{path}/schedule", json=_once(soon))
+    assert (refused.status_code, refused.json()["code"]) == (422, "continuous.invalid_schedule")
+    assert _due(env) - timedelta(seconds=1) == next_day
+    assert env.client.put(f"{path}/schedule", json=_once(ran + timedelta(hours=1, minutes=1))).status_code == 200
+
+
+def test_a_finished_single_check_may_run_again_within_the_hour(env: _Env) -> None:
+    """A new time for it counts as a start by hand, as for a chat, so the hour does not hold it back.
+
+    Args:
+        env: Test environment.
+    """
+    plan = _enable(env, _incumbent(env), schedule=_once(datetime.now(UTC) + timedelta(days=1)))
+    ran = _due(env)
+    env.sweep(ran)
+    _at(env, ran + timedelta(minutes=1))
+    soon = ran.replace(second=0, microsecond=0) + timedelta(minutes=10)
+    again = env.client.put(f"/continuous/{plan['id']}/schedule", json=_once(soon))
+    assert (again.status_code, datetime.fromisoformat(again.json()["next_check_at"])) == (200, soon)
+
+
+@_both_databases
+@pytest.mark.parametrize("kind", ["chat", "optimization"])
+@pytest.mark.parametrize(
+    ("ran", "edits"),
+    [
+        (True, [45]),
+        (True, [45, 45]),
+        (True, [45, 30]),
+        (True, [45, 50]),
+        (True, [45, 30, 50, 45]),
+        (False, [45, 30, 50, 45]),
+    ],
+    ids=["first edit", "same time", "earlier", "later", "back", "never ran"],
+)
+def test_a_single_run_moves_freely_until_it_starts(env: _Env, kind: str, ran: bool, edits: list[int]) -> None:
+    """Both kinds of schedule accept each new time; a run that is over starts again as one start by hand.
+
+    Args:
+        env: Test environment.
+        kind: What the schedule starts.
+        ran: Whether it ran a minute ago.
+        edits: The new times, in minutes after now.
+    """
+    now = (datetime.now(UTC) + timedelta(days=1)).replace(second=0, microsecond=0)
+    started = now - timedelta(minutes=1)
+    engine = env.store.engine
+    if kind == "optimization":
+        schedule_id = _enable(env, _incumbent(env), schedule=_once(started if ran else now + timedelta(hours=9)))["id"]
+        if ran:
+            env.sweep(started)
+            assert env.plan().status == "ended"
+    else:
+        with Session(engine) as session:
+            session.add(AgentConversationModel(id="chat", username="alice", title="Chat"))
+            session.flush()
+            at = started if ran else now + timedelta(hours=9)
+            new = NewSchedule(title="Build", prompt="Check.", kind="once", trust_mode="auto", first_at=at)
+            row = create_schedule(session, "alice", "chat", new, now - timedelta(days=1))
+            schedule_id = row.id
+            if ran:
+                row.status, row.reason, row.next_at = "ended", "done", None
+                record_run(session, "alice", row.id, "schedule", started)
+            session.commit()
+    _at(env, now)
+
+    for minutes in edits:
+        at = now + timedelta(minutes=minutes)
+        rule = ScheduleRule(**_once(at))
+        if kind == "optimization":
+            answer = env.client.put(f"/continuous/{schedule_id}/schedule", json=rule.model_dump())
+            assert answer.status_code == 200, (minutes, answer.text)
+            following = env.plan().next_check_at
+        else:
+            with Session(engine) as session:
+                row = session.get_one(ChatScheduleModel, schedule_id)
+                set_chat_rule(session, row, rule, now)
+                session.commit()
+                following = row.next_at
+        assert following is not None
+        assert as_utc(following) == at
+
+    with Session(engine) as session:
+        runs = select(ScheduleRunModel.trigger).where(ScheduleRunModel.schedule_id == schedule_id)
+        assert sorted(session.scalars(runs)) == (["rerun", "schedule"] if ran else [])
+
+
+def test_a_start_by_hand_frees_one_check_only(env: _Env) -> None:
+    """After the check that it paid for, the hour holds a repeating plan that becomes a single check.
+
+    Args:
+        env: Test environment.
+    """
+    plan = _enable(env, _incumbent(env), schedule=_once(datetime.now(UTC) + timedelta(days=1)))
+    path = f"/continuous/{plan['id']}/schedule"
+    ran = _due(env).replace(second=0, microsecond=0) + timedelta(minutes=1)
+    env.sweep(ran)
+    _at(env, ran + timedelta(minutes=1))
+    again = ran + timedelta(minutes=10)
+    assert env.client.put(path, json=_once(again)).status_code == 200
+    assert env.client.put(path, json={**DAILY, "time": again.strftime("%H:%M")}).status_code == 200
+    env.sweep(again)
+    _at(env, again + timedelta(minutes=1))
+
+    refused = env.client.put(path, json=_once(again + timedelta(minutes=30)))
+    assert (refused.status_code, refused.json()["code"]) == (422, "continuous.invalid_schedule")
+    later = again + timedelta(hours=1, minutes=1)
+    assert env.client.put(path, json=_once(later)).status_code == 200
+    # The waiting check is a single one now, and still no user started it. Run now is another check.
+    assert env.client.post(f"/continuous/{plan['id']}/run").status_code == 200
+    assert env.client.put(path, json=_once(again + timedelta(minutes=30))).status_code == 422
+
+
+@pytest.mark.parametrize(("delay", "resumed"), [(timedelta(seconds=55), 1), (timedelta(minutes=30), 2)])
+def test_a_saved_edit_keeps_the_next_hourly_check(env: _Env, delay: timedelta, resumed: int) -> None:
+    """The check of 9:00 started late; saving the same hourly rule does not drop the one of 10:00.
+
+    Args:
+        env: Test environment.
+        delay: How late the check started.
+        resumed: Hours to the next check after a pause and a resume, which keep the full hour.
+    """
+    hourly = {"frequency": "hourly", "timezone": "UTC"}
+    plan = _enable(env, _incumbent(env), schedule=hourly)
+    slot = _due(env) - timedelta(seconds=1)
+    env.sweep(slot + delay)
+    _at(env, slot + delay + timedelta(minutes=1))
+    for hours in (1, resumed):
+        env.client.put(f"/continuous/{plan['id']}/schedule", json=hourly)
+        assert _due(env) - timedelta(seconds=1) == slot + timedelta(hours=hours)
+        env.client.post(f"/continuous/{plan['id']}/pause")
+        env.client.post(f"/continuous/{plan['id']}/resume")
+
+
+# How a run that began may end, and the status of its job.
+_RUN_ENDS = {"ok": "success", "end": "success", "fail": "failed", "stop": "cancelled", "lose": ""}
+
+
+def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> list[tuple[int, str, int | None]]:
+    """Do the steps on one schedule through its routes and its sweep.
+
+    Args:
+        env: Test environment.
+        kind: What the schedule starts, ``optimization`` or ``chat``.
+        first: The first rule, as in a step.
+        steps: Minutes on the clock, and what happens then: ``once 45`` and ``daily 45`` edit the rule to
+            that minute, ``start`` lets the sweep start and end what is due, ``begin`` lets it only start,
+            ``ok``, ``fail``, ``stop`` and ``lose`` end a run that began, ``end`` does so before the next sweep,
+            ``empty`` starts one with an empty wallet, and any other word is the route.
+
+    Returns:
+        After each step the status code (0 for what a worker does), the state, and the minute of the next run.
+    """
+    zero = (datetime.now(UTC) + timedelta(days=1)).replace(hour=12, minute=0, second=0, microsecond=0)
+    engine = env.store.engine
+
+    def rule(words: str) -> dict[str, Any]:
+        """Build the rule of a step.
+
+        Args:
+            words: The frequency and the minute.
+
+        Returns:
+            The rule.
+        """
+        frequency, minute = words.split()
+        at = zero + timedelta(minutes=int(minute))
+        return _once(at) if frequency == "once" else {**DAILY, "timezone": "UTC", "time": at.strftime("%H:%M")}
+
+    _at(env, zero - timedelta(hours=1))
+    if kind == "optimization":
+        schedule_id = _enable(env, _incumbent(env), schedule=rule(first))["id"]
+        path = f"/continuous/{schedule_id}"
+    else:
+        app: Any = env.client.app
+        app.include_router(chat_schedule_routes.create_chat_schedules_router(job_store=env.store))
+        with Session(engine) as session:
+            session.add(UserModel(email="alice", name="Alice", password_hash="x"))
+            session.add(AgentConversationModel(id="chat", username="alice", title="Chat"))
+            session.flush()
+            single = first.startswith("once")
+            new = NewSchedule(
+                title="Build",
+                prompt="Check.",
+                kind="once" if single else "calendar",
+                trust_mode="auto",
+                first_at=zero + timedelta(minutes=int(first.split()[1])) if single else None,
+                rule=None if single else ScheduleRule(**rule(first)),
+            )
+            schedule_id = create_schedule(session, "alice", "chat", new, zero - timedelta(hours=1)).id
+            session.commit()
+        path = f"/chat-schedules/{schedule_id}"
+
+    def work_on_optimization(step: str, now: datetime) -> None:
+        """Do what the worker or the run does in a step.
+
+        Args:
+            step: The word of the step.
+            now: The time.
+        """
+        if step in ("begin", "empty"):
+            env.catalog(**CURRENT_MODELS, **{f"strong{len(trace)}": (60.0 + len(trace), 1e-6)})
+        if step == "empty":
+            env.set_balance(0)
+        for cycle in env.cycles():
+            if step in _RUN_ENDS and cycle.status == "optimizing":
+                assert cycle.optimization_id is not None
+                if step == "lose":
+                    env.store.delete_job(cycle.optimization_id)
+                else:
+                    worse = _result(0.9, 0.1) if step in ("ok", "end") else None
+                    _finish(env, cycle.optimization_id, _RUN_ENDS[step], worse, now)
+        # What waited for the end of a run starts in the sweep after it.
+        for _ in range(0 if step == "end" else 2):
+            env.sweep(now)
+        env.catalog(**CURRENT_MODELS)
+        env.set_balance(10_000)
+
+    def work_on_chat(step: str, now: datetime) -> None:
+        """Do what the worker or the run does in a step.
+
+        Args:
+            step: The word of the step.
+            now: The time.
+        """
+        with Session(engine) as session:
+            if step == "lose" and tokens:
+                tokens.clear()
+                # The last sign of life is now; another worker finds the loss when the lease runs out.
+                session.get_one(ChatScheduleModel, schedule_id).lease_until = now + LEASE
+                session.flush()
+                assert claim_run(session, schedule_id, now + LEASE, lambda _chat: False) is None
+            if step in _RUN_ENDS and tokens:
+                outcome = {"ok": "ok", "end": "ok", "fail": "failed", "stop": "stopped"}[step]
+                assert settle_run(session, schedule_id, tokens.pop(), RunResult(outcome=outcome), now)
+            for _ in range(0 if step == "end" else 2):
+                run = claim_run(session, schedule_id, now, lambda _chat: False)
+                if run is None or not start_run(session, schedule_id, run.token, now):
+                    continue
+                if step == "begin":
+                    tokens.append(run.token)
+                    break
+                outcome = "balance" if step == "empty" else "ok"
+                assert settle_run(session, schedule_id, run.token, RunResult(outcome=outcome), now)
+            session.commit()
+
+    tokens: list[str] = []
+    trace: list[tuple[int, str, int | None]] = []
+    for minute, step in steps:
+        now = zero + timedelta(minutes=minute)
+        _at(env, now)
+        code = 0
+        if tokens:
+            # The worker of a run that goes on keeps its lease.
+            with Session(engine) as session:
+                running = session.get(ChatScheduleModel, schedule_id)
+                if running is not None:
+                    running.lease_until = now + timedelta(minutes=1)
+                    session.commit()
+        if step in ("start", "begin", "empty", *_RUN_ENDS):
+            (work_on_optimization if kind == "optimization" else work_on_chat)(step, now)
+        elif step == "delete":
+            code = env.client.delete(path).status_code
+        elif " " in step:
+            code = env.client.put(f"{path}/schedule", json=rule(step)).status_code
+        else:
+            code = env.client.post(f"{path}/{step}").status_code
+        with Session(engine) as session:
+            model: Any = ContinuousPlanModel if kind == "optimization" else ChatScheduleModel
+            row = session.get(model, schedule_id)
+            if row is None:
+                trace.append((code, "gone", None))
+                continue
+            following = row.next_check_at if kind == "optimization" else row.next_at
+            left = None if following is None else round((as_utc(following) - zero) / timedelta(minutes=1))
+            trace.append((code, row.status, left))
+    with Session(engine) as session:
+        records = session.scalars(
+            select(ScheduleRunModel)
+            .where(ScheduleRunModel.schedule_id == schedule_id)
+            .order_by(ScheduleRunModel.created_at)
+        ).all()
+        last = None
+        for record in records:
+            if record.trigger == TRIGGER_RERUN:
+                last = None
+            elif record.trigger == TRIGGER_SCHEDULE:
+                started = as_utc(record.created_at)
+                assert last is None or started - last >= timedelta(hours=1), (first, steps, trace)
+                last = started
+    return trace
+
+
+@pytest.mark.parametrize("kind", ["optimization", "chat"])
+@pytest.mark.parametrize(
+    ("first", "steps"),
+    [
+        (
+            "once 0",
+            [
+                (-30, "once 45", 200, "active", 45),
+                (-29, "pause", 200, "paused", None),
+                (-28, "resume", 200, "active", 45),
+                (-27, "resume", 200, "active", 45),
+                (-26, "pause", 200, "paused", None),
+                (-25, "once 50", 200, "paused", None),
+                (-24, "resume", 200, "active", 50),
+                (-23, "delete", 204, "gone", None),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "start", 0, "ended", None),
+                (1, "resume", 409, "ended", None),
+                (2, "once 12", 200, "active", 12),
+                (3, "pause", 200, "paused", None),
+                (4, "resume", 200, "active", 12),
+                (5, "resume", 200, "active", 12),
+                (6, "once 20", 200, "active", 20),
+                (20, "start", 0, "ended", None),
+                (21, "once 30", 200, "active", 30),
+                (22, "delete", 204, "gone", None),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (-30, "run", 200, "active", 0),
+                (-30, "run", 409, "active", 0),
+                (-29, "start", 0, "active", 0),
+                (0, "start", 0, "ended", None),
+                (1, "run", 200, "ended", None),
+                (2, "start", 0, "ended", None),
+                (3, "delete", 204, "gone", None),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (-30, "pause", 200, "paused", None),
+                (-29, "run", 200, "paused", None),
+                (-28, "start", 0, "paused", None),
+                (-27, "resume", 200, "active", 0),
+                (-26, "run", 200, "active", 0),
+                (-25, "pause", 200, "paused", None),
+                (-24, "start", 0, "paused", None),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "pause", 200, "paused", None),
+                (1, "once -5", 422, "paused", None),
+                (1, "once 5", 200, "paused", None),
+                (2, "delete", 204, "gone", None),
+            ],
+        ),
+        (
+            "daily 0",
+            [
+                (-30, "daily 45", 200, "active", 45),
+                (-29, "daily 0", 200, "active", 0),
+                (0, "start", 0, "active", 1440),
+                (1, "daily 10", 200, "active", 1450),
+                (2, "daily 70", 200, "active", 70),
+                (3, "pause", 200, "paused", None),
+                (4, "resume", 200, "active", 70),
+                (5, "resume", 200, "active", 70),
+                (6, "delete", 204, "gone", None),
+            ],
+        ),
+        (
+            "daily 0",
+            [
+                (0, "start", 0, "active", 1440),
+                (1, "pause", 200, "paused", None),
+                (2, "daily 10", 200, "paused", None),
+                (3, "resume", 200, "active", 1450),
+                (4, "daily 70", 200, "active", 70),
+                (5, "daily -5", 200, "active", 1435),
+            ],
+        ),
+        (
+            "daily 0",
+            [
+                (-30, "run", 200, "active", 0),
+                (-30, "run", 409, "active", 0),
+                (-29, "start", 0, "active", 0),
+                (0, "start", 0, "active", 1440),
+                (1, "run", 200, "active", 1440),
+                (2, "start", 0, "active", 1440),
+                (3, "daily 30", 200, "active", 1470),
+                (4, "pause", 200, "paused", None),
+                (5, "run", 200, "paused", None),
+                (6, "start", 0, "paused", None),
+                (7, "resume", 200, "active", 1470),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (-30, "pause", 200, "paused", None),
+                (10, "resume", 200, "active", 11),
+                (10, "pause", 200, "paused", None),
+                (11, "start", 0, "paused", None),
+                (12, "resume", 200, "active", 13),
+                (12, "start", 0, "active", 13),
+                (13, "start", 0, "ended", None),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "start", 0, "ended", None),
+                (1, "pause", 200, "ended", None),
+                (2, "run", 200, "ended", None),
+                (3, "pause", 200, "ended", None),
+                (4, "run", 200, "ended", None),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "start", 0, "ended", None),
+                (30, "start", 0, "ended", None),
+                (31, "once 40", 200, "active", 40),
+                (32, "pause", 200, "paused", None),
+                (45, "resume", 200, "active", 46),
+                (46, "start", 0, "ended", None),
+                (90, "start", 0, "ended", None),
+            ],
+        ),
+        (
+            "daily 0",
+            [
+                (-30, "once 45", 200, "active", 45),
+            ],
+        ),
+        (
+            "daily 0",
+            [
+                (0, "start", 0, "active", 1440),
+                (1, "pause", 200, "paused", None),
+                (2, "once 5", 200, "paused", None),
+                (6, "resume", 200, "active", 59),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (-30, "daily 45", 200, "active", 45),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "start", 0, "ended", None),
+                (1, "daily 10", 200, "active", 1450),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "start", 0, "ended", None),
+                (1, "once 30", 200, "active", 30),
+                (2, "daily 10", 200, "active", 1450),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "start", 0, "ended", None),
+                (1, "once 30", 200, "active", 30),
+                (2, "pause", 200, "paused", None),
+                (3, "daily 10", 200, "paused", None),
+                (4, "resume", 200, "active", 1450),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "begin", 0, "active", None),
+                (0, "fail", 0, "ended", None),
+                (1, "resume", 200, "active", 2),
+                (2, "begin", 0, "active", None),
+                (2, "fail", 0, "ended", None),
+                (3, "resume", 200, "active", 4),
+                (3, "pause", 200, "paused", None),
+                (4, "start", 0, "paused", None),
+                (5, "resume", 200, "active", 6),
+                (6, "start", 0, "ended", None),
+                (7, "resume", 409, "ended", None),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "begin", 0, "active", None),
+                (90, "lose", 0, "ended", None),
+                (91, "start", 0, "ended", None),
+                (92, "resume", 200, "active", 93),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "empty", 0, "ended", None),
+                (1, "resume", 200, "active", 2),
+                (2, "start", 0, "ended", None),
+            ],
+        ),
+        (
+            "daily 0",
+            [
+                (0, "empty", 0, "active", 1440),
+                (1, "pause", 200, "paused", None),
+                (2, "resume", 200, "active", 1440),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (15000, "start", 0, "ended", None),
+                (15001, "resume", 200, "active", 15002),
+                (15002, "start", 0, "ended", None),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "begin", 0, "active", None),
+                (1, "stop", 0, "ended", None),
+                (2, "resume", 200, "active", 3),
+            ],
+        ),
+        (
+            "daily 0",
+            [
+                (0, "begin", 0, "active", 1440),
+                (1, "stop", 0, "active", 1440),
+            ],
+        ),
+        (
+            "daily 0",
+            [
+                (0, "begin", 0, "active", 1440),
+                (1, "fail", 0, "active", 1440),
+                (1440, "begin", 0, "active", 2880),
+                (1530, "lose", 0, "active", 2880),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "begin", 0, "active", None),
+                (1, "pause", 200, "paused", None),
+                (2, "resume", 200, "active", None),
+                (2, "run", 409, "active", None),
+                (3, "ok", 0, "ended", None),
+                (4, "resume", 409, "ended", None),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "begin", 0, "active", None),
+                (1, "pause", 200, "paused", None),
+                (2, "ok", 0, "ended", None),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "begin", 0, "active", None),
+                (1, "pause", 200, "paused", None),
+                (2, "fail", 0, "paused", None),
+                (3, "resume", 200, "active", 4),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "begin", 0, "active", None),
+                (1, "once 30", 200, "active", 30),
+                (2, "ok", 0, "active", 30),
+                (30, "start", 0, "ended", None),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "begin", 0, "active", None),
+                (1, "pause", 200, "paused", None),
+                (2, "once 30", 200, "paused", None),
+                (3, "ok", 0, "paused", None),
+                (4, "resume", 200, "active", 59),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "begin", 0, "active", None),
+                (1, "daily 10", 200, "active", 1450),
+                (2, "fail", 0, "active", 1450),
+            ],
+        ),
+        (
+            "daily 0",
+            [
+                (0, "begin", 0, "active", 1440),
+                (1, "once 30", 422, "active", 1440),
+                (1, "once 70", 200, "active", 70),
+                (2, "ok", 0, "active", 70),
+                (70, "start", 0, "ended", None),
+            ],
+        ),
+        (
+            "daily 0",
+            [
+                (0, "begin", 0, "active", 1440),
+                (1, "once 70", 200, "active", 70),
+                (71, "start", 0, "active", 70),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (-30, "resume", 200, "active", 0),
+                (1, "resume", 200, "active", 0),
+                (1, "start", 0, "ended", None),
+            ],
+        ),
+        (
+            "daily 0",
+            [
+                (-30, "resume", 200, "active", 0),
+                (1, "resume", 200, "active", 0),
+                (1, "start", 0, "active", 1440),
+            ],
+        ),
+        (
+            "once 5",
+            [
+                (5, "run", 200, "active", 5),
+                (5, "start", 0, "ended", None),
+            ],
+        ),
+        (
+            "daily 50",
+            [
+                (0, "run", 200, "active", 50),
+                (50, "start", 0, "active", 1490),
+                (51, "daily 60", 200, "active", 1500),
+            ],
+        ),
+        (
+            "daily 0",
+            [
+                (0, "begin", 0, "active", 1440),
+                (1, "delete", 204, "gone", None),
+            ],
+        ),
+        (
+            "daily 0",
+            [
+                (-5, "run", 200, "active", 0),
+                (-5, "begin", 0, "active", 0),
+                (5, "ok", 0, "active", 1440),
+                (6, "start", 0, "active", 1440),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (20000, "start", 0, "ended", None),
+                (20001, "once 20010", 200, "active", 20010),
+                (20010, "start", 0, "ended", None),
+                (20011, "resume", 409, "ended", None),
+            ],
+        ),
+        (
+            "daily 0",
+            [
+                (0, "start", 0, "active", 1440),
+                (1, "once 70", 200, "active", 70),
+                (2, "pause", 200, "paused", None),
+                (20000, "resume", 200, "active", 20001),
+                (40000, "start", 0, "ended", None),
+                (40001, "once 40005", 200, "active", 40005),
+            ],
+        ),
+    ],
+    ids=[
+        "a single run is edited, paused, resumed and deleted",
+        "a single run starts again, and pause and resume keep its time",
+        "a run by hand keeps the time of a single run",
+        "a paused single run runs by hand, and pause drops a run by hand",
+        "a single run takes no time that is over",
+        "a repeating rule moves, but not into the hour of its last run",
+        "a paused repeating rule keeps the hour too",
+        "a run by hand keeps the times of a repeating rule",
+        "a single run whose time passed starts a minute after Resume, once",
+        "pause after the end changes nothing, and drops a run by hand",
+        "a single run that is over never starts again by itself",
+        "a repeating rule becomes a single run",
+        "a single run that repeated before does not resume in the hour",
+        "a single run starts to repeat",
+        "an ended single run repeats, but not in the hour",
+        "a restarted single run repeats, but not in the hour",
+        "a restarted single run repeats after pause and resume, but not in the hour",
+        "a single run that failed starts again a minute after Resume",
+        "a single run that was lost starts again a minute after Resume",
+        "a single run without money starts again a minute after Resume",
+        "a repeating rule without money goes on",
+        "a single run missed for too long starts a minute after Resume",
+        "a stopped single run ends, and may start again",
+        "a stopped run leaves a repeating rule on",
+        "a failed or lost run leaves a repeating rule on",
+        "the end of a single run counts also after pause and resume",
+        "a single run that finishes while paused is over",
+        "a single run that fails while paused waits for Resume",
+        "a new time during a single run starts one more run",
+        "a new time during a paused single run keeps the hour",
+        "a single run repeats from now on while it goes on",
+        "a repeating rule becomes single while a run goes on",
+        "a single time that comes during another run waits for it",
+        "Resume of an active single run changes nothing",
+        "Resume of an active repeating rule keeps a time that is due",
+        "a click at the very time of a single run is one run",
+        "the hour counts from the start of a run that serves a click and a time",
+        "a schedule is deleted during its run",
+        "a repeating time that comes during a run by hand is skipped",
+        "a missed single run takes a new time, and is done after it",
+        "a missed single run that repeated before takes a new time",
+    ],
+)
+def test_both_kinds_of_schedule_act_the_same(
+    env: _Env,
+    kind: str,
+    first: str,
+    steps: list[tuple[int, str, int, str, int | None]],
+) -> None:
+    """Each action gives both kinds the same answer, state and next time.
+
+    Args:
+        env: Test environment.
+        kind: What the schedule starts.
+        first: The first rule.
+        steps: The minute, the action, and then the status code, the state and the minute of the next run.
+    """
+    expected = [(code, state, following) for _minute, _step, code, state, following in steps]
+    assert _walk(env, kind, first, [(minute, step) for minute, step, *_rest in steps]) == expected
+
+
+@pytest.mark.parametrize("kind", ["optimization", "chat"])
+def test_both_kinds_share_the_limit_of_starts_by_hand(env: _Env, kind: str) -> None:
+    """The 31st start by hand in an hour is refused, by Run now, Resume and an edit of a started run.
+
+    Args:
+        env: Test environment.
+        kind: What the schedule starts.
+    """
+    clicks = [(1 + index, step) for index in range(RUN_NOW_PER_SCHEDULE) for step in ("run", "start")]
+    steps = [(0, "begin"), (0, "fail"), *clicks, (35, "run"), (35, "resume"), (35, "once 200"), (62, "run")]
+    codes = [code for code, _state, _next in _walk(env, kind, "once 0", steps)]
+    assert codes == [0, 0, *[200, 0] * RUN_NOW_PER_SCHEDULE, 429, 429, 429, 200]
+
+
+def _starts(env: _Env) -> list[tuple[str, datetime]]:
+    """List what counts as a start, of every schedule.
+
+    Args:
+        env: Test environment.
+
+    Returns:
+        The trigger and the time of each record, without missed times and dropped clicks.
+    """
+    with Session(env.store.engine) as session:
+        records = session.scalars(select(ScheduleRunModel).order_by(ScheduleRunModel.id)).all()
+        return [
+            (record.trigger, as_utc(record.created_at))
+            for record in records
+            if record.outcome != "skipped" and (record.token is not None or record.outcome is None)
+        ]
+
+
+@pytest.mark.parametrize("kind", ["optimization", "chat"])
+@pytest.mark.parametrize(
+    ("first", "steps", "starts"),
+    [
+        ("daily 50", [(0, "run"), (50, "start")], ["schedule"]),
+        ("once 50", [(0, "run"), (50, "start")], ["schedule"]),
+        ("daily 0", [(-5, "run"), (-5, "begin"), (5, "ok"), (6, "start")], ["manual"]),
+        ("daily 50", [(0, "run"), (1, "pause"), (2, "resume")], []),
+        ("once 0", [(20000, "start"), (20001, "resume")], []),
+        ("once 0", [(20000, "start"), (20001, "once 20010")], []),
+        ("once 0", [(20000, "start"), (20001, "daily 20010")], []),
+        ("once 0", [(0, "start"), (1, "once 10"), (2, "once 12")], ["schedule", "rerun"]),
+        ("once 0", [(0, "empty"), (1, "resume"), (1, "pause"), (1, "resume")], ["schedule", "rerun"]),
+    ],
+    ids=[
+        "a click and a repeating time are one start",
+        "a click and a single time are one start",
+        "a time that comes during a click starts nothing",
+        "a dropped click starts nothing",
+        "a missed time leaves Resume free",
+        "a missed time leaves a new time free",
+        "a missed time leaves a repeating rule free",
+        "a new time of a done run counts once",
+        "Resume of a run that began counts once",
+    ],
+)
+def test_only_a_run_that_started_counts(
+    env: _Env, kind: str, first: str, steps: list[tuple[int, str]], starts: list[str]
+) -> None:
+    """Both kinds count the same starts.
+
+    Args:
+        env: Test environment.
+        kind: What the schedule starts.
+        first: The first rule.
+        steps: The minute and the action.
+        starts: What triggered each counted start.
+    """
+    _walk(env, kind, first, steps)
+    assert [trigger for trigger, _at in _starts(env)] == starts
+
+
+@pytest.mark.parametrize("kind", ["optimization", "chat"])
+def test_a_dropped_click_leaves_the_hour(env: _Env, kind: str) -> None:
+    """Run now and Pause, again and again, start nothing, so the limit is not reached.
+
+    Args:
+        env: Test environment.
+        kind: What the schedule starts.
+    """
+    # Two clicks are never at the same moment.
+    steps = [(-55 + click, step) for click in range(RUN_NOW_PER_SCHEDULE + 1) for step in ("run", "pause")]
+    assert {code for code, _state, _next in _walk(env, kind, "once 0", steps)} == {200}
+
+
+@pytest.mark.parametrize("single", [True, False])
+def test_a_check_that_waits_for_a_review_counts_no_start(env: _Env, single: bool) -> None:
+    """A time that comes during a review is skipped, and leaves Resume and a new time free.
+
+    Args:
+        env: Test environment.
+        single: Whether the plan checks once.
+    """
+    noon = (datetime.now(UTC) + timedelta(days=1)).replace(hour=12, minute=0, second=0, microsecond=0)
+    daily = {**DAILY, "timezone": "UTC", "time": "12:00"}
+    before = noon - timedelta(hours=1)
+    _at(env, before)
+    path = f"/continuous/{_enable(env, _incumbent(env), schedule=_once(noon) if single else daily)['id']}"
+    assert env.client.post(f"{path}/run").status_code == 200
+    env.better()
+    env.sweep(before)
+    job_id = env.cycles()[0].optimization_id
+    assert job_id is not None
+    _finish(env, job_id, "success", _result(0.5, 0.9))
+    env.sweep(before)
+    assert env.cycles()[0].status == "awaiting_review"
+
+    env.sweep(noon)
+    assert "continuous.skip_review_pending" in [cycle.detail_code for cycle in env.cycles()]
+    assert [trigger for trigger, _at in _starts(env)] == ["manual"]
+    _at(env, noon + timedelta(minutes=1))
+    if single:
+        assert (env.plan().status, env.plan().pause_reason) == ("ended", "missed")
+        assert env.client.post(f"{path}/resume").status_code == 200
+        assert _due(env) - timedelta(seconds=1) == noon + timedelta(minutes=2)
+    else:
+        soon = {**daily, "time": "12:30"}
+        assert env.client.put(f"{path}/schedule", json=soon).status_code == 200
+        assert _due(env) - timedelta(seconds=1) == noon + timedelta(minutes=30)
+    assert [trigger for trigger, _at in _starts(env)] == ["manual"]
+
+
+@pytest.mark.parametrize("status", ["checking", "optimizing", "awaiting_review", "ended"])
+def test_a_time_during_a_check_is_skipped_in_a_full_hour(
+    env: _Env, monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    """The time does not move to the hour with room, where it would start a second check.
+
+    Args:
+        env: Test environment.
+        monkeypatch: Holds the check back.
+        status: What the check does when the time comes, or ``ended`` for a run that ends before the sweep.
+    """
+    _enable(env, _incumbent(env), schedule=DAILY)
+    due = _due(env)
+    before = due - timedelta(minutes=5)
+    env.client.post(f"/continuous/{env.plan().id}/run")
+    env.better()
+    if status == "checking":
+        monkeypatch.setattr(continuous, "process_cycle", lambda *_args, **_kwargs: None)
+    env.sweep(before)
+    if status == "awaiting_review":
+        job_id = env.cycles()[0].optimization_id
+        assert job_id is not None
+        _finish(env, job_id, "success", _result(0.5, 0.9))
+        env.sweep(before)
+    assert env.cycles()[0].status == ("optimizing" if status == "ended" else status)
+    if status == "ended":
+        job_id = env.cycles()[0].optimization_id
+        assert job_id is not None
+        _at(env, due + timedelta(seconds=30))
+        _finish(env, job_id, "success", _result(0.9, 0.1), due + timedelta(seconds=10))
+    _fill_hour(env, RUNS_PER_HOUR, "schedule", due - timedelta(minutes=1), "other")
+    env.sweep(due + timedelta(seconds=30))
+    assert _due(env) - timedelta(days=1) == due
+
+
+def test_a_waiting_click_does_not_take_the_time_in_a_full_hour(env: _Env) -> None:
+    """The click runs by hand, and the time waits for the hour with room.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env), schedule=DAILY)
+    due = _due(env)
+    env.client.post(f"/continuous/{env.plan().id}/run")
+    _fill_hour(env, RUNS_PER_HOUR, "schedule", due - timedelta(minutes=1), "other")
+    env.sweep(due)
+    assert due < _due(env) < due + timedelta(hours=1)
+    assert [trigger for trigger, _at in _starts(env)].count("manual") == 1
+
+
+@pytest.mark.parametrize("taken_over", [False, True])
+def test_a_check_that_a_pause_stops_counts_no_start(
+    env: _Env, monkeypatch: pytest.MonkeyPatch, taken_over: bool
+) -> None:
+    """A pause between the claim and the check leaves no record, also after a second worker took the check.
+
+    Args:
+        env: Test environment.
+        monkeypatch: Holds the check back.
+        taken_over: Whether the first worker died.
+    """
+    plan = _enable(env, _incumbent(env), schedule=_once(datetime.now(UTC) + timedelta(days=1)))
+    due = _due(env)
+    with monkeypatch.context() as held:
+        held.setattr(continuous, "process_cycle", lambda *_args, **_kwargs: None)
+        env.sweep(due)
+        if taken_over:
+            due += continuous.CYCLE_LEASE + timedelta(minutes=1)
+            env.sweep(due)
+    assert [trigger for trigger, _at in _starts(env)] == ["schedule"]
+    _at(env, due)
+    assert env.client.post(f"/continuous/{plan['id']}/pause").status_code == 200
+    cycle = env.cycles()[0]
+    assert cycle.lease_token is not None
+    continuous.process_cycle(env.store, cycle.id, cycle.lease_token, now=due)
+    assert [c.detail_code for c in env.cycles()] == ["continuous.skip_paused"]
+    assert _starts(env) == []
+
+    assert env.client.post(f"/continuous/{plan['id']}/resume").status_code == 200
+    assert (_starts(env), _due(env) - timedelta(seconds=1)) == ([], due + timedelta(minutes=1))
+
+
+def test_a_pause_drops_a_click_that_a_worker_holds(env: _Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The click counts no start when its check did not begin.
+
+    Args:
+        env: Test environment.
+        monkeypatch: Holds the check back.
+    """
+    plan = _enable(env, _incumbent(env))
+    env.client.post(f"/continuous/{plan['id']}/run")
+    monkeypatch.setattr(continuous, "process_cycle", lambda *_args, **_kwargs: None)
+    env.sweep(datetime.now(UTC) + timedelta(minutes=1))
+    assert [trigger for trigger, _at in _starts(env)] == ["manual"]
+    env.client.post(f"/continuous/{plan['id']}/pause")
+    assert _starts(env) == []
+
+
+@_both_databases
+@pytest.mark.parametrize("kind", ["chat", "optimization"])
+@pytest.mark.parametrize(
+    ("ended", "starts"),
+    [(-1, ["manual", "schedule"]), (0, ["manual"]), (1, ["manual"])],
+    ids=["before", "at", "after"],
+)
+def test_a_time_during_a_run_is_skipped_though_the_run_ended_before_the_sweep(
+    env: _Env, kind: str, ended: int, starts: list[str]
+) -> None:
+    """The end of the run decides, not the sweep that sees it.
+
+    Args:
+        env: Test environment.
+        kind: What the schedule starts.
+        ended: Minutes between the due time and the end of the run.
+        starts: What counts as a start after the sweep.
+    """
+    steps = [(-9, "run"), (-8, "begin"), (ended, "end"), (2, "start")]
+    assert _walk(env, kind, "daily 0", steps)[-1] == (0, "active", 24 * 60)
+    assert [trigger for trigger, _at in _starts(env)] == starts
+
+
+@pytest.mark.parametrize("kind", ["chat", "optimization"])
+def test_a_time_after_the_end_of_the_run_is_still_caught_up(env: _Env, kind: str) -> None:
+    """Only the times up to the end of the run are skipped when the sweep comes a day later.
+
+    Args:
+        env: Test environment.
+        kind: What the schedule starts.
+    """
+    day = 24 * 60
+    steps = [(-9, "run"), (-8, "begin"), (1, "end"), (day + 5, "start")]
+    assert _walk(env, kind, "daily 0", steps)[-1] == (0, "active", 2 * day)
+    assert [trigger for trigger, _at in _starts(env)] == ["manual", "schedule"]
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+def test_a_time_before_the_decision_on_a_review_is_skipped(env: _Env, decision: str) -> None:
+    """A review that ends between the time and the sweep skips the time, though its run ended long before.
+
+    Args:
+        env: Test environment.
+        decision: What the customer decides.
+    """
+    zero = (datetime.now(UTC) + timedelta(days=1)).replace(hour=12, minute=0, second=0, microsecond=0)
+    _at(env, zero - timedelta(hours=1))
+    plan = _enable(env, _incumbent(env), schedule={**DAILY, "timezone": "UTC", "time": "12:00"})
+    env.client.post(f"/continuous/{plan['id']}/run")
+    env.catalog(**CURRENT_MODELS, strong=(60.0, 1e-6))
+    env.sweep(zero - timedelta(minutes=50))
+    (cycle,) = env.cycles()
+    assert cycle.optimization_id is not None
+    _finish(env, cycle.optimization_id, "success", _result(0.5, 0.95), zero - timedelta(minutes=40))
+    env.sweep(zero - timedelta(minutes=39))
+    assert env.cycles()[0].status == "awaiting_review"
+    _at(env, zero + timedelta(seconds=20))
+    answer = env.client.post(f"/continuous/{plan['id']}/cycles/{cycle.id}/{decision}")
+    assert answer.status_code == 200, answer.text
+    # A click after the decision is a run of its own, as the time is skipped already.
+    _at(env, zero + timedelta(seconds=40))
+    assert env.client.post(f"/continuous/{plan['id']}/run").status_code == 200
+    env.sweep(zero + timedelta(minutes=1))
+    codes = [row.detail_code for row in env.cycles() if row.id != cycle.id]
+    assert len(codes) == 2
+    assert codes.count("continuous.skip_review_pending") == 1
+    assert [trigger for trigger, _at in _starts(env)] == ["manual", "manual"]
+
+
+def test_a_slow_check_skips_the_time_that_came_before_its_outcome(env: _Env) -> None:
+    """A check that starts no run ends with its outcome; one that was itself skipped worked on nothing.
+
+    Args:
+        env: Test environment.
+    """
+    zero = (datetime.now(UTC) + timedelta(days=1)).replace(hour=12, minute=0, second=0, microsecond=0)
+    _at(env, zero - timedelta(hours=1))
+    plan = _enable(env, _incumbent(env), schedule={**DAILY, "timezone": "UTC", "time": "12:00"})
+    env.client.post(f"/continuous/{plan['id']}/run")
+    _at(env, zero + timedelta(seconds=20))
+    env.sweep(zero - timedelta(minutes=1))
+    assert env.cycles()[0].status == "skipped"
+    env.sweep(zero + timedelta(minutes=1))
+    assert [row.detail_code for row in env.cycles()][1:] == ["continuous.skip_busy"]
+    # The skipped time was closed after this one, and it holds nothing back.
+    _at(env, zero + timedelta(days=1, minutes=1))
+    with Session(env.store.engine) as session:
+        session.scalars(
+            select(ContinuousCycleModel).where(ContinuousCycleModel.detail_code == "continuous.skip_busy")
+        ).one().updated_at = zero + timedelta(days=1, seconds=30)
+        session.commit()
+    env.sweep(zero + timedelta(days=1, minutes=1))
+    assert [trigger for trigger, _at in _starts(env)] == ["manual", "schedule"]
+
+
+@pytest.mark.parametrize("kind", ["chat", "optimization"])
+@pytest.mark.parametrize("sweeps", [[], [(0, "start")]], ids=["swept after the run", "swept during the run"])
+def test_a_one_time_schedule_runs_after_the_run_that_passed_its_time(
+    env: _Env, kind: str, sweeps: list[tuple[int, str]]
+) -> None:
+    """A one-time schedule has no later time, so its time is not skipped.
+
+    Args:
+        env: Test environment.
+        kind: What the schedule starts.
+        sweeps: Sweeps while the run by hand still works.
+    """
+    steps = [(-9, "run"), (-8, "begin"), *sweeps, (1, "end"), (2, "start")]
+    assert _walk(env, kind, "once 0", steps)[-1] == (0, "ended", None)
+    assert [trigger for trigger, _at in _starts(env)] == ["manual", "schedule"]
+
+
+@pytest.mark.parametrize("kind", ["chat", "optimization"])
+def test_a_click_after_the_run_that_passed_the_time_is_one_run_by_hand(env: _Env, kind: str) -> None:
+    """The time is skipped already, so the click does not become its run.
+
+    Args:
+        env: Test environment.
+        kind: What the schedule starts.
+    """
+    steps = [(-9, "run"), (-8, "begin"), (1, "ok"), (2, "run"), (3, "start")]
+    assert _walk(env, kind, "daily 0", steps)[-1] == (0, "active", 24 * 60)
+    assert [trigger for trigger, _at in _starts(env)] == ["manual", "manual"]
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_random_actions_give_both_kinds_the_same(env: _Env, seed: int) -> None:
+    """Any order of actions gives both kinds the same answers, states and times.
+
+    Args:
+        env: Test environment.
+        seed: Which order.
+    """
+    chance = random.Random(seed)
+    minute, steps = -30, []
+    for _ in range(16):
+        minute += chance.choice((1, 1, 2, 9, 31, 61))
+        step = chance.choice(
+            ["start", "begin", "ok", "fail", "stop", "lose", "empty", "run", "pause"]
+            + ["resume", "once", "daily", "end"] * 2
+        )
+        if step == "end":
+            # A run ends just before, at or just after a time, and the sweep comes a minute later.
+            rule = f"{chance.choice(('once', 'daily', 'daily'))} {minute + 3}"
+            steps += [(minute, rule), (minute + 1, "run"), (minute + 1, "begin")]
+            minute += chance.choice((2, 3, 4))
+        if step in ("once", "daily"):
+            step = f"{step} {minute + chance.choice((-5, 1, 10, 30, 70))}"
+        steps.append((minute, step))
+        if step == "end":
+            minute += 1
+            steps.append((minute, "start"))
+    first = chance.choice(("once 0", "daily 0"))
+
+    optimization = _walk(env, "optimization", first, steps)
+    of_optimization = _starts(env)
+    chat = _walk(env, "chat", first, steps)
+    works, rule = False, first
+    for index, (minute, step) in enumerate(steps):
+        works = step == "begin" or (works and step not in _RUN_ENDS)
+        if step == "end":
+            # The next sweep sees the end of a check, and the step after this one compares it.
+            continue
+        next_minute = chat[index][2]
+        rule = step if step.startswith(("once", "daily")) and chat[index][0] == 200 else rule
+        skips = works and rule.startswith("daily") and next_minute is not None and next_minute <= minute
+        # Both kinds skip a time that comes during a run: a check at once, a chat when its run ends.
+        shown = 2 if skips else 3
+        assert optimization[index][:shown] == chat[index][:shown], (first, steps[: index + 1])
+    assert _starts(env)[len(of_optimization) :] == of_optimization, (first, steps)
+
+
+def test_a_refused_click_changes_nothing_on_the_plan(env: _Env) -> None:
+    """The click gets the answer; the plan keeps its state and its times, and no check is queued.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env), schedule=DAILY)
+    _fill_hour(env, RUNS_PER_HOUR, "manual", datetime.now(UTC) - timedelta(minutes=5))
+
+    def stored() -> dict[str, Any]:
+        """Read every column.
+
+        Returns:
+            Values by column name.
+        """
+        plan = env.plan()
+        return {column.key: getattr(plan, column.key) for column in ContinuousPlanModel.__table__.columns}
+
+    before = stored()
+    answer = env.client.post(f"/continuous/{env.plan().id}/run")
+    assert (answer.status_code, answer.json()["code"]) == (429, "continuous.hour_limit")
+    assert (stored(), env.cycles(), len(_starts(env))) == (before, [], RUNS_PER_HOUR)
+
+
+@_both_databases
+def test_a_busy_plan_does_not_take_the_last_place_of_the_hour(env: _Env) -> None:
+    """Its due check starts nothing, so the other plan that is due starts at its own time.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env), schedule=DAILY)
+    due = _due(env)
+    _enable(env, _incumbent(env, name="Second answers"), schedule=DAILY)
+    with Session(env.store.engine) as session:
+        # The sweep takes plans with the same time in this order.
+        busy, free = session.scalars(select(ContinuousPlanModel.id).order_by(ContinuousPlanModel.id)).all()
+    env.better()
+    assert env.client.post(f"/continuous/{busy}/run").status_code == 200
+    env.sweep(due - timedelta(minutes=5))
+    _fill_hour(env, RUNS_PER_HOUR - 1, "schedule", due - timedelta(minutes=1))
+
+    env.sweep(due)
+
+    with Session(env.store.engine) as session:
+        times = [session.get_one(ContinuousPlanModel, key).next_check_at for key in (busy, free)]
+        started = session.scalars(
+            select(ScheduleRunModel.schedule_id).where(
+                ScheduleRunModel.schedule_id.in_((busy, free)), ScheduleRunModel.trigger == TRIGGER_SCHEDULE
+            )
+        ).all()
+    assert started == [free]
+    assert [at and as_utc(at) for at in times] == [due - timedelta(seconds=1) + timedelta(days=1)] * 2
+    assert [cycle.detail_code for cycle in env.cycles() if cycle.plan_id == busy and cycle.status == "skipped"] == [
+        "continuous.skip_busy"
+    ]
+
+
+@_both_databases
+@pytest.mark.parametrize("how", ["checking", "submitting", "scheduled", "by_hand", "no_run"])
+def test_a_service_that_returns_days_later_catches_up_once(
+    env: _Env, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """A run that the service lost does not work on, so the times after its last event were missed.
+
+    Args:
+        env: Test environment.
+        monkeypatch: Lets the worker die during the check.
+        how: What went on when the service went away; ``submitting`` is a check that may be paid already.
+    """
+    _enable(env, _incumbent(env), schedule=DAILY)
+    due = _due(env)
+    began = due - timedelta(minutes=30) if how == "by_hand" else due
+    back = due + timedelta(days=3, hours=1)
+    env.better()
+    if how == "by_hand":
+        assert env.client.post(f"/continuous/{env.plan().id}/run").status_code == 200
+    if how in ("checking", "submitting"):
+        with monkeypatch.context() as patch_check:
+            patch_check.setattr(continuous, "process_cycle", lambda *_args, **_kwargs: None)
+            env.sweep(began)
+        if how == "submitting":
+            env.edit_cycle(env.cycles()[0].id, started_at=began)
+    elif how != "no_run":
+        env.sweep(began)
+        job_id = env.cycles()[0].optimization_id
+        assert job_id is not None
+        with Session(env.store.engine) as session:
+            session.add(ProgressEventModel(optimization_id=job_id, timestamp=began + timedelta(minutes=1)))
+            session.commit()
+        _lose_run(env, job_id, back)
+    before = len(_starts(env))
+    env.catalog(**CURRENT_MODELS, stronger=(70.0, 1e-6))
+    _at(env, back)
+    for minute in range(3):
+        env.sweep(back + timedelta(minutes=minute))
+    # A check that never submitted is tried again, and that is the catch-up.
+    assert [trigger for trigger, _at_time in _starts(env)[before:]] == ([] if how == "checking" else ["schedule"])
+    assert _due(env) == due + timedelta(days=4)
+    submitted = [cycle.optimization_id for cycle in env.cycles() if cycle.optimization_id is not None]
+    assert len(submitted) == len(set(submitted)) == (2 if how in ("scheduled", "by_hand") else 1)
+
+
+def test_a_lost_run_still_skips_the_times_before_its_last_event(env: _Env) -> None:
+    """The run worked at that time, so only later times were missed.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env), schedule=DAILY)
+    due = _due(env)
+    env.better()
+    env.sweep(due)
+    job_id = env.cycles()[0].optimization_id
+    assert job_id is not None
+    with Session(env.store.engine) as session:
+        session.add(ProgressEventModel(optimization_id=job_id, timestamp=due + timedelta(days=1, minutes=1)))
+        session.commit()
+    back = due + timedelta(days=1, hours=1)
+    _lose_run(env, job_id, back)
+    _at(env, back)
+    env.sweep(back)
+    assert [trigger for trigger, _at_time in _starts(env)] == ["schedule"]
+    assert _due(env) == due + timedelta(days=2)
+
+
+def test_a_restart_on_the_same_day_never_pays_a_check_twice(env: _Env) -> None:
+    """The time of the lost run is used, and no other time came.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env), schedule=DAILY)
+    due = _due(env)
+    env.better()
+    env.sweep(due)
+    job_id = env.cycles()[0].optimization_id
+    assert job_id is not None
+    _lose_run(env, job_id, due + timedelta(minutes=10))
+    _at(env, due + timedelta(minutes=10))
+    for minute in (10, 11, 60):
+        env.sweep(due + timedelta(minutes=minute))
+    assert [cycle.optimization_id for cycle in env.cycles()] == [job_id]
+    assert [trigger for trigger, _at_time in _starts(env)] == ["schedule"]
+
+
+@pytest.mark.parametrize("submitting", [False, True])
+def test_a_lost_check_and_a_full_hour_still_give_one_run(
+    env: _Env, monkeypatch: pytest.MonkeyPatch, submitting: bool
+) -> None:
+    """A check that is tried again is the catch-up itself; one that may be paid gets its catch-up when the hour has room.
+
+    Args:
+        env: Test environment.
+        monkeypatch: Lets the worker die during the check.
+        submitting: Whether the lost check may be paid already.
+    """
+    _enable(env, _incumbent(env), schedule=DAILY)
+    due = _due(env)
+    env.better()
+    with monkeypatch.context() as patch_check:
+        patch_check.setattr(continuous, "process_cycle", lambda *_args, **_kwargs: None)
+        env.sweep(due)
+    if submitting:
+        env.edit_cycle(env.cycles()[0].id, started_at=due)
+    back = due + timedelta(days=3, hours=1)
+    _fill_hour(env, RUNS_PER_HOUR, "schedule", back - timedelta(minutes=30))
+    _at(env, back)
+    env.sweep(back)
+    runs = [cycle.optimization_id for cycle in env.cycles() if cycle.optimization_id is not None]
+    assert len(runs) == (0 if submitting else 1)
+    if runs:
+        _finish(env, runs[0], "success", _result(0.9, 0.1), back + timedelta(minutes=5))
+        assert _due(env) == due + timedelta(days=4)
+    env.catalog(**CURRENT_MODELS, stronger=(70.0, 1e-6))
+    for minute in (31, 32):
+        _at(env, back + timedelta(minutes=minute))
+        env.sweep(back + timedelta(minutes=minute))
+    assert len([cycle for cycle in env.cycles() if cycle.optimization_id is not None]) == 1
+    assert _due(env) == due + timedelta(days=4)

@@ -11,6 +11,7 @@ import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import type { SetupSummary } from "../hooks/use-wizard-state";
+import type { GeneralistAgentHandlers } from "../lib/stream";
 
 // The billing feature index, which the launch summary uses, reaches a skeleton stylesheet that Node cannot load.
 registerHooks({
@@ -104,6 +105,62 @@ void test("three numbered answers; 2 allows the tool for this chat", async () =>
   await press(container, "2");
   assert.deepEqual(calls, [[true, { scope: "conversation" }]]);
   await React.act(async () => root.unmount());
+});
+
+void test("a schedule's approval names its home chat and its permission mode", async () => {
+  const { dispatchGeneralistEvent } = await import("../lib/stream-events");
+  let payload: Record<string, unknown> = {};
+  dispatchGeneralistEvent(
+    { onPendingApproval: (sent) => void (payload = { ...sent }) } as GeneralistAgentHandlers,
+    "pending_approval",
+    {
+      id: "c1",
+      tool: "resume_schedule",
+      arguments: { schedule_id: "s1" },
+      schedule: { title: "Build", chat_title: "Release", this_chat: false, trust_mode: "full_access" },
+    },
+    () => "",
+  );
+  const { container, root } = await mount(payload);
+  const shown = container.querySelector('[data-testid="approval-schedule"]')?.textContent ?? "";
+  assert.match(shown, /Build/);
+  assert.match(shown, /In the chat: Release/);
+  assert.match(shown, /Permission mode: Full access/);
+  await React.act(async () => root.unmount());
+});
+
+void test("a schedule's approval shows how often it runs and its whole prompt", async () => {
+  const { dispatchGeneralistEvent } = await import("../lib/stream-events");
+  const shownFor = async (plan: Record<string, unknown>) => {
+    let payload: Record<string, unknown> = {};
+    dispatchGeneralistEvent(
+      { onPendingApproval: (sent) => void (payload = { ...sent }) } as GeneralistAgentHandlers,
+      "pending_approval",
+      {
+        id: "c1",
+        tool: "create_schedule",
+        arguments: {},
+        schedule: { title: "Build", chat_title: "", this_chat: true, trust_mode: "supervised", ...plan },
+      },
+      () => "",
+    );
+    const { container, root } = await mount(payload);
+    const text = container.querySelector('[data-testid="approval-schedule"]')?.textContent ?? "";
+    await React.act(async () => root.unmount());
+    return text;
+  };
+  const prompt = `Check the build. ${"Then report. ".repeat(30)}THE END`;
+  const loop = { kind: "interval", interval_seconds: 600, rule: null, timezone: "UTC", prompt };
+  const shown = await shownFor({ ...loop, next_at: "2026-12-24T10:00:00Z", target: "new_chat" });
+  assert.match(shown, /Every 10 minutes/);
+  assert.match(shown, /THE END/);
+  assert.doesNotMatch(shown, /Next run/);
+  const once = { ...loop, kind: "once", interval_seconds: null, target: "chat" };
+  const onceShown = await shownFor({ ...once, next_at: "2026-12-24T10:00:00Z" });
+  assert.match(onceShown, /Once on Dec 24, 2026 at 10:00/);
+  assert.doesNotMatch(onceShown, /Next run/, "its words hold the time already");
+  // A plan with a missing part shows no rule at all.
+  assert.doesNotMatch(await shownFor({ ...loop, interval_seconds: null }), /Every|Once/);
 });
 
 void test("a tool no chat rule may cover shows no 'for this chat' answer", async () => {

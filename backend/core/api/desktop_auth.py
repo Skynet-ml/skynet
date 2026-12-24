@@ -53,6 +53,7 @@ _SYNC_ROUTE_PREFIXES: tuple[str, ...] = (
     "/artifact-jobs/runs",
     "/billing",
     "/blackbox",
+    "/chat-schedules",
     "/connectors",
     "/continuous",
     "/dashboard",

@@ -72,6 +72,25 @@ void describe("ChatTranscript edit button", () => {
     assert.ok(html(true).includes(regenerate));
     assert.equal(html(false).includes(regenerate), false);
   });
+
+  // A regenerate sends the prompt as the user's own message.
+  void it("shows no regenerate button under a schedule's turn", () => {
+    const shown = (scheduled?: { title: string }) =>
+      renderToStaticMarkup(
+        <ChatTranscript
+          messages={[
+            { role: "user", content: "Check the build", scheduled },
+            { role: "assistant", content: "Green." },
+          ]}
+          streaming={false}
+          editAndResend={() => true}
+          renderToolCall={() => null}
+          isStepCall={() => false}
+        />,
+      ).includes(`aria-label="${msg("shared.agent.regenerate")}"`);
+    assert.equal(shown(), true);
+    assert.equal(shown({ title: "Build" }), false);
+  });
 });
 
 void describe("ChatTranscript subagent calls", () => {

@@ -26,6 +26,7 @@ import {
   PencilSimple,
   Plus,
   Power,
+  Repeat,
   ShareNetwork,
   SignIn,
   SignOut,
@@ -158,7 +159,12 @@ import { useLinkedAccount } from "@/shared/hooks/use-linked-account";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { SessionStatsCard, useSessionCard } from "./SessionStatsCard";
 import { HotkeysCard } from "./HotkeysCard";
-import { useGeneralistAgent, type SavedMessages, type SessionEventContext } from "../hooks/use-generalist-agent";
+import {
+  SCHEDULE_RUNNING_CODE,
+  useGeneralistAgent,
+  type SavedMessages,
+  type SessionEventContext,
+} from "../hooks/use-generalist-agent";
 import { useGeneralistPanelState } from "../hooks/use-panel-state";
 import { useChatDeepLinks } from "../hooks/use-chat-deep-links";
 import {
@@ -234,6 +240,7 @@ import { getActiveDir } from "@/shared/lib/runtime-locale";
 
 import { ApprovalCard } from "./ApprovalCard";
 import { ComputerAccessCards, ComputerUseBar, useChatComputer } from "./ComputerUse";
+import { ScheduleStrip } from "./ScheduleStrip";
 import { TodoProgressPanel } from "./TodoProgressPanel";
 import {
   CliTurnParts,
@@ -1098,7 +1105,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // them hanging on a call that never returned. A cloned run arrives filled
   // in, so its agent stays silent until the user writes to it.
   const cloned = searchParams.has("clone");
-  const userSpoke = agent.messages.some((m) => m.role === "user" && !m.hidden);
+  const userSpoke = agent.messages.some((m) => m.role === "user" && !m.hidden && !m.scheduled);
   const backgroundBusy = agent.backgroundBusyCount > 0;
   // A setup pass that moves across screens runs one turn per screen. The
   // chat shows it as one working turn, so it does not end and open again.
@@ -1217,6 +1224,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     },
     [reloadLiveChat, noteMissedReply],
   );
+  const refusedForRun = agent.errorCode === SCHEDULE_RUNNING_CODE;
   useReloadOnServerTurn(
     shownChatId,
     activeBusy,
@@ -1224,9 +1232,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     store.conversations,
     agent.savedAt,
     reloadShownChat,
+    refusedForRun,
   );
-  // An error stays on view with its Retry, so the read waits for a turn that ends well.
-  const turnFailed = Boolean(agent.error);
+  // An error stays on view with its Retry, so the read waits for a turn that ends well. After a
+  // refusal for a scheduled run, Retry needs the run's reply first.
+  const turnFailed = Boolean(agent.error) && !refusedForRun;
   React.useEffect(() => {
     if (!shownChatId || activeBusy || compacting || turnFailed) return;
     if (missedRepliesRef.current.delete(shownChatId)) void reloadShownChat(shownChatId);
@@ -1951,6 +1961,19 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         needsText: true,
         hidden: setupChat || !agent.conversationId,
       },
+      // A CLI's chat keeps its own /loop: the text goes to the CLI as it is.
+      ...(effective && isHostCliModelId(effective)
+        ? []
+        : [
+            {
+              name: "loop",
+              argHint: msg("chat_schedule.slash_hint"),
+              description: msg("chat_schedule.slash"),
+              icon: Repeat,
+              needsText: true,
+              hidden: setupChat,
+            },
+          ]),
       // Pi's name stays a typed alias; the menu shows one row, as the app says "chats".
       {
         name: "chat",
@@ -2144,6 +2167,18 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           }
           void store.rename(agent.conversationId, arg);
           return;
+        case "loop": {
+          if (!arg || setupChat) {
+            toast.error(msg("chat_schedule.slash_needed"));
+            return;
+          }
+          // Plain words from the user, so the agent sets the loop up as for any other request.
+          const text = formatMsg("chat_schedule.slash_message", { request: arg });
+          // A send stops the reply that runs, so during one the request waits its turn.
+          if (activeBusy) agent.midTurn.queue(text);
+          else agent.send(text);
+          return;
+        }
         case "copy": {
           const last = agent.messages.findLast((m) => m.role === "assistant" && m.content.trim());
           if (!last) return;
@@ -2223,6 +2258,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       showSessionCard,
       showHotkeysCard,
       handlePickConversation,
+      setupChat,
     ],
   );
   const slash = React.useMemo(
@@ -2500,6 +2536,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         streaming={streaming}
         className={CHAT_COLUMN}
       />
+      {agent.conversationId && !setupChat && (
+        <ScheduleStrip
+          key={`schedules-${agent.conversationId}`}
+          conversationId={agent.conversationId}
+          streaming={streaming}
+          onOpenChat={(id) => void handlePickConversation(id)}
+          className={CHAT_COLUMN}
+        />
+      )}
       <Composer
         // Claude's composer dock: the chat column's box, with no rule above it.
         className={cn(CHAT_COLUMN, "border-t-0")}

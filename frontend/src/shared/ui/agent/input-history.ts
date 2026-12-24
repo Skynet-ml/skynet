@@ -13,11 +13,11 @@ export interface HistoryNav {
 
 export const HISTORY_IDLE: HistoryNav = { index: null, draft: "" };
 
-/** The user's visible sent messages, oldest first, without repeats in a row. */
+/** The user's visible sent messages, oldest first, without repeats in a row. A schedule's turn is not one. */
 export function sentHistory(messages: readonly AgentMessage[] | undefined): string[] {
   const out: string[] = [];
   for (const m of messages ?? []) {
-    if (m.role !== "user" || m.hidden || !m.content.trim()) continue;
+    if (m.role !== "user" || m.hidden || m.scheduled || !m.content.trim()) continue;
     if (out[out.length - 1] !== m.content) out.push(m.content);
   }
   return out;

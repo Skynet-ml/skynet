@@ -330,3 +330,18 @@ for (const [name, extra, busy] of [
     }
   });
 }
+
+test("a fork with a scheduled run whose copy did not load stays in the history", async () => {
+  // Without the fork's own ids, the server refuses each send after a run.
+  const h = await mountFork("", [
+    { role: "user", content: "Check the build.", scheduled: { title: "Build" } },
+    { role: "assistant", content: "Run report." },
+  ]);
+  try {
+    await forkAt(h, 1, { id: "forked", title: "Fork" });
+    assert.deepEqual(h.calls, ["list:forked"]);
+    assert.equal(h.toasts.length, 1);
+  } finally {
+    await h.unmount();
+  }
+});

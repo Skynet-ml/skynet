@@ -93,6 +93,8 @@ from ..storage.models import (
     ChatMediaModel,
     ChatShareGrantModel,
     ChatShareLinkModel,
+    ContinuousCycleModel,
+    ContinuousPlanModel,
     ConversationEmbeddingModel,
     DatasetBlobModel,
     DatasetModel,
@@ -114,6 +116,7 @@ from ..storage.models import (
     OptimizationShareGrantModel,
     OptimizationShareLinkModel,
     PushSubscriptionModel,
+    ScheduleRunModel,
     SetupBillingPreferenceModel,
     SetupDraftModel,
     SlackConnectionModel,
@@ -130,6 +133,7 @@ from ..storage.models import (
     WebAuthnChallengeModel,
     WebAuthnCredentialModel,
 )
+from ..worker.chat_schedules import delete_chat_schedules, lock_chats
 from .routers.constants import TERMINAL_STATUSES
 
 EXPORT_FORMAT = "skynet-account-export/v2"
@@ -147,12 +151,15 @@ class AccountDeletionSummary:
         deleted_rows: Rows hard-deleted across every table the account owned.
         anonymized_rows: Retained rows whose identity link was severed
             (financial, audit, and telemetry records).
+        conversation_ids: The deleted chats, whose turns the caller stops
+            after the commit.
         trees: The tree purge, whose unused packs
             :func:`tree_purge.delete_unused_packs` deletes after the commit.
     """
 
     deleted_rows: int
     anonymized_rows: int
+    conversation_ids: list[str]
     trees: tree_purge.TreePurgeSummary
 
 
@@ -723,7 +730,10 @@ def delete_account(
 
     Lock order: the jobs in key order, their run rows, the wallet and the
     budgets, the tree packs, then the user row. A run delete and a resume lock
-    the job before the wallet, so the jobs come first. No writer locks the
+    the job before the wallet, so the jobs come first. The chats, their
+    schedules and the continuous plans come after the wallet, so no other path
+    may wait for a wallet while it holds one of them, also not on a second
+    connection: PostgreSQL does not see that deadlock. No writer locks the
     user row and then a wallet or budget, so the wallet can come before the
     user row; a writer that does would deadlock with this delete (SKY-733).
 
@@ -872,9 +882,17 @@ def delete_account(
     _run_delete(delete(ArtifactJobModel).where(ArtifactJobModel.username == username))
     _run_delete(delete(ArtifactConnectorGrantModel).where(ArtifactConnectorGrantModel.username == username))
 
-    conversation_ids = list(
-        session.scalars(select(AgentConversationModel.id).where(AgentConversationModel.username == username))
-    )
+    # Only the account's own chats: these locks last until the commit, so also while the registry deletes
+    # the images, and the new owner of a chat that this account gave away must not wait for that.
+    conversation_ids = list(lock_chats(session, AgentConversationModel.username == username))
+    # A schedule of this account can live in a chat that now belongs to another owner.
+    deleted += delete_chat_schedules(session, conversation_ids, username)
+    # The scheduled optimizations: first the plans, by id, then their checks, as every other path locks them.
+    plans = select(ContinuousPlanModel.id).where(ContinuousPlanModel.username == username)
+    plan_ids = list(session.scalars(plans.order_by(ContinuousPlanModel.id).with_for_update()))
+    if plan_ids:
+        _run_delete(delete(ContinuousCycleModel).where(ContinuousCycleModel.plan_id.in_(plan_ids)))
+        _run_delete(delete(ContinuousPlanModel).where(ContinuousPlanModel.id.in_(plan_ids)))
     if conversation_ids:
         _run_delete(
             delete(AgentFeedbackReportModel).where(AgentFeedbackReportModel.conversation_id.in_(conversation_ids))
@@ -889,7 +907,15 @@ def delete_account(
     _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.grantee_username == username))
     _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.created_by == username))
     _run_delete(delete(ConversationEmbeddingModel).where(ConversationEmbeddingModel.username == username))
-    _run_delete(delete(AgentConversationModel).where(AgentConversationModel.username == username))
+    deleted_chats = list(
+        session.scalars(
+            delete(AgentConversationModel)
+            .where(AgentConversationModel.username == username)
+            .returning(AgentConversationModel.id),
+            execution_options={"synchronize_session": False},
+        )
+    )
+    deleted += len(deleted_chats)
 
     # Passkey sign-in writes its passkey row, then the user row, so passkey
     # rows go before the user lock. Email-code sign-in writes the user row,
@@ -902,6 +928,8 @@ def delete_account(
     # API-token create takes a share lock on it, so it either commits before
     # the token sweep below or finds no account and adds no token (SKY-150).
     session.execute(select(UserModel.email).where(UserModel.email == username).with_for_update())
+    # A worker writes the start of a run under this lock, so no start comes after this delete.
+    _run_delete(delete(ScheduleRunModel).where(ScheduleRunModel.username == username))
     # A first provider sign-in adds its identity row and writes the user row
     # in one transaction, so identities go after the user lock. Before it, a
     # sign-in could add an identity after this delete and outlive the
@@ -1025,4 +1053,6 @@ def delete_account(
     # deletes it. purge_user and the registry delete ran every other check that can fail the deletion.
     deleted += tree_purge.purge_user_shards(trees)
 
-    return AccountDeletionSummary(deleted_rows=deleted, anonymized_rows=anonymized, trees=trees)
+    return AccountDeletionSummary(
+        deleted_rows=deleted, anonymized_rows=anonymized, conversation_ids=deleted_chats, trees=trees
+    )

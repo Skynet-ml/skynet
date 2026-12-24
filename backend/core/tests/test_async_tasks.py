@@ -310,3 +310,27 @@ async def test_a_stopped_agent_stream_leaves_no_lost_task(
             await reader
         del reader, stream
         errors.extend(["A task that nobody waits for any more failed"] * error)
+
+
+async def test_the_apps_stop_can_wait_for_a_step_that_outlives_the_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The step and the task that cancelled it stay owned until each one ends.
+
+    Args:
+        monkeypatch: Shortens the wait.
+    """
+    monkeypatch.setattr(async_tasks, "CANCEL_WAIT_SECONDS", 0.05)
+    source = _Source()
+    step = asyncio.create_task(_read(source.events(stubborn=True)))
+    await asyncio.wait_for(source.waiting.wait(), 5)
+    closer = asyncio.create_task(async_tasks.cancel_and_wait(step))
+    await asyncio.sleep(0.01)
+    assert {step, closer} <= async_tasks.closing_tasks
+    await asyncio.wait_for(closer, 5)
+    await asyncio.sleep(0)
+    assert step in async_tasks.closing_tasks
+    assert closer not in async_tasks.closing_tasks
+    source.release.set()
+    await asyncio.wait({step}, timeout=5)
+    await asyncio.sleep(0)
+    assert source.ended
+    assert step not in async_tasks.closing_tasks

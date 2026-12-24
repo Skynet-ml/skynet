@@ -36,6 +36,12 @@ export interface AgentMessage {
   stats?: TurnStats | null;
   /** A user turn the app sent on the user's behalf: the transcript shows no bubble for it. */
   hidden?: boolean;
+  /** A user turn that a loop or a schedule started: the transcript labels it, and it is not the user's message. */
+  scheduled?: { title: string };
+  /** A user turn that the server refused for a scheduled run. It is the last message, and it goes before any later one. */
+  unsent?: boolean;
+  /** The saved message that an unsent edit replaces: its text, and how many earlier user messages have that text. */
+  editOf?: { text: string; occurrence: number };
   /** Images, video and audio sent with a user turn; each id is the stored file's id. */
   media?: readonly MediaAttachment[];
   /** The models a user turn tags, as picked in the "@" menu. */

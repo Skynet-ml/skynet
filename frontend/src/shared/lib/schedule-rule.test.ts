@@ -12,6 +12,8 @@ import {
   pickWeekday,
   toggleSlot,
   defaultRule,
+  localSlot,
+  onceRule,
   presetOf,
   scheduleProblem,
   scheduleSummary,
@@ -19,8 +21,9 @@ import {
   toggleWeekday,
   weekdayNames,
   weekdayOrder,
+  withTime,
   workweek,
-} from "./continuous-schedule.ts";
+} from "./schedule-rule.ts";
 
 const base = defaultRule("Europe/Berlin");
 
@@ -170,4 +173,42 @@ test("the time picker reads the locale's clock and keeps HH:MM on a 24-hour cloc
   assert.equal(joinClock({ hour: 12, minute: 5, pm: true }, true), "12:05");
   assert.equal(joinClock({ hour: 9, minute: 45, pm: true }, true), "21:45");
   assert.equal(joinClock({ hour: 7, minute: 5, pm: true }, false), "07:05");
+});
+
+test("a one-time rule is one slot: the date and the time move it", () => {
+  const once = onceRule("2099-10-19T09:00", "Europe/Berlin");
+  assert.equal(presetOf(once, "en"), "once");
+  assert.equal(scheduleProblem(once), null);
+  assert.deepEqual(scheduleSummary(once, "en-US"), {
+    key: "continuous_tab.schedule.summary.once",
+    params: { date: "Oct 19, 2099", time: "9:00 AM" },
+  });
+  const oct19 = calendarDay(2099, 9, 19);
+  assert.deepEqual(checkTimesOn(once, oct19, oct19), ["09:00"]);
+  const moved = pickDay(once, calendarDay(2099, 9, 21), oct19);
+  assert.deepEqual(moved.extra, ["2099-10-21T09:00"]);
+  assert.deepEqual(withTime(moved, "18:30").extra, ["2099-10-21T18:30"]);
+  assert.equal(withTime(moved, "18:30").time, "18:30");
+  assert.equal(pickWeekday(once, 2), once);
+});
+
+test("a one-time rule in the past can't be saved", () => {
+  const past = onceRule("2020-01-01T09:00", "UTC");
+  assert.equal(scheduleProblem(past), "continuous_tab.schedule.problem.once");
+});
+
+test("Once starts at the next slot, and a repeat after it does not keep that slot", () => {
+  const once = applyPreset({ ...base, extra: ["2099-01-01T07:00"] }, "once", "en");
+  assert.equal(once.extra?.length, 1);
+  assert.equal(scheduleProblem(once), null);
+  assert.match(once.extra![0]!, /T09:00$/);
+  const daily = applyPreset(once, "daily", "en");
+  assert.equal(daily.frequency, "daily");
+  assert.deepEqual(daily.extra, []);
+});
+
+test("a moment shows as the wall clock of the zone", () => {
+  const at = new Date("2026-07-01T22:30:00Z");
+  assert.equal(localSlot(at, "Europe/Berlin"), "2026-07-02T00:30");
+  assert.equal(localSlot(at, "UTC"), "2026-07-01T22:30");
 });

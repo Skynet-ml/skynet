@@ -2454,6 +2454,20 @@ class ChatShareGrantModel(Base):
     __table_args__ = (Index("ix_chat_share_grants_grantee", "grantee_username"),)
 
 
+class LeaseMixin:
+    """The lease of a row that one worker at a time runs (``core.worker.schedule_core``).
+
+    A row with a ``lease_token`` belongs to one worker until ``lease_until``.
+    ``started_at`` is set right before the run can cost money: a lease that
+    never started is free again, and a started run is never started twice.
+    """
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    lease_token: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class ContinuousPlanModel(Base):
     """A schedule that keeps one successful run improving with fresh, linked runs.
 
@@ -2495,7 +2509,7 @@ class ContinuousPlanModel(Base):
     __table_args__ = (UniqueConstraint("source_optimization_id", name="uq_continuous_plans_source_optimization_id"),)
 
 
-class ContinuousCycleModel(Base):
+class ContinuousCycleModel(LeaseMixin, Base):
     """One scheduled check of a continuous plan and the fresh run it started, if any.
 
     ``slot`` is the scheduled time the check claimed. The unique
@@ -2507,7 +2521,6 @@ class ContinuousCycleModel(Base):
 
     __tablename__ = "continuous_cycles"
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     plan_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     slot: Mapped[str] = mapped_column(String(40), nullable=False)
     month: Mapped[str] = mapped_column(String(7), nullable=False)
@@ -2521,7 +2534,6 @@ class ContinuousCycleModel(Base):
     incumbent_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     candidate_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     spent_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
@@ -2530,6 +2542,33 @@ class ContinuousCycleModel(Base):
     )
 
     __table_args__ = (UniqueConstraint("plan_id", "slot", name="uq_continuous_cycles_plan_slot"),)
+
+
+class ScheduleRunModel(Base):
+    """One start of a schedule: what the hourly limits count, and the run history of a chat schedule.
+
+    ``schedule_id`` is a chat schedule or a continuous plan. ``trigger`` is
+    ``schedule``, ``loop``, ``manual`` for Run now, or ``rerun`` when the user gave
+    a finished single run a new time. ``token`` is the lease of the run, and empty
+    while a manual run waits. A plan keeps its results in its own checks, so its
+    rows have no ``outcome``. A row outlives its schedule: a new schedule must not
+    reset the count.
+    """
+
+    __tablename__ = "schedule_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(String(255), nullable=False)
+    schedule_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    trigger: Mapped[str] = mapped_column(String(16), nullable=False)
+    token: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    outcome: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    conversation_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    cents: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (Index("ix_schedule_runs_username_created_at", "username", "created_at"),)
 
 
 class McpServerConnectionModel(Base):
@@ -2822,5 +2861,58 @@ class ArtifactConnectorGrantModel(Base):
     username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     allowed: Mapped[bool] = mapped_column(Boolean, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
+class ChatScheduleModel(LeaseMixin, Base):
+    """A prompt that an agent chat runs by itself: a loop, a calendar rule or one later run.
+
+    ``kind`` is ``interval``, ``calendar``, ``self_paced`` or ``once``; ``target``
+    is ``chat`` for a run in the home chat, or ``new_chat`` for a new chat for
+    each run. A row with a lease belongs to one worker. ``started_at`` is set, and
+    ``next_at`` moves, in one write right before the turn starts: a claim that
+    never started costs nothing and is free again, and a crash never runs a
+    started slot twice. ``reason`` says why the row is paused or ended, or what an active
+    row waits for. ``trust_mode`` is the chat's permission mode at creation; a
+    later user turn may only narrow it. ``run_now_at`` is set while a run that the
+    user started by hand waits for its turn; the schedule's own times stay.
+    """
+
+    __tablename__ = "chat_schedules"
+
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("agent_conversations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    title: Mapped[str] = mapped_column(String(120), nullable=False)
+    prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    target: Mapped[str] = mapped_column(String(16), nullable=False, default="chat")
+    interval_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rule: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
+    timezone: Mapped[str] = mapped_column(String(64), nullable=False, default="UTC")
+    model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    reasoning_effort: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    trust_mode: Mapped[str] = mapped_column(String(32), nullable=False)
+    locale: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    next_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    anchor_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_conversation_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    run_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    run_now_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # When a calendar schedule became a loop; the life of the loop starts then.
+    loop_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    total_cents: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    needs_user: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    stop_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )

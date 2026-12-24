@@ -13,6 +13,7 @@ import { AnalyticsSummaryCard } from "./AnalyticsSummaryCard";
 import { listenForBudgetQuestions } from "./ArtifactBudgetCard";
 import { ArtifactCard } from "./ArtifactCard";
 import { ArtifactJobCard } from "./ArtifactJobCard";
+import { ScheduleCard } from "./ScheduleCard";
 import { ArtifactQuestionSlot } from "./ArtifactQuestionCard";
 import { commandSummary } from "./CommandBox";
 import { GithubReposCard } from "./GithubReposCard";
@@ -106,6 +107,12 @@ const TOOL_KINDS: Record<string, ActivityKind> = {
   pause_job_optimizations: "act",
   resume_job_optimizations: "act",
   restart_job_optimizations: "act",
+  create_schedule: "act",
+  update_schedule: "act",
+  pause_schedule: "act",
+  resume_schedule: "act",
+  delete_schedule: "act",
+  set_next_run: "act",
   job_start: "act",
   job_stop: "act",
   job_message: "act",
@@ -777,6 +784,11 @@ const RENDERERS: Record<string, ToolRenderer> = {
     card: (call) => <CreatedRepoCard call={call} />,
     summary: (call) => argStr(call, "name") || null,
   },
+  create_schedule: {
+    card: (call) => <ScheduleCard call={call} />,
+    summary: (call) => argStr(call, "title") || null,
+  },
+  update_schedule: { card: (call) => <ScheduleCard call={call} /> },
   job_start: {
     card: (call) => <ArtifactJobCard call={call} />,
     summary: (call) => argStr(call, "title") || null,

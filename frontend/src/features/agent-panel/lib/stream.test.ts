@@ -406,3 +406,20 @@ test("a stream that the server closes normally after the user's Stop is no error
   );
   assert.deepEqual(seen, []);
 });
+
+test("a validation error shows a message, never its JSON", async () => {
+  for (const status of [422, 503]) {
+    const errors: string[] = [];
+    let calls = 0;
+    await withFetch(
+      async () => {
+        calls += 1;
+        return new Response(JSON.stringify({ detail: [{ loc: ["body", "media_ids"], msg: "too long" }] }), { status });
+      },
+      () => streamGeneralistAgent({} as never, { onError: (message: string) => errors.push(message) } as never),
+    );
+    assert.equal(calls, 1);
+    assert.equal(errors.length, 1);
+    assert.doesNotMatch(errors[0]!, /[{[]|media_ids/);
+  }
+});

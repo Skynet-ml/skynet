@@ -43,6 +43,7 @@ from ...storage.models import (
     ChatShareLinkModel,
     ConversationEmbeddingModel,
 )
+from ...worker.chat_schedules import pause_shared_schedules
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..chat_access import (
     get_active_link,
@@ -187,25 +188,47 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             ],
         )
 
-    def _ensure_link(session: Session, conversation_id: str, created_by: str) -> ChatShareLinkModel:
-        """Return the active link, minting one if none exists.
+    def _locked_owner(session: Session, conversation_id: str, user: AuthenticatedUser) -> str | None:
+        """Check that the caller manages the chat, lock it for a sharing change, then check again.
+
+        Two calls at once (a double click) then cannot mint two active links, and a
+        call that waited for a delete or a transfer sees its result. The first check
+        refuses a stranger without a wait, so the time of a 404 does not tell that
+        the chat exists.
 
         Args:
-            session: Open DB session (caller commits).
-            conversation_id: Chat the link belongs to.
-            created_by: Username recorded as the link creator.
+            session: Open DB session.
+            conversation_id: Chat to change.
+            user: Authenticated caller.
 
         Returns:
-            The active :class:`ChatShareLinkModel`.
+            The chat owner's username.
         """
-        # Lock the chat row first, so two concurrent calls (a double click)
-        # cannot both see no link and mint two active links.
+        require_owner(session, conversation_id, user)
         session.execute(
             select(AgentConversationModel.id)
             .where(AgentConversationModel.id == conversation_id)
             .with_for_update(key_share=True)
         )
-        link = get_active_link(session, conversation_id)
+        return require_owner(session, conversation_id, user)
+
+    def _ensure_link(
+        session: Session, conversation_id: str, created_by: str, *, lock: bool = False
+    ) -> ChatShareLinkModel:
+        """Return the active link, minting one if none exists; the caller holds the chat's lock.
+
+        Args:
+            session: Open DB session (caller commits).
+            conversation_id: Chat the link belongs to.
+            created_by: Username recorded as the link creator.
+            lock: Lock the link, for a caller that then writes it. The account delete of
+                the link's creator holds it while the image registry works, so a caller
+                that only needs a link must not wait for it.
+
+        Returns:
+            The active :class:`ChatShareLinkModel`.
+        """
+        link = get_active_link(session, conversation_id, lock=lock)
         if link is None:
             link = ChatShareLinkModel(
                 token=secrets.token_urlsafe(24),
@@ -278,11 +301,14 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                 "share.invalid_role", status=400, role=req.general_role, allowed=", ".join(_CHAT_LINK_ROLES)
             )
         with Session(job_store.engine) as session:
-            owner = require_owner(session, conversation_id, current_user)
+            owner = _locked_owner(session, conversation_id, current_user)
             link = _ensure_link(session, conversation_id, current_user.username)
-            link.general_access = req.general_access
-            if req.general_role is not None:
-                link.general_role = req.general_role
+            same_role = req.general_role in (None, link.general_role)
+            if link.general_access != req.general_access or not same_role:
+                link = _ensure_link(session, conversation_id, current_user.username, lock=True)
+                link.general_access = req.general_access
+                if req.general_role is not None:
+                    link.general_role = req.general_role
             session.commit()
             return _sharing_state(session, conversation_id, owner)
 
@@ -310,12 +336,14 @@ def create_chat_share_router(*, job_store) -> APIRouter:
         _check_member_role(req.role)
         grantee = req.username.strip().lower()
         with Session(job_store.engine) as session:
-            owner = require_owner(session, conversation_id, current_user)
+            owner = _locked_owner(session, conversation_id, current_user)
             if owner is not None and grantee == owner:
                 raise DomainError("chat.share.cannot_grant_self", status=400)
+            if req.role == ShareRole.editor:
+                pause_shared_schedules(session, conversation_id, datetime.now(UTC))
             # A member opens the chat through its link, so an invite mints one.
             _ensure_link(session, conversation_id, current_user.username)
-            existing = get_grant(session, conversation_id, grantee)
+            existing = get_grant(session, conversation_id, grantee, lock=True)
             if existing is not None:
                 existing.role = req.role
                 existing.created_by = current_user.username
@@ -361,10 +389,12 @@ def create_chat_share_router(*, job_store) -> APIRouter:
         _check_member_role(req.role)
         grantee = username.strip().lower()
         with Session(job_store.engine) as session:
-            owner = require_owner(session, conversation_id, current_user)
+            owner = _locked_owner(session, conversation_id, current_user)
             if grantee == current_user.username.strip().lower():
                 raise DomainError("chat.share.cannot_modify_self", status=400)
-            grant = get_grant(session, conversation_id, grantee)
+            if req.role == ShareRole.editor:
+                pause_shared_schedules(session, conversation_id, datetime.now(UTC))
+            grant = get_grant(session, conversation_id, grantee, lock=True)
             if grant is None:
                 raise DomainError("chat.share.member_not_found", status=404, username=grantee)
             grant.role = req.role
@@ -396,7 +426,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             owner = require_owner(session, conversation_id, current_user)
             if grantee == current_user.username.strip().lower():
                 raise DomainError("chat.share.cannot_modify_self", status=400)
-            grant = get_grant(session, conversation_id, grantee)
+            grant = get_grant(session, conversation_id, grantee, lock=True)
             if grant is None:
                 raise DomainError("chat.share.member_not_found", status=404, username=grantee)
             session.delete(grant)
@@ -440,15 +470,11 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             # reads the new owner. Each running turn rewrites the mark at each
             # beat, and a turn that overlapped another one ends with a future
             # ``activity_at``, so an earlier end never clears a running turn.
-            session.execute(
-                select(AgentConversationModel.id)
-                .where(AgentConversationModel.id == conversation_id)
-                .with_for_update(key_share=True)
-            )
-            owner = require_owner(session, conversation_id, current_user)
+            owner = _locked_owner(session, conversation_id, current_user)
             if owner is not None and new_owner == owner:
                 raise DomainError("chat.share.cannot_grant_self", status=400)
-            grant = get_grant(session, conversation_id, new_owner)
+            pause_shared_schedules(session, conversation_id, datetime.now(UTC))
+            grant = get_grant(session, conversation_id, new_owner, lock=True)
             if grant is None:
                 raise DomainError("chat.share.member_not_found", status=404, username=new_owner)
             row = session.get(AgentConversationModel, conversation_id)

@@ -18,7 +18,8 @@ export function RetryCountdownButton({
   onRetry,
 }: {
   seconds: number;
-  onRetry: () => void;
+  /** `automatic` is true when the countdown ends, and false for the user's click. */
+  onRetry: (automatic: boolean) => void;
 }) {
   const [deadline] = React.useState(() => Date.now() + seconds * 1000);
   const [left, setLeft] = React.useState(seconds);
@@ -30,7 +31,7 @@ export function RetryCountdownButton({
       setLeft(next);
       if (next === 0) {
         window.clearInterval(id);
-        retry();
+        retry(true);
       }
     }, 1000);
     return () => window.clearInterval(id);
@@ -42,7 +43,7 @@ export function RetryCountdownButton({
       variant="outline"
       size="xs"
       className="relative shrink-0 overflow-hidden"
-      onClick={onRetry}
+      onClick={() => onRetry(false)}
       // A stable name that starts with the visible words, so voice control
       // ("click Retry") works, and with no number to read again each second.
       aria-label={msg("shared.agent.retry_auto")}

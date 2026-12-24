@@ -19,7 +19,7 @@ from core.models import BlackboxRunRequest
 from core.storage.models import Base, ContinuousCycleModel, ContinuousPlanModel
 from core.worker import continuous
 from core.worker.continuous import _swapped, find_better_models
-from core.worker.continuous_schedule import ScheduleRule, legacy_rule, next_runs
+from core.worker.continuous_schedule import ScheduleRule, legacy_rule, next_runs, runs_too_close
 
 BERLIN = ZoneInfo("Europe/Berlin")
 
@@ -165,6 +165,15 @@ def test_hourly_checks_both_hours_of_the_fall_back_day() -> None:
     runs = next_runs(rule, datetime(2026, 11, 1, 4, 30, tzinfo=UTC), count=4)
     gaps = {later - earlier for earlier, later in pairwise(runs)}
     assert gaps == {timedelta(hours=1)}
+
+
+@pytest.mark.parametrize(("every", "start"), [(2, "00:15"), (3, "02:15"), (12, "02:15")])
+def test_a_rule_for_every_few_hours_never_runs_early_on_the_fall_back_day(every: int, start: str) -> None:
+    """The repeated hour gives no extra run to a rule whose runs are more than an hour apart."""
+    rule = ScheduleRule(frequency="hourly", every=every, time=start, timezone="Europe/Berlin")
+    after = datetime(2027, 10, 30, 12, 0, tzinfo=BERLIN).astimezone(UTC)
+    runs = next_runs(rule, after, anchor=after, count=8)
+    assert min(later - earlier for earlier, later in pairwise(runs)) >= timedelta(hours=every)
 
 
 def _run_request(model: dict[str, object]) -> BlackboxRunRequest:
@@ -375,7 +384,9 @@ def test_a_cycle_with_no_reachable_model_is_skipped_with_the_reason(monkeypatch:
         )
         session.add(plan)
         session.flush()
-        cycle = ContinuousCycleModel(plan_id=plan.id, slot="2026-12-01T09:00", month="2026-12", status="checking")
+        cycle = ContinuousCycleModel(
+            plan_id=plan.id, slot="2026-12-01T09:00", month="2026-12", status="checking", lease_token="lease"
+        )
         session.add(cycle)
         session.flush()
         plan_id, cycle_id = plan.id, cycle.id
@@ -387,7 +398,7 @@ def test_a_cycle_with_no_reachable_model_is_skipped_with_the_reason(monkeypatch:
     monkeypatch.setattr(
         continuous, "StripeBillingService", lambda engine: SimpleNamespace(spendable_cents=lambda _u: 10_000)
     )
-    continuous.process_cycle(store, cycle_id, pick_model=_picker(_DIRECT))
+    continuous.process_cycle(store, cycle_id, "lease", pick_model=_picker(_DIRECT))
     with Session(engine) as session:
         cycle = session.get(ContinuousCycleModel, cycle_id)
         plan = session.get(ContinuousPlanModel, plan_id)
@@ -402,3 +413,25 @@ def test_same_model_swap_keeps_its_provider_routing() -> None:
     """A swap that keeps the model keeps the owner's routing for it."""
     block = {"name": "deepseek/deepseek-v4", "token_source": "managed", "provider_routing": {"only": ["together"]}}
     assert _swapped(block, {"name": "deepseek/deepseek-v4"}) == block
+
+
+def test_a_one_time_rule_runs_once_at_its_wall_clock_time() -> None:
+    """The single time is read in the rule's zone, and nothing follows it."""
+    rule = ScheduleRule(frequency="once", timezone="Asia/Jerusalem", extra=["2026-12-05T08:30"])
+    at = datetime(2026, 12, 5, 6, 30, tzinfo=UTC)
+    assert next_runs(rule, at - timedelta(days=3), count=5) == [at]
+    assert next_runs(rule, at) == []
+
+
+@pytest.mark.parametrize(("slot", "close"), [("08:01", True), ("08:00", False), ("09:59", True), ("10:00", False)])
+def test_an_added_run_keeps_one_hour_from_the_others(slot: str, close: bool) -> None:
+    """Exactly one hour before or after a planned run is allowed, one minute less is not.
+
+    Args:
+        slot: The added run's time; the planned run is at 09:00.
+        close: Whether it is refused.
+    """
+    rule = ScheduleRule(frequency="daily", time="09:00", timezone="UTC", extra=[f"2026-12-05T{slot}"])
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    assert runs_too_close(rule, now, timedelta(hours=1)) is close
+    assert not runs_too_close(rule, now + timedelta(days=10), timedelta(hours=1))

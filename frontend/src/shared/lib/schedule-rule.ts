@@ -1,5 +1,5 @@
 /*
- * Pure helpers for a continuous plan's schedule editor: one-click presets,
+ * Pure helpers for a schedule's editor: one-click presets,
  * the checks that mirror the backend's ScheduleRule, and the plain-language
  * summary ("Every weekday at 09:00") as a message key with its parameters.
  */
@@ -12,9 +12,13 @@ export const MAX_EVERY: Record<ScheduleFrequency, number> = {
   daily: 30,
   weekly: 8,
   monthly: 12,
+  once: 1,
 };
 
-export const FREQUENCIES: readonly ScheduleFrequency[] = ["hourly", "daily", "weekly", "monthly"];
+/** The units of a rule that repeats. */
+export type RepeatFrequency = Exclude<ScheduleFrequency, "once">;
+
+export const FREQUENCIES: readonly RepeatFrequency[] = ["hourly", "daily", "weekly", "monthly"];
 
 /** Monday = 0, as the backend counts. */
 const WEEKDAYS: readonly number[] = [0, 1, 2, 3, 4, 5, 6];
@@ -51,13 +55,21 @@ export function weekdayOrder(locale: string): number[] {
   return WEEKDAYS.map((offset) => (first + offset) % 7);
 }
 
-export type SchedulePreset = "hourly" | "daily" | "weekdays" | "weekly" | "monthly" | "custom";
+export type SchedulePreset =
+  | "hourly"
+  | "daily"
+  | "weekdays"
+  | "weekly"
+  | "monthly"
+  | "once"
+  | "custom";
 export const PRESETS: readonly SchedulePreset[] = [
   "hourly",
   "daily",
   "weekdays",
   "weekly",
   "monthly",
+  "once",
   "custom",
 ];
 
@@ -72,7 +84,12 @@ export function applyPreset(
   preset: SchedulePreset,
   locale: string,
 ): ScheduleRule {
-  const base = { ...rule, every: 1 };
+  // The slot of a one-time rule is not an added check of the repeat that takes its place.
+  const base = {
+    ...rule,
+    every: 1,
+    ...(rule.frequency === "once" && preset !== "once" ? { extra: [] } : {}),
+  };
   switch (preset) {
     case "hourly":
       return { ...base, frequency: "hourly" };
@@ -88,6 +105,10 @@ export function applyPreset(
       };
     case "monthly":
       return { ...base, frequency: "monthly" };
+    case "once":
+      return rule.frequency === "once"
+        ? rule
+        : { ...base, frequency: "once", skip: [], extra: [nextSlot(rule)] };
     default:
       return rule;
   }
@@ -116,7 +137,8 @@ export type ScheduleProblem =
   | "continuous_tab.schedule.problem.weekday"
   | "continuous_tab.schedule.problem.every"
   | "continuous_tab.schedule.problem.day"
-  | "continuous_tab.schedule.problem.time";
+  | "continuous_tab.schedule.problem.time"
+  | "continuous_tab.schedule.problem.once";
 
 /** Why a rule can't be saved, as a UI message key; null when it can. */
 export function scheduleProblem(rule: ScheduleRule): ScheduleProblem | null {
@@ -132,6 +154,9 @@ export function scheduleProblem(rule: ScheduleRule): ScheduleProblem | null {
     (!Number.isInteger(rule.month_day) || rule.month_day < 1 || rule.month_day > 31)
   ) {
     return "continuous_tab.schedule.problem.day";
+  }
+  if (rule.frequency === "once" && !(onceSlot(rule) > localSlot(new Date(), rule.timezone))) {
+    return "continuous_tab.schedule.problem.once";
   }
   return null;
 }
@@ -218,7 +243,8 @@ export interface ScheduleSummary {
     | "continuous_tab.schedule.summary.daily"
     | "continuous_tab.schedule.summary.weekdays"
     | "continuous_tab.schedule.summary.weekly"
-    | "continuous_tab.schedule.summary.monthly";
+    | "continuous_tab.schedule.summary.monthly"
+    | "continuous_tab.schedule.summary.once";
   params: Record<string, string | number>;
 }
 
@@ -243,6 +269,18 @@ export function scheduleSummary(rule: ScheduleRule, locale: string): ScheduleSum
         rule.weekdays.map((day) => names[day]!),
       );
       return { key: "continuous_tab.schedule.summary.weekly", params: { every, days, time } };
+    }
+    case "once": {
+      const [day = "", at = rule.time] = onceSlot(rule).split("T");
+      const date = day
+        ? new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeZone: "UTC" }).format(
+            new Date(`${day}T00:00:00Z`),
+          )
+        : "—";
+      return {
+        key: "continuous_tab.schedule.summary.once",
+        params: { date, time: formatClock(at, locale) },
+      };
     }
     default:
       return {
@@ -286,6 +324,51 @@ export function todayIn(timezone: string): Date {
   return calendarDay(get("year"), get("month") - 1, get("day"));
 }
 
+/** A moment as the wall clock of a time zone shows it: a `YYYY-MM-DDTHH:MM` slot. */
+export function localSlot(at: Date, timezone: string): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(at);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}`;
+}
+
+/** The one slot of a one-time rule; empty when it has none. */
+function onceSlot(rule: ScheduleRule): string {
+  return rule.extra?.[0] ?? "";
+}
+
+/** A rule that runs once at a slot. */
+export function onceRule(slot: string, timezone: string): ScheduleRule {
+  return {
+    ...defaultRule(timezone),
+    frequency: "once",
+    time: slot.slice(11),
+    extra: [slot],
+  };
+}
+
+/** The next slot with the rule's time: today, or tomorrow when that time passed. */
+function nextSlot(rule: ScheduleRule): string {
+  const today = todayIn(rule.timezone);
+  const slot = `${dateKey(today)}T${rule.time}`;
+  if (slot > localSlot(new Date(), rule.timezone)) return slot;
+  return `${dateKey(new Date(today.getTime() + DAY_MS))}T${rule.time}`;
+}
+
+/** The rule at another time of day; a one-time rule keeps its date. */
+export function withTime(rule: ScheduleRule, time: string): ScheduleRule {
+  const slot = onceSlot(rule);
+  if (rule.frequency !== "once" || !slot) return { ...rule, time };
+  return { ...rule, time, extra: [`${slot.slice(0, 10)}T${time}`] };
+}
+
 /** Monday = 0, matching the rule's weekday numbers. */
 export function weekdayOf(day: Date): number {
   return (day.getUTCDay() + 6) % 7;
@@ -325,6 +408,7 @@ export function checkTimesOn(rule: ScheduleRule, day: Date, anchor: Date): strin
 
 /** The HH:MM times the repeat alone checks on one date. */
 function repeatTimesOn(rule: ScheduleRule, day: Date, anchor: Date): string[] {
+  if (rule.frequency === "once") return [];
   const [hour = 0, minute = 0] = rule.time.split(":").map(Number);
   const at = [`${pad(hour)}:${pad(minute)}`];
   const offset = daysBetween(anchor, day);
@@ -376,9 +460,11 @@ export function toggleSlot(rule: ScheduleRule, day: Date, time: string, today: D
  * The rule after a date is clicked in the calendar: that date's checks turn
  * off, or a date with none gets one at the rule's time. Weekdays and other
  * dates stay as they are. Hourly rules pick single hours in a clock instead.
+ * A one-time rule moves to that date.
  */
 export function pickDay(rule: ScheduleRule, day: Date, today: Date): ScheduleRule {
   if (rule.frequency === "hourly") return rule;
+  if (rule.frequency === "once") return { ...rule, extra: [`${dateKey(day)}T${rule.time}`] };
   const times = checkTimesOn(rule, day, today);
   if (times.length === 0) {
     return toggleSlot(rule, day, rule.time, today);
@@ -388,7 +474,7 @@ export function pickDay(rule: ScheduleRule, day: Date, today: Date): ScheduleRul
 
 /** The rule after a weekday is clicked: every day but that one, or that day toggled. */
 export function pickWeekday(rule: ScheduleRule, weekday: number): ScheduleRule {
-  if (rule.frequency === "hourly" || rule.frequency === "monthly") return rule;
+  if (rule.frequency !== "daily" && rule.frequency !== "weekly") return rule;
   const days = rule.frequency === "daily" ? [...WEEKDAYS] : rule.weekdays;
   const every = rule.frequency === "daily" ? 1 : rule.every;
   return { ...rule, frequency: "weekly", every, weekdays: toggleWeekday(days, weekday) };

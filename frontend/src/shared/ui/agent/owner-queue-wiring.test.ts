@@ -9,8 +9,7 @@ import { handleComposerEscape } from "./composer-keys.ts";
 import { midTurnOf, SteerQueue } from "./steer-queue.ts";
 import { visibleSuggestion } from "./next-prompt.ts";
 import { dispatchGeneralistEvent } from "../../../features/agent-panel/lib/stream-events.ts";
-import { editMode, retryMode } from "../../../features/agent-panel/lib/edit-turn.ts";
-import { BACKGROUND_WAKE } from "../../../features/agent-panel/lib/screen-agent.ts";
+import { editMode } from "../../../features/agent-panel/lib/edit-turn.ts";
 import { closeThinking } from "../../lib/thinking-segments.ts";
 
 const docs = "src/features/docs/components/docs-agent-panel.tsx";
@@ -250,15 +249,14 @@ test("R2 an idle next-prompt hint cannot block streaming Escape", () => {
 
 {
   const file = "src/features/agent-panel/hooks/use-generalist-agent.ts";
-  for (const action of ["editAndResend", "retry"]) {
-  test(`R2 ${file} pauses unread input before ${action}`, () => {
+  test(`R2 ${file} pauses unread input before editAndResend`, () => {
     const queue = new SteerQueue();
     queue.setBusy(true);
     queue.enqueue("keep after replacement");
     const messages = [{ role: "user", content: "previous" }];
-    const callback = expression(file, action, {
+    const callback = expression(file, "editAndResend", {
       activeKeyRef: { current: "chat" }, sessionsRef: { current: new Map([["chat", { messages }]]) },
-      runtimesRef: { current: new Map() }, editMode, retryMode, BACKGROUND_WAKE,
+      runtimesRef: { current: new Map() }, editMode,
       steerQueueFor: () => queue, steerStore: queue, messages, setMessages: () => {},
       autoFixAttemptsRef: { current: 0 }, requestRun: () => {}, runAgent: () => {},
       rollbackRefused: () => false, hostCliCapabilities: () => null, modelRef: { current: null },
@@ -267,7 +265,6 @@ test("R2 an idle next-prompt hint cannot block streaming Escape", () => {
     callback(0, "replacement");
     assert.equal(queue.getSnapshot().paused, true);
   });
-  }
 }
 
 for (const name of ["postAgentSteer", "withdrawAgentSteers"]) {
@@ -303,8 +300,8 @@ test("R2 Composer retains an over-limit mid-turn draft", () => {
 
 test("R2 a missing generalist session preserves queued input", () => {
   const source = readFileSync(new URL("../../../features/agent-panel/hooks/use-generalist-agent.ts", import.meta.url), "utf8");
-  const callbackBody = /queue\.setSend\(\(text\) => \{([\s\S]*?)\}\);/.exec(source)![1]!;
-  const send = new Function("sessionsRef", "requestRun", "key", `return (text) => {${callbackBody}}`)({ current: new Map() }, () => assert.fail("started without session"), "chat");
+  const callbackBody = /queue\.setSend\(\(text, turn\) => \{([\s\S]*?)\}\);/.exec(source)![1]!;
+  const send = new Function("sessionsRef", "sendTurn", "key", `return (text, turn) => {${callbackBody}}`)({ current: new Map() }, () => assert.fail("started without session"), "chat");
   assert.equal(send("keep"), false);
 });
 

@@ -71,9 +71,11 @@ from ...storage.models import (
     AgentMessageModel,
     AgentScratchFileModel,
     ChatMediaModel,
+    ChatScheduleModel,
     JobModel,
 )
 from ...storage.scratch_files import carry_scratch_files
+from ...worker.chat_schedules import delete_chat_schedules, lock_chats, schedule_marks
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..chat_access import may_continue
 from ..errors import DomainError
@@ -156,6 +158,10 @@ class ConversationSummary(BaseModel):
     background_running: int = Field(
         default=0, description="Commands and CLI tasks that still run after their tool call; the Mac app only."
     )
+    schedule: Literal["active", "needs_user"] | None = Field(
+        default=None,
+        description="Whether a loop or a scheduled run is set up on the chat, and whether it needs the user.",
+    )
 
 
 class PaneTab(BaseModel):
@@ -208,6 +214,8 @@ class ConversationMessage(BaseModel):
     proposed_plan: bool | None = None
     # A host CLI's progress text and its last to-do list, from router_metadata.
     commentary: str | None = None
+    # The schedule that sent this user turn by itself, ``{"id", "title"}``, from router_metadata.
+    scheduled: dict[str, str] | None = None
     # The same text cut at the tool calls: ``{text, toolsBefore}`` per part, from router_metadata.
     narration: list[dict[str, Any]] | None = None
     todos: dict[str, Any] | None = None
@@ -244,12 +252,15 @@ class ConversationForkRequest(BaseModel):
     user_turns: int = Field(ge=0)
 
 
-def _row_to_summary(row: AgentConversationModel, preview: str | None) -> ConversationSummary:
+def _row_to_summary(
+    row: AgentConversationModel, preview: str | None, schedule: Literal["active", "needs_user"] | None = None
+) -> ConversationSummary:
     """Project an ORM row + optional preview text into the list-response shape.
 
     Args:
         row: Loaded ``AgentConversationModel``.
         preview: First user message text (already truncated), or ``None``.
+        schedule: The mark of the chat's schedules, or ``None``.
 
     Returns:
         The serializable summary the route returns.
@@ -266,6 +277,7 @@ def _row_to_summary(row: AgentConversationModel, preview: str | None) -> Convers
         activity=row_activity(row),
         background_running=running_background_count(row.id),
         last_seen_at=row.last_seen_at,
+        schedule=schedule,
     )
 
 
@@ -483,7 +495,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                     }
                     ordered = [rows_by_id[i] for i in page_ids if i in rows_by_id]
                     previews = _fetch_previews(session, list(rows_by_id.keys()))
-                    return [_row_to_summary(r, previews.get(cast(str, r.id))) for r in ordered]
+                    marks = schedule_marks(session, page_ids)
+                    return [_row_to_summary(r, previews.get(r.id), marks.get(r.id)) for r in ordered]
             query = session.query(AgentConversationModel).filter(AgentConversationModel.username == user.username)
             if pinned is not None:
                 query = query.filter(AgentConversationModel.pinned == pinned)
@@ -514,7 +527,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 return []
             ids = [cast(str, r.id) for r in rows]
             previews = _fetch_previews(session, ids)
-            return [_row_to_summary(r, previews.get(cast(str, r.id))) for r in rows]
+            marks = schedule_marks(session, [r.id for r in rows])
+            return [_row_to_summary(r, previews.get(cast(str, r.id)), marks.get(r.id)) for r in rows]
 
     @router.get(
         "/agent/conversations/{conversation_id}",
@@ -685,6 +699,12 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             if row.username != user.username:
                 raise DomainError("agent.conversation.forbidden", status=403)
             release_conversation_artifacts(session, [conversation_id])
+            owner = lock_chats(session, AgentConversationModel.id == conversation_id).get(conversation_id)
+            if owner is None:
+                raise DomainError("agent.conversation.not_found", status=404)
+            if owner != user.username:
+                raise DomainError("agent.conversation.forbidden", status=403)
+            delete_chat_schedules(session, [conversation_id])
             session.delete(row)
             session.commit()
         stop_deleted_chat(conversation_id)
@@ -836,17 +856,24 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             return BulkDeleteByIdsResponse(deleted=deleted, skipped=skipped)
 
         with Session(job_store.engine) as session:
-            owned = {
-                cast(str, row.id): row
-                for row in session.query(AgentConversationModel).filter(
-                    AgentConversationModel.id.in_(ordered_unique),
-                    AgentConversationModel.username == user.username,
-                )
-            }
-            release_conversation_artifacts(session, list(owned))
+            while True:
+                owned = {
+                    row.id: row
+                    for row in session.query(AgentConversationModel).filter(
+                        AgentConversationModel.id.in_(ordered_unique),
+                        AgentConversationModel.username == user.username,
+                    )
+                }
+                release_conversation_artifacts(session, list(owned))
+                owners = lock_chats(session, AgentConversationModel.id.in_(list(owned)))
+                if all(owner == user.username for owner in owners.values()):
+                    break
+                # A transfer won the lock: its chat stays and keeps its artifacts, so start again without it.
+                session.rollback()
+            delete_chat_schedules(session, list(owners))
             for conversation_id in ordered_unique:
                 row = owned.get(conversation_id)
-                if row is None:
+                if row is None or conversation_id not in owners:
                     skipped.append(BulkDeleteByIdsSkipped(id=conversation_id, reason="not_found"))
                     continue
                 session.delete(row)
@@ -1038,6 +1065,7 @@ def conversation_detail(
                 plan=meta.get("plan"),
                 proposed_plan=meta.get("proposed_plan"),
                 commentary=meta.get("commentary"),
+                scheduled=meta.get("scheduled"),
                 narration=meta.get("narration"),
                 todos=meta.get("todos"),
                 thinking=meta.get("thinking"),
@@ -1338,6 +1366,8 @@ def purge_stale_conversations(engine: Engine, *, threshold_days: int) -> int:
     Pinned conversations are preserved regardless of age — the user explicitly
     marked them as worth keeping. The setup chat of a run is preserved too,
     because the chat's own user and admins still read it from the run.
+    The home chat of a schedule is preserved while the schedule can still run,
+    and for ``threshold_days`` after its last change.
     Messages cascade via the ``ON DELETE CASCADE`` FK on
     :class:`AgentMessageModel.conversation_id`.
 
@@ -1351,16 +1381,25 @@ def purge_stale_conversations(engine: Engine, *, threshold_days: int) -> int:
     """
     cutoff = datetime.now(UTC) - timedelta(days=threshold_days)
     with Session(engine) as session:
+        stale = lock_chats(
+            session,
+            AgentConversationModel.pinned.is_(False),
+            # NOT IN over a NULL matches nothing, so unbound runs stay out of the subquery.
+            AgentConversationModel.id.not_in(
+                session.query(JobModel.conversation_id).filter(JobModel.conversation_id.isnot(None))
+            ),
+            # A schedule works without a new message in its home chat: it may wait or write to new chats.
+            AgentConversationModel.id.not_in(
+                session.query(ChatScheduleModel.conversation_id).filter(
+                    or_(ChatScheduleModel.status.in_(("active", "paused")), ChatScheduleModel.updated_at >= cutoff)
+                )
+            ),
+            AgentConversationModel.updated_at < cutoff,
+        )
+        delete_chat_schedules(session, list(stale))
         deleted = (
             session.query(AgentConversationModel)
-            .filter(
-                AgentConversationModel.pinned.is_(False),
-                # NOT IN over a NULL matches nothing, so unbound runs stay out of the subquery.
-                AgentConversationModel.id.not_in(
-                    session.query(JobModel.conversation_id).filter(JobModel.conversation_id.isnot(None))
-                ),
-                AgentConversationModel.updated_at < cutoff,
-            )
+            .filter(AgentConversationModel.id.in_(list(stale)))
             .delete(synchronize_session=False)
         )
         session.commit()

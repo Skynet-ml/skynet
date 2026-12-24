@@ -15,6 +15,21 @@ logger = logging.getLogger(__name__)
 # can take minutes, and the chat's next message waits for this stop, so the wait has an end.
 CANCEL_WAIT_SECONDS = 5.0
 
+# The stopped steps, and the tasks that then store and charge what the stopped stream did. No request
+# waits for them any more, so the app's stop does.
+closing_tasks: set[asyncio.Future[Any]] = set()
+
+
+def keep_until_closed(task: asyncio.Future[Any] | None) -> None:
+    """Let the app's stop wait for a task that ends a stream.
+
+    Args:
+        task: The task; ``None`` does nothing.
+    """
+    if task is not None and not task.done():
+        closing_tasks.add(task)
+        task.add_done_callback(closing_tasks.discard)
+
 
 def log_failure(task: asyncio.Future[Any] | concurrent.futures.Future[Any], level: int = logging.ERROR) -> None:
     """Log the error of a task that nobody reads any more, as its done callback.
@@ -40,12 +55,15 @@ async def cancel_and_wait(task: asyncio.Future[Any]) -> None:
     A generator that runs its source's ``anext`` in a task calls this when it
     closes. Without the wait, the source still runs after the close: its save
     and its charge come late, and closing it raises "asynchronous generator is
-    already running". A task that is still at work after the wait goes on alone.
+    already running". A task that is still at work after the wait ends by itself,
+    and ``closing_tasks`` holds it until then.
 
     Args:
         task: The task to stop.
     """
     task.add_done_callback(log_failure)
+    keep_until_closed(task)
+    keep_until_closed(asyncio.current_task())
     task.cancel()
     # A client that leaves cancels its anyio scope again at every await, so without the shield the wait ends at once.
     with anyio.CancelScope(shield=True):

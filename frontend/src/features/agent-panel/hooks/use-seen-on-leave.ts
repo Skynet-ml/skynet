@@ -74,6 +74,9 @@ export function useResyncOnTurnEnd(busyIds: ReadonlySet<string>, resync: () => v
  * messages on view counts too. One saved time brings one read, also when that
  * read fails. Both times come from the server, so the browser's clock is not used.
  *
+ * A turn that the server refused for a scheduled run brings one read too, as
+ * the next send needs that run on view.
+ *
  * Args:
  *   shownId: The chat on view, or null for a new chat with no id yet.
  *   busy: Whether this tab runs or queues a turn on the chat on view.
@@ -81,6 +84,7 @@ export function useResyncOnTurnEnd(busyIds: ReadonlySet<string>, resync: () => v
  *   rows: The listed chats.
  *   savedAt: The saved time of the messages on view, or null when it is not known.
  *   reload: Reads the chat again and shows it.
+ *   refused: Whether the server refused this tab's latest turn for a scheduled run.
  */
 export function useReloadOnServerTurn(
   shownId: string | null,
@@ -89,21 +93,28 @@ export function useReloadOnServerTurn(
   rows: ReadonlyArray<{ id: string; updatedAt: string }>,
   savedAt: string | null,
   reload: (id: string) => void,
+  refused = false,
 ): void {
   const prevBusy = React.useRef(serverBusy);
-  const asked = React.useRef<{ id: string | null; at: string | null }>({ id: null, at: null });
+  const asked = React.useRef<{ id: string | null; at: string | null; refused: boolean }>({
+    id: null,
+    at: null,
+    refused: false,
+  });
   React.useEffect(() => {
     const wasBusy = prevBusy.current;
     prevBusy.current = serverBusy;
-    if (asked.current.id !== shownId) asked.current = { id: shownId, at: null };
+    if (asked.current.id !== shownId) asked.current = { id: shownId, at: null, refused: false };
+    const wasRefused = asked.current.refused;
+    asked.current.refused = refused;
     if (!shownId || busy) return;
     const at = rows.find((r) => r.id === shownId)?.updatedAt ?? null;
     const ended = wasBusy.has(shownId) && !serverBusy.has(shownId);
     const newer =
       at !== null && savedAt !== null && at !== asked.current.at && Date.parse(at) > Date.parse(savedAt);
     // A running turn saves too; its end brings the read.
-    if (!ended && (!newer || serverBusy.has(shownId))) return;
+    if (!ended && (!refused || wasRefused) && (!newer || serverBusy.has(shownId))) return;
     asked.current.at = at;
     reload(shownId);
-  }, [shownId, busy, serverBusy, rows, savedAt, reload]);
+  }, [shownId, busy, serverBusy, rows, savedAt, reload, refused]);
 }

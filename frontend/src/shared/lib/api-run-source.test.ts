@@ -85,6 +85,7 @@ test("continuous requests stay with their run's source", async () => {
       await api.enableContinuous("run", { schedule, permitted: { task_model: true, reflection_model: false } }, source);
       await api.setContinuousPaused("plan", true, source);
       await api.setContinuousPaused("plan", false, source);
+      await api.runContinuousNow("plan", source);
       await api.updateContinuousSchedule("plan", schedule, source);
       await api.reviewContinuousCycle("plan", "cycle", true, source);
       await api.reviewContinuousCycle("plan", "cycle", false, source);
@@ -95,6 +96,7 @@ test("continuous requests stay with their run's source", async () => {
         ["/optimizations/run/continuous", "POST"],
         ["/continuous/plan/pause", "POST"],
         ["/continuous/plan/resume", "POST"],
+        ["/continuous/plan/run", "POST"],
         ["/continuous/plan/schedule", "PUT"],
         ["/continuous/plan/cycles/cycle/approve", "POST"],
         ["/continuous/plan/cycles/cycle/reject", "POST"],

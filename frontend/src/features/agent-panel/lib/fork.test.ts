@@ -61,6 +61,7 @@ test("fork points are the visible user messages with text, newest first", () => 
     agent("two"),
     user("  "),
     user(" last "),
+    user("check the build", { scheduled: { title: "Build" } }),
   ];
   assert.deepEqual(forkPoints(messages), [
     { index: 5, text: "last" },
