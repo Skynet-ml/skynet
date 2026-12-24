@@ -1175,6 +1175,26 @@ async def test_list_models_says_when_nobody_is_signed_in(
     assert models[0].id == "claude-opus-5-5"
 
 
+@pytest.mark.parametrize("binary", [None, "gone"])
+@pytest.mark.parametrize("added", [False, True])
+async def test_a_claude_that_cannot_start_is_no_sign_out(
+    binary: str | None, added: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A missing CLI says nothing about the sign-in, so the list must not ask for one.
+
+    Args:
+        binary: The name of the CLI's file, which does not exist, or ``None`` when no CLI is found.
+        added: Whether an added account is asked, not the first one.
+        tmp_path: The test's temporary folder.
+        monkeypatch: Replaces the CLI and the account signed in to Skynet.
+    """
+    monkeypatch.setattr(claude, "find_claude", lambda: binary and str(tmp_path / binary))
+    monkeypatch.setattr(claude, "claude_login_token", lambda settings: None)
+    models = await claude.PROVIDER.list_account_models({"CLAUDE_CONFIG_DIR": str(tmp_path)} if added else {})
+    assert models
+    assert not isinstance(models, SignedOutModels)
+
+
 async def test_an_added_accounts_list_uses_its_own_sign_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The CLI is asked in the account's folder, and the account signed in to Skynet says nothing about it.
 

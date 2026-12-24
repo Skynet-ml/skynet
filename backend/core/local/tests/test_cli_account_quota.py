@@ -175,6 +175,16 @@ def test_a_cli_that_is_not_installed_is_unavailable(
     assert _shown(cli) == [("Work", "unavailable", [])]
 
 
+@pytest.mark.parametrize("answer", [True, None])
+def test_a_read_with_no_numbers_is_no_sign_out(
+    calls: Path, monkeypatch: pytest.MonkeyPatch, answer: bool | None
+) -> None:
+    """Only the CLI's clear answer asks the user to sign in again."""
+    _add("claude-code", "Work", None)
+    monkeypatch.setattr(cli_accounts, "signed_in", lambda _provider, _account: answer)
+    assert _shown("claude") == [("Work", "unknown", [])]
+
+
 def test_a_damaged_account_list_shows_no_added_accounts(calls: Path, tmp_path: Path) -> None:
     """The first account's limits come from another read, so a damaged list must not raise."""
     _add("codex-cli", "Work", 40)

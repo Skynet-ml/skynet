@@ -61,6 +61,8 @@ for line in sys.stdin:
         answer["error"] = {{"code": -32000, "message": "Authentication required"}}
     elif message["method"] == "session/prompt" and state == "prompt_signed_out":
         answer["error"] = {{"code": -32000, "message": "Authentication required"}}
+    elif message["method"] == "session/prompt" and state == "prompt_failed":
+        answer["error"] = {{"code": -32603, "message": "Quota exceeded"}}
     elif message["method"] == "session/prompt":
         answer["result"] = {{"stopReason": "end_turn"}}
     else:
@@ -316,6 +318,7 @@ async def test_a_pick_says_when_antigravity_did_not_list(clis: _Clis, state: str
         await clis.started(2)
         await antigravity_sign_in.SIGN_IN.cancel()
     assert await pick is failed
+    assert (await _menu())[1] == (["antigravity"] if state == "signed_out" else [])
 
 
 async def test_a_tagged_codex_model_lists_only_codex_once_for_each_account(clis: _Clis) -> None:
@@ -498,6 +501,22 @@ async def test_a_sign_out_that_a_turn_meets_leaves_no_cached_antigravity(clis: _
     assert clis.starts == 2
 
 
+async def test_a_turn_that_opens_ends_only_a_known_sign_out(clis: _Clis, tmp_path: Path) -> None:
+    """A message that signs the user in clears "signed out", and a later one keeps the listed models.
+
+    Args:
+        clis: The fake CLIs.
+        tmp_path: The chat's folder.
+    """
+    assert (await _menu("?provider=antigravity"))[1] == ["antigravity"]
+    clis.sign("signed_in")
+    await _send(tmp_path)
+    assert (await _menu())[1] == []
+    await _menu("?provider=antigravity")
+    await _send(tmp_path)
+    assert "antigravity/pro" in (await _menu())[0]
+
+
 @pytest.mark.parametrize(
     ("state", "answers"), [("session_gone", True), ("resume_signed_out", False), ("prompt_signed_out", False)]
 )
@@ -524,14 +543,16 @@ async def test_a_session_that_cannot_go_on_starts_no_second_process(
     assert clis.starts == 2
 
 
-async def test_a_failure_that_is_no_sign_out_has_no_code(clis: _Clis, tmp_path: Path) -> None:
-    """``agy`` that stops says nothing about the sign-in, so the app must not show "signed out".
+@pytest.mark.parametrize("state", ["broken", "prompt_failed"])
+async def test_a_failure_that_is_no_sign_out_has_no_code(clis: _Clis, tmp_path: Path, state: str) -> None:
+    """``agy`` that stops or refuses the prompt says nothing about the sign-in, so the app must not show "signed out".
 
     Args:
         clis: The fake CLIs.
         tmp_path: The chat's folder.
+        state: How ``agy`` fails.
     """
-    clis.sign("broken")
+    clis.sign(state)
     with pytest.raises(ServiceError) as refused:
         await _send(tmp_path)
     assert refused.value.code is None

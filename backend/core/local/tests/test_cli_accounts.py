@@ -452,6 +452,25 @@ def test_status_reads_only_the_exit_code(calls: Path, monkeypatch: pytest.Monkey
     assert "token" not in calls.read_text()
 
 
+def test_skynets_own_sign_in_answers_only_for_the_first_claude_account(
+    calls: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Chats on it use that sign-in, so the signed-out CLI of this Mac is not asked."""
+    monkeypatch.setattr(cli_accounts, "claude_login_token", lambda _settings: "skynet-token")
+    (tmp_path / "home" / "first" / "signed-in").unlink()
+    assert cli_accounts.signed_in("claude-code", FIRST) is True
+    assert _calls(calls) == []
+    assert cli_accounts.signed_in("codex-cli", FIRST) is False
+
+
+@_BOTH
+def test_a_cli_that_cannot_run_gives_no_answer(calls: Path, tmp_path: Path, provider: str) -> None:
+    """A status command that does not start is not a sign-out."""
+    work = cli_accounts.add(provider, "Work").id
+    (tmp_path / "fake-cli").chmod(0o644)
+    assert cli_accounts.signed_in(provider, work) is None
+
+
 @_BOTH
 async def test_sign_in_types_the_vendors_command_on_the_accounts_folder(
     calls: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
