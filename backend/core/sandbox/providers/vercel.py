@@ -102,6 +102,7 @@ try:
         NetworkPolicyMatcher,
         NetworkPolicyRequestMatcher,
         NetworkPolicyRule,
+        NetworkPolicySubnets,
         NetworkPolicyTransform,
         SandboxApiError,
         SandboxClient,
@@ -121,6 +122,7 @@ except ImportError:
     NetworkPolicyMatcher = None
     NetworkPolicyRequestMatcher = None
     NetworkPolicyRule = None
+    NetworkPolicySubnets = None
     NetworkPolicyTransform = None
     SandboxApiError = None
     SandboxClient = None
@@ -562,7 +564,7 @@ def _header_rules(path: str, headers: Mapping[str, str]) -> tuple[Any, ...]:
     return (NetworkPolicyRule(transform=transform, match=match),)
 
 
-def policy_confirmed(policy: NetworkPolicy, readback: Any | None) -> bool:
+def policy_confirmed(policy: NetworkPolicy, readback: Any | None, denied_subnets: Sequence[str] = ()) -> bool:
     """Check a policy readback against the policy that was sent.
 
     Any readback that does not prove the policy is rejected.
@@ -570,6 +572,7 @@ def policy_confirmed(policy: NetworkPolicy, readback: Any | None) -> bool:
     Args:
         policy: The policy that the provider must apply.
         readback: The ``NetworkPolicyReadback`` of the session, or ``None``.
+        denied_subnets: The address ranges that a policy with a network must also deny.
 
     Returns:
         True only when the readback proves the policy.
@@ -581,6 +584,8 @@ def policy_confirmed(policy: NetworkPolicy, readback: Any | None) -> bool:
     subnet_allow = subnets is not None and bool(subnets.allow)
     if policy.disabled:
         return readback.mode == "deny-all" or (readback.mode == "custom" and not domains and not subnet_allow)
+    if not set(denied_subnets) <= set((subnets.deny if subnets is not None else None) or ()):
+        return False
     if policy.allowed_hosts:
         return (
             readback.mode == "custom"
@@ -690,6 +695,7 @@ class VercelEnvironment(SandboxEnvironment):
         copy_image: ImageCopier | None = None,
         user_image_repository: str | None = None,
         count_network: bool = False,
+        denied_subnets: Sequence[str] = (),
         read_limit_bytes: int | None = None,
     ) -> None:
         """Check the spec and prepare the box without a network call.
@@ -719,6 +725,8 @@ class VercelEnvironment(SandboxEnvironment):
                 A source image needs it and must lie under it.
             count_network: Keep the provider's count of the transfer for
                 ``network_use``. A protected box settles its transfer itself.
+            denied_subnets: Address ranges that no policy of this box reaches,
+                also through an allowed host name that resolves into them.
             read_limit_bytes: The most bytes that the backend takes from one
                 file or output stream. A box whose user has root needs it,
                 because no limit inside that box holds. ``None`` reads all.
@@ -793,6 +801,7 @@ class VercelEnvironment(SandboxEnvironment):
         self._user_image_repository = user_image_repository
         self._copied_image: str | None = None
         self._count_network = count_network
+        self._denied_subnets = tuple(denied_subnets)
         self._read_limit = read_limit_bytes
         self._transferred = 0
         self._receipt_final = False
@@ -1020,14 +1029,17 @@ class VercelEnvironment(SandboxEnvironment):
         """
         rules = {
             host: tuple(rule for path, headers in prefixes.items() for rule in _header_rules(path, headers))
-            for host, prefixes in self.spec.inject_headers.items()
+            for host, prefixes in {**self.spec.inject_headers, **policy.inject_headers}.items()
         }
         if policy.disabled:
             return SdkNetworkPolicy.deny_all()
+        subnets = NetworkPolicySubnets(deny=self._denied_subnets) if self._denied_subnets else None
         if policy.allowed_hosts:
-            return SdkNetworkPolicy.custom(allow={host: rules.get(host, ()) for host in policy.allowed_hosts})
-        if rules:
-            return SdkNetworkPolicy.custom(allow={"*": (), **rules})
+            allow = {host: rules.get(host, ()) for host in policy.allowed_hosts}
+            return SdkNetworkPolicy.custom(allow=allow, subnets=subnets)
+        # allow_all() cannot carry denied subnets.
+        if rules or subnets:
+            return SdkNetworkPolicy.custom(allow={"*": (), **rules}, subnets=subnets)
         return SdkNetworkPolicy.allow_all() if update else None
 
     @contextlib.asynccontextmanager
@@ -1273,7 +1285,8 @@ class VercelEnvironment(SandboxEnvironment):
         if usage is not None:
             self._funded_until = self._clock.monotonic() + first_ms / 1000
             await self._billing(usage.confirm_created, session)
-        if (initial.disabled or initial.allowed_hosts) and not policy_confirmed(initial, session.network_policy):
+        must_confirm = initial.disabled or initial.allowed_hosts or self._denied_subnets
+        if must_confirm and not policy_confirmed(initial, session.network_policy, self._denied_subnets):
             raise SandboxInfraError("Vercel did not confirm the sandbox network policy.")
         whole_ms = math.ceil(self.spec.lifetime_seconds * 1000)
         if usage is not None and first_ms < whole_ms:
@@ -2040,7 +2053,7 @@ class VercelEnvironment(SandboxEnvironment):
         session = self._require_session()
         with self._stop_guard():
             updated = await session.update_network_policy(self._sdk_policy(policy, update=True))
-        if not policy_confirmed(policy, updated.network_policy):
+        if not policy_confirmed(policy, updated.network_policy, self._denied_subnets):
             raise SandboxInfraError("Vercel did not confirm the sandbox network policy.")
 
     async def snapshot(self, *, run_deadline: datetime, now: datetime | None = None) -> BuiltSnapshot:

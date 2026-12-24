@@ -1877,6 +1877,58 @@ async def test_policy_update_fails_closed(client: FakeClient, log: list[str]) ->
     await env.stop()
 
 
+PRIVATE = ("10.0.0.0/8", "169.254.0.0/16")
+
+
+@pytest.mark.parametrize("hosts", [(), ("api.example.com",)])
+async def test_denied_subnets_stay_in_every_policy_of_the_box(
+    hosts: tuple[str, ...], client: FakeClient, log: list[str]
+) -> None:
+    """Check that open and listed egress both deny the private ranges, at the start and after a change (SKY-1408).
+
+    Args:
+        hosts: The allowed hosts; none means open egress.
+    """
+    deny = SimpleNamespace(allow=None, deny=PRIVATE)
+    client.readback = readback("custom", hosts or ("*",), deny)
+    env = make_env(client, log, protected=False, allowed_hosts=hosts, options={"denied_subnets": PRIVATE})
+    await env.start()
+    created = client.create_kwargs[0]["network_policy"]
+    assert tuple(created.subnets.deny) == PRIVATE
+    assert set(created.allow) == set(hosts or ("*",))
+    session = client.boxes[env.name].current_session
+    session.next_readback = readback("custom", ("new.example.com",), deny)
+    await env.set_network_policy(NetworkPolicy(allowed_hosts=("new.example.com",)))
+    assert tuple(session.policies[-1].subnets.deny) == PRIVATE
+    # A provider that drops the ranges did not apply the policy.
+    session.next_readback = readback("custom", ("*",))
+    with pytest.raises(SandboxInfraError):
+        await env.set_network_policy(NetworkPolicy())
+    await env.stop()
+
+
+async def test_live_policy_adds_and_drops_headers(client: FakeClient, log: list[str]) -> None:
+    """Check that a running box takes a header rule, hides its value, and loses it with the next policy (SKY-1408)."""
+    client.readback = readback("custom", ("api.example.com",))
+    env = make_env(client, log, protected=False, allowed_hosts=("api.example.com",))
+    await env.start()
+    session = client.boxes[env.name].current_session
+    policy = NetworkPolicy(
+        allowed_hosts=("api.example.com",), inject_headers={"api.example.com": {"/": {"X-Key": "hidden-value"}}}
+    )
+    await env.set_network_policy(policy)
+    (rule,) = session.policies[-1].allow["api.example.com"]
+    assert dict(rule.transform[0].headers) == {"X-Key": "hidden-value"}
+    assert "hidden-value" not in repr(policy)
+    await env.set_network_policy(NetworkPolicy(allowed_hosts=("api.example.com",)))
+    assert session.policies[-1].allow["api.example.com"] == ()
+    with pytest.raises(SandboxSpecError):
+        await env.set_network_policy(
+            NetworkPolicy(allowed_hosts=("other.example.com",), inject_headers=policy.inject_headers)
+        )
+    await env.stop()
+
+
 def test_policy_confirmed_rules() -> None:
     """Check the readback rules for each policy mode."""
     disabled = NetworkPolicy(disabled=True)
