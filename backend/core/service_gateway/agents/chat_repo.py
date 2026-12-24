@@ -31,7 +31,9 @@ code there. The copy has no .git history, and the sandbox has no network. The \
 repository read tools show the branch on GitHub, not your edits. Your edits \
 stay in repo/ for the whole chat, also in a new sandbox. Files in \
 attachments/, /tmp, the home folder and .git folders do not stay, and a \
-background command ends with its sandbox. When a command's result says that \
+background command ends with its sandbox. After a change to another \
+repository or branch, commands and the pull request work there from the \
+user's next message. When a command's result says that \
 changes could not be saved, tell the user. Sandbox time uses the user's wallet credit, also with the user's own \
 model keys, so use the read tools when you only need to read a few files."""
 

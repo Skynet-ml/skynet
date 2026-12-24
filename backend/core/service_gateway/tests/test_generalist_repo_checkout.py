@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, cast
 
 import dspy
@@ -20,6 +21,7 @@ from core.service_gateway.agents.chat_workspace import RepoChoice
 from core.service_gateway.agents.feedback import FeedbackTarget
 from core.service_gateway.agents.generalist import ApprovalRegistry, WizardState, _repo_checkout
 
+from .chat_repo_rig import RepoChat
 from .test_pi_react import _simulated_pi
 from .test_workspace_tools import _FakeSession, _mcp_tool, _ScriptedLM
 
@@ -457,3 +459,109 @@ def test_a_vault_failure_is_an_outage(plain_runner: _PlainRunner) -> None:
     [choice] = plain_runner.choices
     assert choice is not None
     assert choice.state == "outage"
+
+
+async def _switch(
+    monkeypatch: pytest.MonkeyPatch, chat: RepoChat, calls: list[tuple[str, dict[str, Any]]]
+) -> list[dict[str, Any]]:
+    """Run one plain web chat turn on acme/shop at dev that makes the given calls.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        chat: The chat's runner, boxes and remote.
+        calls: The model's tool calls before its reply.
+
+    Returns:
+        The turn's events.
+    """
+
+    @asynccontextmanager
+    async def fake_session(_mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield the fake session in place of a Streamable-HTTP client.
+
+        Args:
+            auth_header: Ignored.
+        """
+        yield _FakeSession(["update_wizard_state"])
+
+    monkeypatch.setattr(chat_repo, "chat_runner", lambda *_args: chat.runner)
+    monkeypatch.setattr(chat_repo, "held_chat_runner", lambda _cid: chat.runner)
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(_mcp_tool))
+    events: list[dict[str, Any]] = []
+    await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=WizardState(**_PLAIN),
+        chat_history=[],
+        user_message="Go to the other repository and fix the app.",
+        trust_mode="auto",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        lm=_ScriptedLM([*calls, ("submit", {"assistant_message": "Done."})]),
+        reply_language="English",
+        feedback_target=FeedbackTarget(cast(Any, None), "alice", "chat-1", None),
+        github_token=lambda: "gh-token",
+        change_environment=lambda raw: {"workspace": raw},
+    )
+    return events
+
+
+def _ended(events: list[dict[str, Any]], tool: str) -> dict[str, Any]:
+    """Find how the one call of a tool ended.
+
+    Args:
+        events: The turn's events.
+        tool: The tool's name.
+
+    Returns:
+        The data of its end event.
+    """
+    [data] = [e["data"] for e in events if e["event"] == "tool_end" and e["data"]["tool"] == tool]
+    return data
+
+
+_EDIT = ("exec_command", {"cmd": "echo fixed >> repo/app.py"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "target",
+    [
+        {"kind": "repository", "target": "acme/other", "branch": "main"},
+        {"kind": "repository", "target": "acme/shop", "branch": "main"},
+        {"kind": "none"},
+    ],
+    ids=["repository", "branch", "none"],
+)
+@pytest.mark.parametrize(
+    "call",
+    [_EDIT, ("write_stdin", {"session_id": 1, "chars": "y"}), (PULL_REQUEST_TOOL, {"title": "Fix", "body": ""})],
+    ids=lambda call: call[0],
+)
+async def test_nothing_works_in_the_old_repository_after_a_change_of_repository(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    plain_runner: _PlainRunner,
+    target: dict[str, str],
+    call: tuple[str, dict[str, Any]],
+) -> None:
+    """The turn's sandbox still holds the first repository, so its commands and pull request wait for the next turn."""
+    chat = RepoChat(tmp_path, monkeypatch)
+    events = await _switch(monkeypatch, chat, [("set_environment", target), call])
+    ended = _ended(events, call[0])
+    assert ended["status"] == "error"
+    assert "next message" in ended["result"]["error"]
+    assert chat.boxes == []
+    assert not any(event["event"] == "pending_approval" for event in events)
+
+
+@pytest.mark.asyncio
+async def test_a_choice_of_the_same_repository_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plain_runner: _PlainRunner
+) -> None:
+    """The sandbox already holds this branch, so the command runs."""
+    chat = RepoChat(tmp_path, monkeypatch)
+    same = {"kind": "repository", "target": "acme/shop", "branch": "dev"}
+    events = await _switch(monkeypatch, chat, [("set_environment", same), _EDIT])
+    assert _ended(events, "exec_command")["status"] == "ok"
+    assert len(chat.boxes) == 1

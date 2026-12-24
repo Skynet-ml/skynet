@@ -826,6 +826,14 @@ async def _decline_away(_pending: dict[str, Any]) -> tuple[bool, str]:
     return False, "once"
 
 
+# The tools that work in the sandbox's copy of the chat's repository.
+_CHECKOUT_TOOLS = frozenset({EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL, PULL_REQUEST_TOOL})
+_OTHER_CHECKOUT = (
+    "The chat's repository or branch changed in this turn, and the sandbox still holds the first one, so this did "
+    "not run. Commands and pull requests work in the new repository from the user's next message. Tell the user."
+)
+
+
 class _TurnAuthoringFlag:
     """Turn-scoped state shared by the tool wrappers of one user turn.
 
@@ -881,6 +889,10 @@ class _TurnAuthoringFlag:
         self.secret_save_hosts: Callable[[dict[str, Any]], tuple[str, ...]] | None = None
         # Builds the change that a pull request card shows, from the chat's open sandbox.
         self.prepare_pull_request: Callable[[dict[str, Any]], PreparedChange] | None = None
+        # A plain web chat's turn works in the sandbox of the repository that it started with. ``fixed_checkout``
+        # is False in the other chats, whose commands do not follow the selected repository.
+        self.fixed_checkout = False
+        self.checkout: tuple[str, str] | None = None
 
 
 _SAMPLE_STAGE_TOOL = "stage_sample_dataset_datasets_samples"
@@ -1489,6 +1501,14 @@ class _ApprovalGatedTool:
                     }
                 )
                 return problem
+            if moved := self._other_checkout():
+                self._emit(
+                    {
+                        "event": "tool_end",
+                        "data": {"id": call_id, "tool": self._tool_name, "status": "error", "result": moved},
+                    }
+                )
+                return moved
             pending_key = approval_key(call_id, self._approval_owner)
             # An injected policy must not be able to wave a protected
             # settings action through.
@@ -1629,6 +1649,16 @@ class _ApprovalGatedTool:
                         }
                     )
                     return declined
+            # The repository can change while a command's card waits. An approved pull request
+            # is exact: it goes to the repository that its card named.
+            if change is None and (moved := self._other_checkout()):
+                self._emit(
+                    {
+                        "event": "tool_end",
+                        "data": {"id": call_id, "tool": self._tool_name, "status": "error", "result": moved},
+                    }
+                )
+                return moved
             stream = ToolOutputStream(call_id, self._emit)
             token = tool_stream.set(stream)
             # The save sends the value only to the hosts that this gate checked and the user approved.
@@ -1713,6 +1743,21 @@ class _ApprovalGatedTool:
                 }
             )
             raise
+
+    def _other_checkout(self) -> dict[str, str] | None:
+        """Refuse a command or pull request after this turn changed the chat's repository.
+
+        The turn's sandbox still holds the first repository, so the call would work in the wrong one.
+
+        Returns:
+            The refusal, or None when the call may go on.
+        """
+        flag = self._authoring_flag
+        if not flag.fixed_checkout or self._tool_name not in _CHECKOUT_TOOLS:
+            return None
+        if _repo_checkout({**self._wizard_state, **flag.wizard_patch}) == flag.checkout:
+            return None
+        return {"error": _OTHER_CHECKOUT}
 
     def _previous_values(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         """Read what each field of a wizard write held before it.
@@ -6391,13 +6436,15 @@ async def _drive_generalist_agent(
                     file_tools = command_tools(runner)
                 files_prompt = f"{files_prompt}\n\n{REPO_CHECKOUT_PROMPT}" if files_prompt else REPO_CHECKOUT_PROMPT
         elif screen is None and feedback_target is not None and not settings.local_mode:
+            authoring_flag.fixed_checkout = True
+            authoring_flag.checkout = _repo_checkout(dict(wizard_state))
             repo_runner = await asyncio.to_thread(
                 choose_chat_repo,
                 github_token,
                 feedback_target.engine,
                 feedback_target.username,
                 feedback_target.conversation_id,
-                _repo_checkout(dict(wizard_state)),
+                authoring_flag.checkout,
             )
             if repo_runner is not None:
                 file_tools = file_tools or command_tools(repo_runner)
