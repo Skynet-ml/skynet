@@ -46,6 +46,7 @@ from .chat_workspace import (
     SavedWorkspace,
     SaveError,
     WorkspaceStore,
+    skipped_text,
     workspace_store,
 )
 from .repo_browser import RepoCheckoutError, checkout_fetcher
@@ -599,9 +600,11 @@ def prepare_change(engine: Any, username: str, conversation_id: str, arguments: 
     if not isinstance(runner, SandboxCommandRunner) or choice is None or store is None:
         raise ChangeRefusedError(_GONE)
     try:
-        runner.save_workspace()
+        skipped = [path for path in runner.save_workspace() if path == "repo" or path.startswith("repo/")]
     except SaveError as error:
         raise ChangeRefusedError(f"The last edits could not be saved, so they cannot be sent: {error}") from error
+    if skipped:
+        raise ChangeRefusedError(f"The pull request would miss files. {skipped_text(skipped)}")
     checkout = store.load(choice.repository, choice.ref)
     if checkout is None:
         raise ChangeRefusedError(_GONE)

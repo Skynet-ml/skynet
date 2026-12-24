@@ -35,6 +35,19 @@ case "$*" in *$'\\n'*)
 esac
 /usr/bin/stat -f '%Xp|%z|%Fc|%i|%N' "$@" | tr '\\n' '\\0'
 """
+# The sandbox has GNU find. A Mac's find has no -readable and no -executable.
+_FIND = """#!/bin/bash
+/usr/bin/find --version > /dev/null 2>&1 && exec /usr/bin/find "$@"
+args=()
+for arg; do
+  case "$arg" in
+    -readable) args+=(-exec test -r '{}' ';') ;;
+    -executable) args+=(-exec test -x '{}' ';') ;;
+    *) args+=("$arg") ;;
+  esac
+done
+exec /usr/bin/find "${args[@]}"
+"""
 
 
 class ShellBox:
@@ -106,8 +119,9 @@ class ShellBox:
         self.proc.mkdir()
         tools = self.root.parent / f"{self.root.name}-bin"
         tools.mkdir()
-        (tools / "stat").write_text(_STAT)
-        (tools / "stat").chmod(0o755)
+        for name, script in (("stat", _STAT), ("find", _FIND)):
+            (tools / name).write_text(script)
+            (tools / name).chmod(0o755)
         self.path = f"{tools}:/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin"
 
     async def stop(self) -> None:

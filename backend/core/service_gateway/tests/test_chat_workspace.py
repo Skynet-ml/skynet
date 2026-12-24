@@ -411,6 +411,20 @@ def test_a_save_that_times_out_loses_nothing(rig: Rig, monkeypatch: pytest.Monke
     assert files_of(second) == files_of(box)
 
 
+def _next_note(rig: Rig) -> str:
+    """Open a new box and read what the agent hears about the last one.
+
+    Args:
+        rig: The chat.
+
+    Returns:
+        The note.
+    """
+    _, again = rig.open()
+    again.begin("pwd")
+    return again.take_note()
+
+
 def test_a_command_with_unsaved_changes_is_named_after_a_loss(rig: Rig) -> None:
     """The next sandbox names a command that ended when its changes never reached the storage.
 
@@ -419,15 +433,126 @@ def test_a_command_with_unsaved_changes_is_named_after_a_loss(rig: Rig) -> None:
     """
     box, copy = rig.open()
     command = copy.begin("make data")
+    copy.begin("make slow")
     change_everything(box)
     rig.objects.down = True
     with pytest.raises(SaveError):
         copy.save(done=command)
     rig.objects.down = False
-    copy.begin("ls")
-    _, again = rig.open()
-    again.begin("pwd")
-    assert "make data" in again.take_note()
+
+    note = _next_note(rig)
+
+    finished, _, unknown = note.partition("no end was recorded")
+    assert "finished, but their file changes were not saved:\n- make data" in finished
+    assert "- make slow" in unknown
+    assert "make data" not in unknown
+
+
+def test_a_command_with_no_recorded_end_is_unknown(rig: Rig) -> None:
+    """When the storage of the end failed too, the next sandbox does not say that the command finished.
+
+    Args:
+        rig: The chat.
+    """
+    box, copy = rig.open()
+    command = copy.begin("make data")
+    change_everything(box)
+    rig.objects.down = True
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(rig.store, "set_commands", lambda *_: (_ for _ in ()).throw(ConnectionError("no database")))
+        with pytest.raises(SaveError):
+            copy.save(done=command)
+    rig.objects.down = False
+
+    note = _next_note(rig)
+
+    assert "no end was recorded" in note
+    assert "make data" in note
+    assert "finished" not in note
+
+
+def test_a_background_process_is_not_called_an_unfinished_command(rig: Rig) -> None:
+    """A command that ended and was saved, but left a process, is named as that.
+
+    Args:
+        rig: The chat.
+    """
+    box, copy = rig.open()
+    server = copy.begin("npm run dev &")
+    box.keep_alive(server)
+    copy.save(done=server)
+
+    note = _next_note(rig)
+
+    assert "left a background process, which stopped:\n- npm run dev &" in note
+    assert "no end was recorded" not in note
+
+
+@pytest.mark.parametrize("closed", ["repo/app.py", "repo/docs", "repo/secret", "repo/new"])
+def test_one_unreadable_path_does_not_stop_the_save(rig: Rig, closed: str) -> None:
+    """The other files are saved, the path is named with the cause, and its last saved content stays.
+
+    Args:
+        rig: The chat.
+        closed: What the agent makes unreadable.
+    """
+    box, copy = rig.open()
+    repo = box.root / "repo"
+    (repo / "secret").write_text("one")
+    (repo / "new").mkdir()
+    (repo / "new/f").write_text("one")
+    copy.save()
+    before = files_of(box)
+    (repo / "ok.txt").write_text("ok")
+    path = box.root / closed
+    if path.is_file():
+        path.write_text("two")
+    path.chmod(0)
+
+    copy.save()
+
+    assert copy.skipped == (closed,)
+    assert "ok.txt" in str(rig.store.tree(copy.saved)[0])
+    second, _ = rig.open()
+    assert files_of(second) == before | {"repo/ok.txt": ("file", 0, b"ok")}
+    path.chmod(0o755)
+
+
+@pytest.mark.parametrize("folder", [False, True])
+def test_a_path_that_is_readable_again_is_saved(rig: Rig, folder: bool) -> None:
+    """The next save takes the content that the last one skipped, and a real delete is a delete.
+
+    Args:
+        rig: The chat.
+        folder: Whether a folder was closed, not a file.
+    """
+    box, copy = rig.open()
+    repo = box.root / "repo"
+    (repo / "docs/a.md").write_text("two")
+    closed = repo / "docs" if folder else repo / "docs/a.md"
+    closed.chmod(0)
+    copy.save()
+    assert copy.skipped
+    closed.chmod(0o755 if folder else 0o644)
+    (repo / "docs/b.md").unlink()
+    copy.save()
+    assert copy.skipped == ()
+    second, _ = rig.open()
+    assert files_of(second) == files_of(box)
+
+
+def test_no_image_is_kept_of_a_box_with_unread_files(rig: Rig) -> None:
+    """The image would hold content that the saved state does not know.
+
+    Args:
+        rig: The chat.
+    """
+    box, copy = rig.open()
+    (box.root / "repo/app.py").chmod(0)
+    copy.save()
+    with pytest.raises(WorkspaceError):
+        copy.close(rig.snapshots, [])
+    assert rig.snapshots.events == []
 
 
 def test_a_lost_box_is_not_a_save_error(rig: Rig) -> None:
@@ -718,7 +843,7 @@ def _forge_list(box: ShellBox, folders: list[bytes], files: list[bytes], digest:
     """
     names = b"".join(name + b"\0" for name in [b".", *folders])
     rows = b"".join(b"81a4|1|1.0|7|" + name + b"\0" for name in files)
-    claimed = digest or hashlib.sha256(names + rows).hexdigest()
+    claimed = digest or hashlib.sha256(names + b"\0\0" + rows).hexdigest()
     run = box.exec
 
     async def execute(command: str, **options: Any) -> ExecResult:
@@ -737,7 +862,7 @@ def _forge_list(box: ShellBox, folders: list[bytes], files: list[bytes], digest:
         return result
 
     box.exec = execute  # type: ignore[method-assign]
-    box.forge = lambda _path, _data: gzip.compress(names + b"\0" + rows)
+    box.forge = lambda _path, _data: gzip.compress(names + b"\0\0" + rows)
 
 
 @pytest.mark.parametrize(

@@ -445,6 +445,29 @@ def test_edits_that_cannot_be_saved_are_not_sent(chat: RepoChat) -> None:
         chat.prepare()
 
 
+@pytest.mark.parametrize("path", ["repo/app.py", "repo/docs", "repo/new.txt"])
+def test_an_unreadable_path_stops_the_card(chat: RepoChat, path: str) -> None:
+    """Check that the pull request never shows an old version, a delete or a gap for a path that no save can read."""
+    chat.run("echo x > repo/new.txt; echo y > repo/other.txt")
+    note = chat.run(f"chmod 000 {path}; echo z >> repo/other.txt")
+    assert path in note
+    assert "permissions" in note
+
+    with pytest.raises(ChangeRefusedError, match="permissions") as caught:
+        chat.prepare()
+
+    assert path in str(caught.value)
+    assert path not in chat.run("true")
+    chat.run(f"chmod 755 {path}")
+    assert "other.txt" in chat.prepare().detail
+
+
+def test_an_unreadable_path_outside_the_repository_does_not_stop_the_card(chat: RepoChat) -> None:
+    """Check that only the repository's own paths count for the pull request."""
+    chat.run("echo x > repo/new.txt; echo y > private; chmod 000 private")
+    assert "new.txt" in chat.prepare().detail
+
+
 def test_another_selected_branch_does_not_send_the_old_edits(chat: RepoChat) -> None:
     """Check that edits of one branch never go to a pull request into another one."""
     chat.run("echo x > repo/new.txt")

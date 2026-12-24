@@ -71,6 +71,7 @@ from .chat_workspace import (
     VercelSnapshots,
     WorkspaceError,
     WorkspaceStore,
+    skipped_text,
     tag_command,
     workspace_store,
 )
@@ -667,8 +668,11 @@ class SandboxCommandRunner(SessionTable):
         """
         return self._choice
 
-    def save_workspace(self) -> None:
+    def save_workspace(self) -> tuple[str, ...]:
         """Save the open box's files now, for a reader of the saved state.
+
+        Returns:
+            The paths that the save could not read, so the saved state has an older version of them, or none.
 
         Raises:
             SaveError: When the box is open and its files cannot be saved.
@@ -677,12 +681,13 @@ class SandboxCommandRunner(SessionTable):
             env, copy = self._env, self._copy
             self._active = self._clock()
         if env is None or copy is None:
-            return
+            return ()
         try:
             copy.save()
         except (BoxLostError, SupersededError):
             # The last command's save holds.
             self._drop_box(env)
+        return copy.skipped
 
     def take_charge_cents(self) -> int:
         """Take the cents the box's live time owes since the last charge.
@@ -1033,6 +1038,7 @@ class SandboxCommandRunner(SessionTable):
                 self._active = now
                 self._arm(_IDLE_RECHECK_SECONDS)
                 return
+            self._notice = notice or _unsaved_note(copy)
             copied = set(self._copied)
             self._detach()
         if kept:
@@ -1273,6 +1279,8 @@ class SandboxCommandRunner(SessionTable):
                 )
                 return
             code = ended
+            if skipped := copy.take_skipped():
+                session.append(f"\nNote: {skipped}")
         except Exception as error:
             logger.warning("Could not finish a chat command for %s: %s", self._conversation_id, type(error).__name__)
             session.append("\nError: the result of the command could not be saved.")
@@ -1325,7 +1333,7 @@ def _unsaved_note(copy: DurableCopy) -> str:
         The note, or an empty string when everything was saved.
     """
     if not copy.failure:
-        return ""
+        return f"Note: this sandbox is new. {skipped_text(copy.skipped)}\n\n" if copy.skipped else ""
     return (
         f"Note: the last changes in {copy.saved.repository} could not be saved before the sandbox ended: "
         f"{copy.failure} The files are back at the last saved step. Tell the user.\n\n"

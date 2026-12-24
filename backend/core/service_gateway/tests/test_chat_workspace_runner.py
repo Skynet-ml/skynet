@@ -218,6 +218,19 @@ def test_a_background_command_is_named_after_its_sandbox(chat: RepoChat) -> None
     assert "npm run dev" not in chat.run("true")
 
 
+def test_an_idle_close_names_the_paths_that_were_not_saved(chat: RepoChat) -> None:
+    """Check that a new sandbox says which older file it holds, and that no image keeps the unread one."""
+    chat.run("echo old > repo/a.txt; echo x > repo/b.txt")
+    chat.run("echo new > repo/a.txt; chmod 000 repo/a.txt; echo y > repo/b.txt")
+
+    chat.advance(IDLE_CLOSE_SECONDS)
+    result = chat.run("cat repo/a.txt repo/b.txt")
+
+    assert "old\ny" in result
+    assert "repo/a.txt" in result.split("old\ny")[0]
+    assert chat.snapshots.events == []
+
+
 def test_a_lost_access_closes_the_sandbox_and_keeps_the_edits(chat: RepoChat) -> None:
     """Check that a user without access runs nothing, and that the edits are there when the access is back."""
     chat.run("echo x > repo/new.txt")

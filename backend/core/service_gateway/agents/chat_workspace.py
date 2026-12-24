@@ -107,8 +107,12 @@ _PRUNE = r"\( -path ./attachments -o -path './.skynet-*' -o \( ! -path . -iname 
 _LIST_SCRIPT = rf"""export LC_ALL=C; S={_STATE}; mkdir -p $S && : > $S/errors || exit 1
 find . {_PRUNE} -o -type d -print0 > $S/dirs 2>> $S/errors
 find . {_PRUNE} -o \( -type f -o -type l \) -exec stat --printf '%f|%s|%z|%i|%n\0' {{}} + > $S/files 2>> $S/errors
-if grep -v 'No such file or directory' $S/errors > $S/refused; then head -c 500 $S/refused; exit 1; fi
-echo "list $(cat $S/dirs $S/files | sha256sum | cut -d ' ' -f 1)"
+find . {_PRUNE} -o \( -type d \( ! -readable -o ! -executable \) -o -type f ! -readable \) -print0 > $S/shut 2> /dev/null
+if grep -v -e 'No such file or directory' -e 'Permission denied' $S/errors > $S/refused; then
+  head -c 500 $S/refused; exit 1; fi
+if grep -q 'Permission denied' $S/errors && ! [ -s $S/shut ]; then echo 'their permissions changed'; exit 1; fi
+{{ cat $S/dirs; printf '\0'; cat $S/shut; printf '\0'; cat $S/files; }} > $S/list
+echo "list $(sha256sum < $S/list | cut -d ' ' -f 1)"
 cat /proc/[0-9]*/environ 2>/dev/null | tr '\0' '\n' | sed -n 's/^SKYNET_COMMAND_ID=/run /p' | sort -u"""
 
 
@@ -162,8 +166,8 @@ class SavedWorkspace:
     deleted: tuple[str, ...] = ()
     left_out: tuple[str, ...] = ()
     snapshot: Mapping[str, Any] | None = None
-    # The commands of an earlier sandbox that did not finish.
-    stopped: tuple[str, ...] = ()
+    # The commands of an earlier sandbox that it did not finish and save: each one's state and text.
+    stopped: tuple[tuple[str, str], ...] = ()
 
     def state(self) -> str:
         """Name the saved files, so an image of an older or newer state is never used.
@@ -200,6 +204,8 @@ class _Listing:
     digest: str
     files: dict[str, _Listed]
     dirs: set[str]
+    # The files and folders that the sandbox's user may not read. Nothing below such a folder is in the listing.
+    shut: frozenset[str]
 
     def shape(self) -> str:
         """Name the paths, modes and sizes; unlike the digest it survives a copy of the disk.
@@ -527,7 +533,7 @@ def _parse_listing(data: bytes, digest: str) -> _Listing:
     """Check a whole listing, so the code after it can trust its shape and its size.
 
     Args:
-        data: The folders, an empty name, and a row for each file.
+        data: The folders, an empty name, the unreadable paths, an empty name, and a row for each file.
         digest: The digest that the sandbox gave for them.
 
     Returns:
@@ -539,11 +545,13 @@ def _parse_listing(data: bytes, digest: str) -> _Listing:
     """
     if data.count(b"\0") > _MAX_ROWS:
         raise SaveError(f"the sandbox holds more than {_MAX_ROWS} files and folders. Delete some of them.")
-    folders, _, rows = data.partition(b"\0\0")
-    check = hashlib.sha256(folders + b"\0")
-    check.update(rows)
-    if check.hexdigest() != digest:
+    if hashlib.sha256(data).hexdigest() != digest:
         raise _MovedError
+    folders, _, rest = data.partition(b"\0\0")
+    # With no unreadable path, the second empty name follows at once.
+    closed, _, rows = (b"", b"", rest[1:]) if rest.startswith(b"\0") else rest.partition(b"\0\0")
+    if b"." in closed.split(b"\0"):
+        raise SaveError("the workspace folder itself cannot be read. Restore its permissions.")
     files: dict[str, _Listed] = {}
     for row in rows.split(b"\0"):
         if not row:
@@ -564,7 +572,7 @@ def _parse_listing(data: bytes, digest: str) -> _Listing:
         parent and parent not in dirs for path in (*files, *dirs) for parent in (path.rpartition("/")[0],)
     ):
         raise _MovedError
-    return _Listing(digest, files, dirs)
+    return _Listing(digest, files, dirs, frozenset(_workspace_path(raw) for raw in closed.split(b"\0") if raw))
 
 
 def _list_box(box: _TimedBox, known: _Listing | None) -> tuple[_Listing, set[str]]:
@@ -578,7 +586,7 @@ def _list_box(box: _TimedBox, known: _Listing | None) -> tuple[_Listing, set[str
         The listing, and the ids of the commands with a live process.
 
     Raises:
-        SaveError: When a folder or a name cannot be read, or the sandbox holds too many of them.
+        SaveError: When the files cannot be listed, or the sandbox holds too many of them.
         _MovedError: When the sandbox gave no valid list.
     """
     result = _call(partial(box.exec, _LIST_SCRIPT, timeout_sec=_READ_SECONDS))
@@ -589,7 +597,7 @@ def _list_box(box: _TimedBox, known: _Listing | None) -> tuple[_Listing, set[str
     alive = {line[4:] for line in lines[1:] if line.startswith("run ") and _COMMAND_ID.fullmatch(line[4:])}
     if known is not None and known.digest == found[1]:
         return known, alive
-    with _read_out(box, f"cat {_STATE}/dirs; printf '\\0'; cat {_STATE}/files", _LIST_BYTES) as data:
+    with _read_out(box, f"cat {_STATE}/list", _LIST_BYTES) as data:
         return _parse_listing(data, found[1]), alive
 
 
@@ -703,7 +711,7 @@ class WorkspaceStore:
         return session.scalar(query.with_for_update(of=ChatWorkspaceModel) if lock else query)
 
     @staticmethod
-    def _saved(row: ChatWorkspaceModel, stopped: Iterable[str] = ()) -> SavedWorkspace:
+    def _saved(row: ChatWorkspaceModel, stopped: Iterable[tuple[str, str]] = ()) -> SavedWorkspace:
         """Copy a row out of its session.
 
         Args:
@@ -782,7 +790,7 @@ class WorkspaceStore:
                 elif choice.commit and row.tree_id is None and not row.deleted and not row.left_out:
                     row.commit = choice.commit
                 row.box_id = box_id
-                saved = self._saved(row, [str(item["command"]) for item in row.commands])
+                saved = self._saved(row, [(item.get("state", ""), item["command"]) for item in row.commands])
                 try:
                     session.commit()
                 except IntegrityError:  # another backend task made the row just now
@@ -1108,6 +1116,9 @@ class DurableCopy:
         # Commands that ended, but whose file changes no save holds yet.
         self._ended: set[str] = set()
         self._alive: set[str] = set()
+        # The paths that the last save could not read, and the ones that the agent knows about.
+        self.skipped: tuple[str, ...] = ()
+        self._told: tuple[str, ...] = ()
         self._note = ""
         # The reason why the last save failed, until one works.
         self.failure = ""
@@ -1306,12 +1317,7 @@ class DurableCopy:
                 self._running.discard(command_id)
                 raise
             if self.saved.stopped:
-                shown = "\n".join(f"- {text}" for text in self.saved.stopped)
-                self._note += (
-                    "Note: the sandbox of this chat is new. The last one stopped while these commands ran, or before "
-                    "their file changes were saved. They do not run now, and Skynet did not start them again. Check "
-                    f"what they did:\n{shown}\n\n"
-                )
+                self._note += _stopped_note(self.saved.stopped)
                 self.saved = replace(self.saved, stopped=())
             return command_id
 
@@ -1338,14 +1344,28 @@ class DurableCopy:
             return note
 
     def _open_commands(self) -> list[dict[str, str]]:
-        """List the commands that run now, and forget the others.
+        """List the commands that a loss of the sandbox would touch, and forget the others.
 
         Returns:
-            Each command's id and text.
+            Each command's id and text, and its state when its end is known.
         """
         open_ids = self._running | self._alive
         self._commands = {key: text for key, text in self._commands.items() if key in open_ids}
-        return [{"id": key, "command": text} for key, text in self._commands.items()]
+        rows = []
+        for key, text in self._commands.items():
+            state = _UNSAVED if key in self._ended else "" if key in self._running else _BACKGROUND
+            rows.append({"id": key, "command": text} | ({"state": state} if state else {}))
+        return rows
+
+    def take_skipped(self) -> str:
+        """Take the text about files that no save can read, when they are other ones than the last time.
+
+        Returns:
+            The text, or an empty string.
+        """
+        with self._lock:
+            told, self._told = self._told, self.skipped
+            return skipped_text(self.skipped) if self.skipped and self.skipped != told else ""
 
     def save(self, done: str | None = None) -> None:
         """Save every change since the last save.
@@ -1362,11 +1382,12 @@ class DurableCopy:
             if done is not None:
                 self._ended.add(done)
             commands, running = self._commands, self._running
+            ended = self._ended
             # The row forgets these commands in the same transaction that stores their file changes.
-            self._running = running - self._ended
+            self._running, self._ended = running - ended, set()
             try:
                 self._save()
-                self._ended.clear()
+                ended = set()
                 self.failure = ""
             except SaveError as error:
                 self.failure = str(error)
@@ -1379,8 +1400,11 @@ class DurableCopy:
                 self.failure = f"the storage did not answer ({type(error).__name__})."
                 raise SaveError(self.failure) from error
             finally:
-                if self._ended:
-                    self._commands, self._running = commands, running
+                if ended:
+                    self._commands, self._running, self._ended = commands, running, ended
+                    # A new sandbox must not call these commands unfinished.
+                    with suppress(Exception):
+                        self._store.set_commands(self.saved.id, self.box_id, self._open_commands())
 
     def _save(self) -> None:
         """Save once, and again when the files move during the read.
@@ -1397,6 +1421,7 @@ class DurableCopy:
                     self._store.set_commands(self.saved.id, self.box_id, self._open_commands())
                 else:
                     self._save_listing(box, listing)
+                self.skipped = tuple(sorted(listing.shut))
                 return
             except _MovedError:
                 continue
@@ -1413,17 +1438,21 @@ class DurableCopy:
             SaveError: When the difference is above a limit.
         """
         known = self._known
+        # What cannot be read stays as the last save knew it. It is not a delete and not a new version.
+        shut = set(listing.shut)
         base = {
             path: meta
             for path, meta in known.base.items()
-            if (item := listing.files.get(path)) is not None and item.meta == meta
+            if _under(path, shut) or ((item := listing.files.get(path)) is not None and item.meta == meta)
         }
-        base_dirs = known.base_dirs & listing.dirs
+        base_dirs = {path for path in known.base_dirs if path in listing.dirs or _under(path, shut)}
         # A changed file of the commit counts as removed and added, so it is never taken for a new ignored file.
         removed = {*self.saved.deleted, *(known.base.keys() - base.keys()), *(known.base_dirs - base_dirs)}
         deleted = {path for path in removed if not any(parent in removed for parent in _parents(path))}
-        changed = {path: item for path, item in listing.files.items() if path not in base}
-        dirs = listing.dirs - base_dirs
+        changed = {path: item for path, item in listing.files.items() if path not in base and not _under(path, shut)}
+        dirs = {path for path in listing.dirs - base_dirs if not _under(path, shut)}
+        kept = {path: old for path, old in known.files.items() if _under(path, shut)} if shut else {}
+        kept_dirs = {path for path in _ancestors(kept) if _under(path, shut)}
         left_out: set[str] = set()
         if _too_large(changed, dirs):
             left_out = self._ignored_roots(box, [*changed, *dirs], listing, deleted)
@@ -1431,7 +1460,8 @@ class DurableCopy:
             dirs = {path for path in dirs if not _under(path, left_out)}
             if problem := _too_large(changed, dirs):
                 raise SaveError(problem)
-        files: dict[str, tuple[str, SavedFile]] = {}
+        files: dict[str, tuple[str, SavedFile]] = dict(kept)
+        dirs |= kept_dirs
         to_read: dict[str, _Listed] = {}
         for path, item in changed.items():
             if (old := known.files.get(path)) is not None and old[0] == item.meta:
@@ -1527,12 +1557,13 @@ class DurableCopy:
             copied: The chat's attached files that the sandbox holds.
 
         Raises:
+            WorkspaceError: When the sandbox holds files that no save could read, or none at all.
             Exception: The provider kept no image; the caller must stop the sandbox.
         """
         with self._lock:
             listing = self._known.listing
-            if listing is None:
-                raise WorkspaceError("The sandbox holds no saved files.")
+            if listing is None or listing.shut:
+                raise WorkspaceError("The sandbox does not hold exactly the saved files.")
             image = snapshots.take(self._env)
             entry = {**image, "state": self.saved.state(), "shape": listing.shape(), "files": sorted(copied)}
             try:
@@ -1554,6 +1585,51 @@ class DurableCopy:
         self.saved = replace(self.saved, snapshot=None)
         if old:
             snapshots.drop(old)
+
+
+_UNSAVED = "unsaved"
+_BACKGROUND = "background"
+# What the agent hears about each state of a command whose sandbox is gone.
+_STATES = {
+    _UNSAVED: "These commands finished, but their file changes were not saved",
+    _BACKGROUND: "These commands finished and left a background process, which stopped",
+    "": "These commands were stopped or lost, no end was recorded, and their result is unknown",
+}
+
+
+def _stopped_note(stopped: Iterable[tuple[str, str]]) -> str:
+    """Name the commands of the last sandbox, each one with what Skynet knows about its end.
+
+    Args:
+        stopped: Each command's state and text.
+
+    Returns:
+        The note.
+    """
+    groups: dict[str, list[str]] = {}
+    for state, text in stopped:
+        groups.setdefault(state if state in _STATES else "", []).append(f"- {text}")
+    shown = "\n".join(f"{_STATES[state]}:\n" + "\n".join(groups[state]) for state in _STATES if state in groups)
+    return (
+        "Note: the sandbox of this chat is new. None of the last sandbox's commands runs now, and Skynet did not "
+        f"start them again. Check what they did.\n{shown}\n\n"
+    )
+
+
+def skipped_text(paths: Collection[str]) -> str:
+    """Say which files no save could read.
+
+    Args:
+        paths: The files and folders.
+
+    Returns:
+        The sentence, with the cause and the repair.
+    """
+    shown = ", ".join(sorted(paths)[:20]) + (f" and {len(paths) - 20} more" if len(paths) > 20 else "")
+    return (
+        f"These paths are not saved, because their permissions do not let the sandbox's user read them: {shown}. All "
+        "other files are saved. If the paths had an older saved version, it stays. Make them readable or delete them."
+    )
 
 
 _LIMIT_TEXT = (
@@ -1669,6 +1745,7 @@ __all__ = [
     "WorkspaceError",
     "WorkspaceStore",
     "drop_snapshots",
+    "skipped_text",
     "tag_command",
     "upload_bytes",
     "workspace_store",
