@@ -13,7 +13,7 @@ import json
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -256,7 +256,8 @@ class OperationSnapshot:
     budget: BudgetSnapshot
     dispatch_claimed: bool = False
     # The whole cents that the evidence of a settle took from the wallet; a repeat of the same settle tells the same.
-    billed_cents: int = 0
+    # Only a settle knows them, so they do not make its snapshot differ from a later read of the same operation.
+    billed_cents: int = field(default=0, compare=False)
 
 
 @dataclass(frozen=True)
