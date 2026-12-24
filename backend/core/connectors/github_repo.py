@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import threading
 import zipfile
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -25,6 +26,7 @@ from urllib.parse import quote
 
 from ..api.errors import DomainError
 from ..config import settings
+from ..local.folder_tree import FOLDER_ENTRIES_MAX
 from .github import API_URL, PROVIDER, _headers, _repo_url, _split_repo, app_install_url, oauth_app
 from .oauth import current_oauth_token
 from .repo_drafts import MAX_ARCHIVE_BYTES, DraftFileError, write_to_checkout
@@ -43,6 +45,8 @@ COMMIT_TITLE_MAX = 120
 _GIT_TIMEOUT_SECONDS = 900.0
 # A list of a commit's paths is small, and a person waits for it.
 _LIST_TIMEOUT_SECONDS = 60.0
+# Far above what FOLDER_ENTRIES_MAX normal paths need; a commit's own path lengths have no useful limit.
+_MAX_LIST_BYTES = 32 * 1024 * 1024
 _SUBMODULE_HOSTS = {"github": "github.com", "gitlab": "gitlab.com"}
 # A GitLab project sits under up to 21 group levels (a group and 20 ancestors); GitHub
 # paths are only owner/name.
@@ -289,6 +293,56 @@ def _git(arguments: list[str], cwd: Path, environment: dict[str, str], timeout: 
     return result.stdout
 
 
+def _list_tree(root: Path) -> bytes:
+    """List every path of the fetched commit, within fixed limits of entries, bytes and time.
+
+    A few KB of trees that name each other many times list as gigabytes, or keep git
+    busy for hours with no output.
+
+    Args:
+        root: The repository, with the commit at ``FETCH_HEAD``.
+
+    Returns:
+        The NUL-separated rows of ``git ls-tree``. Bytes, because a path can hold any
+        byte; the tar reader decodes its names in the same way.
+
+    Raises:
+        RepoFetchError: When a limit is passed, or git fails.
+    """
+    listing = bytearray()
+    entries = 0
+    expired = threading.Event()
+    with subprocess.Popen(
+        ["git", "ls-tree", "-r", "-z", "--full-tree", "FETCH_HEAD"],
+        cwd=root,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as process:
+
+        def expire() -> None:
+            """Stop git, which also ends the read below."""
+            expired.set()
+            process.kill()
+
+        timer = threading.Timer(_LIST_TIMEOUT_SECONDS, expire)
+        timer.start()
+        try:
+            while process.stdout is not None and (chunk := process.stdout.read(64 * 1024)):
+                entries += chunk.count(b"\0")
+                listing += chunk
+                if entries > FOLDER_ENTRIES_MAX or len(listing) > _MAX_LIST_BYTES:
+                    raise RepoFetchError("The repository has too many files for this check.")
+            process.wait()
+        finally:
+            timer.cancel()
+            process.kill()
+    if expired.is_set():
+        raise RepoFetchError("git ls-tree ran out of time.")
+    if process.returncode != 0:
+        raise RepoFetchError("git ls-tree failed.")
+    return bytes(listing)
+
+
 def commit_files(
     repository: str, commit: str, token: str | None, *, remote: str | None = None
 ) -> dict[str, tuple[str, str]]:
@@ -304,7 +358,7 @@ def commit_files(
         Each file, link and submodule: its git mode and its git object id.
 
     Raises:
-        RepoFetchError: When the commit cannot be read.
+        RepoFetchError: When the commit cannot be read, or lists too many files.
     """
     environment = git_auth_env(token)
     with tempfile.TemporaryDirectory(prefix="app-commit-") as folder:
@@ -313,14 +367,9 @@ def commit_files(
         _git(["remote", "add", "origin", remote or f"{GITHUB_HOST}/{repository}.git"], root, environment)
         fetch = ["fetch", "--quiet", "--depth", "1", "--filter=blob:none", "origin", commit]
         _git(fetch, root, environment, _LIST_TIMEOUT_SECONDS)
-        # Bytes, because a path can hold any byte; the tar reader decodes its names in the same way.
-        listing = subprocess.run(
-            ["git", "ls-tree", "-r", "-z", "--full-tree", "FETCH_HEAD"], cwd=root, capture_output=True, check=False
-        )
-    if listing.returncode != 0:
-        raise RepoFetchError("git ls-tree failed.")
+        listing = _list_tree(root)
     files: dict[str, tuple[str, str]] = {}
-    for row in listing.stdout.decode("utf-8", "surrogateescape").split("\0"):
+    for row in listing.decode("utf-8", "surrogateescape").split("\0"):
         if row:
             meta, path = row.split("\t", 1)
             mode, _, object_id = meta.split(" ")

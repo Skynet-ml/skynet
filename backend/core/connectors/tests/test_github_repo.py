@@ -1282,3 +1282,68 @@ def test_the_mac_never_reads_a_github_token_from_the_vault(monkeypatch: pytest.M
 
     assert "gh auth login" in str(raised.value)
     assert "github.com" in str(raised.value)
+
+
+def _nested_commit(root: Path, leaf: list[str], width: int, depth: int) -> tuple[Path, str]:
+    """Commit a tree whose folders all name the same subtree, so a tiny repository lists as a huge one.
+
+    Args:
+        root: Folder to create.
+        leaf: The files of the deepest folder; empty for an empty folder.
+        width: How many times each folder names the one below it.
+        depth: The number of folder levels.
+
+    Returns:
+        The repository and the commit.
+    """
+    repository, _ = _repository(root, {"seed": "x"})
+    blob = _git(repository, "rev-parse", "HEAD:seed")
+
+    def tree(rows: list[str]) -> str:
+        """Store one tree.
+
+        Args:
+            rows: Its entries, as ``git ls-tree`` prints them.
+
+        Returns:
+            Its object id.
+        """
+        made = subprocess.run(
+            [*_GIT, "mktree"], cwd=repository, input="".join(rows), check=True, capture_output=True, text=True
+        )
+        return made.stdout.strip()
+
+    node = tree([f"100644 blob {blob}\t{name}\n" for name in leaf])
+    for _ in range(depth):
+        node = tree([f"040000 tree {node}\td{index}\n" for index in range(width)])
+    return repository, _git(repository, "commit-tree", node, "-m", "nested")
+
+
+@pytest.mark.parametrize(
+    ("limit", "value"), [("FOLDER_ENTRIES_MAX", 999), ("_MAX_LIST_BYTES", 60_000)], ids=["entries", "bytes"]
+)
+def test_a_listing_that_grows_past_a_limit_stops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str, value: int
+) -> None:
+    """A tree that repeats lists 1000 files here; one more level each time gives gigabytes from a few KB."""
+    repository, commit = _nested_commit(tmp_path / "bomb", ["f"], 10, 3)
+    assert len(github_repo.commit_files("acme/app", commit, None, remote=repository.as_uri())) == 1000
+    monkeypatch.setattr(github_repo, limit, value, raising=False)
+    with pytest.raises(RepoFetchError, match="too many files"):
+        github_repo.commit_files("acme/app", commit, None, remote=repository.as_uri())
+
+
+def test_a_listing_without_output_stops_in_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Git prints nothing for empty folders, so only the clock can stop a walk through 2**28 of them."""
+    repository, commit = _nested_commit(tmp_path / "bomb", [], 2, 28)
+    monkeypatch.setattr(github_repo, "_LIST_TIMEOUT_SECONDS", 3.0)
+    with pytest.raises(RepoFetchError, match="ran out of time"):
+        github_repo.commit_files("acme/app", commit, None, remote=repository.as_uri())
+
+
+def test_a_failed_listing_is_not_an_empty_one(tmp_path: Path) -> None:
+    """An object that is no commit gives an error, not a commit without files."""
+    repository, _ = _repository(tmp_path / "app", {"a": "x"})
+    blob = _git(repository, "rev-parse", "HEAD:a")
+    with pytest.raises(RepoFetchError, match="ls-tree failed"):
+        github_repo.commit_files("acme/app", blob, None, remote=repository.as_uri())

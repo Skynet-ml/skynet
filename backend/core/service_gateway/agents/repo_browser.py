@@ -67,6 +67,8 @@ LOCAL_FOLDER_READ_BYTES = 1024 * 1024 * 1024
 # A chat's checkout uses the same raw cap as a chat's folder copy, and the run's cap on the download.
 REPO_CHECKOUT_BYTES = LOCAL_FOLDER_READ_BYTES
 REPO_TARBALL_BYTES = MAX_ARCHIVE_BYTES
+# Linux makes no link with a longer target.
+_LINK_TARGET_BYTES = 4095
 
 # A read's result: the text, ``{"error": ...}`` when the read failed, or
 # ``{"note": ...}`` for an empty folder or a file this turn already read. The chat card reads the key, never the wording.
@@ -915,6 +917,8 @@ def checkout_tarball(data: bytes, *, links: bool = False) -> bytes:
                 info = tarfile.TarInfo("/".join(parts[1:]))
                 info.mtime = member.mtime
                 if member.issym():
+                    if len(member.linkname.encode("utf-8", "surrogateescape")) > _LINK_TARGET_BYTES:
+                        continue
                     info.type, info.mode, info.linkname = tarfile.SYMTYPE, 0o777, member.linkname
                     target.addfile(info)
                     continue
