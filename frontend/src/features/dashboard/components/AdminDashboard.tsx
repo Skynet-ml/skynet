@@ -108,7 +108,6 @@ function growthLines(): readonly DailySeries[] {
   ];
 }
 
-/** The dashboard body for a loaded window. */
 const KPI_LABELS = [
   "dashboard.admin.kpi.signups",
   "dashboard.admin.kpi.activated",
@@ -170,6 +169,7 @@ function DashboardSkeleton({ compact }: { compact: boolean }) {
   );
 }
 
+/** The dashboard body for a loaded window. */
 function DashboardBody({ data, compact }: { data: AdminDashboardResponse; compact: boolean }) {
   const { totals } = data;
   const rate = successRate(totals);
