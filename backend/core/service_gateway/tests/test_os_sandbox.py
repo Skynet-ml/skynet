@@ -1296,7 +1296,7 @@ def test_a_repository_of_the_whole_disk_has_its_programs_there(chat: Chat, monke
     monkeypatch.setattr(
         os_sandbox, "_may_be", lambda kind, path, follow=True: path == "/.git" or real_may_be(kind, path, follow)
     )
-    monkeypatch.setattr(os_sandbox, "_config_places", lambda configs, roots: seen.update(configs) or [])
+    monkeypatch.setattr(os_sandbox, "_config_places", lambda configs, roots, shared: seen.update(configs) or [])
     os_sandbox._protected(chat.folder, chat.root / "tmp", [])
     assert ("/.git/config", "/") in seen
 
@@ -2669,15 +2669,208 @@ def test_the_table_has_only_keys_that_git_documents() -> None:
 # Keys that git's list does not have, from gitattributes(5), git-svn(1), git-send-email(1), git-archive(1) and the pages
 # of git gui, git maintenance and scalar.
 KEYS_OF_OTHER_PAGES = """
-    extensions.partialclone filter.process gui.recentrepo maintenance.repo scalar.repo
-    sendemail.sendmailcmd svn.authorsprog tar.command
+    branch.gh-merge-base branch.github-pr-owner-number branch.vscode-merge-base extensions.compatobjectformat
+    extensions.noop extensions.noop-v1 extensions.objectformat extensions.partialclone extensions.preciousobjects
+    extensions.relativeworktrees extensions.submodulepathconfig extensions.worktreeconfig filter.process gitflow.bugfix
+    gitflow.develop gitflow.feature gitflow.hotfix gitflow.master gitflow.release gitflow.support gitflow.versiontag
+    gui.recentrepo maintenance.repo remote.gh-resolved scalar.repo sendemail.sendmailcmd svn.authorsprog tar.command
 """.split()  # noqa: SIM905
+
+
+# Each key whose value is only data. A new one needs a reason from the documentation: its value names no program, no
+# repository, and no path but one that git reads or writes as data.
+DATA_KEYS = """
+    add.ignoreerrors am.keepcr am.messageid am.threeway apply.ignorewhitespace apply.whitespace attr.tree
+    bitmappseudomerge.decay bitmappseudomerge.maxmerges bitmappseudomerge.pattern bitmappseudomerge.samplerate
+    bitmappseudomerge.stablesize bitmappseudomerge.stablethreshold bitmappseudomerge.threshold blame.blankboundary
+    blame.coloring blame.date blame.ignorerevsfile blame.markignoredlines blame.markunblamablelines blame.showemail
+    blame.showroot branch.autosetupmerge branch.autosetuprebase branch.description branch.gh-merge-base
+    branch.github-pr-owner-number branch.merge branch.rebase branch.sort branch.vscode-merge-base bundle.heuristic
+    bundle.mode bundle.version checkout.defaultremote checkout.guess checkout.thresholdforparallelism checkout.workers
+    clean.requireforce clone.defaultremotename clone.filtersubmodules clone.rejectshallow commit.cleanup commit.gpgsign
+    commit.status commit.template commit.verbose commitgraph.changedpaths commitgraph.changedpathsversion
+    commitgraph.generationversion commitgraph.maxnewfilters commitgraph.readchangedpaths completion.commands core.abbrev
+    core.alternaterefsprefixes core.autocrlf core.bare core.bigfilethreshold core.checkroundtripencoding core.checkstat
+    core.commentchar core.commentstring core.commitgraph core.compression core.createobject core.deltabasecachelimit
+    core.eol core.excludesfile core.filemode core.filesreflocktimeout core.fsmonitorhookversion core.fsync
+    core.fsyncmethod core.fsyncobjectfiles core.hidedotfiles core.ignorecase core.ignorestat core.lockfilepid
+    core.logallrefupdates core.loosecompression core.maxtreedepth core.multipackindex core.notesref core.packedgitlimit
+    core.packedgitwindowsize core.packedrefstimeout core.precomposeunicode core.prefersymlinkrefs core.preloadindex
+    core.protecthfs core.protectntfs core.quotepath core.repositoryformatversion core.safecrlf core.sharedrepository
+    core.sparsecheckout core.sparsecheckoutcone core.splitindex core.symlinks core.trustctime core.unsetenvvars
+    core.untrackedcache core.usereplacerefs core.warnambiguousrefs core.whitespace credential.interactive
+    credential.protectprotocol credential.sanitizeprompt credential.usehttppath credential.username
+    credentialcache.ignoresighup credentialstore.locktimeoutms diff.algorithm diff.autorefreshindex diff.binary
+    diff.cachetextconv diff.colormoved diff.colormovedws diff.context diff.dirstat diff.dstprefix diff.ignoresubmodules
+    diff.indentheuristic diff.interhunkcontext diff.mnemonicprefix diff.noprefix diff.relative diff.renamelimit
+    diff.renames diff.srcprefix diff.statgraphwidth diff.statnamewidth diff.submodule diff.suppressblankempty
+    diff.trustexitcode diff.wordregex diff.wserrorhighlight diff.xfuncname difftool.guidefault difftool.prompt
+    difftool.trustexitcode extensions.compatobjectformat extensions.noop extensions.noop-v1 extensions.objectformat
+    extensions.preciousobjects extensions.relativeworktrees extensions.submodulepathconfig extensions.worktreeconfig
+    fastimport.unpacklimit feature.experimental feature.manyfiles fetch.all fetch.bundlecreationtoken fetch.fsckobjects
+    fetch.negotiationalgorithm fetch.output fetch.parallel fetch.prune fetch.prunetags fetch.recursesubmodules
+    fetch.showforcedupdates fetch.unpacklimit fetch.writecommitgraph format.attach format.cc format.commitlistformat
+    format.coverfromdescription format.coverletter format.encodeemailheaders format.filenamemaxlength
+    format.forceinbodyfrom format.from format.headers format.mboxrd format.noprefix format.notes format.numbered
+    format.outputdirectory format.pretty format.signature format.signoff format.subjectprefix format.suffix
+    format.thread format.to format.useautobase fsmonitor.allowremote gc.aggressivedepth gc.aggressivewindow gc.auto
+    gc.autodetach gc.autopacklimit gc.bigpackthreshold gc.cruftpacks gc.logexpiry gc.maxcruftsize gc.packrefs
+    gc.pruneexpire gc.reflogexpire gc.reflogexpireunreachable gc.repackfilter gc.rerereresolved gc.rerereunresolved
+    gc.worktreepruneexpire gc.writecommitgraph gitcvs.allbinary gitcvs.commitmsgannotation gitcvs.dbpass
+    gitcvs.dbtablenameprefix gitcvs.dbuser gitcvs.enabled gitcvs.usecrlfattr gitflow.bugfix gitflow.develop
+    gitflow.feature gitflow.hotfix gitflow.master gitflow.release gitflow.support gitflow.versiontag gitweb.avatar
+    gitweb.blame gitweb.category gitweb.description gitweb.grep gitweb.highlight gitweb.owner gitweb.patches
+    gitweb.pickaxe gitweb.showsizes gitweb.snapshot gpg.format gpg.mintrustlevel grep.column
+    grep.extendedregexp grep.fallbacktonoindex grep.fullname grep.linenumber grep.patterntype grep.threads
+    gui.blamehistoryctx gui.commitmsgwidth gui.copyblamethreshold gui.diffcontext gui.displayuntracked gui.encoding
+    gui.fastcopyblame gui.gcwarning gui.matchtrackingbranch gui.newbranchtemplate gui.pruneduringfetch gui.recentrepo
+    gui.trustmtime guitool.argprompt guitool.confirm guitool.needsfile guitool.noconsole guitool.norescan guitool.prompt
+    guitool.revprompt guitool.revunmerged guitool.title help.autocorrect help.format hook.enabled hook.event
+    http.curloptresolve http.delegation http.emptyauth http.extraheader http.followredirects http.keepalivecount
+    http.keepaliveidle http.keepaliveinterval http.lowspeedlimit http.lowspeedtime http.maxrequests http.maxretries
+    http.maxretrytime http.minsessions http.noepsv http.postbuffer http.proactiveauth http.proxy http.proxyauthmethod
+    http.proxysslcertpasswordprotected http.retryafter http.savecookies http.schannelcheckrevoke
+    http.schannelusesslcainfo http.sslbackend http.sslcertpasswordprotected http.sslcerttype http.sslcipherlist
+    http.sslkeytype http.ssltry http.sslverify http.sslversion http.useragent http.version imap.authmethod imap.folder
+    imap.host imap.pass imap.port imap.preformattedhtml imap.sslverify imap.user index.recordendofindexentries
+    index.recordoffsettable index.skiphash index.sparse index.threads index.version init.defaultbranch
+    init.defaultobjectformat init.defaultrefformat init.defaultsubmodulepathconfig instaweb.local instaweb.port
+    interactive.singlekey log.abbrevcommit log.date log.decorate log.diffmerges log.excludedecoration log.follow
+    log.graphcolors log.initialdecorationset log.mailmap log.showroot log.showsignature lsrefs.unborn mailinfo.scissors
+    mailmap.blob mailmap.file maintenance.auto maintenance.autodetach maintenance.batchsize maintenance.enabled
+    maintenance.schedule maintenance.splitfactor maintenance.strategy merge.autostash merge.branchdesc
+    merge.conflictstyle merge.defaulttoupstream merge.directoryrenames merge.ff merge.log merge.name merge.recursive
+    merge.renamelimit merge.renames merge.renormalize merge.stat merge.suppressdest merge.verbosity
+    merge.verifysignatures mergetool.guidefault mergetool.hasoutput mergetool.hideresolved mergetool.keepbackup
+    mergetool.keeptemporaries mergetool.prompt mergetool.trustexitcode mergetool.useautomerge mergetool.writetotemp
+    pack.allowpackreuse pack.compression pack.deltacachelimit pack.deltacachesize pack.depth pack.indexversion
+    pack.island pack.islandcore pack.packsizelimit pack.preferbitmaptips pack.readreverseindex pack.threads
+    pack.usebitmapboundarytraversal pack.usebitmaps pack.usepathwalk pack.usesparse pack.window pack.windowmemory
+    pack.writebitmaphashcache pack.writebitmaplookuptable pack.writereverseindex promisor.acceptfromserver
+    promisor.advertise promisor.checkfields promisor.quiet promisor.sendfields promisor.storefields protocol.allow
+    protocol.version pull.autostash pull.ff pull.rebase push.autosetupremote push.default push.followtags push.gpgsign
+    push.negotiate push.pushoption push.recursesubmodules push.usebitmaps push.useforceifincludes
+    rebase.abbreviatecommands rebase.autosquash rebase.autostash rebase.backend rebase.forkpoint
+    rebase.instructionformat rebase.maxlabellength rebase.missingcommitscheck rebase.rebasemerges
+    rebase.reschedulefailedexec rebase.stat rebase.updaterefs receive.advertiseatomic receive.advertisepushoptions
+    receive.autogc receive.certnonceseed receive.certnonceslop receive.denycurrentbranch receive.denydeletecurrent
+    receive.denydeletes receive.denynonfastforwards receive.fsckobjects receive.hiderefs receive.keepalive
+    receive.maxinputsize receive.procreceiverefs receive.shallowupdate receive.unpacklimit receive.updateserverinfo
+    reftable.blocksize reftable.geometricfactor reftable.indexobjects reftable.locktimeout reftable.restartinterval
+    remote.fetch remote.followremotehead remote.gh-resolved remote.mirror remote.partialclonefilter remote.promisor
+    remote.proxy remote.proxyauthmethod remote.prune remote.prunetags remote.push remote.serveroption
+    remote.skipdefaultupdate remote.skipfetchall remote.tagopt repack.cruftdepth repack.cruftthreads repack.cruftwindow
+    repack.cruftwindowmemory repack.midxmustcontaincruft repack.packkeptobjects repack.updateserverinfo
+    repack.usedeltabaseoffset repack.usedeltaislands repack.writebitmaps replay.refaction rerere.autoupdate
+    rerere.enabled revert.reference safe.barerepository safe.directory sendemail.aliasfiletype sendemail.annotate
+    sendemail.bcc sendemail.blob sendemail.cc sendemail.chainreplyto sendemail.confirm sendemail.envelopesender
+    sendemail.forbidsendmailvariables sendemail.from sendemail.identity sendemail.imapsentfolder sendemail.mailmap
+    sendemail.multiedit sendemail.outlookidfix sendemail.signedoffbycc sendemail.smtpbatchsize sendemail.smtpdomain
+    sendemail.smtpencryption sendemail.smtppass sendemail.smtprelogindelay sendemail.smtpserverport sendemail.smtpuser
+    sendemail.suppresscc sendemail.suppressfrom sendemail.thread sendemail.to sendemail.transferencoding
+    sendemail.useimaponly sendemail.validate sendemail.xmailer showbranch.default sparse.expectfilesoutsideofpatterns
+    splitindex.maxpercentchange splitindex.sharedindexexpire ssh.variant stash.index stash.showincludeuntracked
+    stash.showpatch stash.showstat status.aheadbehind status.branch status.comparebranches status.displaycommentprefix
+    status.relativepaths status.renamelimit status.renames status.short status.showstash status.showuntrackedfiles
+    status.submodulesummary submodule.active submodule.alternateerrorstrategy submodule.alternatelocation
+    submodule.branch submodule.fetchjobs submodule.fetchrecursesubmodules submodule.ignore submodule.propagatebranches
+    submodule.recurse tag.forcesignannotated tag.gpgsign tag.sort tar.umask trace2.configparams trace2.destinationdebug
+    trace2.envvars trace2.eventbrief trace2.eventnesting trace2.maxfiles trace2.normalbrief trace2.perfbrief
+    trailer.ifexists trailer.ifmissing trailer.key trailer.separators trailer.where transfer.advertiseobjectinfo
+    transfer.advertisesid transfer.bundleuri transfer.credentialsinurl transfer.fsckobjects transfer.hiderefs
+    transfer.unpacklimit uploadarchive.allowunreachable uploadpack.allowanysha1inwant uploadpack.allowfilter
+    uploadpack.allowreachablesha1inwant uploadpack.allowrefinwant uploadpack.allowtipsha1inwant uploadpack.hiderefs
+    uploadpack.keepalive uploadpackfilter.allow uploadpackfilter.maxdepth user.email user.name user.useconfigonly
+    versionsort.suffix worktree.guessremote worktree.userelativepaths
+    advice.pushFetchFirst author.name color.diff.old column.ui committer.name fsck.badTimezone
+    fetch.fsck.badTimezone receive.fsck.badTimezone i18n.commitEncoding notes.rewrite.amend pretty.x
+""".split()  # noqa: SIM905
+# Each other key of git that starts no program and names no repository. Its value can be a path or a program's name.
+PATH_KEYS = """
+    branch.x.mergeOptions bundle.x.uri core.attributesFile diff.orderFile extensions.refStorage
+    fetch.bundleURI fetch.fsck.skipList format.signatureFile fsck.skipList fsmonitor.socketDir gc.repackFilterTo
+    gitcvs.dbDriver gitcvs.dbName gitcvs.logFile gitweb.url gpg.ssh.allowedSignersFile gpg.ssh.revocationFile
+    gui.spellingDictionary help.htmlPath http.cookieFile http.pinnedPubkey http.proxySSLCAInfo http.proxySSLCert
+    http.proxySSLKey http.sslCAInfo http.sslCAPath http.sslCert http.sslKey http.https://h.c/x.y.sslKey
+    mergetool.vimdiff.layout pull.octopus pull.twohead receive.fsck.skipList sendemail.aliasesFile
+    sendemail.mailmap.file sendemail.smtpSSLCertPath sendemail.smtpSSLClientCert sendemail.smtpSSLClientKey
+    sendemail.smtpServerOption trace2.eventTarget trace2.normalTarget trace2.perfTarget user.signingKey
+    gitflow.path.hooks lfs.storage svn.configdir
+""".split()  # noqa: SIM905
+
+
+@on_mac
+@pytest.mark.parametrize("start", ["", "./"])
+def test_only_a_key_that_holds_data_leaves_its_folder_open(chat: Chat, start: str) -> None:
+    """Check each key with the name of a folder that is there, as a plain word and as a path."""
+    lines = []
+    for number, key in enumerate([*DATA_KEYS, *PATH_KEYS]):
+        (chat.folder / f"d{number}").mkdir()
+        section, rest = key.split(".", 1)
+        middle, _, name = rest.rpartition(".")
+        lines.append(f'[{section} "{middle}"]' if middle else f"[{section}]")
+        lines.append(f"\t{name} = {start}d{number}")
+    config = chat.root / "config"
+    config.write_text("\n".join(lines) + "\n")
+    places = os_sandbox._config_places([(str(config), str(chat.folder))], [str(chat.folder)])
+    closed = set(map(os.path.normpath, places))
+    is_closed = {key: f"{chat.folder}/d{number}" in closed for number, key in enumerate([*DATA_KEYS, *PATH_KEYS])}
+    assert [key for key in DATA_KEYS if is_closed[key]] == []
+    assert [key for key in PATH_KEYS if not is_closed[key]] == []
+
+
+@on_mac
+def test_each_data_key_is_in_the_test_of_the_table() -> None:
+    """Check that nobody can call a key data in the code alone."""
+    data = {key for key, kind in os_sandbox._GIT_KEYS.items() if kind == "data"}
+    sections = {key.removesuffix(".*") for key in data if key.endswith(".*")}
+    assert data <= {*DATA_KEYS, *(f"{section}.*" for section in sections)}
+    assert sections <= {key.partition(".")[0] for key in DATA_KEYS}
+
+
+@on_mac
+@pytest.mark.parametrize(
+    ("key", "value", "folder"),
+    [
+        ("gitflow.prefix.feature", "feature/", "feature"),
+        ("gitflow.branch.develop", "develop", "develop"),
+        ("remote.origin.gh-resolved", "base", "base"),
+        ("branch.main.gh-merge-base", "docs", "docs"),
+        ("branch.main.vscode-merge-base", "origin/main", "origin/main"),
+        ("help.format", "web", "web"),
+        ("protocol.file.allow", "user", "user"),
+        ("push.recurseSubmodules", "check", "check"),
+        ("gui.encoding", "utf-8", "utf-8"),
+        ("fetch.fsck.badTimezone", "ignore", "ignore"),
+    ],
+)
+def test_a_word_in_a_setting_of_a_common_tool_closes_no_folder(chat: Chat, key: str, value: str, folder: str) -> None:
+    """Check what git-flow, VS Code, GitHub CLI and git itself write."""
+    (chat.folder / folder).mkdir(parents=True)
+    assert _closed(chat, (key, value)) == set()
+
+
+@on_mac
+@pytest.mark.parametrize(
+    ("key", "stops"),
+    [("safe.directory", False), ("gui.recentRepo", False), ("maintenance.repo", True), ("remote.o.url", True)],
+)
+def test_only_a_repository_that_git_enters_must_be_readable(chat: Chat, key: str, stops: bool) -> None:
+    """Check a permission and a history list against the keys whose repositories git uses by itself."""
+    shut = chat.root / "shut"
+    shut.mkdir()
+    shut.chmod(0)
+    try:
+        with pytest.raises(OSError, match="cannot be read") if stops else contextlib.nullcontext():
+            assert _closed(chat, (key, f"{shut}/r")) == set()
+    finally:
+        shut.chmod(0o700)
 
 
 # Each key that names a repository.
 REPOSITORY_KEYS = """
-    branch.a/b.c.remote branch.x.pushRemote extensions.partialClone gui.recentRepo maintenance.repo remote.O/a.b.PushURL
-    remote.o.url remote.pushDefault remotes.x safe.directory scalar.repo submodule.a/b.url submodule.x.gitdir
+    branch.a/b.c.remote branch.x.pushRemote extensions.partialClone maintenance.repo remote.O/a.b.PushURL
+    remote.o.url remote.pushDefault remotes.x scalar.repo submodule.a/b.url submodule.x.gitdir
 """.split()  # noqa: SIM905
 
 
@@ -2747,6 +2940,48 @@ def test_what_other_keys_say_about_a_url_counts(chat: Chat) -> None:
     # maintenance.repo is always a path, never a remote or a URL.
     assert "up/HEAD" in _closed(chat, url, ("maintenance.repo", "up"))
     assert "a::b/HEAD" in _closed(chat, ("maintenance.repo", "a::b"))
+
+
+@on_mac
+def test_a_remote_that_git_may_not_see_is_no_name(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check remotes behind an include, behind a condition, and in the settings of the user and the environment."""
+    use = ("branch.main.remote", "up")
+    inner, outer = chat.root / "inner", chat.root / "outer"
+    _set_config(inner, "remote.up.url", "https://h.c/a")
+    _set_config(outer, "include.path", str(inner))
+    assert _closed(chat, use, ("include.path", str(outer))) == set()
+    for file in (inner, outer):
+        assert "up/HEAD" in _closed(chat, use, ("includeIf.onbranch:other.path", str(file)))
+    subprocess.run(["/usr/bin/git", "init", "-q", str(chat.folder)], check=True, cwd="/")
+    _set_config(chat.folder / ".git/config", *use)
+    places = [{"GIT_CONFIG_GLOBAL": str(file)} for file in (inner, outer)]
+    for env in (*places, {"GIT_CONFIG_KEY_0": "remote.up.url", "GIT_CONFIG_VALUE_0": "https://h.c/a"}):
+        with monkeypatch.context() as patch:
+            for name, value in env.items():
+                patch.setenv(name, value)
+            assert f"{chat.folder}/up/HEAD" in os_sandbox._protected(chat.folder, chat.root / "tmp", [])[1]
+
+
+@on_mac
+@pytest.mark.parametrize("key", ["core.sshCommand", "a.newKey"])
+@pytest.mark.parametrize(
+    ("value", "folders"),
+    [
+        ("PATH=./tools/bin:$PATH prog", {"tools/bin"}),
+        ("PATH={folder}/tools/bin:$PATH prog", {"tools/bin"}),
+        ("PATH=/usr/bin:tools/bin:bin prog", {"tools/bin", "bin"}),
+        ("PATH=bin prog", {"bin"}),
+        ('PATH="bin:$PATH" prog', {"bin"}),
+        ("env PYTHONPATH='bin:tools/bin' prog", {"tools/bin", "bin"}),
+        ("prog --dirs a:tools/bin", {"tools/bin"}),
+    ],
+)
+def test_each_folder_in_a_list_is_closed(chat: Chat, key: str, value: str, folders: set[str]) -> None:
+    """Check folders that are there, where a program looks for other programs."""
+    for name in ("tools/bin", "bin"):
+        (chat.folder / name).mkdir(parents=True)
+    assert folders <= _closed(chat, (key, value.format(folder=chat.folder)))
+    assert "bin" not in _closed(chat, (key, "prog bin:8080"))
 
 
 @on_mac
@@ -2875,7 +3110,23 @@ PLANTS = {
         f"{HOOK} mkdir t; mv tools/hk t/hooks;",
         "git init -q ../new; cd ../new; git commit --allow-empty -m x",
     ),
+    "remote behind a condition": (
+        "git config -f ../inc remote.up.url https://h.invalid/y; git config --global includeIf.onbranch:other.path "
+        "$PWD/../inc; git config branch.main.remote up; git config remote.pushDefault up; mkdir up",
+        f"D=up; {PLANT}",
+        "git push up HEAD:refs/heads/z",
+    ),
     "program": ("git config core.fsmonitor ./x.sh", SCRIPT, "git status"),
+    "folder of programs": (
+        "mkdir -p tools/bin; git config core.fsmonitor 'PATH=./tools/bin:$PATH prog'",
+        f"{SCRIPT} mv x.sh tools/bin/prog;",
+        "git status",
+    ),
+    "plain folder of programs": (
+        "mkdir bin; git config core.fsmonitor 'PATH=bin:$PATH prog'",
+        f"{SCRIPT} mv x.sh bin/prog;",
+        "git status",
+    ),
     "folder of another tool": (
         "mkdir -p tools/hk; git config gitflow.path.hooks $PWD/tools/hk",
         HOOK,
@@ -2979,6 +3230,7 @@ def test_work_runs_in_the_folders_that_git_settings_name(chat: Chat) -> None:
         f"set -e; {START}; mkdir src; (cd src; {START}); git clone -q src app; git clone -q --bare . up; "
         "git remote add origin ./up; git config remote.origin.push feature/x:refs/heads/x; "
         "git config maintenance.repo $PWD/src; git config --add gui.recentrepo $PWD/src; "
+        "git config gitflow.prefix.release release/; git config remote.origin.gh-resolved base; "
         "git config status.compareBranches 'build/x main'; "
         "git worktree add -q wt; echo prepared",
         unsandboxed=True,
@@ -2988,6 +3240,7 @@ def test_work_runs_in_the_folders_that_git_settings_name(chat: Chat) -> None:
         "write in the source of a clone": "echo b > src/new.txt; mkdir src/d; mv src/d src/e; rm src/old.txt",
         "fetch": "git fetch -q; git rev-parse origin/main",
         "folder with the name of a ref": "mkdir feature build; echo a > feature/a; echo a > build/x",
+        "folder with the name of a word": "mkdir release base; echo a > release/a; echo a > base/a; rm -r release base",
         "push": "git switch -qc feature/x; git add feature; git commit -qm f; git push -q origin; git -C up rev-parse x",
         "push with a refspec": "git push -q origin HEAD:refs/heads/y; git -C up rev-parse y",
         "worktree": "echo b > wt/new.txt; git -C wt status --short",

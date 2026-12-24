@@ -62,8 +62,8 @@ Some limits are on normal work. git takes a folder with a file ``HEAD`` for a re
 case. So a command cannot make, move or delete a folder ``head`` at the top of the chat's folder. It can change the
 files in one that is there. A folder that a git config names as a repository, such as the source of a local clone,
 cannot be moved or deleted, and one that is missing cannot be made. The same goes for a folder or a file that the value
-of an unknown key names, and there a command cannot write at all: ``gitflow.prefix.feature = feature/`` closes the
-folder ``feature``, and ``branch.x.vscode-merge-base = origin/main`` closes the place ``origin/main``.
+of an unknown key names, and there a command cannot write at all: ``lfs.storage = data`` closes the folder ``data``,
+and ``extensions.refStorage = reftable`` closes ``reftable``, because that value can also be a path.
 
 On a disk that is not APFS (HFS+, exFAT, a server), each command reads each folder ``_MAX_READS`` times and keeps
 nothing, because the times there do not prove that a folder is the same. That is slower in a very large folder.
@@ -309,32 +309,132 @@ _GIT_KEYS = {
         "hooks": "core.hookspath init.templatedir",
         "include": "include.path includeif.path",
         # A repository, whose own config and hooks git uses: by its path, or by a URL or the name of a remote.
-        "repository": "gui.recentrepo maintenance.repo safe.directory scalar.repo submodule.gitdir",
+        "repository": "maintenance.repo scalar.repo submodule.gitdir",
         "url": """
             branch.pushremote branch.remote extensions.partialclone remote.pushdefault remote.pushurl remote.url
             remotes.* submodule.url
         """,
         # The name in the middle of the key takes the place of the value at the start of a URL.
         "rewrite": "url.insteadof url.pushinsteadof",
-        # git's documentation says that these hold a ref, a pattern, a name, a text, one word of a list, or a file or
-        # folder that git reads or writes as data. Only keys whose value can look like a path or a folder's name.
+        # A path that is no plain data, for one key of a section whose other keys are data.
+        "": "fsck.skiplist",
+        # The documentation says that these hold a ref, a pattern, a name, a text, a number, one word of a list, or a
+        # file or folder that git reads or writes as data. git only compares safe.directory, and git gui only lists
+        # gui.recentrepo. The other keys are of git-flow, VS Code and GitHub CLI. Not here: a key whose value can name a
+        # program, a repository or any other path, such as extensions.refstorage or pull.twohead.
         "data": """
-            attr.tree author.* blame.coloring blame.date blame.ignorerevsfile branch.autosetupmerge
-            branch.autosetuprebase branch.description branch.merge branch.rebase branch.sort checkout.defaultremote
-            clone.defaultremotename color.* column.* commit.cleanup commit.template committer.*
-            core.alternaterefsprefixes core.autocrlf core.commentchar core.commentstring core.eol core.excludesfile
-            core.notesref core.whitespace credential.username diff.algorithm diff.colormoved diff.dirstat diff.dstprefix
-            diff.srcprefix diff.submodule diff.wordregex diff.xfuncname fetch.output format.attach
-            format.cc format.from format.headers format.notes format.outputdirectory format.pretty format.signature
-            format.subjectprefix format.suffix format.to gpg.format http.extraheader http.proxy http.useragent i18n.*
-            imap.folder imap.host imap.pass imap.user init.defaultbranch log.date log.decorate log.diffmerges
-            log.excludedecoration mailmap.blob mailmap.file merge.conflictstyle merge.name notes.* pretty.* pull.rebase
-            push.default push.pushoption rebase.instructionformat receive.hiderefs remote.fetch remote.followremotehead
-            remote.partialclonefilter remote.proxy remote.push remote.serveroption remote.tagopt safe.barerepository
-            sendemail.bcc sendemail.cc sendemail.from sendemail.smtppass sendemail.smtpuser sendemail.to
-            showbranch.default status.comparebranches status.showuntrackedfiles submodule.active submodule.branch
-            submodule.ignore tag.sort trailer.key trailer.separators transfer.hiderefs uploadpack.hiderefs user.email
-            user.name versionsort.suffix
+            add.ignoreerrors advice.* am.keepcr am.messageid am.threeway apply.ignorewhitespace apply.whitespace
+            attr.tree author.* bitmappseudomerge.decay bitmappseudomerge.maxmerges bitmappseudomerge.pattern
+            bitmappseudomerge.samplerate bitmappseudomerge.stablesize bitmappseudomerge.stablethreshold
+            bitmappseudomerge.threshold blame.blankboundary blame.coloring blame.date blame.ignorerevsfile
+            blame.markignoredlines blame.markunblamablelines blame.showemail blame.showroot branch.autosetupmerge
+            branch.autosetuprebase branch.description branch.gh-merge-base branch.github-pr-owner-number branch.merge
+            branch.rebase branch.sort branch.vscode-merge-base bundle.heuristic bundle.mode bundle.version
+            checkout.defaultremote checkout.guess checkout.thresholdforparallelism checkout.workers clean.requireforce
+            clone.defaultremotename clone.filtersubmodules clone.rejectshallow color.* column.* commit.cleanup
+            commit.gpgsign commit.status commit.template commit.verbose commitgraph.changedpaths
+            commitgraph.changedpathsversion commitgraph.generationversion commitgraph.maxnewfilters
+            commitgraph.readchangedpaths committer.* completion.commands core.abbrev core.alternaterefsprefixes
+            core.autocrlf core.bare core.bigfilethreshold core.checkroundtripencoding core.checkstat core.commentchar
+            core.commentstring core.commitgraph core.compression core.createobject core.deltabasecachelimit core.eol
+            core.excludesfile core.filemode core.filesreflocktimeout core.fsmonitorhookversion core.fsync
+            core.fsyncmethod core.fsyncobjectfiles core.hidedotfiles core.ignorecase core.ignorestat core.lockfilepid
+            core.logallrefupdates core.loosecompression core.maxtreedepth core.multipackindex core.notesref
+            core.packedgitlimit core.packedgitwindowsize core.packedrefstimeout core.precomposeunicode
+            core.prefersymlinkrefs core.preloadindex core.protecthfs core.protectntfs core.quotepath
+            core.repositoryformatversion core.safecrlf core.sharedrepository core.sparsecheckout core.sparsecheckoutcone
+            core.splitindex core.symlinks core.trustctime core.unsetenvvars core.untrackedcache core.usereplacerefs
+            core.warnambiguousrefs core.whitespace credential.interactive credential.protectprotocol
+            credential.sanitizeprompt credential.usehttppath credential.username credentialcache.ignoresighup
+            credentialstore.locktimeoutms diff.algorithm diff.autorefreshindex diff.binary diff.cachetextconv
+            diff.colormoved diff.colormovedws diff.context diff.dirstat diff.dstprefix diff.ignoresubmodules
+            diff.indentheuristic diff.interhunkcontext diff.mnemonicprefix diff.noprefix diff.relative diff.renamelimit
+            diff.renames diff.srcprefix diff.statgraphwidth diff.statnamewidth diff.submodule diff.suppressblankempty
+            diff.trustexitcode diff.wordregex diff.wserrorhighlight diff.xfuncname difftool.guidefault difftool.prompt
+            difftool.trustexitcode extensions.compatobjectformat extensions.noop extensions.noop-v1
+            extensions.objectformat extensions.preciousobjects extensions.relativeworktrees
+            extensions.submodulepathconfig extensions.worktreeconfig fastimport.unpacklimit feature.experimental
+            feature.manyfiles fetch.all fetch.bundlecreationtoken fetch.fsckobjects fetch.negotiationalgorithm
+            fetch.output fetch.parallel fetch.prune fetch.prunetags fetch.recursesubmodules fetch.showforcedupdates
+            fetch.unpacklimit fetch.writecommitgraph format.attach format.cc format.commitlistformat
+            format.coverfromdescription format.coverletter format.encodeemailheaders format.filenamemaxlength
+            format.forceinbodyfrom format.from format.headers format.mboxrd format.noprefix format.notes format.numbered
+            format.outputdirectory format.pretty format.signature format.signoff format.subjectprefix format.suffix
+            format.thread format.to format.useautobase fsck.* fsmonitor.allowremote gc.aggressivedepth
+            gc.aggressivewindow gc.auto gc.autodetach gc.autopacklimit gc.bigpackthreshold gc.cruftpacks gc.logexpiry
+            gc.maxcruftsize gc.packrefs gc.pruneexpire gc.reflogexpire gc.reflogexpireunreachable gc.repackfilter
+            gc.rerereresolved gc.rerereunresolved gc.worktreepruneexpire gc.writecommitgraph gitcvs.allbinary
+            gitcvs.commitmsgannotation gitcvs.dbpass gitcvs.dbtablenameprefix gitcvs.dbuser gitcvs.enabled
+            gitcvs.usecrlfattr gitflow.bugfix gitflow.develop gitflow.feature gitflow.hotfix gitflow.master
+            gitflow.release gitflow.support gitflow.versiontag gitweb.avatar gitweb.blame gitweb.category
+            gitweb.description gitweb.grep gitweb.highlight gitweb.owner gitweb.patches gitweb.pickaxe
+            gitweb.showsizes gitweb.snapshot gpg.format gpg.mintrustlevel grep.column
+            grep.extendedregexp grep.fallbacktonoindex grep.fullname grep.linenumber grep.patterntype grep.threads
+            gui.blamehistoryctx gui.commitmsgwidth gui.copyblamethreshold gui.diffcontext gui.displayuntracked
+            gui.encoding gui.fastcopyblame gui.gcwarning gui.matchtrackingbranch gui.newbranchtemplate
+            gui.pruneduringfetch gui.recentrepo gui.trustmtime guitool.argprompt guitool.confirm guitool.needsfile
+            guitool.noconsole guitool.norescan guitool.prompt guitool.revprompt guitool.revunmerged guitool.title
+            help.autocorrect help.format hook.enabled hook.event http.curloptresolve http.delegation http.emptyauth
+            http.extraheader http.followredirects http.keepalivecount http.keepaliveidle http.keepaliveinterval
+            http.lowspeedlimit http.lowspeedtime http.maxrequests http.maxretries http.maxretrytime http.minsessions
+            http.noepsv http.postbuffer http.proactiveauth http.proxy http.proxyauthmethod
+            http.proxysslcertpasswordprotected http.retryafter http.savecookies http.schannelcheckrevoke
+            http.schannelusesslcainfo http.sslbackend http.sslcertpasswordprotected http.sslcerttype http.sslcipherlist
+            http.sslkeytype http.ssltry http.sslverify http.sslversion http.useragent http.version i18n.*
+            imap.authmethod imap.folder imap.host imap.pass imap.port imap.preformattedhtml imap.sslverify imap.user
+            index.recordendofindexentries index.recordoffsettable index.skiphash index.sparse index.threads
+            index.version init.defaultbranch init.defaultobjectformat init.defaultrefformat
+            init.defaultsubmodulepathconfig instaweb.local instaweb.port interactive.singlekey log.abbrevcommit log.date
+            log.decorate log.diffmerges log.excludedecoration log.follow log.graphcolors log.initialdecorationset
+            log.mailmap log.showroot log.showsignature lsrefs.unborn mailinfo.scissors mailmap.blob mailmap.file
+            maintenance.auto maintenance.autodetach maintenance.batchsize maintenance.enabled maintenance.schedule
+            maintenance.splitfactor maintenance.strategy merge.autostash merge.branchdesc merge.conflictstyle
+            merge.defaulttoupstream merge.directoryrenames merge.ff merge.log merge.name merge.recursive
+            merge.renamelimit merge.renames merge.renormalize merge.stat merge.suppressdest merge.verbosity
+            merge.verifysignatures mergetool.guidefault mergetool.hasoutput mergetool.hideresolved mergetool.keepbackup
+            mergetool.keeptemporaries mergetool.prompt mergetool.trustexitcode mergetool.useautomerge
+            mergetool.writetotemp notes.* pack.allowpackreuse pack.compression pack.deltacachelimit pack.deltacachesize
+            pack.depth pack.indexversion pack.island pack.islandcore pack.packsizelimit pack.preferbitmaptips
+            pack.readreverseindex pack.threads pack.usebitmapboundarytraversal pack.usebitmaps pack.usepathwalk
+            pack.usesparse pack.window pack.windowmemory pack.writebitmaphashcache pack.writebitmaplookuptable
+            pack.writereverseindex pretty.* promisor.acceptfromserver promisor.advertise promisor.checkfields
+            promisor.quiet promisor.sendfields promisor.storefields protocol.allow protocol.version pull.autostash
+            pull.ff pull.rebase push.autosetupremote push.default push.followtags push.gpgsign push.negotiate
+            push.pushoption push.recursesubmodules push.usebitmaps push.useforceifincludes rebase.abbreviatecommands
+            rebase.autosquash rebase.autostash rebase.backend rebase.forkpoint rebase.instructionformat
+            rebase.maxlabellength rebase.missingcommitscheck rebase.rebasemerges rebase.reschedulefailedexec rebase.stat
+            rebase.updaterefs receive.advertiseatomic receive.advertisepushoptions receive.autogc receive.certnonceseed
+            receive.certnonceslop receive.denycurrentbranch receive.denydeletecurrent receive.denydeletes
+            receive.denynonfastforwards receive.fsckobjects receive.hiderefs receive.keepalive receive.maxinputsize
+            receive.procreceiverefs receive.shallowupdate receive.unpacklimit receive.updateserverinfo
+            reftable.blocksize reftable.geometricfactor reftable.indexobjects reftable.locktimeout
+            reftable.restartinterval remote.fetch remote.followremotehead remote.gh-resolved remote.mirror
+            remote.partialclonefilter remote.promisor remote.proxy remote.proxyauthmethod remote.prune remote.prunetags
+            remote.push remote.serveroption remote.skipdefaultupdate remote.skipfetchall remote.tagopt repack.cruftdepth
+            repack.cruftthreads repack.cruftwindow repack.cruftwindowmemory repack.midxmustcontaincruft
+            repack.packkeptobjects repack.updateserverinfo repack.usedeltabaseoffset repack.usedeltaislands
+            repack.writebitmaps replay.refaction rerere.autoupdate rerere.enabled revert.reference safe.barerepository
+            safe.directory sendemail.aliasfiletype sendemail.annotate sendemail.bcc sendemail.blob sendemail.cc
+            sendemail.chainreplyto sendemail.confirm sendemail.envelopesender sendemail.forbidsendmailvariables
+            sendemail.from sendemail.identity sendemail.imapsentfolder sendemail.mailmap sendemail.multiedit
+            sendemail.outlookidfix sendemail.signedoffbycc sendemail.smtpbatchsize sendemail.smtpdomain
+            sendemail.smtpencryption sendemail.smtppass sendemail.smtprelogindelay sendemail.smtpserverport
+            sendemail.smtpuser sendemail.suppresscc sendemail.suppressfrom sendemail.thread sendemail.to
+            sendemail.transferencoding sendemail.useimaponly sendemail.validate sendemail.xmailer showbranch.default
+            sparse.expectfilesoutsideofpatterns splitindex.maxpercentchange splitindex.sharedindexexpire ssh.variant
+            stash.index stash.showincludeuntracked stash.showpatch stash.showstat status.aheadbehind status.branch
+            status.comparebranches status.displaycommentprefix status.relativepaths status.renamelimit status.renames
+            status.short status.showstash status.showuntrackedfiles status.submodulesummary submodule.active
+            submodule.alternateerrorstrategy submodule.alternatelocation submodule.branch submodule.fetchjobs
+            submodule.fetchrecursesubmodules submodule.ignore submodule.propagatebranches submodule.recurse
+            tag.forcesignannotated tag.gpgsign tag.sort tar.umask trace2.configparams trace2.destinationdebug
+            trace2.envvars trace2.eventbrief trace2.eventnesting trace2.maxfiles trace2.normalbrief trace2.perfbrief
+            trailer.ifexists trailer.ifmissing trailer.key trailer.separators trailer.where transfer.advertiseobjectinfo
+            transfer.advertisesid transfer.bundleuri transfer.credentialsinurl transfer.fsckobjects transfer.hiderefs
+            transfer.unpacklimit uploadarchive.allowunreachable uploadpack.allowanysha1inwant uploadpack.allowfilter
+            uploadpack.allowreachablesha1inwant uploadpack.allowrefinwant uploadpack.allowtipsha1inwant
+            uploadpack.hiderefs uploadpack.keepalive uploadpackfilter.allow uploadpackfilter.maxdepth user.email
+            user.name user.useconfigonly versionsort.suffix worktree.guessremote worktree.userelativepaths
         """,
     }.items()
     for key in keys.split()
@@ -1084,8 +1184,10 @@ def _key_kind(key: str) -> str:
     Args:
         key: The key as git prints it. Only the name between the section and the last name keeps its case.
     """
+    # fetch.fsck.<message> and receive.fsck.<message> are as fsck.<message>.
+    key = re.sub(r"^(?:fetch|receive)\.(?=fsck\.)", "", key)
     section, name = key.partition(".")[0], key.rpartition(".")[2]
-    return _GIT_KEYS.get(f"{section}.*") or _GIT_KEYS.get(f"{section}.{name}", "")
+    return _GIT_KEYS.get(f"{section}.{name}", _GIT_KEYS.get(f"{section}.*", ""))
 
 
 def _named_places(key: str, value: str, worktree: str) -> list[str]:
@@ -1115,6 +1217,10 @@ def _named_places(key: str, value: str, worktree: str) -> list[str]:
     if not kind:
         places += [place for place in _places(worktree, value) if _may_be(bool, place)]
     # The user starts an alias by its name.
+    if kind != "alias":
+        # A list of folders: PATH=./tools:$PATH prog. After PATH= a plain name is a folder too.
+        paths |= {part for word in words for part in word.split(":") if "/" in part}
+        paths |= {part for text in re.findall(r"PATH=([^\s;&|]+)", value) for part in re.split(r"[:\"']", text)}
     if kind != "alias" and (match := _INTERPRETER.search(value)):
         later = {*re.split(r"[\s\"';|&]+", match[1]), *_VALUE_PIECE.findall(match[1])}
         places += [place for word in later for place in _places(worktree, word)]
@@ -1250,12 +1356,13 @@ def _url_places(
     return configs
 
 
-def _config_places(configs: Iterable[tuple[str, str]], roots: Sequence[str]) -> list[str]:
+def _config_places(configs: Iterable[tuple[str, str]], roots: Sequence[str], shared: Collection[str] = ()) -> list[str]:
     """List what some git configs name: hooks, programs and other config files.
 
     Args:
         configs: Each config file, with the folder that git starts its programs in.
         roots: The folders that a command may write in.
+        shared: The configs that belong to no repository. git can run without them.
 
     Returns:
         Absolute paths for :func:`_every_path`.
@@ -1270,6 +1377,8 @@ def _config_places(configs: Iterable[tuple[str, str]], roots: Sequence[str]) -> 
     # The remotes with a URL, each with its worktree, and those with a program of their own for it.
     remotes: set[tuple[str, str]] = set()
     helpers: set[str] = set()
+    # The configs that git does not always read. The name of a remote there can be a path for git.
+    unsure = set(shared)
     level = set(configs)
     depth = 0
     while level := level - seen:
@@ -1292,7 +1401,10 @@ def _config_places(configs: Iterable[tuple[str, str]], roots: Sequence[str]) -> 
                     # of the path as written, not of a link's target.
                     for base, name in map(os.path.split, _places(folder, value)):
                         places.append(f"{base}/{name}")
-                        includes.add((f"{_follow(base, roots)[1]}/{name}", worktree))
+                        file = f"{_follow(base, roots)[1]}/{name}"
+                        includes.add((file, worktree))
+                        if config in unsure or key.startswith("includeif."):
+                            unsure.add(file)
                 elif key == "core.worktree":
                     # git starts the programs there, so read this config once more for that folder.
                     includes |= {(config, _follow(place, roots)[1]) for place in _places(folder, value)}
@@ -1307,7 +1419,7 @@ def _config_places(configs: Iterable[tuple[str, str]], roots: Sequence[str]) -> 
                 elif kind in ("repository", "url"):
                     names = value.split() if key.startswith("remotes.") else [value]
                     urls |= {(config, key, name, worktree) for name in names}
-                    if key == f"remote.{middle}.url":
+                    if key == f"remote.{middle}.url" and config not in unsure:
                         remotes.add((worktree, middle))
                 else:
                     places += _named_places(key, value, worktree)
@@ -1477,12 +1589,14 @@ def _protected(folder: Path, tmp: Path, shared_git: Sequence[Path]) -> tuple[lis
         if worktree == top and _inside(git, [top]) and _may_be(stat.S_ISDIR, git):
             rules += _git_rules(Path(git), shared=False)
         worktrees.add(worktree)
+    shared: set[str] = set()
     for config in _user_configs(home):
         # git finds a relative one from the folder that it runs in.
         files = {worktree: os.path.join(worktree, config) for worktree in worktrees}  # noqa: PTH118
         named += files.values()
+        shared.update(files.values())
         configs += [(file, worktree) for worktree, file in files.items()]
-    named += _config_places(configs, roots)
+    named += _config_places(configs, roots, shared)
     files = _every_path(known, roots, not in_home)
     files -= {name for name in known if not _may_be(stat.S_ISLNK, name, follow=False)}
     files |= _every_path([*named, *unreadable], roots, not in_home)
