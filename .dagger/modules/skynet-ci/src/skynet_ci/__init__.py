@@ -388,6 +388,7 @@ class SkynetCi:
                     "pytest",
                     "core/billing/tests/test_budgets_postgres.py",
                     "core/api/tests/test_run_sync_postgres.py",
+                    "core/storage/tests/test_code_state_postgres.py",
                     "-q",
                 ]
             )

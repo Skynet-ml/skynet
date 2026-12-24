@@ -21,6 +21,7 @@ from ..models import (
     AgentConversationModel,
     AgentMessageModel,
     Base,
+    ChatScheduleModel,
 )
 
 TEST_DB_URL = app_env("APP_BUDGET_TEST_DB_URL")
@@ -46,7 +47,7 @@ def database(monkeypatch: pytest.MonkeyPatch) -> Iterator[Engine]:
     with admin.begin() as connection:
         connection.execute(text(f'CREATE SCHEMA "{schema}"'))
     engine = create_engine(str(TEST_DB_URL), connect_args={"options": f"-csearch_path={schema}"})
-    models = (AgentConversationModel, AgentMessageModel, AgentCodeStateModel, AgentCodeCallModel)
+    models = (AgentConversationModel, AgentMessageModel, AgentCodeStateModel, AgentCodeCallModel, ChatScheduleModel)
     try:
         Base.metadata.create_all(engine, tables=[Base.metadata.tables[model.__tablename__] for model in models])
         with Session(engine) as session:
